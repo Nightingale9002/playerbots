@@ -24,17 +24,20 @@ RETIRED = {
     'paladin': {'crusader strike', 'consecration', 'judgement', 'holy shield'},
     'shaman': {'lightning bolt', 'chain lightning', 'stormstrike'},
 }
-SUPPORT = {
-    'mage': {'counterspell', 'remove curse on party', 'polymorph'},
-    'warlock': {'banish on cc', 'spell lock'},
-    'warrior': {'pummel', 'shield bash'},
-    'rogue': {'kick', 'kidney shot'},
-    'hunter': {'freezing trap on cc'},
-    'druid': {'rebirth', 'remove curse on party', 'bash'},
-    'priest': {'dispel magic on party', 'silence'},
-    'paladin': {'hammer of justice', 'cleanse magic on party'},
-    'shaman': {'purge', 'cure poison on party'},
+MIGRATED_SUPPORT = {
+    'mage': {'counterspell', 'counterspell on enemy healer', 'remove curse', 'remove curse on party', 'spellsteal'},
+    'warlock': {'spell lock', 'spell lock on enemy healer'},
+    'warrior': {'pummel', 'pummel on enemy healer', 'shield bash', 'shield bash on enemy healer'},
+    'rogue': {'kick', 'kick on enemy healer', 'kidney shot'},
+    'hunter': set(),
+    'druid': {'rebirth', 'remove curse', 'remove curse on party', 'abolish poison', 'abolish poison on party', 'bash', 'bash on enemy healer'},
+    'priest': {'dispel magic', 'dispel magic on party', 'abolish disease', 'abolish disease on party', 'silence', 'silence on enemy healer'},
+    'paladin': {'cleanse magic', 'cleanse magic on party', 'cleanse poison', 'cleanse poison on party', 'cleanse disease', 'cleanse disease on party'},
+    'shaman': {'purge', 'earth shock', 'cure poison', 'cure poison on party', 'cure disease', 'cure disease on party'},
 }
+SUPPORT = {'mage': {'polymorph'}, 'warlock': {'banish on cc'}, 'hunter': {'freezing trap on cc'}}
+for family, actions in MIGRATED_SUPPORT.items():
+    RETIRED[family].update(actions)
 
 
 def end_brace(text, begin):
@@ -124,7 +127,7 @@ def generate(root, negative_control):
                      + '::InitCombatTriggers, {' + retired + '});')
     expected_support = '\n'.join('require(support[' + json.dumps(family) + '].count(' + json.dumps(action)
                                    + '), ' + json.dumps('retained support: ' + action) + ');'
-                                   for family in FAMILIES for action in sorted(SUPPORT[family]))
+                                   for family in FAMILIES for action in sorted(SUPPORT.get(family, ())))
     roles = []
     for name, expression in role_checks:
         role = 'STRATEGY_TYPE_HEAL' if any(x in name for x in ('Holy', 'Discipline', 'Restoration')) else (

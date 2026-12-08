@@ -1,5 +1,6 @@
 #include "playerbot/playerbot.h"
 #include "FsmStrategyActions.h"
+#include "FsmSupportRules.h"
 #include "Engine.h"
 #include "ReactionEngine.h"
 #include "generic/WorldPacketHandlerStrategy.h"
@@ -13,6 +14,7 @@
 #include "playerbot/strategy/actions/GenericSpellActions.h"
 #include "playerbot/strategy/actions/ReachTargetActions.h"
 #include "playerbot/strategy/actions/AttackAction.h"
+#include "playerbot/strategy/druid/DruidActions.h"
 #include "playerbot/ServerFacade.h"
 #include "Spells/SpellMgr.h"
 #include <algorithm>
@@ -43,6 +45,31 @@ namespace
                 if (spell->Effect[i] == SPELL_EFFECT_APPLY_AURA
                     && spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_STUN)
                     return true;
+        return false;
+    }
+
+    static bool IsFsmSupportAction(Action* action)
+    {
+        CastSpellAction* cast = dynamic_cast<CastSpellAction*>(action);
+        SpellEntry const* spell = cast ? sSpellTemplate.LookupEntry<SpellEntry>(cast->GetSpellID()) : nullptr;
+        if (!spell) return false;
+        // Mechanic self-clears (for example Escape Artist) still belong to survival.
+        for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
+            switch (spell->Effect[i])
+            {
+                case SPELL_EFFECT_INTERRUPT_CAST:
+                case SPELL_EFFECT_DISPEL:
+                case SPELL_EFFECT_STEAL_BENEFICIAL_BUFF:
+                case SPELL_EFFECT_RESURRECT:
+                case SPELL_EFFECT_RESURRECT_NEW:
+                    return true;
+                case SPELL_EFFECT_APPLY_AURA:
+                    if (spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_STUN
+                        || spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_SILENCE
+                        || spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_PACIFY_SILENCE)
+                        return true;
+                    break;
+            }
         return false;
     }
 
@@ -124,6 +151,21 @@ bool ai::dpsfsm::detail::TickRegisteredActions(PlayerbotAI* ai, StrategyActionPh
     // caching target-dependent eligibility or delaying trigger observations.
     std::vector<NextAction*> admitted;
 
+    auto observe = [&](Engine* engine, Trigger* trigger) -> Event
+    {
+        if (!trigger || ReactionEngine::IsEventTrigger(trigger)) return Event();
+        auto checked = checkedTriggers.find(trigger);
+        if (checked == checkedTriggers.end())
+        {
+            time_t const before = trigger->getLastCheckTime();
+            if (!(engine->testMode || trigger->IsAlreadyTriggered() || trigger->needCheck())) return Event();
+            if (trigger->getLastCheckTime() != before)
+                consumedCheckWindows.push_back(std::make_pair(trigger, before));
+            checked = checkedTriggers.emplace(trigger, trigger->Check()).first;
+        }
+        return checked->second;
+    };
+
     // Copy provenance, never keep TriggerNode/Strategy pointers across Execute callbacks.
     // Action/Trigger objects are owned by AiObjectContext, not by Engine::Reset().
     std::vector<Engine*> sources{primaryEngine};
@@ -155,6 +197,10 @@ bool ai::dpsfsm::detail::TickRegisteredActions(PlayerbotAI* ai, StrategyActionPh
                     node->getName(), handlers[j]->getName()))
                     continue;
                 Action* action = engine->aiObjectContext->GetAction(handlers[j]->getName());
+                // Ordinary Strategy rules cannot reintroduce a migrated capability.
+                // Encounter roots and explicit event commands retain their own policy.
+                if (!autonomousReactions && !bossRule && IsFsmSupportAction(action))
+                    continue;
                 // A stun trigger may discover a caster while current target is idle/friendly.
                 // This grants trigger evaluation only; recheck support admission below.
                 if (action && (autonomousReactions || bossRule || IsStunAction(action)
@@ -169,30 +215,31 @@ bool ai::dpsfsm::detail::TickRegisteredActions(PlayerbotAI* ai, StrategyActionPh
                 trigger = engine->aiObjectContext->GetTrigger(node->getName());
                 node->setTrigger(trigger);
             }
-            if (!trigger || ReactionEngine::IsEventTrigger(trigger))
-                continue; // Commands, packets and lifecycle changes use the event facility.
-
-            auto checked = checkedTriggers.find(trigger);
-            if (checked == checkedTriggers.end())
-            {
-                const time_t before = trigger->getLastCheckTime();
-                if (!(engine->testMode || trigger->IsAlreadyTriggered() || trigger->needCheck()))
-                    continue;
-                if (trigger->getLastCheckTime() != before)
-                    consumedCheckWindows.push_back(std::make_pair(trigger, before));
-                checked = checkedTriggers.emplace(trigger, trigger->Check()).first;
-            }
-            if (!checked->second)
-                continue;
+            Event const event = observe(engine, trigger);
+            if (!event) continue;
             for (NextAction* handler : admitted)
             {
                 Action* action = engine->aiObjectContext->GetAction(handler->getName());
                 if (action && (autonomousReactions || bossRule || engine->IsRestrictedSupportAction(action, handler->getRelevance())))
                     candidates.push_back({node->getName(), node->getStrategySource(), handler->getName(),
-                        trigger, checked->second, handler->getRelevance(), bossRule, engine, maintenance});
+                        trigger, event, handler->getRelevance(), bossRule, engine, maintenance});
             }
         }
     }
+    if (phase == StrategyActionPhase::Support && !HasPendingEmergencyHeal(ai))
+        for (detail::SupportRule const& rule : detail::SupportRules)
+        {
+            if (rule.playerClass != bot->getClass()
+                || (!rule.resurrection && PlayerbotAI::IsHeal(bot))) continue;
+            Action* action = primaryEngine->aiObjectContext->GetAction(rule.action);
+            if (!action || !primaryEngine->IsRestrictedSupportAction(action, rule.relevance)) continue;
+            Trigger* trigger = primaryEngine->aiObjectContext->GetTrigger(rule.trigger);
+            Event const event = observe(primaryEngine, trigger);
+            if (!event) continue;
+            if (primaryEngine->IsRestrictedSupportAction(action, rule.relevance))
+                candidates.push_back({rule.trigger, "fsm::support", rule.action, trigger, event,
+                    rule.relevance, false, primaryEngine, false});
+        }
     // Trigger::Check latches its result. The former ProcessTriggers cleared all
     // autonomous observations before execution, including rejected candidates.
     if (autonomousReactions)
@@ -249,8 +296,14 @@ bool ai::dpsfsm::detail::TickRegisteredActions(PlayerbotAI* ai, StrategyActionPh
             bool const castingSelf = bot->IsNonMeleeSpellCasted(false, false, true);
             if (!autonomousReactions)
             {
+                // This preparation belongs to the approved FSM support parent.
+                // Never drop a tank's form, or grant a standalone form rule permission.
+                bool const preparation = candidate.ruleSource == "fsm::support" && parent
+                    && IsFsmSupportAction(parent) && dynamic_cast<CastCasterFormAction*>(action)
+                    && bot->getClass() == CLASS_DRUID
+                    && !ai->IsTank(bot) && !HasPendingEmergencyHeal(ai);
                 if ((encounteradds::PolicyBoss(ai->GetBot()) || ai::dpsfsm::CuratorFocusTarget(ai->GetBot()))
-                    && !engine->IsRestrictedSupportAction(action,candidate.relevance))
+                    && !preparation && !engine->IsRestrictedSupportAction(action,candidate.relevance))
                     return false;
 
                 // Only the explicit Boss ROOT has broad permission. Descendants must re-qualify
@@ -260,7 +313,7 @@ bool ai::dpsfsm::detail::TickRegisteredActions(PlayerbotAI* ai, StrategyActionPh
                 if (name == "move to party slot") return false;
                 const bool reach = parent && dynamic_cast<ReachTargetAction*>(action)
                     && parent->GetTarget() && action->GetTarget() == parent->GetTarget();
-                if (!(root && candidate.bossRule) && !reach
+                if (!(root && candidate.bossRule) && !reach && !preparation
                     && !engine->IsRestrictedSupportAction(action, candidate.relevance))
                     return false;
 

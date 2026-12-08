@@ -58,9 +58,6 @@ void RestorationDruidStrategy::InitCombatTriggers(std::list<TriggerNode*>& trigg
 {
     DruidStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "rebirth",
-        NextAction::array(0, new NextAction("rebirth", ACTION_DISPEL - 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "critical health",
@@ -484,9 +481,6 @@ void RestorationDruidStrategy::InitCombatTriggers(std::list<TriggerNode*>& trigg
 {
     DruidStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "rebirth",
-        NextAction::array(0, new NextAction("rebirth", ACTION_DISPEL - 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "critical health",
@@ -922,9 +916,6 @@ void RestorationDruidStrategy::InitCombatTriggers(std::list<TriggerNode*>& trigg
 {
     DruidStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "rebirth",
-        NextAction::array(0, new NextAction("rebirth", ACTION_DISPEL - 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "critical health",

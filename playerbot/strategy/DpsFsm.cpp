@@ -8339,6 +8339,14 @@ namespace ai
         return on;
     }
 
+    static bool TryOffensiveDispel(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+        if (HasPendingEmergencyHeal(ai) || s.bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+        std::string spell;
+        Unit* target = ai::FindDispelEnemy(ai, spell, true);
+        return target && TryCast(ai, m, s, spell.c_str(), target);
+    }
+
     ai::dpsfsm::TickResult TickHunterFsm(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         using ai::dpsfsm::TickResult;
@@ -8346,14 +8354,6 @@ namespace ai
         // [2026-11-01 站长口径] 任务 A：自动射击优先级最高（= 猎人的平砍）。
         //   每 tick 先确保它在飞；它不占 GCD、不结束本 tick（挂上之后照样可以放稳固/多重/奥射）。
         HunterEnsureAutoShot(ai, m, s);
-
-        if (Ready(s.bot, SpellId(ai, s.bot, m, "tranquilizing shot")))
-        {
-            std::string dispelSpell;
-            if (Unit* enemy = ai::FindDispelEnemy(ai, dispelSpell, /*requireCastable=*/true))
-                if (TryCast(ai, m, s, dispelSpell.c_str(), enemy))
-                    return TickResult::Acted;
-        }
 
         if (UseManaPotion(m, s))
         {
@@ -14035,6 +14035,7 @@ namespace ai
         // ---- [2026-11-01 站长口径] 另外三个治疗带来的差异项 ----
         //   这组字段的默认值 = "神圣牧没有这些能力"，所以神牧那一行照旧不用填。
         char const* curePoison = nullptr;      // 驱散中毒（奶萨 cure poison / 奶骑 cleanse / 奶德 abolish poison）
+        char const* removeCurse = nullptr;
         char const* filler = nullptr;          // 常规填充（省蓝小治疗）：**缺口小**的时候用它
         char const* instantHeal = nullptr;     // 唯一瞬发直接治疗（奶骑 holy shock）
         char const* tankHot = nullptr;         // 坦克常驻 HoT/护盾（奶萨 earth shield / 奶德 lifebloom）
@@ -14187,6 +14188,7 @@ namespace ai
         .bigHeal = "healing touch",          // 只在大救急（自然迅捷）里用
         .flashHeal = "swiftmend",            // 救急：兑现目标身上在跳的 HoT
         .curePoison = "abolish poison",
+        .removeCurse = "remove curse",
         .tankHot = "lifebloom",              // 坦克三花
         .tankHotStack = 3,
         .hotFill = "regrowth",               // 树形态下的中等伤害填充
@@ -15301,7 +15303,7 @@ namespace ai
     static bool HealTryDispel(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealCfg const* cfg,
                               std::vector<HealTgt> const& list)
     {
-        if (!cfg->dispelMagic && !cfg->cureDisease && !cfg->curePoison)
+        if (!cfg->dispelMagic && !cfg->cureDisease && !cfg->curePoison && !cfg->removeCurse)
             return false;
         auto const paralysis = zuljin::ParalysisTargets(s.bot);
         bool const massFirst = !paralysis.empty()
@@ -15331,6 +15333,24 @@ namespace ai
             if (cfg->curePoison && ai->HasAuraToDispel(h.u, DISPEL_POISON))
             {
                 if (CastChecked(ai, m, s, cfg->curePoison, h.u))
+                {
+                    m->state = State::Dispel;
+                    return true;
+                }
+            }
+            if (cfg->removeCurse && ai->HasAuraToDispel(h.u, DISPEL_CURSE))
+            {
+                uint32 const id = SpellId(ai, s.bot, m, cfg->removeCurse, false);
+                SpellCastResult result = SPELL_CAST_OK;
+                if (id && s.bot->getClass() == CLASS_DRUID && !PlayerbotAI::IsTank(s.bot)
+                    && !ai->CanCastSpell(id, h.u, 0, true, nullptr, false, false, false, &result)
+                    && result == SPELL_FAILED_NOT_SHAPESHIFT
+                    && ai->DoSpecificAction("balance caster form", Event("fsm curse dispel"), true))
+                {
+                    m->holdThisTick = true;
+                    return true;
+                }
+                if (CastChecked(ai, m, s, cfg->removeCurse, h.u))
                 {
                     m->state = State::Dispel;
                     return true;
@@ -16954,6 +16974,7 @@ namespace ai
                         return TickResult::Acted;
             }
         if (HealTryDispel(ai, m, s, cfg, dispelPatients)) return TickResult::Acted;
+        if (TryOffensiveDispel(ai, m, s)) return TickResult::Acted;
         if (role == 3) return TickResult::Decline;
 
         if (cfg->hotModel)
@@ -22747,15 +22768,19 @@ namespace ai
         //   ROOT 本身不禁止施法（生产掩码里不在 CAN_NOT_REACT_OR_LOST_CONTROL 内），更不该在机制层拦。
         //   本函数只负责"开窗"，放不放得出由引擎侧 isUseful/isPossible/Execute 决定。
 
-        // The constrained engine executor owns candidate and ActionNode-chain validation.
-        if (!TickStrategyActions(ai))
-            return false;
-
-        // The bridge can execute movement/retargeting prerequisites as well as spells.
-        // Reserve the tick without falsely reporting a spell cast; DidCastThisTick also
-        // honors holdThisTick as the existing action-consumption gate.
-        m->holdThisTick = true;
-        return true;
+        // FSM capability parameters own dispels/rebirth; the shared executor retains
+        // public ActionNode-chain validation and the real execution receipt.
+        if (TickStrategyActions(ai))
+        {
+            m->holdThisTick = true;
+            return true;
+        }
+        // Healers perform ordinary dispels only after their own rescue decision.
+        if (PlayerbotAI::IsHeal(bot)) return false;
+        Snapshot support;
+        support.bot = bot;
+        support.target = bot->GetVictim();
+        return TryOffensiveDispel(ai, m, support);
     }
 
     // ==========================================================================

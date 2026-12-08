@@ -220,29 +220,11 @@ void PaladinCureStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "party member rooted",
         NextAction::array(0, new NextAction("blessing of freedom on party", ACTION_DISPEL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "cleanse cure disease",
-        NextAction::array(0, new NextAction("cleanse disease", ACTION_DISPEL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "cleanse party member cure disease",
-        NextAction::array(0, new NextAction("cleanse disease on party", ACTION_DISPEL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "cleanse cure poison",
-        NextAction::array(0, new NextAction("cleanse poison", ACTION_DISPEL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "cleanse party member cure poison",
-        NextAction::array(0, new NextAction("cleanse poison on party", ACTION_DISPEL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "cleanse cure magic",
-        NextAction::array(0, new NextAction("cleanse magic", ACTION_DISPEL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "cleanse party member cure magic",
-        NextAction::array(0, new NextAction("cleanse magic on party", ACTION_DISPEL), NULL)));
 }
 
 void PaladinCureStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -316,13 +298,7 @@ void PaladinCcStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     CcStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "hammer of justice interrupt",
-        NextAction::array(0, new NextAction("hammer of justice", ACTION_INTERRUPT), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "hammer of justice on enemy healer",
-        NextAction::array(0, new NextAction("hammer of justice on enemy healer", ACTION_INTERRUPT), NULL)));
 
     triggers.push_back(new TriggerNode(
         "hammer of justice on snare target",
@@ -823,29 +799,11 @@ void PaladinCureStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "party member rooted",
         NextAction::array(0, new NextAction("blessing of freedom on party", ACTION_DISPEL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "cleanse cure disease",
-        NextAction::array(0, new NextAction("cleanse disease", ACTION_DISPEL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "cleanse party member cure disease",
-        NextAction::array(0, new NextAction("cleanse disease on party", ACTION_DISPEL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "cleanse cure poison",
-        NextAction::array(0, new NextAction("cleanse poison", ACTION_DISPEL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "cleanse party member cure poison",
-        NextAction::array(0, new NextAction("cleanse poison on party", ACTION_DISPEL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "cleanse cure magic",
-        NextAction::array(0, new NextAction("cleanse magic", ACTION_DISPEL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "cleanse party member cure magic",
-        NextAction::array(0, new NextAction("cleanse magic on party", ACTION_DISPEL), NULL)));
 }
 
 void PaladinCureStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -919,13 +877,7 @@ void PaladinCcStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     CcStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "hammer of justice interrupt",
-        NextAction::array(0, new NextAction("hammer of justice", ACTION_INTERRUPT), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "hammer of justice on enemy healer",
-        NextAction::array(0, new NextAction("hammer of justice on enemy healer", ACTION_INTERRUPT), NULL)));
 
     triggers.push_back(new TriggerNode(
         "hammer of justice on snare target",
@@ -1360,29 +1312,11 @@ void PaladinCureStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "party member rooted",
         NextAction::array(0, new NextAction("blessing of freedom on party", ACTION_DISPEL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "cleanse cure disease",
-        NextAction::array(0, new NextAction("cleanse disease", ACTION_DISPEL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "cleanse party member cure disease",
-        NextAction::array(0, new NextAction("cleanse disease on party", ACTION_DISPEL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "cleanse cure poison",
-        NextAction::array(0, new NextAction("cleanse poison", ACTION_DISPEL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "cleanse party member cure poison",
-        NextAction::array(0, new NextAction("cleanse poison on party", ACTION_DISPEL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "cleanse cure magic",
-        NextAction::array(0, new NextAction("cleanse magic", ACTION_DISPEL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "cleanse party member cure magic",
-        NextAction::array(0, new NextAction("cleanse magic on party", ACTION_DISPEL), NULL)));
 }
 
 void PaladinCureStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -1456,13 +1390,7 @@ void PaladinCcStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     CcStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "hammer of justice interrupt",
-        NextAction::array(0, new NextAction("hammer of justice", ACTION_INTERRUPT), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "hammer of justice on enemy healer",
-        NextAction::array(0, new NextAction("hammer of justice on enemy healer", ACTION_INTERRUPT), NULL)));
 
     triggers.push_back(new TriggerNode(
         "hammer of justice on snare target",

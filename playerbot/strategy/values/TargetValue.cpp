@@ -429,6 +429,7 @@ namespace ai { namespace interrupts {
             case CLASS_WARRIOR: names = {"pummel", "shield bash", "concussion blow", "intercept"}; break;
             case CLASS_ROGUE: names = {"kick", "kidney shot"}; break;
             case CLASS_MAGE: names = {"counterspell"}; break;
+            case CLASS_PRIEST: names = {"silence"}; break;
             case CLASS_SHAMAN: names = {"earth shock"}; break;
             case CLASS_PALADIN: names = {"hammer of justice"}; break;
             case CLASS_DRUID: names = {"bash", "feral charge"}; break;
@@ -436,6 +437,7 @@ namespace ai { namespace interrupts {
             default: break;
         }
         names.push_back("arcane torrent");
+        names.push_back("war stomp");
         return names;
     }
 

@@ -59,7 +59,8 @@ enum SpellCastResult {SPELL_CAST_OK,SPELL_FAILED_NOT_INFRONT,SPELL_FAILED_UNIT_N
  SPELL_FAILED_OUT_OF_RANGE,SPELL_FAILED_NO_POWER,SPELL_FAILED_NOT_READY,SPELL_FAILED_BAD_TARGETS};
 using SpellEffectIndex=int;
 struct ObjectGuid {int id=0;ObjectGuid(int id=0):id(id){}bool operator==(ObjectGuid o)const{return id==o.id;}
- bool operator!=(ObjectGuid o)const{return id!=o.id;}bool operator<(ObjectGuid o)const{return id<o.id;}};
+ bool operator!=(ObjectGuid o)const{return id!=o.id;}bool operator<(ObjectGuid o)const{return id<o.id;}
+ explicit operator bool()const{return id!=0;}};
 '''
 control = '\n'.join(line for line in read('playerbot/InterruptControl.h').splitlines()
                     if not line.startswith(('#include', '#pragma')))
@@ -80,7 +81,10 @@ struct Spell {Unit* actor=nullptr;SpellEntry const* m_spellInfo=nullptr;uint32 r
 };
 struct Map {std::map<int,Unit*> units;Unit* GetUnit(ObjectGuid g){auto i=units.find(g.id);return i==units.end()?nullptr:i->second;}}worldMap;
 bool NativeCooldownReady(Unit*,uint32);
-struct AuraHolder {SpellEntry const* info=nullptr;SpellEntry const* GetSpellProto()const{return info;}bool IsDeleted()const{return false;}};
+struct AuraHolder {SpellEntry const* info=nullptr;SpellEntry const* GetSpellProto()const{return info;}bool IsDeleted()const{return false;}
+ ObjectGuid GetCasterGuid()const{return {};}uint32 GetId()const{return info?info->Id:0;}
+ int GetAuraDuration()const{return -1;}bool HasMechanic(int mechanic)const{return info&&info->Mechanic==uint32(mechanic);}};
+using SpellAuraHolder=AuraHolder;
 struct Unit {int guid=1,map=1,instance=1,entry=1,rank=0,ignore=0;float x=0;
  bool alive=true,world=true,hostile=true,los=true,interruptible=true,controlled=false,rooted=false,breakable=false,engaged=true,healing=false;
  uint8 immuneMask=0;Spell* casts[2]={};virtual ~Unit()=default;
@@ -88,6 +92,8 @@ struct Unit {int guid=1,map=1,instance=1,entry=1,rank=0,ignore=0;float x=0;
  std::set<uint32> known,cooldowns,categoryCooldowns,immuneSpells;Player* modOwner=nullptr;
  Player* GetSpellModOwner(){return modOwner;}virtual uint32 GetTypeId(){return 0;}
  Player const* GetControllingPlayer() const;
+ Unit* GetOwner(){return nullptr;}
+ bool HasAura(uint32 id){return auraHolders.count(id);}
  bool CanAttack(Unit* u){return u->hostile;}
  bool IsAlive(){return alive;}bool IsInWorld(){return world;}bool IsInMap(Unit* u){return map==u->map&&instance==u->instance;}
  ObjectGuid GetObjectGuid(){return guid;}uint32 GetMapId(){return map;}uint32 GetInstanceId(){return instance;}uint32 GetEntry(){return entry;}
@@ -109,7 +115,8 @@ struct Unit {int guid=1,map=1,instance=1,entry=1,rank=0,ignore=0;float x=0;
 void Spell::Targets::setUnitTarget(Unit* u){target=u;guid=u?u->GetObjectGuid():ObjectGuid{};}
 struct Pet:Unit {};
 struct GroupReference {Player* player=nullptr;GroupReference* following=nullptr;Player* getSource(){return player;}GroupReference* next(){return following;}};
-struct Group {GroupReference* first=nullptr;GroupReference* GetFirstMember(){return first;}};
+struct Group {GroupReference* first=nullptr;GroupReference* GetFirstMember(){return first;}
+ uint32 GetId(){return 1;}bool IsMember(ObjectGuid);};
 struct Player:Unit {PlayerbotAI* ai=nullptr;Group* group=nullptr;Pet* pet=nullptr;int clz=CLASS_MAGE;
  bool real=false,teleport=false,mounted=false;std::map<uint32,int32> cooldownMods;int modReads=0,modConsumes=0;
  Player(){modOwner=this;}uint32 GetTypeId()override{return TYPEID_PLAYER;}
@@ -188,7 +195,9 @@ namespace MaNGOS {struct AnyUnfriendlyUnitInObjectRangeCheck {Unit* bot;float ra
  template<class Check>struct UnitListSearcher{std::list<Unit*>& units;Check& check;UnitListSearcher(std::list<Unit*>& u,Check& c):units(u),check(c){}};}
 struct Cell {template<class Search>static void VisitAllObjects(WorldObject const*,Search& s,float range){
  for(auto u:nearby)if(s.check.bot->GetDistance(u)<=range&&u->hostile&&u->los)s.units.push_back(u);}};
-namespace WorldTimer {uint32 getMSTime(){return 1000;}}
+namespace WorldTimer {uint32 getMSTime(){return 1000;}uint32 getMSTimeDiff(uint32 a,uint32 b){return b-a;}}
+bool Group::IsMember(ObjectGuid guid){for(auto p=first;p;p=p->next())if(p->getSource()->GetObjectGuid()==guid)return true;return false;}
+namespace ai {namespace gruul {bool AllowsTaunt(Player*,Unit*){return true;}}}
 struct Log {int assignments=0;template<class... T>void outError(char const* text,T...) {
  if(std::string(text).find("[DPSFSM-KICK-ASSIGN]")!=std::string::npos)++assignments;}}sLog;
 struct BotMem {int castCount=0,shEarthShocks=0;bool castThisTick=false;uint32 lastCastId=0,kickAt=0;std::map<uint32,time_t>lastOk;};
@@ -755,6 +764,14 @@ int main(){
  cast.Id=9001;(void)Reservation(&pa);check(sLog.assignments==loggedBefore+2,"a changed native enemy spell emits one assignment observation");
  low.casts[0]=nullptr;(void)Reservation(&pa);(void)Reservation(&pa);
  check(sLog.assignments==loggedBefore+3&&AllowsSpellUse(&pa,1009,&second),"canceled native cast logs one release and immediately frees assigned cooldown");
+ reset();nearby={&low};mage.clz=CLASS_PRIEST;mage.known={1013};spells[1013]=spells[1001];spells[1013].Id=1013;
+ spells[1013].Effect[0]=SPELL_EFFECT_APPLY_AURA;spells[1013].EffectApplyAuraName[0]=SPELL_AURA_MOD_SILENCE;
+ ma.context.GetValue<uint32>("spell id","silence")->v=1013;
+ check(Select(&ma).spell==1013,"priest silence is selected by the same native team interrupt planner");
+ reset();nearby={&low};mage.known={1014};spells[1014]=spells[1004];spells[1014].Id=1014;
+ spells[1014].EffectRadiusIndex[0]=1;
+ ma.context.GetValue<uint32>("spell id","war stomp")->v=1014;
+ check(Select(&ma).spell==1014,"war stomp uses the same team planner instead of a racial Strategy decision");
  std::cout<<checks<<" interrupt planner/readiness checks, "<<failures<<" failures\n";return failures?1:0;
 }
 '''

@@ -279,13 +279,7 @@ void ShadowPriestCcStrategy::InitCombatTriggers(std::list<TriggerNode*>& trigger
 {
     PriestCcStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "silence",
-        NextAction::array(0, new NextAction("silence", ACTION_INTERRUPT + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "silence on enemy healer",
-        NextAction::array(0, new NextAction("silence on enemy healer", ACTION_INTERRUPT), NULL)));
 }
 
 void ShadowPriestCcStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -637,13 +631,7 @@ void ShadowPriestCcStrategy::InitCombatTriggers(std::list<TriggerNode*>& trigger
 {
     PriestCcStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "silence",
-        NextAction::array(0, new NextAction("silence", ACTION_INTERRUPT + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "silence on enemy healer",
-        NextAction::array(0, new NextAction("silence on enemy healer", ACTION_INTERRUPT), NULL)));
 }
 
 void ShadowPriestCcStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -1001,13 +989,7 @@ void ShadowPriestCcStrategy::InitCombatTriggers(std::list<TriggerNode*>& trigger
 {
     PriestCcStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "silence",
-        NextAction::array(0, new NextAction("silence", ACTION_INTERRUPT + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "silence on enemy healer",
-        NextAction::array(0, new NextAction("silence on enemy healer", ACTION_INTERRUPT), NULL)));
 }
 
 void ShadowPriestCcStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)

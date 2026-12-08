@@ -597,9 +597,6 @@ void DestructionWarlockCcStrategy::InitCombatTriggers(std::list<TriggerNode*>& t
 {
     WarlockCcStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "shadowfury interrupt",
-        NextAction::array(0, new NextAction("shadowfury", ACTION_INTERRUPT + 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "shadowfury on snare target",
@@ -957,9 +954,6 @@ void DestructionWarlockCcStrategy::InitCombatTriggers(std::list<TriggerNode*>& t
 {
     WarlockCcStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "shadowfury interrupt",
-        NextAction::array(0, new NextAction("shadowfury", ACTION_INTERRUPT + 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "shadowfury on snare target",

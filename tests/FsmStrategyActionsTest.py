@@ -21,10 +21,28 @@ def main():
     parser.add_argument('--output-dir', type=Path)
     parser.add_argument('--source-file', type=Path, help='Compare a saved version of the production scanner.')
     parser.add_argument('--benchmark', action='store_true', help='Measure the real scanner with controlled inactive registrations.')
+    parser.add_argument('--negative-control', choices=('legacy-support', 'missing-fsm-rule'))
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     source = (args.source_file or root / 'playerbot/strategy/FsmStrategyActions.cpp').read_text(encoding='utf-8-sig')
     fixture = (root / 'tests/FsmStrategyActionsTest.in.cpp').read_text(encoding='utf-8')
+    support_rules = (root / 'playerbot/strategy/FsmSupportRules.h').read_text(encoding='utf-8-sig')
+    support_rules = '\n'.join(line for line in support_rules.splitlines()
+                              if not line.startswith(('#include', '#pragma')))
+    strategy_header = (root / 'playerbot/strategy/Strategy.h').read_text(encoding='utf-8-sig')
+    classes_header = (root.parents[1] / 'game/Globals/SharedDefines.h').read_text(encoding='utf-8-sig')
+    fixture = fixture.replace('// PRODUCTION_SUPPORT_RULES', support_rules)
+    if args.negative_control == 'legacy-support':
+        source = source.replace('!autonomousReactions && !bossRule && IsFsmSupportAction(action)', 'false')
+    if args.negative_control == 'missing-fsm-rule':
+        support_rules = support_rules.replace('{CLASS_MAGE, "remove curse", "remove curse", ACTION_DISPEL},', '')
+        # Replace the table in the fixture, without changing any production source.
+        original_rules = (root / 'playerbot/strategy/FsmSupportRules.h').read_text(encoding='utf-8-sig')
+        original_rules = '\n'.join(line for line in original_rules.splitlines()
+                                   if not line.startswith(('#include', '#pragma')))
+        fixture = fixture.replace(original_rules, support_rules)
+    fixture = fixture.replace('// PRODUCTION_ENUMS', extract(strategy_header, 'enum ActionPriority') + ';\n'
+                              + extract(classes_header, 'enum Classes') + ';')
     if args.benchmark:
         fixture = fixture[:fixture.index('int main() {')] + (root / 'tests/FsmStrategyScanBenchmark.in.cpp').read_text(encoding='utf-8')
     action_header = (root / 'playerbot/strategy/Action.h').read_text(encoding='utf-8-sig')
@@ -33,7 +51,7 @@ def main():
     item_header = (root / 'playerbot/strategy/actions/UseItemAction.h').read_text(encoding='utf-8-sig')
     timing = extract(item_header, 'bool ShouldReactionInterruptCastBeforeExecute(')
     fixture = fixture.replace('// PRODUCTION_ITEM_INTERRUPT_TIMING', timing)
-    for signature in ('static bool IsBossRuleSource(', 'static bool IsStunAction(',
+    for signature in ('static bool IsBossRuleSource(', 'static bool IsStunAction(', 'static bool IsFsmSupportAction(',
                       'static bool TankCollectionDispelDeferred(',
                       'static bool IsCombatMaintenanceRoot(',
                       'bool ai::dpsfsm::TickBossStrategyActions(',

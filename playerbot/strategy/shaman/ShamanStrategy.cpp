@@ -45,9 +45,6 @@ void ShamanStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "low health",
         NextAction::array(0, new NextAction("healing wave", ACTION_MEDIUM_HEAL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "purge",
-        NextAction::array(0, new NextAction("purge", ACTION_DISPEL), NULL)));
 }
 
 void ShamanStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -185,9 +182,6 @@ void ShamanCcStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     CcStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "earth shock interrupt",
-        NextAction::array(0, new NextAction("earth shock", ACTION_INTERRUPT + 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "wind shear",
@@ -237,21 +231,9 @@ void ShamanCureStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     CureStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "cure disease",
-        NextAction::array(0, new NextAction("cure disease", ACTION_DISPEL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "party member cure disease",
-        NextAction::array(0, new NextAction("cure disease on party", ACTION_DISPEL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "cure poison",
-        NextAction::array(0, new NextAction("cure poison", ACTION_DISPEL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "party member cure poison",
-        NextAction::array(0, new NextAction("cure poison on party", ACTION_DISPEL), NULL)));
 }
 
 void ShamanCureStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -525,9 +507,6 @@ void ShamanStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "party member low health",
         NextAction::array(0, new NextAction("healing wave on party", ACTION_LIGHT_HEAL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "purge",
-        NextAction::array(0, new NextAction("purge", ACTION_DISPEL), NULL)));
 }
 
 void ShamanStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -669,9 +648,6 @@ void ShamanCcStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     CcStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "earth shock interrupt",
-        NextAction::array(0, new NextAction("earth shock", ACTION_INTERRUPT + 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "wind shear",
@@ -721,21 +697,9 @@ void ShamanCureStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     CureStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "cure disease",
-        NextAction::array(0, new NextAction("cure disease", ACTION_DISPEL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "party member cure disease",
-        NextAction::array(0, new NextAction("cure disease on party", ACTION_DISPEL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "cure poison",
-        NextAction::array(0, new NextAction("cure poison", ACTION_DISPEL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "party member cure poison",
-        NextAction::array(0, new NextAction("cure poison on party", ACTION_DISPEL), NULL)));
 }
 
 void ShamanCureStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -1013,9 +977,6 @@ void ShamanStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "party member low health",
         NextAction::array(0, new NextAction("healing wave on party", ACTION_LIGHT_HEAL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "purge",
-        NextAction::array(0, new NextAction("purge", ACTION_DISPEL), NULL)));
 
     if (sRandomPlayerbotMgr.IsRandomBot(ai->GetBot()))
     {
@@ -1175,9 +1136,6 @@ void ShamanCcStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     CcStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "earth shock interrupt",
-        NextAction::array(0, new NextAction("earth shock", ACTION_INTERRUPT + 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "wind shear",
@@ -1227,45 +1185,15 @@ void ShamanCureStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     CureStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "cure disease",
-        NextAction::array(0, new NextAction("cure disease", ACTION_DISPEL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "party member cure disease",
-        NextAction::array(0, new NextAction("cure disease on party", ACTION_DISPEL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "cleanse spirit poison",
-        NextAction::array(0, new NextAction("cleanse spirit", ACTION_DISPEL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "cleanse spirit disease",
-        NextAction::array(0, new NextAction("cleanse spirit", ACTION_DISPEL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "cleanse spirit curse",
-        NextAction::array(0, new NextAction("cleanse spirit", ACTION_DISPEL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "party member cleanse spirit poison",
-        NextAction::array(0, new NextAction("cleanse spirit poison on party", ACTION_DISPEL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "party member cleanse spirit disease",
-        NextAction::array(0, new NextAction("cleanse spirit disease on party", ACTION_DISPEL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "party member cleanse spirit curse",
-        NextAction::array(0, new NextAction("cleanse spirit curse on party", ACTION_DISPEL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "cure poison",
-        NextAction::array(0, new NextAction("cure poison", ACTION_DISPEL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "party member cure poison",
-        NextAction::array(0, new NextAction("cure poison on party", ACTION_DISPEL), NULL)));
 }
 
 void ShamanCureStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)

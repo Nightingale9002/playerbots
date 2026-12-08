@@ -371,13 +371,7 @@ void MageCcStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "enemy ten yards",
         NextAction::array(0, new NextAction("frost nova", ACTION_EMERGENCY), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "counterspell on enemy healer",
-        NextAction::array(0, new NextAction("counterspell on enemy healer", ACTION_INTERRUPT + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "counterspell",
-        NextAction::array(0, new NextAction("counterspell", ACTION_INTERRUPT + 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "polymorph",
@@ -427,13 +421,7 @@ void MageCureStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     CureStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "remove curse",
-        NextAction::array(0, new NextAction("remove curse", ACTION_DISPEL + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "remove curse on party",
-        NextAction::array(0, new NextAction("remove curse on party", ACTION_DISPEL), NULL)));
 }
 
 void MageCureStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -494,9 +482,6 @@ void MageStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "blink",
         NextAction::array(0, new NextAction("blink", ACTION_EMERGENCY), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "spellsteal",
-        NextAction::array(0, new NextAction("spellsteal", ACTION_INTERRUPT), NULL)));
 
 
     triggers.push_back(new TriggerNode(
@@ -774,13 +759,7 @@ void MageCcStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "enemy ten yards",
         NextAction::array(0, new NextAction("frost nova", ACTION_EMERGENCY), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "counterspell on enemy healer",
-        NextAction::array(0, new NextAction("counterspell on enemy healer", ACTION_INTERRUPT + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "counterspell",
-        NextAction::array(0, new NextAction("counterspell", ACTION_INTERRUPT + 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "polymorph",
@@ -830,13 +809,7 @@ void MageCureStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     CureStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "remove curse",
-        NextAction::array(0, new NextAction("remove curse", ACTION_DISPEL + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "remove curse on party",
-        NextAction::array(0, new NextAction("remove curse on party", ACTION_DISPEL), NULL)));
 }
 
 void MageCureStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -897,9 +870,6 @@ void MageStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "blink",
         NextAction::array(0, new NextAction("blink", ACTION_EMERGENCY), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "spellsteal",
-        NextAction::array(0, new NextAction("spellsteal", ACTION_INTERRUPT), NULL)));
 
 
     triggers.push_back(new TriggerNode(
@@ -1189,13 +1159,7 @@ void MageCcStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "enemy ten yards",
         NextAction::array(0, new NextAction("frost nova", ACTION_EMERGENCY), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "counterspell on enemy healer",
-        NextAction::array(0, new NextAction("counterspell on enemy healer", ACTION_INTERRUPT + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "counterspell",
-        NextAction::array(0, new NextAction("counterspell", ACTION_INTERRUPT + 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "polymorph",
@@ -1245,13 +1209,7 @@ void MageCureStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     CureStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "remove curse",
-        NextAction::array(0, new NextAction("remove curse", ACTION_DISPEL + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "remove curse on party",
-        NextAction::array(0, new NextAction("remove curse on party", ACTION_DISPEL), NULL)));
 }
 
 void MageCureStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)

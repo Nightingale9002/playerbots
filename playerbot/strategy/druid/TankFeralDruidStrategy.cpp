@@ -91,9 +91,6 @@ void TankFeralDruidStrategy::InitDeadTriggers(std::list<TriggerNode*>& triggers)
 
 void TankFeralDruidPveStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
-    triggers.push_back(new TriggerNode(
-        "rebirth",
-        NextAction::array(0, new NextAction("rebirth", ACTION_DISPEL - 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "critical health",
@@ -132,9 +129,6 @@ void TankFeralDruidPveStrategy::InitDeadTriggers(std::list<TriggerNode*>& trigge
 
 void TankFeralDruidPvpStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
-    triggers.push_back(new TriggerNode(
-        "rebirth",
-        NextAction::array(0, new NextAction("rebirth", ACTION_DISPEL - 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "critical health",
@@ -359,13 +353,7 @@ void TankFeralDruidCcStrategy::InitCombatTriggers(std::list<TriggerNode*>& trigg
 {
     DruidCcStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "bash",
-        NextAction::array(0, new NextAction("bash", ACTION_INTERRUPT), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "bash on enemy healer",
-        NextAction::array(0, new NextAction("bash on enemy healer", ACTION_INTERRUPT), NULL)));
 }
 
 void TankFeralDruidCcStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -525,9 +513,6 @@ void TankFeralDruidPveStrategy::InitCombatTriggers(std::list<TriggerNode*>& trig
     TankFeralDruidStrategy::InitCombatTriggers(triggers);
     DruidPveStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "rebirth",
-        NextAction::array(0, new NextAction("rebirth", ACTION_DISPEL - 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "critical health",
@@ -566,9 +551,6 @@ void TankFeralDruidPvpStrategy::InitCombatTriggers(std::list<TriggerNode*>& trig
     TankFeralDruidStrategy::InitCombatTriggers(triggers);
     DruidPvpStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "rebirth",
-        NextAction::array(0, new NextAction("rebirth", ACTION_DISPEL - 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "critical health",
@@ -786,13 +768,7 @@ void TankFeralDruidCcStrategy::InitCombatTriggers(std::list<TriggerNode*>& trigg
 {
     DruidCcStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "bash",
-        NextAction::array(0, new NextAction("bash", ACTION_INTERRUPT), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "bash on enemy healer",
-        NextAction::array(0, new NextAction("bash on enemy healer", ACTION_INTERRUPT), NULL)));
 }
 
 void TankFeralDruidCcStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -952,9 +928,6 @@ void TankFeralDruidPveStrategy::InitCombatTriggers(std::list<TriggerNode*>& trig
     TankFeralDruidStrategy::InitCombatTriggers(triggers);
     DruidPveStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "rebirth",
-        NextAction::array(0, new NextAction("rebirth", ACTION_DISPEL - 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "critical health",
@@ -993,9 +966,6 @@ void TankFeralDruidPvpStrategy::InitCombatTriggers(std::list<TriggerNode*>& trig
     TankFeralDruidStrategy::InitCombatTriggers(triggers);
     DruidPvpStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "rebirth",
-        NextAction::array(0, new NextAction("rebirth", ACTION_DISPEL - 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "critical health",
@@ -1213,13 +1183,7 @@ void TankFeralDruidCcStrategy::InitCombatTriggers(std::list<TriggerNode*>& trigg
 {
     DruidCcStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "bash",
-        NextAction::array(0, new NextAction("bash", ACTION_INTERRUPT), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "bash on enemy healer",
-        NextAction::array(0, new NextAction("bash on enemy healer", ACTION_INTERRUPT), NULL)));
 }
 
 void TankFeralDruidCcStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)

@@ -306,17 +306,8 @@ void RogueCcStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     CcStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "kick on enemy healer",
-        NextAction::array(0, new NextAction("kick on enemy healer", ACTION_INTERRUPT + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "kick",
-        NextAction::array(0, new NextAction("kick", ACTION_INTERRUPT + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "kidney shot interrupt",
-        NextAction::array(0, new NextAction("kidney shot", ACTION_INTERRUPT), NULL)));
 
     triggers.push_back(new TriggerNode(
         "sap",
@@ -748,17 +739,8 @@ void RogueCcStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     CcStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "kick on enemy healer",
-        NextAction::array(0, new NextAction("kick on enemy healer", ACTION_INTERRUPT + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "kick",
-        NextAction::array(0, new NextAction("kick", ACTION_INTERRUPT + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "kidney shot interrupt",
-        NextAction::array(0, new NextAction("kidney shot", ACTION_INTERRUPT), NULL)));
 
     triggers.push_back(new TriggerNode(
         "sap",
@@ -1188,17 +1170,8 @@ void RogueCcStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     CcStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "kick on enemy healer",
-        NextAction::array(0, new NextAction("kick on enemy healer", ACTION_INTERRUPT + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "kick",
-        NextAction::array(0, new NextAction("kick", ACTION_INTERRUPT + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "kidney shot interrupt",
-        NextAction::array(0, new NextAction("kidney shot", ACTION_INTERRUPT), NULL)));
 
     triggers.push_back(new TriggerNode(
         "sap",

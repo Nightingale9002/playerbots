@@ -20,10 +20,12 @@ using uint32 = uint32_t;
 constexpr unsigned MAX_EFFECT_INDEX = 3;
 enum { SPELL_EFFECT_INTERRUPT_CAST = 1, SPELL_EFFECT_DISPEL, SPELL_EFFECT_DISPEL_MECHANIC,
     SPELL_EFFECT_STEAL_BENEFICIAL_BUFF, SPELL_EFFECT_APPLY_AURA, SPELL_AURA_MOD_STUN,
-    SPELL_AURA_MOD_ROOT, SPELL_AURA_MOD_FEAR, SPELL_AURA_MOD_CONFUSE, SPELL_AURA_MOD_SILENCE };
+    SPELL_AURA_MOD_ROOT, SPELL_AURA_MOD_FEAR, SPELL_AURA_MOD_CONFUSE, SPELL_AURA_MOD_SILENCE,
+    SPELL_AURA_MOD_PACIFY_SILENCE, SPELL_EFFECT_RESURRECT, SPELL_EFFECT_RESURRECT_NEW };
 enum SpellCastResult { SPELL_CAST_OK, SPELL_FAILED_SPELL_IN_PROGRESS };
 enum class BotState { BOT_STATE_COMBAT, BOT_STATE_NON_COMBAT };
-constexpr float ACTION_EMERGENCY = 90, ACTION_PASSTROUGH = 1000, ACTION_CRITICAL_HEAL = 80;
+// PRODUCTION_ENUMS
+// PRODUCTION_SUPPORT_RULES
 constexpr unsigned IN_MILLISECONDS = 1000;
 enum class MovementOwner { Reaction };
 struct MotionMaster { struct MovementScope { MovementScope(MotionMaster&, MovementOwner) {} }; };
@@ -48,6 +50,9 @@ struct Unit {
     uint32 GetMapId() const { return 1; }
 };
 struct Player : Unit {
+    unsigned playerClass = 0;
+    bool healer = false;
+    unsigned getClass() const { return playerClass; }
     bool combat = true;
     bool IsInCombat() const { return combat; }
     bool world = true, alive = true, casting = false, collecting = false, taxi = false, teleport = false;
@@ -116,6 +121,7 @@ struct CastSpellAction : Action {
     uint32 id = 1;
     uint32 GetSpellID() const { return id; }
 };
+struct CastCasterFormAction : CastSpellAction { using CastSpellAction::CastSpellAction; };
 struct UseAction : Action {
     using Action::Action;
     // PRODUCTION_ITEM_INTERRUPT_TIMING
@@ -358,6 +364,7 @@ struct ReactionEngine : Engine {
 };
 class PlayerbotAI {
 public:
+    static bool IsHeal(Player* bot) { return bot->healer; }
     Player bot;
     Engine* engines[1]{};
     ReactionEngine* reactionEngine = nullptr;
@@ -445,6 +452,11 @@ struct Fixture {
         return *result;
     }
     bool boss() { return dpsfsm::TickBossStrategyActions(&ai); }
+    Trigger& fsmCondition(std::string name, std::string action) {
+        Trigger& trigger = rule(std::move(name), std::move(action));
+        delete engine.triggers.back(); engine.triggers.pop_back();
+        return trigger;
+    }
     bool support() { return dpsfsm::TickStrategyActions(&ai); }
     bool tick() { return boss() || support(); }
     template<class T = Trigger>
@@ -462,8 +474,82 @@ struct Fixture {
 };
 
 unsigned checks = 0;
-void expect(bool condition) { ++checks; assert(condition); }
+void expectAt(bool condition, unsigned line) {
+    ++checks;
+    if (!condition) { std::cerr << "failed at fixture line " << line << '\n'; std::abort(); }
+}
+#define expect(condition) expectAt((condition), __LINE__)
 int main() {
+    // No Strategy registrations are needed for any FSM-owned dispel/rebirth.
+    for (auto const& rule : dpsfsm::detail::SupportRules) {
+        Fixture f; f.ai.bot.playerClass = rule.playerClass;
+        auto& action = f.action<CastSpellAction>(rule.action);
+        sSpellTemplate.entries[1].Effect[0] = rule.resurrection ? SPELL_EFFECT_RESURRECT : SPELL_EFFECT_DISPEL;
+        auto& trigger = f.fsmCondition(rule.trigger, rule.action);
+        expect(f.engine.triggers.empty()); expect(f.support());
+        expect(action.executed == 1 && trigger.checked == 1 && trigger.reset == 1);
+        expect(f.engine.lastRelevance == rule.relevance);
+    }
+    { Fixture f; f.ai.bot.playerClass = CLASS_MAGE;
+      auto& action = f.action<CastSpellAction>("remove curse");
+      sSpellTemplate.entries[1].Effect[0] = SPELL_EFFECT_DISPEL;
+      auto& trigger = f.fsmCondition("remove curse", "remove curse");
+      f.ai.bot.healer = true; expect(!f.support()); expect(trigger.checked == 0);
+      f.ai.bot.healer = false; dpsfsm::emergency = true;
+      expect(!f.support()); expect(action.executed == 0 && trigger.checked == 0); }
+    { Fixture f; f.ai.bot.playerClass = CLASS_DRUID; f.ai.bot.healer = true;
+      auto& action = f.action<CastSpellAction>("rebirth");
+      sSpellTemplate.entries[1].Effect[0] = SPELL_EFFECT_RESURRECT;
+      f.fsmCondition("rebirth", "rebirth");
+      dpsfsm::emergency = true; expect(!f.support()); expect(action.executed == 0);
+      dpsfsm::emergency = false; expect(f.support()); expect(action.executed == 1); }
+    { Fixture f; f.ai.bot.playerClass = CLASS_MAGE;
+      auto& curse = f.action<CastSpellAction>("remove curse");
+      sSpellTemplate.entries[1].Effect[0] = SPELL_EFFECT_DISPEL;
+      f.fsmCondition("remove curse", "remove curse");
+      auto& mechanic = f.action("mechanic", false);
+      f.rule("mechanic", "mechanic", 1, "custom::boss_test");
+      expect(f.tick()); expect(mechanic.executed == 1 && curse.executed == 0); }
+    { Fixture f; f.ai.bot.playerClass = CLASS_MAGE;
+      auto& action = f.action<CastSpellAction>("remove curse");
+      sSpellTemplate.entries[1].Effect[0] = SPELL_EFFECT_DISPEL;
+      auto& trigger = f.fsmCondition("remove curse", "remove curse");
+      action.overrideTrue = true; action.before = false;
+      expect(!f.support()); expect(action.executed == 0 && trigger.reset == 0 && trigger.window == 7);
+      action.before = true; action.overrideFalse = true;
+      expect(f.support()); expect(action.executed == 1 && trigger.reset == 1); }
+    for (int effect : {SPELL_EFFECT_INTERRUPT_CAST, SPELL_EFFECT_DISPEL, SPELL_EFFECT_RESURRECT,
+                      SPELL_EFFECT_APPLY_AURA}) {
+      Fixture f; auto& action = f.action<CastSpellAction>("legacy support");
+      sSpellTemplate.entries[1].Effect[0] = effect;
+      sSpellTemplate.entries[1].EffectApplyAuraName[0] = SPELL_AURA_MOD_STUN;
+      auto& trigger = f.rule("legacy", "legacy support", 10000);
+      expect(!f.support()); expect(action.executed == 0 && trigger.checked == 0); }
+    { Fixture f; auto& action = f.action<CastSpellAction>("escape artist");
+      sSpellTemplate.entries[1].Effect[0] = SPELL_EFFECT_DISPEL_MECHANIC;
+      auto& trigger = f.rule("rooted", "escape artist", 71);
+      expect(f.support()); expect(action.executed == 1 && trigger.checked == 1); }
+    { Fixture f; f.ai.bot.playerClass = CLASS_DRUID;
+      auto& root = f.action<CastSpellAction>("rebirth"); root.possible = false;
+      sSpellTemplate.entries[1].Effect[0] = SPELL_EFFECT_RESURRECT;
+      auto& form = f.action<CastCasterFormAction>("restoration caster form", false); form.id = 2;
+      f.engine.definitions["rebirth"] = {"rebirth", {"restoration caster form"}, {}};
+      f.fsmCondition("rebirth", "rebirth");
+      expect(f.support()); expect(form.executed == 1 && root.executed == 0);
+      f.ai.tank = true; expect(!f.support()); expect(form.executed == 1); }
+    { Fixture f; f.ai.bot.playerClass = CLASS_PALADIN; f.ai.bot.collecting = true;
+      auto& action = f.action<CastSpellAction>("cleanse magic"); f.first.friendly = true;
+      sSpellTemplate.entries[1].Effect[0] = SPELL_EFFECT_DISPEL;
+      f.fsmCondition("cleanse cure magic", "cleanse magic");
+      expect(!f.support()); expect(action.executed == 0); }
+    for (int aura : std::vector<int>{0, SPELL_AURA_MOD_ROOT, SPELL_AURA_MOD_STUN, SPELL_AURA_MOD_FEAR,
+                     SPELL_AURA_MOD_CONFUSE, SPELL_AURA_MOD_SILENCE}) {
+      Fixture f; f.ai.bot.playerClass = CLASS_PALADIN; f.ai.bot.collecting = true;
+      auto& action = f.action<CastSpellAction>("cleanse magic"); f.first.friendly = true;
+      if (aura) f.first.auras.insert(aura); else f.first.hp = 10;
+      sSpellTemplate.entries[1].Effect[0] = SPELL_EFFECT_DISPEL;
+      f.fsmCondition("cleanse cure magic", "cleanse magic");
+      expect(f.support()); expect(action.executed == 1); }
     // Irrelevant combat registrations must be rejected before looking up an
     // action or consuming its trigger window in the autonomous reaction pass.
     { Fixture f; f.action("ordinary damage", false);
@@ -531,7 +617,8 @@ int main() {
     { Fixture f; auto& action = f.action<CastSpellAction>("support"); f.rule("support", "support"); f.ai.bot.casting = true;
       expect(!f.tick()); expect(action.executed == 0); expect(f.ai.bot.interrupts == 0); }
     { Fixture f; auto& action = f.action<CastSpellAction>("interrupt"); action.target->interruptible = true;
-      sSpellTemplate.entries[1].Effect[0] = SPELL_EFFECT_INTERRUPT_CAST; f.rule("interrupt", "interrupt"); f.ai.bot.casting = true;
+      sSpellTemplate.entries[1].Effect[0] = SPELL_EFFECT_INTERRUPT_CAST;
+      f.rule("interrupt", "interrupt", 100, "custom::boss_test"); f.ai.bot.casting = true;
       expect(f.tick()); expect(action.executed == 1); expect(f.ai.bot.interrupts == 1); }
     { Fixture f; auto& action = f.action<CastSpellAction>("purge"); sSpellTemplate.entries[1].Effect[0] = SPELL_EFFECT_DISPEL;
       f.rule("purge", "purge"); dpsfsm::emergency = true; expect(!f.tick()); expect(action.executed == 0); }

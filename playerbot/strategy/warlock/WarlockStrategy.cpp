@@ -308,13 +308,7 @@ void WarlockCcStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     CcStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "spell lock on enemy healer",
-        NextAction::array(0, new NextAction("spell lock on enemy healer", ACTION_INTERRUPT + 7), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "spell lock",
-        NextAction::array(0, new NextAction("spell lock", ACTION_INTERRUPT + 6), NULL)));
 
     triggers.push_back(new TriggerNode(
         "death coil interrupt",
@@ -739,13 +733,7 @@ void WarlockCcStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     CcStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "spell lock on enemy healer",
-        NextAction::array(0, new NextAction("spell lock on enemy healer", ACTION_INTERRUPT + 7), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "spell lock",
-        NextAction::array(0, new NextAction("spell lock", ACTION_INTERRUPT + 6), NULL)));
 
     triggers.push_back(new TriggerNode(
         "death coil interrupt",
@@ -1172,13 +1160,7 @@ void WarlockCcStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     CcStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "spell lock on enemy healer",
-        NextAction::array(0, new NextAction("spell lock on enemy healer", ACTION_INTERRUPT + 7), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "spell lock",
-        NextAction::array(0, new NextAction("spell lock", ACTION_INTERRUPT + 6), NULL)));
 
     triggers.push_back(new TriggerNode(
         "death coil interrupt",
