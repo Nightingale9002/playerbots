@@ -176,7 +176,8 @@ def main():
     layers = '\n'.join(take(source, fsm, marker) + (';' if 'enum class' in marker else '') for marker in [
         '    static bool TryRotationAoe(', '    static bool TryThreatAllowedAoe(',
         '    static Unit* SelectSingleDamageTarget(', '    static bool SelectSingleDamageLayer(',
-        '    static bool TickCrowdControl(', '    enum class DamageLayerResult', '    static DamageLayerResult TryDamageLayers('])
+        '    static bool TickCrowdControl(', '    static bool TickControlLayer(PlayerbotAI* ai, BotMem* m)\n    {',
+        '    enum class DamageLayerResult', '    static DamageLayerResult TryDamageLayers('])
     ranking = read_take('playerbot/strategy/values/LeastHpTargetValue.h', '    class FindDpsThreatTargetStrategy') + ';'
     fixture = fixture.replace('// ACTUAL_RANKING', ranking).replace('// ACTUAL_CASTS_AND_GUARDS', admission + casts).replace('// ACTUAL_LAYERS', layers)
     extra = r'''

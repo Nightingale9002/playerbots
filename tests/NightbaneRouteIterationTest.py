@@ -77,12 +77,15 @@ bool GroundMelee(Player*,Fight const&){return melee;}
 void Trace(Player*,Fight const&){}
 bool Air(Fight const& f){return f.phase==Phase::Air;}
 bool SpreadAfterBones(Player*,Fight const&){return false;}
+float workMinimum=-100;
+struct SkeletonWork {float minimum=-100;bool Allows(G3D::Vector3 const& p)const{return p.x>=minimum;}};
+SkeletonWork SkeletonWorkingPosition(Player*,Fight const&){return {workMinimum};}
 bool pointAllowed=true;bool PointAllowed(Player*,Fight const&,G3D::Vector3,char const** = nullptr,bool=false,void const* = nullptr,float=0.0f){return pointAllowed;}
 bool RouteAllowed(Player*,Movement::PointsArray const&){return true;}
 std::vector<float> attempts;float successful=5;bool deferred=false;unsigned selections=0;
 bool MakeSlot(Player*,Fight const&,partypos::Slot& slot,RejectedPoints const* rejected){
  assert(++selections<10); // A missing rejection feedback must terminate this regression.
- for(float x:{2.f,5.f,8.f})if(!rejected->count({x,0.f})){slot.x=x;return true;}
+ for(float x:{2.f,5.f,8.f})if(x>=workMinimum&&!rejected->count({x,0.f})){slot.x=x;return true;}
  return false;
 }
 namespace encounterposition {
@@ -94,7 +97,7 @@ bool MoveToPoint(Player* bot,spread::Point goal,std::function<bool(Movement::Poi
   return moved;
 }
 }
-'''+extract(source,'bool RetreatingVictim(')+extract(source,'bool CanHoldGround(')+tick+r'''
+'''+extract(source,'bool RetreatingVictim(')+extract(source,'bool CanHoldGround(').replace('SkeletonWork const& work)', 'SkeletonWork const& work={})')+tick+r'''
 // Unrelated encounter providers are inert; exercise the real dispatcher entry.
 namespace nightbane {bool Tick(PlayerbotAI* ai,bool& moving,bool* hold){return ::Tick(ai,moving,hold);}}
 namespace spread {
@@ -119,7 +122,7 @@ MovementOwner MechanicMovementOwner(Player*){return MovementOwner::BossMechanic;
 struct Result{bool ownsPosition=false,allowsSupport=false,consumesTick=false,movementHandled=false;};
 '''+extract(positioning,'inline Result TickMechanic(')+r'''
 int main(){Player bot,boss;bot.x=18;PlayerbotAI ai{&bot};fight.boss=&boss;bool moving=false;
- auto reset=[&](){++group.id;attempts.clear();selections=0;successful=5;deferred=false;ai.movable=true;bot.casting=false;bot.motion.holds=bot.stops=0;bot.motion.ownership.Reset();bot.motion.controlled=false;collect=false;safe=true;melee=false;boss.combat=false;pointAllowed=true;bot.reachable=true;fight.main=nullptr;fight.phase=Phase::Ground;};
+ auto reset=[&](){++group.id;attempts.clear();selections=0;successful=5;deferred=false;ai.movable=true;bot.x=18;bot.casting=false;bot.motion.holds=bot.stops=0;bot.motion.ownership.Reset();bot.motion.controlled=false;collect=false;safe=true;melee=false;boss.combat=false;pointAllowed=true;bot.reachable=true;fight.main=nullptr;fight.phase=Phase::Ground;workMinimum=-100;};
  assert(Tick(&ai,moving,nullptr)&&moving);assert((attempts==std::vector<float>{2,5}));
  reset();successful=8;assert(Tick(&ai,moving,nullptr)&&moving);assert((attempts==std::vector<float>{2,5,8}));
  reset();successful=-1;assert(Tick(&ai,moving,nullptr)&&!moving);assert(attempts.size()==3&&selections==4);
@@ -134,6 +137,24 @@ int main(){Player bot,boss;bot.x=18;PlayerbotAI ai{&bot};fight.boss=&boss;bool m
  reset();boss.combat=true;melee=true;bot.reachable=false;assert(!CanHoldGround(&bot,fight));
  reset();boss.combat=true;fight.main=&bot;assert(!CanHoldGround(&bot,fight));
  reset();boss.combat=true;fight.phase=Phase::Landing;assert(!CanHoldGround(&bot,fight));
+ // Isolate the current-position damage gate: this point passes the boss's
+ // 12-yard melee exclusion, ground phase, hazard and ordinary admission gates.
+ // No remembered goal exists in this fresh group, and no offered seat fits.
+ reset();boss.combat=true;workMinimum=20;
+ assert(bot.x>bot.GetCombinedCombatReach(&boss,true)+Geometry::MeleeMargin);
+ assert(safe&&pointAllowed&&!melee&&fight.main!=&bot&&fight.phase==Phase::Ground);
+ assert(!CanHoldGround(&bot,fight,SkeletonWorkingPosition(&bot,fight)));
+ assert(Tick(&ai,moving,nullptr)&&!moving);
+ assert(bot.motion.holds==0&&selections==1&&attempts.empty());
+ // With the same world facts, restoring only the damage interval admits hold.
+ workMinimum=17;
+ assert(CanHoldGround(&bot,fight,SkeletonWorkingPosition(&bot,fight)));
+ assert(Tick(&ai,moving,nullptr)&&!moving);
+ assert(bot.motion.holds==1&&selections==1&&attempts.empty());
+  // A moved skeleton invalidates both the current hold and the remembered goal.
+  reset();boss.combat=true;safe=false;assert(Tick(&ai,moving,nullptr)&&moving);
+  safe=true;bot.x=5;workMinimum=6;successful=8;attempts.clear();selections=0;
+  assert(Tick(&ai,moving,nullptr)&&moving);assert((attempts==std::vector<float>{8}));
  // A failed route belongs to this member and expires exactly five seconds later.
  reset();WorldTimer::now=10000;successful=-1;assert(Tick(&ai,moving,nullptr)&&!moving);assert(attempts.size()==3);
  WorldTimer::now=14999;selections=0;successful=2;
@@ -181,6 +202,8 @@ for name, body in {
     'negative_lower_owner': code.replace(tick, tick.replace('MovementOwner::BossMechanic','MovementOwner::Mechanic')),
     'negative_outer_gate': code.replace('bool nightbaneMoving = false;', 'MotionMaster::MovementScope oldGate(*bot->GetMotionMaster(),MovementOwner::Mechanic); if(!bot->GetMotionMaster()->CanChangeMovement())return result; bool nightbaneMoving = false;'),
     'negative_no_collection_release': code.replace('bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::BossMechanic);','(void)0;'),
+    'negative_stale_damage_goal': code.replace('&& working.Allows({retry->goal.x,retry->goal.y,retry->goal.z})',''),
+    'negative_stale_damage_hold': code.replace('if (!work.Allows({bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()})) return false;',''),
 }.items():
     assert name == 'production' or body != code
     cpp, binary = out/(name+'.cpp'), out/name

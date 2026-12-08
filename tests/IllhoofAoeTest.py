@@ -51,6 +51,15 @@ int main(){
  {Fixture f;pack(f,2);f.bot.cls=CLASS_WARLOCK;
   check(TryDamageLayers(&f.ai,&f.mem,true)==DamageLayerResult::Single
    &&!count("native",600)&&!count("native",601),"fresh two-target seed pack stays single");}
+ {Fixture f;pack(f,3);f.bot.cls=CLASS_WARLOCK;f.s.entry=17261;nightbane::active=true;
+  check(TryDamageLayers(&f.ai,&f.mem,true)==DamageLayerResult::Acted
+   &&nativeTargets(600)==std::vector<ObjectGuid>{20}&&f.mem.aoeLayerChecked,
+   "native Nightbane skeleton forced focus reaches the shared three-target AOE layer");
+  check(f.bot.victim==&f.s&&!count("cc-select")&&!count("single-scan"),
+   "Nightbane AOE keeps assigned skeleton focus and encounter control ownership");
+  f.next();nightbane::active=false;
+  check(TryDamageLayers(&f.ai,&f.mem,true)==DamageLayerResult::Single&&!count("aoe-scan"),
+   "matching skeleton entry without an active Nightbane cannot borrow the exception");}
  {Fixture f;pack(f,3);f.bot.cls=CLASS_WARLOCK;f.a.nativeBySpell[600]=SPELL_FAILED_BAD_TARGETS;
   check(TryDamageLayers(&f.ai,&f.mem,true)==DamageLayerResult::Acted
    &&nativeTargets(600)==std::vector<ObjectGuid>({20,21})&&!count("native",601),
@@ -125,7 +134,8 @@ def generate(module, source, policy):
            'void* ActiveInstance(Player*){return active?reinterpret_cast<void*>(1):nullptr;}'
            'bool IsHatcher(Unit*){return false;}'
            'struct Tanks{Player* main;Player* adds;};Tanks AssignTanks(Player* bot){return {bot,nullptr};}}'
-           '\nbool JanalaiDamageReady(Player*,Unit*){return true;}')
+           '\nbool JanalaiDamageReady(Player*,Unit*){return true;}'
+           '\nbool JanalaiAoeReady(Player*){return true;}')
     change('bool TryEncounterAddAoe(PlayerbotAI*,BotMem*,Snapshot& s){event("encounter-aoe",s.target);return encounterAoe;}',
            'static bool TryEncounterAddAoe(PlayerbotAI*,BotMem*,Snapshot&);')
     change('bool CastWarlockPackSeed(PlayerbotAI*,BotMem*,Snapshot&){return false;}',
@@ -135,11 +145,13 @@ def generate(module, source, policy):
            '\nstatic bool TryAreaRotation(PlayerbotAI*,BotMem*,Snapshot&,Unit* target){event("special-area",target);return encounterAoe;}')
     casts = '\n'.join(take(source, fsm, marker) for marker in [
         '    bool CastChecked(', '    bool TryCast(', '    bool TryCastAt(', '    bool CastIdAt(',
-        '    int AoeCount10(', '    int AoeCount30(', '    bool WarlockMultiCorruption(', '    bool ShadowMultiDot('])
+        '    int AoeCount10(', '    int AoeCount30(', '    size_t GauntletAoeCount(',
+        '    bool WarlockMultiCorruption(', '    bool ShadowMultiDot('])
     layers = '\n'.join(take(source, fsm, marker) + (';' if 'enum class' in marker else '') for marker in [
         '    static bool TryEncounterAddAoe(', '    static bool TryRotationAoe(', '    static bool TryThreatAllowedAoe(',
         '    static Unit* SelectSingleDamageTarget(', '    static bool SelectSingleDamageLayer(',
-        '    static bool TickCrowdControl(', '    enum class DamageLayerResult', '    static DamageLayerResult TryDamageLayers('])
+        '    static bool TickCrowdControl(', '    static bool TickControlLayer(PlayerbotAI* ai, BotMem* m)\n    {',
+        '    enum class DamageLayerResult', '    static DamageLayerResult TryDamageLayers('])
     rank_path = 'playerbot/strategy/values/LeastHpTargetValue.h'
     ranking = take((module / rank_path).read_text(encoding='utf-8-sig'), rank_path,
                    '    class FindDpsThreatTargetStrategy') + ';'

@@ -596,6 +596,7 @@ namespace
         bool priorityControlsChecked = false;
         bool priorityProtectionChecked = false;
         bool mechanicPositionChecked = false;
+        bool aoeLayerChecked = false;
         ai::encounterposition::Result mechanicPosition;
         bool positionSlotAttempted = false;
         bool positionSlotOwned = false;
@@ -2377,8 +2378,7 @@ namespace
                 if (m->spec == Spec::Fire)   return big ? "flamestrike" : "blast wave";
                 return big ? "blizzard" : "frost nova";
             case CLASS_WARLOCK:
-                if (m->spec == Spec::Affliction) return big ? "seed of corruption" : "hellfire";
-                return big ? "rain of fire" : "hellfire";
+                return big ? "seed of corruption" : "hellfire";
             case CLASS_PRIEST:
                 return big ? "holy nova" : "holy nova";
             case CLASS_DRUID:
@@ -2421,14 +2421,15 @@ namespace
 
     // 这一发 AOE 是"落点技"（暴风雪/烈焰风暴/种子/飓风/乱射）还是"自身周围技"
     //   （奥爆/奉献/旋风/神圣新星/横扫）。前者圆心=当前击杀目标，后者圆心=bot 自己。
-    bool AoeUsesGroundTarget(PlayerbotAI* ai, Player* bot, BotMem* m, bool big)
+    bool AoeUsesTargetCenter(PlayerbotAI* ai, Player* bot, BotMem* m, bool big)
     {
         if (!ai) return false;
         char const* name = SpecAoeSpellName(bot, m, big);
         if (!name) return false;
         uint32 const id = SpellId(ai, bot, m, name, false);
         SpellEntry const* sp = sServerFacade.LookupSpellInfo(id);
-        return sp && (sp->Targets & TARGET_FLAG_DEST_LOCATION);
+        return sp && ((sp->Targets & TARGET_FLAG_DEST_LOCATION)
+            || sSpellMgr.GetFirstSpellInChain(sp->Id) == ai::dpsfsm::policy::kSeedLearnedSpell);
     }
 
     void BuildSnapshot(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* selectedTarget = nullptr)
@@ -2511,7 +2512,7 @@ namespace
             CountHostilesNear(ai, bot, 60.0f, &nearUnits, false);
             bool const engagedOnly = (TP(m, "aoe_require_engaged", 1.0) >= 1.0);
             Unit* const center10 = bot;
-            Unit* const center30 = (s.target && s.target->IsAlive() && AoeUsesGroundTarget(ai, bot, m, true))
+            Unit* const center30 = (s.target && s.target->IsAlive() && AoeUsesTargetCenter(ai, bot, m, true))
                 ? s.target : bot;
             float const radius10 = AoeRadiusForSpec(bot, m, false, 10.0f);
             float const radius30 = AoeRadiusForSpec(bot, m, true, 30.0f);
@@ -6855,21 +6856,10 @@ namespace ai
         return level;
     }
 
-    // [2026-10-31 站长口径] 冰法 Aoe 里**暴风雪已降级为可选**：只有
-    //   ① 怪不在近身 aoe_melee_range 内（远程场景），或
-    //   ② 被目标追着咬、且它身上还没有减速（chilled）—— 才值得用暴风雪（1 级，减速效果一样、蓝耗低）。
-    //   `aoe_blizzard=0` 可整体关掉。
-    bool AoeWantBlizzard(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    // Working distance belongs to positioning, not a silent spell-selection veto.
+    bool AoeWantBlizzard(PlayerbotAI* /*ai*/, BotMem* m, Snapshot& /*s*/)
     {
-        if (TP(m, "aoe_blizzard", 1.0) < 1.0 || s.dist < 15.0f)
-            return false;
-        if (s.dist > float(TP(m, "aoe_melee_range", 10.0)))
-            return true;
-        if (!s.target || s.target->GetVictim() != s.bot)
-            return false;
-        if (s.dist > float(TP(m, "aoe_slow_range", 15.0)))
-            return false;
-        return AuraStacks(ai, s.bot, m, "chilled", s.target) == 0;
+        return TP(m, "aoe_blizzard", 1.0) >= 1.0;
     }
 
     // Share the talent-modified primary range with CorrectOffensivePosition.
@@ -6944,6 +6934,8 @@ namespace ai
         return acted ? ai::dpsfsm::TickResult::Acted : ai::dpsfsm::TickResult::Decline;
     }
 
+    static auto TryRotationAoe(PlayerbotAI* ai, BotMem* m, Snapshot& s) -> bool;
+
     ai::dpsfsm::TickResult TickFrostFsm(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         State const st = EvalFrost(ai, m, s);
@@ -6988,41 +6980,15 @@ namespace ai
                 // [2026-10-31 站长口径] 群伤也不能让宠物闲着：掉队/换目标就重新下令（每 tick 检查，
                 //   10 秒一条 [DPSFSM-PET] 状态日志）
                 CommandPetAttack(s);
-                // 动作表：魔爆术 → 冰锥 → 暴风雪 → 冰枪/寒冰箭；AOE逐个走共享仇恨准入。
-                //   暴风雪用于远程群伤或减速；伤害用最高已学等级，低等级仅用于实际减速职责。
-                //   不把全程低级引导当作伤害循环。
-                bool const threatOpen = (threat == ThreatLevel::Open);
-                bool const inMelee = s.dist <= float(TP(m, "aoe_melee_range", 10.0));
-                bool const wantBlizzard = AoeWantBlizzard(ai, m, s);
-                uint32 const slowRank = uint32(TP(m, "aoe_slow_rank", 1.0) + 0.5);
-                bool const slowing = FrostNeedsAoeSlow(m, s);
-                uint32 const blizzardId = slowing
-                    ? SpellIdAtRank(ai, m, "blizzard", slowRank ? slowRank : 1)
-                    : SpellId(ai, s.bot, m, "blizzard", false);
-                if (!m->aoeLogDone)
+                // The class state and the damage layer use one AoE decision.
+                if (!m->aoeLayerChecked && ai->HasStrategy("aoe", BotState::BOT_STATE_COMBAT))
                 {
-                    m->aoeLogDone = true;
-                    sLog.outError("[DPSFSM-AOE] %s inmelee=%d threatOk=%d threat=%s blizzard rank=%u id=%u use=%d pack30=%d dist=%.1f",
-                        s.bot->GetName(), inMelee ? 1 : 0, threatOpen ? 1 : 0, ThreatLevelName(threat),
-                        slowing ? (slowRank ? slowRank : 1) : 0, blizzardId, wantBlizzard ? 1 : 0, s.pack30, s.dist);
-                }
-                // 主力：魔爆术（近身群伤，仇恨安全）
-                if (inMelee && TryCast(ai, m, s, "arcane explosion", nullptr))
-                    return ai::dpsfsm::TickResult::Acted;
-                // Each AOE candidate uses its own shared threat/remaining-HP admission.
-                if (inMelee && CastFirst(ai, m, s, { "cone of cold" }))
-                    return ai::dpsfsm::TickResult::Acted;
-                // Damage uses the highest learned Blizzard; rank 1 is reserved for actual slowing duty.
-                if (wantBlizzard && blizzardId
-                    && CastIdAt(ai, m, s, blizzardId, s.target->GetPositionX(),
-                        s.target->GetPositionY(), s.target->GetPositionZ(), s.target))
-                    return ai::dpsfsm::TickResult::Acted;
-                if (!slowing && wantBlizzard && ScanSpellbookByName(s.bot, "Improved Blizzard"))
-                {
-                    uint32 const low = SpellIdAtRank(ai, m, "blizzard", slowRank ? slowRank : 1);
-                    if (low && low != blizzardId && CastIdAt(ai, m, s, low,
-                        s.target->GetPositionX(), s.target->GetPositionY(), s.target->GetPositionZ(), s.target))
-                        return ai::dpsfsm::TickResult::Acted;
+                    m->aoeLayerChecked = true;
+                    bool const previousArea = s.aoeLayer;
+                    s.aoeLayer = true;
+                    bool const acted = TryRotationAoe(ai, m, s);
+                    s.aoeLayer = previousArea;
+                    if (acted) return ai::dpsfsm::TickResult::Acted;
                 }
                 if (threat == ThreatLevel::Wait) return HoldWait(m, "threat-wait");
                 if (s.moving && CastFirst(ai, m, s, { "ice lance" }))
@@ -7862,6 +7828,28 @@ namespace ai
         return WorldTimer::getMSTimeDiff(it->second, now ? now : 1) < 10000;
     }
 
+    DamageRange RangedDamageRange(Player* bot, Unit* target, bool area)
+    {
+        PlayerbotAI* ai = bot ? bot->GetPlayerbotAI() : nullptr;
+        if (!ai || !target || ai->IsMelee(bot) || PlayerbotAI::IsHeal(bot)
+            || PlayerbotAI::IsTank(bot)) return {};
+        BotMem* m = Mem(bot->GetGUIDLow());
+        if (m->spec == Spec::Unknown) m->spec = DetectSpec(ai);
+        char const* spellName = area ? SpecAoeSpellName(bot, m, true) : nullptr;
+        float maximum = 0.0f;
+        if (spellName)
+        {
+            SpellEntry const* spell = sServerFacade.LookupSpellInfo(SpellId(ai, bot, m, spellName, false));
+            bool const ground = spell && (spell->Targets & TARGET_FLAG_DEST_LOCATION);
+            ai->GetSpellRange(spellName, &maximum, nullptr, ground ? nullptr : target);
+        }
+        if (maximum <= 0.0f)
+            maximum = partypos::RangedRotationRange(bot, 30.0f) + bot->GetCombinedCombatReach(target, false);
+        float const keep = area || RangedOpeningWindow(bot, WorldTimer::getMSTime()) ? 15.0f : 8.0f;
+        float const minimum = keep + bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius();
+        return {std::min(minimum, std::max(0.0f, maximum - 1.0f)), maximum};
+    }
+
     bool MoveIntoAttackRange(PlayerbotAI* ai, BotMem* m, Player* bot, Unit* target,
         float minimum, float maximum)
     {
@@ -7926,7 +7914,7 @@ namespace ai
         return false;
     }
 
-    bool CorrectOffensivePosition(PlayerbotAI* ai, BotMem* m, Player* bot, Unit* target)
+    bool CorrectOffensivePosition(PlayerbotAI* ai, BotMem* m, Player* bot, Unit* target, bool area = false)
     {
         MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Combat);
         if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
@@ -7954,26 +7942,10 @@ namespace ai
         float maximum = bot->GetCombinedCombatReach(target, true);
         if (!melee)
         {
-            float const range = bot->getClass() == CLASS_MAGE ? MageCastRange(ai, m)
-                : partypos::RangedRotationRange(bot, 0.0f);
-            if (range <= 0.0f) return false;
-            maximum = range + bot->GetCombatReach() + target->GetCombatReach();
-
-            if (bot->getClass() == CLASS_MAGE && m->spec == Spec::Frost && !KargathSingleTarget(bot)
-                && TP(m, "aoe_blizzard", 1.0) >= 1.0
-                && CountEngagedHostilesNear(ai, bot, 30.0f) >= AoEPack(m))
-                minimum = std::min(maximum - 1.0f, 15.0f + bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius());
-            // [2026-11-17 站长口径] 远程默认远离 boss：除上面已经另有安排的 AoE 距离外，
-      //   任何远程专精的最小距离都是 8 码（含双方体积）；开战前 10 秒抬到 15 码，
-      //   先站位再输出。这条只影响"太近就后撤"，射程上限仍由 maximum 决定。
-      if (minimum <= 0.0f)
-      {
-          uint32 const nowMs = WorldTimer::getMSTime();
-          float const keep = RangedOpeningWindow(bot, nowMs) ? 15.0f : 8.0f;
-          minimum = keep + bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius();
-      }
-      if (minimum >= maximum)
-          minimum = 0.0f;   // 射程本身不足 12 码的职业不制造来回抖
+            DamageRange const working = RangedDamageRange(bot, target, area);
+            if (working.maximum <= 0.0f) return false;
+            minimum = working.minimum;
+            maximum = working.maximum;
         }
         bool const tooClose = minimum > 0.0f
             && bot->GetDistance(target) + bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius() < minimum;
@@ -23151,6 +23123,16 @@ namespace ai
     // Area candidates only. The next layer owns all single-target fallbacks.
     static bool TryRotationAoe(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
+        // Frost and warlock packs share the same separation/range contract.
+        // Encounter positioning consumes this interval when it owns the route.
+        if (((s.bot->getClass() == CLASS_MAGE && m->spec == Spec::Frost)
+            || s.bot->getClass() == CLASS_WARLOCK)
+            && !partypos::MechanicOwnsPosition(s.bot) && !spread::OwnsPosition(s.bot))
+        {
+            DamageRange const working = RangedDamageRange(s.bot, s.target, true);
+            if (!working.Contains(s.bot->GetDistance(s.target, true, DIST_CALC_NONE)))
+                return CorrectOffensivePosition(ai, m, s.bot, s.target, true);
+        }
         bool const melee = s.dist <= float(TP(m, "aoe_melee_range", 10.0));
         auto const ground = [&](char const* name)
         {
@@ -23219,6 +23201,7 @@ namespace ai
 
     static bool TryThreatAllowedAoe(PlayerbotAI* ai, BotMem* m)
     {
+        m->aoeLayerChecked = true;
         Player* bot = ai->GetBot();
         if (!bot->IsInCombat() || PlayerbotAI::IsHeal(bot) || PlayerbotAI::IsTank(bot)
             || !ai->HasStrategy("aoe", BotState::BOT_STATE_COMBAT)) return false;
@@ -25148,7 +25131,8 @@ namespace ai
                 if (TryEncounterAddAoe(ai, m, s)) return DamageLayerResult::Acted;
             }
             Unit* const focus = bot->GetVictim();
-            if (focus && focus->IsAlive() && focus->GetMapId() == 532 && focus->GetEntry() == 15688
+            if (focus && focus->IsAlive() && focus->GetMapId() == 532
+                && (focus->GetEntry() == 15688 || nightbane::IsSummonedSkeleton(bot, focus))
                 && TryThreatAllowedAoe(ai, m)) return DamageLayerResult::Acted;
             return SelectSingleDamageLayer(ai, m, true)
                 ? DamageLayerResult::Single : DamageLayerResult::NoTarget;
@@ -26854,6 +26838,7 @@ namespace ai
         m->priorityControlsChecked = false;
         m->priorityProtectionChecked = false;
         m->mechanicPositionChecked = false;
+        m->aoeLayerChecked = false;
         m->mechanicPosition = {};
         m->positionSlotAttempted = false;
         m->positionSlotOwned = false;

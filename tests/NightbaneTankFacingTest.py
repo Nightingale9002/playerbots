@@ -33,7 +33,7 @@ struct Group {unsigned id=0;unsigned GetId(){return id;}} group;
 struct Native {unsigned GetScriptData(){return 1;}} native;
 namespace G3D {struct Vector3 {float x=0,y=0,z=0;};}
 namespace Movement {using PointsArray=std::vector<G3D::Vector3>;}
-enum class MovementOwner {Mechanic,Escape,Reaction};
+enum class MovementOwner {Mechanic,BossMechanic,Escape,Reaction};
 struct MotionMaster {
  bool reserve=true;unsigned holds=0;
  struct MovementScope {MovementScope(MotionMaster&,MovementOwner){}};
@@ -41,6 +41,7 @@ struct MotionMaster {
  unsigned GetCurrentMovementGeneratorType(){return 0;}
  bool OwnsBotMovement(MovementOwner){return false;}
  void HoldBotPosition(MovementOwner){++holds;}
+ void StopOwnedBotMovement(MovementOwner){}
 };
 struct Player {
  MotionMaster motion;float x=0,y=0;bool combat=true,casting=false;
@@ -67,7 +68,9 @@ bool collecting=false,slotAvailable=true,holding=false,deferred=false,route=true
 unsigned routes=0;float lastGoal=0;
 Fight Find(Player*){return fight;}bool FreeToCollect(Player*,Fight const&){return collecting;}
 void Trace(Player*,Fight const&){}
-bool CanHoldGround(Player*,Fight const&){return holding;}
+struct SkeletonWork {bool Allows(G3D::Vector3 const&)const{return true;}};
+SkeletonWork SkeletonWorkingPosition(Player*,Fight const&){return {};}
+bool CanHoldGround(Player*,Fight const&,SkeletonWork const&){return holding;}
 bool GroundMelee(Player*,Fight const&){return false;}
 bool Air(Fight const& f){return f.phase==Phase::Air||f.phase==Phase::Takeoff;}
 bool SpreadAfterBones(Player*,Fight const&){return spreading;}

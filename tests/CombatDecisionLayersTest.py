@@ -62,10 +62,11 @@ FIXTURE = r'''
 #include "playerbot/TargetRulePolicy.h"
 namespace targetpolicy=ai::targetpolicy;
 using uint8=uint8_t;using uint32=uint32_t;using ObjectGuid=unsigned;
+constexpr uint8 EFFECT_MASK_ALL=(1<<0)|(1<<1)|(1<<2);
 enum {CLASS_WARRIOR=1,CLASS_PALADIN=2,CLASS_HUNTER=3,CLASS_ROGUE=4,CLASS_PRIEST=5,
  CLASS_SHAMAN=7,CLASS_MAGE=8,CLASS_WARLOCK=9,CLASS_DRUID=11,FORM_CAT=1,
  CURRENT_AUTOREPEAT_SPELL=2,TRIGGERED_NONE=0,UNIT_STAT_CHASE=1,UNIT_STAT_FOLLOW=2,
- UNIT_STAT_MELEE_ATTACKING=16,UNIT_STAT_CHASE_MOVE=4,UNIT_STAT_FOLLOW_MOVE=8,UNIT_STAND_STATE_STAND=0,DIST_CALC_COMBAT_REACH=0};
+ UNIT_STAT_MELEE_ATTACKING=16,UNIT_STAT_CHASE_MOVE=4,UNIT_STAT_FOLLOW_MOVE=8,UNIT_STAND_STATE_STAND=0,DIST_CALC_COMBAT_REACH=0,DIST_CALC_NONE=1};
 enum SpellCastResult {SPELL_CAST_OK,SPELL_FAILED_DONT_REPORT,SPELL_FAILED_TARGET_FRIENDLY,
  SPELL_FAILED_TARGET_ENEMY,SPELL_FAILED_NO_POWER,SPELL_FAILED_OUT_OF_RANGE,
  SPELL_FAILED_LINE_OF_SIGHT,SPELL_FAILED_NOT_READY,SPELL_FAILED_IMMUNE,SPELL_FAILED_BAD_TARGETS,
@@ -95,7 +96,7 @@ struct Unit {
  virtual ~Unit()=default;ObjectGuid GetObjectGuid(){return guid;}uint32 GetGUIDLow(){return guid;}
  bool IsAlive(){return alive;}bool IsInWorld(){return world;}bool IsInMap(Unit* u){return map==u->map;}
  bool IsPlayer(){return false;}uint32 GetMapId(){return map;}uint32 GetEntry(){return entry;}
- float GetHealth(){return health;}float GetDistance(Unit*,bool=true,int=0){return distance;}
+ float GetHealth(){return health;}float GetDistance(Unit* u,bool=true,int mode=0){return mode==DIST_CALC_NONE?u->distance*u->distance:distance;}
  float GetPositionX(){return x;}float GetPositionY(){return 0;}float GetPositionZ(){return 0;}
  bool IsCrowdControlled(){return cc;}bool HasBreakableByDamageCrowdControlAura(){return breakable;}
  ThreatManager& getThreatManager(){return threat;}char const* GetName(){return "fixture";}
@@ -142,7 +143,7 @@ struct Snapshot {
  float dist=20,power=100;int aoe10=0,aoe30=0,pack30=0;
  struct NearbyEnemy {ObjectGuid guid;bool threatOpen=true,dotFull=false;};std::vector<NearbyEnemy> nearby;
 };
-struct BotMem {Spec spec=Spec::Other;bool tankMovingInstants=false,castThisTick=false,scanCacheValid=true;uint32 ccCastAt=0,curatorBurstLogAt=0;
+struct BotMem {Spec spec=Spec::Other;bool tankMovingInstants=false,castThisTick=false,scanCacheValid=true,aoeLayerChecked=false;uint32 ccCastAt=0,curatorBurstLogAt=0;
  std::set<ObjectGuid> ccTargets;
  int castCount=0,lastCastId=0,tankThreatSequence=0,wlMulti=0;std::map<uint32,time_t>failUntil,lastOk;};
 uint32 nowMs=1000;
@@ -158,7 +159,7 @@ bool IsMeleeSpec(Spec){return false;}bool CuratorBurstHeld(BotMem*,Snapshot&,cha
 uint32 SpellId(PlayerbotAI*,Player*,BotMem*,char const* name,bool=true){return spellIds.count(name)?spellIds.at(name):0;}
 std::set<uint32> cooldowns;
 bool Ready(Player*,uint32 id){return id&&spellBook.count(id)&&!cooldowns.count(id);}bool NoGcd(char const*){return false;}
-bool nativeAreaSafe=true;
+bool nativeAreaSafe=true,nativeTargetAdmission=true;
 bool MageAreaSafe(PlayerbotAI*,Player*,uint32,float,float,float){return nativeAreaSafe;}
 bool IsPositiveSpell(uint32){return false;}bool IsChanneledSpell(SpellEntry const* s){return s->channel;}
 bool TankMovingSpellAllowed(Player*,SpellEntry const*){return true;}
@@ -167,11 +168,13 @@ SpellCastResult FsmCast(Player* bot,char const*,Unit* target,uint32 id,uint32){e
  if(target->requiresFacing&&!bot->facing)return SPELL_FAILED_BAD_TARGETS;return target->emissionResult;}
 namespace ai {
 namespace partycontrol {bool IsLongControl(SpellEntry const* spell){return spell&&spell->Id==100;}}
-namespace dpsfsm {bool IsForbiddenRankOneHeal(uint32){return false;}void FaceForCombat(Player* bot,Unit*){if(!bot->moving)bot->facing=true;}}
+namespace dpsfsm {using ::TickResult;bool IsForbiddenRankOneHeal(uint32){return false;}void FaceForCombat(Player* bot,Unit*){if(!bot->moving)bot->facing=true;}}
 namespace nalorakk {bool AllowsPainSuppression(Player*,Unit*){return true;}}
 namespace bossburst {bool AllowCast(Player*,SpellEntry const*,void*,Unit*){return true;}}
+namespace targetadmission {bool Allows(Player*,SpellEntry const*,Unit*,uint8,bool){return nativeTargetAdmission;}}
 }
 namespace dpsfsm=ai::dpsfsm;
+namespace maulgaropening {bool Reserved(Player*,Player*,SpellEntry const*,Unit*){return false;}}
 namespace kaelthas {bool MovingForCast(Player*){return false;}}
 namespace janalai {bool active=false;bool ActiveInstance(Player*){return active;}}
 namespace bossburst {bool CuratorBurnPhase(Player*,Unit*){return burnPhase;}}
@@ -179,7 +182,15 @@ Unit* CuratorFocusTarget(Player* bot){return bot->victim;}
 namespace akilzon {bool active=false;std::vector<Unit*> enemies;bool GauntletActive(Player*){return active;}
  void GauntletGroundPoint(Player*,uint32,float&,float&,float&){}
  std::vector<Unit*> GauntletEnemies(Player*){return enemies;}bool GauntletAoeTargetAllowed(Player*,Unit*){return true;}}
-namespace partypos {bool EngagedByParty(Player*,Unit* u){return u->engaged;}}
+namespace partypos {bool owns=false;bool MechanicOwnsPosition(Player*){return owns;}bool EngagedByParty(Player*,Unit* u){return u->engaged;}}
+namespace spread {bool owns=false;bool OwnsPosition(Player*){return owns;}}
+namespace nightbane {bool active=false;bool IsSummonedSkeleton(Player* bot,Unit* target){return active&&bot->map==532&&target->map==532&&target->entry==17261;}}
+// Position limits and movement results are engine facts; the dispatch is production below.
+struct DamageRange {float minimum=17,maximum=30;bool Contains(float squared)const{
+ return maximum>minimum&&squared>=minimum*minimum&&squared<=maximum*maximum;}};
+bool positionSucceeds=true;
+DamageRange RangedDamageRange(Player*,Unit* target,bool){event("range-fact",target);return {};}
+bool CorrectOffensivePosition(PlayerbotAI*,BotMem*,Player*,Unit* target,bool){event("position",target);return positionSucceeds;}
 namespace encountergroup {bool Active(Player*){return false;}Unit* Focus(Player*){return nullptr;}}
 struct AttackAction {static bool WaitingForTankThreat(PlayerbotAI*,Player*,Unit* u){event("threat",u);return u->threatHold;}};
 bool starSuccess=false;
@@ -238,6 +249,10 @@ uint32 SpellIdAtRank(PlayerbotAI*,BotMem*,char const*,uint32){return 0;}uint32 S
 bool CastWarlockPackSeed(PlayerbotAI*,BotMem*,Snapshot&){return false;}bool CastFirst(PlayerbotAI*,BotMem*,Snapshot&,std::initializer_list<char const*>){return false;}
 int RageReal(Snapshot&){return 0;}bool TrySwing(PlayerbotAI*,BotMem*,Snapshot&,char const*){return false;}
 bool CastSelfCentered(PlayerbotAI*,BotMem*,Snapshot&,char const*){return false;}bool RetIsUndeadOrDemon(Unit*){return false;}
+enum class ThreatLevel {Open,Wait};
+void CommandPetAttack(Snapshot&){}
+TickResult HoldWait(BotMem*,char const*){return TickResult::Decline;}
+TickResult FsmResult(bool acted){return acted?TickResult::Acted:TickResult::Decline;}
 // ACTUAL_LAYERS
 int checks=0,failures=0;
 void check(bool value,char const* label){++checks;if(!value){++failures;std::cerr<<"FAIL "<<label<<'\n';}}
@@ -254,12 +269,40 @@ struct Fixture {
   AiSetValue<ObjectGuid>(&ai.context,"current target",s.guid);AiSetValue<ObjectGuid>(&ai.context,"attack target",s.guid);
   ai.context.GetValue<std::list<ObjectGuid>>("attackers")->value={c.guid,a.guid,b.guid,s.guid};
   CcTargetValue::target=nullptr;CcTargetValue::additional.clear();starSuccess=false;singleMechanic=scenario=encounterAoe=burnPhase=false;
-  janalai::active=akilzon::active=false;akilzon::enemies.clear();nativeAreaSafe=true;cooldowns.clear();events.clear();nowMs+=2000;}
+  janalai::active=akilzon::active=nightbane::active=false;partypos::owns=spread::owns=false;positionSucceeds=true;
+  akilzon::enemies.clear();nativeAreaSafe=nativeTargetAdmission=true;cooldowns.clear();events.clear();nowMs+=2000;}
  DamageLayerResult run(){return TryDamageLayers(&ai,&mem,false);}
- void next(){events.clear();ai.issued=false;mem.castThisTick=false;nowMs+=2000;}
+ void next(){events.clear();ai.issued=false;mem.castThisTick=false;mem.aoeLayerChecked=false;nowMs+=2000;}
 };
 int main(){
+ spellIds["blizzard"]=701;
  for(auto const& e:spellIds)spellBook[e.second]={e.second};
+ for(int cls:{CLASS_MAGE,CLASS_WARLOCK}){Fixture f;f.bot.cls=cls;
+  f.mem.spec=cls==CLASS_MAGE?Spec::Frost:Spec::Affliction;
+  f.a.distance=f.b.distance=f.s.distance=5;
+  check(f.run()==DamageLayerResult::Acted&&count("position")==1&&!count("native")&&!count("emit"),
+   "ordinary close frost and warlock reposition before any AOE spell probe");
+  f.next();f.a.distance=f.b.distance=f.s.distance=20;
+  uint32 const spell=cls==CLASS_MAGE?701:300;
+  check(f.run()==DamageLayerResult::Acted&&!count("position")&&count("native",spell)==1&&count("emit",spell)==1,
+   "same ordinary ranged pack casts only after entering the working interval");}
+ for(int owner=0;owner<2;++owner){Fixture f;f.bot.cls=CLASS_MAGE;f.mem.spec=Spec::Frost;
+  f.a.distance=f.b.distance=f.s.distance=5;partypos::owns=owner==0;spread::owns=owner==1;
+  check(f.run()==DamageLayerResult::Acted&&!count("position")&&count("native",701)==1,
+   "mechanic and ordinary spread ownership preserve casting without a new distance veto");}
+ {Fixture f;f.bot.cls=CLASS_MAGE;f.mem.spec=Spec::Frost;
+  f.a.areaCount=f.b.areaCount=f.s.areaCount=3;
+  f.a.nativeResult=f.b.nativeResult=f.s.nativeResult=SPELL_FAILED_IMMUNE;
+  check(f.run()==DamageLayerResult::Single&&f.mem.aoeLayerChecked&&count("native",701)==3,
+   "shared AOE layer marks the frame after checking every refused center");
+  Snapshot snap;BuildSnapshot(&f.ai,&f.mem,snap);events.clear();
+  check(TickFrostAoeCase(&f.ai,&f.mem,snap,ThreatLevel::Open)==TickResult::Decline
+   &&!count("range-fact")&&!count("native",701),"frost class fallback cannot select AOE again in the same frame");
+  f.next();BuildSnapshot(&f.ai,&f.mem,snap);events.clear();
+  check(TickFrostAoeCase(&f.ai,&f.mem,snap,ThreatLevel::Open)==TickResult::Decline
+   &&f.mem.aoeLayerChecked&&count("native",701)==1,
+   "next frame may retry once and class fallback restores its incoming area flag");
+  check(!snap.aoeLayer,"frost shared selector restores single-layer snapshot ownership");}
  {Fixture f;starSuccess=true;check(f.run()==DamageLayerResult::Acted,"star success wins first layer");
   check(f.mem.castThisTick&&!f.mem.scanCacheValid&&count("star-check")==1,"star cast is accounted and free opportunity invalidates scan cache");
   check(!count("cc-select")&&!count("aoe-scan")&&!count("single-scan")&&!count("star-move"),"successful star stops lower layers without movement");}
@@ -424,6 +467,11 @@ def main():
         '    static bool TryRotationAoe(', '    static bool TryThreatAllowedAoe(',
         '    static Unit* SelectSingleDamageTarget(', '    static bool SelectSingleDamageLayer(',
         '    static bool TickCrowdControl(', '    static bool TickControlLayer(PlayerbotAI* ai, BotMem* m)\n    {', '    enum class DamageLayerResult', '    static DamageLayerResult TryDamageLayers('])
+    frost = take(fsm_path, '    ai::dpsfsm::TickResult TickFrostFsm(')
+    frost_aoe = block(frost, '            case State::Aoe:')
+    layers += '\nTickResult TickFrostAoeCase(PlayerbotAI* ai,BotMem* m,Snapshot& s,ThreatLevel threat)\n' + frost_aoe[frost_aoe.index('{'):]
+    begin_frame = take(fsm_path, '    void BeginFrame(')
+    assert 'm->aoeLayerChecked = false;' in begin_frame
     ranking = take('playerbot/strategy/values/LeastHpTargetValue.h', '    class FindDpsThreatTargetStrategy') + ';'
     # BuildSnapshot measurements are fixture data. Only this production wiring is source-checked.
     snapshot = take(fsm_path, '    void BuildSnapshot(')

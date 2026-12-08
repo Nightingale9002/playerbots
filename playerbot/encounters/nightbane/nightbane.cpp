@@ -5,6 +5,7 @@
 #include "playerbot/EncounterGroupPlan.h"
 #include "playerbot/BotHazardPath.h"
 #include "playerbot/MovementPlanningTick.h"
+#include "playerbot/strategy/DpsFsm.h"
 #include "AI/ScriptDevAI/include/sc_instance.h"
 #include "AI/BaseAI/CreatureAI.h"
 #include "Groups/Group.h"
@@ -515,6 +516,37 @@ namespace ai::nightbane
                 && bot!=f.main && bot!=f.adds && !PlayerbotAI::IsHeal(bot)
                 && AddsPresent(bot,f) && SkeletonsCollected(bot,f);
         }
+        struct SkeletonWork
+        {
+            CreatureList skeletons;
+            dpsfsm::DamageRange range;
+            bool Allows(G3D::Vector3 const& point) const
+            {
+                if (skeletons.empty() || range.maximum<=range.minimum) return true;
+                float const minimum=range.minimum+Geometry::SeatDeadZone;
+                float const maximum=range.maximum-Geometry::SeatDeadZone;
+                bool reachable=false;
+                for (Unit* add:skeletons)
+                {
+                    float const dx=point.x-add->GetPositionX(),dy=point.y-add->GetPositionY(),dz=point.z-add->GetPositionZ();
+                    float const distance=dx*dx+dy*dy+dz*dz;
+                    if (distance<minimum*minimum) return false;
+                    reachable|=distance<=maximum*maximum;
+                }
+                return reachable;
+            }
+        };
+        SkeletonWork SkeletonWorkingPosition(Player* bot,Fight const& f)
+        {
+            SkeletonWork work;
+            if (f.phase==Phase::Intro || f.phase==Phase::Takeoff || bot==f.main || bot==f.adds
+                || PlayerbotAI::IsHeal(bot) || !bot->GetPlayerbotAI() || bot->GetPlayerbotAI()->IsMelee(bot)
+                || !SkeletonsCollected(bot,f)) return work;
+            work.skeletons=LivingSkeletons(f);
+            if (!work.skeletons.empty())
+                work.range=dpsfsm::RangedDamageRange(bot,work.skeletons.front(),work.skeletons.size()>=3);
+            return work;
+        }
         bool Los(Player* from, G3D::Vector3 const& to, Player* moving)
         {
             float const dx=from->GetPositionX()-to.x,dy=from->GetPositionY()-to.y,dz=from->GetPositionZ()-to.z;
@@ -683,6 +715,10 @@ namespace ai::nightbane
             float const preferredX=layout.center.x+radius*std::cos(bearing);
             float const preferredY=layout.center.y+radius*std::sin(bearing);
             bool const escaping=!preparing && !partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY());
+            // The gather point expires for ranged damage once collection ends.
+            // Resolve spell limits and the bounded add list once per search,
+            // rather than scanning or querying the FSM for every grid point.
+            auto const work=SkeletonWorkingPosition(bot,f);
             struct Candidate {G3D::Vector3 point;float score;int turn;};
             std::vector<Candidate> candidates;
             // Reuse the public controller's last accepted goal while its point
@@ -701,6 +737,7 @@ namespace ai::nightbane
             for (auto const& p:pool)
             {
                 if (rejected && rejected->count({p.x,p.y})) continue;
+                if (!work.Allows(p)) continue;
                 int const turn=escaping?EscapeTurn(bot,p):0;
                 float const distance=std::hypot(p.x-bx,p.y-by);
                 if (distance>LocalRadius || (melee?distance<3.0f:distance<meleeReach+Geometry::MeleeMargin) || (melee && distance>=meleeReach)
@@ -1012,7 +1049,7 @@ namespace ai::nightbane
         bool const escaping=bot->GetMotionMaster()->RequestedBotMovementOwner()==MovementOwner::Escape;
         return PointAllowed(bot,f,path.back(),nullptr,escaping);
     }
-    bool CanHoldGround(Player* bot,Fight const& f)
+    bool CanHoldGround(Player* bot,Fight const& f,SkeletonWork const& work)
     {
         if (!f.boss || f.phase!=Phase::Ground || !f.boss->IsInCombat() || bot==f.main) return false;
         bool const melee=GroundMelee(bot,f);
@@ -1023,6 +1060,7 @@ namespace ai::nightbane
         float const distance=std::hypot(bot->GetPositionX()-f.boss->GetPositionX(),
             bot->GetPositionY()-f.boss->GetPositionY());
         if (!melee && distance<bot->GetCombinedCombatReach(f.boss,true)+Geometry::MeleeMargin) return false;
+        if (!work.Allows({bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()})) return false;
         return partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY())
             && PointAllowed(bot,f,{bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()})
             && (!melee || bot->CanReachWithMeleeAttack(f.boss));
@@ -1099,7 +1137,8 @@ namespace ai::nightbane
             || (bot==f.main && f.phase==Phase::Ground && f.boss->IsInCombat());
         MotionMaster::MovementScope owner(*bot->GetMotionMaster(),MovementOwner::BossMechanic);
         if (!bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::BossMechanic)) {trace("owner");return true;}
-        if (CanHoldGround(bot,f))
+        auto const working=SkeletonWorkingPosition(bot,f);
+        if (CanHoldGround(bot,f,working))
         {
             if (holdActions) *holdActions=false;
             bot->GetMotionMaster()->HoldBotPosition(MovementOwner::BossMechanic);
@@ -1173,6 +1212,7 @@ namespace ai::nightbane
             partypos::Slot slot;
             bool const cached=cacheable && retry->goalValid && !rejected.count({retry->goal.x,retry->goal.y})
                 && partypos::SafeFromHazards(bot,retry->goal.x,retry->goal.y)
+                && working.Allows({retry->goal.x,retry->goal.y,retry->goal.z})
                 && PointAllowed(bot,f,{retry->goal.x,retry->goal.y,retry->goal.z});
             if (cached) slot=retry->goal;
             else if (!MakeSlot(bot,f,slot,&rejected))
