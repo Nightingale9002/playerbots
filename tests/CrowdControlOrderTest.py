@@ -60,9 +60,11 @@ def main():
     manifest.append({'file': 'playerbot/TargetCastAdmission.h', 'marker': 'native long-control gate',
                      'sha256': hashlib.sha256(native_gate.encode()).hexdigest()})
     utility_pos = admission.index('if (!AllowsUtility(bot, spell, target, mask)) return false;')
+    priority_pos = admission.index('if (!AllowsPriorityControl(bot, caster, spell, target, mask)) return false;')
+    assert utility_pos < priority_pos, 'independent cc policy must precede priority control exemptions'
     for shortcut in ['maulgaropening::Reserved(', 'if ((direct || chain) && IsManualOpening(',
                      '        bool const assignedControl =']:
-        assert utility_pos < admission.index(shortcut), 'utility admission must precede ' + shortcut
+        assert priority_pos < admission.index(shortcut), 'utility and priority admission must precede ' + shortcut
     policy = read('playerbot/TargetRulePolicy.h')
     manifest.append({'file': 'playerbot/TargetRulePolicy.h', 'marker': 'included policy header',
                      'sha256': hashlib.sha256(policy.encode()).hexdigest()})
@@ -93,7 +95,6 @@ struct ObjectGuid {
     bool IsPlayer()const{return value>=100;}
 };
 constexpr uint8 EFFECT_MASK_ALL=7;
-constexpr uint32 AURA_INTERRUPT_FLAG_DAMAGE=0x2;
 constexpr int MAX_EFFECT_INDEX=3,TYPEID_UNIT=1,TYPEID_PLAYER=2;
 constexpr int UNIT_FIELD_TARGET=0;
 constexpr uint32 SPELL_SCHOOL_NORMAL=0,MAX_SPELL_SCHOOL=7;
@@ -103,7 +104,8 @@ enum {SPELL_STATE_CASTING=1,SPELL_STATE_CHANNELING=2,SPELL_STATE_FINISHED=3};
 ''']
     for file, marker in [(core + 'Globals/SharedDefines.h', 'enum Mechanics'),
                          (core + 'Spells/SpellAuraDefines.h', 'enum AuraType'),
-                         (core + 'Spells/SpellEffectDefines.h', 'enum SpellEffects')]:
+                         (core + 'Spells/SpellEffectDefines.h', 'enum SpellEffects'),
+                         (core + 'Spells/SpellDefines.h', 'enum SpellAuraInterruptFlags')]:
         parts.append(block(file, marker) + ';')
     parts.append(r'''
 struct SpellEntry {
@@ -299,8 +301,10 @@ struct PossibleAttackTargetsValue {
     parts.append(block('playerbot/TargetCastAdmission.h', '    inline bool AssignedControl('))
     parts.append(block('playerbot/TargetCastAdmission.h', '    inline bool IsEmergencyFear('))
     parts.append(block('playerbot/TargetCastAdmission.h', '    inline bool AllowsUtility('))
+    parts.append(block('playerbot/TargetCastAdmission.h', '    inline bool AllowsPriorityControl('))
     parts.append('bool NativeLongControlGate(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target){\n'
                  + 'if (!AllowsUtility(bot,spell,target,EFFECT_MASK_ALL)) return false;\n'
+                 + 'if (!AllowsPriorityControl(bot,caster,spell,target,EFFECT_MASK_ALL)) return false;\n'
                  + native_gate + '\nreturn true;\n}')
     exemption_start = admission.index('        if (star || assignedControl ||')
     exemption_end = admission.index('return true;', exemption_start) + len('return true;')
@@ -318,6 +322,7 @@ int main(){
     Group group;group.first=&first;bot.group=mage.group=teammate.group=&group;
     Creature kill,a,b;kill.guid=1;kill.rank=5;a.guid=2;a.rank=4;b.guid=3;b.rank=3;
     SpellEntry sheep;sheep.Mechanic=MECHANIC_POLYMORPH;sheep.Effect[0]=SPELL_EFFECT_APPLY_AURA;sheep.EffectApplyAuraName[0]=SPELL_AURA_MOD_CONFUSE;
+    sheep.AuraInterruptFlags=AURA_INTERRUPT_FLAG_DAMAGE;
     SpellEntry banish;banish.Mechanic=MECHANIC_BANISH;banish.Effect[0]=SPELL_EFFECT_APPLY_AURA;
     SpellEntry stun;stun.Mechanic=MECHANIC_STUN;stun.Effect[0]=SPELL_EFFECT_APPLY_AURA;stun.EffectApplyAuraName[0]=SPELL_AURA_MOD_STUN;
     SpellEntry counter;counter.Mechanic=MECHANIC_INTERRUPT;counter.Effect[0]=SPELL_EFFECT_INTERRUPT_CAST;
@@ -379,6 +384,51 @@ int main(){
             &&!NativeLongControlGate(&bot,&bot,rooted?&root:&stun,&a),"preserving an existing star does not authorize a fresh root or stun");
     }
     a.ignore=0;a.marked=false;a.cc=a.stunned=a.rooted=false;a.auras.clear();nearby.clear();
+    // Actual selection remains 3/4-or-star. The final priority gate only adds
+    // its narrower breakable-long-control condition; existing aura protection
+    // is still determined by the production ordering functions above.
+    {
+        int const before=checks;a.rank=0;nearby={&kill,&a};
+        check(!PossibleAttackTargetsValue::IsControlEligible(&a,&bot)
+            &&!PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot),"unmarked rank-zero enemy remains outside automatic control selection");
+        check(!AllowsPriorityControl(&bot,&bot,&sheep,&a,EFFECT_MASK_ALL)
+            &&!NativeLongControlGate(&bot,&bot,&sheep,&a),"breakable sheep cannot reach unmarked rank-zero enemy through final native gate");
+        a.marked=true;
+        check(PossibleAttackTargetsValue::IsControlEligible(&a,&bot)
+            &&PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot)
+            &&NativeLongControlGate(&bot,&bot,&sheep,&a),"explicit rank-zero star passes actual selection and final control admission");
+        a.marked=false;
+        for(int rank=1;rank<=5;++rank){a.rank=rank;
+            check(AllowsPriorityControl(&bot,&bot,&sheep,&a,EFFECT_MASK_ALL),"rank one through five are not rejected by the new priority gate");
+            check(PossibleAttackTargetsValue::IsControlEligible(&a,&bot)==(rank==3||rank==4),"priority-gate admission does not expand automatic control selection beyond three and four");
+        }
+        a.rank=0;
+        for(uint32 mechanic:{MECHANIC_POLYMORPH,MECHANIC_SAPPED,MECHANIC_SLEEP,MECHANIC_FREEZE,MECHANIC_SHACKLE}){
+            SpellEntry longControl;longControl.AuraInterruptFlags=AURA_INTERRUPT_FLAG_DAMAGE;
+            longControl.Effect[0]=SPELL_EFFECT_APPLY_AURA;longControl.EffectMechanic[0]=mechanic;
+            check(partycontrol::IsLongControl(&longControl)&&!AllowsPriorityControl(&bot,&bot,&longControl,&a,EFFECT_MASK_ALL),"real breakable long-control mechanics obey prio0 gate");
+        }
+        SpellEntry incapacitate=stun;incapacitate.AuraInterruptFlags=AURA_INTERRUPT_FLAG_DAMAGE;
+        check(partycontrol::IsBreakableIncapacitation(&incapacitate)
+            &&!AllowsPriorityControl(&bot,&bot,&incapacitate,&a,EFFECT_MASK_ALL),"damage-breaking native STUN incapacitation keeps existing long-control classification");
+        check(!partycontrol::IsLongControl(&stun)&&NativeLongControlGate(&bot,&bot,&stun,&a),"ordinary stun is not prohibited by prio0");
+        check(!partycontrol::IsLongControl(&root)&&NativeLongControlGate(&bot,&bot,&root,&a),"ordinary root is not prohibited by prio0");
+        check(NativeLongControlGate(&bot,&bot,&counter,&a),"ordinary interrupt remains outside prio0 long-control gate");
+        check(AllowsPriorityControl(&bot,&bot,&banish,&a,EFFECT_MASK_ALL)
+            &&!NativeLongControlGate(&bot,&bot,&banish,&a),"nonbreaking Banish bypasses new gate while preserving existing automatic-selection requirements");
+        for(bool* assigned:{&delrissa::assigned,&wizardofoz::assigned}){
+            *assigned=true;check(NativeLongControlGate(&bot,&bot,&sheep,&a),"explicit encounter control assignment may authorize prio0");
+            for(int ignore:{256,320}){a.ignore=ignore;check(!NativeLongControlGate(&bot,&bot,&sheep,&a),"explicit assignment never bypasses independent ignore cc");}
+            a.ignore=0;*assigned=false;
+        }
+        for(uint32 id:{6789u,27223u,5484u,17928u,8122u,10890u,5246u}){
+            SpellEntry rescue=sheep;rescue.Id=id;rescue.Mechanic=0;rescue.EffectApplyAuraName[0]=SPELL_AURA_MOD_FEAR;
+            check(IsEmergencyFear(&rescue)&&!NativeLongControlGate(&bot,&bot,&rescue,&a),"breakable emergency fear remains subject to prio0 admission");
+            a.marked=true;check(NativeLongControlGate(&bot,&bot,&rescue,&a),"star may explicitly authorize rank-zero emergency fear");a.marked=false;
+            rescue.AuraInterruptFlags=0;check(NativeLongControlGate(&bot,&bot,&rescue,&a),"nonbreaking emergency fear stays outside new priority restriction");
+        }
+        a.rank=4;std::cout<<(checks-before)<<" prio0 selection/long-control boundary checks\n";
+    }
     a.marked=true;a.rank=0;nearby={&kill,&a};bot.known={sheep.Id};spellBook[sheep.Id]=&sheep;
     check(ControlKillTarget(&bot,nullptr)==&kill,"rank-zero star leaves rank-five enemy as kill target");
     check(PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot),"rank-zero star enters real CanStart control gate");

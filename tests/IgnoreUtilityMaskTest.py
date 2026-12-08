@@ -83,7 +83,7 @@ struct Aura {SpellEntry const* info;int effect=0,duration=10000;
  int GetAuraDuration()const{return duration;}};
 struct Spell {SpellEntry const* m_spellInfo;uint32 remaining=300;int state=SPELL_STATE_CASTING;
  uint32 GetCastedTime(){return remaining;}int getState(){return state;}};
-struct Unit {unsigned ignore=0;bool friendly=false,alive=true,inWorld=true,casting=true,interruptible=true,engaged=true,breakable=false;
+struct Unit {unsigned ignore=0;int rank=4;bool marked=false,friendly=false,alive=true,inWorld=true,casting=true,interruptible=true,engaged=true,breakable=false;
  uint32 map=1,entry=1,backlash=0;Player* owner=nullptr;Spell* casts[2]{};
  using AuraList=std::vector<Aura const*>;std::map<int,AuraList> auras;
  virtual ~Unit()=default;Player const* GetControllingPlayer(){return owner;}
@@ -120,6 +120,9 @@ struct PullStrategy {static PullStrategy* current;Unit* target=nullptr;bool manu
 PullStrategy* PullStrategy::current=nullptr;
 struct PossibleAttackTargetsValue {
  inline static bool allowControl=true;
+ inline static unsigned priorityReads=0;
+ static int PriorityRankOf(Unit* u){++priorityReads;return u->rank;}
+ static bool IsCcMarked(Unit* u,Player*){return u->marked;}
  static ai::targetpolicy::IgnoreMode IgnoreModeOf(Unit* u){return ai::targetpolicy::IgnoreMode(u->ignore);}
  static bool AllowsTarget(Unit*,Player*){return true;}static bool ProtectBreakableCC(Unit*,Player*){return false;}
  static bool AllowsDamageTarget(Unit*,Player*){return true;}
@@ -226,7 +229,7 @@ void check(bool okay,char const* name){++checks;if(!okay){++failures;std::cerr<<
         '    inline Player* Controller(', '    inline bool AllowsMaulgarTarget(',
         '    inline bool AllowsAttack(', '    inline bool AssignedControl(', '    inline bool IsReservedOpening(',
         '    inline bool IsManualOpening(', '    inline bool AllowsVexallusSpell(',
-        '    inline bool AllowsUtility(', '    inline bool AllowsDispelTarget(',
+        '    inline bool AllowsUtility(', '    inline bool AllowsPriorityControl(', '    inline bool AllowsDispelTarget(',
         '    inline bool AllowsAoePrimary(', '    inline bool IsEmergencyFear(', '    inline bool Allows(']]
     parts += ['}', 'namespace ai::bossburst {',
               take('playerbot/BossBurstControl.h', '    inline bool AllowCast('), '}',
@@ -434,6 +437,98 @@ int main(){
  check(admit(area)&&bossburst::AllowCast(&bot,&area,nullptr,&target),"both real gates permit masked manual area primary");
  mode(0);check(admit(area)&&bossburst::AllowCast(&bot,&area,nullptr,&target),"unmasked manual area opener keeps original admission");
  PullStrategy::current=nullptr;bot.tank=false;
+ // prio0 forbids only damage-breakable long control. Execute the complete
+ // admission body for planning, emitted primary/secondary and owner-held pets.
+ {
+  int const before=checks;
+  mode(0);ai::spread::timing.clear();target.breakable=false;target.marked=false;
+  struct ControlCase {SpellEntry spell;bool restricted;};std::vector<ControlCase> cases;
+  for(uint32 aura:{SPELL_AURA_MOD_FEAR,SPELL_AURA_MOD_CONFUSE,SPELL_AURA_MOD_CHARM,SPELL_AURA_MOD_POSSESS}){
+   SpellEntry s;s.Effect[0]=SPELL_EFFECT_APPLY_AURA;s.EffectApplyAuraName[0]=aura;
+   s.AuraInterruptFlags=AURA_INTERRUPT_FLAG_DAMAGE;cases.push_back({s,true});
+  }
+  for(uint32 mechanic:{MECHANIC_POLYMORPH,MECHANIC_SAPPED,MECHANIC_SLEEP,MECHANIC_FREEZE,MECHANIC_SHACKLE}){
+   SpellEntry s;s.Effect[0]=SPELL_EFFECT_APPLY_AURA;s.EffectMechanic[0]=mechanic;
+   s.AuraInterruptFlags=AURA_INTERRUPT_FLAG_DAMAGE;cases.push_back({s,true});
+  }
+  SpellEntry incapacitate;incapacitate.Effect[0]=SPELL_EFFECT_APPLY_AURA;
+  incapacitate.EffectApplyAuraName[0]=SPELL_AURA_MOD_STUN;incapacitate.AuraInterruptFlags=AURA_INTERRUPT_FLAG_DAMAGE;
+  check(partycontrol::IsBreakableIncapacitation(&incapacitate)&&partycontrol::IsLongControl(&incapacitate),"damage-breaking native STUN shape uses existing Gouge/freezing-trap long-control classification");
+  cases.push_back({incapacitate,true});
+  SpellEntry stun=incapacitate;stun.AuraInterruptFlags=0;stun.Mechanic=MECHANIC_STUN;
+  check(!partycontrol::IsLongControl(&stun),"ordinary native stun stays outside long-control classification");
+  cases.push_back({stun,false});
+  for(uint32 aura:{SPELL_AURA_MOD_ROOT,SPELL_AURA_MOD_DECREASE_SPEED,SPELL_AURA_MOD_SILENCE,SPELL_AURA_MOD_PACIFY_SILENCE}){
+   SpellEntry s;s.Effect[0]=SPELL_EFFECT_APPLY_AURA;s.EffectApplyAuraName[0]=aura;
+   s.AuraInterruptFlags=AURA_INTERRUPT_FLAG_DAMAGE;cases.push_back({s,false});
+  }
+  SpellEntry banish;banish.Effect[0]=SPELL_EFFECT_APPLY_AURA;banish.Mechanic=MECHANIC_BANISH;
+  check(partycontrol::IsLongControl(&banish),"nonbreaking Banish remains long control without acquiring the prio0 ban");
+  cases.push_back({banish,false});
+  SpellEntry nonbreakingFear=cases.front().spell;nonbreakingFear.AuraInterruptFlags=0;cases.push_back({nonbreakingFear,false});
+  SpellEntry metadataDamage=damage;metadataDamage.AuraInterruptFlags=AURA_INTERRUPT_FLAG_DAMAGE;
+  metadataDamage.Mechanic=MECHANIC_POLYMORPH;cases.push_back({metadataDamage,false});
+  cases.push_back({damage,false});cases.push_back({kick,false});
+  for(auto const& item:cases)for(int rank=0;rank<=5;++rank){
+   target.rank=rank;
+   for(Unit* actor:{static_cast<Unit*>(&bot),&pet})for(bool direct:{false,true}){
+    PossibleAttackTargetsValue::priorityReads=0;
+    check(admit(item.spell,&target,7,direct,actor,&friendUnit)==(!item.restricted||rank!=0),"complete admission limits only prio0 damage-breakable long control for bot/pet primary and native secondary");
+    check(PossibleAttackTargetsValue::priorityReads==unsigned(item.restricted),"ordinary damage, root, stun, slow, interrupt and nonbreaking control add no priority lookup");
+   }
+  }
+  target.rank=0;
+  for(auto const& item:cases)if(item.restricted){
+   for(Unit* actor:{static_cast<Unit*>(&bot),&pet}){
+    interrupts::PlanningProbeScope probe(actor,&item.spell,&target,true);
+    check(interrupts::IsPlanningProbe(actor,&item.spell,&target),"prio0 fixture enters the exact bot or pet planning scope");
+    check(!admit(item.spell,&target,7,true,actor)&&!admit(item.spell,&target,7,false,actor,&friendUnit),"real bot/pet planning scope cannot bypass prio0 primary or native secondary admission");
+   }
+   PossibleAttackTargetsValue::priorityReads=0;Player enemyPlayer;
+   check(admit(item.spell,&friendUnit)&&admit(item.spell,&enemyPlayer),"friendly rescue and hostile player retain existing admission outside creature prio0 gate");
+   check(PossibleAttackTargetsValue::priorityReads==0,"friendly or player long-control admission adds no creature priority lookup");
+   target.marked=true;PossibleAttackTargetsValue::priorityReads=0;
+   check(admit(item.spell)&&admit(item.spell,&target,7,false,&pet,&friendUnit),"explicit star authorizes prio0 control for primary and pet secondary");
+   check(PossibleAttackTargetsValue::priorityReads==0,"star authorization does not query the priority table");
+   for(unsigned ignore:{256U,320U}){mode(ignore);check(!admit(item.spell)&&!admit(item.spell,&target,7,false,&pet,&friendUnit),"independent cc flag beats rank-zero star authorization");}
+   mode(0);target.marked=false;
+   for(bool* assigned:{&ai::delrissa::assigned,&ai::malacrass::assigned,&ai::wizardofoz::assigned}){
+    *assigned=true;PossibleAttackTargetsValue::priorityReads=0;
+    check(admit(item.spell)&&admit(item.spell,&target,7,false,&pet,&friendUnit),"explicit encounter assignment authorizes prio0 long control for owner and pet secondary");
+    check(PossibleAttackTargetsValue::priorityReads==0,"encounter assignment avoids the priority lookup");
+    for(unsigned ignore:{256U,320U}){mode(ignore);check(!admit(item.spell)&&!admit(item.spell,&target,7,false,&pet,&friendUnit),"independent cc flag beats explicit encounter assignment");}
+    mode(0);*assigned=false;
+   }
+   PullStrategy::current=&pull;pull.target=&target;pull.manual=true;bot.tank=true;ai.context.spell.value=item.spell.Id;
+   check(targetadmission::IsManualOpening(&bot,&bot,&item.spell,&target)&&targetadmission::IsReservedOpening(&bot,&bot,&item.spell,&target),"prio0 opener fixture reaches genuine manual and reserved authorization");
+   check(!admit(item.spell),"manual opening does not override prio0 breakable long control");
+   SpellEntry chain=item.spell;chain.EffectChainTarget[0]=3;chain.EffectImplicitTargetA[0]=TARGET_UNIT_ENEMY;
+   check(!admit(chain,&target,7,false,&bot,&target),"manual chain secondary does not override prio0 breakable long control");
+   target.marked=true;check(admit(item.spell),"explicit star may authorize the otherwise denied manual opener");target.marked=false;
+   PullStrategy::current=nullptr;bot.tank=false;
+   maulgaropening::reserved=true;check(!admit(item.spell),"reserved encounter opening alone cannot bypass prio0 long-control gate");maulgaropening::reserved=false;
+  }
+  // Aura metadata elsewhere in the spell does not restrict a damage-only mask.
+  for(int slot=0;slot<MAX_EFFECT_INDEX;++slot){
+   SpellEntry mixed=cases.front().spell;for(auto& e:mixed.Effect)e=SPELL_EFFECT_SCHOOL_DAMAGE;
+   mixed.Effect[slot]=SPELL_EFFECT_APPLY_AURA;mixed.EffectApplyAuraName[slot]=SPELL_AURA_MOD_FEAR;
+   for(uint8 mask=0;mask<=7;++mask){
+    PossibleAttackTargetsValue::priorityReads=0;
+    check(admit(mixed,&target,mask,false,&pet,&friendUnit)==!(mask&(1<<slot)),"native secondary prio0 gate follows only the selected control effect");
+    check(PossibleAttackTargetsValue::priorityReads==unsigned(bool(mask&(1<<slot))),"masked-out long-control effect adds no priority lookup to damage");
+   }
+  }
+  for(uint32 id:{6789U,5484U,8122U,5246U}){
+   SpellEntry rescue=cases.front().spell;rescue.Id=id;
+   check(targetadmission::IsEmergencyFear(&rescue)&&!admit(rescue),"emergency fear cannot bypass prio0 when its real shape is breakable long control");
+   target.rank=1;check(admit(rescue),"same emergency fear remains usable on a nonzero-priority engaged target");target.rank=0;
+   target.marked=true;check(admit(rescue),"star explicitly authorizes prio0 emergency fear");target.marked=false;
+   check(admit(rescue,&friendUnit),"friendly rescue remains outside hostile prio0 control restriction");
+   rescue.AuraInterruptFlags=0;check(admit(rescue),"nonbreaking emergency fear remains outside the prio0 restriction");
+  }
+  target.rank=4;mode(0);
+  std::cout<<(checks-before)<<" prio0 complete-admission checks, including priority-lookup counters\n";
+ }
  std::cout<<checks<<" ignore utility selection/admission checks, "<<failures<<" failures; real policy bodies, controlled engine facts\n";
  return failures?1:0;
 }
@@ -444,8 +539,10 @@ int main(){
     assert 'BotTargetGateProvider()' in native_gate and 'effectMask' in native_gate
     admission = block(read('playerbot/TargetCastAdmission.h'), '    inline bool Allows(')
     utility_gate = admission.index('if (!AllowsUtility(bot, spell, target, mask)) return false;')
+    priority_gate = admission.index('if (!AllowsPriorityControl(bot, caster, spell, target, mask)) return false;')
+    assert utility_gate < priority_gate, 'independent cc utility policy must precede priority control exemptions'
     for shortcut in ['maulgaropening::Reserved(', 'IsManualOpening(', 'bool const assignedControl =']:
-        assert utility_gate < admission.index(shortcut), 'utility policy must precede ' + shortcut
+        assert priority_gate < admission.index(shortcut), 'utility and priority control must precede ' + shortcut
     source, binary = out / 'ignore_utility_mask_fixture.cpp', out / 'ignore_utility_mask_fixture'
     source.write_text('\n'.join(parts), encoding='utf-8')
     (out / 'source_manifest.json').write_text(json.dumps(manifest, indent=2), encoding='utf-8')

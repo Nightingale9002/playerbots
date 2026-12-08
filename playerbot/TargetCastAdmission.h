@@ -169,6 +169,24 @@ namespace ai { namespace targetadmission {
             }
         return true;
     }
+    inline bool AllowsPriorityControl(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target, uint8 mask)
+    {
+        if (bot->IsFriend(target) || target->GetTypeId() != TYPEID_UNIT
+            || !(spell->AuraInterruptFlags & AURA_INTERRUPT_FLAG_DAMAGE)
+            || !partycontrol::IsLongControl(spell)) return true;
+        bool control = false;
+        for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+            if (mask & (1 << i))
+                control |= partycontrol::IsCrowdControlEffect(spell, SpellEffectIndex(i));
+        if (!control) return true;
+        // Only breakable long control separates a target from the damage pack.
+        // A star or an explicit encounter assignment may authorize prio 0;
+        // ignore cc is still enforced independently by AllowsUtility().
+        return PossibleAttackTargetsValue::IsCcMarked(target, bot)
+            || AssignedControl(bot, caster, spell, target)
+            || wizardofoz::AssignedFear(bot, caster, spell, target)
+            || PossibleAttackTargetsValue::PriorityRankOf(target) != 0;
+    }
     // Reuse the final utility policy before preparing an explicit dispel target.
     // Ordinary damage probes do not need an ignore-rule lookup here.
     inline bool AllowsDispelTarget(Player* bot, SpellEntry const* spell, Unit* target, uint8 mask)
@@ -211,6 +229,7 @@ namespace ai { namespace targetadmission {
         // Before opener shortcuts and for native secondary targets as well.
         if (!AllowsMaulgarTarget(bot, caster, target)) return false;
         if (!AllowsUtility(bot, spell, target, mask)) return false;
+        if (!AllowsPriorityControl(bot, caster, spell, target, mask)) return false;
         if(target->IsPlayer() && maulgaropening::Salvation(spell)
             && encountergroup::PlannedTank(bot,static_cast<Player*>(target)))return false;
         if(!maulgaropening::AllowsSpell(bot,caster,spell,target))return false;
