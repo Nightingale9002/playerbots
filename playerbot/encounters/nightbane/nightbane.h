@@ -18,6 +18,7 @@ namespace ai::nightbane
     bool AllowsTarget(Player* bot, Unit* target);
     bool Handles(Player* bot, Unit* target);
     bool IsSummonedSkeleton(Player* bot, Unit* target);
+    bool IgnoresThreat(Player* bot, Unit* target);
     Player* Owner(Player* bot, Unit* target);
     Player* MainTank(Player* bot);
     Creature* GroundTankBoss(Player* bot);

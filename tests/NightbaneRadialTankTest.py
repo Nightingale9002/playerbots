@@ -66,6 +66,7 @@ enum class Phase{Intro,Ground,Air,Takeoff,Landing};
 struct Fight{Player* main;Player*boss;uint64 generation=1;float groundX=-11142.7f,groundY=-1891.19f;Phase phase=Phase::Ground;std::vector<Player*> members;Player* adds=nullptr;};
 Fight* currentFight=nullptr;Fight Find(Player*){return currentFight?*currentFight:Fight{};}
 bool Air(Fight const& f){return f.phase==Phase::Air||f.phase==Phase::Takeoff;}
+bool boneRainFinished=true;bool BonesFinished(Fight const& f){return f.phase==Phase::Air&&boneRainFinished;}
 '''
 code=code.replace('bool HasAuraType(unsigned)', 'bool IsPlayer()const{return true;}bool isRealPlayer()const{return false;}bool hasUnitState(unsigned)const{return false;}bool HasAuraType(unsigned)')
 code+='\nbool GridPointNear(Player*,Fight const&,G3D::Vector3 p,G3D::Vector3& out,bool=false){out=p+G3D::Vector3(1,1,0);return true;}\n'
@@ -79,7 +80,7 @@ std::shared_ptr<TerraceGrid const> FrozenGrid(Player*,Fight const&){static auto 
 bool GroundMelee(Player*,Fight const&){return false;}
 std::shared_ptr<std::vector<G3D::Vector3> const> MeleePoints(Player*,Fight const&){return std::make_shared<std::vector<G3D::Vector3>>();}
 '''
-for marker in ('Movement::PointsArray NavigationPoints(', 'bool SnapDestination('):code+='\n'+extract(s,marker)
+for marker in ('bool ReleasedAirTank(', 'Movement::PointsArray NavigationPoints(', 'bool SnapDestination('):code+='\n'+extract(s,marker)
 shared=(root/'playerbot/strategy/values/HazardsValue.cpp').read_text()
 code+='\nnamespace nightbane{bool SoaksCharredEarth(Player* p){return ::SoaksCharredEarth(p);}}\nnamespace hazard{\n'+extract(shared,'bool SafeFromStoredHazards(')+'\n}\n'
 code+=r'''
@@ -147,7 +148,13 @@ assert(!hazard::PlanGroundRoute(tank,args));assert(hazard::finalAdmissions==2);
 hazard::routeSafe=true;
 auto far=selected+G3D::Vector3(3,0,0);
 assert(SnapDestination(&tank,far,snapped));assert(error(snapped,far)>.5f);
-f.phase=Phase::Air;assert(SnapDestination(&tank,nativeEnd,snapped));assert(error(snapped,nativeEnd)>1);
+f.phase=Phase::Air;assert(SnapDestination(&tank,nativeEnd,snapped));assert(error(snapped,nativeEnd)<.001f);
+// Released air tanks retain chase endpoints without bypassing hazard admission.
+auto admissionsBefore=hazard::finalAdmissions;hazard::routeSafe=false;args.path={tank.pos,nativeEnd};
+assert(!hazard::PlanGroundRoute(tank,args));assert(hazard::finalAdmissions==admissionsBefore+1);
+assert(hazard::nativeLegs==0);hazard::routeSafe=true;
+boneRainFinished=false;assert(SnapDestination(&tank,nativeEnd,snapped));assert(error(snapped,nativeEnd)>1);
+boneRainFinished=true;
 f.phase=Phase::Ground;
 assert(NavigationPoints(&heal).empty());
 currentFight=nullptr;

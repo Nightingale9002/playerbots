@@ -462,7 +462,8 @@ namespace ai::nightbane
             // holds the skeletons in place and they bunch up around him.
             // Stage B begins only when the rain has finished and every live
             // skeleton is in the collector's actual melee range and attacking
-            // him. Once released, ordinary AoE/taunt rules hold the wave.
+            // him. Once released, damage ignores threat; slows and tank rescue
+            // handle later victim changes without closing the wave again.
             struct Wave {ObjectGuid boss;uint32 wave=0;bool ready=false;};
             static std::mutex mutex;
             static std::map<std::pair<uint32,uint32>,Wave> waves;
@@ -505,12 +506,19 @@ namespace ai::nightbane
             }
             return found;
         }
+        bool ReleasedAirTank(Player* bot, Fight const& f)
+        {
+            return (bot==f.main || bot==f.adds) && BonesFinished(f);
+        }
         bool FreeToCollect(Player* bot, Fight const& f)
         {
             // Observe the native reset even when there are no skeleton targets
             // between pulls; a repeated first wave must not inherit readiness.
             if (!(f.boss->AI()->GetScriptData()>>8))
             {if (f.phase==Phase::Intro) SkeletonsCollected(bot,f);return false;}
+            // Spawning has ended: do not reclaim either tank's gather seat,
+            // including the air interval after the last skeleton dies.
+            if (ReleasedAirTank(bot,f)) return true;
             // Stage A: only the two tanks are free to hold/collect; everyone
             // else stays on the melee gather.  Stage B releases the melee
             // after the wave has bunched on the collector, so they can leave
@@ -1004,6 +1012,9 @@ namespace ai::nightbane
     {
         auto const f=Find(bot);
         if (!f.boss) return false;
+        // Public chase/rescue supplies its own endpoint after the bone rain.
+        // Its route still goes through the common terrain/hazard admission.
+        if (ReleasedAirTank(bot,f)) {destination=requested;return true;}
         GroundLayout layout;
         bool const tankPlan=bot==f.main && !Air(f) && GroundPlan(bot,f,layout);
         if (tankPlan && std::hypot(requested.x-layout.seats[layout.side].x,
@@ -1027,6 +1038,13 @@ namespace ai::nightbane
         if (!bot || !target || target->GetEntry()!=Skeleton || target->GetMapId()!=532
             || !target->IsInMap(bot)) return false;
         return NativeSkeleton(Find(bot),target);
+    }
+    bool IgnoresThreat(Player* bot,Unit* target)
+    {
+        if (!bot || !target || target->GetMapId()!=532 || target->GetEntry()!=Skeleton
+            || !target->IsAlive() || !target->IsInMap(bot)) return false;
+        auto const f=Find(bot);
+        return NativeSkeleton(f,target) && SkeletonsCollected(bot,f);
     }
     bool Handles(Player* bot,Unit* target)
     {

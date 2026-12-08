@@ -103,6 +103,7 @@ namespace ai {
 namespace dpsfsm {void SuspendOffense(Player* bot,bool=false){bot->hostileCast=false;bot->petAttacking=false;}}
 namespace threatwait {void Hold(PlayerbotAI* ai, SIGNATURE);}
 namespace akilzon {bool GauntletBurstTarget(Player*,Unit*){return false;}}
+namespace nightbane {bool IgnoresThreat(Player*,Unit*){return false;}}
 namespace gruul {bool ThreatHold(Player*,Unit*,bool&,bool* =nullptr){return false;}}
 namespace encountergroup {
 bool HasAssignedOwner(Player*,Unit*){return false;}

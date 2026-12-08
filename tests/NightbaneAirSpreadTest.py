@@ -6,7 +6,7 @@ from TankPullOrdersTest import extract
 from NightbaneGridFixture import movement_options_fixture
 ap=argparse.ArgumentParser(description=__doc__)
 ap.add_argument('--output-dir',type=Path)
-ap.add_argument('--negative-control',choices=('reset-on-plan','boss-before-adds','pin-collector','air-regather'))
+ap.add_argument('--negative-control',choices=('reset-on-plan','boss-before-adds','pin-collector','air-regather','reclaim-air-tank','resnap-air-tank','wait-skeleton-threat'))
 args=ap.parse_args()
 root=Path(__file__).resolve().parents[1]
 out=args.output_dir or Path(tempfile.mkdtemp(prefix='nightbane-air-'))
@@ -29,18 +29,18 @@ using uint32=unsigned;using uint64=unsigned long long;
 unsigned releaseLogs=0,memberLogs=0;
 struct Log {template<class... A>void outError(char const* fmt,A...){if(std::strstr(fmt,"COLLECT-RELEASE"))++releaseLogs;if(std::strstr(fmt,"COLLECT-MEMBER"))++memberLogs;}} sLog;
 struct WorldTimer{static unsigned getMSTime(){return 1000;}};
-struct ObjectGuid {unsigned value=0;bool operator!=(ObjectGuid b)const{return value!=b.value;}};
+struct ObjectGuid {unsigned value=0;bool operator!=(ObjectGuid b)const{return value!=b.value;}bool operator==(ObjectGuid b)const{return value==b.value;}};
 struct Group {unsigned GetId(){return 1;}};
 struct Native {unsigned wave=1;unsigned GetScriptData(){return wave<<8;}};
 using RejectedPoints=std::set<std::pair<float,float>>;
 constexpr unsigned Boss=17225,Skeleton=17261,CURRENT_CHANNELED_SPELL=1,SPELL_AURA_MOD_DECREASE_SPEED=2;
 constexpr float M_PI_F=3.14159265359f;
-namespace G3D {struct Vector3 {float x=0,y=0,z=91;Vector3()=default;Vector3(float x,float y,float z):x(x),y(y),z(z){}};}
+namespace G3D {struct Vector3 {float x=0,y=0,z=91;Vector3()=default;Vector3(float x,float y,float z):x(x),y(y),z(z){}Vector3 operator-(Vector3 b)const{return {x-b.x,y-b.y,z-b.z};}float squaredLength()const{return x*x+y*y+z*z;}};}
 struct Map{};
 struct Player;
 struct PlayerbotAI {bool melee=false;bool IsMelee(Player*){return melee;}static bool IsHeal(Player*);static bool IsTank(Player*);};
-struct Player {unsigned guid=0,entry=0;G3D::Vector3 pos;bool heal=false;PlayerbotAI ai;Map map;Player* channel=nullptr;Player* victim=nullptr;bool alive=true;bool IsAlive(){return alive;}bool channelSpell=false,rain=false;int slow=0;
-Native native;Native* AI(){return &native;}ObjectGuid GetObjectGuid(){return {guid};}unsigned GetInstanceId(){return 15;}Group* GetGroup(){static Group g;return &g;}unsigned GetGUIDLow(){return guid;}unsigned GetEntry(){return entry;}unsigned GetMapId(){return 532;}
+struct Player {unsigned guid=0,entry=0,mapId=532,spawner=777;bool sameMap=true;G3D::Vector3 pos;bool heal=false;PlayerbotAI ai;Map map;Player* channel=nullptr;Player* victim=nullptr;bool alive=true;bool IsAlive(){return alive;}bool channelSpell=false,rain=false;int slow=0;
+Native native;Native* AI(){return &native;}ObjectGuid GetObjectGuid(){return {guid};}ObjectGuid GetSpawnerGuid(){return {spawner};}unsigned GetInstanceId(){return 15;}Group* GetGroup(){static Group g;return &g;}unsigned GetGUIDLow(){return guid;}unsigned GetEntry(){return entry;}unsigned GetMapId(){return mapId;}bool IsInMap(Player*){return sameMap;}
 float GetPositionX(){return pos.x;}float GetPositionY(){return pos.y;}float GetPositionZ(){return pos.z;}
 float GetDistance(Player* p){return std::hypot(pos.x-p->pos.x,pos.y-p->pos.y);}
 PlayerbotAI* GetPlayerbotAI(){return &ai;}Map* GetMap(){return &map;}Player* GetVictim(){return victim;}
@@ -58,10 +58,10 @@ struct Fight {Player* boss=nullptr;Player* main=nullptr;Player* adds=nullptr;Pha
 bool addsPresent=true,slotAllowed=true,talent=true,nightActive=true;
 bool AddsPresent(Player*,Fight const&){return addsPresent;}bool Air(Fight const& f){return f.phase==Phase::Air||f.phase==Phase::Takeoff;}
 Fight Find(Player*){return fight;}
-std::vector<Unit*> wave;std::vector<Unit*> LivingSkeletons(Fight const&){return wave;}
+unsigned skeletonQueries=0;std::vector<Unit*> wave;std::vector<Unit*> LivingSkeletons(Fight const&){++skeletonQueries;return wave;}
 using CreatureList=std::vector<Unit*>;
 namespace dpsfsm {struct DamageRange {float minimum=15,maximum=36;};DamageRange RangedDamageRange(Player*,Unit*,bool){return {};}}
-struct GroundLayout {G3D::Vector3 center;float head=0;unsigned side=0;G3D::Vector3 seats[2];};
+struct GroundLayout {G3D::Vector3 center;float head=0;unsigned side=0;G3D::Vector3 seats[2];bool seatValid[2]={false,false};};
 bool GroundPlan(Player*,Fight const&,GroundLayout&){return true;}
 namespace partypos {enum{ROLE_TANK,ROLE_HEALER,ROLE_MELEE,ROLE_RANGED};struct Slot{unsigned guid=0,role=0;float x=0,y=0,z=0;};
 bool SafeFromHazards(Player*,float,float){return true;}
@@ -75,9 +75,9 @@ struct BotMem {double role=-1;};struct Snapshot{Player* bot;Player* target;};
 double TP(BotMem* m,char const*,double){return m->role;}
 bool ScanSpellbookByName(Player*,char const*){return talent;}
 '''
-code+='\nbool TakeoffSlot(Player* p,Fight const&,partypos::Slot& s,RejectedPoints const* = nullptr){s.guid=p->guid;s.x=2;s.y=0;s.z=91;return true;}\nbool GridPointNear(Player*,Fight const&,G3D::Vector3 p,G3D::Vector3& out,bool=false,RejectedPoints const* = nullptr){out=p;return true;}\n'
+code+='\nbool TakeoffSlot(Player* p,Fight const&,partypos::Slot& s,RejectedPoints const* = nullptr){s.guid=p->guid;s.x=2;s.y=0;s.z=91;return true;}\nunsigned gridCalls=0;bool GridPointNear(Player*,Fight const&,G3D::Vector3 p,G3D::Vector3& out,bool=false,RejectedPoints const* = nullptr){++gridCalls;out={std::round(p.x),std::round(p.y),p.z};return true;}\n'
 code+=movement_options_fixture(root)+'\n'+extract(night,'struct Geometry')
-for marker in ('bool RetreatingVictim(', 'bool GroundMelee(', 'bool BonesFinished(', 'bool SkeletonsCollected(', 'bool FreeToCollect(', 'bool SpreadAfterBones(', 'struct SkeletonWork', 'SkeletonWork SkeletonWorkingPosition(', 'bool MakeSlot(', 'Player* Owner(', 'bool CanHoldPosition(', 'bool AllowsTarget('):
+for marker in ('bool NativeSkeleton(', 'bool RetreatingVictim(', 'bool GroundMelee(', 'bool BonesFinished(', 'bool SkeletonsCollected(', 'bool ReleasedAirTank(', 'bool FreeToCollect(', 'bool SpreadAfterBones(', 'struct SkeletonWork', 'SkeletonWork SkeletonWorkingPosition(', 'bool MakeSlot(', 'bool Active(', 'bool SnapDestination(', 'Player* Owner(', 'bool CanHoldPosition(', 'bool AllowsTarget(', 'bool IgnoresThreat('):
     # Skip the MakeSlot forward declaration when extracting its body.
     start=night.index(marker,night.index('bool GroundGridSlot(')) if marker=='bool MakeSlot(' else night.index(marker)
     body=extract(night[start:],marker)
@@ -102,25 +102,60 @@ for marker in ('bool RetreatingVictim(', 'bool GroundMelee(', 'bool BonesFinishe
         old='f.phase==Phase::Takeoff || (f.phase==Phase::Air && !SpreadAfterBones(bot,f))'
         assert body.count(old)==1
         body=body.replace(old,'f.phase==Phase::Takeoff')
+    if args.negative_control=='reclaim-air-tank' and marker=='bool FreeToCollect(':
+        old='if (ReleasedAirTank(bot,f)) return true;'
+        assert body.count(old)==1
+        body=body.replace(old,'// Negative control: reclaim an empty air gather.')
+    if args.negative_control=='resnap-air-tank' and marker=='bool SnapDestination(':
+        old='if (ReleasedAirTank(bot,f)) {destination=requested;return true;}'
+        assert body.count(old)==1
+        body=body.replace(old,'// Negative control: snap a released tank endpoint.')
+    if args.negative_control=='wait-skeleton-threat' and marker=='bool IgnoresThreat(':
+        old='return NativeSkeleton(f,target) && SkeletonsCollected(bot,f);'
+        assert body.count(old)==1
+        body=body.replace(old,'return false;')
     code+='\n'+body
 code+='\n'+extract(fsm,'bool FrostNeedsAoeSlow(')
 code+=r'''
-int main(){setenv("BOT_KARA_AUDIT","1",1);Player boss,tank,collector,dps,healer,melee,add;boss.entry=Boss;add.entry=Skeleton;
+int main(){setenv("BOT_KARA_AUDIT","1",1);Player boss,tank,collector,dps,healer,melee,add;boss.guid=777;boss.entry=Boss;add.entry=Skeleton;
 tank.guid=1;collector.guid=2;dps.guid=3;healer.guid=4;healer.heal=true;melee.guid=5;melee.ai.melee=true;
 fight={&boss,&tank,&collector,Phase::Air,0,0,{1,2,3,4,5}};
 unsigned checks=0;auto check=[&](bool b){++checks;assert(b);};partypos::Slot slot;
 wave={&add};add.victim=&collector;
+// Bone spawning and collection are separate gates. No target or phase guess
+// may grant the post-collection exemption before the native channel finishes.
+boss.channel=&tank;
+for(auto p:{&tank,&collector}){addsPresent=false;check(!FreeToCollect(p,fight));check(Active(p));check(MakeSlot(p,fight,slot));}
+check(!IgnoresThreat(&dps,&add));boss.channel=nullptr;
+G3D::Vector3 request{7.25f,-3.125f,91},destination;
+for(auto p:{&tank,&collector}){
+    check(ReleasedAirTank(p,fight));check(FreeToCollect(p,fight));check(!Active(p));check(!MakeSlot(p,fight,slot));
+    auto calls=gridCalls;check(SnapDestination(p,request,destination));check(gridCalls==calls);
+    check(destination.x==request.x&&destination.y==request.y&&destination.z==request.z);
+}
+check(!ReleasedAirTank(&dps,fight));check(SnapDestination(&dps,request,destination));check(destination.x!=request.x);
+fight.phase=Phase::Landing;check(!ReleasedAirTank(&tank,fight));check(Active(&tank));check(MakeSlot(&tank,fight,slot));
+check(SnapDestination(&tank,request,destination));check(destination.x!=request.x);fight.phase=Phase::Air;
 addsPresent=false;check(!SpreadAfterBones(&dps,fight));check(MakeSlot(&dps,fight,slot));check(std::hypot(slot.x,slot.y)<3);
 addsPresent=true;boss.channel=&healer;check(!AllowsTarget(&dps,&add));check(!AllowsTarget(&melee,&add));check(!FreeToCollect(&melee,fight));check(AllowsTarget(&collector,&add));check(!SpreadAfterBones(&dps,fight));check(MakeSlot(&dps,fight,slot));check(std::hypot(slot.x,slot.y)<3);
 boss.channel=nullptr;boss.channelSpell=true;check(!SpreadAfterBones(&dps,fight));
 boss.channelSpell=false;boss.rain=true;check(!SpreadAfterBones(&dps,fight));boss.rain=false;
 Player leak;leak.entry=Skeleton;leak.victim=&healer;leak.pos.x=50;wave.push_back(&leak);check(!SkeletonsCollected(&dps,fight));check(!SpreadAfterBones(&dps,fight));check(!AllowsTarget(&dps,&add));leak.pos.x=0;check(!SkeletonsCollected(&dps,fight));leak.victim=&tank;check(!SkeletonsCollected(&dps,fight));leak.victim=&collector;leak.pos.x=12;check(!SkeletonsCollected(&dps,fight));leak.pos.x=10.5;check(SkeletonsCollected(&dps,fight));check(SpreadAfterBones(&dps,fight));check(!AllowsTarget(&dps,&add));leak.victim=nullptr;check(SkeletonsCollected(&dps,fight));leak.victim=&tank;check(SkeletonsCollected(&dps,fight));
+check(IgnoresThreat(&dps,&add));check(IgnoresThreat(&dps,&leak));check(!IgnoresThreat(&dps,&boss));
+auto queriesAfterCollection=skeletonQueries;
+for(unsigned i=0;i<100;++i){assert(IgnoresThreat(&dps,&add));assert(IgnoresThreat(&melee,&leak));}
+check(skeletonQueries==queriesAfterCollection); // Public threat probes reuse the ready latch, without another spatial scan.
+check(!IgnoresThreat(nullptr,&add));check(!IgnoresThreat(&dps,nullptr));
+add.spawner=888;check(!IgnoresThreat(&dps,&add));add.spawner=777;
+add.mapId=1;check(!IgnoresThreat(&dps,&add));add.mapId=532;
+add.sameMap=false;check(!IgnoresThreat(&dps,&add));add.sameMap=true;
+add.alive=false;check(!IgnoresThreat(&dps,&add));add.alive=true;
 check(SpreadAfterBones(&dps,fight));check(MakeSlot(&dps,fight,slot));check(slot.x==25);
 check(!AllowsTarget(&dps,&add));dps.pos.x=25;check(AllowsTarget(&dps,&add));
-add.victim=&dps;check(SkeletonsCollected(&dps,fight));check(AllowsTarget(&dps,&add));add.victim=&collector; // Later OT does not reset the wave release.
+add.victim=&dps;check(SkeletonsCollected(&dps,fight));check(IgnoresThreat(&dps,&add));check(AllowsTarget(&dps,&add));add.victim=&collector; // Later OT does not reset the wave release.
 check(releaseLogs==1&&memberLogs==2); // One receipt with every living skeleton, no repeated ready receipt.
 ++fight.generation;add.victim=&healer;check(SkeletonsCollected(&dps,fight));check(AllowsTarget(&dps,&add));add.victim=&collector;
-++boss.native.wave;add.victim=&healer;check(!SkeletonsCollected(&dps,fight));check(!AllowsTarget(&dps,&add));add.victim=&collector;leak.victim=&collector;check(SkeletonsCollected(&dps,fight));check(AllowsTarget(&dps,&add));
+++boss.native.wave;add.victim=&healer;check(!SkeletonsCollected(&dps,fight));check(!IgnoresThreat(&dps,&add));check(!AllowsTarget(&dps,&add));add.victim=&collector;leak.victim=&collector;check(SkeletonsCollected(&dps,fight));check(AllowsTarget(&dps,&add));
 slotAllowed=false;check(!AllowsTarget(&dps,&add));slotAllowed=true;
 check(!SpreadAfterBones(&collector,fight));check(!SpreadAfterBones(&tank,fight));check(!SpreadAfterBones(&healer,fight));
 check(FreeToCollect(&melee,fight));check(AllowsTarget(&melee,&add));check(AllowsTarget(&collector,&add));
@@ -137,9 +172,9 @@ check(MakeSlot(&dps,fight,slot)&&slot.x==25);check(MakeSlot(&healer,fight,slot)&
 check(FreeToCollect(&collector,fight));check(FreeToCollect(&melee,fight));check(!FreeToCollect(&dps,fight));
 boss.victim=&melee;check(!FreeToCollect(&melee,fight));boss.victim=&collector;check(!FreeToCollect(&collector,fight));boss.victim=&tank;
 // Once released, a later OT during landing must not close the wave again.
-add.victim=&healer;check(AllowsTarget(&dps,&add));add.victim=&collector;
+add.victim=&healer;check(AllowsTarget(&dps,&add));check(IgnoresThreat(&dps,&add));add.victim=&collector;
 fight.phase=Phase::Ground;++fight.generation;check(SkeletonsCollected(&dps,fight));
-check(AllowsTarget(&dps,&add));check(AllowsTarget(&melee,&add));check(!AllowsTarget(&dps,&boss));check(!AllowsTarget(&melee,&boss));check(!AllowsTarget(&collector,&boss));check(AllowsTarget(&tank,&boss));
+check(AllowsTarget(&dps,&add));check(IgnoresThreat(&dps,&add));check(AllowsTarget(&melee,&add));check(!AllowsTarget(&dps,&boss));check(!AllowsTarget(&melee,&boss));check(!AllowsTarget(&collector,&boss));check(AllowsTarget(&tank,&boss));
 check(FreeToCollect(&collector,fight));check(FreeToCollect(&melee,fight));check(!FreeToCollect(&tank,fight));
 addsPresent=false;check(AllowsTarget(&dps,&boss));check(AllowsTarget(&melee,&boss));check(AllowsTarget(&collector,&boss));check(!FreeToCollect(&collector,fight));check(!FreeToCollect(&melee,fight));addsPresent=true;
 // A new wave cannot inherit readiness; late collection must still satisfy every member.

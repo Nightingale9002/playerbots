@@ -128,6 +128,7 @@ bool preparationWait=false, hazardsSafe=true, terrainSafe=true, navigationSafe=t
 int navigationType=0;
 namespace ai {
 namespace akilzon {bool GauntletBurstTarget(Player*,Unit*){return false;}bool GauntletTankAdvance(Player*){return false;}bool GauntletRangedPosition(Player*){return false;}bool GauntletPermitsPull(Player*,Unit*){return false;}}
+namespace nightbane {bool IgnoresThreat(Player*,Unit*){return false;}}
 namespace dpsfsm {bool WaitingForPreparation(PlayerbotAI*,Unit*){return preparationWait;}}
 namespace targetadmission {bool AllowsAttack(Player*,Unit* unit){return unit->admitted;}}
 struct AttackAction {

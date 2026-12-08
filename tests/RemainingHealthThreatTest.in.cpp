@@ -255,6 +255,12 @@ namespace kaelthas {
 namespace delrissa {bool RandomThreat(Unit* target){return target&&target->noThreat;}}
 namespace vexallus {bool EnergyThreatIrrelevant(Unit*){return false;}}
 namespace gruul {bool ThreatHold(Player*,Unit*,bool&,bool* =nullptr){return false;}}
+// The actual collection latch/classifier is exercised by NightbaneAirSpreadTest.
+// This explicit phase input checks its connection to every public threat gate.
+namespace nightbane {
+bool collected=false;
+bool IgnoresThreat(Player*,Unit* target){return collected&&target&&target->GetMapId()==532&&target->GetEntry()==17261;}
+}
 namespace spread {
 struct CombatRule {uint32 mapId=0,entry=0,priorityAdd=0;bool ignoreThreat=false;};
 CombatRule const* CombatRules(size_t& count){count=0;return nullptr;}
@@ -293,7 +299,8 @@ struct AttackAction {
 }
 // This generic budget suite has no encounter-assigned tank owner.
 namespace encountergroup {
-bool HasAssignedOwner(Player*,Unit*){return false;}
+bool assigned=false;
+bool HasAssignedOwner(Player*,Unit*){return assigned;}
 bool IsOwner(Player*,Unit*){return false;}
 Player* Owner(Player*,Unit*){return nullptr;}
 }
@@ -812,5 +819,28 @@ int main(){
     check(!encountertactics::IgnoresThreat(&zuljin),"reset cannot retain eagle threat exemption");
     zuljin.inCombat=true;zuljin.entry=23878;
     check(!encountertactics::IgnoresThreat(&zuljin),"another actor cannot borrow eagle exemption");
+    Creature bone;bone.entry=17261;bone.map=kaelBot.map=kaelTank.map=532;
+    bone.elite=true;bone.health=bone.maxHealth=10000;bone.tank=0;bone.manager.mine=5000;
+    encountergroup::assigned=true;
+    check(AttackAction::ShouldControlThreat(&kaelAI,&kaelBot,&bone)
+        && AttackAction::WaitingForTankThreat(&kaelAI,&kaelBot,&bone,kaelArea),
+        "uncollected bones do not acquire the encounter threat exemption");
+    nightbane::collected=true;
+    check(!AttackAction::ShouldControlThreat(&kaelAI,&kaelBot,&bone)
+        && !AttackAction::ShouldControlThreat(&kaelAI,&kaelBot,&bone,true),
+        "collected bones bypass assigned-owner and strict elite threat control");
+    check(!AttackAction::WaitingForTankThreat(&kaelAI,&kaelBot,&bone)
+        && !AttackAction::WaitingForTankThreat(&kaelAI,&kaelBot,&bone,kaelArea),
+        "zero tank threat and high DPS threat cannot stop a released bone wave");
+    bone.entry=17225;
+    check(AttackAction::WaitingForTankThreat(&kaelAI,&kaelBot,&bone,kaelArea),
+        "Nightbane himself retains the ordinary assigned-owner threat gate");
+    bone.entry=17261;bone.map=568;
+    check(AttackAction::WaitingForTankThreat(&kaelAI,&kaelBot,&bone,kaelArea),
+        "another map cannot borrow the skeleton threat exemption");
+    bone.map=532;nightbane::collected=false;
+    check(AttackAction::WaitingForTankThreat(&kaelAI,&kaelBot,&bone,kaelArea),
+        "a new uncollected wave restores the public threat gate");
+    encountergroup::assigned=false;
     std::cout<<"checks="<<checks<<" failures="<<failed<<"\n";return failed?1:0;
 }

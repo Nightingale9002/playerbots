@@ -28,6 +28,7 @@
 #include "Globals/ObjectAccessor.h"
 #include "playerbot/SpellTargetAdmission.h"
 #include "playerbot/encounters/janalai/janalai.h"
+#include "playerbot/encounters/nightbane/nightbane.h"
 #include <map>
 #include <cmath>
 #include <limits>
@@ -411,7 +412,8 @@ bool AttackAction::IsEliteThreatTarget(Unit const* target)
 
 bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* target, bool strictEliteArea)
 {
-    if (akilzon::GauntletBurstTarget(bot, target) || encountertactics::IgnoresThreat(target)
+    if (akilzon::GauntletBurstTarget(bot, target) || nightbane::IgnoresThreat(bot, target)
+        || encountertactics::IgnoresThreat(target)
         || (target && target->GetMapId() == 532 && target->GetEntry() == 17248)) return false;
     if (!ai || !bot || !bot->IsInWorld()) return false;
     // A stale corpse/despawned selection must not hold the non-combat engine.

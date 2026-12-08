@@ -97,6 +97,8 @@ def main():
     parser.add_argument('--output-dir', type=Path)
     parser.add_argument('--negative-control', action='store_true',
                         help='restore old area thresholds in the extracted fixture; assertions must fail')
+    parser.add_argument('--negative-nightbane', action='store_true',
+                        help='remove the collected-skeleton hook; assertions must fail')
     args = parser.parse_args()
     module = Path(__file__).resolve().parents[1]
     core = module.parents[2]
@@ -146,6 +148,10 @@ def main():
         + extract(attack, 'bool AttackAction::ShouldControlThreat('))
     generated = generated.replace('// ACTUAL_WAIT_THREAT', extract(attack, 'bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target)'))
     generated = generated.replace('// ACTUAL_WAIT_SPELL_THREAT', extract(attack, 'bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target, SpellEntry const* damageSpell,'))
+    if args.negative_nightbane:
+        old = 'nightbane::IgnoresThreat(bot, target)'
+        assert generated.count(old) == 1
+        generated = generated.replace(old, 'false')
     if args.negative_control:
         old = 'return threat + threat / 10.0;'
         assert generated.count(old) == 1
