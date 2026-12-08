@@ -33,10 +33,6 @@ ArcaneMageStrategy::ArcaneMageStrategy(PlayerbotAI* ai) : MageStrategy(ai)
 
 #ifdef MANGOSBOT_ZERO // Vanilla
 
-NextAction** ArcaneMageStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("arcane missiles", ACTION_IDLE), NULL);
-}
 
 void ArcaneMageStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -134,13 +130,7 @@ void ArcaneMageAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers
 {
     MageAoeStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "enemy too close for spell",
-        NextAction::array(0, new NextAction("arcane explosion", ACTION_HIGH), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "ranged high aoe",
-        NextAction::array(0, new NextAction("flamestrike", ACTION_HIGH + 2), new NextAction("blizzard", ACTION_HIGH + 1), NULL)));
 }
 
 void ArcaneMageAoeStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -379,22 +369,12 @@ void ArcaneMageCureRaidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& 
 #endif
 #ifdef MANGOSBOT_ONE // TBC
 
-NextAction** ArcaneMageStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("arcane blast", ACTION_IDLE), NULL);
-}
 
 void ArcaneMageStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     MageStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "arcane blast",
-        NextAction::array(0, new NextAction("arcane blast tbc", ACTION_NORMAL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "arcane blast full",
-        NextAction::array(0, new NextAction("frostbolt", ACTION_NORMAL), NULL)));
 }
 
 void ArcaneMageStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -488,13 +468,7 @@ void ArcaneMageAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers
 {
     MageAoeStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "enemy too close for spell",
-        NextAction::array(0, new NextAction("arcane explosion", ACTION_HIGH), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "ranged high aoe",
-        NextAction::array(0, new NextAction("flamestrike", ACTION_HIGH + 2), new NextAction("blizzard", ACTION_HIGH + 1), NULL)));
 }
 
 void ArcaneMageAoeStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -741,22 +715,12 @@ void ArcaneMageCureRaidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& 
 #endif
 #ifdef MANGOSBOT_TWO // WOTLK
 
-NextAction** ArcaneMageStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("arcane missiles", ACTION_IDLE), NULL);
-}
 
 void ArcaneMageStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     MageStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "arcane blast",
-        NextAction::array(0, new NextAction("arcane blast", ACTION_NORMAL + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "missile barrage",
-        NextAction::array(0, new NextAction("arcane missiles", ACTION_NORMAL), NULL)));
 }
 
 void ArcaneMageStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -850,9 +814,6 @@ void ArcaneMageAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers
 {
     MageAoeStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "enemy too close for spell",
-        NextAction::array(0, new NextAction("arcane explosion", ACTION_HIGH), NULL)));
 }
 
 void ArcaneMageAoeStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)

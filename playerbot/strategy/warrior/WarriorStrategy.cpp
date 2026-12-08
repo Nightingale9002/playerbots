@@ -165,13 +165,7 @@ void WarriorAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     AoeStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "melee light aoe",
-        NextAction::array(0, new NextAction("cleave", ACTION_HIGH + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "thunder clap",
-        NextAction::array(0, new NextAction("thunder clap", ACTION_HIGH + 2), NULL)));
 
     triggers.push_back(new TriggerNode(
         "thunder clap on snare target",
@@ -456,13 +450,7 @@ void WarriorAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     AoeStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "melee light aoe",
-        NextAction::array(0, new NextAction("cleave", ACTION_HIGH + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "thunder clap",
-        NextAction::array(0, new NextAction("thunder clap", ACTION_HIGH + 2), NULL)));
 
     triggers.push_back(new TriggerNode(
         "thunder clap on snare target",
@@ -743,13 +731,7 @@ void WarriorAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     AoeStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "melee light aoe",
-        NextAction::array(0, new NextAction("cleave", ACTION_HIGH + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "thunder clap",
-        NextAction::array(0, new NextAction("thunder clap", ACTION_HIGH + 2), NULL)));
 
     triggers.push_back(new TriggerNode(
         "thunder clap on snare target",

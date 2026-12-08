@@ -72,10 +72,6 @@ DpsFeralDruidStealthStrategy::DpsFeralDruidStealthStrategy(PlayerbotAI* ai) : St
 
 #ifdef MANGOSBOT_ZERO // Vanilla
 
-NextAction** DpsFeralDruidStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("melee", ACTION_IDLE), NULL);
-}
 
 void DpsFeralDruidStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -94,21 +90,9 @@ void DpsFeralDruidStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers
         "low health",
         NextAction::array(0, new NextAction("regrowth", ACTION_MEDIUM_HEAL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "faerie fire (feral)",
-        NextAction::array(0, new NextAction("faerie fire (feral)", ACTION_NORMAL + 5), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "ferocious bite",
-        NextAction::array(0, new NextAction("ferocious bite", ACTION_NORMAL + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "behind target",
-        NextAction::array(0, new NextAction("shred", ACTION_NORMAL + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "not behind target",
-        NextAction::array(0, new NextAction("mangle (cat)", ACTION_NORMAL), NULL)));
 }
 
 void DpsFeralDruidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -135,13 +119,7 @@ void DpsFeralDruidPveStrategy::InitCombatTriggers(std::list<TriggerNode*>& trigg
     DpsFeralDruidStrategy::InitCombatTriggers(triggers);
     DruidPveStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "rip",
-        NextAction::array(0, new NextAction("rip", ACTION_NORMAL + 4), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "rake",
-        NextAction::array(0, new NextAction("rake", ACTION_NORMAL + 2), NULL)));
 }
 
 void DpsFeralDruidPveStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -179,13 +157,7 @@ void DpsFeralDruidPvpStrategy::InitCombatTriggers(std::list<TriggerNode*>& trigg
         "enemy flagcarrier near",
         NextAction::array(0, new NextAction("dash", ACTION_HIGH), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "rip",
-        NextAction::array(0, new NextAction("rip", ACTION_NORMAL + 4), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "rake",
-        NextAction::array(0, new NextAction("rake", ACTION_NORMAL + 2), NULL)));
 }
 
 void DpsFeralDruidPvpStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -300,9 +272,6 @@ void DpsFeralDruidBuffStrategy::InitCombatTriggers(std::list<TriggerNode*>& trig
         "cat form",
         NextAction::array(0, new NextAction("cat form", ACTION_MOVE), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "tiger's fury",
-        NextAction::array(0, new NextAction("tiger's fury", ACTION_HIGH), NULL)));
 }
 
 void DpsFeralDruidBuffStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -575,10 +544,6 @@ void DpsFeralDruidStealthRaidStrategy::InitNonCombatTriggers(std::list<TriggerNo
 
 #ifdef MANGOSBOT_ONE // TBC
 
-NextAction** DpsFeralDruidStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("melee", ACTION_IDLE), NULL);
-}
 
 void DpsFeralDruidStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -597,29 +562,11 @@ void DpsFeralDruidStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers
         "low health",
         NextAction::array(0, new NextAction("regrowth", ACTION_MEDIUM_HEAL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "faerie fire (feral)",
-        NextAction::array(0, new NextAction("faerie fire (feral)", ACTION_HIGH + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "rip",
-        NextAction::array(0, new NextAction("rip", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "ferocious bite",
-        NextAction::array(0, new NextAction("ferocious bite", ACTION_HIGH), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "rake",
-        NextAction::array(0, new NextAction("rake", ACTION_NORMAL + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "behind target",
-        NextAction::array(0, new NextAction("shred", ACTION_NORMAL + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "not behind target",
-        NextAction::array(0, new NextAction("mangle (cat)", ACTION_NORMAL), NULL)));
 }
 
 void DpsFeralDruidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -795,9 +742,6 @@ void DpsFeralDruidBuffStrategy::InitCombatTriggers(std::list<TriggerNode*>& trig
         "cat form",
         NextAction::array(0, new NextAction("cat form", ACTION_MOVE), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "tiger's fury",
-        NextAction::array(0, new NextAction("tiger's fury", ACTION_HIGH), NULL)));
 }
 
 void DpsFeralDruidBuffStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -1070,10 +1014,6 @@ void DpsFeralDruidStealthRaidStrategy::InitNonCombatTriggers(std::list<TriggerNo
 
 #ifdef MANGOSBOT_TWO // WOTLK
 
-NextAction** DpsFeralDruidStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("melee", ACTION_IDLE), NULL);
-}
 
 void DpsFeralDruidStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -1096,29 +1036,11 @@ void DpsFeralDruidStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers
         "enemy out of melee",
         NextAction::array(0, new NextAction("feral charge - cat", ACTION_MOVE), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "faerie fire (feral)",
-        NextAction::array(0, new NextAction("faerie fire (feral)", ACTION_HIGH + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "rip",
-        NextAction::array(0, new NextAction("rip", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "ferocious bite",
-        NextAction::array(0, new NextAction("ferocious bite", ACTION_HIGH), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "rake",
-        NextAction::array(0, new NextAction("rake", ACTION_NORMAL + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "behind target",
-        NextAction::array(0, new NextAction("shred", ACTION_NORMAL + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "not behind target",
-        NextAction::array(0, new NextAction("mangle (cat)", ACTION_NORMAL), NULL)));
 }
 
 void DpsFeralDruidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -1294,9 +1216,6 @@ void DpsFeralDruidBuffStrategy::InitCombatTriggers(std::list<TriggerNode*>& trig
         "cat form",
         NextAction::array(0, new NextAction("cat form", ACTION_MOVE), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "tiger's fury",
-        NextAction::array(0, new NextAction("tiger's fury", ACTION_HIGH), NULL)));
 }
 
 void DpsFeralDruidBuffStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)

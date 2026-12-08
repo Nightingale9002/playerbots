@@ -25,6 +25,7 @@ enum class DecisionMode { Fsm };
 struct Guid { bool empty = true; bool IsEmpty() const { return empty; } };
 struct BotMem {
     bool priorityControlsChecked = false, priorityProtectionChecked = false, mechanicPositionChecked = false;
+    bool aoeLayerChecked = false;
     ai::encounterposition::Result mechanicPosition;
     Spec spec = Spec::Unknown;
     time_t specCheckedAt = 0;
@@ -166,7 +167,7 @@ bool TickCombatPlayerPullback(PlayerbotAI*) {
     note("direct-pull");
     env::cleanAtFirstFast = !memory.positionSlotAttempted && !memory.positionSlotOwned
         && !memory.positionSlotConsumed && !memory.castThisTick && !memory.holdThisTick
-        && !memory.openingHoldThisTick && !memory.holdIntent && !memory.decisionThisTick;
+        && !memory.openingHoldThisTick && !memory.holdIntent && !memory.decisionThisTick && !memory.aoeLayerChecked;
     if (env::directPull) memory.holdThisTick = true;
     return env::directPull;
 }
@@ -317,6 +318,7 @@ int main() {
     reset(ai, "sleeping survival"); ai.delay = 5000; env::survival = true;
     memory.positionSlotAttempted = memory.positionSlotOwned = memory.positionSlotConsumed = true;
     memory.castThisTick = memory.holdThisTick = memory.openingHoldThisTick = memory.decisionThisTick = true;
+    memory.aoeLayerChecked = true;
     memory.holdIntent = &ai;
     update(ai);
     check(env::cleanAtFirstFast, "BeginFrame clears prior receipts before first fast executor");

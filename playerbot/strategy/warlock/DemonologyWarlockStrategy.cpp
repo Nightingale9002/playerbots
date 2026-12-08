@@ -25,10 +25,6 @@ DemonologyWarlockStrategy::DemonologyWarlockStrategy(PlayerbotAI* ai) : WarlockS
 
 #ifdef MANGOSBOT_ZERO // Vanilla
 
-ai::NextAction** DemonologyWarlockStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("shadow bolt", ACTION_IDLE), NULL);
-}
 
 void DemonologyWarlockStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -388,10 +384,6 @@ void DemonologyWarlockCursesRaidStrategy::InitCombatTriggers(std::list<TriggerNo
 #endif
 #ifdef MANGOSBOT_ONE // TBC
 
-ai::NextAction** DemonologyWarlockStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("shadow bolt", ACTION_IDLE), NULL);
-}
 
 void DemonologyWarlockStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -761,10 +753,6 @@ void DemonologyWarlockCursesRaidStrategy::InitCombatTriggers(std::list<TriggerNo
 #endif
 #ifdef MANGOSBOT_TWO // WOTLK
 
-ai::NextAction** DemonologyWarlockStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("shadow bolt", ACTION_IDLE), NULL);
-}
 
 void DemonologyWarlockStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {

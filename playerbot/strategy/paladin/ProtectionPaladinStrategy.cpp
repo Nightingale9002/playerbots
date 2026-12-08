@@ -40,10 +40,6 @@ ProtectionPaladinStrategy::ProtectionPaladinStrategy(PlayerbotAI* ai) : PaladinS
 
 #ifdef MANGOSBOT_ZERO // Vanilla
 
-NextAction** ProtectionPaladinStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("melee", ACTION_IDLE), NULL);
-}
 
 void ProtectionPaladinStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -65,25 +61,10 @@ void ProtectionPaladinStrategy::InitCombatTriggers(std::list<TriggerNode*>& trig
         "protect party member",
         NextAction::array(0, new NextAction("blessing of protection on party", ACTION_CRITICAL_HEAL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "holy shield",
-        NextAction::array(0, new NextAction("holy shield", ACTION_HIGH + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "medium mana",
-        NextAction::array(0, new NextAction("seal of wisdom", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "exorcism",
-        NextAction::array(0, new NextAction("exorcism", ACTION_NORMAL + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "seal",
-        NextAction::array(0, new NextAction("seal of vengeance", ACTION_NORMAL + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "judgement",
-        NextAction::array(0, new NextAction("judgement", ACTION_NORMAL + 1), NULL)));
 }
 
 void ProtectionPaladinStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -114,9 +95,6 @@ void ProtectionPaladinPveStrategy::InitCombatTriggers(std::list<TriggerNode*>& t
     ProtectionPaladinStrategy::InitCombatTriggers(triggers);
     PaladinPveStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "target critical health",
-        NextAction::array(0, new NextAction("hammer of wrath", ACTION_HIGH), NULL)));
 }
 
 void ProtectionPaladinPveStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -142,9 +120,6 @@ void ProtectionPaladinPvpStrategy::InitCombatTriggers(std::list<TriggerNode*>& t
     ProtectionPaladinStrategy::InitCombatTriggers(triggers);
     PaladinPvpStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "target critical health",
-        NextAction::array(0, new NextAction("hammer of wrath", ACTION_HIGH), NULL)));
 }
 
 void ProtectionPaladinPvpStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -193,17 +168,11 @@ void ProtectionPaladinAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& t
 {
     PaladinAoeStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "melee light aoe",
-        NextAction::array(0, new NextAction("consecration", ACTION_HIGH + 2), NULL)));
 
     triggers.push_back(new TriggerNode(
         "melee light aoe",
         NextAction::array(0, new NextAction("oil of immolation", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "consecration",
-        NextAction::array(0, new NextAction("consecration", ACTION_HIGH), NULL)));
 }
 
 void ProtectionPaladinAoeStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -558,10 +527,6 @@ void ProtectionPaladinBlessingRaidStrategy::InitNonCombatTriggers(std::list<Trig
 #endif
 #ifdef MANGOSBOT_ONE // TBC
 
-NextAction** ProtectionPaladinStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("melee", ACTION_IDLE), NULL);
-}
 
 void ProtectionPaladinStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -583,25 +548,10 @@ void ProtectionPaladinStrategy::InitCombatTriggers(std::list<TriggerNode*>& trig
         "protect party member",
         NextAction::array(0, new NextAction("blessing of protection on party", ACTION_CRITICAL_HEAL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "holy shield",
-        NextAction::array(0, new NextAction("holy shield", ACTION_HIGH + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "low mana",
-        NextAction::array(0, new NextAction("seal of wisdom", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "exorcism",
-        NextAction::array(0, new NextAction("exorcism", ACTION_NORMAL + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "seal",
-        NextAction::array(0, new NextAction("prot seal", ACTION_NORMAL + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "judgement",
-        NextAction::array(0, new NextAction("judgement", ACTION_NORMAL + 1), NULL)));
 
     // [防骑 2026-10-16 站长口径] 复仇之怒只对 BOSS 开（起手就开，用来顶前期仇恨）。
     //   触发器 "avenging wrath on boss"（PaladinTriggers.cpp → AvengingWrathBossTrigger::IsActive()）
@@ -653,9 +603,6 @@ void ProtectionPaladinPveStrategy::InitCombatTriggers(std::list<TriggerNode*>& t
     ProtectionPaladinStrategy::InitCombatTriggers(triggers);
     PaladinPveStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "target critical health",
-        NextAction::array(0, new NextAction("hammer of wrath", ACTION_HIGH), NULL)));
     
 }
 
@@ -682,9 +629,6 @@ void ProtectionPaladinPvpStrategy::InitCombatTriggers(std::list<TriggerNode*>& t
     ProtectionPaladinStrategy::InitCombatTriggers(triggers);
     PaladinPvpStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "target critical health",
-        NextAction::array(0, new NextAction("hammer of wrath", ACTION_HIGH), NULL)));
 }
 
 void ProtectionPaladinPvpStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -732,17 +676,11 @@ void ProtectionPaladinRaidStrategy::InitDeadTriggers(std::list<TriggerNode*>& tr
 void ProtectionPaladinAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     PaladinAoeStrategy::InitCombatTriggers(triggers);
-    triggers.push_back(new TriggerNode(
-        "consecration",
-        NextAction::array(0, new NextAction("consecration", ACTION_HIGH + 4), NULL)));
 
     /*triggers.push_back(new TriggerNode(
         "melee light aoe",
         NextAction::array(0, new NextAction("oil of immolation", ACTION_HIGH), NULL)));
     */
-    triggers.push_back(new TriggerNode(
-        "melee light aoe",
-        NextAction::array(0, new NextAction("consecration", ACTION_HIGH + 1), NULL)));
 
     /*triggers.push_back(new TriggerNode(
         "avenger's shield",
@@ -1098,10 +1036,6 @@ void ProtectionPaladinBlessingRaidStrategy::InitNonCombatTriggers(std::list<Trig
 #endif
 #ifdef MANGOSBOT_TWO // WOTLK
 
-NextAction** ProtectionPaladinStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("melee", ACTION_IDLE), NULL);
-}
 
 void ProtectionPaladinStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -1115,29 +1049,11 @@ void ProtectionPaladinStrategy::InitCombatTriggers(std::list<TriggerNode*>& trig
         "protect party member",
         NextAction::array(0, new NextAction("blessing of protection on party", ACTION_CRITICAL_HEAL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "holy shield",
-        NextAction::array(0, new NextAction("holy shield", ACTION_HIGH + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "medium mana",
-        NextAction::array(0, new NextAction("judgement of wisdom", ACTION_HIGH + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "low mana",
-        NextAction::array(0, new NextAction("seal of wisdom", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "exorcism",
-        NextAction::array(0, new NextAction("exorcism", ACTION_NORMAL + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "seal",
-        NextAction::array(0, new NextAction("seal of vengeance", ACTION_NORMAL + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "judgement of light",
-        NextAction::array(0, new NextAction("judgement of light", ACTION_NORMAL), NULL)));
 }
 
 void ProtectionPaladinStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -1168,9 +1084,6 @@ void ProtectionPaladinPveStrategy::InitCombatTriggers(std::list<TriggerNode*>& t
     ProtectionPaladinStrategy::InitCombatTriggers(triggers);
     PaladinPveStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "target critical health",
-        NextAction::array(0, new NextAction("hammer of wrath", ACTION_HIGH), NULL)));
 }
 
 void ProtectionPaladinPveStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -1196,9 +1109,6 @@ void ProtectionPaladinPvpStrategy::InitCombatTriggers(std::list<TriggerNode*>& t
     ProtectionPaladinStrategy::InitCombatTriggers(triggers);
     PaladinPvpStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "target critical health",
-        NextAction::array(0, new NextAction("hammer of wrath", ACTION_HIGH), NULL)));
 }
 
 void ProtectionPaladinPvpStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -1256,13 +1166,7 @@ void ProtectionPaladinAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& t
         NextAction::array(0, new NextAction("hammer of the righteous", ACTION_HIGH + 3),
                              new NextAction("avenger's shield", ACTION_HIGH + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "melee light aoe",
-        NextAction::array(0, new NextAction("consecration", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "consecration",
-        NextAction::array(0, new NextAction("consecration", ACTION_HIGH), NULL)));
 
     triggers.push_back(new TriggerNode(
         "avenger's shield",

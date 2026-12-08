@@ -42,25 +42,13 @@ void WarlockStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "life tap",
         NextAction::array(0, new NextAction("life tap", ACTION_HIGH + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "shadow trance",
-        NextAction::array(0, new NextAction("shadow bolt", ACTION_HIGH + 2), NULL)));
 
     triggers.push_back(new TriggerNode(
         "drain soul",
         NextAction::array(0, new NextAction("drain soul", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "target critical health",
-        NextAction::array(0, new NextAction("shadowburn", ACTION_HIGH), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "corruption",
-        NextAction::array(0, new NextAction("corruption", ACTION_NORMAL + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "no mana",
-        NextAction::array(0, new NextAction("shoot", ACTION_NORMAL), NULL)));
 }
 
 void WarlockStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -108,9 +96,6 @@ void WarlockPvpStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "critical health",
         NextAction::array(0, new NextAction("drain life", ACTION_LIGHT_HEAL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "very often",
-        NextAction::array(0, new NextAction("shadowburn", ACTION_HIGH), NULL)));
 }
 
 void WarlockPvpStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -156,9 +141,6 @@ void WarlockRaidStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     ClassRaidStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "has aggro",
-        NextAction::array(0, new NextAction("shoot", ACTION_HIGH + 9), NULL)));
 }
 
 void WarlockRaidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -180,13 +162,7 @@ void WarlockAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     AoeStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "corruption on attacker",
-        NextAction::array(0, new NextAction("corruption on attacker", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "ranged high aoe",
-        NextAction::array(0, new NextAction("rain of fire", ACTION_HIGH), NULL)));
 }
 
 void WarlockAoeStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -462,14 +438,8 @@ void WarlockCursesStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers
 {
     if (ai->HasStrategy("aoe", BotState::BOT_STATE_COMBAT))
     {
-        triggers.push_back(new TriggerNode(
-            "no curse on attacker",
-            NextAction::array(0, new NextAction("curse of agony on attacker", ACTION_HIGH + 1), NULL)));
     }
 
-    triggers.push_back(new TriggerNode(
-        "no curse",
-        NextAction::array(0, new NextAction("curse of agony", ACTION_NORMAL + 2), NULL)));
 }
 
 void WarlockCursesPvpStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -502,25 +472,13 @@ void WarlockStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "medium mana",
         NextAction::array(0, new NextAction("life tap", ACTION_HIGH + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "shadow trance",
-        NextAction::array(0, new NextAction("shadow bolt", ACTION_HIGH + 2), NULL)));
 
     triggers.push_back(new TriggerNode(
         "drain soul",
         NextAction::array(0, new NextAction("drain soul", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "target critical health",
-        NextAction::array(0, new NextAction("shadowburn", ACTION_HIGH), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "corruption",
-        NextAction::array(0, new NextAction("corruption", ACTION_NORMAL + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "no mana",
-        NextAction::array(0, new NextAction("shoot", ACTION_NORMAL), NULL)));
 }
 
 void WarlockStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -564,9 +522,6 @@ void WarlockPvpStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "critical health",
         NextAction::array(0, new NextAction("drain life", ACTION_LIGHT_HEAL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "very often",
-        NextAction::array(0, new NextAction("shadowburn", ACTION_HIGH), NULL)));
 }
 
 void WarlockPvpStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -616,9 +571,6 @@ void WarlockRaidStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "medium threat",
         NextAction::array(0, new NextAction("soulshatter", ACTION_INTERRUPT), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "has aggro",
-        NextAction::array(0, new NextAction("shoot", ACTION_HIGH + 9), NULL)));
 }
 
 void WarlockRaidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -640,17 +592,8 @@ void WarlockAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     AoeStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "seed of corruption on attacker",
-        NextAction::array(0, new NextAction("seed of corruption on attacker", ACTION_HIGH + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "corruption on attacker",
-        NextAction::array(0, new NextAction("corruption on attacker", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "ranged high aoe",
-        NextAction::array(0, new NextAction("rain of fire", ACTION_HIGH), NULL)));
 }
 
 void WarlockAoeStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -928,14 +871,8 @@ void WarlockCursesStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers
 {
     if (ai->HasStrategy("aoe", BotState::BOT_STATE_COMBAT))
     {
-        triggers.push_back(new TriggerNode(
-            "no curse on attacker",
-            NextAction::array(0, new NextAction("curse of agony on attacker", ACTION_HIGH + 1), NULL)));
     }
 
-    triggers.push_back(new TriggerNode(
-        "no curse",
-        NextAction::array(0, new NextAction("curse of agony", ACTION_NORMAL + 2), NULL)));
 }
 
 void WarlockCursesPvpStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -968,25 +905,13 @@ void WarlockStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "life tap",
         NextAction::array(0, new NextAction("life tap", ACTION_HIGH + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "shadow trance",
-        NextAction::array(0, new NextAction("shadow bolt", ACTION_HIGH + 2), NULL)));
 
     triggers.push_back(new TriggerNode(
         "drain soul",
         NextAction::array(0, new NextAction("drain soul", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "target critical health",
-        NextAction::array(0, new NextAction("shadowburn", ACTION_HIGH), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "corruption",
-        NextAction::array(0, new NextAction("corruption", ACTION_NORMAL + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "no mana",
-        NextAction::array(0, new NextAction("shoot", ACTION_NORMAL), NULL)));
 }
 
 void WarlockStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -1030,9 +955,6 @@ void WarlockPvpStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "critical health",
         NextAction::array(0, new NextAction("drain life", ACTION_LIGHT_HEAL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "very often",
-        NextAction::array(0, new NextAction("shadowburn", ACTION_HIGH), NULL)));
 }
 
 void WarlockPvpStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -1082,9 +1004,6 @@ void WarlockRaidStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "medium threat",
         NextAction::array(0, new NextAction("soulshatter", ACTION_INTERRUPT), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "has aggro",
-        NextAction::array(0, new NextAction("shoot", ACTION_HIGH + 9), NULL)));
 }
 
 void WarlockRaidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -1106,17 +1025,8 @@ void WarlockAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     AoeStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "seed of corruption on attacker",
-        NextAction::array(0, new NextAction("seed of corruption on attacker", ACTION_HIGH + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "corruption on attacker",
-        NextAction::array(0, new NextAction("corruption on attacker", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "ranged high aoe",
-        NextAction::array(0, new NextAction("rain of fire", ACTION_HIGH), NULL)));
 }
 
 void WarlockAoeStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -1392,14 +1302,8 @@ void WarlockCursesStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers
 {
     if (ai->HasStrategy("aoe", BotState::BOT_STATE_COMBAT))
     {
-        triggers.push_back(new TriggerNode(
-            "no curse on attacker",
-            NextAction::array(0, new NextAction("curse of agony on attacker", ACTION_HIGH + 1), NULL)));
     }
 
-    triggers.push_back(new TriggerNode(
-        "no curse",
-        NextAction::array(0, new NextAction("curse of agony", ACTION_NORMAL + 2), NULL)));
 }
 
 void WarlockCursesPvpStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)

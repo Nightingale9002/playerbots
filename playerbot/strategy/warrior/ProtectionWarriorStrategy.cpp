@@ -47,10 +47,6 @@ ProtectionWarriorStrategy::ProtectionWarriorStrategy(PlayerbotAI* ai) : WarriorS
 
 #ifdef MANGOSBOT_ZERO // Vanilla
 
-NextAction** ProtectionWarriorStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("melee", ACTION_IDLE), NULL);
-}
 
 void ProtectionWarriorStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -92,37 +88,16 @@ void ProtectionWarriorStrategy::InitCombatTriggers(std::list<TriggerNode*>& trig
         //"taunt on snare target",
         //NextAction::array(0, new NextAction("heroic throw on snare target", ACTION_MOVE), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "demoralizing shout",
-        NextAction::array(0, new NextAction("demoralizing shout", ACTION_HIGH + 6), NULL)));
 
     triggers.push_back(new TriggerNode(
         "shield block",
         NextAction::array(0, new NextAction("shield block", ACTION_HIGH + 5), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "sunder armor",
-        NextAction::array(0, new NextAction("devastate", ACTION_HIGH + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "revenge",
-        NextAction::array(0, new NextAction("revenge", ACTION_HIGH + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "light rage available",
-        NextAction::array(0, new NextAction("shield slam", ACTION_HIGH + 4), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "bloodthirst",
-        NextAction::array(0, new NextAction("bloodthirst", ACTION_HIGH + 4), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "mortal strike",
-        NextAction::array(0, new NextAction("mortal strike", ACTION_HIGH + 4), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "heroic strike",
-        NextAction::array(0, new NextAction("heroic strike", ACTION_HIGH + 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "disarm",
@@ -447,10 +422,6 @@ void ProtectionWarriorCcRaidStrategy::InitNonCombatTriggers(std::list<TriggerNod
 #endif
 #ifdef MANGOSBOT_ONE // TBC
 
-NextAction** ProtectionWarriorStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("melee", ACTION_IDLE), NULL);
-}
 
 void ProtectionWarriorStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -500,37 +471,19 @@ void ProtectionWarriorStrategy::InitCombatTriggers(std::list<TriggerNode*>& trig
         //"taunt on snare target",
         //NextAction::array(0, new NextAction("heroic throw on snare target", ACTION_MOVE), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "demoralizing shout",
-        NextAction::array(0, new NextAction("demoralizing shout", ACTION_HIGH + 4), NULL)));
 
     triggers.push_back(new TriggerNode(
         "shield block",
         NextAction::array(0, new NextAction("shield block", ACTION_HIGH + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "sunder armor",
-        NextAction::array(0, new NextAction("devastate", ACTION_HIGH + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "light rage available",
-        NextAction::array(0, new NextAction("shield slam", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "revenge",
-        NextAction::array(0, new NextAction("revenge", ACTION_HIGH), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "heroic strike",
-        NextAction::array(0, new NextAction("heroic strike", ACTION_NORMAL + 2), NULL)));
 
     triggers.push_back(new TriggerNode(
         "disarm",
         NextAction::array(0, new NextAction("disarm", ACTION_NORMAL + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "devastate",
-        NextAction::array(0, new NextAction("devastate", ACTION_NORMAL), NULL)));
 }
 
 void ProtectionWarriorStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -632,9 +585,6 @@ void ProtectionWarriorAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& t
 {
     WarriorAoeStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "melee medium aoe",
-        NextAction::array(0, new NextAction("thunder clap threat", ACTION_HIGH + 7), NULL)));
 
     triggers.push_back(new TriggerNode(
         "melee medium aoe",
@@ -853,10 +803,6 @@ void ProtectionWarriorCcRaidStrategy::InitNonCombatTriggers(std::list<TriggerNod
 #endif
 #ifdef MANGOSBOT_TWO // WOTLK
 
-NextAction** ProtectionWarriorStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("melee", ACTION_IDLE), NULL);
-}
 
 void ProtectionWarriorStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -906,33 +852,15 @@ void ProtectionWarriorStrategy::InitCombatTriggers(std::list<TriggerNode*>& trig
         "taunt on snare target",
         NextAction::array(0, new NextAction("heroic throw on snare target", ACTION_MOVE), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "demoralizing shout",
-        NextAction::array(0, new NextAction("demoralizing shout", ACTION_HIGH + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "sword and board",
-        NextAction::array(0, new NextAction("shield slam", ACTION_HIGH + 2), NULL)));
 
     triggers.push_back(new TriggerNode(
         "shield block",
         NextAction::array(0, new NextAction("shield block", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "light rage available",
-        NextAction::array(0, new NextAction("shield slam", ACTION_HIGH), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "sunder armor",
-        NextAction::array(0, new NextAction("devastate", ACTION_NORMAL + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "heroic strike",
-        NextAction::array(0, new NextAction("heroic strike", ACTION_NORMAL + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "revenge",
-        NextAction::array(0, new NextAction("revenge", ACTION_NORMAL + 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "disarm",
@@ -1034,9 +962,6 @@ void ProtectionWarriorAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& t
         "melee medium aoe",
         NextAction::array(0, new NextAction("challenging shout", ACTION_HIGH + 1), NULL)));
     
-    triggers.push_back(new TriggerNode(
-        "melee medium aoe",
-        NextAction::array(0, new NextAction("thunder clap threat", ACTION_HIGH + 7), NULL)));
 
     /*triggers.push_back(new TriggerNode(
         "melee medium aoe",

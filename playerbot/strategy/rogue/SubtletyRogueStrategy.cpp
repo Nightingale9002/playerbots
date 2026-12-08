@@ -36,13 +36,7 @@ void SubtletyRogueStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers
 {
     RogueStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "eviscerate",
-        NextAction::array(0, new NextAction("eviscerate", ACTION_HIGH + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "slice and dice",
-        NextAction::array(0, new NextAction("slice and dice", ACTION_HIGH + 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "3 combo",
@@ -443,13 +437,7 @@ void SubtletyRogueStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers
         "enemy out of melee",
         NextAction::array(0, new NextAction("shadowstep", ACTION_HIGH + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "eviscerate",
-        NextAction::array(0, new NextAction("eviscerate", ACTION_HIGH + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "slice and dice",
-        NextAction::array(0, new NextAction("slice and dice", ACTION_HIGH + 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "3 combo",
@@ -854,13 +842,7 @@ void SubtletyRogueStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers
         "enemy out of melee",
         NextAction::array(0, new NextAction("shadowstep", ACTION_HIGH + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "eviscerate",
-        NextAction::array(0, new NextAction("eviscerate", ACTION_HIGH + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "slice and dice",
-        NextAction::array(0, new NextAction("slice and dice", ACTION_HIGH + 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "3 combo",

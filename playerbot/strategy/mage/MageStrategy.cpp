@@ -89,21 +89,9 @@ void MageStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "low mana",
         NextAction::array(0, new NextAction("evocation", ACTION_HIGH + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "target critical health",
-        NextAction::array(0, new NextAction("fire blast", ACTION_HIGH + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "presence of mind aura",
-        NextAction::array(0, new NextAction("pyroblast", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "presence of mind aura",
-        NextAction::array(0, new NextAction("frostbolt", ACTION_HIGH), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "no mana",
-        NextAction::array(0, new NextAction("shoot", ACTION_NORMAL), NULL)));
 }
 
 void MageStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -137,9 +125,6 @@ void MagePvpStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     ClassPvpStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "very often",
-        NextAction::array(0, new NextAction("fire blast", ACTION_HIGH), NULL)));
 }
 
 void MagePvpStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -189,9 +174,6 @@ void MageRaidStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "multiple attackers",
         NextAction::array(0, new NextAction("invisibility", ACTION_INTERRUPT), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "has aggro",
-        NextAction::array(0, new NextAction("shoot", ACTION_HIGH + 9), NULL)));
 }
 
 void MageRaidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -516,9 +498,6 @@ void MageStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "spellsteal",
         NextAction::array(0, new NextAction("spellsteal", ACTION_INTERRUPT), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "target critical health",
-        NextAction::array(0, new NextAction("fire blast", ACTION_HIGH + 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "low mana",
@@ -528,9 +507,6 @@ void MageStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "low mana",
         NextAction::array(0, new NextAction("evocation", ACTION_HIGH), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "no mana",
-        NextAction::array(0, new NextAction("shoot", ACTION_NORMAL), NULL)));
 }
 
 void MageStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -564,9 +540,6 @@ void MagePvpStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     ClassPvpStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "very often",
-        NextAction::array(0, new NextAction("fire blast", ACTION_HIGH), NULL)));
 }
 
 void MagePvpStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -616,9 +589,6 @@ void MageRaidStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "multiple attackers",
         NextAction::array(0, new NextAction("invisibility", ACTION_INTERRUPT), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "has aggro",
-        NextAction::array(0, new NextAction("shoot", ACTION_NORMAL), NULL)));
 }
 
 void MageRaidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -931,9 +901,6 @@ void MageStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "spellsteal",
         NextAction::array(0, new NextAction("spellsteal", ACTION_INTERRUPT), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "target critical health",
-        NextAction::array(0, new NextAction("fire blast", ACTION_HIGH + 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "low mana",
@@ -943,9 +910,6 @@ void MageStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "low mana",
         NextAction::array(0, new NextAction("evocation", ACTION_HIGH), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "no mana",
-        NextAction::array(0, new NextAction("shoot", ACTION_NORMAL), NULL)));
 }
 
 void MageStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -979,9 +943,6 @@ void MagePvpStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     ClassPvpStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "very often",
-        NextAction::array(0, new NextAction("fire blast", ACTION_HIGH), NULL)));
 }
 
 void MagePvpStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -1031,9 +992,6 @@ void MageRaidStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "multiple attackers",
         NextAction::array(0, new NextAction("invisibility", ACTION_INTERRUPT), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "has aggro",
-        NextAction::array(0, new NextAction("shoot", ACTION_HIGH), NULL)));
 }
 
 void MageRaidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)

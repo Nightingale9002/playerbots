@@ -8,10 +8,6 @@ using namespace ai;
 
 #ifdef MANGOSBOT_ZERO // Vanilla
 
-ai::NextAction** AfflictionWarlockStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("shadow bolt", ACTION_IDLE), NULL);
-}
 
 void AfflictionWarlockStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -21,9 +17,6 @@ void AfflictionWarlockStrategy::InitCombatTriggers(std::list<TriggerNode*>& trig
         "low mana",
         NextAction::array(0, new NextAction("dark pact", ACTION_HIGH + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "siphon life",
-        NextAction::array(0, new NextAction("siphon life", ACTION_NORMAL), NULL)));
 }
 
 void AfflictionWarlockStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -117,9 +110,6 @@ void AfflictionWarlockAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& t
 {
     WarlockAoeStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "siphon life on attacker",
-        NextAction::array(0, new NextAction("siphon life on attacker", ACTION_HIGH + 3), NULL)));
 }
 
 void AfflictionWarlockAoeStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -377,10 +367,6 @@ void AfflictionWarlockCursesRaidStrategy::InitCombatTriggers(std::list<TriggerNo
 #endif
 #ifdef MANGOSBOT_ONE // TBC
 
-ai::NextAction** AfflictionWarlockStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("shadow bolt", ACTION_IDLE), NULL);
-}
 
 void AfflictionWarlockStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -390,13 +376,7 @@ void AfflictionWarlockStrategy::InitCombatTriggers(std::list<TriggerNode*>& trig
         "low mana",
         NextAction::array(0, new NextAction("dark pact", ACTION_HIGH + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "unstable affliction",
-        NextAction::array(0, new NextAction("unstable affliction", ACTION_NORMAL + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "siphon life",
-        NextAction::array(0, new NextAction("siphon life", ACTION_NORMAL), NULL)));
 }
 
 void AfflictionWarlockStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -490,13 +470,7 @@ void AfflictionWarlockAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& t
 {
     WarlockAoeStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "unstable affliction on attacker",
-        NextAction::array(0, new NextAction("unstable affliction on attacker", ACTION_HIGH + 4), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "siphon life on attacker",
-        NextAction::array(0, new NextAction("siphon life on attacker", ACTION_HIGH + 3), NULL)));
 }
 
 void AfflictionWarlockAoeStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -754,10 +728,6 @@ void AfflictionWarlockCursesRaidStrategy::InitCombatTriggers(std::list<TriggerNo
 #endif
 #ifdef MANGOSBOT_TWO // WOTLK
 
-ai::NextAction** AfflictionWarlockStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("shadow bolt", ACTION_IDLE), NULL);
-}
 
 void AfflictionWarlockStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -767,13 +737,7 @@ void AfflictionWarlockStrategy::InitCombatTriggers(std::list<TriggerNode*>& trig
         "low mana",
         NextAction::array(0, new NextAction("dark pact", ACTION_HIGH + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "unstable affliction",
-        NextAction::array(0, new NextAction("unstable affliction", ACTION_NORMAL + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "siphon life",
-        NextAction::array(0, new NextAction("siphon life", ACTION_NORMAL), NULL)));
 }
 
 void AfflictionWarlockStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -867,13 +831,7 @@ void AfflictionWarlockAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& t
 {
     WarlockAoeStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "unstable affliction on attacker",
-        NextAction::array(0, new NextAction("unstable affliction on attacker", ACTION_HIGH + 4), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "siphon life on attacker",
-        NextAction::array(0, new NextAction("siphon life on attacker", ACTION_HIGH + 3), NULL)));
 }
 
 void AfflictionWarlockAoeStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)

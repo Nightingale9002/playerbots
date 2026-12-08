@@ -44,10 +44,6 @@ ArmsWarriorStrategy::ArmsWarriorStrategy(PlayerbotAI* ai) : WarriorStrategy(ai)
 
 #ifdef MANGOSBOT_ZERO // Vanilla
 
-NextAction** ArmsWarriorStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("melee", ACTION_IDLE), NULL);
-}
 
 void ArmsWarriorStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -61,25 +57,10 @@ void ArmsWarriorStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "enemy out of melee",
         NextAction::array(0, new NextAction("charge", ACTION_MOVE + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "target critical health",
-        NextAction::array(0, new NextAction("execute", ACTION_HIGH + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "overpower",
-        NextAction::array(0, new NextAction("overpower", ACTION_HIGH), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "mortal strike",
-        NextAction::array(0, new NextAction("mortal strike", ACTION_NORMAL + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "whirlwind",
-        NextAction::array(0, new NextAction("whirlwind", ACTION_NORMAL + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "heroic strike",
-        NextAction::array(0, new NextAction("heroic strike", ACTION_NORMAL + 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "rend",
@@ -154,9 +135,6 @@ void ArmsWarriorRaidStrategy::InitCombatTriggers(std::list<TriggerNode*>& trigge
     ArmsWarriorStrategy::InitCombatTriggers(triggers);
     WarriorRaidStrategy::InitCombatTriggers(triggers);
     
-    triggers.push_back(new TriggerNode(
-        "sunder armor",
-        NextAction::array(0, new NextAction("sunder armor", ACTION_HIGH + 2), NULL)));
 }
 
 void ArmsWarriorRaidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -181,13 +159,7 @@ void ArmsWarriorAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& trigger
 {
     WarriorAoeStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "melee light aoe",
-        NextAction::array(0, new NextAction("sweeping strikes", ACTION_HIGH + 5), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "melee light aoe",
-        NextAction::array(0, new NextAction("whirlwind", ACTION_HIGH + 4), NULL)));
 
     triggers.push_back(new TriggerNode(
         "melee high aoe",
@@ -394,10 +366,6 @@ void ArmsWarriorCcRaidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& t
 #ifdef MANGOSBOT_ONE // TBC
 
 
-NextAction** ArmsWarriorStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("melee", ACTION_IDLE), NULL);
-}
 
 void ArmsWarriorStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -411,21 +379,9 @@ void ArmsWarriorStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "enemy out of melee",
         NextAction::array(0, new NextAction("charge", ACTION_MOVE), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "target critical health",
-        NextAction::array(0, new NextAction("execute", ACTION_HIGH + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "overpower",
-        NextAction::array(0, new NextAction("overpower", ACTION_HIGH), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "heroic strike",
-        NextAction::array(0, new NextAction("heroic strike", ACTION_NORMAL + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "mortal strike",
-        NextAction::array(0, new NextAction("mortal strike", ACTION_NORMAL + 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "rend",
@@ -500,9 +456,6 @@ void ArmsWarriorRaidStrategy::InitCombatTriggers(std::list<TriggerNode*>& trigge
     ArmsWarriorStrategy::InitCombatTriggers(triggers);
     WarriorRaidStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "sunder armor",
-        NextAction::array(0, new NextAction("sunder armor", ACTION_HIGH + 2), NULL)));
 }
 
 void ArmsWarriorRaidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -730,10 +683,6 @@ void ArmsWarriorCcRaidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& t
 #endif
 #ifdef MANGOSBOT_TWO // WOTLK
 
-NextAction** ArmsWarriorStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("melee", ACTION_IDLE), NULL);
-}
 
 void ArmsWarriorStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -747,29 +696,11 @@ void ArmsWarriorStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "enemy out of melee",
         NextAction::array(0, new NextAction("charge", ACTION_MOVE), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "target critical health",
-        NextAction::array(0, new NextAction("execute", ACTION_HIGH + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "sudden death",
-        NextAction::array(0, new NextAction("execute", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "overpower",
-        NextAction::array(0, new NextAction("overpower", ACTION_HIGH), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "taste for blood",
-        NextAction::array(0, new NextAction("overpower", ACTION_HIGH), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "heroic strike",
-        NextAction::array(0, new NextAction("heroic strike", ACTION_NORMAL + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "mortal strike",
-        NextAction::array(0, new NextAction("mortal strike", ACTION_NORMAL + 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "rend",
@@ -844,9 +775,6 @@ void ArmsWarriorRaidStrategy::InitCombatTriggers(std::list<TriggerNode*>& trigge
     ArmsWarriorStrategy::InitCombatTriggers(triggers);
     WarriorRaidStrategy::InitCombatTriggers(triggers);
     
-    triggers.push_back(new TriggerNode(
-        "sunder armor",
-        NextAction::array(0, new NextAction("sunder armor", ACTION_HIGH + 2), NULL)));
 }
 
 void ArmsWarriorRaidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -875,9 +803,6 @@ void ArmsWarriorAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& trigger
         "melee medium aoe",
         NextAction::array(0, new NextAction("bladestorm", ACTION_HIGH + 5), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "melee light aoe",
-        NextAction::array(0, new NextAction("sweeping strikes", ACTION_HIGH + 4), NULL)));
 }
 
 void ArmsWarriorAoeStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)

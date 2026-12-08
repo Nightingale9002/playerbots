@@ -14,21 +14,12 @@ void CombatRogueStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "riposte",
         NextAction::array(0, new NextAction("riposte", ACTION_HIGH + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "slice and dice",
-        NextAction::array(0, new NextAction("slice and dice", ACTION_HIGH + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "eviscerate",
-        NextAction::array(0, new NextAction("eviscerate", ACTION_HIGH + 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "rupture",
         NextAction::array(0, new NextAction("rupture", ACTION_HIGH), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "sinister strike",
-        NextAction::array(0, new NextAction("sinister strike", ACTION_NORMAL), NULL)));
 }
 
 void CombatRogueStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -421,21 +412,12 @@ void CombatRogueStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "riposte",
         NextAction::array(0, new NextAction("riposte", ACTION_HIGH + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "slice and dice",
-        NextAction::array(0, new NextAction("slice and dice", ACTION_HIGH + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "eviscerate",
-        NextAction::array(0, new NextAction("eviscerate", ACTION_HIGH + 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "rupture",
         NextAction::array(0, new NextAction("rupture", ACTION_HIGH), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "sinister strike",
-        NextAction::array(0, new NextAction("sinister strike", ACTION_NORMAL), NULL)));
 }
 
 void CombatRogueStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -828,21 +810,12 @@ void CombatRogueStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "riposte",
         NextAction::array(0, new NextAction("riposte", ACTION_HIGH + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "slice and dice",
-        NextAction::array(0, new NextAction("slice and dice", ACTION_HIGH + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "eviscerate",
-        NextAction::array(0, new NextAction("eviscerate", ACTION_HIGH + 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "rupture",
         NextAction::array(0, new NextAction("rupture", ACTION_HIGH), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "sinister strike",
-        NextAction::array(0, new NextAction("sinister strike", ACTION_NORMAL), NULL)));
 }
 
 void CombatRogueStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)

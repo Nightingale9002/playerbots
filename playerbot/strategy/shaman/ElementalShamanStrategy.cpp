@@ -40,10 +40,6 @@ ElementalShamanStrategy::ElementalShamanStrategy(PlayerbotAI* ai)
 
 #ifdef MANGOSBOT_ZERO // Vanilla
 
-NextAction** ElementalShamanStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("lightning bolt", ACTION_IDLE), NULL);
-}
 
 void ElementalShamanStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -94,9 +90,6 @@ void ElementalShamanPvpStrategy::InitCombatTriggers(std::list<TriggerNode*>& tri
     ElementalShamanStrategy::InitCombatTriggers(triggers);
     ShamanPvpStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "chain lightning",
-        NextAction::array(0, new NextAction("chain lightning", ACTION_HIGH + 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "target of attacker close",
@@ -149,9 +142,6 @@ void ElementalShamanAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& tri
 {
     ShamanAoeStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "ranged light aoe",
-        NextAction::array(0, new NextAction("chain lightning", ACTION_HIGH), NULL)));
 }
 
 void ElementalShamanAoeStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -480,10 +470,6 @@ void ElementalShamanBoostRaidStrategy::InitNonCombatTriggers(std::list<TriggerNo
 #endif
 #ifdef MANGOSBOT_ONE // TBC
 
-NextAction** ElementalShamanStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("lightning bolt", ACTION_IDLE), NULL);
-}
 
 void ElementalShamanStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -534,9 +520,6 @@ void ElementalShamanPvpStrategy::InitCombatTriggers(std::list<TriggerNode*>& tri
     ElementalShamanStrategy::InitCombatTriggers(triggers);
     ShamanPvpStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "chain lightning",
-        NextAction::array(0, new NextAction("chain lightning", ACTION_HIGH + 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "target of attacker close",
@@ -589,9 +572,6 @@ void ElementalShamanAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& tri
 {
     ShamanAoeStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "ranged light aoe",
-        NextAction::array(0, new NextAction("chain lightning", ACTION_HIGH), NULL)));
 }
 
 void ElementalShamanAoeStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -924,10 +904,6 @@ void ElementalShamanBoostRaidStrategy::InitNonCombatTriggers(std::list<TriggerNo
 #endif
 #ifdef MANGOSBOT_TWO // WOTLK
 
-NextAction** ElementalShamanStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("lightning bolt", ACTION_IDLE), NULL);
-}
 
 void ElementalShamanStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -978,9 +954,6 @@ void ElementalShamanPvpStrategy::InitCombatTriggers(std::list<TriggerNode*>& tri
     ElementalShamanStrategy::InitCombatTriggers(triggers);
     ShamanPvpStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "chain lightning",
-        NextAction::array(0, new NextAction("chain lightning", ACTION_HIGH + 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "target of attacker close",
@@ -1033,9 +1006,6 @@ void ElementalShamanAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& tri
 {
     ShamanAoeStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "ranged light aoe",
-        NextAction::array(0, new NextAction("chain lightning", ACTION_HIGH), NULL)));
 }
 
 void ElementalShamanAoeStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)

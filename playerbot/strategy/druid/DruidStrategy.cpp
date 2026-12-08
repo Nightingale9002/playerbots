@@ -533,21 +533,9 @@ void DruidOffdpsStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     OffdpsStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "faerie fire",
-        NextAction::array(0, new NextAction("faerie fire", ACTION_NORMAL + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "insect swarm",
-        NextAction::array(0, new NextAction("insect swarm", ACTION_NORMAL + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "moonfire",
-        NextAction::array(0, new NextAction("moonfire", ACTION_NORMAL + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "wrath",
-        NextAction::array(0, new NextAction("wrath", ACTION_NORMAL), NULL)));
 }
 
 void DruidOffdpsStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)

@@ -37,10 +37,6 @@ BalanceDruidStrategy::BalanceDruidStrategy(PlayerbotAI* ai) : DruidStrategy(ai)
 
 #ifdef MANGOSBOT_ZERO // Vanilla
 
-NextAction** BalanceDruidStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("starfire", ACTION_IDLE), NULL);
-}
 
 void BalanceDruidStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -59,9 +55,6 @@ void BalanceDruidStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "low health",
         NextAction::array(0, new NextAction("regrowth", ACTION_MEDIUM_HEAL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "faerie fire",
-        NextAction::array(0, new NextAction("faerie fire", ACTION_NORMAL + 3), NULL)));
 }
 
 void BalanceDruidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -88,17 +81,8 @@ void BalanceDruidPveStrategy::InitCombatTriggers(std::list<TriggerNode*>& trigge
     BalanceDruidStrategy::InitCombatTriggers(triggers);
     DruidPveStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "insect swarm",
-        NextAction::array(0, new NextAction("insect swarm", ACTION_NORMAL + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "moonfire",
-        NextAction::array(0, new NextAction("moonfire", ACTION_NORMAL + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "very often",
-        NextAction::array(0, new NextAction("starfire", ACTION_NORMAL), NULL)));
 }
 
 void BalanceDruidPveStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -124,17 +108,8 @@ void BalanceDruidPvpStrategy::InitCombatTriggers(std::list<TriggerNode*>& trigge
     BalanceDruidStrategy::InitCombatTriggers(triggers);
     DruidPvpStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "insect swarm",
-        NextAction::array(0, new NextAction("insect swarm", ACTION_NORMAL + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "moonfire",
-        NextAction::array(0, new NextAction("moonfire", ACTION_NORMAL + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "very often",
-        NextAction::array(0, new NextAction("starfire", ACTION_NORMAL), NULL)));
 }
 
 void BalanceDruidPvpStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -155,10 +130,6 @@ void BalanceDruidPvpStrategy::InitDeadTriggers(std::list<TriggerNode*>& triggers
     DruidPvpStrategy::InitDeadTriggers(triggers);
 }
 
-ai::NextAction** BalanceDruidRaidStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("starfire", ACTION_IDLE), NULL);
-}
 
 void BalanceDruidRaidStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -446,10 +417,6 @@ void BalanceDruidCureRaidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>
 
 #ifdef MANGOSBOT_ONE // TBC
 
-NextAction** BalanceDruidStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("starfire", ACTION_IDLE), NULL);
-}
 
 void BalanceDruidStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -468,21 +435,9 @@ void BalanceDruidStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "low health",
         NextAction::array(0, new NextAction("regrowth", ACTION_MEDIUM_HEAL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "faerie fire",
-        NextAction::array(0, new NextAction("faerie fire", ACTION_NORMAL + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "insect swarm",
-        NextAction::array(0, new NextAction("insect swarm", ACTION_NORMAL + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "moonfire",
-        NextAction::array(0, new NextAction("moonfire", ACTION_NORMAL + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "very often",
-        NextAction::array(0, new NextAction("starfire", ACTION_NORMAL), NULL)));
 }
 
 void BalanceDruidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -552,10 +507,6 @@ void BalanceDruidPvpStrategy::InitDeadTriggers(std::list<TriggerNode*>& triggers
     DruidPvpStrategy::InitDeadTriggers(triggers);
 }
 
-ai::NextAction** BalanceDruidRaidStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("starfire", ACTION_IDLE), NULL);
-}
 
 void BalanceDruidRaidStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -843,10 +794,6 @@ void BalanceDruidCureRaidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>
 
 #ifdef MANGOSBOT_TWO // WOTLK
 
-NextAction** BalanceDruidStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("wrath", ACTION_IDLE), NULL);
-}
 
 void BalanceDruidStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -865,29 +812,11 @@ void BalanceDruidStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "low health",
         NextAction::array(0, new NextAction("regrowth", ACTION_MEDIUM_HEAL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "eclipse (solar)",
-        NextAction::array(0, new NextAction("wrath", ACTION_HIGH), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "eclipse (lunar)",
-        NextAction::array(0, new NextAction("starfire", ACTION_HIGH), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "faerie fire",
-        NextAction::array(0, new NextAction("faerie fire", ACTION_NORMAL + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "insect swarm",
-        NextAction::array(0, new NextAction("insect swarm", ACTION_NORMAL + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "moonfire",
-        NextAction::array(0, new NextAction("moonfire", ACTION_NORMAL + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "often",
-        NextAction::array(0, new NextAction("starfire", ACTION_NORMAL), NULL)));
 }
 
 void BalanceDruidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -957,10 +886,6 @@ void BalanceDruidPvpStrategy::InitDeadTriggers(std::list<TriggerNode*>& triggers
     DruidPvpStrategy::InitDeadTriggers(triggers);
 }
 
-ai::NextAction** BalanceDruidRaidStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("starfire", ACTION_IDLE), NULL);
-}
 
 void BalanceDruidRaidStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {

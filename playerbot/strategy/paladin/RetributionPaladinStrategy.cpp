@@ -53,10 +53,6 @@ RetributionPaladinStrategy::RetributionPaladinStrategy(PlayerbotAI* ai) : Paladi
 
 #ifdef MANGOSBOT_ZERO // Vanilla
 
-NextAction** RetributionPaladinStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("melee", ACTION_IDLE), NULL);
-}
 
 void RetributionPaladinStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -76,33 +72,12 @@ void RetributionPaladinStrategy::InitCombatTriggers(std::list<TriggerNode*>& tri
         "low health",
         NextAction::array(0, new NextAction("holy light", ACTION_MEDIUM_HEAL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "low mana",
-        NextAction::array(0, new NextAction("seal of wisdom", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "target critical health",
-        NextAction::array(0, new NextAction("hammer of wrath", ACTION_HIGH), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "exorcism",
-        NextAction::array(0, new NextAction("exorcism", ACTION_NORMAL + 4), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "target no judgement",
-        NextAction::array(0, new NextAction("seal of the crusader", ACTION_HIGH + 8), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "seal",
-        NextAction::array(0, new NextAction("seal of command", ACTION_NORMAL + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "judgement",
-        NextAction::array(0, new NextAction("judgement", ACTION_NORMAL + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "crusader strike",
-        NextAction::array(0, new NextAction("crusader strike", ACTION_NORMAL), NULL)));
 }
 
 void RetributionPaladinStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -204,13 +179,7 @@ void RetributionPaladinAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& 
         "melee light aoe",
         NextAction::array(0, new NextAction("oil of immolation", ACTION_HIGH + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "melee light aoe",
-        NextAction::array(0, new NextAction("consecration", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "consecration",
-        NextAction::array(0, new NextAction("consecration", ACTION_HIGH), NULL)));
 }
 
 void RetributionPaladinAoeStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -561,10 +530,6 @@ void RetributionPaladinBlessingRaidStrategy::InitNonCombatTriggers(std::list<Tri
 #endif
 #ifdef MANGOSBOT_ONE // TBC
 
-NextAction** RetributionPaladinStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("melee", ACTION_IDLE), NULL);
-}
 
 void RetributionPaladinStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -575,33 +540,12 @@ void RetributionPaladinStrategy::InitCombatTriggers(std::list<TriggerNode*>& tri
         NextAction::array(0, new NextAction("repentance or shield", ACTION_EMERGENCY + 1),
                              new NextAction("holy light", ACTION_EMERGENCY), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "low mana",
-        NextAction::array(0, new NextAction("seal of wisdom", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "target critical health",
-        NextAction::array(0, new NextAction("hammer of wrath", ACTION_HIGH), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "exorcism",
-        NextAction::array(0, new NextAction("exorcism", ACTION_NORMAL + 4), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "target no judgement",
-        NextAction::array(0, new NextAction("seal of the crusader", ACTION_HIGH + 8), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "seal",
-        NextAction::array(0, new NextAction("seal of command", ACTION_NORMAL + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "judgement",
-        NextAction::array(0, new NextAction("judgement", ACTION_NORMAL + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "crusader strike",
-        NextAction::array(0, new NextAction("crusader strike", ACTION_NORMAL), NULL)));
 }
 
 void RetributionPaladinStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -699,13 +643,7 @@ void RetributionPaladinAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& 
         "melee light aoe",
         NextAction::array(0, new NextAction("oil of immolation", ACTION_HIGH + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "melee light aoe",
-        NextAction::array(0, new NextAction("consecration", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "consecration",
-        NextAction::array(0, new NextAction("consecration", ACTION_HIGH), NULL)));
 }
 
 void RetributionPaladinAoeStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -1056,10 +994,6 @@ void RetributionPaladinBlessingRaidStrategy::InitNonCombatTriggers(std::list<Tri
 #endif
 #ifdef MANGOSBOT_TWO // WOTLK
 
-NextAction** RetributionPaladinStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("melee", ACTION_IDLE), NULL);
-}
 
 void RetributionPaladinStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -1070,37 +1004,16 @@ void RetributionPaladinStrategy::InitCombatTriggers(std::list<TriggerNode*>& tri
         NextAction::array(0, new NextAction("repentance or shield", ACTION_EMERGENCY + 1),
                              new NextAction("holy light", ACTION_EMERGENCY), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "low mana",
-        NextAction::array(0, new NextAction("seal of wisdom", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "target critical health",
-        NextAction::array(0, new NextAction("hammer of wrath", ACTION_HIGH), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "exorcism",
-        NextAction::array(0, new NextAction("exorcism", ACTION_NORMAL + 4), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "seal",
-        NextAction::array(0, new NextAction("seal of command", ACTION_NORMAL + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "judgement of wisdom",
-        NextAction::array(0, new NextAction("judgement of wisdom", ACTION_NORMAL + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "judgement of light",
-        NextAction::array(0, new NextAction("judgement of light", ACTION_NORMAL + 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "very often",
         NextAction::array(0, new NextAction("divine storm", ACTION_NORMAL), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "crusader strike",
-        NextAction::array(0, new NextAction("crusader strike", ACTION_NORMAL), NULL)));
 }
 
 void RetributionPaladinStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -1206,13 +1119,7 @@ void RetributionPaladinAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& 
         "melee light aoe",
         NextAction::array(0, new NextAction("oil of immolation", ACTION_HIGH + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "melee light aoe",
-        NextAction::array(0, new NextAction("consecration", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "consecration",
-        NextAction::array(0, new NextAction("consecration", ACTION_HIGH), NULL)));
 }
 
 void RetributionPaladinAoeStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)

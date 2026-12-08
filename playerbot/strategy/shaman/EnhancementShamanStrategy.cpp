@@ -48,18 +48,11 @@ EnhancementShamanStrategy::EnhancementShamanStrategy(PlayerbotAI* ai) : ShamanSt
 
 #ifdef MANGOSBOT_ZERO // Vanilla
 
-NextAction** EnhancementShamanStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("melee", ACTION_IDLE), NULL);
-}
 
 void EnhancementShamanStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     ShamanStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "stormstrike",
-        NextAction::array(0, new NextAction("stormstrike", ACTION_NORMAL + 1), NULL)));
 }
 
 void EnhancementShamanStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -480,18 +473,11 @@ void EnhancementShamanBoostRaidStrategy::InitNonCombatTriggers(std::list<Trigger
 #endif
 #ifdef MANGOSBOT_ONE // TBC
 
-NextAction** EnhancementShamanStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("melee", ACTION_IDLE), NULL);
-}
 
 void EnhancementShamanStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     ShamanStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "stormstrike",
-        NextAction::array(0, new NextAction("stormstrike", ACTION_NORMAL + 2), NULL)));
 }
 
 void EnhancementShamanStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -932,18 +918,11 @@ void EnhancementShamanBoostRaidStrategy::InitNonCombatTriggers(std::list<Trigger
 #endif
 #ifdef MANGOSBOT_TWO // WOTLK
 
-NextAction** EnhancementShamanStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("melee", ACTION_IDLE), NULL);
-}
 
 void EnhancementShamanStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     ShamanStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "stormstrike",
-        NextAction::array(0, new NextAction("stormstrike", ACTION_NORMAL + 1), NULL)));
 }
 
 void EnhancementShamanStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)

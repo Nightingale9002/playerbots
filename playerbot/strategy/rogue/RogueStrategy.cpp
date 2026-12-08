@@ -62,10 +62,6 @@ RogueStealthStrategy::RogueStealthStrategy(PlayerbotAI* ai) : StealthStrategy(ai
 
 #ifdef MANGOSBOT_ZERO // Vanilla
 
-NextAction** RogueStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("melee", ACTION_IDLE), NULL);
-}
 
 void RogueStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -512,10 +508,6 @@ void RoguePoisonsRaidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& tr
 #endif
 #ifdef MANGOSBOT_ONE // TBC
 
-NextAction** RogueStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("melee", ACTION_NORMAL), NULL);
-}
 
 void RogueStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -952,10 +944,6 @@ void RoguePoisonsRaidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& tr
 #endif
 #ifdef MANGOSBOT_TWO // WOTLK
 
-NextAction** RogueStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("melee", ACTION_NORMAL), NULL);
-}
 
 void RogueStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {

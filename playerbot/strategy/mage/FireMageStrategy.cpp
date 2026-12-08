@@ -23,26 +23,13 @@ FireMageStrategy::FireMageStrategy(PlayerbotAI* ai) : MageStrategy(ai)
 
 #ifdef MANGOSBOT_ZERO // Vanilla
 
-NextAction** FireMageStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("fireball", ACTION_IDLE), NULL);
-}
 
 void FireMageStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     MageStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "no fire vulnerability",
-        NextAction::array(0, new NextAction("scorch", ACTION_NORMAL + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "pyroblast",
-        NextAction::array(0, new NextAction("pyroblast", ACTION_NORMAL + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "fire spells locked",
-        NextAction::array(0, new NextAction("frostbolt", ACTION_NORMAL), NULL)));
 }
 
 void FireMageStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -136,13 +123,7 @@ void FireMageAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     MageAoeStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "ranged high aoe",
-        NextAction::array(0, new NextAction("flamestrike", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "fire spells locked",
-        NextAction::array(0, new NextAction("blizzard", ACTION_HIGH), NULL)));
 }
 
 void FireMageAoeStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -381,26 +362,16 @@ void FireMageCureRaidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& tr
 #endif
 #ifdef MANGOSBOT_ONE // TBC
 
-NextAction** FireMageStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("fireball", ACTION_IDLE), NULL);
-}
 
 void FireMageStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     MageStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "no fire vulnerability",
-        NextAction::array(0, new NextAction("scorch", ACTION_NORMAL + 4), NULL)));
 
     triggers.push_back(new TriggerNode(
         "living bomb",
         NextAction::array(0, new NextAction("living bomb", ACTION_NORMAL + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "fire spells locked",
-        NextAction::array(0, new NextAction("frostbolt", ACTION_NORMAL), NULL)));
 }
 
 void FireMageStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -498,13 +469,7 @@ void FireMageAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "living bomb",
         NextAction::array(0, new NextAction("living bomb", ACTION_HIGH + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "ranged high aoe",
-        NextAction::array(0, new NextAction("flamestrike", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "fire spells locked",
-        NextAction::array(0, new NextAction("blizzard", ACTION_HIGH), NULL)));
 }
 
 void FireMageAoeStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -755,10 +720,6 @@ void FireMageCureRaidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& tr
 #endif
 #ifdef MANGOSBOT_TWO // WOTLK
 
-NextAction** FireMageStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("fireball", ACTION_IDLE), NULL);
-}
 
 void FireMageStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -768,17 +729,8 @@ void FireMageStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "living bomb",
         NextAction::array(0, new NextAction("living bomb", ACTION_NORMAL + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "hot streak",
-        NextAction::array(0, new NextAction("pyroblast", ACTION_NORMAL + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "no improved scorch",
-        NextAction::array(0, new NextAction("scorch", ACTION_NORMAL + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "fire spells locked",
-        NextAction::array(0, new NextAction("frostbolt", ACTION_NORMAL), NULL)));
 }
 
 void FireMageStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -876,13 +828,7 @@ void FireMageAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "living bomb",
         NextAction::array(0, new NextAction("living bomb", ACTION_HIGH + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "ranged high aoe",
-        NextAction::array(0, new NextAction("flamestrike", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "fire spells locked",
-        NextAction::array(0, new NextAction("blizzard", ACTION_HIGH), NULL)));
 }
 
 void FireMageAoeStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)

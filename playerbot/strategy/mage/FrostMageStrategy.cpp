@@ -7,10 +7,6 @@ using namespace ai;
 
 #ifdef MANGOSBOT_ZERO // Vanilla
 
-NextAction** FrostMageStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("frostbolt", ACTION_IDLE), NULL);
-}
 
 void FrostMageStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -108,13 +104,7 @@ void FrostMageAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     MageAoeStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "ranged high aoe",
-        NextAction::array(0, new NextAction("blizzard", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "frost spells locked",
-        NextAction::array(0, new NextAction("flamestrike", ACTION_HIGH), NULL)));
 }
 
 void FrostMageAoeStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -353,18 +343,11 @@ void FrostMageCureRaidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& t
 #endif
 #ifdef MANGOSBOT_ONE // TBC
 
-NextAction** FrostMageStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("frostbolt", ACTION_IDLE), NULL);
-}
 
 void FrostMageStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     MageStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "ice lance",
-        NextAction::array(0, new NextAction("ice lance", ACTION_NORMAL), NULL)));
 }
 
 void FrostMageStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -458,13 +441,7 @@ void FrostMageAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     MageAoeStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "ranged high aoe",
-        NextAction::array(0, new NextAction("blizzard", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "frost spells locked",
-        NextAction::array(0, new NextAction("flamestrike", ACTION_HIGH), NULL)));
 }
 
 void FrostMageAoeStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -723,10 +700,6 @@ void FrostMageCureRaidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& t
 #endif
 #ifdef MANGOSBOT_TWO // WOTLK
 
-NextAction** FrostMageStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("frostbolt", ACTION_IDLE), NULL);
-}
 
 void FrostMageStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -740,9 +713,6 @@ void FrostMageStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "fingers of frost",
         NextAction::array(0, new NextAction("deep freeze", ACTION_NORMAL + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "ice lance",
-        NextAction::array(0, new NextAction("ice lance", ACTION_NORMAL), NULL)));
 }
 
 void FrostMageStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -836,13 +806,7 @@ void FrostMageAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     MageAoeStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "ranged high aoe",
-        NextAction::array(0, new NextAction("blizzard", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "frost spells locked",
-        NextAction::array(0, new NextAction("flamestrike", ACTION_HIGH), NULL)));
 }
 
 void FrostMageAoeStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)

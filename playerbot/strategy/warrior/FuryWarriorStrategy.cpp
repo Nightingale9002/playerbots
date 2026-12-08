@@ -32,10 +32,6 @@ FuryWarriorStrategy::FuryWarriorStrategy(PlayerbotAI* ai) : WarriorStrategy(ai)
 
 #ifdef MANGOSBOT_ZERO // Vanilla
 
-NextAction** FuryWarriorStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("melee", ACTION_IDLE), NULL);
-}
 
 void FuryWarriorStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -49,21 +45,9 @@ void FuryWarriorStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "enemy out of melee",
         NextAction::array(0, new NextAction("charge", ACTION_MOVE + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "target critical health",
-        NextAction::array(0, new NextAction("execute", ACTION_NORMAL + 4), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "bloodthirst",
-        NextAction::array(0, new NextAction("bloodthirst", ACTION_NORMAL + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "whirlwind",
-        NextAction::array(0, new NextAction("whirlwind", ACTION_NORMAL + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "heroic strike",
-        NextAction::array(0, new NextAction("heroic strike", ACTION_NORMAL + 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "intercept on snare target",
@@ -138,9 +122,6 @@ void FuryWarriorRaidStrategy::InitCombatTriggers(std::list<TriggerNode*>& trigge
     FuryWarriorStrategy::InitCombatTriggers(triggers);
     WarriorRaidStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "sunder armor",
-        NextAction::array(0, new NextAction("sunder armor", ACTION_HIGH + 2), NULL)));
 }
 
 void FuryWarriorRaidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -165,9 +146,6 @@ void FuryWarriorAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& trigger
 {
     WarriorAoeStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "melee light aoe",
-        NextAction::array(0, new NextAction("whirlwind", ACTION_HIGH + 4), NULL)));
 
     triggers.push_back(new TriggerNode(
         "melee high aoe",
@@ -388,10 +366,6 @@ void FuryWarriorCcRaidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& t
 #endif
 #ifdef MANGOSBOT_ONE // TBC
 
-NextAction** FuryWarriorStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("melee", ACTION_IDLE), NULL);
-}
 
 void FuryWarriorStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -405,21 +379,9 @@ void FuryWarriorStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "enemy out of melee",
         NextAction::array(0, new NextAction("charge", ACTION_MOVE), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "target critical health",
-        NextAction::array(0, new NextAction("execute", ACTION_NORMAL + 4), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "bloodthirst",
-        NextAction::array(0, new NextAction("bloodthirst", ACTION_NORMAL + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "whirlwind",
-        NextAction::array(0, new NextAction("whirlwind", ACTION_NORMAL + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "heroic strike",
-        NextAction::array(0, new NextAction("heroic strike", ACTION_NORMAL + 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "intercept on snare target",
@@ -494,9 +456,6 @@ void FuryWarriorRaidStrategy::InitCombatTriggers(std::list<TriggerNode*>& trigge
     FuryWarriorStrategy::InitCombatTriggers(triggers);
     WarriorRaidStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "sunder armor",
-        NextAction::array(0, new NextAction("sunder armor", ACTION_HIGH + 2), NULL)));
 }
 
 void FuryWarriorRaidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -521,13 +480,7 @@ void FuryWarriorAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& trigger
 {
     WarriorAoeStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "melee medium aoe",
-        NextAction::array(0, new NextAction("whirlwind", ACTION_HIGH + 5), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "melee medium aoe",
-        NextAction::array(0, new NextAction("bloodthirst", ACTION_HIGH + 4), NULL)));
 }
 
 void FuryWarriorAoeStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -744,10 +697,6 @@ void FuryWarriorCcRaidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& t
 #endif
 #ifdef MANGOSBOT_TWO // WOTLK
 
-NextAction** FuryWarriorStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("melee", ACTION_IDLE), NULL);
-}
 
 void FuryWarriorStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -761,25 +710,10 @@ void FuryWarriorStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
         "enemy out of melee",
         NextAction::array(0, new NextAction("charge", ACTION_MOVE), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "instant slam",
-        NextAction::array(0, new NextAction("slam", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "bloodthirst",
-        NextAction::array(0, new NextAction("bloodthirst", ACTION_NORMAL + 4), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "whirlwind",
-        NextAction::array(0, new NextAction("whirlwind", ACTION_NORMAL + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "heroic strike",
-        NextAction::array(0, new NextAction("heroic strike", ACTION_NORMAL + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "target critical health",
-        NextAction::array(0, new NextAction("execute", ACTION_NORMAL + 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "intercept on snare target",
@@ -854,9 +788,6 @@ void FuryWarriorRaidStrategy::InitCombatTriggers(std::list<TriggerNode*>& trigge
     FuryWarriorStrategy::InitCombatTriggers(triggers);
     WarriorRaidStrategy::InitCombatTriggers(triggers);
 
-    triggers.push_back(new TriggerNode(
-        "sunder armor",
-        NextAction::array(0, new NextAction("sunder armor", ACTION_HIGH + 2), NULL)));
 }
 
 void FuryWarriorRaidStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)

@@ -33,10 +33,6 @@ TankFeralDruidStrategy::TankFeralDruidStrategy(PlayerbotAI* ai) : DruidStrategy(
 
 #ifdef MANGOSBOT_ZERO // Vanilla
 
-NextAction** TankFeralDruidStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("melee", ACTION_IDLE), NULL);
-}
 
 void TankFeralDruidStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -62,17 +58,8 @@ void TankFeralDruidStrategy::InitCombatTriggers(std::list<TriggerNode*>& trigger
         "lose aggro",
         NextAction::array(0, new NextAction("growl", ACTION_PASSTROUGH), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "faerie fire (feral)",
-        NextAction::array(0, new NextAction("faerie fire (feral)", ACTION_HIGH), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "demoralizing roar",
-        NextAction::array(0, new NextAction("demoralizing roar", ACTION_HIGH + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "medium rage available",
-        NextAction::array(0, new NextAction("mangle (bear)", ACTION_NORMAL + 1), NULL)));
 
     triggers.push_back(new TriggerNode(
         "enemy too close for melee",
@@ -216,14 +203,7 @@ void TankFeralDruidAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& trig
         "melee medium aoe",
         NextAction::array(0, new NextAction("challenging roar", ACTION_HIGH + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "melee medium aoe",
-        NextAction::array(0, new NextAction("demoralizing roar", ACTION_HIGH + 2),
-                             new NextAction("swipe (bear)", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "melee light aoe",
-        NextAction::array(0, new NextAction("swipe (bear)", ACTION_HIGH), NULL)));
 }
 
 void TankFeralDruidAoeStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -479,10 +459,6 @@ void TankFeralDruidCureRaidStrategy::InitNonCombatTriggers(std::list<TriggerNode
 
 #ifdef MANGOSBOT_ONE // TBC
 
-NextAction** TankFeralDruidStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("melee", ACTION_IDLE), NULL);
-}
 
 void TankFeralDruidStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -512,21 +488,9 @@ void TankFeralDruidStrategy::InitCombatTriggers(std::list<TriggerNode*>& trigger
         "lose aggro",
         NextAction::array(0, new NextAction("growl", ACTION_PASSTROUGH), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "faerie fire (feral)",
-        NextAction::array(0, new NextAction("faerie fire (feral)", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "lacerate",
-        NextAction::array(0, new NextAction("lacerate", ACTION_HIGH), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "medium rage available",
-        NextAction::array(0, new NextAction("mangle (bear)", ACTION_NORMAL + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "demoralizing roar",
-        NextAction::array(0, new NextAction("demoralizing roar", ACTION_HIGH + 2), NULL)));
 
     triggers.push_back(new TriggerNode(
         "enemy too close for melee",
@@ -670,14 +634,7 @@ void TankFeralDruidAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& trig
         "melee medium aoe",
         NextAction::array(0, new NextAction("challenging roar", ACTION_HIGH + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "melee medium aoe",
-        NextAction::array(0, new NextAction("demoralizing roar", ACTION_HIGH + 2),
-                             new NextAction("swipe (bear)", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "melee light aoe",
-        NextAction::array(0, new NextAction("swipe (bear)", ACTION_HIGH), NULL)));
 }
 
 void TankFeralDruidAoeStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -929,10 +886,6 @@ void TankFeralDruidCureRaidStrategy::InitNonCombatTriggers(std::list<TriggerNode
 
 #ifdef MANGOSBOT_TWO // WOTLK
 
-NextAction** TankFeralDruidStrategy::GetDefaultCombatActions()
-{
-    return NextAction::array(0, new NextAction("melee", ACTION_IDLE), NULL);
-}
 
 void TankFeralDruidStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
@@ -962,21 +915,9 @@ void TankFeralDruidStrategy::InitCombatTriggers(std::list<TriggerNode*>& trigger
         "lose aggro",
         NextAction::array(0, new NextAction("growl", ACTION_PASSTROUGH), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "faerie fire (feral)",
-        NextAction::array(0, new NextAction("faerie fire (feral)", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "lacerate",
-        NextAction::array(0, new NextAction("lacerate", ACTION_HIGH), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "demoralizing roar",
-        NextAction::array(0, new NextAction("demoralizing roar", ACTION_HIGH + 2), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "medium rage available",
-        NextAction::array(0, new NextAction("mangle (bear)", ACTION_NORMAL + 2), NULL)));
 
     triggers.push_back(new TriggerNode(
         "enemy too close for melee",
@@ -1120,14 +1061,7 @@ void TankFeralDruidAoeStrategy::InitCombatTriggers(std::list<TriggerNode*>& trig
         "melee medium aoe",
         NextAction::array(0, new NextAction("challenging roar", ACTION_HIGH + 3), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "melee medium aoe",
-        NextAction::array(0, new NextAction("demoralizing roar", ACTION_HIGH + 2),
-                             new NextAction("swipe (bear)", ACTION_HIGH + 1), NULL)));
 
-    triggers.push_back(new TriggerNode(
-        "melee light aoe",
-        NextAction::array(0, new NextAction("swipe (bear)", ACTION_HIGH), NULL)));
 }
 
 void TankFeralDruidAoeStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
