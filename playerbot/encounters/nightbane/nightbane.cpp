@@ -131,11 +131,8 @@ namespace ai::nightbane
         // into "cannot attack".
         float SeatRadius(Player* member,Fight const& f)
         {
-            // The tank stands one combined reach plus the shared margin away
-            // from the planned centre: that is exactly where the boss's native
-            // chase stops, so the boss itself ends up on the centre.  A seat
-            // inside the boss reach can never centre the boss, and whatever the
-            // tank faces then becomes the breath direction.
+            // Tank points control the head from the live boss position;
+            // the boss itself has no required destination.
             bool const melee=member->GetPlayerbotAI() && member->GetPlayerbotAI()->IsMelee(member)
                 && !PlayerbotAI::IsHeal(member);
             return member==f.main?Geometry::TankSeatRadius:melee?Geometry::MeleeSeatRadius:PlayerbotAI::IsHeal(member)?Geometry::HealerSeatRadius:Geometry::RangedSeatRadius;
@@ -282,7 +279,8 @@ namespace ai::nightbane
         bool GroundPoints(Fight const& f,G3D::Vector3 center,GroundLayout& out)
         {
             Map* map=f.main->GetMap();
-            // The local section follows the boss's last admitted ground position.
+            // The grid centre describes this terrace section; tank destinations
+            // are offsets from the live ground anchor, not from that centre.
             if (std::hypot(center.x-out.anchorX,center.y-out.anchorY)>18.0f) return false;
             float const radial=std::atan2(out.anchorY-TerraceY,out.anchorX-TerraceX);
             // Both steady tank seats must lie on the boss/terrace-centre line.
@@ -294,7 +292,8 @@ namespace ai::nightbane
             {
                 float const angle=radial+float(side)*M_PI_F;
                 auto& point=seats[side];
-                point={center.x+5.0f*std::cos(angle),center.y+5.0f*std::sin(angle),center.z};
+                point={out.anchorX+Geometry::TankSeatRadius*std::cos(angle),
+                    out.anchorY+Geometry::TankSeatRadius*std::sin(angle),center.z};
                 if (f.phase==Phase::Ground && f.main->IsInCombat() && std::hypot(point.x-f.boss->GetPositionX(),
                     point.y-f.boss->GetPositionY())>LocalRadius) return false;
                 // Keep the two exact radial points. Snapping these short offsets
@@ -336,20 +335,19 @@ namespace ai::nightbane
                 layout.anchorX=f.groundX;layout.anchorY=f.groundY;
                 layout.valid=false;reason="pre-landing";
             }
-            if (f.phase==Phase::Ground && std::hypot(f.boss->GetPositionX()-layout.anchorX,
-                f.boss->GetPositionY()-layout.anchorY)>1.0f)
+            if (f.phase==Phase::Ground && (f.boss->GetPositionX()!=layout.anchorX
+                || f.boss->GetPositionY()!=layout.anchorY))
             {
-                // Any ground displacement changes the wall section, including
-                // fire escape, a tank handoff or fear. A stationary boss keeps
-                // the same seats; player movement and live heading do not move them.
+                // Follow every actual ground displacement, including sub-yard
+                // steps. A stationary boss reuses the checked points; player
+                // movement and live heading do not move the destination.
                 layout.anchorX=f.boss->GetPositionX();layout.anchorY=f.boss->GetPositionY();
                 layout.valid=false;reason="boss-moved";
             }
             if (!layout.valid)
             {
-                // Midway between the two terrace boundaries gives both seats
-                // radial room at the boss's new terrace section, not the old
-                // pull location. Reuse it until the boss actually moves again.
+                // Keep the ordinary grid centred on the current terrace
+                // section. GroundPoints places the tank relative to the boss.
                 float const radial=std::atan2(layout.anchorY-TerraceY,layout.anchorX-TerraceX);
                 G3D::Vector3 center(TerraceX+38.0f*std::cos(radial),TerraceY+38.0f*std::sin(radial),f.main->GetPositionZ());
                 layout.valid=GroundPoints(f,center,layout);changed=true;
@@ -964,13 +962,20 @@ namespace ai::nightbane
     bool SnapDestination(Player* bot,G3D::Vector3 const& requested,G3D::Vector3& destination)
     {
         auto const f=Find(bot);
-        if (!f.boss || !GridPointNear(bot,f,requested,destination)) return false;
-        if (bot==f.main && !Air(f))
+        if (!f.boss) return false;
+        GroundLayout layout;
+        bool const tankPlan=bot==f.main && !Air(f) && GroundPlan(bot,f,layout);
+        if (tankPlan && (requested-layout.seats[layout.side]).squaredLength()
+            <=Geometry::SeatDeadZone*Geometry::SeatDeadZone)
         {
-            GroundLayout layout;
-            if (GroundPlan(bot,f,layout)) for (auto const& point:layout.seats)
-                if ((point-requested).squaredLength()<(destination-requested).squaredLength()) destination=point;
+            // This native endpoint already reaches the selected tank point.
+            // Re-snapping it at spline launch would plan again after admission
+            // and can project the short final leg back onto its own origin.
+            destination=requested;return true;
         }
+        if (!GridPointNear(bot,f,requested,destination)) return false;
+        if (tankPlan) for (auto const& point:layout.seats)
+            if ((point-requested).squaredLength()<(destination-requested).squaredLength()) destination=point;
         return true;
     }
     bool IsSummonedSkeleton(Player* bot,Unit* target)
@@ -1134,7 +1139,8 @@ namespace ai::nightbane
         // where replanning is deferred. Native control and command priority stay
         // in the shared movement/dispatcher gates.
         if (holdActions) *holdActions=unsafe || landingReturn || Air(f)
-            || (bot==f.main && f.phase==Phase::Ground && f.boss->IsInCombat());
+            || (bot==f.main && f.boss->IsInCombat() && (f.phase==Phase::Ground
+                || (f.phase==Phase::Landing && f.boss->GetVictim()==bot)));
         MotionMaster::MovementScope owner(*bot->GetMotionMaster(),MovementOwner::BossMechanic);
         if (!bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::BossMechanic)) {trace("owner");return true;}
         auto const working=SkeletonWorkingPosition(bot,f);

@@ -169,13 +169,22 @@ int main(){
  check(Tick(&ai,moving,&hold)&&!moving&&hold,"landing return remains exclusive between navigation frames");
  tank.x=25;
  check(Tick(&ai,moving,&hold)&&!moving&&!hold,"ranged landing return releases support after arrival");
+ // Native landing can retain its phase after the tank has already picked up
+ // the boss. Its return must then own actions just like the ground return.
+ reset();fight.phase=Phase::Landing;boss.victim=&tank;
+ check(Tick(&ai,moving,&hold)&&moving&&hold&&lastGoal==5,"picked-up landing tank completes the designated return before other actions");
+ deferred=true;
+ check(Tick(&ai,moving,&hold)&&!moving&&hold,"picked-up landing tank retains return ownership between planning frames");
+ tank.x=5;
+ check(Tick(&ai,moving,&hold)&&!moving&&!hold,"picked-up landing tank releases actions only after arrival");
  std::printf("PASS %u production tank-return ownership checks; shared movement and world APIs are doubles\n",checks);
 }
 '''
 results={}
 for name,body in {
     'production':code,
-    'negative_unprotected_return':code.replace('*holdActions=unsafe || landingReturn || Air(f)\n            || (bot==f.main && f.phase==Phase::Ground && f.boss->IsInCombat());','*holdActions=false;'),
+    'negative_unprotected_return':code.replace('*holdActions=unsafe || landingReturn || Air(f)\n            || (bot==f.main && f.boss->IsInCombat() && (f.phase==Phase::Ground\n                || (f.phase==Phase::Landing && f.boss->GetVictim()==bot)));','*holdActions=false;'),
+    'negative_picked_landing_return':code.replace('(f.phase==Phase::Landing && f.boss->GetVictim()==bot)', '(false && f.phase==Phase::Landing && f.boss->GetVictim()==bot)'),
     'negative_deferred_release':code.replace('if (moving || (failure &&', 'if (!moving && holdActions) *holdActions=false;\n            if (moving || (failure &&'),
     'negative_dropped_dispatch_flag':code.replace('nightbaneMoving, &result.consumesTick','nightbaneMoving, nullptr'),
     'negative_shared_goal':code.replace('std::tuple<uint32,uint32,uint32>,SeatRetry','std::pair<uint32,uint32>,SeatRetry').replace('seatRetries[{bot->GetInstanceId(),bot->GetGroup()->GetId(),bot->GetGUIDLow()}]','seatRetries[{bot->GetInstanceId(),bot->GetGroup()->GetId()}]'),
