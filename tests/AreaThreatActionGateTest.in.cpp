@@ -44,7 +44,12 @@ struct AiObjectContext {
 #define AI_VALUE(type,name) context->GetValue<type>(name)->Get()
 #define AI_VALUE2(type,name,param) context->GetValue<type>(name,param)->Get()
 enum class BotState {BOT_STATE_COMBAT};
-struct PullStrategy {bool pulling=false;bool HasTarget()const{return pulling;}static PullStrategy* Get(PlayerbotAI*);};
+struct PullStrategy {
+    bool pulling=false;
+    bool HasPendingManualPull()const{return false;}
+    bool IsPlayerPullback()const{return pulling;}
+    static PullStrategy* Get(PlayerbotAI*);
+};
 struct PlayerbotAI {
     Player* bot=nullptr;Unit* selected=nullptr;AiObjectContext context;bool waitStrategy=true;PullStrategy pull;
     bool HasStrategy(char const* name,BotState)const{return std::string(name)=="wait for attack"&&waitStrategy;}

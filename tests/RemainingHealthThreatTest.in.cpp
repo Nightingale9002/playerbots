@@ -254,6 +254,7 @@ namespace kaelthas {
 // noThreat switch through RandomThreat so existing regressions retain meaning.
 namespace delrissa {bool RandomThreat(Unit* target){return target&&target->noThreat;}}
 namespace vexallus {bool EnergyThreatIrrelevant(Unit*){return false;}}
+namespace gruul {bool ThreatHold(Player*,Unit*,bool&,bool* =nullptr){return false;}}
 namespace spread {
 struct CombatRule {uint32 mapId=0,entry=0,priorityAdd=0;bool ignoreThreat=false;};
 CombatRule const* CombatRules(size_t& count){count=0;return nullptr;}
@@ -268,13 +269,11 @@ struct PossibleAttackTargetsValue {
 };
 namespace partypos {constexpr unsigned ROLE_MELEE=1;
 unsigned RoleOf(Player* bot,Unit*){return bot->melee?ROLE_MELEE:0;}}
-namespace ai::combatmovement {
+namespace combatmovement {
 struct BotState{uint32 threatHolds=0,threatLogAt=0;};BotState state;
 BotState& StateOf(Player*){return state;}
-bool routeBoss=false;
-bool IsRouteBoss(uint32,uint32){return routeBoss;}
-bool IsImmuneToTaunt(Creature* creature){return creature->immune;}
 }
+namespace combatcontrol {bool IsImmuneToTaunt(Creature* creature){return creature->immune;}}
 struct ThreatValue {static float GetTankThreat(PlayerbotAI*,Unit* target,uint32=0){return target->tank;}};
 struct AttackAction {
     static bool UsesRankedTankCeiling(Unit* target,Player*){return target->ranked;}
@@ -372,13 +371,11 @@ int main(){
         mob.elite=true;mob.worldBoss=true;mob.tank=1500;
         check(holds(),"unlisted world boss retains original 1500 lead");
         mob.tank=1501;check(!holds(),"world boss releases above original lead");
-        mob.worldBoss=false;ai::combatmovement::routeBoss=true;mob.tank=1500;
-        check(holds(),"route boss retains configured 1500 lead");
-        mob.tank=1501;check(!holds(),"route boss releases above configured lead");
+        mob.worldBoss=false;
         mob.immune=true;mob.tank=3000;
         check(holds(),"taunt immune boss retains 3000 precedence");
         mob.tank=3001;check(!holds(),"taunt immune boss releases above configured lead");
-        ai::combatmovement::routeBoss=false;sPlayerbotAIConfig=originalConfig;
+        sPlayerbotAIConfig=originalConfig;
     }
     Player bot;Creature target;PlayerbotAI ai;
     target.tank=1100;target.manager.mine=1000;
@@ -461,12 +458,14 @@ int main(){
     auto wait=[&](uint32 id){return AttackAction::WaitingForTankThreat(&ai,&bot,&target,&spells.at(id));};
     check(AttackAction::IsDamageArea(&spells[400]),"direct area damage recognized");
     check(!allowed(),"legacy proof still includes white hits and unrelated spellbook");
-    check(spellAllowed(400),"spell proof ignores white hits and unrelated extra threat spell");
+    check(!spellAllowed(400)&&wait(400),"area tail release requires ten percent more room than the old 50 budget");
+    target.tank=1055;
+    check(spellAllowed(400),"spell proof includes margin but ignores white hits and unrelated extra threat spell");
     check(AttackAction::WaitingForTankThreat(&ai,&bot,&target),"ordinary lead gate holds the legacy action");
     uint32 holds=ai::combatmovement::state.threatHolds;
-    check(!wait(400),"area cast releases with exact real multiplier budget");
+    check(!wait(400),"area cast releases with exact real multiplier budget plus ten percent");
     check(ai::combatmovement::state.threatHolds==holds,"released area cast does not count a threat hold");
-    target.tank=1049;check(wait(400),"area cast below real threat budget holds");target.tank=1050;
+    target.tank=1054;check(wait(400),"area cast below margin budget holds");target.tank=1055;
     learn(402);sSpellMgr.entries[402].multiplier=0.1f;
     check(spellAllowed(402),"isolated single target damage fits arithmetic bound");
     check(!AttackAction::IsDamageArea(&spells[402])&&wait(402),"single target cast cannot use area release");
@@ -481,6 +480,14 @@ int main(){
     check(wait(400),"area release preserves ranked tank ceiling");target.ranked=false;
     target.health=100000;target.tank=4000;
     check(!spellAllowed(400)&&!wait(400),"ordinary gate passing never requires new HP proof");
+    target.tank=1201;
+    check(!AttackAction::WaitingForTankThreat(&ai,&bot,&target)&&wait(400),"area percentage margin is stricter than unchanged single target gate");
+    target.tank=1320;check(wait(400),"area ranged percentage equality holds at 132 percent");
+    target.tank=1321;check(!wait(400),"area ranged gate releases above 132 percent");
+    target.manager.mine=0;target.tank=201;
+    check(!AttackAction::WaitingForTankThreat(&ai,&bot,&target)&&wait(400),"area opening margin preserves the single target 200 lead");
+    target.tank=220;check(wait(400),"area opening equality holds at 220");
+    target.tank=221;check(!wait(400),"area opening releases immediately above 220");
     target.tank=0;target.manager.mine=0;
     worldMap.dungeon=false;worldMap.continent=true;
     check(!AttackAction::ShouldControlThreat(&ai,&bot,&target)&&!wait(400),"ordinary outdoor mob keeps exemption");
@@ -506,8 +513,8 @@ int main(){
     target.tank=2501;spells[400].EffectBasePoints[0]=1999;spells[400].EffectBaseDice[0]=1;
     check(wait(400),"passing current elite lead still holds projected cast over ceiling");
     check(AttackAction::AreaDamageThreat(&bot,&target,&spells[400])==1500,"full direct max-roll crit uses spell threat multiplier");
-    target.tank=3001;check(!wait(400),"elite releases when full cast stays under percent and absolute lead");
-    target.tank=3000;check(wait(400),"elite projected equality holds");
+    target.tank=3301;check(!wait(400),"elite releases when full cast stays under area margin and absolute lead");
+    target.tank=3300;check(wait(400),"elite projected area margin equality holds");
     target.tank=NAN;check(wait(400),"invalid elite tank threat cannot pass projected gate");target.tank=3000;
     spells[400].Effect[0]=SPELL_EFFECT_WEAPON_DAMAGE;
     check(std::isnan(AttackAction::AreaDamageThreat(&bot,&target,&spells[400]))&&wait(400),
@@ -531,7 +538,7 @@ int main(){
     target.noThreat=true;check(!wait(400),"native threat-free encounter mechanic retained");target.noThreat=false;
     target.ignoresThreat=false;target.noThreatWait=false;target.level=70;target.ordered=false;target.inCombat=true;
     spells[400].EffectBasePoints[0]=0;spells[400].EffectBaseDice[0]=0;
-    target.elite=false;target.tank=1050;
+    target.elite=false;target.tank=1055;
     learn(410,SPELL_EFFECT_PERSISTENT_AREA_AURA);spells[410].EffectTriggerSpell[0]=411;
     learn(411);bot.learned.erase(411);sSpellMgr.entries[411].multiplier=0.5f;
     check(AttackAction::IsDamageArea(&spells[410]),"ground area root inherits scope into damage child");
@@ -572,11 +579,11 @@ int main(){
     check(wait(400),"positive flat threat mod retains area hold");
     bot.m_spellMods[SPELLMOD_THREAT].clear();
     bot.hasThreatAura=true;for(float& rate:bot.m_threatModifier)rate=0.7f;
-    target.tank=1035;check(!wait(400),"area proof uses core Salvation school modifier");
-    target.tank=1034;check(wait(400),"area Salvation proof boundary enforced");
-    bot.criticalThreat=2;target.tank=1070;
+    target.tank=1039;check(!wait(400),"area proof uses core Salvation school modifier with margin");
+    target.tank=1038;check(wait(400),"area Salvation margin boundary enforced");
+    bot.criticalThreat=2;target.tank=1077;
     check(!wait(400),"area proof includes core critical threat multiplier");
-    target.tank=1069;check(wait(400),"area critical threat boundary enforced");
+    target.tank=1076;check(wait(400),"area critical threat margin boundary enforced");
     check(!AttackAction::IsDamageArea(nullptr),"missing spell cannot be an area cast");
     // Static weights come from actual repository spell_template rows; timing
     // and geometry stores come from x64_Debug DBC. No encounter simulation.
@@ -676,7 +683,7 @@ int main(){
     spells[27243].CastingTimeIndex=5;
     peerCast.m_spellInfo=&spells[27085];peer.casts[CURRENT_CHANNELED_SPELL]=&peerCast;
     peerCast.m_targets.x=0;peerCast.m_targets.unit=nullptr;
-    target.health=100;target.manager.mine=1000;target.tank=1050;
+    target.health=100;target.manager.mine=1000;target.tank=1055;
     check(AttackAction::CanFinishWithinTankThreat(&ai,&bot,&target,&spells[27085]),"AOE tail gate applies allocated half-HP damage budget");
     target.elite=true;
     check(!AttackAction::CanFinishWithinTankThreat(&ai,&bot,&target,&spells[27085]),"active peer cannot allocate elite HP");
@@ -687,12 +694,12 @@ int main(){
     bot.damageDone=2;target.damageTaken=1.5f;
     check(near(AttackAction::AreaDamageThreat(&bot,&target,&spells[27085]),4416),"area projection includes caster and victim damage bonuses");
     bot.damageDone=1;target.damageTaken=1;target.elite=false;
-    target.tank=1049;
+    target.tank=1054;
     check(!AttackAction::CanFinishWithinTankThreat(&ai,&bot,&target,&spells[27085]),"allocated threat budget boundary retained");
-    target.tank=1050;bot.hasThreatAura=true;for(float& rate:bot.m_threatModifier)rate=0.7f;
-    target.tank=1035;
+    target.tank=1055;bot.hasThreatAura=true;for(float& rate:bot.m_threatModifier)rate=0.7f;
+    target.tank=1039;
     check(AttackAction::CanFinishWithinTankThreat(&ai,&bot,&target,&spells[27085]),"allocated HP still uses shared core Salvation coefficient");
-    bot.criticalThreat=2;target.tank=1070;
+    bot.criticalThreat=2;target.tank=1077;
     check(AttackAction::CanFinishWithinTankThreat(&ai,&bot,&target,&spells[27085]),"allocated HP includes critical-threat multiplier without multiplying critical damage");
     selfRef.following=&tankRef;PlayerbotAI::trace=true;
     check(!AttackAction::WaitingForTankThreat(&ai,&bot,&target,&spells[27085])&&sLog.hpAllows==1,

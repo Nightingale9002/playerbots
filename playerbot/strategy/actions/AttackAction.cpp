@@ -834,8 +834,9 @@ bool AttackAction::CanFinishWithinTankThreat(PlayerbotAI* ai, Player* bot, Unit*
         || !target->IsInWorld() || !target->IsAlive() || !target->IsInMap(bot)
         || target->GetTypeId() != TYPEID_UNIT || !bot->CanAttack(target)
         || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot)) return false;
+    bool const damageArea=IsDamageArea(damageSpell);
     // Elite AOE safety never derives from another DPS's expected share of HP.
-    if (IsEliteThreatTarget(target) && IsDamageArea(damageSpell)) return false;
+    if (IsEliteThreatTarget(target) && damageArea) return false;
     // A ranked/mechanic ceiling must exist even when the target is almost dead.
     if (creaturecombat::GetThreatRule(target->GetMapId(), target->GetEntry()).Enabled()
         || UsesRankedTankCeiling(target, bot)) return false;
@@ -850,7 +851,7 @@ bool AttackAction::CanFinishWithinTankThreat(PlayerbotAI* ai, Player* bot, Unit*
     // AOE uses an expected share of remaining HP; ordinary damage retains the
     // full HP bound. HP already includes critical damage, so do not multiply it
     // by critical damage again. This allocation is not a strict no-OT proof.
-    double const assigned = double(health) * (damageSpell && IsDamageArea(damageSpell)
+    double const assigned = double(health) * (damageArea
         ? AreaDamageShare(bot, target, damageSpell) : 1.0f);
     float damageBound = float(assigned);
     if (double(damageBound) < assigned)
@@ -858,7 +859,9 @@ bool AttackAction::CanFinishWithinTankThreat(PlayerbotAI* ai, Player* bot, Unit*
     float largest = damageSpell ? 0.0f : DamageThreat(bot, target, nullptr, damageBound);
     auto const fits = [&](float threat)
     {
-        return std::isfinite(threat) && threat >= 0.0f && double(threat) <= room;
+        double const required=damageArea
+            ?dpsfsm::policy::AreaThreatWithMargin(threat):double(threat);
+        return std::isfinite(threat) && threat >= 0.0f && required <= room;
     };
     if (!fits(largest)) return false; // cheap rejection before reading the spellbook
 
@@ -988,12 +991,15 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
         bool const melee=partypos::RoleOf(bot,target)==partypos::ROLE_MELEE;
         uint32 const configuredPct=melee?sPlayerbotAIConfig.waitForAttackThreatMeleePercent:sPlayerbotAIConfig.waitForAttackThreatPercent;
         uint32 const globalPct=configuredPct?configuredPct:(melee?100u:120u);
-        float const pct = hasThreatRule && !rankedTankCeiling ? std::max(float(globalPct),threatRule.dpsPct) : float(globalPct);
+        bool const damageArea=IsDamageArea(damageSpell);
+        float const basePct = hasThreatRule && !rankedTankCeiling ? std::max(float(globalPct),threatRule.dpsPct) : float(globalPct);
+        float const pct=damageArea?float(dpsfsm::policy::AreaThreatWithMargin(basePct)):basePct;
         // [2026-12-06 站长口径] ranked ceiling（"第 N 个坦克仇恨基准"）也要吃数据里的 `dps_pct`：
         //   表里写 90 就是"DPS 到基准的 90% 提前停手"，原来这里固定 100（到 100% 才停）⇒ 数据形同虚设。
         //   `TankThreatHolds` 的判据是 `self*pct/100 >= baseline`，所以 90% 要换写成 100*100/90。
-        float const rankedPct = hasThreatRule && threatRule.dpsPct > 0.0f
+        float const rankedBasePct = hasThreatRule && threatRule.dpsPct > 0.0f
             ? 10000.0f / threatRule.dpsPct : 100.0f;
+        float const rankedPct=damageArea?float(dpsfsm::policy::AreaThreatWithMargin(rankedBasePct)):rankedBasePct;
         // [2026-12-02] Trash lead caps: ordinary 200, elite 500. Bosses and
         // taunt-immune or explicitly configured targets retain their configured lead.
         uint32 absLead = sPlayerbotAIConfig.waitForAttackThreatLead;
@@ -1008,6 +1014,8 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
             else if (!hasThreatRule && !tc->IsWorldBoss())
                 absLead = std::min(absLead, tc->IsElite() ? 500u : 200u);
         }
+
+        if (damageArea) absLead=uint32(std::ceil(dpsfsm::policy::AreaThreatWithMargin(absLead)));
 
         // Ranged: self*1.2 < tank; melee: self < tank.
         // Both also require self+absLead < tank, with equality held.

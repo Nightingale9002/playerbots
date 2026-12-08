@@ -68,6 +68,7 @@ code=code.replace('Map* GetMap(){return &map;}', 'Map* GetMap(){return &map;}uns
 code += frozen_fixture(source)
 code += movement_options_fixture(args.source_root)
 code += extract(source,"struct Geometry")
+code += extract(source,"bool Air(")
 code += extract(source,"bool TakeoffSlot(")
 for marker in ('size_t SeatIndex(', 'float SeatRadius(', 'float SeatBearing(', 'bool GroundGridSlot('):
     code += '\n' + extract(source, marker)

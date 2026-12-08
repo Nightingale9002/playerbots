@@ -94,7 +94,8 @@ namespace ai::nightbane
         // ring makes every ranged spell fail as TOO_CLOSE).
         struct Geometry
         {
-            static constexpr float AdmissionRadius=36.0f; // margin inside the 40-yard work area
+            static constexpr float AdmissionRadius=36.0f; // ground work area, including range slack
+            static constexpr float AirBarrageRange=60.0f; // native planar combat-reach distance
             static constexpr float SeatDeadZone=botmove::MoveOptions{}.tolerance;
             static constexpr float RangedSeatRadius=AdmissionRadius;
             // The only lower bound is the melee exclusion: standing inside the
@@ -535,19 +536,27 @@ namespace ai::nightbane
         {
             CreatureList skeletons;
             dpsfsm::DamageRange range;
-            bool Allows(G3D::Vector3 const& point) const
+            float clearance=0.0f;
+            bool Allows(G3D::Vector3 const& point,float* separation=nullptr) const
             {
+                if (separation) *separation=0.0f;
                 if (skeletons.empty() || range.maximum<=range.minimum) return true;
-                float const minimum=range.minimum+Geometry::SeatDeadZone;
+                // The FSM's preferred pullback distance is a preference, not
+                // another admission wall. Keep clear of melee and inside the
+                // real spell range even when the terrace cannot fit that ring.
+                float const minimum=clearance+Geometry::SeatDeadZone;
                 float const maximum=range.maximum-Geometry::SeatDeadZone;
+                float nearest=std::numeric_limits<float>::max();
                 bool reachable=false;
                 for (Unit* add:skeletons)
                 {
                     float const dx=point.x-add->GetPositionX(),dy=point.y-add->GetPositionY(),dz=point.z-add->GetPositionZ();
                     float const distance=dx*dx+dy*dy+dz*dz;
                     if (distance<minimum*minimum) return false;
+                    nearest=std::min(nearest,distance);
                     reachable|=distance<=maximum*maximum;
                 }
+                if (separation) *separation=std::sqrt(nearest);
                 return reachable;
             }
         };
@@ -559,7 +568,11 @@ namespace ai::nightbane
                 || !SkeletonsCollected(bot,f)) return work;
             work.skeletons=LivingSkeletons(f);
             if (!work.skeletons.empty())
+            {
                 work.range=dpsfsm::RangedDamageRange(bot,work.skeletons.front(),work.skeletons.size()>=3);
+                for (Unit* add:work.skeletons)
+                    work.clearance=std::max(work.clearance,bot->GetCombinedCombatReach(add,true)+Geometry::MeleeMargin);
+            }
             return work;
         }
         bool Los(Player* from, G3D::Vector3 const& to, Player* moving)
@@ -660,7 +673,10 @@ namespace ai::nightbane
             // standing in its seat: the common seat dead zone keeps it from
             // correcting a few centimetres of carry drift, so admission must
             // tolerate the same drift instead of refusing every boss target.
-            if (bot->IsInCombat() && dx*dx+dy*dy>float(LocalRadius+margin)*float(LocalRadius+margin)) return reject("range");
+            float const limit=f.phase==Phase::Air
+                ?Geometry::AirBarrageRange+bot->GetCombinedCombatReach(f.boss,false)-Geometry::SeatDeadZone
+                :float(LocalRadius);
+            if (bot->IsInCombat() && dx*dx+dy*dy>(limit+margin)*(limit+margin)) return reject("range");
             // Ordinary destinations need boss LOS across the concave terrace.
             // Emergency fire escape may temporarily lose LOS and coverage.
             // Check the future ground origin before every landing. Flying LOS
@@ -737,6 +753,7 @@ namespace ai::nightbane
             // Resolve spell limits and the bounded add list once per search,
             // rather than scanning or querying the FSM for every grid point.
             auto const work=SkeletonWorkingPosition(bot,f);
+            bool const clearing=f.phase==Phase::Air && !work.skeletons.empty();
             struct Candidate {G3D::Vector3 point;float score;int turn;};
             std::vector<Candidate> candidates;
             // Reuse the public controller's last accepted goal while its point
@@ -755,15 +772,18 @@ namespace ai::nightbane
             for (auto const& p:pool)
             {
                 if (rejected && rejected->count({p.x,p.y})) continue;
-                if (!work.Allows(p)) continue;
+                float separation=0.0f;
+                if (!work.Allows(p,&separation)) continue;
                 int const turn=escaping?EscapeTurn(bot,p):0;
                 float const distance=std::hypot(p.x-bx,p.y-by);
-                if (distance>LocalRadius || (melee?distance<3.0f:distance<meleeReach+Geometry::MeleeMargin) || (melee && distance>=meleeReach)
+                if (distance>LocalRadius || (!Air(f) && (melee?distance<3.0f:distance<meleeReach+Geometry::MeleeMargin)) || (melee && distance>=meleeReach)
                     || std::hypot(p.x-layout.center.x,p.y-layout.center.y)>LocalRadius) continue;
                 ++raw;
                 float const score=reuse && std::hypot(p.x-previous.pointRouteX,p.y-previous.pointRouteY)<0.25f
-                    ?-1.0f:4.0f*std::fabs(distance-radius)
-                    +0.05f*std::hypot(p.x-preferredX,p.y-preferredY);
+                    ?-1.0f:clearing
+                    ?4.0f*std::max(0.0f,work.range.minimum+Geometry::SeatDeadZone-separation)
+                        +0.05f*std::hypot(p.x-bot->GetPositionX(),p.y-bot->GetPositionY())
+                    :4.0f*std::fabs(distance-radius)+0.05f*std::hypot(p.x-preferredX,p.y-preferredY);
                 candidates.push_back({p,score,turn});
             }
             std::stable_sort(candidates.begin(),candidates.end(),

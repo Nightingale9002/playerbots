@@ -18,7 +18,9 @@ code=r'''
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
+#include <list>
 #include <map>
 #include <mutex>
 #include <vector>
@@ -34,9 +36,10 @@ struct Group {unsigned GetId(){return 1;}} group;
 struct Player;
 struct PlayerbotAI {bool melee=false;bool IsMelee(Player*){return melee;}static bool IsHeal(Player*);};
 struct Player {unsigned guid;G3D::Vector3 pos;PlayerbotAI* ai;bool heal=false,combat=true;float orientation=0;Player* victim=nullptr;
-float GetCombinedCombatReach(Player*,bool){return 11;}
+unsigned entry=17225;
+float GetCombinedCombatReach(Player* other,bool){return other->entry==Skeleton?3:11;}
 unsigned GetGUIDLow(){return guid;}ObjectGuid GetObjectGuid(){return {guid};}Group* GetGroup(){return &group;}
-unsigned GetMapId(){return 532;}unsigned GetInstanceId(){return 15;}unsigned GetEntry(){return 17225;}
+unsigned GetMapId(){return 532;}unsigned GetInstanceId(){return 15;}unsigned GetEntry(){return entry;}
 float GetPositionX(){return pos.x;}float GetPositionY(){return pos.y;}float GetPositionZ(){return pos.z;}
 float GetOrientation(){return orientation;}float GetCollisionHeight(){return 2;}bool IsInCombat(){return combat;}
 Player* GetVictim(){return victim;}Player* GetChannelObject(){return nullptr;}Map* GetMap(){return &map;}
@@ -45,6 +48,11 @@ using Unit=Player;bool PlayerbotAI::IsHeal(Player* p){return p->heal;}
 enum class Phase{Intro,Ground,Air,Takeoff,Landing};
 struct Fight {Player* boss;Player* main;Player* adds;Phase phase=Phase::Landing;float groundX,groundY;
 uint64 generation=1;std::vector<Player*> members;std::vector<unsigned> roster;};
+using CreatureList=std::list<Player*>;
+CreatureList skeletons;bool collected=false;
+bool SkeletonsCollected(Player*,Fight const&){return collected;}
+CreatureList LivingSkeletons(Fight const&){return skeletons;}
+namespace dpsfsm {struct DamageRange {float minimum=16,maximum=30;};DamageRange RangedDamageRange(Player*,Player*,bool){return {};}}
 struct GroundLayout {G3D::Vector3 center,seats[2];float head=0;unsigned side=0;bool seatValid[2]={true,true};} layout;
 bool GroundPlan(Player*,Fight const&,GroundLayout& value){value=layout;return true;}
 bool Air(Fight const& f){return f.phase==Phase::Air||f.phase==Phase::Takeoff;}
@@ -62,9 +70,10 @@ bool MakeSlot(Player*,Fight const&,partypos::Slot&,std::set<std::pair<float,floa
 using HealingSlots=std::vector<std::pair<Player*,partypos::Slot>>;
 bool Covered(Player*,Fight const&,G3D::Vector3 const&,bool planning=false,HealingSlots const* healingSlots=nullptr);
 '''
-code += frozen_fixture(source)
+code += frozen_fixture(source, skeleton_work_fixture=False)
 code += movement_options_fixture(root)
 code+='\n'+extract(source,'struct Geometry')
+code+='\n'+extract(source,'struct SkeletonWork')+';\n'+extract(source,'SkeletonWork SkeletonWorkingPosition(')
 for marker in ('size_t SeatIndex(', 'float SeatRadius(', 'float SeatBearing(', 'bool Los(',
                'HealingSlots PlannedHealingSlots(', 'bool Covered(', 'bool PointAllowed(',
                'bool TakeoffSlot(', 'bool GroundGridSlot(', 'bool MakeSlot('):
@@ -163,6 +172,37 @@ tank.pos=adds.pos=h1.pos=h2.pos={gather.x,gather.y,gather.z};
 check(TakeoffSlot(&dps,f,slot)&&same(slot,gather));
 hazardFree=[gather](float x,float y){return std::hypot(x-gather.x,y-gather.y)>3;};
 check(TakeoffSlot(&dps,f,slot)&&!same(slot,gather)&&hazardFree(slot.x,slot.y));
+// cc3c1fc0 trial: both waves gather on the native endpoint, then clear on foot.
+// Reuse the actual flight/collection coordinates; native map APIs remain doubles.
+hazardFree=[](float,float){return true;};collected=true;dps.pos={gather.x,gather.y,gather.z};
+Player bones[5]={{90,{-11160.381f,-1901.214f,91},&melee},
+ {91,{-11160.979f,-1901.223f,91},&melee},{92,{-11163.871f,-1902.173f,91},&melee},
+ {93,{-11163.114f,-1903.339f,91},&melee},{94,{-11162.010f,-1902.070f,91},&melee}};
+for(auto& bone:bones){bone.entry=Skeleton;skeletons.push_back(&bone);}
+adds.pos={-11160.641f,-1903.700f,91};
+auto work=SkeletonWorkingPosition(&dps,f);
+check(GroundGridSlot(&dps,f,layout,slot));
+float separation=0;check(work.Allows({slot.x,slot.y,slot.z},&separation));check(separation>=17);
+auto grid=FrozenGrid(&dps,f);partypos::Slot outside,shorter;bool foundOutside=false,foundShort=false;
+for(auto const& cell:grid->points){auto p=cell.second;float distance=0;
+ if(!work.Allows(p,&distance)||!PointAllowed(&dps,f,p))continue;
+ if(std::hypot(p.x-boss.pos.x,p.y-boss.pos.y)>36 && distance>=17 && !foundOutside){outside={dps.guid,partypos::ROLE_RANGED,p.x,p.y,p.z};foundOutside=true;}
+ if(distance>8 && distance<12 && !foundShort){shorter={dps.guid,partypos::ROLE_RANGED,p.x,p.y,p.z};foundShort=true;}
+}
+check(foundOutside&&foundShort);
+hazardFree=[outside](float x,float y){return std::hypot(x-outside.x,y-outside.y)<.01f;};
+check(GroundGridSlot(&dps,f,layout,slot)&&same(slot,outside));
+hazardFree=[shorter](float x,float y){return std::hypot(x-shorter.x,y-shorter.y)<.01f;};
+check(GroundGridSlot(&dps,f,layout,slot)&&same(slot,shorter));
+// The original fixed separation ring would leave this narrow but safe case idle.
+check(work.Allows({shorter.x,shorter.y,shorter.z}));
+auto farBoss=boss.pos;boss.pos.y+=100;char const* failure="";
+check(!PointAllowed(&dps,f,{shorter.x,shorter.y,shorter.z},&failure)&&!std::strcmp(failure,"range"));boss.pos=farBoss;
+// Air does not inherit the dragon's ground melee exclusion. The add still does.
+auto closeBoss=boss.pos;boss.pos={shorter.x+1,shorter.y,140};
+auto previousCenter=layout.center;layout.center={shorter.x,shorter.y,shorter.z};
+check(GroundGridSlot(&dps,f,layout,slot)&&same(slot,shorter));boss.pos=closeBoss;layout.center=previousCenter;
+RejectedPoints rejected{{shorter.x,shorter.y}};check(!GroundGridSlot(&dps,f,layout,slot,&rejected));
 std::printf("PASS %u production ground slot/coverage stability checks; world APIs are doubles\n",checks);
 }
 '''
@@ -178,6 +218,9 @@ for name,body in {
     'negative_moving_takeoff_range':code.replace(
         'std::hypot(point.x-GroundX,point.y-GroundY)<=LocalRadius',
         'std::hypot(point.x-f.boss->GetPositionX(),point.y-f.boss->GetPositionY())<=LocalRadius'),
+    'negative_air_ground_radius':code.replace('Geometry::AirBarrageRange+bot->GetCombinedCombatReach(f.boss,false)-Geometry::SeatDeadZone','float(LocalRadius)'),
+    'negative_air_ground_melee':code.replace('!Air(f) && (melee?distance<3.0f:', '(melee?distance<3.0f:'),
+    'negative_fixed_separation':code.replace('float const minimum=clearance+Geometry::SeatDeadZone;', 'float const minimum=range.minimum+Geometry::SeatDeadZone;'),
 }.items():
     assert name=='production' or body!=code
     cpp=out/(name+'.cpp');binary=out/name;cpp.write_text(body)

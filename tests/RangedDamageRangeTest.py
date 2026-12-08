@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 from TankPullOrdersTest import extract
+from NightbaneGridFixture import movement_options_fixture
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output-dir', type=Path)
@@ -24,6 +25,7 @@ code = r'''
 #include <cmath>
 #include <iostream>
 #include <list>
+#include <limits>
 #include <map>
 #include <string>
 #include <vector>
@@ -71,7 +73,7 @@ for marker in ('char const* SpecAoeSpellName(', 'bool AoeUsesTargetCenter(',
                'bool AoeWantBlizzard(', 'DamageRange RangedDamageRange('):
     code += extract(fsm,marker)+'\n'
 code += 'namespace dpsfsm {using ::DamageRange;using ::RangedDamageRange;}\n'
-code += extract(night,'struct Geometry')+';\n'
+code += movement_options_fixture(module)+extract(night,'struct Geometry')+';\n'
 code += extract(night,'struct SkeletonWork')+';\n'
 code += extract(night,'SkeletonWork SkeletonWorkingPosition(')+'\n'
 code += r'''
@@ -100,6 +102,7 @@ int main(){
  for(auto phase:{Phase::Air,Phase::Landing,Phase::Ground}){
   fight.phase=phase;auto work=SkeletonWorkingPosition(&mage,fight);auto before=scans;
   check(!work.Allows({0,0,91}));check(work.Allows({23,0,91}));check(!work.Allows({45,0,91}));
+  check(work.Allows({10,0,91})); // Preferred 15 yards must not reject a safe shorter endpoint.
   check(!work.Allows({23,0,130}));check(scans==before);
   auto lockWork=SkeletonWorkingPosition(&warlock,fight);
   check(!lockWork.Allows({0,0,91})&&lockWork.Allows({23,0,91}));

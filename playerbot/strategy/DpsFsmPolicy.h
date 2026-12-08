@@ -63,6 +63,13 @@ namespace ai
                     || selfThreat+lead >= tankThreat);
             }
 
+            // Reserve ten percent more room for a damage area, including its
+            // remaining-HP release.
+            inline double AreaThreatWithMargin(double threat)
+            {
+                return threat + threat / 10.0;
+            }
+
             struct OpeningInput
             {
                 bool hasPullTarget = false;

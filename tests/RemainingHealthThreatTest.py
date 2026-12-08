@@ -95,6 +95,8 @@ def area_data(core):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output-dir', type=Path)
+    parser.add_argument('--negative-control', action='store_true',
+                        help='restore old area thresholds in the extracted fixture; assertions must fail')
     args = parser.parse_args()
     module = Path(__file__).resolve().parents[1]
     core = module.parents[2]
@@ -106,7 +108,7 @@ def main():
     spell_manager = (core / 'src/game/Spells/SpellMgr.h').read_text(encoding='utf-8-sig')
     targets = (core / 'src/game/Spells/SpellTargetDefines.h').read_text(encoding='utf-8-sig')
     policy = (module / 'playerbot/strategy/DpsFsmPolicy.h').read_text(encoding='utf-8-sig')
-    kaelthas = (module / 'playerbot/KaelthasTactics.h').read_text(encoding='utf-8-sig')
+    kaelthas = (module / 'playerbot/encounters/kaelthas/kaelthas.cpp').read_text(encoding='utf-8-sig')
     encounter = (module / 'playerbot/EncounterTactics.h').read_text(encoding='utf-8-sig')
     dps_fsm = (module / 'playerbot/strategy/DpsFsm.cpp').read_text(encoding='utf-8-sig')
     # A static connection check only; the complete snapshot builder is not simulated.
@@ -117,7 +119,7 @@ def main():
     fixture = (module / 'tests/RemainingHealthThreatTest.in.cpp').read_text(encoding='utf-8')
     generated = fixture.replace('// ACTUAL_AREA_DATA', area_data(core))
     generated = generated.replace('// ACTUAL_UNIT_STATE', extract(unit_header, 'enum UnitState\n') + ';')
-    generated = generated.replace('// ACTUAL_KAEL_PHASE_TWO', extract(kaelthas, 'inline bool PhaseTwo('))
+    generated = generated.replace('// ACTUAL_KAEL_PHASE_TWO', extract(kaelthas, 'bool PhaseTwo('))
     generated = generated.replace('// ACTUAL_ENCOUNTER_IGNORE_THREAT', extract(encounter, 'inline bool IgnoresThreat('))
     spell_header = (core / 'src/game/Spells/Spell.h').read_text(encoding='utf-8-sig')
     generated = generated.replace('// ACTUAL_SPELL_STATE', extract(spell_header, 'enum SpellState\n') + ';')
@@ -127,7 +129,8 @@ def main():
     generated = generated.replace('// ACTUAL_DAMAGE_THREAT', extract(attack, 'float AttackAction::DamageThreat('))
     generated = generated.replace('// ACTUAL_SPELL_TARGETS', extract(targets, 'enum SpellTarget\n') + ';')
     generated = generated.replace('// ACTUAL_AREA_TARGET', extract(spell_manager, 'inline bool IsAreaEffectTarget('))
-    generated = generated.replace('// ACTUAL_THREAT_POLICY', extract(policy, 'inline bool TankThreatHolds('))
+    generated = generated.replace('// ACTUAL_THREAT_POLICY', extract(policy, 'inline bool TankThreatHolds(')
+        + '\n' + extract(policy, 'inline double AreaThreatWithMargin('))
     generated = generated.replace('// ACTUAL_DAMAGE_EFFECT', extract(attack, 'bool IsThreatDamageEffect('))
     generated = generated.replace('// ACTUAL_DAMAGE_AREA', extract(attack, 'bool AttackAction::IsDamageArea('))
     share_source = attack[attack.index('namespace\n{\n    bool IsUtilityBlizzard('):attack.index('bool AttackAction::CanFinishWithinTankThreat(')]
@@ -143,6 +146,10 @@ def main():
         + extract(attack, 'bool AttackAction::ShouldControlThreat('))
     generated = generated.replace('// ACTUAL_WAIT_THREAT', extract(attack, 'bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target)'))
     generated = generated.replace('// ACTUAL_WAIT_SPELL_THREAT', extract(attack, 'bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target, SpellEntry const* damageSpell,'))
+    if args.negative_control:
+        old = 'return threat + threat / 10.0;'
+        assert generated.count(old) == 1
+        generated = generated.replace(old, 'return threat;')
     with tempfile.TemporaryDirectory(prefix='remaining-health-threat-') as temporary:
         output = args.output_dir or Path(temporary)
         output.mkdir(parents=True, exist_ok=True)
