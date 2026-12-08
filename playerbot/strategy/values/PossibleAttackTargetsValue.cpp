@@ -1454,10 +1454,9 @@ bool PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(Unit* target, Pl
     bool const executing = bool(partycontrol::ObserveLongControl(bot, target));
     if (partycontrol::HasBanish(target)
         || !ShouldProtectCrowdControl(target, bot)) return false;
-    // Separate real control, including its cast and brief recovery window.
-    // A mark or planned assignment alone does not mean control was executed.
-    return partycontrol::HasLongControl(target) || target->IsCrowdControlled()
-        || target->HasAuraType(SPELL_AURA_MOD_ROOT) || executing;
+    // Separate long control, including its cast and brief recovery window.
+    // Incidental AoE roots/short stuns keep the enemy in the damage pack.
+    return partycontrol::HasLongControl(target) || executing;
 }
 namespace
 {
@@ -1800,10 +1799,11 @@ bool PossibleAttackTargetsValue::HasBreakableCC(Unit* target, Player* player)
         return true;
     }
 
-    if (sServerFacade.IsFrozen(target))
-    {
-        return true;
-    }
+    // Frozen is also set by Frost Nova/Frostbite, not only a freezing trap.
+    // Use native incapacitation evidence; fear/banish retain their own policy.
+    for (auto const& application : target->GetSpellAuraHolderMap())
+        if (auto const* holder = application.second; holder && !holder->IsDeleted()
+            && partycontrol::IsBreakableIncapacitation(holder->GetSpellProto())) return true;
 
     PlayerbotAI* ai = player->GetPlayerbotAI();
     if (ai)

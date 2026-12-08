@@ -83,6 +83,7 @@ struct ObjectGuid {
     bool IsPlayer()const{return value>=100;}
 };
 constexpr uint8 EFFECT_MASK_ALL=7;
+constexpr uint32 AURA_INTERRUPT_FLAG_DAMAGE=0x2;
 constexpr int MAX_EFFECT_INDEX=3,TYPEID_UNIT=1,TYPEID_PLAYER=2;
 constexpr int UNIT_FIELD_TARGET=0;
 constexpr uint32 SPELL_SCHOOL_NORMAL=0,MAX_SPELL_SCHOOL=7;
@@ -96,7 +97,7 @@ enum {SPELL_STATE_CASTING=1,SPELL_STATE_CHANNELING=2,SPELL_STATE_FINISHED=3};
         parts.append(block(file, marker) + ';')
     parts.append(r'''
 struct SpellEntry {
-    uint32 Id=0,Mechanic=0,Effect[3]={},EffectMechanic[3]={},EffectApplyAuraName[3]={};
+    uint32 Id=0,Mechanic=0,AuraInterruptFlags=0,Effect[3]={},EffectMechanic[3]={},EffectApplyAuraName[3]={};
 };
 struct {uint32 GetFirstSpellInChain(uint32 id){
     switch(id){case 27223:return 6789;case 17928:return 5484;case 10890:return 8122;default:return id;}
@@ -230,7 +231,7 @@ struct PossibleAttackTargetsValue {
     PossibleAttackTargetsValue(Player* bot,PlayerbotAI* ai):bot(bot),ai(ai){}
     static int PriorityRankOf(Unit* target){return target->rank;}
     static targetpolicy::IgnoreMode IgnoreModeOf(Unit* target){return targetpolicy::IgnoreMode(target->ignore);}
-    static bool AllowsTargetWithoutControl(Unit* target,Player*){return target->allowed;}
+    static bool AllowsTargetWithoutControl(Unit* target,Player*,bool=false){return target->allowed;}
     static bool IsSkullMarked(Unit* target,Player*){return target->skull;}
     static bool HasIgnoreCCRti(Unit* target,Player*){return target->skull;}
     static bool HasBreakableCC(Unit* target,Player*){return target->breakable;}
@@ -240,7 +241,7 @@ struct PossibleAttackTargetsValue {
     static bool IsTapped(Unit*,Player*){return true;}
     static bool AllowsIdleTarget(Unit*,Player*){return false;}
     static bool IsValid(Unit*,Player*,float,bool,bool);
-    static bool IsPossibleTarget(Unit*,Player*,float,bool);
+    static bool IsPossibleTarget(Unit*,Player*,float,bool,bool=false);
     bool IsInstanceTankGateActive()const{return false;}
     bool IsAllowedForNonTank(Unit*)const{return true;}
     void RemoveNonThreating(std::list<ObjectGuid>&,bool);
@@ -250,11 +251,11 @@ struct PossibleAttackTargetsValue {
     static bool CanStartCrowdControl(Unit*,Player*,Unit* =nullptr);
     static bool ShouldProtectCrowdControl(Unit*,Player*);
     static bool ProtectBreakableCC(Unit*,Player*);
-    static bool AllowsTarget(Unit*,Player*);
-    static bool AllowsDamageTarget(Unit*,Player*);
+    static bool AllowsTarget(Unit*,Player*,bool=false);
+    static bool AllowsDamageTarget(Unit*,Player*,bool=false);
 };
 ''')
-    parts.append('namespace vexallus {\n' + '\n'.join(line for line in read('playerbot/VexallusTactics.h').splitlines()
+    parts.append('namespace vexallus {\n' + '\n'.join(line for line in read('playerbot/encounters/vexallus/vexallus.h').splitlines()
         if 'constexpr uint32 MapId =' in line or 'constexpr uint32 PureEnergy =' in line) + '\n}')
     party_source = read(party)
     manifest.append({'file': party, 'marker': 'complete header',

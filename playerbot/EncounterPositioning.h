@@ -287,10 +287,15 @@ namespace ai
             if (!bot->IsAlive() || !bot->IsInWorld() || !bot->GetMap()
                 || !bot->IsInCombat() || !PlayerbotAI::IsTank(bot) || !bot->GetGroup()) return release();
             std::vector<Creature*> controlled, held;
-            auto& store = bot->GetMap()->GetObjectsStore();
-            for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+            // Match the common kill/control planner's local combat scope. Do
+            // not enumerate the map store to discover this tank's nearby pack.
+            CreatureList nearby;
+            float const radius = sPlayerbotAIConfig.sightDistance;
+            MaNGOS::AnyUnitInObjectRangeCheck check(bot, radius);
+            MaNGOS::CreatureListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(nearby, check);
+            Cell::VisitAllObjects(static_cast<WorldObject const*>(bot), searcher, radius);
+            for (Creature* c : nearby)
             {
-                Creature* c = it->second;
                 if (!c || !c->IsAlive() || !c->IsInWorld() || !c->IsInMap(bot)) continue;
                 // Only our engaged/controlled mobs or this tank's attackers can
                 // enter either list. Reject unrelated map residents before the

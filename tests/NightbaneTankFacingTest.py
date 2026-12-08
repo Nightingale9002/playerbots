@@ -45,6 +45,7 @@ struct MotionMaster {
  void StopOwnedBotMovement(MovementOwner){}
 };
 struct Player {
+ struct Spline {bool Finalized(){return false;}} spline;Spline* movespline=&spline;
  MotionMaster motion;float x=0,y=0;bool combat=true,casting=false;
  unsigned guid=24;unsigned GetGUIDLow(){return guid;}MotionMaster* GetMotionMaster(){return &motion;}
  unsigned GetInstanceId(){return 12;}unsigned GetMapId(){return 532;}
@@ -70,7 +71,7 @@ Fight Find(Player*){return fight;}bool FreeToCollect(Player*,Fight const&){retur
 void Trace(Player*,Fight const&){}
 struct SkeletonWork {bool Allows(G3D::Vector3 const&)const{return true;}};
 SkeletonWork SkeletonWorkingPosition(Player*,Fight const&){return {};}
-bool CanHoldGround(Player*,Fight const&,SkeletonWork const&){return holding;}
+bool CanHoldPosition(Player*,Fight const&,SkeletonWork const&){return holding;}
 bool GroundMelee(Player*,Fight const&){return false;}
 bool Air(Fight const& f){return f.phase==Phase::Air||f.phase==Phase::Takeoff;}
 bool SpreadAfterBones(Player*,Fight const&){return spreading;}
@@ -83,6 +84,7 @@ struct Slot {float x=5,y=0,z=0;};bool SafeFromHazards(Player*,float,float){retur
 bool MakeSlot(Player* p,Fight const& f,partypos::Slot& slot,RejectedPoints const* rejected){slot.x=p==f.main?tankSeat:Air(f)&&!spreading?2:25;return slotAvailable&&rejected->empty();}
 namespace spread {struct Point {float x,y,z;};}
 namespace encounterposition {
+void InterruptSlotCast(PlayerbotAI*,Player* bot){bot->InterruptNonMeleeSpells(false);}
 bool MoveToPoint(Player*,spread::Point goal,std::function<bool(Movement::PointsArray const&)> const&,
  Player*,float,bool,char const** failure){++routes;lastGoal=goal.x;if(deferred || !ai::movementplanning::Frame::Allowed()){*failure="planning-deferred";return false;}
  if(!route){*failure="hazard-route";return false;}return true;}

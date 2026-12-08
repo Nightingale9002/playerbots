@@ -44,11 +44,23 @@ namespace ai { namespace partycontrol {
         return nullptr;
     }
 
+    inline bool IsBreakableIncapacitation(SpellEntry const* spell)
+    {
+        if (!spell || !(spell->AuraInterruptFlags & AURA_INTERRUPT_FLAG_DAMAGE)) return false;
+        for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+            if (IsAuraApplyEffect(spell, SpellEffectIndex(i))
+                && spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_STUN) return true;
+        return false;
+    }
+
     // Long control removes an enemy from the kill queue. Instant stuns and
     // silences used as interrupts keep their separate, single-target rules.
     inline bool IsLongControl(SpellEntry const* spell)
     {
         if (!spell) return false;
+        // Gouge/Repentance and freezing traps break on damage. Ordinary
+        // stuns and roots do not remove an enemy from the damage pack.
+        if (IsBreakableIncapacitation(spell)) return true;
         uint32 const mechanics = GetSpellMechanicMask(spell, EFFECT_MASK_ALL);
         for (uint32 mechanic : {MECHANIC_POLYMORPH, MECHANIC_SAPPED, MECHANIC_SLEEP,
             MECHANIC_FREEZE, MECHANIC_BANISH, MECHANIC_SHACKLE})

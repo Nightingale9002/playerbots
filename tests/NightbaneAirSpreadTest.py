@@ -21,6 +21,7 @@ code=r'''
 #include <vector>
 #include <set>
 #include <map>
+#include <limits>
 #include <mutex>
 #include <cstdlib>
 #include <cstring>
@@ -45,6 +46,8 @@ float GetDistance(Player* p){return std::hypot(pos.x-p->pos.x,pos.y-p->pos.y);}
 PlayerbotAI* GetPlayerbotAI(){return &ai;}Map* GetMap(){return &map;}Player* GetVictim(){return victim;}
 Player* GetChannelObject(){return channel;}void* GetCurrentSpell(unsigned){return channelSpell?this:nullptr;}
 bool HasAura(unsigned){return rain;}
+bool IsInCombat(){return true;}
+float GetCombinedCombatReach(Player*,bool){return 3;}
 bool CanReachWithMeleeAttack(Player* p){return std::hypot(pos.x-p->pos.x,pos.y-p->pos.y)<11;}
 int GetMaxNegativeAuraModifier(unsigned){return slow;}};
 using Unit=Player;
@@ -56,6 +59,8 @@ bool addsPresent=true,slotAllowed=true,talent=true,nightActive=true;
 bool AddsPresent(Player*,Fight const&){return addsPresent;}bool Air(Fight const& f){return f.phase==Phase::Air||f.phase==Phase::Takeoff;}
 Fight Find(Player*){return fight;}
 std::vector<Unit*> wave;std::vector<Unit*> LivingSkeletons(Fight const&){return wave;}
+using CreatureList=std::vector<Unit*>;
+namespace dpsfsm {struct DamageRange {float minimum=15,maximum=36;};DamageRange RangedDamageRange(Player*,Unit*,bool){return {};}}
 struct GroundLayout {G3D::Vector3 center;float head=0;unsigned side=0;G3D::Vector3 seats[2];};
 bool GroundPlan(Player*,Fight const&,GroundLayout&){return true;}
 namespace partypos {enum{ROLE_TANK,ROLE_HEALER,ROLE_MELEE,ROLE_RANGED};struct Slot{unsigned guid=0,role=0;float x=0,y=0,z=0;};
@@ -63,7 +68,7 @@ bool SafeFromHazards(Player*,float,float){return true;}
 bool TerrainOK(Map*,float,float,float,float&){return true;}
 bool PathLooksWalkable(Map*,float,float,float,float,float,float,bool=false){return true;}}
 float SeatRadius(Player*,Fight const&){return 25;}float SeatBearing(Player*,Fight const&,float){return 0;}
-bool PointAllowed(Player*,Fight const&,G3D::Vector3 const&,char const** = nullptr,bool=false,void const* = nullptr,float=0.0f){return true;}
+bool PointAllowed(Player*,Fight const&,G3D::Vector3 const&,char const** = nullptr,bool=false,void const* = nullptr,float=0.0f){return slotAllowed;}
 bool GroundGridSlot(Player* p,Fight const&,GroundLayout const&,partypos::Slot& s,RejectedPoints const* = nullptr){s.guid=p->guid;s.x=25;s.y=0;s.z=91;return slotAllowed;}
 namespace nightbane {bool Airborne(Player*){return nightActive && Air(fight);}bool Handles(Player*,Player* u){return nightActive && u->entry==Skeleton;}}
 struct BotMem {double role=-1;};struct Snapshot{Player* bot;Player* target;};
@@ -72,10 +77,11 @@ bool ScanSpellbookByName(Player*,char const*){return talent;}
 '''
 code+='\nbool TakeoffSlot(Player* p,Fight const&,partypos::Slot& s,RejectedPoints const* = nullptr){s.guid=p->guid;s.x=2;s.y=0;s.z=91;return true;}\nbool GridPointNear(Player*,Fight const&,G3D::Vector3 p,G3D::Vector3& out,bool=false,RejectedPoints const* = nullptr){out=p;return true;}\n'
 code+=movement_options_fixture(root)+'\n'+extract(night,'struct Geometry')
-for marker in ('bool RetreatingVictim(', 'bool GroundMelee(', 'bool BonesFinished(', 'bool SkeletonsCollected(', 'bool FreeToCollect(', 'bool SpreadAfterBones(', 'bool MakeSlot(', 'Player* Owner(', 'bool AllowsTarget('):
+for marker in ('bool RetreatingVictim(', 'bool GroundMelee(', 'bool BonesFinished(', 'bool SkeletonsCollected(', 'bool FreeToCollect(', 'bool SpreadAfterBones(', 'struct SkeletonWork', 'SkeletonWork SkeletonWorkingPosition(', 'bool MakeSlot(', 'Player* Owner(', 'bool CanHoldPosition(', 'bool AllowsTarget('):
     # Skip the MakeSlot forward declaration when extracting its body.
     start=night.index(marker,night.index('bool GroundGridSlot(')) if marker=='bool MakeSlot(' else night.index(marker)
     body=extract(night[start:],marker)
+    if marker=='struct SkeletonWork':body+=';'
     if marker=='bool MakeSlot(':body=body.replace('RejectedPoints const* rejected)', 'RejectedPoints const* rejected=nullptr)')
     if args.negative_control=='reset-on-plan' and marker=='bool SkeletonsCollected(':
         for old,new in (

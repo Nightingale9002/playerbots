@@ -45,7 +45,7 @@ stub = r'''
 #include "playerbot/InterruptAllocation.h"
 #include "playerbot/TargetRulePolicy.h"
 using uint8=uint8_t;using uint32=uint32_t;using uint64=uint64_t;using int32=int32_t;
-enum {EFFECT_MASK_ALL=7,MAX_EFFECT_INDEX=3,EFFECT_INDEX_0=0,EFFECT_INDEX_2=2,MECHANIC_BANISH=1,
+enum {EFFECT_MASK_ALL=7,MAX_EFFECT_INDEX=3,EFFECT_INDEX_0=0,EFFECT_INDEX_2=2,AURA_INTERRUPT_FLAG_DAMAGE=0x2,MECHANIC_BANISH=1,
  MECHANIC_POLYMORPH=2,MECHANIC_SAPPED=3,MECHANIC_SLEEP=4,MECHANIC_FREEZE=5,MECHANIC_SHACKLE=6,
  SPELL_EFFECT_NONE=0,SPELL_EFFECT_APPLY_AURA=1,SPELL_EFFECT_INTERRUPT_CAST=2,SPELL_EFFECT_DAMAGE=3,SPELL_EFFECT_CHARGE=4,
  SPELL_EFFECT_HEALTH_LEECH=5,SPELL_EFFECT_HEAL=6,SPELL_EFFECT_ATTACK_ME=7,SPELL_AURA_PERIODIC_LEECH=20,SPELL_AURA_MOD_TAUNT=21,
@@ -67,7 +67,7 @@ control = '\n'.join(line for line in read('playerbot/InterruptControl.h').splitl
 stub += control
 stub += r'''
 struct Unit;struct Player;struct PlayerbotAI;
-struct SpellEntry {uint32 Id=0,Mechanic=0;int Effect[3]={},EffectMechanic[3]={},EffectApplyAuraName[3]={},EffectRadiusIndex[3]={};
+struct SpellEntry {uint32 Id=0,Mechanic=0,AuraInterruptFlags=0;int Effect[3]={},EffectMechanic[3]={},EffectApplyAuraName[3]={},EffectRadiusIndex[3]={};
  uint32 castTime=0,RecoveryTime=0,CategoryRecoveryTime=0,Category=0,StartRecoveryCategory=133,StartRecoveryTime=1500;float range=30;};
 struct Spell {Unit* actor=nullptr;SpellEntry const* m_spellInfo=nullptr;uint32 remaining=500;int state=SPELL_STATE_CASTING;
  bool m_ignoreGCD=false,m_IsTriggeredSpell=false;

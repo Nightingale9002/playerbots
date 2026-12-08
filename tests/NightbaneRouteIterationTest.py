@@ -48,7 +48,10 @@ struct MotionMaster {
  void HoldBotPosition(MovementOwner owner){if(ReserveBotMovement(owner))++holds;}
  void StopOwnedBotMovement(MovementOwner owner){ownership.Release(owner);}
 };
-struct Player {MotionMaster motion;bool casting=false;float x=0;unsigned guid=1;unsigned GetGUIDLow(){return guid;}
+enum CurrentSpellTypes {CURRENT_GENERIC_SPELL,CURRENT_CHANNELED_SPELL};
+struct Spell {struct {unsigned Id=27012;} info;decltype(info)* m_spellInfo=&info;bool CanBeInterrupted(){return true;}} cast;
+struct Spline {bool finished=true;bool Finalized(){return finished;}};
+struct Player {MotionMaster motion;Spline spline;Spline* movespline=&spline;bool casting=false;float x=0;unsigned guid=1;unsigned GetGUIDLow(){return guid;}
  unsigned GetInstanceId(){return 12;}unsigned GetMapId(){return 532;}
  Player* GetMap(){return this;}
  unsigned GetObjectGuid(){return 17225;}Group* GetGroup(){return &group;}
@@ -58,8 +61,11 @@ struct Player {MotionMaster motion;bool casting=false;float x=0;unsigned guid=1;
  unsigned stops=0;void AttackStop(){++stops;}
  MotionMaster* GetMotionMaster(){return &motion;}bool IsMoving(){return false;}
  bool IsNonMeleeSpellCasted(bool,bool,bool){return casting;}void InterruptNonMeleeSpells(bool){casting=false;}
+ Spell* GetCurrentSpell(CurrentSpellTypes type){return casting&&type==CURRENT_CHANNELED_SPELL?&cast:nullptr;}
+ void InterruptSpell(CurrentSpellTypes){casting=false;}
  float GetPositionX(){return x;}float GetPositionY(){return 0;}float GetPositionZ(){return 0;}};
 struct PlayerbotAI {Player* bot;bool movable=true;Player* GetBot(){return bot;}
+ unsigned interruptions=0;void SpellInterrupted(unsigned){++interruptions;}
  bool CanMove(){return movable;}static bool IsHeal(Player*){return false;}};
 bool safe=true,melee=false;
 namespace partypos {bool SafeFromHazards(Player*,float,float){return safe;}struct Slot {unsigned guid=1,role=0;float x=0,y=0,z=0;};}
@@ -76,10 +82,10 @@ bool collect=false;Fight Find(Player*){return fight;}bool FreeToCollect(Player*,
 bool GroundMelee(Player*,Fight const&){return melee;}
 void Trace(Player*,Fight const&){}
 bool Air(Fight const& f){return f.phase==Phase::Air;}
-bool SpreadAfterBones(Player*,Fight const&){return false;}
+bool spreading=false;bool SpreadAfterBones(Player*,Fight const&){return spreading;}
 float workMinimum=-100;
-struct SkeletonWork {float minimum=-100;bool Allows(G3D::Vector3 const& p)const{return p.x>=minimum;}};
-SkeletonWork SkeletonWorkingPosition(Player*,Fight const&){return {workMinimum};}
+struct SkeletonWork {float minimum=-100;std::vector<Player*> skeletons;bool Allows(G3D::Vector3 const& p,float* =nullptr,float=1)const{return p.x>=minimum;}};
+SkeletonWork SkeletonWorkingPosition(Player* bot,Fight const&){return {workMinimum,spreading?std::vector<Player*>{bot}:std::vector<Player*>{}};}
 bool pointAllowed=true;bool PointAllowed(Player*,Fight const&,G3D::Vector3,char const** = nullptr,bool=false,void const* = nullptr,float=0.0f){return pointAllowed;}
 bool RouteAllowed(Player*,Movement::PointsArray const&){return true;}
 std::vector<float> attempts;float successful=5;bool deferred=false;unsigned selections=0;
@@ -93,11 +99,11 @@ bool MoveToPoint(Player* bot,spread::Point goal,std::function<bool(Movement::Poi
  Player*,float,bool,char const** failure){
  attempts.push_back(goal.x);*failure=deferred?"planning-deferred":"hazard-route";
   bool const moved=!deferred&&goal.x==successful;
-  if(moved)bot->motion.ownership.Commit(bot->motion.requested);
+  if(moved){bot->motion.ownership.Commit(bot->motion.requested);bot->spline.finished=false;}
   return moved;
 }
 }
-'''+movement_options_fixture(root)+extract(source,'struct Geometry')+extract(source,'bool RetreatingVictim(')+extract(source,'bool CanHoldGround(').replace('SkeletonWork const& work)', 'SkeletonWork const& work={})')+tick+r'''
+'''+movement_options_fixture(root)+extract(source,'struct Geometry')+extract(source,'bool RetreatingVictim(')+extract(source,'bool CanHoldPosition(').replace('SkeletonWork const& work)', 'SkeletonWork const& work={})')+'\nnamespace encounterposition {\n'+extract(positioning,'inline void InterruptSlotCast(')+'\n}\n'+tick+r'''
 // Unrelated encounter providers are inert; exercise the real dispatcher entry.
 namespace nightbane {bool Tick(PlayerbotAI* ai,bool& moving,bool* hold){return ::Tick(ai,moving,hold);}}
 namespace spread {
@@ -122,33 +128,53 @@ MovementOwner MechanicMovementOwner(Player*){return MovementOwner::BossMechanic;
 struct Result{bool ownsPosition=false,allowsSupport=false,consumesTick=false,movementHandled=false;};
 '''+extract(positioning,'inline Result TickMechanic(')+r'''
 int main(){Player bot,boss;bot.x=18;PlayerbotAI ai{&bot};fight.boss=&boss;bool moving=false;
- auto reset=[&](){++group.id;attempts.clear();selections=0;successful=5;deferred=false;ai.movable=true;bot.x=18;bot.casting=false;bot.motion.holds=bot.stops=0;bot.motion.ownership.Reset();bot.motion.controlled=false;collect=false;safe=true;melee=false;boss.combat=false;pointAllowed=true;bot.reachable=true;fight.main=nullptr;fight.phase=Phase::Ground;workMinimum=-100;};
+ auto reset=[&](){++group.id;attempts.clear();selections=0;successful=5;deferred=false;ai.movable=true;ai.interruptions=0;bot.x=18;bot.casting=false;bot.spline.finished=true;bot.motion.holds=bot.stops=0;bot.motion.ownership.Reset();bot.motion.controlled=false;collect=false;safe=true;melee=false;boss.combat=false;pointAllowed=true;bot.reachable=true;fight.main=nullptr;fight.phase=Phase::Ground;workMinimum=-100;spreading=false;};
  assert(Tick(&ai,moving,nullptr)&&moving);assert((attempts==std::vector<float>{2,5}));
  reset();successful=8;assert(Tick(&ai,moving,nullptr)&&moving);assert((attempts==std::vector<float>{2,5,8}));
  reset();successful=-1;assert(Tick(&ai,moving,nullptr)&&!moving);assert(attempts.size()==3&&selections==4);
  reset();deferred=true;assert(Tick(&ai,moving,nullptr)&&!moving);assert(attempts.size()==1&&selections==1);
  reset();ai.movable=false;assert(Tick(&ai,moving,nullptr)&&!moving);assert(attempts.empty());
  reset();bot.casting=true;assert(Tick(&ai,moving,nullptr)&&moving);assert(!bot.casting&&attempts.size()==2);
+ assert(ai.interruptions==1);
+ reset();bot.casting=true;deferred=true;
+ assert(Tick(&ai,moving,nullptr)&&!moving&&bot.casting&&ai.interruptions==0);
+ reset();bot.casting=true;successful=-1;
+ assert(Tick(&ai,moving,nullptr)&&!moving&&bot.casting&&ai.interruptions==0);
+ reset();bot.casting=true;bot.motion.controlled=true;
+ assert(Tick(&ai,moving,nullptr)&&!moving&&bot.casting&&ai.interruptions==0);
+ // After collection, a valid current Air working point owns position without
+ // replacing its active channel just to optimize another seat.
+ reset();boss.combat=true;fight.phase=Phase::Air;spreading=true;bot.casting=true;bool hold=true;
+ assert(Tick(&ai,moving,&hold)&&!moving&&!hold&&bot.casting&&attempts.empty());
+ assert(!bot.motion.ownership.MaySubmit(MovementOwner::Combat)&&ai.interruptions==0);
+ // Hazard, working range, or phase transitions still require the Boss move.
+ safe=false;assert(Tick(&ai,moving,&hold)&&moving&&hold&&!bot.casting&&ai.interruptions==1);
+ reset();boss.combat=true;fight.phase=Phase::Air;spreading=true;bot.casting=true;pointAllowed=false;
+ assert(Tick(&ai,moving,&hold)&&moving&&hold&&!bot.casting);
+ reset();boss.combat=true;fight.phase=Phase::Air;bot.casting=true;
+ assert(Tick(&ai,moving,&hold)&&moving&&hold&&!bot.casting);
+ reset();boss.combat=true;fight.phase=Phase::Landing;bot.casting=true;
+ assert(Tick(&ai,moving,&hold)&&moving&&!bot.casting);
  reset();successful=-1;melee=true;assert(Tick(&ai,moving,nullptr)&&!moving);assert(bot.motion.holds==1&&bot.stops==1);
  reset();successful=-1;melee=true;safe=false;assert(Tick(&ai,moving,nullptr)&&!moving);assert(bot.motion.holds==0&&bot.stops==0);
  reset();boss.combat=true;assert(Tick(&ai,moving,nullptr)&&!moving);assert(attempts.empty()&&selections==0&&bot.motion.holds==1);
  reset();boss.combat=true;pointAllowed=false;assert(Tick(&ai,moving,nullptr)&&moving);assert(attempts.size()==2);
- reset();boss.combat=true;safe=false;assert(!CanHoldGround(&bot,fight));
- reset();boss.combat=true;melee=true;bot.reachable=false;assert(!CanHoldGround(&bot,fight));
- reset();boss.combat=true;fight.main=&bot;assert(!CanHoldGround(&bot,fight));
- reset();boss.combat=true;fight.phase=Phase::Landing;assert(!CanHoldGround(&bot,fight));
+ reset();boss.combat=true;safe=false;assert(!CanHoldPosition(&bot,fight));
+ reset();boss.combat=true;melee=true;bot.reachable=false;assert(!CanHoldPosition(&bot,fight));
+ reset();boss.combat=true;fight.main=&bot;assert(!CanHoldPosition(&bot,fight));
+ reset();boss.combat=true;fight.phase=Phase::Landing;assert(!CanHoldPosition(&bot,fight));
  // Isolate the current-position damage gate: this point passes the boss's
  // 12-yard melee exclusion, ground phase, hazard and ordinary admission gates.
  // No remembered goal exists in this fresh group, and no offered seat fits.
  reset();boss.combat=true;workMinimum=20;
  assert(bot.x>bot.GetCombinedCombatReach(&boss,true)+Geometry::MeleeMargin);
  assert(safe&&pointAllowed&&!melee&&fight.main!=&bot&&fight.phase==Phase::Ground);
- assert(!CanHoldGround(&bot,fight,SkeletonWorkingPosition(&bot,fight)));
+ assert(!CanHoldPosition(&bot,fight,SkeletonWorkingPosition(&bot,fight)));
  assert(Tick(&ai,moving,nullptr)&&!moving);
  assert(bot.motion.holds==0&&selections==1&&attempts.empty());
  // With the same world facts, restoring only the damage interval admits hold.
  workMinimum=17;
- assert(CanHoldGround(&bot,fight,SkeletonWorkingPosition(&bot,fight)));
+ assert(CanHoldPosition(&bot,fight,SkeletonWorkingPosition(&bot,fight)));
  assert(Tick(&ai,moving,nullptr)&&!moving);
  assert(bot.motion.holds==1&&selections==1&&attempts.empty());
   // A moved skeleton invalidates both the current hold and the remembered goal.
@@ -203,7 +229,9 @@ for name, body in {
     'negative_outer_gate': code.replace('bool nightbaneMoving = false;', 'MotionMaster::MovementScope oldGate(*bot->GetMotionMaster(),MovementOwner::Mechanic); if(!bot->GetMotionMaster()->CanChangeMovement())return result; bool nightbaneMoving = false;'),
     'negative_no_collection_release': code.replace('bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::BossMechanic);','(void)0;'),
     'negative_stale_damage_goal': code.replace('&& working.Allows({retry->goal.x,retry->goal.y,retry->goal.z})',''),
-    'negative_stale_damage_hold': code.replace('if (!work.Allows({bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()})) return false;',''),
+    'negative_stale_damage_hold': code.replace('if (!work.Allows(point,nullptr,0.0f)) return false;',''),
+    'negative_cancel_before_planning': code.replace('char const* failure="";', 'bot->InterruptNonMeleeSpells(false);char const* failure="";'),
+    'negative_no_air_hold': code.replace('f.phase!=Phase::Ground && !airWork','f.phase!=Phase::Ground'),
 }.items():
     assert name == 'production' or body != code
     cpp, binary = out/(name+'.cpp'), out/name

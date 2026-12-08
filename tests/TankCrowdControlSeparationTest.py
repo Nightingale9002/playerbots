@@ -39,12 +39,15 @@ def main():
 #include <cstdlib>
 #include <cstdio>
 #include <iostream>
+#include <list>
 #include <map>
 #include <vector>
 using uint32=std::uint32_t; using ObjectGuid=std::uint64_t;
 enum { SPELL_AURA_MOD_ROOT=1 };
 struct Creature; struct Player;
-int controlQueries=0,factionQueries=0;
+int controlQueries=0,factionQueries=0,storeQueries=0,spatialQueries=0,spatialReturned=0;
+float lastSpatialRadius=0;
+struct {float sightDistance=80;}sPlayerbotAIConfig;
 struct GroupReference {Player* member=nullptr;Player* getSource(){return member;}GroupReference* next(){return nullptr;}} reference;
 struct Group {GroupReference* GetFirstMember(){return &reference;}} party;
 struct Aura {ObjectGuid caster=0;bool IsDeleted()const{return false;}int GetSpellProto()const{return 1;}
@@ -54,14 +57,14 @@ struct Store {
  template<class T> auto begin(){return objects.begin();}
  template<class T> auto end(){return objects.end();}
 };
-struct Map {uint32 id=1; Store store; Store& GetObjectsStore(){return store;}} map;
+struct Map {uint32 id=1; Store store; Store& GetObjectsStore(){++storeQueries;return store;}} map;
 struct Unit {
- ObjectGuid guid=0; float x=0,y=0,z=0,reach=1.5f; bool alive=true,world=true,rooted=false;
+ ObjectGuid guid=0; float x=0,y=0,z=0,reach=1.5f; bool alive=true,world=true,rooted=false,stunned=false;
  float GetPositionX()const{return x;} float GetPositionY()const{return y;} float GetPositionZ()const{return z;}
  float GetCombatReach()const{return reach;} float GetCombinedCombatReach(Unit* u){return reach+u->reach;}
  float GetAngle(Unit* u){return std::atan2(u->y-y,u->x-x);}
  bool IsAlive(){return alive;} bool IsInWorld(){return world;}
- bool IsCrowdControlled(){return false;} bool HasAuraType(int aura){return aura==SPELL_AURA_MOD_ROOT&&rooted;}
+ bool IsCrowdControlled(){return stunned;} bool HasAuraType(int aura){return aura==SPELL_AURA_MOD_ROOT&&rooted;}
  bool IsInMap(Unit*){return true;} bool IsInCombat(){return true;}
  Map* GetMap(){return &map;} uint32 GetMapId(){return map.id;} uint32 GetInstanceId(){return 1;}
  ObjectGuid GetObjectGuid(){return guid;} uint32 GetGUIDLow(){return uint32(guid);}
@@ -74,6 +77,31 @@ struct Creature:Unit {Unit* victim=nullptr; bool engaged=true,controlled=false,r
 struct Player:Unit {bool tank=true,group=true;Unit* victim=nullptr;Unit* pet=nullptr;
  Unit* GetVictim(){return victim;} Group* GetGroup(){return group?&party:nullptr;}Unit* GetPet(){return pet;}
  bool IsFriend(Creature* c){++factionQueries;return c->friendly;}};
+using WorldObject=Unit;
+using CreatureList=std::list<Creature*>;
+// The loaded map and the spatial cell are deliberately separate. Distant map
+// residents are not candidates returned by the grid to the production planner.
+std::vector<Creature*> spatialCell;
+namespace MaNGOS {
+struct AnyUnitInObjectRangeCheck {
+ WorldObject const* origin;float radius;
+ AnyUnitInObjectRangeCheck(WorldObject const* p,float r):origin(p),radius(r){}
+ bool operator()(Creature* c)const{
+  float dx=c->x-origin->x,dy=c->y-origin->y,dz=c->z-origin->z;
+  return c->alive && dx*dx+dy*dy+dz*dz<=radius*radius;
+ }
+};
+template<class Check>struct CreatureListSearcher {
+ CreatureList& units;Check& check;
+ CreatureListSearcher(CreatureList& u,Check& c):units(u),check(c){}
+};
+}
+namespace Cell {
+template<class Search>void VisitAllObjects(WorldObject const*,Search& search,float radius){
+ ++spatialQueries;lastSpatialRadius=radius;
+ for(Creature* c:spatialCell)if(search.check(c)){search.units.push_back(c);++spatialReturned;}
+}
+}
 struct PlayerbotAI {static bool IsTank(Player* p){return p->tank;}};
 struct PossibleAttackTargetsValue {
  static bool ShouldProtectCrowdControl(Unit* c,Player*){++controlQueries;return static_cast<Creature*>(c)->protect;}
@@ -102,6 +130,10 @@ struct PathFinder {Player* player;Movement::PointsArray path;bool complete=false
  Movement::PointsArray const& getPath()const{return path;}};
 namespace castavoid {bool RemainingPathSafe(Player*,Movement::PointsArray const&,char const**){return true;}}
 namespace partypos {bool SafeFromHazards(Player*,float,float){return true;}}
+namespace ai::pullback {
+struct Point {float x,y,z;};
+bool PlayerPullbackPathAllowed(Player*,std::vector<Point> const&){return true;}
+}
 struct Log {template<class... T> void outError(char const*,T...){}} sLog;
 namespace ai::spread {
 struct Point {float x=0,y=0,z=0;};
@@ -133,6 +165,7 @@ int main(){
  Creature boss,cc,second,otherPack;boss.guid=10;boss.victim=&tank;tank.victim=&boss;
  cc.guid=11;cc.x=4;cc.controlled=true;
  map.store.objects={{10,&boss},{11,&cc}};
+ spatialCell={&boss,&cc};
  FixedBossPoint point;
  cc.banished=true;
  check(!TankCrowdControlPoint(&tank,point),"active banish never owns a CC separation movement");
@@ -142,8 +175,11 @@ int main(){
  check(TankCrowdControlPoint(&tank,point),"real cast or brief recovery owns CC separation");
  cc.executingControl=false;cc.reserved=false;
  cc.rooted=true;
- check(TankCrowdControlPoint(&tank,point),"existing root control keeps global separation");
+ check(!TankCrowdControlPoint(&tank,point),"incidental root cannot acquire a global control pull");
  cc.rooted=false;
+ cc.stunned=true;
+ check(!TankCrowdControlPoint(&tank,point),"ordinary short stun cannot acquire a global control pull");
+ cc.stunned=false;
  TankCrowdControlPoint(&tank,point);cc.controlled=true;
  for(uint32 id:{1u,568u,532u}){
    map.id=id;
@@ -189,12 +225,13 @@ int main(){
  second.guid=12;second.x=-8;second.victim=&tank;
  otherPack.guid=13;otherPack.x=4;otherPack.y=3;otherPack.victim=&other;
  map.store.objects[12]=&second;map.store.objects[13]=&otherPack;
+ spatialCell={&boss,&cc,&second,&otherPack};
  check(TankCrowdControlPoint(&tank,point),"held pack receives a common pull destination");
  for(Creature* mob:{&boss,&second})
    check(std::hypot(point.center.x+mob->x-boss.x-cc.x,point.center.y+mob->y-boss.y-cc.y)
      -mob->reach-cc.reach>=10.0f,"every mob held by this tank clears CC");
  cc.controlled=false;TankCrowdControlPoint(&tank,point);cc.controlled=true;
- map.store.objects.erase(12);boss.victim=&other;
+ map.store.objects.erase(12);spatialCell={&boss,&cc,&otherPack};boss.victim=&other;
  check(!TankCrowdControlPoint(&tank,point),"lost aggro never retreats while the mob attacks someone else");
  boss.victim=&tank;
  for(int mode=0;mode<6;++mode){
@@ -242,6 +279,7 @@ int main(){
  saved=point;
  Creature farControl;farControl.guid=14;farControl.x=44;farControl.controlled=true;
  map.store.objects[14]=&farControl;
+ spatialCell.push_back(&farControl);
  check(ai::spread::Distance(saved.center,ai::spread::At(&farControl))>50,
    "old retreat would exceed the new fifty yard boundary");
  check(TankCrowdControlPoint(&tank,point),"a farther control target invalidates an otherwise clear cached retreat");
@@ -252,9 +290,13 @@ int main(){
      "maximum range also preserves the ten yard minimum");
  }
  map.store.objects.erase(14);
+ spatialCell={&boss,&cc,&otherPack};
  cc.controlled=false;TankCrowdControlPoint(&tank,point);cc.controlled=true;
  boss.x=60;tank.x=62;cc.x=0;
+ spatialReturned=0;
  check(TankCrowdControlPoint(&tank,point),"a boss already beyond fifty yards receives a return destination");
+ check(lastSpatialRadius==80 && spatialReturned>=2,
+   "the configured eighty-yard scope includes control sixty-two yards from the tank");
  check(point.center.x<boss.x && ai::spread::Distance(point.center,ai::spread::At(&cc))<=50,
    "pull turns back toward the adds before continuing farther away");
  for(int change=0;change<4;++change){
@@ -278,35 +320,51 @@ int main(){
  blocked=false;boss.x=-40;
  check(!TankCrowdControlPoint(&tank,point),"already separated pack does not acquire a needless pull");
  // Loaded outdoor creatures are not all members of this party's encounter.
- // Exercise the production planner with a large map and count entry into the
- // expensive faction/control planners, rather than timing the small mocks.
+ // Exercise the production planner with a large loaded map whose far residents
+ // are absent from the spatial cell. Count returned candidates, not cheap
+ // faction skips after enumerating the map.
  boss.x=0;tank.x=2;cc.x=4;
  map.store.objects={{10,&boss},{11,&cc}};
+ spatialCell={&boss,&cc};
  std::vector<Creature> residents(8000);
  for(std::size_t i=0;i<residents.size();++i){
    Creature& c=residents[i];c.guid=1000+i;c.x=1000+i;c.engaged=false;
    c.controlled=(i%2==0);map.store.objects[int(c.guid)]=&c;
  }
- controlQueries=factionQueries=0;
+ controlQueries=factionQueries=spatialReturned=0;
  check(TankCrowdControlPoint(&tank,point),"unrelated map residents preserve the party's CC destination");
  check(controlQueries==2,"only the two party encounter mobs enter control planning on an 8002-creature map");
  check(factionQueries==2,"unrelated map residents also skip faction planning");
- std::cout<<"large_map_control_queries="<<controlQueries<<" faction_queries="<<factionQueries<<" creatures="<<map.store.objects.size()<<"\n";
+ check(spatialReturned==2,"the bounded grid returns two candidates, excluding all eight thousand remote residents");
+ std::cout<<"large_map_returned="<<spatialReturned<<" control_queries="<<controlQueries<<" faction_queries="<<factionQueries<<" creatures="<<map.store.objects.size()<<"\n";
  check(std::hypot(point.center.x-cc.x,point.center.y-cc.y)-boss.reach-cc.reach>=10,
    "large-map filtering keeps the ten-yard body clearance");
- cc.controlled=false;controlQueries=factionQueries=0;
+ cc.controlled=false;controlQueries=factionQueries=spatialReturned=0;
  check(!TankCrowdControlPoint(&tank,point),"other parties' control never creates our pull task");
  check(controlQueries==2 && factionQueries==2,"no own CC still avoids planning for all 8000 unrelated residents");
+ check(spatialReturned==2,"no own control still uses the bounded candidate set");
  cc.controlled=true;cc.engaged=false;aura.caster=pet.guid;cc.auras={{1,&aura}};tank.pet=&pet;
  controlQueries=0;
  check(TankCrowdControlPoint(&tank,point),"large-map filter retains our pet's pre-pull control");
  check(controlQueries==2,"pre-pull ownership includes just our controlled creature and held boss");
  cc.auras.clear();cc.engaged=true;tank.pet=nullptr;cc.x=0;boss.x=60;tank.x=62;
- check(TankCrowdControlPoint(&tank,point),"large-map filter does not impose a local radius on party control");
+ spatialReturned=0;
+ check(TankCrowdControlPoint(&tank,point),"party control at sixty-two yards remains inside configured sight");
+ check(spatialReturned==2,"return planning receives the held boss and the in-scope distant control");
  check(ai::spread::Distance(point.center,ai::spread::At(&cc))<=50,
    "distant owned control still pulls the boss back inside fifty yards");
  boss.engaged=false;boss.x=0;tank.x=2;cc.x=4;
  check(TankCrowdControlPoint(&tank,point),"a held mob remains eligible even without party engagement metadata");
+ cc.x=tank.x+sPlayerbotAIConfig.sightDistance+0.5f;spatialReturned=controlQueries=0;
+ check(!TankCrowdControlPoint(&tank,point),"control outside configured sight releases this local pull");
+ check(spatialReturned==1 && controlQueries==1,"out-of-range control never enters the production planner");
+ cc.x=tank.x+sPlayerbotAIConfig.sightDistance;spatialReturned=0;
+ TankCrowdControlPoint(&tank,point);
+ check(spatialReturned==2,"the exact configured radius remains included by the spatial query");
+ cc.x=4;spatialReturned=0;
+ check(TankCrowdControlPoint(&tank,point),"moving control back into scope is reconsidered on the next tick");
+ check(spatialReturned==2 && spatialQueries>0 && storeQueries==0,
+   "every pull uses spatial candidates and never enumerates the loaded map store");
  std::cout<<checks<<" checks, "<<failures<<" failures\n";return failures?1:0;
 }
 '''.replace('@PLANNER@', planner).replace('@PROTECTION@', protection).replace('@ROUTE@', route)

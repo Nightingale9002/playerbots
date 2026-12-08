@@ -24,6 +24,9 @@ def function_body(source, signature, start=0):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output-dir', type=Path)
+    parser.add_argument('--negative-control',
+                        choices=['incapacitation', 'incidental-control', 'frozen'],
+                        help='Restore one obsolete classification in the generated fixture.')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     core = root.parents[2]
@@ -32,10 +35,16 @@ def main():
     ai_source = (root / 'playerbot/PlayerbotAI.cpp').read_text(encoding='utf-8')
     target_source = (root / 'playerbot/strategy/values/PossibleAttackTargetsValue.cpp').read_text(encoding='utf-8')
     protections = []
-    for name in ['ShouldProtectCrowdControl', 'ProtectBreakableCC', 'ProtectStar']:
+    for name in ['ShouldProtectCrowdControl', 'ProtectBreakableCC', 'ProtectStar',
+                 'ShouldKeepCrowdControlDistance']:
         signature = 'bool PossibleAttackTargetsValue::' + name + '(Unit* target, Player* bot)'
         body, _ = function_body(target_source, signature)
         protections.append(signature + '\n' + body)
+    signature = 'bool PossibleAttackTargetsValue::HasBreakableCC(Unit* target, Player* player)'
+    body, _ = function_body(target_source, signature)
+    if args.negative_control == 'frozen':
+        body = body.replace('{', '{\n    if (sServerFacade.IsFrozen(target)) return true;', 1)
+    protections.append(signature + '\n' + body)
 
     # Verify the real start owns the write, and both overloads of the planning
     # probe stay read-only. The C++ cases below execute the production tracker.
@@ -54,10 +63,28 @@ def main():
         assert 'RecordLongControlStart' not in body
 
     production = re.sub(r'^\s*#(?:include|pragma)\b[^\n]*\n', '', header, flags=re.MULTILINE)
+    if args.negative_control == 'incapacitation':
+        marker = 'if (IsBreakableIncapacitation(spell)) return true;'
+        assert production.count(marker) == 1
+        production = production.replace(marker, '', 1)
+    if args.negative_control == 'incidental-control':
+        marker = 'return partycontrol::HasLongControl(target) || executing;'
+        replacement = ('return partycontrol::HasLongControl(target) || executing'
+                       ' || target->IsCrowdControlled() || target->HasAuraType(SPELL_AURA_MOD_ROOT);')
+        assert sum(part.count(marker) for part in protections) == 1
+        protections = [part.replace(marker, replacement, 1) for part in protections]
+    native_enums = []
+    for filename, marker in [('Globals/SharedDefines.h', 'enum Mechanics'),
+                             ('Spells/SpellAuraDefines.h', 'enum AuraType'),
+                             ('Spells/SpellEffectDefines.h', 'enum SpellEffects')]:
+        enum_source = (core / 'src/game' / filename).read_text(encoding='utf-8')
+        body, _ = function_body(enum_source, marker)
+        native_enums.append(marker + '\n' + body + ';')
     fixture = r'''
 #include <cassert>
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <iostream>
 #include <map>
 #include <mutex>
@@ -77,17 +104,13 @@ struct ObjectGuid {
 };
 constexpr uint32 MAX_EFFECT_INDEX = 3;
 constexpr uint8 EFFECT_MASK_ALL = 7;
-enum Mechanics { MECHANIC_POLYMORPH=1, MECHANIC_SAPPED, MECHANIC_SLEEP,
-    MECHANIC_FREEZE, MECHANIC_BANISH, MECHANIC_SHACKLE };
-enum Effects { SPELL_EFFECT_INTERRUPT_CAST=1, SPELL_EFFECT_APPLY_AURA };
-enum Auras { SPELL_AURA_MOD_CONFUSE=1, SPELL_AURA_MOD_FEAR, SPELL_AURA_MOD_STUN,
-    SPELL_AURA_MOD_CHARM, SPELL_AURA_MOD_POSSESS, SPELL_AURA_MOD_SILENCE,
-    SPELL_AURA_MOD_PACIFY_SILENCE, SPELL_AURA_MOD_ROOT };
+// NATIVE_ENUMS
+constexpr uint32 AURA_INTERRUPT_FLAG_DAMAGE=0x2;
 enum Types { TYPEID_UNIT=3, TYPEID_PLAYER=4 };
 enum CurrentSpellTypes { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL };
 enum SpellStates { SPELL_STATE_CASTING, SPELL_STATE_CHANNELING, SPELL_STATE_FINISHED };
 struct SpellEntry {
-    uint32 Id=0, Mechanic=0;
+    uint32 Id=0, Mechanic=0, AuraInterruptFlags=0;
     uint32 Effect[3]{}, EffectMechanic[3]{}, EffectApplyAuraName[3]{};
 };
 bool IsAuraApplyEffect(SpellEntry const* spell, uint32 effect) {
@@ -128,7 +151,7 @@ struct SpellAuraHolder {
 struct Unit {
     ObjectGuid guid;
     uint32 map=568, instance=7, type=TYPEID_UNIT;
-    bool alive=true, world=true;
+    bool alive=true, world=true, rooted=false, stunned=false, frozen=false, polymorphed=false;
     Unit* owner=nullptr;
     Spell* casts[2]{};
     std::map<uint32, SpellAuraHolder*> auras;
@@ -144,10 +167,14 @@ struct Unit {
     Unit* GetOwner() const { return owner; }
     Spell* GetCurrentSpell(CurrentSpellTypes slot) const { return casts[slot]; }
     auto const& GetSpellAuraHolderMap() const { return auras; }
-    bool IsCrowdControlled() const { return false; }
-    bool HasAuraType(uint32) const { return false; }
+    bool IsCrowdControlled() const { return stunned; }
+    bool IsPolymorphed() const { return polymorphed; }
+    bool HasAuraType(uint32 type) const { return type==SPELL_AURA_MOD_ROOT && rooted; }
 };
+struct Facade {bool IsFrozen(Unit* unit) const {return unit->frozen;}};
+[[maybe_unused]] Facade sServerFacade;
 struct Player;
+struct PlayerbotAI {bool HasAura(char const*,Unit*) const {return false;}};
 struct Pet : Unit {};
 struct GroupReference {
     Player* player=nullptr;
@@ -174,7 +201,7 @@ struct Player : Unit {
     Pet* GetPet() const { return pet; }
     bool IsBeingTeleported() const { return teleport; }
     bool IsInGroup(Player* member) const { return group==member->group; }
-    void* GetPlayerbotAI() const { return nullptr; }
+    PlayerbotAI* GetPlayerbotAI() const { return nullptr; }
 };
 namespace WorldTimer {
     uint32 now=1000;
@@ -187,10 +214,9 @@ struct PossibleAttackTargetsValue {
     static bool ShouldProtectCrowdControl(Unit*,Player*);
     static bool ProtectBreakableCC(Unit*,Player*);
     static bool ProtectStar(Unit*,Player*);
+    static bool ShouldKeepCrowdControlDistance(Unit*,Player*);
     static bool HasIgnoreCCRti(Unit*,Player*) { return false; }
-    static bool HasBreakableCC(Unit* target,Player*) {
-        return partycontrol::HasLongControl(target) && !partycontrol::HasBanish(target);
-    }
+    static bool HasBreakableCC(Unit*,Player*);
     static bool IsControlEligible(Unit*,Player*) { return true; }
     static bool IsCcMarked(Unit*,Player*) { return true; }
 };
@@ -207,6 +233,10 @@ struct PullStrategy {
 };
 // PROTECTIONS
 }
+static uint32 checks=0;
+#undef assert
+#define assert(condition) do { ++checks; if (!(condition)) { \
+    std::cerr << "FAIL line " << __LINE__ << ": " << #condition << "\n"; std::abort(); } } while (false)
 int main() {
     using namespace ai::partycontrol;
     SpellEntry sheep, banish, damage;
@@ -218,6 +248,67 @@ int main() {
     Group group;
     GroupReference second{&human,nullptr}, first{&observer,&second};
     group.first=&first; group.members={observer.guid,human.guid}; observer.group=human.group=&group;
+    // Native metadata shapes from the local Spell table. The actual production
+    // classifiers and tracker below decide the result; no spell-id stub does.
+    SpellEntry gouge,repentance,freeze,hoj,nova,frostbite,slow,taunt;
+    gouge.Id=1776;gouge.AuraInterruptFlags=AURA_INTERRUPT_FLAG_DAMAGE;
+    gouge.Effect[0]=SPELL_EFFECT_SCHOOL_DAMAGE;gouge.Effect[2]=SPELL_EFFECT_APPLY_AURA;
+    gouge.EffectMechanic[2]=MECHANIC_KNOCKOUT;gouge.EffectApplyAuraName[2]=SPELL_AURA_MOD_STUN;
+    repentance.Id=20066;repentance.Mechanic=MECHANIC_KNOCKOUT;
+    repentance.AuraInterruptFlags=AURA_INTERRUPT_FLAG_DAMAGE;
+    repentance.Effect[0]=SPELL_EFFECT_APPLY_AURA;repentance.EffectApplyAuraName[0]=SPELL_AURA_MOD_STUN;
+    freeze=repentance;freeze.Id=3355;freeze.Mechanic=MECHANIC_FREEZE;
+    hoj=repentance;hoj.Id=10308;hoj.Mechanic=MECHANIC_STUN;hoj.AuraInterruptFlags=0;
+    nova.Id=122;nova.Effect[0]=SPELL_EFFECT_SCHOOL_DAMAGE;nova.Effect[1]=SPELL_EFFECT_APPLY_AURA;
+    nova.EffectMechanic[1]=MECHANIC_ROOT;nova.EffectApplyAuraName[1]=SPELL_AURA_MOD_ROOT;
+    frostbite.Id=12494;frostbite.Mechanic=MECHANIC_ROOT;
+    frostbite.Effect[0]=SPELL_EFFECT_APPLY_AURA;frostbite.EffectApplyAuraName[0]=SPELL_AURA_MOD_ROOT;
+    slow.Id=27072;slow.Effect[0]=SPELL_EFFECT_APPLY_AURA;
+    slow.EffectMechanic[0]=MECHANIC_SNARE;slow.EffectApplyAuraName[0]=SPELL_AURA_MOD_DECREASE_SPEED;
+    taunt.Id=31790;taunt.Effect[0]=SPELL_EFFECT_ATTACK_ME;taunt.Effect[1]=SPELL_EFFECT_APPLY_AURA;
+    taunt.EffectApplyAuraName[1]=SPELL_AURA_MOD_TAUNT;
+    uint32 sampleGuid=500;
+    for (SpellEntry const* info : {&gouge,&repentance,&freeze}) {
+        executiondetail::Records().clear();WorldTimer::now=6000;
+        Unit sample;sample.guid=sampleGuid++;sample.stunned=true;sample.frozen=info==&freeze;
+        SpellAuraHolder applied{info,human.guid,20000,false};sample.auras[info->Id]=&applied;
+        assert(IsBreakableIncapacitation(info));
+        assert(IsLongControl(info) && HasLongControl(&sample));
+        assert(ai::PossibleAttackTargetsValue::HasBreakableCC(&sample,&observer));
+        assert(ai::PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(&sample,&observer));
+        auto observed=ObserveLongControl(&observer,&sample);
+        assert(observed && observed.owner==human.guid && observed.spell==info->Id);
+        sample.auras.clear();
+        WorldTimer::now=8999;assert(ObserveLongControl(&observer,&sample));
+        WorldTimer::now=9000;assert(!ObserveLongControl(&observer,&sample));
+        RecordLongControlStart(&human,info,&sample);
+        assert(ObserveLongControl(&observer,&sample));
+        WorldTimer::now=11999;assert(ai::PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(&sample,&observer));
+        WorldTimer::now=12000;assert(!ai::PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(&sample,&observer));
+    }
+    for (SpellEntry const* info : {&hoj,&nova,&frostbite,&slow,&taunt}) {
+        executiondetail::Records().clear();WorldTimer::now=13000;
+        Unit sample;sample.guid=sampleGuid++;sample.stunned=info==&hoj;
+        sample.rooted=info==&nova || info==&frostbite;sample.frozen=sample.rooted;
+        SpellAuraHolder applied{info,human.guid,20000,false};sample.auras[info->Id]=&applied;
+        assert(!IsBreakableIncapacitation(info));
+        assert(!IsLongControl(info) && !HasLongControl(&sample));
+        assert(!ai::PossibleAttackTargetsValue::HasBreakableCC(&sample,&observer));
+        assert(!ai::PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(&sample,&observer));
+        assert(!ObserveLongControl(&observer,&sample));
+        sample.auras.clear();RecordLongControlStart(&human,info,&sample);
+        assert(!ObserveLongControl(&observer,&sample));
+        Spell active{info,{sample.guid},SPELL_STATE_CASTING};human.casts[0]=&active;
+        assert(!ObserveLongControl(&observer,&sample));
+        human.casts[0]=nullptr;
+        assert(executiondetail::Records().empty());
+    }
+    SpellEntry unrelatedRoot=nova;unrelatedRoot.AuraInterruptFlags=AURA_INTERRUPT_FLAG_DAMAGE;
+    assert(!IsBreakableIncapacitation(&unrelatedRoot) && !IsLongControl(&unrelatedRoot));
+    SpellEntry inactiveStun=repentance;inactiveStun.Effect[0]=SPELL_EFFECT_NONE;
+    assert(!IsBreakableIncapacitation(&inactiveStun) && !IsLongControl(&inactiveStun));
+    assert(!IsBreakableIncapacitation(nullptr));
+    executiondetail::Records().clear();WorldTimer::now=1000;
     Unit target; target.guid=101;
     assert(!ObserveLongControl(&observer,&target)); // Knowing a CC spell does not execute it.
     RecordLongControlStart(&human,&damage,&target);
@@ -335,20 +426,28 @@ int main() {
     assert(!ai::PossibleAttackTargetsValue::ShouldProtectCrowdControl(&target,&observer));
     assert(!ai::PossibleAttackTargetsValue::ProtectStar(&target,&observer));
     assert(!ai::PossibleAttackTargetsValue::ProtectBreakableCC(&target,&observer));
-    std::cout << "ControlExecutionTest: production tracker cases passed\n";
+    std::cout << checks << " control execution/classification checks, 0 failures; production tracker and admission, not gameplay\n";
 }
 '''
     fixture = fixture.replace('// PRODUCTION', production)
+    fixture = fixture.replace('// NATIVE_ENUMS', '\n'.join(native_enums))
     fixture = fixture.replace('// PROTECTIONS', '\n'.join(protections))
     output = args.output_dir or Path(tempfile.mkdtemp(prefix='control-execution-'))
     output.mkdir(parents=True, exist_ok=True)
     source = output / 'test.cpp'
     binary = output / 'test'
     source.write_text(fixture, encoding='utf-8')
-    subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-O1',
-                    str(source), '-o', str(binary)], check=True, timeout=60)
-    subprocess.run([str(binary)], check=True, timeout=20)
+    build = subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-O1',
+                            str(source), '-o', str(binary)], capture_output=True, text=True, timeout=60)
+    (output / 'compile.log').write_text(build.stdout + build.stderr, encoding='utf-8')
+    if build.returncode:
+        print(build.stderr, end='')
+        return build.returncode
+    run = subprocess.run([str(binary)], capture_output=True, text=True, timeout=20)
+    (output / 'result.log').write_text(run.stdout + run.stderr, encoding='utf-8')
+    print(run.stdout + run.stderr, end='')
+    return run.returncode
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())

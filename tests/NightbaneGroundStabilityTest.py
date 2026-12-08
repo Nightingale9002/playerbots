@@ -27,14 +27,14 @@ code=r'''
 #include <set>
 using uint32=unsigned;using uint64=unsigned long long;
 constexpr float M_PI_F=3.14159265359f,TerraceX=-11126,TerraceY=-1923.7f,LocalRadius=36;
-constexpr unsigned Skeleton=17261;
+constexpr unsigned Skeleton=17261,Boss=17225;
 namespace G3D {struct Vector3 {float x,y,z;Vector3(float x=0,float y=0,float z=91):x(x),y(y),z(z){}
 Vector3 operator-(Vector3 v)const{return {x-v.x,y-v.y,z-v.z};}float squaredLength()const{return x*x+y*y+z*z;}};}
 struct Map {bool visible=true;bool IsInLineOfSight(float,float,float,float,float,float,bool){return visible;}} map;
 struct ObjectGuid {unsigned value;bool operator==(ObjectGuid b)const{return value==b.value;}bool operator!=(ObjectGuid b)const{return value!=b.value;}};
 struct Group {unsigned GetId(){return 1;}} group;
 struct Player;
-struct PlayerbotAI {bool melee=false;bool IsMelee(Player*){return melee;}static bool IsHeal(Player*);};
+struct PlayerbotAI {bool melee=false;bool IsMelee(Player*){return melee;}static bool IsHeal(Player*);static bool IsTank(Player*){return false;}};
 struct Player {unsigned guid;G3D::Vector3 pos;PlayerbotAI* ai;bool heal=false,combat=true;float orientation=0;Player* victim=nullptr;
 unsigned entry=17225;
 float GetCombinedCombatReach(Player* other,bool){return other->entry==Skeleton?3:11;}
@@ -43,21 +43,25 @@ unsigned GetMapId(){return 532;}unsigned GetInstanceId(){return 15;}unsigned Get
 float GetPositionX(){return pos.x;}float GetPositionY(){return pos.y;}float GetPositionZ(){return pos.z;}
 float GetOrientation(){return orientation;}float GetCollisionHeight(){return 2;}bool IsInCombat(){return combat;}
 Player* GetVictim(){return victim;}Player* GetChannelObject(){return nullptr;}Map* GetMap(){return &map;}
+bool CanReachWithMeleeAttack(Player*){return true;}
 PlayerbotAI* GetPlayerbotAI(){return ai;}bool IsWithinLOS(float,float,float,bool){return map.visible;}};
 using Unit=Player;bool PlayerbotAI::IsHeal(Player* p){return p->heal;}
 enum class Phase{Intro,Ground,Air,Takeoff,Landing};
 struct Fight {Player* boss;Player* main;Player* adds;Phase phase=Phase::Landing;float groundX,groundY;
 uint64 generation=1;std::vector<Player*> members;std::vector<unsigned> roster;};
 using CreatureList=std::list<Player*>;
+Fight* currentFight=nullptr;Fight Find(Player*){return *currentFight;}
 CreatureList skeletons;bool collected=false;
 bool SkeletonsCollected(Player*,Fight const&){return collected;}
+bool BonesFinished(Fight const&){return collected;}
 CreatureList LivingSkeletons(Fight const&){return skeletons;}
 namespace dpsfsm {struct DamageRange {float minimum=16,maximum=30;};DamageRange RangedDamageRange(Player*,Player*,bool){return {};}}
 struct GroundLayout {G3D::Vector3 center,seats[2];float head=0;unsigned side=0;bool seatValid[2]={true,true};} layout;
 bool GroundPlan(Player*,Fight const&,GroundLayout& value){value=layout;return true;}
 bool Air(Fight const& f){return f.phase==Phase::Air||f.phase==Phase::Takeoff;}
 bool FreeToCollect(Player*,Fight const&){return false;}
-bool SpreadAfterBones(Player*,Fight const&){return false;}
+bool spreading=false;bool SpreadAfterBones(Player*,Fight const&){return spreading;}
+bool AddsPresent(Player*,Fight const&){return !skeletons.empty();}
 namespace WorldTimer {uint32 getMSTime(){return 20000;}uint32 getMSTimeDiff(uint32 a,uint32 b){return b-a;}}
 struct Log {void outError(char const*,...) {}}sLog;
 std::function<bool(float,float)> hazardFree=[](float,float){return true;};
@@ -81,6 +85,8 @@ for marker in ('size_t SeatIndex(', 'float SeatRadius(', 'float SeatBearing(', '
     start=source.index('HealingSlots PlannedHealingSlots(') if marker=='bool Covered(' else \
         source.index('bool GroundGridSlot(') if marker=='bool MakeSlot(' else 0
     code+='\n'+extract(source[start:],marker)
+code+='\n'+extract(source,'bool CanHoldPosition(')
+code+='\n'+extract(source,'bool AllowsTarget(')
 code+=r'''
 int main(){PlayerbotAI ranged,melee;melee.melee=true;
 G3D::Vector3 center{TerraceX+38*std::cos(2.05f),TerraceY+38*std::sin(2.05f),91};
@@ -88,6 +94,7 @@ Player boss{99,center,&ranged},tank{1,center,&melee},adds{2,center,&melee},h1{3,
 h1.heal=h2.heal=true;boss.victim=&tank;
 layout.center=center;layout.head=2.05f;layout.seats[0]={center.x+5*std::cos(2.05f),center.y+5*std::sin(2.05f),91};layout.seats[1]={center.x-5*std::cos(2.05f),center.y-5*std::sin(2.05f),91};
 Fight f{&boss,&tank,&adds,Phase::Ground,center.x,center.y,1,{&tank,&adds,&h1,&h2,&dps},{1,2,3,4,5}};
+currentFight=&f;
 unsigned checks=0;auto checkAt=[&](int line,bool b){++checks;if(!b)std::fprintf(stderr,"check %u failed at generated line %d\n",checks,line);assert(b);};
 #define check(value) checkAt(__LINE__,(value))
 auto same=[](partypos::Slot a,partypos::Slot b){return std::hypot(a.x-b.x,a.y-b.y)<0.01f;};
@@ -203,6 +210,24 @@ auto closeBoss=boss.pos;boss.pos={shorter.x+1,shorter.y,140};
 auto previousCenter=layout.center;layout.center={shorter.x,shorter.y,shorter.z};
 check(GroundGridSlot(&dps,f,layout,slot)&&same(slot,shorter));boss.pos=closeBoss;layout.center=previousCenter;
 RejectedPoints rejected{{shorter.x,shorter.y}};check(!GroundGridSlot(&dps,f,layout,slot,&rejected));
+// A completed seat uses actual spell range; candidate seats still reserve one
+// yard for movement arrival. Reproduce the measured 34.787 -> 35.104 drift.
+hazardFree=[](float,float){return true;};spreading=true;
+dps.pos={shorter.x,shorter.y,shorter.z};layout.center=dps.pos;
+skeletons.clear();bones[0].pos={dps.pos.x+34.787f,dps.pos.y,dps.pos.z};skeletons.push_back(&bones[0]);
+work=SkeletonWorkingPosition(&dps,f);work.range.maximum=36;
+check(work.Allows(dps.pos));check(work.Allows(dps.pos,nullptr,0));
+bones[0].pos.x=dps.pos.x+35.104f;
+check(!work.Allows(dps.pos));check(work.Allows(dps.pos,nullptr,0));
+// The production hold obtains its actual range from the existing FSM adapter.
+work.range.maximum=30;bones[0].pos.x=dps.pos.x+29.104f;
+check(!work.Allows(dps.pos));check(CanHoldPosition(&dps,f,work));check(AllowsTarget(&dps,&bones[0]));
+bones[0].pos.x=dps.pos.x+30.104f;check(!CanHoldPosition(&dps,f,work));check(!AllowsTarget(&dps,&bones[0]));
+bones[0].pos.x=dps.pos.x+3;check(!CanHoldPosition(&dps,f,work));
+bones[0].pos.x=dps.pos.x+20;
+hazardFree=[](float,float){return false;};check(!CanHoldPosition(&dps,f,work));
+hazardFree=[](float,float){return true;};spreading=false;check(!CanHoldPosition(&dps,f,work));
+spreading=true;f.phase=Phase::Landing;check(!CanHoldPosition(&dps,f,work));
 std::printf("PASS %u production ground slot/coverage stability checks; world APIs are doubles\n",checks);
 }
 '''
@@ -220,7 +245,8 @@ for name,body in {
         'std::hypot(point.x-f.boss->GetPositionX(),point.y-f.boss->GetPositionY())<=LocalRadius'),
     'negative_air_ground_radius':code.replace('Geometry::AirBarrageRange+bot->GetCombinedCombatReach(f.boss,false)-Geometry::SeatDeadZone','float(LocalRadius)'),
     'negative_air_ground_melee':code.replace('!Air(f) && (melee?distance<3.0f:', '(melee?distance<3.0f:'),
-    'negative_fixed_separation':code.replace('float const minimum=clearance+Geometry::SeatDeadZone;', 'float const minimum=range.minimum+Geometry::SeatDeadZone;'),
+    'negative_fixed_separation':code.replace('float const minimum=clearance+margin;', 'float const minimum=range.minimum+margin;'),
+    'negative_candidate_margin_for_hold':code.replace('work.Allows(point,nullptr,0.0f)','work.Allows(point)'),
 }.items():
     assert name=='production' or body!=code
     cpp=out/(name+'.cpp');binary=out/name;cpp.write_text(body)

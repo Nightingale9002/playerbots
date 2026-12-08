@@ -537,15 +537,15 @@ namespace ai::nightbane
             CreatureList skeletons;
             dpsfsm::DamageRange range;
             float clearance=0.0f;
-            bool Allows(G3D::Vector3 const& point,float* separation=nullptr) const
+            bool Allows(G3D::Vector3 const& point,float* separation=nullptr,float margin=Geometry::SeatDeadZone) const
             {
                 if (separation) *separation=0.0f;
                 if (skeletons.empty() || range.maximum<=range.minimum) return true;
                 // The FSM's preferred pullback distance is a preference, not
                 // another admission wall. Keep clear of melee and inside the
                 // real spell range even when the terrace cannot fit that ring.
-                float const minimum=clearance+Geometry::SeatDeadZone;
-                float const maximum=range.maximum-Geometry::SeatDeadZone;
+                float const minimum=clearance+margin;
+                float const maximum=range.maximum-margin;
                 float nearest=std::numeric_limits<float>::max();
                 bool reachable=false;
                 for (Unit* add:skeletons)
@@ -1055,6 +1055,22 @@ namespace ai::nightbane
     {
         auto const f=Find(bot);return f.boss && patient && (patient==f.main || patient==f.adds);
     }
+    bool CanHoldPosition(Player* bot,Fight const& f,SkeletonWork const& work)
+    {
+        if (!f.boss || !f.boss->IsInCombat() || bot==f.main) return false;
+        bool const airWork=f.phase==Phase::Air && SpreadAfterBones(bot,f) && !work.skeletons.empty();
+        if (f.phase!=Phase::Ground && !airWork) return false;
+        bool const melee=GroundMelee(bot,f);
+        if (!airWork && !melee && std::hypot(bot->GetPositionX()-f.boss->GetPositionX(),
+                bot->GetPositionY()-f.boss->GetPositionY())
+                <bot->GetCombinedCombatReach(f.boss,true)+Geometry::MeleeMargin) return false;
+        G3D::Vector3 const point{bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()};
+        // Candidate seats reserve arrival slack. A member already standing at a
+        // safe working point uses the real range, not the next seat's buffer.
+        if (!work.Allows(point,nullptr,0.0f)) return false;
+        return partypos::SafeFromHazards(bot,point.x,point.y) && PointAllowed(bot,f,point)
+            && (!melee || bot->CanReachWithMeleeAttack(f.boss));
+    }
     bool AllowsTarget(Player* bot,Unit* target)
     {
         if (target && target->GetEntry()==Skeleton && target->GetMapId()==532)
@@ -1068,9 +1084,10 @@ namespace ai::nightbane
                     return false;
             if (f.boss && SpreadAfterBones(bot,f) && !FreeToCollect(bot,f))
             {
-                partypos::Slot slot;
-                return MakeSlot(bot,f,slot)
-                    && std::hypot(bot->GetPositionX()-slot.x,bot->GetPositionY()-slot.y)<=Geometry::SeatDeadZone;
+                // Admission checks the current working point. Re-running the
+                // seat optimizer here invalidated active AoE when a skeleton
+                // moved only inside the candidate's one-yard arrival buffer.
+                return CanHoldPosition(bot,f,SkeletonWorkingPosition(bot,f));
             }
         }
         if (!target || target->GetEntry()!=Boss || target->GetMapId()!=532) return true;
@@ -1097,22 +1114,6 @@ namespace ai::nightbane
         // positioning pass restores those after leaving the damaging floor.
         bool const escaping=bot->GetMotionMaster()->RequestedBotMovementOwner()==MovementOwner::Escape;
         return PointAllowed(bot,f,path.back(),nullptr,escaping);
-    }
-    bool CanHoldGround(Player* bot,Fight const& f,SkeletonWork const& work)
-    {
-        if (!f.boss || f.phase!=Phase::Ground || !f.boss->IsInCombat() || bot==f.main) return false;
-        bool const melee=GroundMelee(bot,f);
-        // A held seat must satisfy the same lower bound the seat grid itself
-        // enforces: a ranged bot shoved inside the melee ring by a fear cannot
-        // cast there (every ranged spell reports TOO_CLOSE) and would hold
-        // frozen until something displaces it again.  Healers may hold close.
-        float const distance=std::hypot(bot->GetPositionX()-f.boss->GetPositionX(),
-            bot->GetPositionY()-f.boss->GetPositionY());
-        if (!melee && distance<bot->GetCombinedCombatReach(f.boss,true)+Geometry::MeleeMargin) return false;
-        if (!work.Allows({bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()})) return false;
-        return partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY())
-            && PointAllowed(bot,f,{bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()})
-            && (!melee || bot->CanReachWithMeleeAttack(f.boss));
     }
     bool Tick(PlayerbotAI* ai,bool& moving,bool* holdActions)
     {
@@ -1188,7 +1189,7 @@ namespace ai::nightbane
         MotionMaster::MovementScope owner(*bot->GetMotionMaster(),MovementOwner::BossMechanic);
         if (!bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::BossMechanic)) {trace("owner");return true;}
         auto const working=SkeletonWorkingPosition(bot,f);
-        if (CanHoldGround(bot,f,working))
+        if (CanHoldPosition(bot,f,working))
         {
             if (holdActions) *holdActions=false;
             bot->GetMotionMaster()->HoldBotPosition(MovementOwner::BossMechanic);
@@ -1298,13 +1299,14 @@ namespace ai::nightbane
                 return true;
             }
             if (!ai->CanMove()) {trace("control");return true;}
-            // The mechanic owns the position: a required reposition never waits
-            // for a cast to finish, including a long one.
-            bot->InterruptNonMeleeSpells(false);
-            if (bot->IsNonMeleeSpellCasted(false,false,true)) {trace("casting");return true;}
             char const* failure="";
             moving=encounterposition::MoveToPoint(bot,goal,
                 [bot](Movement::PointsArray const& path){return RouteAllowed(bot,path);},f.boss,Geometry::SeatDeadZone,false,&failure);
+            // A required move still preempts casting, using the public seat
+            // cancellation receipt after the native path actually launches.
+            // Deferred planning or rejected routes must not destroy the cast.
+            if (moving && !bot->movespline->Finalized() && (!failure || std::strcmp(failure,"continuing")))
+                encounterposition::InterruptSlotCast(ai,bot);
             trace(moving?"route":"route-rejected",failure?failure:"");
             if (std::getenv("BOT_KARA_AUDIT") && (!rejected.empty() || !moving))
                 sLog.outError("[NIGHTBANE-CANDIDATE] tick=%u guid=%u phase=%u attempt=%u x=%.3f y=%.3f accepted=%u failure=%s",
