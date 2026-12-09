@@ -457,14 +457,10 @@ namespace ai::nightbane
         }
         bool SkeletonsCollected(Player* bot,Fight const& f)
         {
-            // Stage A: everyone stays on the original melee spot while the
-            // native bone rain spawns the wave; the collector (prot paladin)
-            // holds the skeletons in place and they bunch up around him.
-            // Stage B begins only when the rain has finished and every live
-            // skeleton is in the collector's actual melee range and attacking
-            // him. Once released, damage ignores threat; slows and tank rescue
-            // handle later victim changes without closing the wave again.
-            struct Wave {ObjectGuid boss;uint32 wave=0;bool ready=false;};
+            // [2026-12-09 站长口径] 骷髅出完后 **3 秒**直接进入 AoE 阶段：不再等骷髅
+            //   聚到收集者身边、也不等逐个选中目标。计数仍按本波（wave）记录，
+            //   阶段/世代变化会重新计时；释放后本波不再回收（沿用原 ready 语义）。
+            struct Wave {ObjectGuid boss;uint32 wave=0;bool ready=false;uint32 bonesAt=0;};
             static std::mutex mutex;
             static std::map<std::pair<uint32,uint32>,Wave> waves;
             std::lock_guard<std::mutex> lock(mutex);
@@ -473,38 +469,19 @@ namespace ai::nightbane
             // Layout generations and later OT cannot undo this wave's release.
             // The native wave resets to zero before the next pull.
             if (state.boss!=f.boss->GetObjectGuid() || state.wave!=wave)
-            {state.boss=f.boss->GetObjectGuid();state.wave=wave;state.ready=false;}
+            {state.boss=f.boss->GetObjectGuid();state.wave=wave;state.ready=false;state.bonesAt=0;}
             if (!wave) return false;
             if (state.ready) return true;
             if (!BonesFinished(f) && f.phase!=Phase::Landing && f.phase!=Phase::Ground) return false;
-            Player* anchor=f.adds?f.adds:f.main;
-            if (!anchor) return false;
-            bool found=false;
-            unsigned count=0;
-            // The terrace is at most 100 yards across. Keep the encounter query
-            // bounded, but include the whole wave even while the caller moves.
-            auto const hostiles=LivingSkeletons(f);
-            for (Unit* p:hostiles)
-                if (p->GetEntry()==Skeleton && p->IsAlive())
-                {
-                    found=true;++count;
-                    if (!anchor->CanReachWithMeleeAttack(p) || p->GetVictim()!=anchor) return false;
-                }
-            state.ready=found;
-            if (found && std::getenv("BOT_KARA_AUDIT"))
-            {
-                uint32 const now=WorldTimer::getMSTime();
-                sLog.outError("[NIGHTBANE-COLLECT-RELEASE] tick=%u inst=%u group=%u wave=%u generation=%llu phase=%u collector=%u alive=%u",
-                    now,bot->GetInstanceId(),bot->GetGroup()->GetId(),wave,static_cast<unsigned long long>(f.generation),
-                    uint32(f.phase),anchor->GetGUIDLow(),count);
-                for (Unit* p:hostiles)
-                    if (p->GetEntry()==Skeleton && p->IsAlive())
-                        sLog.outError("[NIGHTBANE-COLLECT-MEMBER] tick=%u inst=%u wave=%u skeleton=%u victim=%u melee=1 distance=%.3f collectorX=%.3f collectorY=%.3f x=%.3f y=%.3f",
-                            now,bot->GetInstanceId(),wave,p->GetGUIDLow(),p->GetVictim()->GetGUIDLow(),
-                            std::hypot(anchor->GetPositionX()-p->GetPositionX(),anchor->GetPositionY()-p->GetPositionY()),
-                            anchor->GetPositionX(),anchor->GetPositionY(),p->GetPositionX(),p->GetPositionY());
-            }
-            return found;
+            uint32 const now=WorldTimer::getMSTime();
+            if (!state.bonesAt) state.bonesAt=now?now:1;
+            if (WorldTimer::getMSTimeDiff(state.bonesAt,now)<3000) return false;
+            state.ready=true;
+            if (std::getenv("BOT_KARA_AUDIT"))
+                sLog.outError("[NIGHTBANE-COLLECT-RELEASE] tick=%u inst=%u group=%u wave=%u generation=%llu phase=%u reason=bones-3s",
+                    now,bot->GetInstanceId(),bot->GetGroup()->GetId(),wave,
+                    static_cast<unsigned long long>(f.generation),uint32(f.phase));
+            return true;
         }
         bool ReleasedAirTank(Player* bot, Fight const& f)
         {
@@ -1112,6 +1089,9 @@ namespace ai::nightbane
         auto const f=Find(bot);if (!f.boss || target!=f.boss) return true;
         if (f.phase!=Phase::Ground) return false;
         if (bot==f.main) return true;
+        // [2026-12-09 站长口径] 防骑是小怪坦：优先小怪就不优先 Boss——独立小怪坦
+        //   不把 Boss 当目标（Boss 只归主坦），免得两只坦抢同一个目标。
+        if (f.adds && f.adds!=f.main && bot==f.adds) return false;
         // The collector and damage dealers finish the surviving wave before
         // returning to Nightbane, even after his native phase becomes ground.
         if (!PlayerbotAI::IsHeal(bot) && AddsPresent(bot,f)) return false;
@@ -1201,9 +1181,11 @@ namespace ai::nightbane
         // return exclusive until the radial seat is reached, including frames
         // where replanning is deferred. Native control and command priority stay
         // in the shared movement/dispatcher gates.
-        if (holdActions) *holdActions=unsafe || landingReturn || Air(f)
+        // [2026-12-09 站长口径] 读条不因站位/火/空中阶段被整帧吞掉：治疗永远保留行动
+        //   帧（不然"有蓝但不加血、完全卡住"）；移动仍由 BossMechanic 的 owner 独占。
+        if (holdActions) *holdActions = !PlayerbotAI::IsHeal(bot) && (unsafe || landingReturn || Air(f)
             || (bot==f.main && f.boss->IsInCombat() && (f.phase==Phase::Ground
-                || (f.phase==Phase::Landing && f.boss->GetVictim()==bot)));
+                || (f.phase==Phase::Landing && f.boss->GetVictim()==bot))));
         MotionMaster::MovementScope owner(*bot->GetMotionMaster(),MovementOwner::BossMechanic);
         if (!bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::BossMechanic)) {trace("owner");return true;}
         auto const working=SkeletonWorkingPosition(bot,f);
@@ -1295,6 +1277,21 @@ namespace ai::nightbane
                 else
                 {
                     trace(rejected.empty()?"no-slot":"routes-exhausted");
+                    // [2026-12-09 站长口径] 站在火里时不能原地不动：没有可用座位就
+                    //   用就近安全点做一次逃生移动（3/5/8 码八方向），挪出去再说。
+                    if (!partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY()))
+                    {
+                        float sx=bot->GetPositionX(),sy=bot->GetPositionY(),sz=bot->GetPositionZ();
+                        if (partypos::AdjustForHazards(bot,sx,sy)
+                            && partypos::TerrainOK(bot->GetMap(),bot->GetPositionZ(),sx,sy,sz))
+                        {
+                            char const* escapeFailure="";
+                            if (encounterposition::MoveToPoint(bot,spread::Point{sx,sy,sz},
+                                [bot](Movement::PointsArray const& path){return RouteAllowed(bot,path);},
+                                f.boss,Geometry::SeatDeadZone,false,&escapeFailure))
+                                return true;
+                        }
+                    }
                     if (!retry->blockedLogged)
                     {
                         retry->blockedLogged=true;
