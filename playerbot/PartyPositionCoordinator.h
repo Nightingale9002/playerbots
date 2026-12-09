@@ -4126,7 +4126,7 @@ namespace partypos
                     }
                     for (Slot const& other : dispersed)
                         if (Dist2d(px, py, other.x, other.y) < 6.5f) return false;
-                    bool healed = false, dispelled = danger->GetEntry() != 16457;
+                    bool healed = false, dispelled = danger->GetEntry() != 15691;
                     for (Player* support : members)
                     {
                         float sx = support->GetPositionX(), sy = support->GetPositionY(), sz = support->GetPositionZ();

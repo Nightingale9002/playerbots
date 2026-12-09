@@ -1002,8 +1002,8 @@ namespace ai { namespace spread {
                     && Route(member->second,seat.second,path,cost,profile.geometry.arrivalTolerance,&failure);
                 if(!routed || path.size()<2)
                 {
-                    sLog.outError("[SPREAD-SEATS-ROUTE] inst=%u guid=%u accepted=0 x=%.3f y=%.3f z=%.3f",
-                        bot->GetInstanceId(),seat.first,seat.second.x,seat.second.y,seat.second.z);
+                    sLog.outError("[SPREAD-SEATS-ROUTE] inst=%u guid=%u accepted=0 reason=%s x=%.3f y=%.3f z=%.3f",
+                        bot->GetInstanceId(),seat.first,failure?failure:"short",seat.second.x,seat.second.y,seat.second.z);
                     continue;
                 }
                 plan.routes[seat.first]=std::move(path);
@@ -1564,15 +1564,36 @@ namespace ai { namespace spread {
         auto team=FindTeam(bot);
         if(!team)return false;
         Movement::PointsArray cached;
+        float tolerance = 0.5f;
         {
             std::lock_guard<std::mutex> lock(team->mutex);
             Plan const& plan=team->plan;
             if(plan.gate.scope.map!=bot->GetMapId() || plan.gate.scope.instance!=bot->GetInstanceId())return false;
             auto const slot=plan.slots.find(bot->GetGUIDLow());
+            if(slot==plan.slots.end() || Distance(slot->second,destination)>0.001f)return false;
+            tolerance=plan.profile.geometry.arrivalTolerance;
             auto const route=plan.routes.find(bot->GetGUIDLow());
-            if(slot==plan.slots.end() || Distance(slot->second,destination)>0.001f
-                || route==plan.routes.end() || route->second.size()<2)return false;
-            cached=route->second;
+            if(route!=plan.routes.end() && route->second.size()>=2)cached=route->second;
+        }
+        if(cached.size()<2)
+        {
+            // The pull-time route was rejected (a transient blocker or a hazard
+            // over the start point). Re-plan once when the member actually moves
+            // instead of freezing it on the spot for the whole pull; the fresh
+            // route is cached so later kicks reuse it.
+            char const* why="route";
+            float fresh=0;
+            if(!Route(bot,destination,cached,fresh,tolerance,&why) || cached.size()<2)
+            {
+                if(failure)*failure=why?why:"route-short";
+                return false;
+            }
+            cost=fresh;
+            std::lock_guard<std::mutex> lock(team->mutex);
+            Plan& plan=team->plan;
+            auto const slot=plan.slots.find(bot->GetGUIDLow());
+            if(slot!=plan.slots.end() && Distance(slot->second,destination)<=0.001f)
+                plan.routes[bot->GetGUIDLow()]=cached;
         }
         G3D::Vector3 const current(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
         float nearest=std::numeric_limits<float>::max();std::size_t segment=1;
