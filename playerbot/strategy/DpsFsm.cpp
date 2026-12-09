@@ -17906,15 +17906,29 @@ namespace ai
         return "seal of righteousness";
     }
 
+    // [2026-12-10 站长口径] 防骑拉怪：目标朝我靠近时就**先铺奉献**，不要等它走进 8 码
+    //   再补其他技能。奉献是脚底地面 AoE，早一 tick 放下，怪一进圈就吃伤害+仇恨。
+    bool PalConsecrateApproaching(BotMem* m, Player* bot, Unit* target, float radius)
+    {
+        if (!bot || !bot->IsInWorld() || !target || !target->IsAlive() || !target->IsInMap(bot))
+            return false;
+        if (!bot->IsInCombat() || target->GetVictim() != bot)
+            return false;
+        double const margin = TP(m, "pal_cons_pull_margin", 12.0);
+        return bot->GetDistance(target) <= radius + float(margin);
+    }
+
     // [2026-11-17 站长口径] 奉献是**脚下**的地面 AoE：脚边没怪就别放。
     //   意外开怪时坦克还站在原地，旧逻辑照样放 ⇒ 烧空气、白占 GCD，
     //   [2026-11-29 替代] 第一只交战怪进入半径就值得施放，不要求当前选中它或等第二只。
-    bool PalConsecrationWorth(PlayerbotAI* ai, Player* bot, Unit* target, float radius)
+    bool PalConsecrationWorth(PlayerbotAI* ai, BotMem* m, Player* bot, Unit* target, float radius)
     {
         if (!bot || !bot->IsInWorld() || !bot->GetMap())
             return false;
         if (target && target->IsAlive() && target->IsInMap(bot)
             && bot->IsWithinDistInMap(target, radius))
+            return true;
+        if (PalConsecrateApproaching(m, bot, target, radius))
             return true;
         return CountHostilesNear(ai, bot, radius, nullptr, true) >= 1;
     }
@@ -18022,7 +18036,7 @@ namespace ai
         bool const consWorth = campOpening || (collecting
             ? std::any_of(hatchlings.begin(), hatchlings.end(), [&](Creature* add)
                 { return s.bot->IsWithinDistInMap(add, consRadius); })
-            : PalConsecrationWorth(ai, s.bot, s.target, consRadius));
+            : PalConsecrationWorth(ai, m, s.bot, s.target, consRadius));
         // Both hatcher waves use the same add-tanking rotation. Native
         // spell admission decides whether the actual mana cost is payable.
         if (consWorth && (campOpening || collecting || !lowMana))

@@ -136,7 +136,7 @@ bool JanalaiAoeReady(Player*){return true;}
 double TP(BotMem*,char const*,double value){return value;}
 uint32 SpellId(PlayerbotAI*,Player*,BotMem*,char const*,bool){return 27173;}
 uint32 SpellIdAtRank(PlayerbotAI*,BotMem*,char const*,uint32,bool){return 26573;}
-bool PalConsecrationWorth(PlayerbotAI*,Player*,Unit*,float){return nearby;}
+bool PalConsecrationWorth(PlayerbotAI*,BotMem*,Player*,Unit*,float){return nearby;}
 bool CastSelfCenteredId(PlayerbotAI*,BotMem*,Snapshot&,uint32,char const*)
 {++casts;trace.push_back("consecration");return nativeCast;}
 // INSERT_PAL
