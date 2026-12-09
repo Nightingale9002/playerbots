@@ -89,6 +89,9 @@ namespace ai
                     {true, true, true}, {false, false, false}, 3, 0, 0};
                 static DotProfile const destruction{{"corruption", "curse of agony", "immolate"},
                     {true, true, true}, {false, true, false}, 3, 0, 0};
+                // [2026-12-10 站长口径] 恶魔术同样共用这套多目标覆盖（技能与毁灭一致，瞬发优先）。
+                static DotProfile const demonology{{"corruption", "curse of agony", "immolate"},
+                    {true, true, true}, {false, true, false}, 3, 0, 0};
                 static DotProfile const balance{{"moonfire", "insect swarm", nullptr},
                     {true, true, true}, {false, false, false}, 2, 0, 0};
                 switch (spec)
@@ -96,6 +99,7 @@ namespace ai
                     case Spec::Shadow: return &shadow;
                     case Spec::Affliction: return &affliction;
                     case Spec::Destruction: return &destruction;
+                    case Spec::Demonology: return &demonology;
                     case Spec::Balance: return &balance;
                     default: return nullptr;
                 }

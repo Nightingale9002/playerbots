@@ -154,7 +154,7 @@ inline DotProfile const* DotProfileOf(Spec spec)
  static DotProfile const destruction{{"corruption","curse of agony","immolate"},{true,true,true},{false,true,false},3,0,0};
  static DotProfile const shadow{{"shadow word: pain","vampiric touch",nullptr},{true,true,true},{false,false,false},2,0,0};
  if(spec==Spec::Affliction)return &affliction;
- if(spec==Spec::Destruction)return &destruction;
+ if(spec==Spec::Destruction||spec==Spec::Demonology)return &destruction;
  if(spec==Spec::Shadow)return &shadow;
  return nullptr;
 }
