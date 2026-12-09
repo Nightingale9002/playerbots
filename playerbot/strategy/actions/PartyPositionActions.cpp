@@ -110,7 +110,10 @@ bool MoveToPartySlotAction::Execute(Event& event)
     }
 
     bool const seats = reason && std::strcmp(reason, "seats") == 0;
-    MovementOwner const owner = storm ? MovementOwner::BossMechanic : seats ? MovementOwner::Seat
+    // [2026-12-10 站长口径] **boss 策略规定的跑位就是 boss 策略移动**：座位由战斗方案（
+    //   EncounterSpreadRules 的 PositionRules/座位表）指定，统一用 BossMechanic 所有权，
+    //   不再被跟随/阵型/仇恨等待等更低优先级意图挡住。
+    MovementOwner const owner = storm ? MovementOwner::BossMechanic : seats ? MovementOwner::BossMechanic
         : partypos::MechanicOwnsPosition(bot) ? encounterposition::MechanicMovementOwner(bot) : MovementOwner::Formation;
     MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), owner);
     if (!bot->GetMotionMaster()->ReserveBotMovement(owner))

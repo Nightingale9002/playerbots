@@ -25730,21 +25730,21 @@ namespace ai
             bool const curatorBurnPhase = ai::bossburst::CuratorBurnPhase(bot, curatorTarget);
             bool const curatorSeat = curatorFight && spread::OwnsPosition(bot);
             if (curatorFight && (curatorBurnPhase || !curatorSeat))
-                bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Seat);
+                bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::BossMechanic);
             if (curatorSeat && !curatorBurnPhase && !PlayerbotAI::IsTank(bot))
             {
                 auto& motion = *bot->GetMotionMaster();
-                MotionMaster::MovementScope position(motion, MovementOwner::Seat);
+                MotionMaster::MovementScope position(motion, MovementOwner::BossMechanic);
                 if (motion.GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE && motion.CanChangeMovement())
                 {
                     bot->InterruptMoving(true);
                     motion.Clear(false, true);
                     motion.MoveIdle();
                 }
-                if (motion.OwnsBotMovement(MovementOwner::Seat))
-                    motion.ReserveBotMovement(MovementOwner::Seat);
+                if (motion.OwnsBotMovement(MovementOwner::BossMechanic))
+                    motion.ReserveBotMovement(MovementOwner::BossMechanic);
                 else
-                    motion.HoldBotPosition(MovementOwner::Seat);
+                    motion.HoldBotPosition(MovementOwner::BossMechanic);
             }
             bool const groupFight = encountergroup::Active(bot);
             bool const ozFire = WizardOfOzFireFocus(ai);
@@ -27118,7 +27118,7 @@ namespace ai
             {
                 m->positionSlotAttempted = true;
                 m->positionSlotConsumed = ai::encounterposition::ExecuteSeatMove(ai, bot,
-                    MovementOwner::Seat, &m->positionSlotOwned);
+                    MovementOwner::BossMechanic, &m->positionSlotOwned);
             }
         }
         else if (phase == PositionPhase::Slot)
