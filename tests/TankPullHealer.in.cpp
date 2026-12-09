@@ -111,6 +111,15 @@ namespace partypos
         return found;
     }
 }
+namespace ai::botmove
+{
+    struct MoveOptions { float tolerance = 1.0f; };
+    // The extracted pull/mover code references these shared executors; this
+    // fixture never executes a real path, so they are inert stubs.
+    template<class...A> bool MovePathTo(A...) { return true; }
+    template<class...A> bool MovePointTo(A...) { return true; }
+    template<class...A> bool ExecutePath(A...) { return true; }
+}
 namespace ai::pullback
 {
     struct Point { float x,y,z; };

@@ -322,6 +322,9 @@ namespace tanksplit
         if (mob && ai::encountergroup::HasAssignedOwner(bot, mob))
             return ai::encountergroup::Owner(bot, mob) == bot;
         Player* owner = PullOwner(bot, mob);
+        // [2026-12-09 站长口径] 拉怪分工只约束开怪：目标已经被人拉住（进战斗且有
+        // 受害者）时，另一个坦克必须能继续攻击、建仇恨，否则会整场发呆。
+        if (owner && owner != bot) return mob && mob->IsInCombat() && mob->GetVictim();
         return !owner || owner == bot;
     }
 

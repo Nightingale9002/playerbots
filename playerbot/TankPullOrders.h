@@ -117,6 +117,14 @@ namespace ai::tankorders
         return {true, requester->GetPositionX(), requester->GetPositionY(), requester->GetPositionZ(), radius};
     }
 
+    // [2026-12-09 站长口径] 自动集结点取**目标怪当时的位置**，不是下命令者或坦克自己
+    //   站的位置：拉完把怪带回它自己的位置，不再把怪拖到大团/玩家脚下。
+    inline Rally Seed(Unit* at, Player* requester, float radius = 4)
+    {
+        if (!at) return Seed(requester, radius);
+        return {true, at->GetPositionX(), at->GetPositionY(), at->GetPositionZ(), radius};
+    }
+
     struct Claim
     {
         uint64 commandId = 0;
@@ -198,7 +206,8 @@ namespace ai::tankorders
         //   并且集结点取**最新一次拉怪命令**的位置（不是第一个）：新订单的位置覆盖旧点，
         //   仍在回位路上的坦克在下次 Sync 时读到新点。显式配置的 rally（SetRally 写 configured=true）优先。
         //   自动集结点用 configured=false 存进 Rallies()，最后一个回位订单清掉时由 Prune() 一并删除。
-        Rally gather = Seed(requester);
+        // [2026-12-09 站长口径] 该"最新位置"改取**目标怪当时的位置**，不再用下令者/坦克自己的坐标。
+        Rally gather = Seed(mob, requester);
         if (returnToRally)
         {
             auto const existing = Rallies().find(groupId);

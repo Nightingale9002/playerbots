@@ -497,12 +497,13 @@ int main()
     check(kicks==2,"different chat identities for same target both execute immediately");
     // [2026-12-06 站长口径替代旧断言] 普通 pull 的回位点取**最新**一次拉怪命令的位置：
     //   重复 pull 不再"永不回位"，而是把共享集结点移到最近一次拉怪的位置。
-    reset();request(warAI);requester.x=7;request(warAI,1);requester.x=0;
+    // [2026-12-09 站长口径] 集结点取**目标怪当时的位置**，因此这里移动的是目标而不是玩家。
+    reset();request(warAI);mobs[1].x=7;request(warAI,1);mobs[1].x=0;
     check(kicks==2&&countOrders()==1&&PullStrategy::Get(&warAI)->target==&mobs[1]&&!tankorders::Owner(&pal,&mobs[0]),
         "new target replaces selected tank old order without assigning an additional tank");
     SyncAssignedPullback(&warAI);SyncAssignedPullback(&palAI);
     check(tankorders::GetRally(&war).set&&tankorders::GetRally(&war).x==7&&!tankorders::GetRally(&pal).set,
-        "repeated ordinary pulls move the shared gather point to the latest pull spot");
+        "repeated ordinary pulls move the shared gather point to the latest target position");
     reset();auto id=Event::NextCommandId();Event old("pull","",&requester);old.SetCommandIdentity(id);old.SetPullTarget(mobs[0].guid);
     Event oldLate=old;request(warAI,old);Event newer("push","",&requester);newer.SetCommandIdentity(Event::NextCommandId());newer.SetPullTarget(mobs[1].guid);request(warAI,newer);
     check(request(palAI,oldLate)&&kicks==2&&PullStrategy::Get(&warAI)->target==&mobs[1],"late older chat identity cannot resurrect replaced target");
