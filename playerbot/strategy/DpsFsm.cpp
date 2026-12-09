@@ -4777,6 +4777,7 @@ namespace
     //   所以这里由状态机自己贴上去：走到"够得着"的内侧点（0.8 倍 MeleeReach）。
     bool CloseToMelee(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
+        (void)ai;
         MotionMaster::MovementScope movementOwner(*s.bot->GetMotionMaster(), MovementOwner::Combat);
         // [2026-11-23 站长口径] "近战原地发呆"必须能看见：每条早退都记一次（每 5 秒最多一条）。
         //   以前整条函数静默 return ⇒ 日志里只看到"站着不打"，看不出是哪道门挡的。
@@ -4808,29 +4809,25 @@ namespace
 
         float const reach = s.bot->GetCombinedCombatReach(s.target, true);
         float const want = (reach > 1.0f) ? reach * 0.8f : 2.0f;   // 站到"够得着"的内侧
-        float const dx = s.bot->GetPositionX() - s.target->GetPositionX();
-        float const dy = s.bot->GetPositionY() - s.target->GetPositionY();
-        float const len = sqrtf(dx * dx + dy * dy);
-        if (len < 0.05f)
-            return false;
-
-        float x = s.target->GetPositionX() + dx / len * want;
-        float y = s.target->GetPositionY() + dy / len * want;
-        float z = s.target->GetPositionZ();
-        if (partypos::MeleeFrontUnsafe(s.bot, s.target, x, y)
-            && !partypos::FindNearestCombatPosition(s.bot, s.target, 0.0f, reach * 0.9f, x, y, z))
-            return fail("melee-front-unsafe");
-        s.bot->UpdateGroundPositionZ(x, y, z);
-        if (partypos::EpochBreathUnsafe(s.target, x, y))
-            return fail("epoch-breath");
-        if (!partypos::SafeFromHazards(s.bot, x, y))
+        // [2026-12-10 站长口径] **接近阶段不做正面避让**：复用宠物的"找背"模式
+        //   （`UnitAI::MoveChase(victim, dist, M_PI_F)`）—— 核心 TargetedMovementGenerator
+        //   会自己绕到目标背后；不再自己算点、也不再因为"正面半平面不安全"而原地不动。
+        //   实测反例：盗贼 49 次 `reason=melee-front-unsafe`，人停在 17~56 码不打。
+        if (s.bot->GetDistance(s.target) <= want + 0.5f)
+            return false;                       // 已经够得着，交给站桩找背/输出
+        // 只保留两条硬门槛：背后落点别踩危险区、别被 pullback 禁令挡住。其余交给统一的生存层。
+        float const bx = s.target->GetPositionX() - std::cos(s.target->GetOrientation()) * want;
+        float const by = s.target->GetPositionY() - std::sin(s.target->GetOrientation()) * want;
+        if (!partypos::SafeFromHazards(s.bot, bx, by))
             return fail("point-in-hazard");
-        if (!partypos::PathSafeFromHazards(s.bot, s.bot->GetPositionX(), s.bot->GetPositionY(), s.bot->GetPositionZ(), x, y, z))
-            return fail("path-unhealthy");
-        if (!MovementAction::IsCombatMovePointSafe(ai, WorldPosition(s.bot->GetMapId(), x, y, z), 0.0f, s.target))
-            return fail("move-point-unsafe");
-        if (!ai::pullback::MoveAllowed(s.bot, x, y, z)) return fail("pullback-blocked");
-        ai::botmove::MovePointTo(s.bot, x, y, z);
+        if (!ai::pullback::MoveAllowed(s.bot, bx, by, s.target->GetPositionZ()))
+            return fail("pullback-blocked");
+        // 已经在用同一个追击生成器追这只目标：不要每秒重下指令（会把追击反复打回起点）。
+        auto& motion = *s.bot->GetMotionMaster();
+        if (motion.GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE
+            && motion.GetCurrent() && motion.GetCurrent()->GetCurrentTarget() == s.target)
+            return true;
+        motion.MoveChase(s.target, want, M_PI_F, false, false, true);
         return true;
     }
 

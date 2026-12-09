@@ -223,22 +223,16 @@ namespace ai::tankorders
         //   并且集结点取**最新一次拉怪命令**的位置（不是第一个）：新订单的位置覆盖旧点，
         //   仍在回位路上的坦克在下次 Sync 时读到新点。显式配置的 rally（SetRally 写 configured=true）优先。
         //   自动集结点用 configured=false 存进 Rallies()，最后一个回位订单清掉时由 Prune() 一并删除。
-        // [2026-12-09 站长口径 v4] pull 与 pullback 区分：
+        // [2026-12-09 站长口径 v4]
         //   * pull / push 只是开怪，**不回原位**（pull 保持原地，push 冲进怪堆），都不产生回位订单/集结点。
-        //   * pullback（回位命令）才回位，集结点 = 该坦最近一次"到达开怪距离开始施法"的位置
-        //     （MarkPullOrigin 在 OnPullStarted 记录；没有记录时退回它当前坐标）。
+        // [2026-12-10 站长口径 v5] pullback 的集结点 = **下令者当时站的位置**（发送命令的位置），
+        //   与 pull 是两回事：pull 开新怪就地接，不需要"回到坦克开怪点"。
         bool const pushOrder = (kind == "push");
         bool const pullbackOrder = (kind == "pullback" || kind == "pullback go");
         bool const returnOrder = returnToRally && pullbackOrder;
         Rally gather{};
         if (returnOrder)
-        {
-            PullOrigin const* origin = nullptr;
-            auto it = Origins().find({groupId, selected->GetObjectGuid()});
-            if (it != Origins().end() && it->second.map == bot->GetMapId()
-                && it->second.instance == bot->GetInstanceId()) origin = &it->second;
-            gather = origin ? origin->point : Seed(selected, 4);
-        }
+            gather = Seed(requester, 4);          // 拉到下令位置
         else if (pushOrder)
             gather = Seed(mob, requester);
         else
@@ -261,9 +255,8 @@ namespace ai::tankorders
         return {selected, true, returnOrder ? rally : Rally{}};
     }
 
-    // [2026-12-09 站长口径 v3/v4] 开怪位置 = 坦克**到达开怪距离、真正开始施法那一刻**的坐标，不是下令位置。
-    //   PullStrategy::OnPullStarted() 调用：先持久化该坦的开怪点（供后续 pullback 使用），
-    //   再刷新它身上已有的回位订单 seed 与未配置的共享 rally（pull 本身不回位，所以通常没有回位订单）。
+    // [2026-12-10 站长口径 v5] 开怪点只做记录（诊断/以后可能用），**不再改写 pullback 集结点**：
+    //   pullback 的返回位置 = 下令者当时站的位置（见 Assign()），与坦克的开怪施法点无关。
     inline void MarkPullOrigin(Player* tank)
     {
         if (!tank || !tank->GetGroup() || !tank->IsInWorld() || !tank->FindMap()
@@ -275,23 +268,6 @@ namespace ai::tankorders
         Rally const origin = Seed(tank, 4);
         Origins()[{groupId, tank->GetObjectGuid()}] =
             {origin, tank->GetMapId(), tank->GetInstanceId(), now};
-        auto orders = Orders().find(groupId);
-        if (orders == Orders().end()) return;
-        bool returning = false;
-        for (Order& order : orders->second)
-        {
-            if (order.owner != tank->GetObjectGuid() || !order.returnToRally || !SameMap(order, tank)) continue;
-            order.seed = origin;
-            returning = true;
-        }
-        if (!returning) return;
-        auto rally = Rallies().find(groupId);
-        if (rally == Rallies().end())
-            Rallies()[groupId] = {origin, tank->GetMapId(), tank->GetInstanceId(), false,
-                tank->GetObjectGuid()};
-        else if (!rally->second.configured && rally->second.map == tank->GetMapId()
-            && rally->second.instance == tank->GetInstanceId())
-            rally->second.point = origin;
     }
 
     inline Player* Owner(Player* bot, Unit* mob)

@@ -261,7 +261,9 @@ bool ai::ExecuteTankCombatPickup(PlayerbotAI* ai, Unit* target, Player* requeste
     // IsTankCombatPickup now requires a victim or an attacker on the tank or a group
     // member, so a stale combat flag alone is rejected here and never ends the
     // pending pull: the prepared path keeps running on the following ticks.
-    if (!IsTankCombatPickup(ai) || !target || !target->IsAlive()
+    // [2026-12-10 站长口径] 目标自己已经进战斗也算接怪（不再走开怪），由坦克正常建立仇恨。
+    bool const engagedTarget = target && target->IsInCombat();
+    if (!(IsTankCombatPickup(ai) || engagedTarget) || !target || !target->IsAlive()
         || !target->IsInWorld() || !target->IsInMap(ai->GetBot()))
         return false;
     // Release the ranged opener's multiplier, return position and pet state.
@@ -449,7 +451,11 @@ bool PullRequestAction::Execute(Event& event)
         return false;
     }
 
-    if (manualTank)
+    // [2026-12-10 站长口径] **只有"还没进战斗"的目标才走开怪/接新怪**：
+    //   目标已经进战斗（有 victim 或自己 IsInCombat）⇒ 退回接怪分支，按正常战斗建立仇恨；
+    //   否则重复 pull 会把坦克继续按在开怪移动态，仇恨轮转被压住（实测战斗里重复 pull 坦克不出手）。
+    bool const targetEngaged = target->IsInCombat() || target->GetVictim() != nullptr;
+    if (manualTank && !(targetEngaged && !push))
     {
         PullEndAction end(ai);
         end.Execute(event);
@@ -471,12 +477,14 @@ bool PullRequestAction::Execute(Event& event)
             }
         }
     }
-    if (IsTankCombatPickup(ai) && !ranged && !push)
+    if ((IsTankCombatPickup(ai) || targetEngaged) && !ranged && !push)
     {
         bool const pickedUp = ExecuteTankCombatPickup(ai, target, requester);
         response.keepManualTarget = pickedUp;
-        reply(pickedUp ? "队伍已在战斗，已转为接怪，目标：" + std::string(target->GetName()) + "。"
-            : "队伍已在战斗，但本次接怪未成功执行。");
+        reply(pickedUp ? (targetEngaged && !IsTankCombatPickup(ai)
+                ? "目标已在战斗中，已转为接怪，目标：" + std::string(target->GetName()) + "。"
+                : "队伍已在战斗，已转为接怪，目标：" + std::string(target->GetName()) + "。")
+            : "接怪未成功执行。");
         return pickedUp;
     }
 

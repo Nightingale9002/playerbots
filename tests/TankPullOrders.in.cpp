@@ -500,14 +500,15 @@ int main()
     SyncAssignedPullback(&warAI);SyncAssignedPullback(&palAI);
     check(!tankorders::GetRally(&war).set&&!tankorders::GetRally(&pal).set,
         "repeated ordinary pulls create no return order and no gather point");
-    // [2026-12-09 站长口径 v3] 开怪位置 = 坦克到达开怪距离、真正开始施法那一刻的坐标，不是下单位置。
-    reset();war.x=3;request(warAI);war.x=12;tankorders::MarkPullOrigin(&war);war.x=0;
+    // [2026-12-10 站长口径 v5] pullback 回到**下令者站的位置**（发送命令的位置），
+    //   与坦克的开怪施法点无关：pull 开新怪是就地接，不需要回开怪点。
+    reset();war.x=3;request(warAI);war.x=12;tankorders::MarkPullOrigin(&war);war.x=0;requester.x=25;
     check(!tankorders::GetRally(&war).set,
         "pull itself records the opening position without creating a gather point");
     auto pullbackReturn = assign(0, "pullback", true);
-    check(pullbackReturn.fresh&&pullbackReturn.rally.set&&pullbackReturn.rally.x==12
-        &&tankorders::HasActiveReturn(&war)&&tankorders::GetRally(&war).x==12,
-        "pullback returns to the tank's cast-at-opening-range position, not the command position");
+    check(pullbackReturn.fresh&&pullbackReturn.rally.set&&pullbackReturn.rally.x==25
+        &&tankorders::HasActiveReturn(&war)&&tankorders::GetRally(&war).x==25,
+        "pullback returns to the command sender's position, not the tank opening position");
     reset();war.x=3;mobs[0].x=9;request(warAI,0,"push");war.x=12;tankorders::MarkPullOrigin(&war);
     check(!tankorders::GetRally(&war).set,
         "push keeps no pull gather point and ignores the opening mark");

@@ -31,7 +31,7 @@ def extract(source, marker):
 
 ai_source = (module/'playerbot/PlayerbotAI.cpp').read_text()
 fsm_source = (module/'playerbot/strategy/DpsFsm.cpp').read_text()
-dispatch = extract(ai_source, '    if (ai::meleeescape::Tick(this, meleeEscapeMovement))')
+dispatch = extract(ai_source, '    if (ai::meleeescape::Tick(ai, ai->meleeEscapeMovement))')
 emergency_entry = extract(fsm_source, '    bool TickEmergencyInstants(PlayerbotAI* ai)')
 working_position = extract(fsm_source, '    static bool CorrectHealerWorkingPosition(')
 production = '\n'.join(line for line in header.read_text().splitlines()
@@ -607,7 +607,7 @@ update = ai_source
 begin = update.index('void PlayerbotAI::UpdateAI(')
 end = update.index('void PlayerbotAI::',begin+10)
 update = update[begin:end]
-call = '    if (ai::meleeescape::Tick(this, meleeEscapeMovement))'
+call = '    if (ai::meleeescape::Tick(ai, ai->meleeEscapeMovement))'
 assert update.count(call)==1
 for earlier in ['dpsfsm::TickSurvival(this)', 'if (!survivalChecked && dpsfsm::TickSurvival(this))']:
     assert update.index(earlier)<update.index(call), 'Register and escape live hazards before ordinary melee clearance'
