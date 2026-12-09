@@ -151,6 +151,7 @@ struct PlayerbotAI {
 };
 struct BotMem {
     bool priorityControlsChecked=false,priorityProtectionChecked=false,mechanicPositionChecked=false;
+    bool aoeLayerChecked=false;
     struct { bool ownsPosition=false,consumesTick=false,allowsSupport=false; } mechanicPosition;
     bool positionSlotAttempted=false,positionSlotOwned=false,positionSlotConsumed=false;
     bool castThisTick=false,holdThisTick=false,openingHoldThisTick=false,decisionThisTick=false;
@@ -232,7 +233,14 @@ bool GauntletAdvanceSlot(Player*,partypos::Slot& out){out=partypos::goal;return 
 bool GauntletRangedPosition(Player*){return false;}
 std::vector<Unit*> GauntletEnemies(Player*){return {};}
 bool GauntletRouteAllowed(Player*,partypos::Slot const&,std::vector<pullback::Point>*){return false;}
+// Eagle-road travel stays outside this seat/cast fixture; the extracted Update
+// window only needs the symbols to exist, and they are never active here.
+template<class...A> bool GauntletPositionActive(A...){return false;}
+template<class...A> bool GauntletWantsMount(A...){return false;}
+template<class...A> void GauntletBeginFrame(A...){}
 }
+namespace ai::botmove { struct MoveOptions{float tolerance=1.0f;}; }
+template<class...A> bool TickGauntletRide(A...){return false;}
 struct PathFinder {
     Player* bot;G3D::Vector3 target;explicit PathFinder(Player* p):bot(p){}
     bool calculate(float x,float y,float z){target={x,y,z};return env::path;}
