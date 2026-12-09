@@ -8154,9 +8154,9 @@ bool PlayerbotAI::HasAuraToDispel(Unit* target, uint32 dispelType)
 			const SpellEntry* entry = aura->GetSpellProto();
 			uint32 spellId = entry->Id;
 
-			// [2026-12-10 站长口径] "不驱散"统一走 `DispelPolicy.h → IgnoreAuraSpells` 表：
-			//   灼烧土地（30129）这类地面 DoT 是走出去而不是驱散；以后同类只加表行。
-			if (dispelpolicy::IgnoredAuraSpell(spellId))
+			// [2026-12-10 站长口径] "不驱散"统一走 `DispelPolicy.h` 热加载规则表：
+			//   灼烧土地（30129）这类地面 DoT 是走出去而不是驱散；同类只加表行，不动代码。
+			if (dispelpolicy::Ignored(entry, aura->GetCasterGuid()))
 				continue;
 
 			bool isPositiveSpell = IsPositiveSpell(spellId);
@@ -8190,14 +8190,9 @@ bool PlayerbotAI::canDispel(const SpellEntry* entry, uint32 dispelType)
     if (entry->Dispel != dispelType)
         return false;
 
-    return !entry->SpellName[0] ||
-        (strcmpi((const char*)entry->SpellName[0], "demon skin") &&
-        strcmpi((const char*)entry->SpellName[0], "mage armor") &&
-        strcmpi((const char*)entry->SpellName[0], "frost armor") &&
-        strcmpi((const char*)entry->SpellName[0], "wavering will") &&
-        strcmpi((const char*)entry->SpellName[0], "chilled") &&
-        strcmpi((const char*)entry->SpellName[0], "mana tap") &&
-        strcmpi((const char*)entry->SpellName[0], "ice armor"));
+    // [2026-12-10 站长口径] "不值得驱散"统一查 `DispelPolicy.h` 的热加载规则表
+    //   （`ai_playerbot_dispel_ignore`：法术 id / 来源 entry / 法术名三条件任一命中即跳过）。
+    return !dispelpolicy::Ignored(entry, ObjectGuid());
 }
 
 bool PlayerbotAI::IsHealSpell(const SpellEntry* spell)
