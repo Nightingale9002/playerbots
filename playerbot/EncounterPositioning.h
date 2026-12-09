@@ -545,6 +545,10 @@ namespace ai
             options.complete = complete;
             options.backpedal = backpedal;
             options.continueEscape = end == ai::spread::RouteEnd::Advance;
+            // Straight legs opt into the player direction protocol so observers see
+            // strafe/backpedal instead of a forward slide; ExecutePath keeps bent
+            // routes on the monster spline.
+            options.playerMovement = true;
             if (!botmove::MoveAlongPath(bot, path, options)) return false;
             saved.pointRouteSpline = bot->movespline->GetId();
             saved.pointRouteMap = bot->GetMapId(); saved.pointRouteInstance = bot->GetInstanceId();

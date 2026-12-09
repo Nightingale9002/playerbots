@@ -271,6 +271,7 @@ bool ai::ExecuteTankCombatPickup(PlayerbotAI* ai, Unit* target, Player* requeste
         // The group can engage while this opener is still being prepared.
         // Continue the requested return instead of changing it into a chase.
         pull->OnPullStarted();
+        tankorders::MarkPullOrigin(ai->GetBot());
         return true;
     }
     bool const manualTarget = pull && pull->IsManualPullTarget(target);
@@ -333,11 +334,11 @@ bool PullRequestAction::Execute(Event& event)
     Unit* target = GetTarget(event);
     if (manualTank && target && !event.getPullAssignee())
     {
-        // [2026-12-06 站长口径] 真人 `pull` 命令默认"拉回来"：拉完把怪带回集结点，
-        //   多坦各自拉怪时由 TankPullOrders 的共享自动集结点收拢到同一个位置。
-        //   `push`（贴身推进开怪）不回位。
+        // [2026-12-09 站长口径 v4] `pull` 与 `pullback` 区分：`pull` 只负责开怪、**不回原位**
+        //   （坦克留在开怪位置，队伍向它靠拢）；`push` 同理不回位。只有独立的 `pullback` 命令才回位，
+        //   回位点取该坦"到达开怪距离开始施法"的位置（TankPullOrders::MarkPullOrigin 记录）。
         auto const assignment = tankorders::Assign(bot, requester, target->GetObjectGuid(), push ? "push" : "pull",
-            event.getCommandId(), event.getCommandPart(), !push);
+            event.getCommandId(), event.getCommandPart(), false);
         if (!assignment.fresh) return true;
         if (!assignment.tank)
         {
@@ -745,6 +746,7 @@ bool PullAction::Execute(Event& event)
             }
             strategy->RequestPull(target);
             strategy->OnPullStarted();
+            tankorders::MarkPullOrigin(ai->GetBot());
             if (!meleeFallback)
             {
                 PullEndAction end(ai);
@@ -788,6 +790,7 @@ bool PullAction::Execute(Event& event)
             positions["pull"].Set(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), bot->GetMapId());
         strategy->RequestPull(target);
         strategy->OnPullStarted();
+        tankorders::MarkPullOrigin(ai->GetBot());
         if (!rangedOpening)
         {
             PullEndAction end(ai);
@@ -828,6 +831,7 @@ bool PullAction::Execute(Event& event)
         {
             // The next combat tick owns threat and short backsteps, never a return to the ranged origin.
             strategy->OnPullStarted();
+            tankorders::MarkPullOrigin(ai->GetBot());
             PositionMap& positions = AI_VALUE(PositionMap&, "position");
             positions.erase("pull");
             sLog.outError("[BOSS-CLOSE-PULL] bot=%u entry=%u action=%s range=%.2f",
@@ -957,6 +961,7 @@ bool PullAction::Execute(Event& event)
                         ai->StopMoving();
                     strategy->RequestPull(target); //extend pull timer to walk back.
                     strategy->OnPullStarted(); // Acknowledge only the successful primary or shoot fallback.
+                    tankorders::MarkPullOrigin(ai->GetBot());
                     return true;
                 }
                 else

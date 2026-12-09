@@ -303,7 +303,11 @@ void ai::SyncAssignedPullback(PlayerbotAI* ai)
     if (opening)
     {
         pull->RequestPlayerPullback();
-        if (pull->HasPullStarted() && !pull->IsPullPendingToStart()) pull->OnPullStarted();
+        if (pull->HasPullStarted() && !pull->IsPullPendingToStart())
+        {
+            pull->OnPullStarted();
+            tankorders::MarkPullOrigin(bot);
+        }
     }
     else
     {

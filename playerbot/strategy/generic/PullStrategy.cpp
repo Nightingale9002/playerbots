@@ -248,8 +248,10 @@ std::string PullStrategy::GetPreActionName() const
     {
         if (modPullActionName == "dire bear form")
         {
+            // [2026-12-09 站长口径] 熊T开怪前置必须确保变熊：不在熊/巨熊形态就先变熊，
+            //   开拉法术是 faerie fire（熊/猫版）也不能省掉形态，否则会以人形开怪。
             ShapeshiftForm const form = ai->GetBot()->GetShapeshiftForm();
-            if (GetPullActionName() == "faerie fire" || form == FORM_BEAR || form == FORM_DIREBEAR)
+            if (form == FORM_BEAR || form == FORM_DIREBEAR)
                 modPullActionName.clear();
         }
     }

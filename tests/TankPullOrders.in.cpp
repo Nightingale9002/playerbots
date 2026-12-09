@@ -481,29 +481,36 @@ int main()
         check(PullStrategy::Get(&palAI)->target==&mobs[7]&&PullStrategy::Get(&palAI)->pending
             &&ai::combatmovement::StateOf(&pal).manualPullbackUntil==900&&ai::combatmovement::StateOf(&pal).combatPushTarget==mobs[6].guid,
             "other tank keeps its existing command and movement state");
-        // [2026-12-06 站长口径替代旧断言] 普通 pull 现在默认"拉完回位"：命令坦把怪带回共享集结点，
-        //   push（贴身推进）不回位；未被命令的另一名坦不产生回位。旧断言"普通 pull/push 都不回位"作废。
-        //   注：同步拉回（SyncAssignedPullback）在开始回位后会把订单标成 returnStarted，
-        //   所以这里用 HasActiveReturn（订单仍在）而不是 ShouldReturn（还没开始回位）判断。
+        // [2026-12-09 站长口径 v4] pull 与 pullback 区分：普通 pull 只开怪、**不回原位**（也不建集结点）；
+        //   push 同样不回位。回位只由独立的 pullback 命令产生（见下方 v3/v4 用例）。
         check(countOrders()==1&&tankorders::Owner(&pal,&mobs[0])==&war
-            &&tankorders::HasActiveReturn(&war)==(std::string(verb)=="pull")
-            &&!tankorders::HasActiveReturn(&pal)
-            &&(std::string(verb)!="pull"||tankorders::GetRally(&war).set),
-            "ordinary pull returns only the commanded tank to the shared gather point while push creates none");
+            &&!tankorders::HasActiveReturn(&war)&&!tankorders::HasActiveReturn(&pal)
+            &&!tankorders::GetRally(&war).set,
+            "ordinary pull only opens the fight: no return order and no gather point, same as push");
     }
     reset();war.x=0;pal.x=20;held(mobs[4],pal);held(mobs[5],pal);held(mobs[6],pal);partyCombat=true;
     check(request(warAI)&&palAI.kickCount==1&&!warAI.kickCount,"nearest tank is selected without held mob load balancing");
     war.x=29;pal.x=0;check(request(warAI)&&palAI.kickCount==2&&!warAI.kickCount,"new same target command keeps its exact valid owner");
     check(kicks==2,"different chat identities for same target both execute immediately");
-    // [2026-12-06 站长口径替代旧断言] 普通 pull 的回位点取**最新**一次拉怪命令的位置：
-    //   重复 pull 不再"永不回位"，而是把共享集结点移到最近一次拉怪的位置。
-    // [2026-12-09 站长口径] 集结点取**目标怪当时的位置**，因此这里移动的是目标而不是玩家。
-    reset();request(warAI);mobs[1].x=7;request(warAI,1);mobs[1].x=0;
+    // [2026-12-09 站长口径 v4] 普通 pull 不再产生回位订单，所以不再移动共享集结点；
+    //   集结点只由 pullback 建立，取该坦最近一次"到达开怪距离开始施法"的位置。
+    reset();war.x=3;request(warAI);war.x=7;request(warAI,1);war.x=0;mobs[1].x=9;
     check(kicks==2&&countOrders()==1&&PullStrategy::Get(&warAI)->target==&mobs[1]&&!tankorders::Owner(&pal,&mobs[0]),
         "new target replaces selected tank old order without assigning an additional tank");
     SyncAssignedPullback(&warAI);SyncAssignedPullback(&palAI);
-    check(tankorders::GetRally(&war).set&&tankorders::GetRally(&war).x==7&&!tankorders::GetRally(&pal).set,
-        "repeated ordinary pulls move the shared gather point to the latest target position");
+    check(!tankorders::GetRally(&war).set&&!tankorders::GetRally(&pal).set,
+        "repeated ordinary pulls create no return order and no gather point");
+    // [2026-12-09 站长口径 v3] 开怪位置 = 坦克到达开怪距离、真正开始施法那一刻的坐标，不是下单位置。
+    reset();war.x=3;request(warAI);war.x=12;tankorders::MarkPullOrigin(&war);war.x=0;
+    check(!tankorders::GetRally(&war).set,
+        "pull itself records the opening position without creating a gather point");
+    auto pullbackReturn = assign(0, "pullback", true);
+    check(pullbackReturn.fresh&&pullbackReturn.rally.set&&pullbackReturn.rally.x==12
+        &&tankorders::HasActiveReturn(&war)&&tankorders::GetRally(&war).x==12,
+        "pullback returns to the tank's cast-at-opening-range position, not the command position");
+    reset();war.x=3;mobs[0].x=9;request(warAI,0,"push");war.x=12;tankorders::MarkPullOrigin(&war);
+    check(!tankorders::GetRally(&war).set,
+        "push keeps no pull gather point and ignores the opening mark");
     reset();auto id=Event::NextCommandId();Event old("pull","",&requester);old.SetCommandIdentity(id);old.SetPullTarget(mobs[0].guid);
     Event oldLate=old;request(warAI,old);Event newer("push","",&requester);newer.SetCommandIdentity(Event::NextCommandId());newer.SetPullTarget(mobs[1].guid);request(warAI,newer);
     check(request(palAI,oldLate)&&kicks==2&&PullStrategy::Get(&warAI)->target==&mobs[1],"late older chat identity cannot resurrect replaced target");

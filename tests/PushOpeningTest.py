@@ -130,6 +130,12 @@ template<class... T> bool TraceAdmissionDecision(PlayerbotAI*,Unit*,char const*,
 namespace WorldTimer { uint32 getMSTime() { return 1000; } uint32 getMSTimeDiff(uint32 a,uint32 b) { return b-a; } }
 constexpr uint32 PrepRearmMs=1000;
 namespace bossopening { bool EntryReady(PlayerbotAI*,Unit*) { return entryReady; } }
+// Fixture drift 2026-12-09: production PullActions now references the Maulgar
+// preparation hooks. Stub them here so the harness keeps compiling.
+namespace maulgarmovement { inline bool PreparationTarget(Unit*) { return false; }
+inline bool Prepare(Player*,Unit*) { return true; } }
+namespace maulgaropening { inline bool Current(Player*) { return false; }
+inline void Start(Player*) {} }
 namespace malacrass {constexpr uint32 MapId=568,Boss=24239;bool PreparationReady(Player*){return true;}}
 namespace janalai {void* ActiveInstance(Player*){return nullptr;}
 bool FirewallPointSafe(Player*,float,float){return true;}
@@ -198,6 +204,11 @@ int main() {
     bot.cls=CLASS_DRUID; pull.preActionName="dire bear form"; pull.pullActionName="feral charge"; bot.form=FORM_NONE;
     check("druid needs bear form",pull.GetPreActionName()=="dire bear form");
     for(int form : {FORM_BEAR,FORM_DIREBEAR}) { bot.form=form; check("ready bear has no pre-action",pull.GetPreActionName().empty()); }
+    // [2026-12-09 站长口径] 熊T开怪前置必须保持变熊：开拉法术是 faerie fire 时也要先变熊。
+    pull.pullActionName="faerie fire"; bot.form=FORM_NONE;
+    check("faerie fire pull still needs bear form",pull.GetPreActionName()=="dire bear form");
+    for(int form : {FORM_BEAR,FORM_DIREBEAR}) { bot.form=form; check("ready bear faerie fire pull has no pre-action",pull.GetPreActionName().empty()); }
+    pull.pullActionName="feral charge"; bot.form=FORM_NONE;
     target.alive=false; check("dead target still rejected",!CanExecutePreparedPull(&ai,&target)); target.alive=true;
     target.sameMap=false; check("cross-map target still rejected",!CanExecutePreparedPull(&ai,&target)); target.sameMap=true;
     pull.authorized=false; check("unauthorized push waits for preparation",!CanExecutePreparedPull(&ai,&target)); pull.authorized=true;

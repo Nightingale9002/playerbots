@@ -503,6 +503,11 @@ public:
 	std::string HandleRemoteCommand(std::string command);
     void HandleCommand(uint32 type, const std::string& text, Player& fromPlayer, const uint32 lang = LANG_UNIVERSAL, uint64 commandId = 0, uint32 commandPart = 0);
     void WakeForManualCommand() { ResetAIInternalUpdateDelay(); }
+    // [2026-12-09 站长口径] follow 命令顺手清"卡住"状态（重置 bot 移动归属/残留 spline/等待），
+    //   效果等价于 summon 的移动重置，但不清仇恨、不改当前职责与策略。
+    void UnstickForFollow();
+    // 队伍里是否有人正在执行"手动拉怪"（已接受、且不是 pullback）。
+    bool GroupPullInProgress();
     void QueueChatResponse(uint32 msgType, ObjectGuid guid1, ObjectGuid guid2, std::string message, std::string chanName, std::string name, bool noDelay = false);
 	void HandleBotOutgoingPacket(const WorldPacket& packet);
     void HandleMasterIncomingPacket(const WorldPacket& packet);
@@ -854,6 +859,10 @@ private:
     // [进本跟随 2026-10-17 站长口径] bot 在副本门口(<=10码)时跟着真人 master 一起进本；状态驱动+限流。
     void CheckInstanceFollow();
     void UpdatePlayerPullFollow(bool cancel = false);
+    // [2026-12-09 站长口径] 掉队追队：>30 码就跟上团长（喝水/进食等动作让位）；
+    //   手动拉怪命令期间改为跟坦克（复用 UpdatePlayerPullFollow）。
+    void UpdatePartyCatchUp();
+    void StopCatchUpFollow();
     void UpdateCombatState();
     bool UpdateCombatFollow();
     void ReleaseEndedCombatMovement();
@@ -925,6 +934,7 @@ protected:
     ObjectGuid m_playerPullFollowTank;
     ObjectGuid m_cancelledPlayerPullTank;
     uint64 m_cancelledPlayerPullCommandId = 0;
+    ObjectGuid m_catchUpLeader;
     // [2026-10-22 站长口径] 进本换装去重：记录本 bot 上一次所在 (地图, 实例)，进新副本时换一次装备
     uint64 lastGearEntryKey = 0;
     std::atomic<uint32> autoAttackGroup{0};

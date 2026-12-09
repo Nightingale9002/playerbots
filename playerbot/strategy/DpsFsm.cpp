@@ -1404,7 +1404,7 @@ namespace
     }
 
     // 某目标身上这个法术（任意 rank）的叠层总数
-    int AuraStacks(PlayerbotAI* ai, Player* bot, BotMem* m, char const* name, Unit* u)
+    int AuraStacks(PlayerbotAI* ai, Player* bot, BotMem* m, char const* name, Unit* u, bool ownOnly = false)
     {
         if (!u)
             return 0;
@@ -1415,6 +1415,14 @@ namespace
         uint32 first = sSpellMgr.GetFirstSpellInChain(id);
         for (uint32 cur = first ? first : id; cur; cur = sSpellMgr.GetNextSpellInChain(cur))
         {
+            // [2026-12-09 站长口径] ownOnly：只认**自己**施放的那一份；多术士同队时
+            //   别人的献祭不能让自己的献祭检查"以为已经挂上了"。
+            if (ownOnly)
+            {
+                if (SpellAuraHolder* holder = u->GetSpellAuraHolder(cur, bot->GetObjectGuid()))
+                    total += int(holder->GetStackAmount());
+                continue;
+            }
             if (u->HasAura(cur))
                 total += int(u->GetAuraCount(cur));
         }
@@ -5326,7 +5334,7 @@ namespace
                 }
                 if (destruction)
                 {
-                    bool const immo = AuraStacks(ai, s.bot, m, "immolate", s.target) > 0;
+                    bool const immo = AuraStacks(ai, s.bot, m, "immolate", s.target, true) > 0;
                     if (!immo && CastFirst(ai, m, s, { "immolate" })) break;
                     // [2026-10-30 修] 燃烧(Conflagrate) 要目标身上有献祭，原来的表里根本没有这个技能
                     if (immo && CastFirst(ai, m, s, { "conflagrate" })) break;
@@ -10033,14 +10041,14 @@ namespace ai
             && TryCast(ai, m, s, "corruption", nullptr))
             return TickResult::Acted;
         if (dotWorth && SpellId(ai, s.bot, m, "immolate", false)
-            && AuraStacks(ai, s.bot, m, "immolate", s.target) == 0
+            && AuraStacks(ai, s.bot, m, "immolate", s.target, true) == 0
             && TryCast(ai, m, s, "immolate", nullptr))
             return TickResult::Acted;
 
         // Conflagrate consumes Immolate in TBC; fire fillers keep it until expiry.
         if (threatOk && SpellId(ai, s.bot, m, "conflagrate", false)
-            && AuraStacks(ai, s.bot, m, "immolate", s.target) > 0
-            && (!fire || TargetAuraRemain(ai, s.bot, m, "immolate", s.target) <= 3000)
+            && AuraStacks(ai, s.bot, m, "immolate", s.target, true) > 0
+            && (!fire || TargetAuraRemain(ai, s.bot, m, "immolate", s.target, true) <= 3000)
             && TryCast(ai, m, s, "conflagrate", nullptr))
             return TickResult::Acted;
 
@@ -14278,6 +14286,68 @@ namespace ai
             if (duty.role == 1 && !tanks.empty()) duty.tank = tanks.front();
             return duty;
         }
+        // [2026-12-09 站长口径] 10 人团：**至少 1 个看t + 1 个看团**，第三名及以后交给自动调整。
+        //   看t 的蓝量交接仍走下方既有的 recover_mana 逻辑（primary 蓝低时换人，原 owner 转看团）。
+        //   显式 heal_role（1/2/3）和"多人显式看t"保持原有分配，不被这条规则重排。
+        bool const tenManRaid = bot->GetGroup()->IsRaidGroup() && bot->GetGroup()->GetMembersCount() <= 10;
+        if (tenManRaid && !tanks.empty() && duty.role == 0
+            && std::none_of(healers.begin(), healers.end(),
+                [](Healer const& h) { return h.role == 1; }))
+        {
+            std::vector<Healer> tankPool;
+            for (Healer const& h : healers)
+                if (h.role != 2) tankPool.push_back(h);   // 显式看团的不抢看t
+            if (!tankPool.empty())
+            {
+                std::sort(tanks.begin(), tanks.end(), [&](Player* a, Player* b)
+                {
+                    bool const al = bot->GetGroup()->IsLeader(a->GetObjectGuid());
+                    bool const bl = bot->GetGroup()->IsLeader(b->GetObjectGuid());
+                    return al != bl ? al : a->GetGUIDLow() < b->GetGUIDLow();
+                });
+                std::sort(tankPool.begin(), tankPool.end(), [](Healer const& a, Healer const& b)
+                {
+                    // 看t 优先：骑士 > 其它；同档按 guid 稳定。raidRank 不参与看t选择。
+                    int const ar = a.player->getClass() == CLASS_PALADIN ? 0 : 1;
+                    int const br = b.player->getClass() == CLASS_PALADIN ? 0 : 1;
+                    return ar != br ? ar < br : a.player->GetGUIDLow() < b.player->GetGUIDLow();
+                });
+                Player* const tankHealer = tankPool.front().player;
+                Player* raidHealer = nullptr;
+                for (Healer const& h : healers)
+                    if (h.role == 2) { raidHealer = h.player; break; }   // 显式看团优先
+                if (!raidHealer)
+                {
+                    int bestRank = 100;
+                    for (Healer const& h : healers)
+                    {
+                        if (h.player == tankHealer) continue;
+                        if (!raidHealer || h.raidRank < bestRank
+                            || (h.raidRank == bestRank
+                                && h.player->GetGUIDLow() < raidHealer->GetGUIDLow()))
+                        { raidHealer = h.player; bestRank = h.raidRank; }
+                    }
+                }
+                if (bot == tankHealer)
+                {
+                    // [2026-12-09 站长口径] 看t 跟随"怪物当前目标"：被最多怪盯着的坦克优先
+                    //   （`getAttackers()`），其次看血量（<80%），再按 leader/guid 稳定。
+                    //   反例：owner 名单里的 Zangos 满血 Idle，实际扛 18 只小怪的 Ceevea 没人管。
+                    std::vector<Player*> orderedTanks = tanks;
+                    std::stable_sort(orderedTanks.begin(), orderedTanks.end(), [](Player* a, Player* b)
+                    {
+                        size_t const aa = a->getAttackers().size(), ba = b->getAttackers().size();
+                        if (aa != ba) return aa > ba;
+                        bool const ap = a->GetHealthPercent() < 80.0f;
+                        bool const bp = b->GetHealthPercent() < 80.0f;
+                        return ap != bp ? ap : false;
+                    });
+                    return {1, orderedTanks.front()};
+                }
+                if (bot == raidHealer) return {2, nullptr};
+                return duty;   // 第三名及以后：auto，由执行器按血量/蓝量决定跟t还是看团
+            }
+        }
         Player* raid = nullptr;
         int rank = 100;
         bool const explicitRaid = std::any_of(healers.begin(), healers.end(),
@@ -16185,9 +16255,16 @@ namespace ai
         if (!PlayerbotAI::IsHeal(s.bot)) return;
         HealDuty const duty = HealDutyFor(s.bot, m, s.healing);
         if (duty.role == 3) return;
+        // [2026-12-09 站长口径] 看t 只盯自己坦克会漏掉"正在被怪打的另一个坦克"：
+        //   判据用**怪物目标**（`getAttackers()`）而不是 owner 名单：正在被怪盯的坦克、
+        //   或血量进救援线的坦克，对所有治疗者可见。
         if (duty.role == 1)
             patients.erase(std::remove_if(patients.begin(), patients.end(), [&](HealTgt const& h)
-                { return duty.tank ? h.u != duty.tank : !h.tank; }), patients.end());
+                {
+                    if (!duty.tank) return !h.tank;
+                    if (h.u == duty.tank) return false;
+                    return !(h.tank && (h.hpPct < 50.0f || (h.u && !h.u->getAttackers().empty())));
+                }), patients.end());
         // The buff is applied to the healer. Keep the next heal on a tank too,
         // even if another player's health drops between the two actions.
         if (ai && ai->HasAura("nature's swiftness", s.bot))

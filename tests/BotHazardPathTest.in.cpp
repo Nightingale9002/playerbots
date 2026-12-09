@@ -126,7 +126,7 @@ std::vector<hazard::Hazard> obstacles;
 std::vector<hazard::Hazard> RouteHazards(Player*){return obstacles;}
 struct PathOptions {
  std::function<bool(Movement::PointsArray const&)> admits;WorldObject* face=nullptr;char const** failure=nullptr;
- bool complete=true,backpedal=false,continueEscape=false;
+ bool complete=true,backpedal=false,continueEscape=false,playerMovement=false;
 };
 unsigned launches=0;
 unsigned stops=0;

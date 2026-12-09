@@ -161,6 +161,24 @@ void PacketHandlingHelper::AddPacket(const WorldPacket& packet)
     m_botPacketMutex.unlock();
 }
 
+// [2026-12-09 站长口径] FIXED-GEAR deferred 日志节流：同一 bot 同一原因 5 分钟一条（常开、无配置开关）。
+//   deferred 是"每 30 秒重试一次装备规划"的诊断，缺 spec profile 时会持续刷屏。
+namespace
+{
+    std::mutex s_fixedGearDeferredMutex;
+    std::map<uint32, std::pair<time_t, std::string>> s_fixedGearDeferredAt;
+    bool ShouldLogFixedGearDeferred(uint32 guid, std::string const& error)
+    {
+        std::lock_guard<std::mutex> lock(s_fixedGearDeferredMutex);
+        time_t const now = time(nullptr);
+        auto& entry = s_fixedGearDeferredAt[guid];
+        bool const same = entry.first && entry.second == error;
+        if (same && now - entry.first < 300) return false;
+        entry = std::make_pair(now, error);
+        return true;
+    }
+}
+
 PlayerbotAI::PlayerbotAI() : PlayerbotAIBase(), bot(NULL), aiObjectContext(NULL),
     currentEngine(NULL), chatHelper(this), chatFilter(this), accountId(0), security(NULL), master(NULL), currentState(BotState::BOT_STATE_NON_COMBAT), faceTargetUpdateDelay(0), jumpTime(0), fallAfterJump(false)
 {
@@ -555,7 +573,8 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
             // Actual transaction/data failures remain rate-limited; temporary
             // unsafe states above never consume the pending maintenance check.
             nextFixedGearCheck = now + 30;
-            if (!error.empty()) sLog.outError("[FIXED-GEAR] guid=%u deferred: %s",bot->GetGUIDLow(),error.c_str());
+            if (!error.empty() && ShouldLogFixedGearDeferred(bot->GetGUIDLow(), error))
+                sLog.outError("[FIXED-GEAR] guid=%u deferred: %s",bot->GetGUIDLow(),error.c_str());
         }
     }
 
@@ -2404,7 +2423,8 @@ void PlayerbotAI::UpdatePlayerPullFollow(bool cancel)
         tank = nullptr;
         tankGuid.Clear();
     }
-    float const followDistance = closeFollow ? GetRange("follow") : 25.0f;
+    // [2026-12-09 站长口径] 手动拉怪时其他人跟坦克：掉队阈值 30 码。
+    float const followDistance = closeFollow ? GetRange("follow") : 30.0f;
     bool const tooFar = tank && bot->GetDistance(tank) > followDistance;
     if (m_playerPullFollowTank != tankGuid || (tank && !tooFar))
         motion.StopOwnedBotMovement(MovementOwner::Follow);
@@ -2417,8 +2437,113 @@ void PlayerbotAI::UpdatePlayerPullFollow(bool cancel)
         && motion.GetCurrent()->GetCurrentTarget() == tank)
         return;
 
+    // 喝水/进食/绷带等正在进行的非近战施法不能拖住追队。
+    if (!bot->IsInCombat())
+        bot->InterruptNonMeleeSpells(false);
     MotionMaster::MovementScope scope(motion, MovementOwner::Follow, true);
     motion.MoveFollow(tank, followDistance, M_PI_F, true, sPlayerbotAIConfig.boostFollow);
+}
+
+void PlayerbotAI::UnstickForFollow()
+{
+    if (!bot || !bot->IsInWorld() || bot->IsBeingTeleported() || !bot->IsAlive())
+        return;
+    // summon 之所以能把卡住的 bot 救活，是传送后 core 重置了 bot 移动归属；
+    // follow 命令做同样的事，但**不清仇恨、不重置职责/策略**。
+    WakeForManualCommand();
+    auto& motion = *bot->GetMotionMaster();
+    motion.ResetBotMovement();
+    if (AiObjectContext* ctx = GetAiObjectContext())
+        if (auto* last = ctx->GetValue<LastMovement&>("last movement"))
+            last->Get().clear();
+    if (bot->hasUnitState(UNIT_STAT_CAN_NOT_MOVE | UNIT_STAT_LOST_CONTROL))
+        return;   // 恐惧/定身/昏迷属于原生控制，命令不越权解除
+    motion.Clear(false, true);
+    motion.MoveIdle();
+    bot->StopMoving();
+}
+
+void PlayerbotAI::StopCatchUpFollow()
+{
+    if (m_catchUpLeader.IsEmpty())
+        return;
+    ObjectGuid const leader = m_catchUpLeader;
+    m_catchUpLeader.Clear();
+    if (!bot || !bot->IsInWorld()) return;
+    auto& motion = *bot->GetMotionMaster();
+    if (motion.OwnsBotMovement(MovementOwner::Follow)
+        && motion.GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE
+        && motion.GetCurrent()->GetCurrentTarget()
+        && motion.GetCurrent()->GetCurrentTarget()->GetObjectGuid() == leader)
+        motion.StopOwnedBotMovement(MovementOwner::Follow);
+}
+
+bool PlayerbotAI::GroupPullInProgress()
+{
+    if (IsFollowingPlayerPull())
+        return true;
+    Group* group = bot ? bot->GetGroup() : nullptr;
+    if (!group)
+        return false;
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* member = ref->getSource();
+        if (!member || member == bot || member->isRealPlayer() || !member->IsAlive()
+            || !member->IsInWorld() || !member->IsInMap(bot))
+            continue;
+        PullStrategy* pull = PullStrategy::Get(member->GetPlayerbotAI());
+        if (pull && pull->HasAcceptedPlayerPull() && !pull->IsPlayerPullback())
+            return true;
+    }
+    return false;
+}
+
+void PlayerbotAI::UpdatePartyCatchUp()
+{
+    if (!bot || !bot->IsInWorld() || bot->IsBeingTeleported() || !bot->IsAlive() || IsRealPlayer())
+    {
+        StopCatchUpFollow();
+        return;
+    }
+    if (GroupPullInProgress())
+    {
+        StopCatchUpFollow();
+        UpdatePlayerPullFollow();
+        return;
+    }
+    Player* const leader = GetGroupMaster();
+    if (!leader || leader == bot || !leader->IsAlive() || !leader->IsInWorld() || !leader->IsInMap(bot)
+        || bot->IsInCombat())
+    {
+        StopCatchUpFollow();
+        return;
+    }
+    // [2026-12-09 站长口径] 平时跟团长：掉队超过 30 码就继续跟随（喝水等动作让位）。
+    constexpr float catchUpDistance = 30.0f;
+    if (bot->GetDistance(leader) <= catchUpDistance)
+    {
+        StopCatchUpFollow();
+        return;
+    }
+    if (!CanMove() || !CanMoveDuringFsmCast())
+    {
+        StopCatchUpFollow();
+        return;
+    }
+    auto& motion = *bot->GetMotionMaster();
+    if (!motion.CanChangeMovement())
+        return;
+    if (motion.OwnsBotMovement(MovementOwner::Follow)
+        && motion.GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE
+        && motion.GetCurrent()->GetCurrentTarget() == leader)
+    {
+        m_catchUpLeader = leader->GetObjectGuid();
+        return;
+    }
+    bot->InterruptNonMeleeSpells(false);
+    MotionMaster::MovementScope scope(motion, MovementOwner::Follow, true);
+    motion.MoveFollow(leader, catchUpDistance, M_PI_F, true, sPlayerbotAIConfig.boostFollow);
+    m_catchUpLeader = leader->GetObjectGuid();
 }
 
 void PlayerbotAI::ObservePacketEvents()
@@ -2509,12 +2634,14 @@ bool PlayerbotAI::PrepareDecision(uint32 elapsed, bool minimal)
     }
     if (dpsfsm::TickNonCombatRecovery(this))
     {
+        // [2026-12-09 站长口径] 喝水/进食时掉队超过 30 码：先跟上团长/坦克，再继续恢复。
+        UpdatePartyCatchUp();
         // Recovery must recheck resources/combat instead of sleeping for a full meal/path.
         SetAIInternalUpdateDelay(500);
         return false;
     }
-    if (!IsFollowingPlayerPull())
-        UpdatePlayerPullFollow();
+    // [2026-12-09 站长口径] 平时掉队 >30 码就跟团长；手动拉怪则跟坦克。
+    UpdatePartyCatchUp();
     CheckInstanceFollow();
 
     // Resolve the requester on this map thread; never retain a Player pointer

@@ -5,6 +5,8 @@
 #include "Movement/MoveSplineInit.h"
 #include "Movement/MoveSpline.h"
 #include "G3D/Vector3.h"
+#include <algorithm>
+#include <cmath>
 #include <vector>
 #include <functional>
 #include <optional>
@@ -97,20 +99,56 @@ namespace ai::botmove
         bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
         Movement::MoveSplineInit movement(*bot);
         movement.MovebyPath(path, options.origin, options.complete);
-        // Only a straight two-point leg can carry the direction protocol: a bent route
-        // would be quantized to eight directions and extrapolated between corrections.
-        bool const playerProtocol = options.playerMovement && path.size() == 2
-            && (options.orientation || options.face)
+        // A straight leg can carry the player direction protocol: the client then plays
+        // the same walk/run/strafe/backpedal animation a real player's client would.
+        // Bent routes stay on the monster spline, because direction packets quantize
+        // the polyline and extrapolate between the 100 ms corrections.
+        bool const straightLeg = [&]()
+        {
+            if (path.size() <= 2) return true;
+            float const ax = bot->GetPositionX(), ay = bot->GetPositionY();
+            float const dx = path.back().x - ax, dy = path.back().y - ay;
+            float const lengthSq = dx * dx + dy * dy;
+            if (lengthSq < 0.25f) return false;
+            for (size_t i = 1; i + 1 < path.size(); ++i)
+            {
+                float const px = path[i].x - ax, py = path[i].y - ay;
+                float const t = std::min(1.0f, std::max(0.0f, (px * dx + py * dy) / lengthSq));
+                float const ex = px - t * dx, ey = py - t * dy;
+                if (ex * ex + ey * ey > 0.25f) return false;         // more than half a yard off the line
+            }
+            return true;
+        }();
+        bool const playerProtocol = options.playerMovement && straightLeg
             && !bot->isRealPlayer()
             && !bot->GetTransport()
             && !bot->IsFlying() && !bot->IsLevitating() && !bot->IsHovering()
             && !bot->movespline->IsFalling();
+        float const dx = path.back().x - bot->GetPositionX();
+        float const dy = path.back().y - bot->GetPositionY();
+        float const moveAngle = std::atan2(dy, dx);
+        bool haveFacing = options.orientation.has_value();
+        float facingAngle = haveFacing ? *options.orientation : 0.0f;
+        if (!haveFacing && options.face)
+        {
+            facingAngle = bot->GetAngle(options.face);
+            haveFacing = true;
+        }
+        if (!haveFacing) facingAngle = moveAngle;
+        // The client derives its speed from the direction octant it picks, so a
+        // backward octant must run at MOVE_RUN_BACK or the 100 ms corrections pull
+        // the model every tick.
+        float constexpr kPi = 3.14159265358979323846f;
+        float const relative = std::remainder(moveAngle - facingAngle, 2.0f * kPi);
+        bool const backward = std::fabs(relative) >= 0.625f * kPi;
         if (playerProtocol)
-            movement.SetFacing(options.orientation ? *options.orientation : bot->GetAngle(options.face));
+            movement.SetFacing(facingAngle);
         else if (options.orientation) movement.SetFacing(*options.orientation);
         else if (options.face) movement.SetFacing(options.face);
         movement.SetWalk(false);
-        movement.SetVelocity(bot->GetSpeed(options.backpedal ? MOVE_RUN_BACK : MOVE_RUN));
+        movement.SetVelocity(bot->GetSpeed(playerProtocol
+            ? (backward ? MOVE_RUN_BACK : MOVE_RUN)
+            : (options.backpedal ? MOVE_RUN_BACK : MOVE_RUN)));
         if (playerProtocol) movement.SetPlayerMovement();
         else if (options.backpedal && options.face && !options.orientation) bot->SetFacingToObject(options.face);
         if (!movement.Launch()) return reject("spline-launch");

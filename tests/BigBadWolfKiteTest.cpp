@@ -134,6 +134,15 @@ namespace
         Check(kite::Inside(At(18.9f,11.9f)),"stage corner inside validated rectangle");
         Check(kite::OutsideDistance(At(19,12))==0,"box boundary has zero outside distance");
         Check(std::abs(kite::OutsideDistance(At(22,16))-5)<0.01f,"outside distance uses actual nearest stage box point");
+        // [2026-12-09 站长口径] 顺着轨道跑：从任意轨道点出发、任取 8 个连续点，
+        //   整段都必须留在舞台内（不再逐段寻路，所以路径正确性只取决于轨道本身）。
+        for (unsigned i=0; i<kite::TrackPoints; ++i)
+            for (int sign : {1,-1})
+            {
+                std::vector<Point> window;
+                for (int k=1; k<=8; ++k) window.push_back(kite::TrackPoint(int(i)+sign*k));
+                Check(Bounded(window),"8-point track window inside stage");
+            }
     }
 
     void Entry()

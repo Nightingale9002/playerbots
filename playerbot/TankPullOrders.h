@@ -49,6 +49,14 @@ namespace ai::tankorders
         static std::map<uint32, std::vector<Order>> orders;
         return orders;
     }
+    // [2026-12-09 站长口径] 每个坦克最近一次"到达开怪距离、开始施法"的坐标：
+    //   pull 不回原位，但后续 pullback 要回到这个开怪点，所以单独持久化。
+    struct PullOrigin { Rally point; uint32 map = 0, instance = 0, at = 0; };
+    inline std::map<std::pair<uint32, ObjectGuid>, PullOrigin>& Origins()
+    {
+        static std::map<std::pair<uint32, ObjectGuid>, PullOrigin> origins;
+        return origins;
+    }
     inline std::map<uint32, RallyState>& Rallies()
     {
         static std::map<uint32, RallyState> rallies;
@@ -110,6 +118,15 @@ namespace ai::tankorders
             if (rally->second.configured && !InContext(ObjectAccessor::FindPlayer(rally->second.requester),
                 rally->first, rally->second.map, rally->second.instance)) rally = Rallies().erase(rally);
             else ++rally;
+        // 开怪点只在该坦仍在本实例内、且不超过 20 分钟时保留。
+        for (auto origin = Origins().begin(); origin != Origins().end();)
+        {
+            Player* tank = ObjectAccessor::FindPlayer(origin->first.second);
+            if (!tank || !InContext(tank, origin->first.first, origin->second.map, origin->second.instance)
+                || WorldTimer::getMSTimeDiff(origin->second.at, WorldTimer::getMSTime()) > 20 * 60 * 1000)
+                origin = Origins().erase(origin);
+            else ++origin;
+        }
     }
 
     inline Rally Seed(Player* requester, float radius = 4)
@@ -206,9 +223,27 @@ namespace ai::tankorders
         //   并且集结点取**最新一次拉怪命令**的位置（不是第一个）：新订单的位置覆盖旧点，
         //   仍在回位路上的坦克在下次 Sync 时读到新点。显式配置的 rally（SetRally 写 configured=true）优先。
         //   自动集结点用 configured=false 存进 Rallies()，最后一个回位订单清掉时由 Prune() 一并删除。
-        // [2026-12-09 站长口径] 该"最新位置"改取**目标怪当时的位置**，不再用下令者/坦克自己的坐标。
-        Rally gather = Seed(mob, requester);
-        if (returnToRally)
+        // [2026-12-09 站长口径 v4] pull 与 pullback 区分：
+        //   * pull / push 只是开怪，**不回原位**（pull 保持原地，push 冲进怪堆），都不产生回位订单/集结点。
+        //   * pullback（回位命令）才回位，集结点 = 该坦最近一次"到达开怪距离开始施法"的位置
+        //     （MarkPullOrigin 在 OnPullStarted 记录；没有记录时退回它当前坐标）。
+        bool const pushOrder = (kind == "push");
+        bool const pullbackOrder = (kind == "pullback" || kind == "pullback go");
+        bool const returnOrder = returnToRally && pullbackOrder;
+        Rally gather{};
+        if (returnOrder)
+        {
+            PullOrigin const* origin = nullptr;
+            auto it = Origins().find({groupId, selected->GetObjectGuid()});
+            if (it != Origins().end() && it->second.map == bot->GetMapId()
+                && it->second.instance == bot->GetInstanceId()) origin = &it->second;
+            gather = origin ? origin->point : Seed(selected, 4);
+        }
+        else if (pushOrder)
+            gather = Seed(mob, requester);
+        else
+            gather = Seed(selected, 4);   // pull：占位值，不回位也不建集结点
+        if (returnOrder)
         {
             auto const existing = Rallies().find(groupId);
             bool const configured = existing != Rallies().end() && existing->second.configured
@@ -218,12 +253,45 @@ namespace ai::tankorders
                     requester->GetObjectGuid()};
         }
         orders.push_back({selected->GetObjectGuid(), requester->GetObjectGuid(), target, kind,
-            bot->GetMapId(), bot->GetInstanceId(), now, returnToRally, gather});
+            bot->GetMapId(), bot->GetInstanceId(), now, returnOrder, gather});
         auto const configured = Rallies().find(groupId);
         Rally const rally = configured != Rallies().end() && configured->second.configured
             && configured->second.map == bot->GetMapId() && configured->second.instance == bot->GetInstanceId()
             ? configured->second.point : orders.back().seed;
-        return {selected, true, returnToRally ? rally : Rally{}};
+        return {selected, true, returnOrder ? rally : Rally{}};
+    }
+
+    // [2026-12-09 站长口径 v3/v4] 开怪位置 = 坦克**到达开怪距离、真正开始施法那一刻**的坐标，不是下令位置。
+    //   PullStrategy::OnPullStarted() 调用：先持久化该坦的开怪点（供后续 pullback 使用），
+    //   再刷新它身上已有的回位订单 seed 与未配置的共享 rally（pull 本身不回位，所以通常没有回位订单）。
+    inline void MarkPullOrigin(Player* tank)
+    {
+        if (!tank || !tank->GetGroup() || !tank->IsInWorld() || !tank->FindMap()
+            || tank->IsBeingTeleported()) return;
+        uint32 const groupId = tank->GetGroup()->GetId();
+        std::lock_guard<std::mutex> lock(Mutex());
+        uint32 const now = WorldTimer::getMSTime();
+        Prune(now);
+        Rally const origin = Seed(tank, 4);
+        Origins()[{groupId, tank->GetObjectGuid()}] =
+            {origin, tank->GetMapId(), tank->GetInstanceId(), now};
+        auto orders = Orders().find(groupId);
+        if (orders == Orders().end()) return;
+        bool returning = false;
+        for (Order& order : orders->second)
+        {
+            if (order.owner != tank->GetObjectGuid() || !order.returnToRally || !SameMap(order, tank)) continue;
+            order.seed = origin;
+            returning = true;
+        }
+        if (!returning) return;
+        auto rally = Rallies().find(groupId);
+        if (rally == Rallies().end())
+            Rallies()[groupId] = {origin, tank->GetMapId(), tank->GetInstanceId(), false,
+                tank->GetObjectGuid()};
+        else if (!rally->second.configured && rally->second.map == tank->GetMapId()
+            && rally->second.instance == tank->GetInstanceId())
+            rally->second.point = origin;
     }
 
     inline Player* Owner(Player* bot, Unit* mob)

@@ -159,6 +159,7 @@ namespace
         uint32 instance = 0;
         uint32 spline = 0;
         uint32 attemptedAt = 0;
+        uint32 loggedAt = 0;
         int direction = 0;
     };
 
@@ -194,45 +195,21 @@ namespace
             motion.StopOwnedBotMovement(MovementOwner::Mechanic);
     }
 
-    Creature* FindKiteWolf(Player* bot)
+    Creature* FindKiteWolf(PlayerbotAI* ai, Player* bot)
     {
+        // 用 AI 的 "nearest npcs"（网格空间查询）找狼，不做全地图对象遍历。
+        if (!ai || !ai->GetAiObjectContext()) return nullptr;
+        std::list<ObjectGuid> guids = ai->GetAiObjectContext()
+            ->GetValue<std::list<ObjectGuid>>("nearest npcs")->Get();
         Creature* wolf = nullptr;
-        auto& store = bot->GetMap()->GetObjectsStore();
-        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+        for (ObjectGuid const& guid : guids)
         {
-            Creature* creature = it->second;
-            if (!creature || !creature->IsAlive() || !creature->IsInWorld() || !creature->IsInCombat()
-                || creature->GetEntry() != ai::bigbadwolfkite::WOLF_ENTRY) continue;
+            if (!guid.IsCreature() || guid.GetEntry() != ai::bigbadwolfkite::WOLF_ENTRY) continue;
+            Creature* creature = bot->GetMap()->GetCreature(guid);
+            if (!creature || !creature->IsAlive() || !creature->IsInWorld() || !creature->IsInCombat()) continue;
             if (!wolf || bot->GetDistance(creature) < bot->GetDistance(wolf)) wolf = creature;
         }
         return wolf;
-    }
-
-    bool AppendKiteSegment(Player* bot, G3D::Vector3 const& from, G3D::Vector3 const& to,
-        Movement::PointsArray& route, bool entering = false)
-    {
-        PathFinder finder(bot);
-        if (!finder.calculate(from, to)
-            || !finder.IsPathExecutable() || !finder.IsPathComplete()) return false;
-        auto const& path = finder.getPath();
-        if (path.size() < 2 || (path.front()-from).length() > 0.5f || (path.back()-to).length() > 0.5f)
-            return false;
-        (void)entering;
-        if (!ai::bigbadwolfkite::Inside({path.back().x,path.back().y,path.back().z})) return false;
-        if (!castavoid::SegmentSafe(bot, from, path.back())) return false;
-        if (route.empty()) route.push_back(from);
-        for (size_t i = 1; i < path.size(); ++i)
-        {
-            if ((route.back()-path[i]).squaredLength() > 0.0f) route.push_back(path[i]);
-        }
-        return true;
-    }
-
-    float KiteLength(Movement::PointsArray const& route)
-    {
-        float length = 0;
-        for (size_t i = 1; i < route.size(); ++i) length += (route[i]-route[i-1]).length();
-        return length;
     }
 }
 
@@ -248,7 +225,7 @@ bool ai::bigbadwolfkite::Tick(PlayerbotAI* ai)
     }
     // Native fear/root/stun owns control. Resume from its actual endpoint.
     if (bot->hasUnitState(UNIT_STAT_CAN_NOT_MOVE | UNIT_STAT_LOST_CONTROL)) return true;
-    Creature* wolf = FindKiteWolf(bot);
+    Creature* wolf = FindKiteWolf(ai, bot);
     if (!wolf)
     {
         ForgetWolfKite(bot);
@@ -276,74 +253,53 @@ bool ai::bigbadwolfkite::Tick(PlayerbotAI* ai)
         && WorldTimer::getMSTimeDiff(state.attemptedAt, now) < 250) return true;
 
     if (!bot->movespline->Finalized()) bot->UpdateSplinePosition();
-    G3D::Vector3 const origin(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
-    float const speed = bot->GetSpeed(MOVE_RUN);
-    Movement::PointsArray best;
-    Movement::PathOrigin bestOrigin = Movement::PathOrigin::Unverified;
-    float bestScore = -std::numeric_limits<float>::infinity();
-    int direction = samePull ? state.direction : 0;
-    // Find both directions in this tick instead of spending two failed ticks
-    // standing still before trying the other direction.
-    for (int sign : {1, -1})
+    // [2026-12-09 站长口径] 小红帽的路线就是绕着舞台的圆角矩形：**直接顺着轨道跑**。
+    //   不逐段寻路、不做落点/危险区准入 —— 现场每 tick 都算不出路线，被点名的人一步不动。
+    int const trackCount = int(TrackPoints);
+    Point const here{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+    int nearest = 0;
+    float nearestDist = std::numeric_limits<float>::max();
+    for (int i = 0; i < trackCount; ++i)
     {
-        if (direction && direction != sign) continue;
-        std::vector<Movement::PointsArray> legs(TrackPoints);
-        bool valid = true;
-        for (unsigned i = 0; i < TrackPoints; ++i)
-        {
-            Point const a = TrackPoint(int(i));
-            Point const b = TrackPoint(int(i)+sign);
-            G3D::Vector3 from(a.x,a.y,a.z), to(b.x,b.y,b.z);
-            bot->UpdateGroundPositionZ(from.x,from.y,from.z);
-            bot->UpdateGroundPositionZ(to.x,to.y,to.z);
-            if (!AppendKiteSegment(bot, from, to, legs[i])) { valid = false; break; }
-        }
-        if (!valid) continue;
-        for (unsigned entry = 0; entry < TrackPoints; ++entry)
-        {
-            Movement::PointsArray route;
-            Movement::PathOrigin routeOrigin = Movement::PathOrigin::Navmesh;
-            if (!AppendKiteSegment(bot, origin, legs[entry].front(), route, true)) continue;
-            float const entryLength = KiteLength(route);
-            float length = entryLength;
-            int index = int(entry);
-            bool joined = true;
-            // Cover the full twenty-second mark plus a two-second margin, independent of the
-            // wolf's changing position. No shortened emergency endpoint.
-            for (unsigned count = 0; length < speed*PlanSeconds && count < TrackPoints*4; ++count)
-            {
-                auto const& leg = legs[index];
-                // Do not turn the endpoint projection tolerance into a lateral
-                // shortcut when joining two independently calculated segments.
-                if (std::hypot(route.back().x-leg.front().x, route.back().y-leg.front().y) > 0.01f
-                    || !castavoid::SegmentSafe(bot, route.back(), leg[1]))
-                { joined = false; break; }
-                // A tolerated projection seam changes the next generated segment.
-                // Preserve raw-path collision admission for that assembled route.
-                if ((route.back()-leg.front()).squaredLength() > 0.0f)
-                    routeOrigin = Movement::PathOrigin::Unverified;
-                route.insert(route.end(), leg.begin()+1, leg.end());
-                length += KiteLength(leg);
-                index = (index+sign+int(TrackPoints)) % int(TrackPoints);
-            }
-            if (!joined) continue;
-            std::vector<Point> points;
-            for (auto const& p : route) points.push_back({p.x,p.y,p.z});
-            float const score = EntryScore(points, {wolf->GetPositionX(),wolf->GetPositionY(),wolf->GetPositionZ()}, speed, entryLength);
-            if (score > bestScore)
-            {
-                bestScore = score;
-                best = std::move(route);
-                bestOrigin = routeOrigin;
-                state.direction = sign;
-            }
-        }
+        float const d = Distance(here, TrackPoint(i));
+        if (d < nearestDist) { nearestDist = d; nearest = i; }
     }
-    if (best.empty())
+    Point const wolfPt{wolf->GetPositionX(), wolf->GetPositionY(), wolf->GetPositionZ()};
+    auto alongScore = [&](int step)
     {
-        sLog.outError("[WOLF-KITE] guid=%u wolf=%u reason=stage-route-blocked dist=%.2f",
-            guid, wolf->GetGUIDLow(), bot->GetDistance(wolf));
-        // Leave any still-running checked route intact while retrying.
+        float total = 0.0f;
+        for (int k = 1; k <= 6; ++k) total += Distance(TrackPoint(nearest + step * k), wolfPt);
+        return total;
+    };
+    int sign = samePull && state.direction ? state.direction : 0;
+    if (!sign) sign = alongScore(1) >= alongScore(-1) ? 1 : -1;
+    else if (alongScore(-sign) > alongScore(sign) + 6.0f) sign = -sign;
+    Movement::PointsArray path;
+    for (int k = 1; k <= 8; ++k)
+    {
+        Point const p = TrackPoint(nearest + sign * k);
+        G3D::Vector3 v(p.x, p.y, p.z);
+        bot->UpdateGroundPositionZ(v.x, v.y, v.z);
+        path.push_back(v);
+    }
+    bool const continuing = samePull && state.spline == bot->movespline->GetId()
+        && !bot->movespline->Finalized();
+    bot->InterruptNonMeleeSpells(false);
+    botmove::PathOptions options;
+    options.origin = Movement::PathOrigin::Unverified;
+    char const* failure = nullptr;
+    options.failure = &failure;
+    if (!botmove::ExecutePath(bot, path, options))
+    {
+        // One diagnostic line per second when the spline itself is refused.
+        uint32 const logAt = state.loggedAt;
+        if (!logAt || WorldTimer::getMSTimeDiff(logAt, now) >= 1000)
+        {
+            state.loggedAt = now ? now : 1;
+            sLog.outError("[WOLF-KITE] guid=%u wolf=%u reason=track-launch-failed gate=%s dist=%.2f bot=%.1f,%.1f,%.1f",
+                guid, wolf->GetGUIDLow(), failure ? failure : "unknown", bot->GetDistance(wolf),
+                bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+        }
         state.attemptedAt = now ? now : 1;
         state.wolf = wolf->GetObjectGuid();
         state.instance = bot->GetInstanceId();
@@ -352,23 +308,18 @@ bool ai::bigbadwolfkite::Tick(PlayerbotAI* ai)
         WolfKiteStates()[guid] = state;
         return true;
     }
-    bool const continuing = samePull && state.spline == bot->movespline->GetId()
-        && !bot->movespline->Finalized();
-    bot->InterruptNonMeleeSpells(false);
-    botmove::PathOptions options;
-    options.origin = bestOrigin;
-    if (!botmove::ExecutePath(bot, best, options)) return true;
     state.wolf = wolf->GetObjectGuid();
     state.instance = bot->GetInstanceId();
     state.spline = bot->movespline->GetId();
     state.attemptedAt = 0;
+    state.direction = sign;
     {
         std::lock_guard<std::mutex> lock(WolfKiteMutex());
         WolfKiteStates()[guid] = state;
     }
-    sLog.outError("[WOLF-KITE] guid=%u wolf=%u reason=%s dist=%.2f dir=%+d points=%u duration=%u",
+    sLog.outError("[WOLF-KITE] guid=%u wolf=%u reason=%s dist=%.2f dir=%+d from=%d points=%u duration=%u",
         guid, wolf->GetGUIDLow(), continuing ? "stage-renew" : "stage-run", bot->GetDistance(wolf),
-        state.direction, unsigned(best.size()), bot->movespline->Duration());
+        sign, nearest, unsigned(path.size()), bot->movespline->Duration());
     return true;
 }
 

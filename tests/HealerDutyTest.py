@@ -29,21 +29,23 @@ namespace healing=ai::healing;
 #include <vector>
 using uint32=uint32_t;
 enum {CLASS_SHAMAN=7,CLASS_PRIEST=5,CLASS_DRUID=11,CLASS_PALADIN=2};
-struct Unit {virtual ~Unit()=default;virtual bool IsPlayer(){return false;}};
+struct Unit {virtual ~Unit()=default;virtual bool IsPlayer(){return false;}
+ std::set<Unit*> attackers;std::set<Unit*> const& getAttackers()const{return attackers;}};
 struct Group;
 struct PlayerbotAI;
 struct Player:Unit {
- uint32 guid=0;int cls=0,battle=1;float mana=100;
+ uint32 guid=0;int cls=0,battle=1;float mana=100;float hp=100;
  bool healer=false,tank=false,alive=true,world=true,sameMap=true,charmed=false;Group* group=nullptr;
  bool IsPlayer() override{return true;}bool IsAlive(){return alive;}bool IsInWorld(){return world;}
  bool IsInMap(Player*){return sameMap;}bool HasCharmer(){return charmed;}
- uint32 GetGUIDLow(){return guid;}uint32 GetObjectGuid(){return guid;}float GetPowerPercent(){return mana;}
+ uint32 GetGUIDLow(){return guid;}uint32 GetObjectGuid(){return guid;}float GetPowerPercent(){return mana;}float GetHealthPercent(){return hp;}
  int getClass(){return cls;}Group* GetGroup(){return group;}PlayerbotAI* GetPlayerbotAI();
 };
 struct GroupReference {Player* player=nullptr;GroupReference* following=nullptr;
  Player* getSource(){return player;}GroupReference* next(){return following;}};
-struct Group {GroupReference* first=nullptr;uint32 leader=24;
- GroupReference* GetFirstMember(){return first;}bool IsLeader(uint32 guid){return leader==guid;}};
+struct Group {GroupReference* first=nullptr;uint32 leader=24;bool raid=false;uint32 count=5;
+ GroupReference* GetFirstMember(){return first;}bool IsLeader(uint32 guid){return leader==guid;}
+ bool IsRaidGroup()const{return raid;}uint32 GetMembersCount()const{return count;}};
 struct Spec {enum {Unknown,Holy};};
 struct BotMem {int role=0,spec=Spec::Unknown;float recover=20;};
 std::map<uint32,BotMem> memories;
@@ -150,6 +152,36 @@ int main(){
  check(primary(priest,main)&&primary(shaman,off)&&primary(druid,main),"all explicit primaries still get tank assignments");
  for(Player* p:{&priest,&shaman,&druid})Mem(p->guid)->role=0;
  check(!duty(main).tank,"non-healer allocation unchanged");
+ // [2026-12-09 站长口径] 10 人团：至少 1 看t + 1 看团，第三名自动调整；看t 蓝量低正常交接。
+ priest.mana=100;shaman.mana=100;druid.mana=100;
+ for(Player* p:{&priest,&shaman,&druid})Mem(p->guid)->recover=20;
+ main.hp=off.hp=100;
+ group.raid=true;group.count=10;
+ check(primary(priest,main),"10-man assigns exactly one tank healer (paladin-first then guid)");
+ // [2026-12-09 站长口径] 看t 跟随正在承伤的坦克：低血坦克优先，而不是 owner 名单里满血的那个。
+ off.hp=70;
+ check(primary(priest,off),"10-man tank healer follows the tank actually taking damage");
+ off.hp=100;
+ // [2026-12-09 站长口径] 归属看**怪物目标**：被怪盯着但满血的坦克也优先。
+ {
+  Unit mob;
+  off.attackers.insert(&mob);
+  check(primary(priest,off),"10-man tank healer follows the mobs' current target");
+  off.attackers.clear();
+ }
+ check(duty(shaman).role==2&&!duty(shaman).tank,"10-man assigns one raid healer");
+ check(duty(druid).role==0&&!duty(druid).tank,"10-man third healer auto-adjusts instead of a second tank slot");
+ priest.mana=10;
+ check(primary(shaman,main)||primary(druid,main),"10-man tank duty hands off to a full-mana healer");
+ priest.mana=100;
+ druid.cls=CLASS_PALADIN;
+ check(primary(druid,main),"10-man tank healer prefers paladin");
+ druid.cls=CLASS_DRUID;
+ Mem(42)->role=2;
+ check(primary(shaman,main)&&duty(priest).role==2&&duty(druid).role==0,
+    "explicit raid duty keeps exactly one 10-man tank healer and one auto healer");
+ Mem(42)->role=0;group.raid=false;group.count=5;
+ check(primary(priest,main)&&primary(druid,off),"5-man keeps the existing round-robin tank assignment");
  std::cout<<checks<<" healer duty and mana handoff checks passed\n";
 }
 '''

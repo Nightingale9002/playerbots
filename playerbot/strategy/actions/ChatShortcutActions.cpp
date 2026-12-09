@@ -40,6 +40,13 @@ bool FollowChatShortcutAction::Execute(Event& event)
     Player* requester = event.getOwner() ? event.getOwner() : GetMaster();
     if (!requester)
         return false;
+    // [2026-12-09 站长口径] 战斗中 / 手动拉怪进行中：follow 只清"卡死"状态，
+    //   保持当前职责与策略（坦克继续拉、治疗继续奶），**不把 bot 叫到发起人身边**。
+    if (bot->IsInCombat() || ai->GroupPullInProgress())
+    {
+        ai->UnstickForFollow();
+        return true;
+    }
     context->GetValue<GuidPosition>("summon follow target")->Reset();
     if (event.getOwner() && event.getOwner()->isRealPlayer())
     {
@@ -54,6 +61,9 @@ bool FollowChatShortcutAction::Execute(Event& event)
             tankorders::Cancel(bot);
         }
         ai->CancelPlayerPullFollow();
+        // [2026-12-09 站长口径] follow 命令顺带清掉"卡住"状态（等价 summon 的移动重置，
+        //   但不清仇恨、不改当前职责），之后照常把跟随目标/策略设好。
+        ai->UnstickForFollow();
     }
 
     // Only an explicit human group member may replace the group follow target.

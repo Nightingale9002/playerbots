@@ -479,8 +479,9 @@ namespace ai { namespace pullback
             options.backpedal = true;
         }
         // Straight legs use the player direction protocol (observers see strafe and
-        // backpedal); a bent carry keeps the complete monster spline.
-        options.playerMovement = points.size() == 2;
+        // backpedal); a bent carry keeps the complete monster spline. ExecutePath
+        // decides straightness because a navmesh route may carry collinear points.
+        options.playerMovement = true;
         return botmove::ExecutePath(tank, path, options);
     }
 

@@ -70,7 +70,11 @@ struct Player : WorldObject
     unsigned stateClears=0, faces=0;
     PlayerbotAI ai;
     float runSpeed=7.0f, backSpeed=4.5f;
+    float x=0.0f, y=0.0f, z=0.0f;
     Player(){motion.onClear=[this]{spline.finalized=true;};}
+    float GetPositionX() const { return x; }
+    float GetPositionY() const { return y; }
+    float GetPositionZ() const { return z; }
     PlayerbotAI* GetPlayerbotAI(){return &ai;}
     MotionMaster* GetMotionMaster() { return &motion; }
     void clearUnitState(unsigned) { ++stateClears; }
