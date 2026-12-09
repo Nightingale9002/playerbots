@@ -437,6 +437,7 @@ namespace pullback
     std::vector<Point> checkedRoute, checkedPrefix, facingPath;
     bool MoveAllowed(Player*, float, float, float, std::vector<Point>* = nullptr,
         bool = false, Unit* = nullptr, FailureDetails* = nullptr, bool* = nullptr);
+    bool AdmittedEncounterApproach(Player*, Unit*);
     // The production hazard engine is an explicit boundary stub. Production
     // MoveAllowed must still propagate a failed hazard gate and clear its output.
     bool LiveHazardRouteSafe(Player*, Movement::PointsArray const&, FailureDetails* failure = nullptr)
@@ -667,6 +668,11 @@ static void RideLifecycle()
     Expect(GauntletDamageHeld(&w.collector,&w.walkers[0]),"tank damage cannot dismount carrier en route");
     Expect(GauntletPermitsApproach(&w.healer,&w.walkers[1]),"mounted followers may cross scheduled first two packs");
     Expect(!GauntletPermitsApproach(&w.healer,&w.walkers[2]),"mounted followers cannot cross idle third pack");
+    Expect(pullback::AdmittedEncounterApproach(&w.healer,&w.walkers[1]),"scheduled opening pack is not an idle hazard");
+    Expect(!pullback::AdmittedEncounterApproach(&w.healer,&w.walkers[2]),"idle third pack stays an idle hazard");
+    w.walkers[1].cc=true;
+    Expect(!pullback::AdmittedEncounterApproach(&w.healer,&w.walkers[1]),"controlled scheduled pack is not admitted");
+    w.walkers[1].cc=false;
     w.healer.y=1420;
     Expect(w.Slot(&w.collector,225,1400,42),"carrier waits when rider drops behind");
     w.healer.y=1400;w.collector.combat=true;

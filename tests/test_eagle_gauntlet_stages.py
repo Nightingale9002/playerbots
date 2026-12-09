@@ -85,7 +85,14 @@ def main():
         'bool GauntletCasterSlot(', 'bool GauntletSlot('])
     obstacle_functions = '\n\n'.join(extract(safety, marker) for marker in [
         'float ObstacleDistance(', 'bool PermittedIdleHostile(',
-        'std::vector<Obstacle> LiveObstacles(', 'bool RouteSafe(', 'bool MoveAllowed('])
+        'std::vector<Obstacle> LiveObstacles(', 'bool RouteSafe(', 'bool MoveAllowed(',
+        'bool AdmittedEncounterApproach('])
+    # The idle-hazard layer must ask the same shared admission question as the
+    # route layer; a drift back to a local copy would silently re-block pulls.
+    hazards_text = (root / 'playerbot/strategy/values/HazardsValue.cpp').read_text(encoding='utf-8-sig')
+    hazards_text = hazards_text.replace('\r\n', '\n')
+    idle_hazard = extract(hazards_text, 'bool IdleMobHazard(')
+    assert 'AdmittedEncounterApproach(bot, unit)' in idle_hazard, 'idle hazards must reuse the shared admission'
     template = Path(__file__).with_name('EagleGauntletStagesTest.in.cpp').read_text(encoding='utf-8')
     generated = template.replace('// INSERT_GAUNTLET', constants + '\n' + functions)
     generated = generated.replace('std::vector<pullback::Point>* checkedPath, pullback::FailureDetails* failure)',

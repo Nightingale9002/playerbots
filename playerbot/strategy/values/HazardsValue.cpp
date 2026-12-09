@@ -494,6 +494,7 @@ namespace hazard
     {
         if (!unit || !unit->IsInWorld() || !unit->IsAlive() || unit->IsInCombat()
             || !ai::pullback::NeedsAggroClearance(unit)
+            || ai::pullback::AdmittedEncounterApproach(bot, unit)
             || unit == ai::pullback::AdmittedApproachTarget(bot))
             return false;
         out = Hazard();

@@ -95,6 +95,9 @@ namespace ai { namespace pullback
     // Passive, stationary, non-melee encounter objects are not proximity adds.
     // Their damaging spells/auras remain subject to the independent hazard layer.
     bool NeedsAggroClearance(Unit* unit);
+    // Shared by route obstacles and idle hazard circles. Only the current
+    // encounter's scheduled, attack-admitted and uncontrolled targets qualify.
+    bool AdmittedEncounterApproach(Player* bot, Unit* unit);
     // Reuse the shared tank-threat exemption for the current attack target.
     // This never admits another member of its spawn group.
     Unit* AdmittedApproachTarget(Player* bot);

@@ -182,8 +182,7 @@ namespace ai { namespace pullback
                         && PermittedIdleHostile(bot, unit)) continue;
                     // Only this stage's explicitly scheduled native pairs are
                     // intended pulls. Other idle enemies remain obstacles.
-                    if (gauntletAdvance && akilzon::GauntletPermitsApproach(bot, unit)
-                        && PermittedIdleHostile(bot, unit)) continue;
+                    if (gauntletAdvance && AdmittedEncounterApproach(bot, unit)) continue;
                     Obstacle obstacle;
                     obstacle.sourceGuid = unit->GetObjectGuid().GetRawValue();
                     obstacle.sourceEntry = unit->GetEntry();
@@ -215,6 +214,11 @@ namespace ai { namespace pullback
         }
 
 
+    }
+
+    bool AdmittedEncounterApproach(Player* bot, Unit* unit)
+    {
+        return akilzon::GauntletPermitsApproach(bot, unit) && PermittedIdleHostile(bot, unit);
     }
 
     bool NeedsAggroClearance(Unit* unit)
