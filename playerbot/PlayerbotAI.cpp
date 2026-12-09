@@ -8154,10 +8154,9 @@ bool PlayerbotAI::HasAuraToDispel(Unit* target, uint32 dispelType)
 			const SpellEntry* entry = aura->GetSpellProto();
 			uint32 spellId = entry->Id;
 
-			// [2026-12-09 站长口径] 灼烧土地（30129，Charred Earth 的地面 DoT）不驱散：
-			//   它是站在火里持续叠的 DoT，正确做法是走出去；驱散只会白白消耗 GCD 和蓝。
-			//   其它可驱散的魔法减速/控制仍照常处理。
-			if (spellId == 30129)
+			// [2026-12-10 站长口径] "不驱散"统一走 `DispelPolicy.h → IgnoreAuraSpells` 表：
+			//   灼烧土地（30129）这类地面 DoT 是走出去而不是驱散；以后同类只加表行。
+			if (dispelpolicy::IgnoredAuraSpell(spellId))
 				continue;
 
 			bool isPositiveSpell = IsPositiveSpell(spellId);
