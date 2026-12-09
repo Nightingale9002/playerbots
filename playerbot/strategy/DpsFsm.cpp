@@ -1771,6 +1771,9 @@ namespace
     //   假人场景只数自己这一轮声明的目标），不新造一套扫描。
     // 排序 = **绝对血量降序**（血最多的死得最慢 ⇒ 铺上去的 DoT 跳得最多），取前 `nearby_max`(8)。
     // ==========================================================================
+    // [2026-12-10 站长口径] 多目标(铺 DoT)专精清单 = **真正有 DoT 可铺的专精**：
+    //   暗牧、痛苦术、鸟德（月火/虫群）。元素萨"烈焰震击"不加入是对的，火法也没有可铺 DoT，
+    //   所以这里不再给它们扫 30 码（以前白扫一遍、`dotFull` 也算不出东西）。
     bool IsNearbySpec(Spec sp)
     {
         switch (sp)
@@ -1778,8 +1781,6 @@ namespace
             case Spec::Shadow:
             case Spec::Affliction:
             case Spec::Balance:
-            case Spec::Elemental:
-            case Spec::Fire:
                 return true;
             default:
                 return false;
@@ -1899,7 +1900,9 @@ namespace
                 if (!dotNames[i] || !SpellId(ai, s.bot, m, dotNames[i], false))
                     continue;                   // 没学会（天赋没点）⇒ 这个 DoT 不参与"满没满"
                 ++learned;
-                int const remain = TargetAuraRemain(ai, s.bot, m, dotNames[i], u, m->spec == Spec::Shadow);
+                // [2026-12-10 站长口径] DoT 只认**自己施放**的那一份：多术士/多暗牧同队时
+                //   别人的 DoT 不能让本 bot 以为已经挂上；能否叠加按各专精自己的表判断。
+                int const remain = TargetAuraRemain(ai, s.bot, m, dotNames[i], u, true);
                 e.dotRemain[i] = remain > 0 ? remain : 0;
                 if (remain > 0)
                     ++present;
@@ -9560,20 +9563,19 @@ namespace ai
         if (s.singleTargetOnly) return false;
         int const cap = int(TP(m, "multidot_max", 5.0));
         int const minTargets = int(TP(m, "multidot_min_targets", 2.0));
-        if (cap <= 1 || minTargets <= 1 || s.pack30 < minTargets || KargathSingleTarget(s.bot))
+        if (cap <= 1 || minTargets <= 1 || s.engaged30 < minTargets || KargathSingleTarget(s.bot))
             return false;
         if (s.nearby.empty())           // 没有列表（非多目标专精/视野里没敌人）⇒ 不做
             return false;
 
         int const refreshMs = int(TP(m, "refresh_dot", 3000.0));
+        // [2026-12-10 站长口径] 配额只限制"真正参与铺场的目标数"，被跳过的目标不占配额；
+        //   触发条件也改成**已进战**目标数（engaged30），不再用 30 码内全部敌对。
         int placed = 0;
-        int seen = 0;
         for (Snapshot::NearbyEnemy const& e : s.nearby)
         {
             if (placed >= cap)
                 break;
-            ++placed;
-            ++seen;
             if (s.target && e.guid == s.target->GetObjectGuid())
                 continue;               // 当前目标交给单体 DoT 表（那里有续期判据）
             if (!e.threatOpen)
@@ -9583,15 +9585,17 @@ namespace ai
             Unit* u = s.bot->GetMap() ? s.bot->GetMap()->GetUnit(e.guid) : nullptr;
             if (!u || !u->IsAlive())
                 continue;               // 列表是快照，目标可能已经死了/走了
-            if (TargetAuraRemain(ai, s.bot, m, "corruption", u) > refreshMs)
-                continue;               // 还早 ⇒ 不动（同一目标重复铺会顶掉上一颗）
+            // 腐蚀不能叠加：只认自己那一份，剩余还早就不重铺（重复铺会顶掉上一颗）。
+            if (TargetAuraRemain(ai, s.bot, m, "corruption", u, true) > refreshMs)
+                continue;
+            ++placed;
             if (TryCast(ai, m, s, "corruption", u))
             {
-                outCount = seen;
+                outCount = placed;
                 return true;
             }
         }
-        outCount = seen ? seen : 1;
+        outCount = placed ? placed : 1;
         return false;
     }
 
@@ -23315,13 +23319,7 @@ namespace ai
                 return (!s.moving && ground("volley"))
                     || (s.multiReady && TryCast(ai, m, s, "multi-shot", s.target));
             case CLASS_WARLOCK:
-                if (m->spec == Spec::Affliction && !akilzon::GauntletActive(s.bot))
-                {
-                    int multi = 1;
-                    bool const cast = WarlockMultiCorruption(ai, m, s, multi);
-                    m->wlMulti = multi;
-                    return cast;
-                }
+                // 多目标(铺腐蚀)由 TryMultiDotLayer() 负责；这里只做 AoE = 腐蚀之种。
                 return CastWarlockPackSeed(ai, m, s);
             case CLASS_WARRIOR:
                 if (AttackAction::WaitingForTankThreat(ai, s.bot, s.target)) return false;
@@ -23338,7 +23336,8 @@ namespace ai
             case CLASS_SHAMAN:
                 return !s.moving && TryCast(ai, m, s, "chain lightning", s.target);
             case CLASS_PRIEST:
-                return m->spec == Spec::Shadow && ShadowMultiDot(ai, m, s);
+                // 暗牧没有 AoE（多目标由 TryMultiDotLayer() 处理）。
+                return false;
             case CLASS_DRUID:
                 if (m->spec == Spec::Feral)
                     return s.bot->GetShapeshiftForm() == FORM_CAT && TryCast(ai, m, s, "swipe (cat)", s.target);
@@ -23347,6 +23346,17 @@ namespace ai
         }
     }
 
+    // [2026-12-10 站长口径] AoE 层只在**已进战**的目标里找一个"这一发 AoE 能打到 ≥3 只"的中心：
+    //   ① 一次 60 码扫描（不再给每个候选 BuildSnapshot —— 实测那是 scans=/avg_us 的主要来源）；
+    //   ② 半径按专精自己的 AoE 法术从 DBC 取（8~9.5 码是正常范围，不做放宽）；
+    //   ③ **腐蚀之种单独要求**：取"血量最高"的候选；其它专精取"命中最多"的中心（这才是 AoE 的通用要求）；
+    //   ④ 选定中心后才建一份 Snapshot 交给 TryRotationAoe()。
+    // [2026-12-10 站长口径] AoE 层只在**已进战**目标里找中心：
+    //   ① "3 只挤在 8~9.5 码圈里"是对的（大部分 AoE 半径就这么大），不放宽；
+    //   ② **腐蚀之种单独要求**按"血量最高"选中心；其它专精按"这一发能打到几只"选最密的中心
+    //      （以前统一按血量最高选中心，是错的）；
+    //   ③ 每个窗口最多探测 aoe_probe_max(6) 个候选，避免整体扫描每个候选各建一次快照；
+    //   ④ 选定中心后才建 Snapshot 交给 TryRotationAoe()。
     static bool TryThreatAllowedAoe(PlayerbotAI* ai, BotMem* m)
     {
         m->aoeLayerChecked = true;
@@ -23355,45 +23365,63 @@ namespace ai
             || !ai->HasStrategy("aoe", BotState::BOT_STATE_COMBAT)) return false;
         if (bot->IsNonMeleeSpellCasted(false, false, true) || bot->HasGCD(nullptr)
             || ai->SkillIssuedThisTick() || KargathSingleTarget(bot)) return false;
+        // 暗牧没有 AoE（多目标由 TryMultiDotLayer() 处理）。
+        if (bot->getClass() == CLASS_PRIEST && m->spec == Spec::Shadow) return false;
+
         std::vector<Unit*> candidates;
         CountHostilesNear(ai, bot, 60.0f, &candidates, true);
-        // Probe each center without changing victim/current target. A refused
-        // center must not become the next layer's single-target selection.
+        int const probeMax = int(TP(m, "aoe_probe_max", 6.0));
+        if (probeMax <= 0) return false;
         std::vector<Snapshot> areas;
         for (Unit* target : candidates)
         {
-            if (!PossibleAttackTargetsValue::AllowsDamageTarget(target, bot)) continue;
+            if (int(areas.size()) >= probeMax) break;
+            if (!target || !target->IsAlive() || !target->IsInMap(bot)
+                || !PossibleAttackTargetsValue::AllowsDamageTarget(target, bot)) continue;
             Snapshot s;
             BuildSnapshot(ai, m, s, target);
             s.aoeLayer = true;
             areas.push_back(std::move(s));
         }
-        std::stable_sort(areas.begin(), areas.end(), [](Snapshot const& a, Snapshot const& b)
+        if (areas.empty()) return false;
+
+        bool const seedSpec = bot->getClass() == CLASS_WARLOCK;
+        if (seedSpec)
         {
-            if (a.target->GetHealth() != b.target->GetHealth())
-                return a.target->GetHealth() > b.target->GetHealth();
-            if (a.aoe30 != b.aoe30) return a.aoe30 > b.aoe30;
-            return a.target->GetObjectGuid() < b.target->GetObjectGuid();
-        });
+            // 腐蚀之种单独要求：只按"血量最高"排序；被拒绝时依次试下一个中心。
+            std::stable_sort(areas.begin(), areas.end(), [](Snapshot const& a, Snapshot const& b)
+            {
+                if (a.target->GetHealth() != b.target->GetHealth())
+                    return a.target->GetHealth() > b.target->GetHealth();
+                return a.target->GetObjectGuid() < b.target->GetObjectGuid();
+            });
+        }
+        else
+        {
+            // 通用 AoE 要求：按"这一发能打到几只"排序（同分再按血量/guid 稳定）。
+            std::stable_sort(areas.begin(), areas.end(), [](Snapshot const& a, Snapshot const& b)
+            {
+                int const ah = std::max(a.aoe30, a.aoe10), bh = std::max(b.aoe30, b.aoe10);
+                if (ah != bh) return ah > bh;
+                if (a.target->GetHealth() != b.target->GetHealth())
+                    return a.target->GetHealth() > b.target->GetHealth();
+                return a.target->GetObjectGuid() < b.target->GetObjectGuid();
+            });
+        }
         for (Snapshot& s : areas)
         {
             if (TryEncounterAddAoe(ai, m, s)) return true;
             if (janalai::ActiveInstance(bot)) continue;
             Unit* focus = bot->GetVictim();
             if (bossburst::CuratorBurnPhase(bot, CuratorFocusTarget(bot))
-                || (focus && focus->GetMapId() == 532
-                    && focus->GetEntry() == 17248)) continue;
-            bool const multiDot = (m->spec == Spec::Affliction || m->spec == Spec::Shadow)
-                && s.pack30 >= (m->spec == Spec::Affliction
-                    ? int(TP(m, "multidot_min_targets", 2.0)) : 2);
-            if (!multiDot && AoeCount30(s, m) < AoEPack(m) && AoeCount10(s, m) < AoEPack(m)
-                && !(akilzon::GauntletActive(bot)
-                    && GauntletAoeCount(bot) >= size_t(AoEPack(m)))) continue;
+                || (focus && focus->GetMapId() == 532 && focus->GetEntry() == 17248)) continue;
+            bool const gauntlet = akilzon::GauntletActive(bot)
+                && GauntletAoeCount(bot) >= size_t(AoEPack(m));
+            if (!gauntlet && AoeCount30(s, m) < AoEPack(m) && AoeCount10(s, m) < AoEPack(m)) continue;
             if (TryRotationAoe(ai, m, s)) return true;
         }
         return false;
     }
-
 
     static Unit* SelectSingleDamageTarget(PlayerbotAI* ai, BotMem* m, bool encounterFocus,
         std::vector<Unit*> const* refused = nullptr)
@@ -25258,6 +25286,36 @@ namespace ai
 
     enum class DamageLayerResult { Deferred, Acted, Single, NoTarget };
 
+    // [2026-12-10 站长口径] 输出链：**AoE → 多目标(铺 DoT) → 单目标**，按当前已进战目标回落，
+    //   目标永远是"这一 tick 能打到的最大输出"。多目标只给真正做了消费者的专精：
+    //   痛苦术（腐蚀/虹吸/无常）与暗牧（痛/吸血鬼之触）；鸟德"还没来得及做"，先回落单目标。
+    static bool SpecHasMultiDot(BotMem* m)
+    {
+        return m->spec == Spec::Affliction || m->spec == Spec::Shadow;
+    }
+
+    static bool TryMultiDotLayer(PlayerbotAI* ai, BotMem* m)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || !bot->IsInCombat() || PlayerbotAI::IsHeal(bot) || PlayerbotAI::IsTank(bot)
+            || !SpecHasMultiDot(m) || KargathSingleTarget(bot)) return false;
+        if (bot->IsNonMeleeSpellCasted(false, false, true) || bot->HasGCD(nullptr)
+            || ai->SkillIssuedThisTick()) return false;
+        Snapshot s;
+        BuildSnapshot(ai, m, s);
+        // 触发条件看**已进战**目标数（engaged30），不是 30 码内全部敌对。
+        if (s.engaged30 < 2 || s.nearby.empty()) return false;
+        s.aoeLayer = true;
+        if (m->spec == Spec::Affliction)
+        {
+            int multi = 1;
+            bool const cast = WarlockMultiCorruption(ai, m, s, multi);
+            m->wlMulti = multi;
+            return cast;
+        }
+        return ShadowMultiDot(ai, m, s);
+    }
+
     static DamageLayerResult TryDamageLayers(PlayerbotAI* ai, BotMem* m, bool encounterFocus)
     {
         Player* bot = ai->GetBot();
@@ -25282,6 +25340,8 @@ namespace ai
             if (focus && focus->IsAlive() && focus->GetMapId() == 532
                 && (focus->GetEntry() == 15688 || nightbane::IsSummonedSkeleton(bot, focus))
                 && TryThreatAllowedAoe(ai, m)) return DamageLayerResult::Acted;
+            // 首领焦点下仍允许铺 DoT：AoE → 多目标 → 单目标 的同一回落链。
+            if (TryMultiDotLayer(ai, m)) return DamageLayerResult::Acted;
             return SelectSingleDamageLayer(ai, m, true)
                 ? DamageLayerResult::Single : DamageLayerResult::NoTarget;
         }
@@ -25289,7 +25349,9 @@ namespace ai
         // again at control, and let every refused layer fall through.
         if (TickControlLayer(ai, m))
             return DamageLayerResult::Acted;
+        // AoE → 多目标 → 单目标：前一层不满足就落到下一层，保证输出最大化。
         if (TryThreatAllowedAoe(ai, m)) return DamageLayerResult::Acted;
+        if (TryMultiDotLayer(ai, m)) return DamageLayerResult::Acted;
         return SelectSingleDamageLayer(ai, m, encounterFocus)
             ? DamageLayerResult::Single : DamageLayerResult::NoTarget;
     }

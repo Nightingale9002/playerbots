@@ -173,8 +173,11 @@ def main():
     admission = 'bool IsSpellRequireTarget(SpellEntry const* s){return s->requireTarget;}\n'
     admission += 'namespace ai::targetadmission {bool IsManualOpening(Player*,Unit*,SpellEntry const*,Unit*){return false;}\n' + primary + '\n}\n'
     admission += 'namespace ai::bossburst {bool AllowCast(Player* b,SpellEntry const* s,void*,Unit* t){return targetadmission::AllowsAoePrimary(b,s,t);}}\n'
-    layers = '\n'.join(take(source, fsm, marker) + (';' if 'enum class' in marker else '') for marker in [
-        '    static bool TryRotationAoe(', '    static bool TryThreatAllowedAoe(',
+    layer_geometry_stub = ('float AoeRadiusForSpec(Player*,BotMem*,bool,float f){return f;}\n'
+        'bool AoeUsesTargetCenter(PlayerbotAI*,Player*,BotMem*,bool){return false;}\n')
+
+    layers = layer_geometry_stub + '\n'.join(take(source, fsm, marker) + (';' if 'enum class' in marker else '') for marker in [
+        '    static bool TryRotationAoe(', '    static bool SpecHasMultiDot(', '    static bool TryMultiDotLayer(', '    static bool TryThreatAllowedAoe(',
         '    static Unit* SelectSingleDamageTarget(', '    static bool SelectSingleDamageLayer(',
         '    static bool TickCrowdControl(', '    static bool TickControlLayer(PlayerbotAI* ai, BotMem* m)\n    {',
         '    enum class DamageLayerResult', '    static DamageLayerResult TryDamageLayers('])

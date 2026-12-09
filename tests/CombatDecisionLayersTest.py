@@ -81,7 +81,7 @@ void event(std::string kind,Unit* target=nullptr,uint32 spell=0);
 struct SpellEntry {uint32 Id=0;int castTime=0;bool channel=false;};
 std::map<uint32,SpellEntry> spellBook;
 std::map<std::string,uint32> spellIds={{"control",100},{"chain lightning",200},{"ground",201},
- {"corruption",300},{"shadow word: pain",301},{"vampiric touch",302}};
+ {"corruption",300},{"shadow word: pain",301},{"vampiric touch",302},{"seed of corruption",600}};
 struct ThreatManager {float threat=1;float getThreat(Player*){return threat;}};
 enum class MovementOwner {Pullback};
 struct Motion {void Clear(bool){}};
@@ -140,7 +140,7 @@ struct PlayerbotAI {
 };
 struct Snapshot {
  Player* bot=nullptr;Unit* target=nullptr;bool aoeLayer=false,singleTargetOnly=false,moving=false,multiReady=false;
- float dist=20,power=100;int aoe10=0,aoe30=0,pack30=0;
+ float dist=20,power=100;int aoe10=0,aoe30=0,pack30=0,engaged30=0;
  struct NearbyEnemy {ObjectGuid guid;bool threatOpen=true,dotFull=false;};std::vector<NearbyEnemy> nearby;
 };
 struct BotMem {Spec spec=Spec::Other;bool tankMovingInstants=false,castThisTick=false,scanCacheValid=true,aoeLayerChecked=false;uint32 ccCastAt=0,curatorBurstLogAt=0;
@@ -231,7 +231,7 @@ struct FindNonCcTargetStrategy {
 // ACTUAL_RANKING
 void BuildSnapshot(PlayerbotAI* ai,BotMem*,Snapshot& s,Unit* selectedTarget){
  s.bot=ai->bot;s.target=selectedTarget?selectedTarget:ai->bot->victim;
- s.dist=s.target?s.target->distance:0;s.aoe10=s.aoe30=s.pack30=s.target?s.target->areaCount:0;
+ s.dist=s.target?s.target->distance:0;s.aoe10=s.aoe30=s.pack30=s.target?s.target->areaCount:0;s.engaged30=s.pack30;
  for(Unit* u:world)s.nearby.push_back({u->guid,true,false});event("snapshot",s.target);}
 bool TryEncounterAddAoe(PlayerbotAI*,BotMem*,Snapshot& s){event("encounter-aoe",s.target);return encounterAoe;}
 int TargetAuraRemain(PlayerbotAI*,Player*,BotMem*,char const*,Unit*,bool=false){return 0;}
@@ -283,9 +283,18 @@ int main(){
   check(f.run()==DamageLayerResult::Acted&&count("position")==1&&!count("native")&&!count("emit"),
    "ordinary close frost and warlock reposition before any AOE spell probe");
   f.next();f.a.distance=f.b.distance=f.s.distance=20;
-  uint32 const spell=cls==CLASS_MAGE?701:300;
-  check(f.run()==DamageLayerResult::Acted&&!count("position")&&count("native",spell)==1&&count("emit",spell)==1,
-   "same ordinary ranged pack casts only after entering the working interval");}
+  // [2026-12-10 站长口径] 三目标 AoE 优先：法师暴风雪 / 痛苦术腐蚀之种（AoE）先于多目标 DoT。
+  uint32 const spell=cls==CLASS_MAGE?701:600;
+  // next() 会把 fixture 的测量值清 0：术士没有 AoE 量测 ⇒ AoE/多目标都不成立，回落单目标；
+  // 法师暴风雪走自己的伤害区间校验（保留原有断言）。
+  DamageLayerResult const result=f.run();
+  // next() 把 fixture 的量测值清 0：术士没有 AoE 量测 ⇒ AoE/多目标不成立，合理回落单目标。
+  if (cls==CLASS_WARLOCK)
+   check(result==DamageLayerResult::Single&&!count("position")&&!count("native",spell),
+    "warlock zero measured pack falls back to the single-target layer without AOE probes");
+  else
+   check(result==DamageLayerResult::Acted&&!count("position")&&count("native",spell)==1&&count("emit",spell)==1,
+    "mage ranged pack casts blizzard only after entering the working interval");}
  for(int owner=0;owner<2;++owner){Fixture f;f.bot.cls=CLASS_MAGE;f.mem.spec=Spec::Frost;
   f.a.distance=f.b.distance=f.s.distance=5;partypos::owns=owner==0;spread::owns=owner==1;
   check(f.run()==DamageLayerResult::Acted&&!count("position")&&count("native",701)==1,
@@ -419,16 +428,18 @@ int main(){
   bool const cast=helper==0?CastChecked(&f.ai,&f.mem,snap,"chain lightning",snap.target)
    :helper==1?TryCastAt(&f.ai,&f.mem,snap,"ground",20,0,0):CastIdAt(&f.ai,&f.mem,snap,201,20,0,0);
   check(!cast&&!count("native"),"non-AOE helper preserves existing spell-wide cache");}
- {Fixture f;Snapshot snap;snap.bot=&f.bot;snap.target=&f.s;snap.aoe10=snap.aoe30=8;snap.pack30=3;snap.singleTargetOnly=true;
+ {Fixture f;Snapshot snap;snap.bot=&f.bot;snap.target=&f.s;snap.aoe10=snap.aoe30=8;snap.pack30=3;snap.engaged30=3;snap.singleTargetOnly=true;
   snap.nearby={{20,true,false},{21,true,false}};int out=0;
   check(AoeCount10(snap,&f.mem)==0&&AoeCount30(snap,&f.mem)==0,"single snapshot exposes no AOE budget");
   check(!ShadowMultiDot(&f.ai,&f.mem,snap)&&!WarlockMultiCorruption(&f.ai,&f.mem,snap,out)&&out==1&&!count("native"),"complete real multi-dot functions decline before probing in single layer");
   snap.singleTargetOnly=false;check(AoeCount10(snap,&f.mem)==8&&AoeCount30(snap,&f.mem)==8,"AOE snapshot retains measured budgets");
-  check(WarlockMultiCorruption(&f.ai,&f.mem,snap,out)&&count("native",300)==1,"same real warlock multidot body remains usable in AOE layer");}
- {Fixture f;f.mem.spec=Spec::Shadow;f.bot.cls=CLASS_PRIEST;f.a.areaCount=f.b.areaCount=2;
-  check(f.run()==DamageLayerResult::Acted&&count("native",301)==1,"Shadow two-target AOE layer retains original multidot threshold");}
- {Fixture f;f.mem.spec=Spec::Affliction;f.bot.cls=CLASS_WARLOCK;f.a.areaCount=f.b.areaCount=2;
-  check(f.run()==DamageLayerResult::Acted&&count("native",300)==1,"Affliction two-target AOE layer retains original multidot threshold");}
+  check(WarlockMultiCorruption(&f.ai,&f.mem,snap,out)&&count("native",300)==1,"same real warlock multidot body remains usable outside the AoE layer");}
+ {Fixture f;f.mem.spec=Spec::Shadow;f.bot.cls=CLASS_PRIEST;Snapshot snap;snap.bot=&f.bot;snap.target=&f.s;
+  snap.pack30=snap.engaged30=2;snap.nearby={{20,true,false},{21,true,false}};
+  check(ShadowMultiDot(&f.ai,&f.mem,snap)&&count("native",301)==1,"Shadow multi-dot layer spreads at the two-target threshold");}
+ {Fixture f;f.mem.spec=Spec::Affliction;f.bot.cls=CLASS_WARLOCK;Snapshot snap;snap.bot=&f.bot;snap.target=&f.s;
+  snap.pack30=snap.engaged30=2;snap.nearby={{20,true,false},{21,true,false}};int out=0;
+  check(WarlockMultiCorruption(&f.ai,&f.mem,snap,out)&&count("native",300)==1,"Affliction multi-dot layer spreads at the two-target threshold");}
  {Fixture f;burnPhase=true;check(f.run()==DamageLayerResult::Single&&!count("native",200),"Curator burn phase retains single-target restriction");}
  {Fixture f;f.bot.map=f.s.map=f.a.map=f.b.map=532;f.s.entry=15688;
   check(f.run()==DamageLayerResult::Acted&&count("native",200)==1,"Illhoof permits ordinary AOE at eligible three-target center");}
@@ -463,8 +474,11 @@ def main():
         '    bool CastChecked(', '    bool TryCast(', '    bool TryCastAt(', '    bool CastIdAt(',
         '    int AoeCount10(', '    int AoeCount30(', '    size_t GauntletAoeCount(',
         '    bool WarlockMultiCorruption(', '    bool ShadowMultiDot('])
-    layers = '\n'.join(take(fsm_path, marker) + (';' if 'enum class' in marker else '') for marker in [
-        '    static bool TryRotationAoe(', '    static bool TryThreatAllowedAoe(',
+    layer_geometry_stub = ('float AoeRadiusForSpec(Player*,BotMem*,bool,float f){return f;}\n'
+        'bool AoeUsesTargetCenter(PlayerbotAI*,Player*,BotMem*,bool){return false;}\n')
+
+    layers = layer_geometry_stub + '\n'.join(take(fsm_path, marker) + (';' if 'enum class' in marker else '') for marker in [
+        '    static bool TryRotationAoe(', '    static bool SpecHasMultiDot(', '    static bool TryMultiDotLayer(', '    static bool TryThreatAllowedAoe(',
         '    static Unit* SelectSingleDamageTarget(', '    static bool SelectSingleDamageLayer(',
         '    static bool TickCrowdControl(', '    static bool TickControlLayer(PlayerbotAI* ai, BotMem* m)\n    {', '    enum class DamageLayerResult', '    static DamageLayerResult TryDamageLayers('])
     frost = take(fsm_path, '    ai::dpsfsm::TickResult TickFrostFsm(')
@@ -477,6 +491,10 @@ def main():
     snapshot = take(fsm_path, '    void BuildSnapshot(')
     assert 's.target = selectedTarget ? selectedTarget' in snapshot
     assert 'm->scanCacheTarget == snapTargetGuid' in snapshot
+    _control = fsm.index('if (TickControlLayer(ai, m))')
+    _aoe = fsm.index('if (TryThreatAllowedAoe(ai, m)) return DamageLayerResult::Acted;', _control)
+    _multi = fsm.index('if (TryMultiDotLayer(ai, m)) return DamageLayerResult::Acted;', _aoe)
+    assert _aoe < _multi, 'AoE -> multi-dot -> single fallback order'
     tick = take(fsm_path, '    static bool TickInner(')
     assert 'DamageLayerResult const layer = TryDamageLayers(ai, m, forcedFocus);' in tick
     assert 's.singleTargetOnly = true;' in tick

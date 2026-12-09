@@ -147,8 +147,11 @@ def generate(module, source, policy):
         '    bool CastChecked(', '    bool TryCast(', '    bool TryCastAt(', '    bool CastIdAt(',
         '    int AoeCount10(', '    int AoeCount30(', '    size_t GauntletAoeCount(',
         '    bool WarlockMultiCorruption(', '    bool ShadowMultiDot('])
-    layers = '\n'.join(take(source, fsm, marker) + (';' if 'enum class' in marker else '') for marker in [
-        '    static bool TryEncounterAddAoe(', '    static bool TryRotationAoe(', '    static bool TryThreatAllowedAoe(',
+    layer_geometry_stub = ('float AoeRadiusForSpec(Player*,BotMem*,bool,float f){return f;}\n'
+        'bool AoeUsesTargetCenter(PlayerbotAI*,Player*,BotMem*,bool){return false;}\n')
+
+    layers = layer_geometry_stub + '\n'.join(take(source, fsm, marker) + (';' if 'enum class' in marker else '') for marker in [
+        '    static bool TryEncounterAddAoe(', '    static bool TryRotationAoe(', '    static bool SpecHasMultiDot(', '    static bool TryMultiDotLayer(', '    static bool TryThreatAllowedAoe(',
         '    static Unit* SelectSingleDamageTarget(', '    static bool SelectSingleDamageLayer(',
         '    static bool TickCrowdControl(', '    static bool TickControlLayer(PlayerbotAI* ai, BotMem* m)\n    {',
         '    enum class DamageLayerResult', '    static DamageLayerResult TryDamageLayers('])
