@@ -29,6 +29,7 @@
 #include "playerbot/CombatMovementState.h"
 #include "playerbot/TankCarryMovement.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
+#include "playerbot/strategy/DpsProfiles.h"
 #include "playerbot/strategy/generic/CombatStrategy.h"
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/ServerFacade.h"
@@ -1771,20 +1772,12 @@ namespace
     //   假人场景只数自己这一轮声明的目标），不新造一套扫描。
     // 排序 = **绝对血量降序**（血最多的死得最慢 ⇒ 铺上去的 DoT 跳得最多），取前 `nearby_max`(8)。
     // ==========================================================================
-    // [2026-12-10 站长口径] 多目标(铺 DoT)专精清单 = **真正有 DoT 可铺的专精**：
-    //   暗牧、痛苦术、鸟德（月火/虫群）。元素萨"烈焰震击"不加入是对的，火法也没有可铺 DoT，
-    //   所以这里不再给它们扫 30 码（以前白扫一遍、`dotFull` 也算不出东西）。
+    // [2026-12-10 站长口径] 多目标(铺 DoT)专精清单改为**专精档案表**（DpsProfiles.h）：
+    //   暗牧、痛苦术、鸟德（月火/虫群）。元素萨"烈焰震击"与火法不加入。
     bool IsNearbySpec(Spec sp)
     {
-        switch (sp)
-        {
-            case Spec::Shadow:
-            case Spec::Affliction:
-            case Spec::Balance:
-                return true;
-            default:
-                return false;
-        }
+        ai::dpsfsm::profiles::DotProfile const* p = ai::dpsfsm::profiles::DotProfileOf(sp);
+        return p && p->count > 0;
     }
 
     // 这个专精的"关键 DoT"（最多 3 个）；`dots` / `dotRemain` / `dotFull` 都按这份表算。
@@ -1792,27 +1785,12 @@ namespace
     {
         for (int i = 0; i < Snapshot::kNearbyDotMax; ++i)
             out[i] = nullptr;
-        switch (sp)
-        {
-            case Spec::Shadow:
-                out[0] = "shadow word: pain";
-                out[1] = "vampiric touch";
-                return 2;
-            case Spec::Affliction:
-                out[0] = "corruption";
-                out[1] = "siphon life";
-                out[2] = "unstable affliction";
-                return 3;
-            case Spec::Balance:
-                out[0] = "moonfire";
-                out[1] = "insect swarm";
-                return 2;
-            case Spec::Fire:
-                // 火法没有"能读到剩余时间"的 DoT（点燃不是 aura）⇒ 这张表只用来选 AoE 牌。
-                return 0;
-            default:
-                return 0;
-        }
+        ai::dpsfsm::profiles::DotProfile const* p = ai::dpsfsm::profiles::DotProfileOf(sp);
+        if (!p) return 0;
+        int n = 0;
+        for (int i = 0; i < p->count && i < Snapshot::kNearbyDotMax; ++i)
+            if (p->dots[i]) out[n++] = p->dots[i];
+        return n;
     }
 
     bool HasGroupTank(Player* bot)
@@ -2383,32 +2361,11 @@ namespace
     //   半径一律取 DBC `spellradius`；解析不到才回落到旧值（10/30）。
     char const* SpecAoeSpellName(Player* bot, BotMem* m, bool big)
     {
-        switch (bot->getClass())
-        {
-            case CLASS_MAGE:
-                if (m->spec == Spec::Arcane) return big ? "blizzard" : "arcane explosion";
-                if (m->spec == Spec::Fire)   return big ? "flamestrike" : "blast wave";
-                return big ? "blizzard" : "frost nova";
-            case CLASS_WARLOCK:
-                return big ? "seed of corruption" : "hellfire";
-            case CLASS_PRIEST:
-                return big ? "holy nova" : "holy nova";
-            case CLASS_DRUID:
-                if (m->spec == Spec::Feral) return "swipe";
-                return big ? "hurricane" : "hurricane";
-            case CLASS_SHAMAN:
-                return "chain lightning";
-            case CLASS_HUNTER:
-                return "volley";
-            case CLASS_WARRIOR:
-                return big ? "thunder clap" : "whirlwind";
-            case CLASS_ROGUE:
-                return "blade flurry";
-            case CLASS_PALADIN:
-                return "consecration";
-            default:
-                return nullptr;
-        }
+        // 档案表在 DpsProfiles.h；本函数只做查表（纯搬运，行为不变）。
+        ai::dpsfsm::profiles::AoeProfile const* p = ai::dpsfsm::profiles::AoeProfileOf(bot->getClass(), m->spec);
+        if (!p) return nullptr;
+        if (big) return p->bigSpell;
+        return p->smallSpell ? p->smallSpell : p->bigSpell;
     }
 
     float AoeRadiusForSpec(Player* bot, BotMem* m, bool big, float fallback)
