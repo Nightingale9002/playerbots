@@ -21,11 +21,16 @@ void pack(Fixture& f,unsigned n){
  f.bot.map=f.a.map=f.b.map=f.s.map=532;f.s.entry=15688;f.a.entry=f.b.entry=17267;
  f.s.x=22;f.a.areaCount=f.b.areaCount=f.s.areaCount=int(n);
  world={&f.s};if(n>=2)world.push_back(&f.a);if(n>=3)world.push_back(&f.b);
+ // 肥血包：价值模型要求"预计能跳 >=2 跳"，否则多目标会正确地拒绝铺 DoT。
+ f.s.health=f.a.health=f.b.health=100000;
 }
 int main(){
  // Spell identifiers here are fixture-only, not DBC assertions.
  spellIds["seed of corruption"]=600;spellIds["rain of fire"]=601;
  for(auto const& e:spellIds)spellBook[e.second]={e.second};
+ // fixture 事实：腐蚀 = 3 秒一跳 / 18 秒 / 每跳 60。
+ spellBook[300].duration=18000;spellBook[300].EffectApplyAuraName[0]=SPELL_AURA_PERIODIC_DAMAGE;
+ spellBook[300].EffectBasePoints[0]=60;spellBook[300].EffectAmplitude[0]=3000;
  {Fixture f;check(AoEPack(&f.mem)==3,"real ordinary AOE default is three");}
  {size_t count=0;auto rules=spread::CombatRules(count);bool found=false;
   for(size_t i=0;i<count;++i)if(rules[i].mapId==532&&rules[i].entry==15688)
@@ -146,12 +151,18 @@ def generate(module, source, policy):
     casts = '\n'.join(take(source, fsm, marker) for marker in [
         '    bool CastChecked(', '    bool TryCast(', '    bool TryCastAt(', '    bool CastIdAt(',
         '    int AoeCount10(', '    int AoeCount30(', '    size_t GauntletAoeCount(',
-        '    bool WarlockMultiCorruption(', '    bool ShadowMultiDot('])
+        '    static double DotTickDamage(', '    static int DotAmplitude(', '    static int DotTicks(',
+        '    static float PartyDamageRate(', '    static bool HasAnyCurseOn(',
+        '    static bool MultiDotSpread(', '    bool WarlockMultiCorruption(', '    bool ShadowMultiDot('])
     layer_geometry_stub = ('float AoeRadiusForSpec(Player*,BotMem*,bool,float f){return f;}\n'
         'bool AoeUsesTargetCenter(PlayerbotAI*,Player*,BotMem*,bool){return false;}\n')
 
     layers = layer_geometry_stub + '\n'.join(take(source, fsm, marker) + (';' if 'enum class' in marker else '') for marker in [
-        '    static bool TryEncounterAddAoe(', '    static bool TryRotationAoe(', '    static bool SpecHasMultiDot(', '    static bool TryMultiDotLayer(', '    static bool TryThreatAllowedAoe(',
+        '    static bool TryEncounterAddAoe(', '    static bool TryRotationAoe(', '    static bool SpecHasMultiDot(', '    static bool TryMultiDotLayer(',
+        '    static bool PrioritySingleFocus(',
+        '    static int SlowCoverage(', '    static uint32 RankOneSpellId(',
+        '    static bool TryUtilitySlow(',
+        '    static bool TryThreatAllowedAoe(',
         '    static Unit* SelectSingleDamageTarget(', '    static bool SelectSingleDamageLayer(',
         '    static bool TickCrowdControl(', '    static bool TickControlLayer(PlayerbotAI* ai, BotMem* m)\n    {',
         '    enum class DamageLayerResult', '    static DamageLayerResult TryDamageLayers('])

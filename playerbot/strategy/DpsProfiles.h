@@ -28,11 +28,17 @@ namespace ai
                 char const* smallSpell = nullptr;  // 次 AoE，可空
                 AoeCenter center = AoeCenter::Self;
                 int minTargets = 0;                // 0 = 用 AoEPack() 默认（3）
+                // [2026-12-10 站长口径] 法师 AoE 兜底 = **1 级暴风雪**：只做减速覆盖，
+                //   不算伤害阈值、不需要仇恨（admission 侧 `IsUtilityBlizzard()` 对非精英放行）。
+                char const* rankOneSpell = nullptr;
+                bool slowCoverage = false;          // 只有"没人铺减速"时才补这一发
             };
 
             struct DotProfile
             {
                 char const* dots[3] = {nullptr, nullptr, nullptr};
+                bool casterExclusive[3] = {true, true, true};  // 每个施法者只有一份（不能叠）
+                bool curseSlot[3] = {false, false, false};     // 占诅咒槽（全团同槽唯一）
                 int count = 0;
                 int maxTargets = 0;   // 0 = 用 TP(m, "multidot_max")
                 int minEngaged = 0;   // 0 = 用 TP(m, "multidot_min_targets")
@@ -41,18 +47,18 @@ namespace ai
             // (职业, 专精) → AoE 档案；没有 AoE 能力的专精返回 nullptr。
             inline AoeProfile const* AoeProfileOf(uint8 cls, Spec spec)
             {
-                static AoeProfile const mageArcane{"blizzard", "arcane explosion", AoeCenter::Target, 0};
-                static AoeProfile const mageFire{"flamestrike", "blast wave", AoeCenter::Target, 0};
-                static AoeProfile const mageFrost{"blizzard", "frost nova", AoeCenter::Target, 0};
-                static AoeProfile const warlock{"seed of corruption", "hellfire", AoeCenter::Target, 0};
-                static AoeProfile const priest{"holy nova", "holy nova", AoeCenter::Self, 0};
-                static AoeProfile const druidFeral{"swipe", "swipe", AoeCenter::Self, 0};
-                static AoeProfile const druidCaster{"hurricane", "hurricane", AoeCenter::Target, 0};
-                static AoeProfile const shaman{"chain lightning", "chain lightning", AoeCenter::Self, 0};
-                static AoeProfile const hunter{"volley", "volley", AoeCenter::Target, 0};
-                static AoeProfile const warrior{"thunder clap", "whirlwind", AoeCenter::Self, 0};
-                static AoeProfile const rogue{"blade flurry", "blade flurry", AoeCenter::Self, 0};
-                static AoeProfile const paladin{"consecration", "consecration", AoeCenter::Self, 0};
+                static AoeProfile const mageArcane{"blizzard", "arcane explosion", AoeCenter::Target, 0, "blizzard", true};
+                static AoeProfile const mageFire{"flamestrike", "blast wave", AoeCenter::Target, 0, "blizzard", true};
+                static AoeProfile const mageFrost{"blizzard", "frost nova", AoeCenter::Target, 0, "blizzard", true};
+                static AoeProfile const warlock{"seed of corruption", "hellfire", AoeCenter::Target, 0, nullptr, false};
+                static AoeProfile const priest{"holy nova", "holy nova", AoeCenter::Self, 0, nullptr, false};
+                static AoeProfile const druidFeral{"swipe", "swipe", AoeCenter::Self, 0, nullptr, false};
+                static AoeProfile const druidCaster{"hurricane", "hurricane", AoeCenter::Target, 0, nullptr, false};
+                static AoeProfile const shaman{"chain lightning", "chain lightning", AoeCenter::Self, 0, nullptr, false};
+                static AoeProfile const hunter{"volley", "volley", AoeCenter::Target, 0, nullptr, false};
+                static AoeProfile const warrior{"thunder clap", "whirlwind", AoeCenter::Self, 0, nullptr, false};
+                static AoeProfile const rogue{"blade flurry", "blade flurry", AoeCenter::Self, 0, nullptr, false};
+                static AoeProfile const paladin{"consecration", "consecration", AoeCenter::Self, 0, nullptr, false};
                 switch (cls)
                 {
                     case CLASS_MAGE:
@@ -73,15 +79,23 @@ namespace ai
 
             // 专精 → 可铺 DoT 列表；没有可铺 DoT 的专精返回 nullptr。
             //   元素萨（烈焰震击）与火法按站长口径不加入。
+            //   [2026-12-10 站长口径] 毁灭术与痛苦术技能相同 ⇒ 同一套多目标覆盖，只是列表按
+            //     "瞬发优先"排：腐蚀 → 痛苦诅咒（诅咒槽唯一）→ 献祭（读条，最后）。
             inline DotProfile const* DotProfileOf(Spec spec)
             {
-                static DotProfile const shadow{{"shadow word: pain", "vampiric touch", nullptr}, 2, 0, 0};
-                static DotProfile const affliction{{"corruption", "siphon life", "unstable affliction"}, 3, 0, 0};
-                static DotProfile const balance{{"moonfire", "insect swarm", nullptr}, 2, 0, 0};
+                static DotProfile const shadow{{"shadow word: pain", "vampiric touch", nullptr},
+                    {true, true, true}, {false, false, false}, 2, 0, 0};
+                static DotProfile const affliction{{"corruption", "siphon life", "unstable affliction"},
+                    {true, true, true}, {false, false, false}, 3, 0, 0};
+                static DotProfile const destruction{{"corruption", "curse of agony", "immolate"},
+                    {true, true, true}, {false, true, false}, 3, 0, 0};
+                static DotProfile const balance{{"moonfire", "insect swarm", nullptr},
+                    {true, true, true}, {false, false, false}, 2, 0, 0};
                 switch (spec)
                 {
                     case Spec::Shadow: return &shadow;
                     case Spec::Affliction: return &affliction;
+                    case Spec::Destruction: return &destruction;
                     case Spec::Balance: return &balance;
                     default: return nullptr;
                 }

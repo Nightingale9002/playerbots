@@ -61,7 +61,7 @@ FIXTURE = r'''
 #include <vector>
 #include "playerbot/TargetRulePolicy.h"
 namespace targetpolicy=ai::targetpolicy;
-using uint8=uint8_t;using uint32=uint32_t;using ObjectGuid=unsigned;
+using uint8=uint8_t;using uint32=uint32_t;using int32=int32_t;using uint64=uint64_t;using ObjectGuid=unsigned;
 constexpr uint8 EFFECT_MASK_ALL=(1<<0)|(1<<1)|(1<<2);
 enum {CLASS_WARRIOR=1,CLASS_PALADIN=2,CLASS_HUNTER=3,CLASS_ROGUE=4,CLASS_PRIEST=5,
  CLASS_SHAMAN=7,CLASS_MAGE=8,CLASS_WARLOCK=9,CLASS_DRUID=11,FORM_CAT=1,
@@ -71,17 +71,30 @@ enum SpellCastResult {SPELL_CAST_OK,SPELL_FAILED_DONT_REPORT,SPELL_FAILED_TARGET
  SPELL_FAILED_TARGET_ENEMY,SPELL_FAILED_NO_POWER,SPELL_FAILED_OUT_OF_RANGE,
  SPELL_FAILED_LINE_OF_SIGHT,SPELL_FAILED_NOT_READY,SPELL_FAILED_IMMUNE,SPELL_FAILED_BAD_TARGETS,
  SPELL_FAILED_CASTER_AURASTATE};
-enum class Spec {Other,Fire,Frost,Affliction,Shadow,Feral,Balance};
+enum class Spec {Other,Fire,Frost,Affliction,Demonology,Destruction,Shadow,Feral,Balance};
 enum class TickResult {Decline,Acted};
 namespace BotState {constexpr int BOT_STATE_COMBAT=1;}
 struct Unit;struct Player;struct PlayerbotAI;struct BotMem;struct Snapshot;
 struct Event {std::string kind;ObjectGuid target;uint32 spell;};
 std::vector<Event> events;
 void event(std::string kind,Unit* target=nullptr,uint32 spell=0);
-struct SpellEntry {uint32 Id=0;int castTime=0;bool channel=false;};
+constexpr int MAX_EFFECT_INDEX=3;
+constexpr int SPELL_AURA_PERIODIC_DAMAGE=3;
+constexpr int SPELL_AURA_MOD_DECREASE_SPEED=33;
+struct SpellEntry {uint32 Id=0;int castTime=0;bool channel=false;
+ uint32 EffectApplyAuraName[MAX_EFFECT_INDEX]={0,0,0};
+ int32 EffectBasePoints[MAX_EFFECT_INDEX]={0,0,0};
+ uint32 EffectDieSides[MAX_EFFECT_INDEX]={1,1,1};
+ uint32 EffectAmplitude[MAX_EFFECT_INDEX]={0,0,0};
+ uint32 duration=0;};
 std::map<uint32,SpellEntry> spellBook;
 std::map<std::string,uint32> spellIds={{"control",100},{"chain lightning",200},{"ground",201},
  {"corruption",300},{"shadow word: pain",301},{"vampiric touch",302},{"seed of corruption",600}};
+static int32 GetSpellDuration(SpellEntry const* sp){return sp?int32(sp->duration):0;}
+static int32 GetSpellCastTime(SpellEntry const* sp,void*){return sp?sp->castTime:0;}
+struct GroupReference {Player* member=nullptr;GroupReference* following=nullptr;
+ Player* getSource(){return member;}GroupReference* next(){return following;}};
+struct Group {GroupReference* first=nullptr;GroupReference* GetFirstMember(){return first;}};
 struct ThreatManager {float threat=1;float getThreat(Player*){return threat;}};
 enum class MovementOwner {Pullback};
 struct Motion {void Clear(bool){}};
@@ -98,7 +111,7 @@ struct Unit {
  bool IsPlayer(){return false;}uint32 GetMapId(){return map;}uint32 GetEntry(){return entry;}
  float GetHealth(){return health;}float GetDistance(Unit* u,bool=true,int mode=0){return mode==DIST_CALC_NONE?u->distance*u->distance:distance;}
  float GetPositionX(){return x;}float GetPositionY(){return 0;}float GetPositionZ(){return 0;}
- bool IsCrowdControlled(){return cc;}bool HasBreakableByDamageCrowdControlAura(){return breakable;}
+ bool HasAuraType(int){return false;}bool IsCrowdControlled(){return cc;}bool HasBreakableByDamageCrowdControlAura(){return breakable;}
  ThreatManager& getThreatManager(){return threat;}char const* GetName(){return "fixture";}
 };
 struct Creature:Unit {bool elite=true;bool IsElite(){return elite;}};
@@ -106,7 +119,8 @@ void event(std::string kind,Unit* target,uint32 spell){events.push_back({kind,ta
 struct Map {std::map<ObjectGuid,Unit*> units;Unit* GetUnit(ObjectGuid id){return units.count(id)?units.at(id):nullptr;}}worldMap;
 struct Player:Unit {
  Unit* victim=nullptr;ObjectGuid selected=0;bool moving=false,facing=false,combat=true,busy=false,gcd=false,tank=false,heal=false;
- int cls=CLASS_SHAMAN;bool attackOkay=true;Motion motion;
+ int cls=CLASS_SHAMAN;bool attackOkay=true;Motion motion;Group* group=nullptr;uint64 botDamageDealt=0;
+ Group* GetGroup(){return group;}bool IsAlive(){return alive;}bool IsInMap(Unit*){return true;}
  Unit* GetVictim(){return victim;}bool IsInCombat(){return combat;}
  bool IsNonMeleeSpellCasted(bool,bool=false,bool=false){return busy;}bool HasGCD(SpellEntry const*){return gcd;}
  bool CanAttack(Unit* u){return u->attackable;}int getClass(){return cls;}int GetShapeshiftForm(){return FORM_CAT;}
@@ -124,6 +138,27 @@ struct Context {std::map<std::string,std::any> values;
 template<class T>void AiSetValue(Context* context,char const* key,T value){context->GetValue<T>(key)->value=value;}
 std::vector<Unit*> world;
 Unit* groundTarget(float x){for(auto u:world)if(u->x==x)return u;return nullptr;}
+namespace ai { namespace dpsfsm { namespace profiles {
+enum class AoeCenter:uint8{Self=0,Target=1};
+struct AoeProfile{char const* bigSpell;char const* smallSpell;AoeCenter center;int minTargets;char const* rankOneSpell;bool slowCoverage;};
+struct DotProfile{char const* dots[3];bool casterExclusive[3];bool curseSlot[3];int count;int maxTargets;int minEngaged;};
+inline AoeProfile const* AoeProfileOf(uint8 cls,Spec spec)
+{
+ static AoeProfile const mage{"blizzard","frost nova",AoeCenter::Target,0,"blizzard",true};
+ static AoeProfile const other{"blizzard","frost nova",AoeCenter::Target,0,"blizzard",true};
+ return cls==CLASS_MAGE?&mage:&other;
+}
+inline DotProfile const* DotProfileOf(Spec spec)
+{
+ static DotProfile const affliction{{"corruption","siphon life","unstable affliction"},{true,true,true},{false,false,false},3,0,0};
+ static DotProfile const destruction{{"corruption","curse of agony","immolate"},{true,true,true},{false,true,false},3,0,0};
+ static DotProfile const shadow{{"shadow word: pain","vampiric touch",nullptr},{true,true,true},{false,false,false},2,0,0};
+ if(spec==Spec::Affliction)return &affliction;
+ if(spec==Spec::Destruction)return &destruction;
+ if(spec==Spec::Shadow)return &shadow;
+ return nullptr;
+}
+}}}
 struct PlayerbotAI {
  Player* bot;Context context;bool issued=false,aoe=true;PlayerbotAI(Player* b):bot(b){}
  Player* GetBot(){return bot;}Context* GetAiObjectContext(){return &context;}
@@ -143,7 +178,8 @@ struct Snapshot {
  float dist=20,power=100;int aoe10=0,aoe30=0,pack30=0,engaged30=0;
  struct NearbyEnemy {ObjectGuid guid;bool threatOpen=true,dotFull=false;};std::vector<NearbyEnemy> nearby;
 };
-struct BotMem {Spec spec=Spec::Other;bool tankMovingInstants=false,castThisTick=false,scanCacheValid=true,aoeLayerChecked=false;uint32 ccCastAt=0,curatorBurstLogAt=0;
+struct BotMem {Spec spec=Spec::Other;bool tankMovingInstants=false,castThisTick=false,scanCacheValid=true,aoeLayerChecked=false;uint32 ccCastAt=0,curatorBurstLogAt=0;ObjectGuid priorityFocus=0;
+ uint32 dmgRateAt=0;uint64 dmgRateTotal=0;float partyDps=0;
  std::set<ObjectGuid> ccTargets;
  int castCount=0,lastCastId=0,tankThreatSequence=0,wlMulti=0;std::map<uint32,time_t>failUntil,lastOk;};
 uint32 nowMs=1000;
@@ -277,6 +313,9 @@ struct Fixture {
 int main(){
  spellIds["blizzard"]=701;
  for(auto const& e:spellIds)spellBook[e.second]={e.second};
+ // fixture 事实：腐蚀是 3 秒一跳、持续 18 秒的 DoT（价值模型需要 duration/amplitude/每跳伤害）。
+ spellBook[300].duration=18000;spellBook[300].EffectApplyAuraName[0]=SPELL_AURA_PERIODIC_DAMAGE;
+ spellBook[300].EffectBasePoints[0]=60;spellBook[300].EffectAmplitude[0]=3000;
  for(int cls:{CLASS_MAGE,CLASS_WARLOCK}){Fixture f;f.bot.cls=cls;
   f.mem.spec=cls==CLASS_MAGE?Spec::Frost:Spec::Affliction;
   f.a.distance=f.b.distance=f.s.distance=5;
@@ -428,8 +467,8 @@ int main(){
   bool const cast=helper==0?CastChecked(&f.ai,&f.mem,snap,"chain lightning",snap.target)
    :helper==1?TryCastAt(&f.ai,&f.mem,snap,"ground",20,0,0):CastIdAt(&f.ai,&f.mem,snap,201,20,0,0);
   check(!cast&&!count("native"),"non-AOE helper preserves existing spell-wide cache");}
- {Fixture f;Snapshot snap;snap.bot=&f.bot;snap.target=&f.s;snap.aoe10=snap.aoe30=8;snap.pack30=3;snap.engaged30=3;snap.singleTargetOnly=true;
-  snap.nearby={{20,true,false},{21,true,false}};int out=0;
+ {Fixture f;f.mem.spec=Spec::Affliction;f.bot.cls=CLASS_WARLOCK;Snapshot snap;snap.bot=&f.bot;snap.target=&f.s;snap.aoe10=snap.aoe30=8;snap.pack30=3;snap.engaged30=3;snap.singleTargetOnly=true;
+  snap.nearby={{20,true,false},{21,true,false}};int out=0;f.a.health=f.b.health=100000;
   check(AoeCount10(snap,&f.mem)==0&&AoeCount30(snap,&f.mem)==0,"single snapshot exposes no AOE budget");
   check(!ShadowMultiDot(&f.ai,&f.mem,snap)&&!WarlockMultiCorruption(&f.ai,&f.mem,snap,out)&&out==1&&!count("native"),"complete real multi-dot functions decline before probing in single layer");
   snap.singleTargetOnly=false;check(AoeCount10(snap,&f.mem)==8&&AoeCount30(snap,&f.mem)==8,"AOE snapshot retains measured budgets");
@@ -439,6 +478,7 @@ int main(){
   check(ShadowMultiDot(&f.ai,&f.mem,snap)&&count("native",301)==1,"Shadow multi-dot layer spreads at the two-target threshold");}
  {Fixture f;f.mem.spec=Spec::Affliction;f.bot.cls=CLASS_WARLOCK;Snapshot snap;snap.bot=&f.bot;snap.target=&f.s;
   snap.pack30=snap.engaged30=2;snap.nearby={{20,true,false},{21,true,false}};int out=0;
+  f.a.health=f.b.health=100000;   // 肥血包：按价值模型能跳满 >=2 跳
   check(WarlockMultiCorruption(&f.ai,&f.mem,snap,out)&&count("native",300)==1,"Affliction multi-dot layer spreads at the two-target threshold");}
  {Fixture f;burnPhase=true;check(f.run()==DamageLayerResult::Single&&!count("native",200),"Curator burn phase retains single-target restriction");}
  {Fixture f;f.bot.map=f.s.map=f.a.map=f.b.map=532;f.s.entry=15688;
@@ -473,12 +513,18 @@ def main():
     casts = '\n'.join(take(fsm_path, marker) for marker in [
         '    bool CastChecked(', '    bool TryCast(', '    bool TryCastAt(', '    bool CastIdAt(',
         '    int AoeCount10(', '    int AoeCount30(', '    size_t GauntletAoeCount(',
-        '    bool WarlockMultiCorruption(', '    bool ShadowMultiDot('])
+        '    static double DotTickDamage(', '    static int DotAmplitude(', '    static int DotTicks(',
+        '    static float PartyDamageRate(', '    static bool HasAnyCurseOn(',
+        '    static bool MultiDotSpread(', '    bool WarlockMultiCorruption(', '    bool ShadowMultiDot('])
     layer_geometry_stub = ('float AoeRadiusForSpec(Player*,BotMem*,bool,float f){return f;}\n'
         'bool AoeUsesTargetCenter(PlayerbotAI*,Player*,BotMem*,bool){return false;}\n')
 
     layers = layer_geometry_stub + '\n'.join(take(fsm_path, marker) + (';' if 'enum class' in marker else '') for marker in [
-        '    static bool TryRotationAoe(', '    static bool SpecHasMultiDot(', '    static bool TryMultiDotLayer(', '    static bool TryThreatAllowedAoe(',
+        '    static bool TryRotationAoe(', '    static bool SpecHasMultiDot(', '    static bool TryMultiDotLayer(',
+        '    static bool PrioritySingleFocus(',
+        '    static int SlowCoverage(', '    static uint32 RankOneSpellId(',
+        '    static bool TryUtilitySlow(',
+        '    static bool TryThreatAllowedAoe(',
         '    static Unit* SelectSingleDamageTarget(', '    static bool SelectSingleDamageLayer(',
         '    static bool TickCrowdControl(', '    static bool TickControlLayer(PlayerbotAI* ai, BotMem* m)\n    {', '    enum class DamageLayerResult', '    static DamageLayerResult TryDamageLayers('])
     frost = take(fsm_path, '    ai::dpsfsm::TickResult TickFrostFsm(')

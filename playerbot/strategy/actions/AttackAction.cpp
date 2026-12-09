@@ -934,8 +934,9 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
     // other damage area retain their normal footprint/threat admission.
     if (!IsDamageArea(damageSpell) && janalai::LooseHatchling(bot, target)) return false;
     bool const eliteArea = IsEliteThreatTarget(target) && IsDamageArea(damageSpell);
-    // Rank one Blizzard remains a utility exception only against ordinary mobs.
-    if (!eliteArea && IsUtilityBlizzard(damageSpell)) return false;
+    // [2026-12-10 站长口径] 1 级暴风雪是**减速工具**：精英也放行（不需要仇恨）。
+    //   只有它自己的低伤害承担风险，不因为目标是精英就挡住减速覆盖。
+    if (IsUtilityBlizzard(damageSpell)) return false;
     if (!target || !ShouldControlThreat(ai, bot, target, eliteArea))
         return false;
 

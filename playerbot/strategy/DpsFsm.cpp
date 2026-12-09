@@ -469,6 +469,10 @@ namespace
         //                宠物不在场就归零（重召后从头计时，不会把召唤的 GCD 白扔）。
         int wlDots = 0;
         int wlMulti = 1;
+        // [2026-12-10 站长口径] DoT 价值模型的数据源：团队真实伤害速率（`botDamageDealt` 累计量差分）。
+        uint32 dmgRateAt = 0;        // 上次采样时刻（毫秒）
+        uint64 dmgRateTotal = 0;     // 上次采样到的团队累计伤害
+        float  partyDps = 0.0f;      // 最近一次算出的团队伤害速率
         uint32 demoPetAt = 0;
         // [2026-11-08] 恶魔牺牲：增益在身上时不补宠（见 `SummonPetIfNeeded()`），只打一次诊断。
         uint32 demoSacSummonLogAt = 0;
@@ -9514,46 +9518,157 @@ namespace ai
     //   跳过：① 当前目标交给单体表；② 腐蚀剩余 > `refresh_dot` 的（重复铺会顶掉上一颗）；
     //         ③ **仇恨档位不是 Open** 的（给马上要 OT 的怪补 DoT = 把仇恨再顶高一截）。
     //   返回 true = 本 tick 真的铺出一颗（占掉 GCD）；outCount = 参与铺场的敌人数（日志 multi=）。
-    bool WarlockMultiCorruption(PlayerbotAI* ai, BotMem* m, Snapshot& s, int& outCount)
+    // [2026-12-10 站长口径] **DoT 投放按价值算**：预计跳数 × 每跳实际伤害 − 施法时间占用的团队输出。
+    //   存活时间 = 怪物剩余血量 / 团队真实伤害速率（`botDamageDealt` 累计量差分）；
+    //   数据不足（刚进战/读条中）时用保守速率，避免把 DoT 铺到马上要死的怪身上。
+    static double DotTickDamage(SpellEntry const* sp)
+    {
+        if (!sp) return 0.0;
+        double best = 0.0;
+        for (uint8 e = 0; e < MAX_EFFECT_INDEX; ++e)
+        {
+            if (sp->EffectApplyAuraName[e] != SPELL_AURA_PERIODIC_DAMAGE) continue;
+            double const base = double(sp->EffectBasePoints[e] + 1);
+            double const dice = sp->EffectDieSides[e] > 1 ? double(sp->EffectDieSides[e]) / 2.0 : 0.0;
+            best = std::max(best, base + dice);
+        }
+        return best;
+    }
+
+    static int DotAmplitude(SpellEntry const* sp)
+    {
+        if (!sp) return 0;
+        for (uint8 e = 0; e < MAX_EFFECT_INDEX; ++e)
+            if (sp->EffectApplyAuraName[e] == SPELL_AURA_PERIODIC_DAMAGE && sp->EffectAmplitude[e] > 0)
+                return int(sp->EffectAmplitude[e]);
+        return 0;
+    }
+
+    static int DotTicks(SpellEntry const* sp)
+    {
+        int32 const duration = GetSpellDuration(sp);
+        int const amp = DotAmplitude(sp);
+        return (duration > 0 && amp > 0) ? int(duration / amp) : 0;
+    }
+
+    // 团队真实伤害速率（伤害/秒）：`Player::botDamageDealt` 是核心给的累计真值，取差分。
+    static float PartyDamageRate(PlayerbotAI* ai, Player* bot, BotMem* m)
+    {
+        if (!bot || !m) return 0.0f;
+        uint64 total = 0;
+        if (Group* group = bot->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                if (Player* member = ref->getSource())
+                    if (member->IsAlive() && member->IsInMap(bot)) total += member->botDamageDealt;
+        else
+            total = bot->botDamageDealt;
+        uint32 const now = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+        if (!m->dmgRateAt || !m->dmgRateTotal)
+        {
+            m->dmgRateAt = now;
+            m->dmgRateTotal = total;
+            return 0.0f;
+        }
+        uint32 const dt = WorldTimer::getMSTimeDiff(m->dmgRateAt, now);
+        if (dt < 1500) return m->partyDps;
+        float const rate = float(double(total - m->dmgRateTotal) / (dt / 1000.0));
+        m->dmgRateAt = now;
+        m->dmgRateTotal = total;
+        m->partyDps = std::max(0.0f, rate);
+        return m->partyDps;
+    }
+
+    // [2026-12-10 站长口径] **通用多目标铺场执行器**（痛苦/毁灭/暗牧共用规则，列表来自 DotProfile）：
+    //   逐目标、逐 DoT 补齐；`casterExclusive`（每个施法者一份，不能叠）、`curseSlot`（诅咒槽全团唯一）、
+    //   没学会的技能由 `SpellId + HasSpell` 跳过 ⇒ 同一套代码服务多个专精，毁灭术不复用痛苦术的专用函数。
+    static bool HasAnyCurseOn(PlayerbotAI* ai, Player* bot, BotMem* m, Unit* u)
+    {
+        static char const* const curses[] = {"curse of agony", "curse of doom", "curse of elements",
+            "curse of shadow", "curse of recklessness", "curse of tongues", "curse of weakness"};
+        for (char const* name : curses)
+            if (TargetAuraRemain(ai, bot, m, name, u, false) > 0) return true;
+        return false;
+    }
+
+    static bool MultiDotSpread(PlayerbotAI* ai, BotMem* m, Snapshot& s, int& outCount)
     {
         outCount = 1;
         if (s.singleTargetOnly) return false;
-        int const cap = int(TP(m, "multidot_max", 5.0));
-        int const minTargets = int(TP(m, "multidot_min_targets", 2.0));
+        ai::dpsfsm::profiles::DotProfile const* prof = ai::dpsfsm::profiles::DotProfileOf(m->spec);
+        if (!prof || prof->count <= 0) return false;
+        int const cap = prof->maxTargets > 0 ? prof->maxTargets : int(TP(m, "multidot_max", 5.0));
+        int const minTargets = prof->minEngaged > 0 ? prof->minEngaged : int(TP(m, "multidot_min_targets", 2.0));
         if (cap <= 1 || minTargets <= 1 || s.engaged30 < minTargets || KargathSingleTarget(s.bot))
             return false;
-        if (s.nearby.empty())           // 没有列表（非多目标专精/视野里没敌人）⇒ 不做
-            return false;
+        if (s.nearby.empty()) return false;
 
         int const refreshMs = int(TP(m, "refresh_dot", 3000.0));
-        // [2026-12-10 站长口径] 配额只限制"真正参与铺场的目标数"，被跳过的目标不占配额；
-        //   触发条件也改成**已进战**目标数（engaged30），不再用 30 码内全部敌对。
-        int placed = 0;
+        int const needTicks = std::max(1, int(TP(m, "dot_min_ticks", 2.0)));
+        float rate = PartyDamageRate(ai, s.bot, m);
+        if (!(rate > 0.0f)) rate = float(TP(m, "dot_fallback_dps", 150.0));
+
+        struct Pick { Unit* u; char const* name; double value; };
+        std::vector<Pick> picks;
         for (Snapshot::NearbyEnemy const& e : s.nearby)
         {
-            if (placed >= cap)
-                break;
-            if (s.target && e.guid == s.target->GetObjectGuid())
-                continue;               // 当前目标交给单体 DoT 表（那里有续期判据）
-            if (!e.threatOpen)
-                continue;               // 仇恨档位不是 Open ⇒ 不给新 DoT
-            if (e.dotFull)
-                continue;               // 已经满 DoT ⇒ 跳过
+            if (s.target && e.guid == s.target->GetObjectGuid()) continue;   // 当前目标交给单体 DoT 表
+            if (!e.threatOpen) continue;                                     // 仇恨档位不是 Open
+            if (e.dotFull) continue;                                         // 已经满 DoT
             Unit* u = s.bot->GetMap() ? s.bot->GetMap()->GetUnit(e.guid) : nullptr;
-            if (!u || !u->IsAlive())
-                continue;               // 列表是快照，目标可能已经死了/走了
-            // 腐蚀不能叠加：只认自己那一份，剩余还早就不重铺（重复铺会顶掉上一颗）。
-            if (TargetAuraRemain(ai, s.bot, m, "corruption", u, true) > refreshMs)
-                continue;
+            if (!u || !u->IsAlive() || !u->IsInMap(s.bot)) continue;
+            float const hp = float(u->GetHealth());
+            if (hp <= 0.0f) continue;
+            float const ttlMs = hp / rate * 1000.0f;
+            for (int d = 0; d < prof->count; ++d)
+            {
+                char const* name = prof->dots[d];
+                if (!name) continue;
+                uint32 const id = SpellId(ai, s.bot, m, name, false);
+                if (!id || !s.bot->HasSpell(id)) continue;                   // 没学会 ⇒ 跳过
+                if (prof->curseSlot[d] && HasAnyCurseOn(ai, s.bot, m, u)) continue;  // 诅咒槽唯一
+                bool const ownOnly = prof->casterExclusive[d];
+                if (TargetAuraRemain(ai, s.bot, m, name, u, ownOnly) > refreshMs) continue;
+                SpellEntry const* sp = sServerFacade.LookupSpellInfo(id);
+                if (!sp) continue;
+                double const tick = DotTickDamage(sp);
+                int const amp = DotAmplitude(sp), ticks = DotTicks(sp);
+                if (tick <= 0.0 || amp <= 0 || ticks <= 0) continue;
+                // 预计存活时间内真正能跳的跳数（剩余血量 / 团队伤害速率）。
+                int const land = std::min(ticks, int(ttlMs / float(amp)));
+                if (land < needTicks) continue;
+                double const expected = double(land) * tick;
+                int const castMs = GetSpellCastTime(sp, s.bot);
+                // 施法成本：读条时间按团队速率折算；瞬发按一次 GCD 折算。
+                double const occupied = (castMs > 0 ? double(castMs) : 1500.0) / 1000.0;
+                double const value = expected - occupied * double(rate);
+                if (value <= 0.0) continue;                                  // 这一发不赚 ⇒ 不铺
+                picks.push_back({u, name, value});
+            }
+        }
+        if (picks.empty()) return false;
+        std::stable_sort(picks.begin(), picks.end(), [](Pick const& a, Pick const& b)
+        { return a.value > b.value; });
+        int placed = 0;
+        for (Pick const& pick : picks)
+        {
+            if (placed >= cap) break;                                        // 配额按"真正铺出去的目标数"
             ++placed;
-            if (TryCast(ai, m, s, "corruption", u))
+            if (TryCast(ai, m, s, pick.name, pick.u))
             {
                 outCount = placed;
                 return true;
             }
+            // 这一发被拒（距离/读条/免疫）⇒ 按价值顺序试下一发。
+            --placed;
         }
-        outCount = placed ? placed : 1;
+        outCount = 1;
         return false;
+    }
+
+    // 兼容旧名：痛苦术多目标入口（用例与日志仍按这个名字找）。
+    bool WarlockMultiCorruption(PlayerbotAI* ai, BotMem* m, Snapshot& s, int& outCount)
+    {
+        return MultiDotSpread(ai, m, s, outCount);
     }
 
     // [2026-11-01 站长口径] 恶魔牺牲（demonic sacrifice 18788）的"能不能交"判据：
@@ -23314,6 +23429,64 @@ namespace ai
     //      （以前统一按血量最高选中心，是错的）；
     //   ③ 每个窗口最多探测 aoe_probe_max(6) 个候选，避免整体扫描每个候选各建一次快照；
     //   ④ 选定中心后才建 Snapshot 交给 TryRotationAoe()。
+    // [2026-12-10 站长口径] 法师 AoE 兜底 = **1 级暴风雪**：只做减速覆盖，不算伤害阈值、不需要仇恨
+    //   （施法 admission 侧 `AttackAction::IsUtilityBlizzard()` 对非精英已放行 id 10/42208）。
+    static uint32 RankOneSpellId(PlayerbotAI* ai, Player* bot, BotMem* m, char const* name)
+    {
+        uint32 const id = SpellId(ai, bot, m, name, false);
+        if (!id) return 0;
+        uint32 const first = sSpellMgr.GetFirstSpellInChain(id);
+        return first && bot->HasSpell(first) ? first : id;
+    }
+
+    static int SlowCoverage(Player* bot, std::vector<Unit*> const& engaged)
+    {
+        if (!bot) return 0;
+        int covered = 0;
+        for (Unit* u : engaged)
+            if (u && u->IsAlive() && u->IsInMap(bot) && u->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED))
+                ++covered;
+        return covered;
+    }
+
+    // 返回 true = 本 tick 放了一发 1 级暴风雪（占 GCD）。
+    static bool TryUtilitySlow(PlayerbotAI* ai, BotMem* m, std::vector<Unit*> const& engaged)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || engaged.size() < 2) return false;
+        ai::dpsfsm::profiles::AoeProfile const* prof =
+            ai::dpsfsm::profiles::AoeProfileOf(bot->getClass(), m->spec);
+        if (!prof || !prof->rankOneSpell || !prof->slowCoverage) return false;
+        uint32 const id = RankOneSpellId(ai, bot, m, prof->rankOneSpell);
+        if (!id) return false;
+        float const radius = AoeRadiusForSpec(bot, m, true, 8.0f);
+        int const pack = AoEPack(m);
+        // 已经有人把减速铺够了 ⇒ 不再重复放（"没有别的法师铺减速"才补）。
+        if (SlowCoverage(bot, engaged) >= std::min<int>(pack, int(engaged.size()))) return false;
+        Unit* best = nullptr;
+        int bestHits = 0;
+        for (Unit* center : engaged)
+        {
+            if (!center || !center->IsAlive() || !center->IsInMap(bot) || !bot->CanAttack(center)) continue;
+            if (!PossibleAttackTargetsValue::AllowsDamageTarget(center, bot)) continue;
+            int hits = 0;
+            for (Unit* u : engaged)
+                if (u && u->IsAlive() && u->IsInMap(bot) && center->GetDistance(u) <= radius) ++hits;
+            if (hits > bestHits)
+            {
+                bestHits = hits;
+                best = center;
+            }
+        }
+        if (!best || bestHits < 2) return false;
+        Snapshot s;
+        s.bot = bot;
+        s.target = best;
+        s.aoeLayer = true;
+        return CastIdAt(ai, m, s, id, best->GetPositionX(), best->GetPositionY(),
+            best->GetPositionZ(), best);
+    }
+
     static bool TryThreatAllowedAoe(PlayerbotAI* ai, BotMem* m)
     {
         m->aoeLayerChecked = true;
@@ -23377,6 +23550,8 @@ namespace ai
             if (!gauntlet && AoeCount30(s, m) < AoEPack(m) && AoeCount10(s, m) < AoEPack(m)) continue;
             if (TryRotationAoe(ai, m, s)) return true;
         }
+        // 法师 AoE 兜底：1 级暴风雪铺减速覆盖（不算伤害阈值、不需要仇恨）。
+        if (TryUtilitySlow(ai, m, candidates)) return true;
         return false;
     }
 
@@ -25248,7 +25423,8 @@ namespace ai
     //   痛苦术（腐蚀/虹吸/无常）与暗牧（痛/吸血鬼之触）；鸟德"还没来得及做"，先回落单目标。
     static bool SpecHasMultiDot(BotMem* m)
     {
-        return m->spec == Spec::Affliction || m->spec == Spec::Shadow;
+        // 档案表里有可铺 DoT 的专精都算（痛苦/毁灭/暗牧/鸟德）。
+        return ai::dpsfsm::profiles::DotProfileOf(m->spec) != nullptr;
     }
 
     static bool TryMultiDotLayer(PlayerbotAI* ai, BotMem* m)
@@ -25263,14 +25439,25 @@ namespace ai
         // 触发条件看**已进战**目标数（engaged30），不是 30 码内全部敌对。
         if (s.engaged30 < 2 || s.nearby.empty()) return false;
         s.aoeLayer = true;
-        if (m->spec == Spec::Affliction)
-        {
-            int multi = 1;
-            bool const cast = WarlockMultiCorruption(ai, m, s, multi);
-            m->wlMulti = multi;
-            return cast;
-        }
-        return ShadowMultiDot(ai, m, s);
+        if (m->spec == Spec::Shadow)
+            return ShadowMultiDot(ai, m, s);
+        // 术士（痛苦/毁灭）：同一套铺场执行器，DoT 列表与"能否叠/诅咒槽"来自 DotProfileOf()。
+        int multi = 1;
+        bool const cast = MultiDotSpread(ai, m, s, multi);
+        m->wlMulti = multi;
+        return cast;
+    }
+
+    // [2026-12-10 站长口径] **骷髅 / prio5 单目标优先于 AoE**：点名目标在挂就先单点它。
+    static bool PrioritySingleFocus(PlayerbotAI* ai, BotMem* m)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot) return false;
+        if (Unit* focused = ai->GetUnit(m->priorityFocus))
+            if (focused->IsAlive() && focused->IsInWorld() && focused->IsInMap(bot)
+                && bot->CanAttack(focused)) return true;
+        Unit* victim = bot->GetVictim();
+        return victim && victim->IsAlive() && PossibleAttackTargetsValue::IsOrderedFocus(victim, bot);
     }
 
     static DamageLayerResult TryDamageLayers(PlayerbotAI* ai, BotMem* m, bool encounterFocus)
@@ -25306,6 +25493,10 @@ namespace ai
         // again at control, and let every refused layer fall through.
         if (TickControlLayer(ai, m))
             return DamageLayerResult::Acted;
+        // [2026-12-10 站长口径] 骷髅 / prio5 单目标 > AoE：点名目标在场时先单点，不铺 AoE。
+        if (PrioritySingleFocus(ai, m))
+            return SelectSingleDamageLayer(ai, m, true)
+                ? DamageLayerResult::Single : DamageLayerResult::NoTarget;
         // AoE → 多目标 → 单目标：前一层不满足就落到下一层，保证输出最大化。
         if (TryThreatAllowedAoe(ai, m)) return DamageLayerResult::Acted;
         if (TryMultiDotLayer(ai, m)) return DamageLayerResult::Acted;
@@ -25721,7 +25912,12 @@ namespace ai
             // Survival/mechanism movement and emergency healing retain priority.
             // A threat wait must stop old chase/follow before ordinary positioning,
             // and consume this tick so the engine cannot restart that movement.
-            bool const waitingForThreat = !healSpec && threatwait::Active(ai);
+            // [2026-12-10 站长口径] "AoE 放行"沿用同一份判据：目标剩余血量相对现有仇恨余量
+            //   足够收掉时，不被 threat wait 整体按停，让这一 tick 的 AoE/单体照常尝试
+            //   （逐发 admission 仍由 `AttackAction::WaitingForTankThreat()` 把关）。
+            bool const finishableWithinThreat = !healSpec && bot->GetVictim()
+                && AttackAction::CanFinishWithinTankThreat(ai, bot, bot->GetVictim());
+            bool const waitingForThreat = !healSpec && threatwait::Active(ai) && !finishableWithinThreat;
             if (waitingForThreat)
             {
                 threatwait::Hold(ai);

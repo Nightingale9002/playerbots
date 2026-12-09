@@ -135,9 +135,7 @@ def main():
             raise ValueError('Shared fixture boundary changed: ' + before)
         fixture = fixture.replace(before, after, 1)
 
-    change('struct SpellEntry {uint32 Id=0;int castTime=0;bool channel=false;};',
-           'struct SpellEntry {uint32 Id=0;int castTime=0;bool channel=false,area=false,requireTarget=true,positive=false;'
-           'uint32 Targets=0,EffectChainTarget[3]{},EffectImplicitTargetA[3]{};};')
+    change('struct SpellEntry {uint32 Id=0;int castTime=0;bool channel=false;\n uint32 EffectApplyAuraName[MAX_EFFECT_INDEX]={0,0,0};\n int32 EffectBasePoints[MAX_EFFECT_INDEX]={0,0,0};\n uint32 EffectDieSides[MAX_EFFECT_INDEX]={1,1,1};\n uint32 EffectAmplitude[MAX_EFFECT_INDEX]={0,0,0};\n uint32 duration=0;};', 'struct SpellEntry {uint32 Id=0;int castTime=0;bool channel=false,area=false,requireTarget=true,positive=false;\n uint32 Targets=0,EffectChainTarget[3]{},EffectImplicitTargetA[3]{};\n uint32 EffectApplyAuraName[3]={0,0,0};int32 EffectBasePoints[3]={0,0,0};\n uint32 EffectDieSides[3]={1,1,1};uint32 EffectAmplitude[3]={0,0,0};uint32 duration=0;};')
     change('enum class TickResult {Decline,Acted};', 'enum class TickResult {Decline,Acted};\n'
            'struct WorldLocation {bool valid=false;float coord_x=0,coord_y=0,coord_z=0;WorldLocation()=default;'
            'WorldLocation(uint32,float x,float y,float z,float):valid(true),coord_x(x),coord_y(y),coord_z(z){}};')
@@ -162,12 +160,14 @@ def main():
            'using namespace ai;\n')
     enums = '\n'.join(read_take('../../game/Spells/SpellTargetDefines.h', marker) + ';'
                       for marker in ['enum SpellTarget\n', 'enum SpellCastTargetFlags'])
-    change('struct Unit;struct Player;', enums + '\nconstexpr int MAX_EFFECT_INDEX=3,CONTACT_DISTANCE=0;\nstruct Unit;struct Player;')
+    change('struct Unit;struct Player;', enums + '\nconstexpr int CONTACT_DISTANCE=0;\nstruct Unit;struct Player;')
     fsm = 'playerbot/strategy/DpsFsm.cpp'
     casts = '\n'.join(take(source, fsm, marker) for marker in [
         '    bool CastChecked(', '    bool TryCast(', '    bool TryCastAt(', '    bool CastIdAt(',
         '    int AoeCount10(', '    int AoeCount30(', '    size_t GauntletAoeCount(',
-        '    bool WarlockMultiCorruption(', '    bool ShadowMultiDot('])
+        '    static double DotTickDamage(', '    static int DotAmplitude(', '    static int DotTicks(',
+        '    static float PartyDamageRate(', '    static bool HasAnyCurseOn(',
+        '    static bool MultiDotSpread(', '    bool WarlockMultiCorruption(', '    bool ShadowMultiDot('])
     primary = take((args.admission_source or root / 'playerbot/TargetCastAdmission.h').read_text(encoding='utf-8-sig'),
                    'playerbot/TargetCastAdmission.h', '    inline bool AllowsAoePrimary(')
     admission = 'bool IsSpellRequireTarget(SpellEntry const* s){return s->requireTarget;}\n'
@@ -177,7 +177,11 @@ def main():
         'bool AoeUsesTargetCenter(PlayerbotAI*,Player*,BotMem*,bool){return false;}\n')
 
     layers = layer_geometry_stub + '\n'.join(take(source, fsm, marker) + (';' if 'enum class' in marker else '') for marker in [
-        '    static bool TryRotationAoe(', '    static bool SpecHasMultiDot(', '    static bool TryMultiDotLayer(', '    static bool TryThreatAllowedAoe(',
+        '    static bool TryRotationAoe(', '    static bool SpecHasMultiDot(', '    static bool TryMultiDotLayer(',
+        '    static bool PrioritySingleFocus(',
+        '    static int SlowCoverage(', '    static uint32 RankOneSpellId(',
+        '    static bool TryUtilitySlow(',
+        '    static bool TryThreatAllowedAoe(',
         '    static Unit* SelectSingleDamageTarget(', '    static bool SelectSingleDamageLayer(',
         '    static bool TickCrowdControl(', '    static bool TickControlLayer(PlayerbotAI* ai, BotMem* m)\n    {',
         '    enum class DamageLayerResult', '    static DamageLayerResult TryDamageLayers('])
