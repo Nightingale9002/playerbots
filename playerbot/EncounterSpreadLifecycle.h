@@ -31,6 +31,9 @@ namespace ai { namespace spread {
         PlanScope scope;
         bool latched = false; // a pull owns this plan; it must never replan itself
         bool built = false;   // a solve attempt for this scope completed
+        // [2026-12-10 站长口径] 座位解出来了、但有人拿不到路线：这不是"解完"，
+        //   要按节流重算，等成员走进可达位置后补上路线（圣女实测 8/8 route 失败后冻结）。
+        bool routesIncomplete = false;
     };
     // Original spread-plan solve throttle: a failed plan is not retried faster
     // than this. Retrying never raises the profile's search budget.
@@ -51,12 +54,16 @@ namespace ai { namespace spread {
     // Other profiles retry a failed plan after PlanRetryMs. An explicit
     // singleAttempt policy keeps a failed result until a new pull/reset.
     inline PlanStep NextStep(PlanGate const& gate, bool sameScope, bool solved,
-        uint32_t builtAt, uint32_t now,bool singleAttempt=false)
+        uint32_t builtAt, uint32_t now,bool singleAttempt=false,bool routesIncomplete=false)
     {
+        // Seats solved but routes missing: retry on the same 2000 ms throttle even
+        // for singleAttempt slotFirst plans (their geometry is frozen, routes are not).
+        if (routesIncomplete && gate.built && uint32_t(now - builtAt) >= PlanRetryMs)
+            return PlanStep::Retry;
         if (!sameScope) return PlanStep::Build;
-        if (solved) return PlanStep::Frozen;
+        if (solved && !routesIncomplete) return PlanStep::Frozen;
         if (!gate.built) return PlanStep::Build;
-        if (singleAttempt) return PlanStep::Wait;
+        if (singleAttempt && !routesIncomplete) return PlanStep::Wait;
         return uint32_t(now - builtAt) >= PlanRetryMs ? PlanStep::Retry : PlanStep::Wait;
     }
     // How a cached plan relates to the current world context. Pure so the ownership

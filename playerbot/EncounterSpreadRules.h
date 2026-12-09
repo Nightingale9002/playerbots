@@ -166,7 +166,8 @@ namespace ai { namespace spread {
             if (layout!="ring" && layout!="local") { sLog.outError("[SPREAD-CONFIG] invalid layout map=%u entry=%u",map,entry);return snapshot; }
             p.local=layout=="local";g.distanceMode=f[3].GetBool();g.angularMode=f[4].GetBool();
             g.radiusMin=f[5].GetFloat();g.radiusMax=f[6].GetFloat();p.preferredRadius=f[7].GetFloat();
-            g.separation=f[8].GetFloat();g.bounceDistance=f[9].GetFloat();
+            // [2026-12-10 站长口径] 表里填**实际连锁距离**；代码 +1 作为阈值余量。
+            g.separation=f[8].GetFloat()+1.0f;g.bounceDistance=f[9].GetFloat();
             g.coneAngle=f[10].GetFloat()*Pi/180;g.coneRange=f[11].GetFloat();g.maxAffected=f[12].GetUInt32();
             g.pairDistanceMax=f[13].GetFloat();p.moveMask=f[14].GetUInt32();p.countMask=f[15].GetUInt32();
             p.pairLos=f[16].GetBool();g.arrivalTolerance=f[17].GetFloat();p.replanDistance=f[18].GetFloat();

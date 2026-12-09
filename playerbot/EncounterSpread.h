@@ -370,7 +370,8 @@ namespace ai { namespace spread {
         // by MaxLatticeLayouts), hex rows, <=2048 points per layout before any map
         // check. 0.5 spacing / 0.5 row-step translations put rows and columns into
         // narrow corridors and wall pockets that centre rotations leave empty.
-        cfg.spacing=rule.distanceMode ? PackSpacing(rule) : profile.sampleStep;
+        // [2026-12-10 站长口径] 实际连锁距离要算体积：两人身体半径之和也占距离。
+        cfg.spacing=rule.distanceMode ? PackSpacing(rule)+2.0f*footprint : profile.sampleStep;
         cfg.phases=3;cfg.phaseStepDeg=20;
         cfg.translations=4;cfg.maxPoints=2048;
         audit.spacing=cfg.spacing;audit.phaseStepDeg=cfg.phaseStepDeg;
@@ -484,7 +485,11 @@ namespace ai { namespace spread {
         };
         LatticeConfig lattice;
         lattice.radiusMax=rule.radiusMax-tolerance;
-        lattice.spacing=PackSpacing(rule);
+        {
+            float crewFootprint=0.0f;
+            for(Player* member:movable)crewFootprint=std::max(crewFootprint,member->GetObjectBoundingRadius());
+            lattice.spacing=PackSpacing(rule)+2.0f*crewFootprint;
+        }
         float bodyRadius=boss->GetObjectBoundingRadius();
         float reach=std::numeric_limits<float>::max();
         for(std::size_t i=0;i<limit;++i)
@@ -989,6 +994,8 @@ namespace ai { namespace spread {
             // route is measured from the member's position at plan time; the mover
             // later joins that path from wherever it is. A failed route is left out
             // and logged once - never fabricated and never used to deny the seat.
+            // A retry rebuilds the route set from scratch; seats stay frozen.
+            plan.routes.clear();
             std::map<unsigned,Player*> byGuid;
             for(Player* member:all)byGuid[member->GetGUIDLow()]=member;
             for(auto const& seat:plan.slots)
@@ -1002,16 +1009,37 @@ namespace ai { namespace spread {
                     && Route(member->second,seat.second,path,cost,profile.geometry.arrivalTolerance,&failure);
                 if(!routed || path.size()<2)
                 {
-                    sLog.outError("[SPREAD-SEATS-ROUTE] inst=%u guid=%u accepted=0 reason=%s x=%.3f y=%.3f z=%.3f",
-                        bot->GetInstanceId(),seat.first,failure?failure:"short",seat.second.x,seat.second.y,seat.second.z);
+                    // [2026-12-10 站长口径] 圣女大厅实测 8/8 座位 reason=navmesh：落点本身
+                    //   走不到时**先退"能走多远走多远"**（RouteEnd::Advance），把成员朝座位
+                    //   方向推过去，至少不会全员原地卡住；再失败才放弃并记录起点供定位。
+                    Movement::PointsArray advance;float advanceCost=0;char const* advanceFailure="route";
+                    bool const advanced=member!=byGuid.end()
+                        && Route(member->second,seat.second,advance,advanceCost,
+                            profile.geometry.arrivalTolerance,&advanceFailure,RouteEnd::Advance)
+                        && advance.size()>=2;
+                    if(advanced)
+                    {
+                        sLog.outError("[SPREAD-SEATS-ROUTE] inst=%u guid=%u accepted=1 partial=1 reason=%s x=%.3f y=%.3f z=%.3f",
+                            bot->GetInstanceId(),seat.first,failure?failure:"route",seat.second.x,seat.second.y,seat.second.z);
+                        plan.routes[seat.first]=std::move(advance);
+                        continue;
+                    }
+                    sLog.outError("[SPREAD-SEATS-ROUTE] inst=%u guid=%u accepted=0 reason=%s x=%.3f y=%.3f z=%.3f from=%.3f,%.3f,%.3f advance=%s",
+                        bot->GetInstanceId(),seat.first,failure?failure:"short",seat.second.x,seat.second.y,seat.second.z,
+                        member!=byGuid.end()?member->second->GetPositionX():0.0f,
+                        member!=byGuid.end()?member->second->GetPositionY():0.0f,
+                        member!=byGuid.end()?member->second->GetPositionZ():0.0f,
+                        advanceFailure?advanceFailure:"short");
                     continue;
                 }
                 plan.routes[seat.first]=std::move(path);
             }
-            // The formation was computed once for this pull, solved or not. Marking
-            // it built is what keeps NextStep() from rebuilding every tick after a
-            // failed formation (singleAttempt slotFirst plans then Wait until
-            // reset/new pull) and what lets PlanOwnerUse() adopt the frozen profile.
+            // 座位冻结，但"路线没凑齐"不是完成：记 routesIncomplete，交给 NextStep()
+            //   按 PlanRetryMs 节流重算；人走到可达位置后下一轮就能补齐路线。
+            plan.gate.routesIncomplete = plan.routes.size() < plan.slots.size();
+            if (plan.gate.routesIncomplete)
+                sLog.outError("[SPREAD-SEATS-RETRY] inst=%u entry=%u routed=%u seats=%u",
+                    bot->GetInstanceId(), plan.entry, unsigned(plan.routes.size()), unsigned(plan.slots.size()));
             MarkBuilt(plan.gate);
             return;
         }
@@ -1434,7 +1462,7 @@ namespace ai { namespace spread {
                 profile.tankBearing=boss->GetAngle(tank);
             }
         }
-        PlanStep const step=NextStep(plan.gate,sameScope,plan.status==Status::Solved,plan.builtAt,now,plan.profile.layout.slotFirst);
+        PlanStep const step=NextStep(plan.gate,sameScope,plan.status==Status::Solved,plan.builtAt,now,plan.profile.layout.slotFirst,plan.gate.routesIncomplete);
         if(step==PlanStep::Build || step==PlanStep::Retry)
         {
             // Retrying one scope keeps its rejected-route pruning; a new pull starts
@@ -1497,7 +1525,7 @@ namespace ai { namespace spread {
             std::lock_guard<std::mutex> lock(team->mutex);
             Plan& plan=team->plan;
             bool const sameScope=plan.gate.scope.SamePull(scope);
-            PlanStep const step=NextStep(plan.gate,sameScope,plan.status==Status::Solved,plan.builtAt,WorldTimer::getMSTime(),plan.profile.layout.slotFirst);
+            PlanStep const step=NextStep(plan.gate,sameScope,plan.status==Status::Solved,plan.builtAt,WorldTimer::getMSTime(),plan.profile.layout.slotFirst,plan.gate.routesIncomplete);
             if(step==PlanStep::Frozen)
             {
                 plan.gate.latched=true;
@@ -1518,7 +1546,7 @@ namespace ai { namespace spread {
         std::lock_guard<std::mutex> lock(team->mutex);
         Plan& plan=team->plan;
         bool const sameScope=plan.gate.scope.SamePull(scope);
-        PlanStep const step=NextStep(plan.gate,sameScope,plan.status==Status::Solved,plan.builtAt,WorldTimer::getMSTime(),plan.profile.layout.slotFirst);
+        PlanStep const step=NextStep(plan.gate,sameScope,plan.status==Status::Solved,plan.builtAt,WorldTimer::getMSTime(),plan.profile.layout.slotFirst,plan.gate.routesIncomplete);
         if(step==PlanStep::Frozen)
         {
             plan.gate.latched=true;
