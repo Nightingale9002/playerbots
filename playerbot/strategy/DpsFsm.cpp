@@ -1,4 +1,5 @@
 #include "playerbot/GruulStrategy.h"
+#include "playerbot/HealingPlan.h"
 #include "playerbot/BossOpening.h"
 #include <cctype>
 #include "playerbot/strategy/FsmPullActions.h"
@@ -15107,6 +15108,38 @@ namespace ai
 
         // 速率窗口要在**每个 tick** 都喂（哪怕这一 tick 不出手），否则"最近 3 秒掉血速率"
         //   永远是启动时那一段的读数，预读会彻底失效。
+        // [2026-12-09 站长口径] 在团队里统一分配治疗量：先算全团缺口（这个块只喂计划，
+        //   不改施法选择），由主治疗按缺口派单，日志常开。
+        if (Group* planGroup = bot->GetGroup())
+        {
+            std::vector<ai::healplan::Need> planNeeds;
+            std::vector<std::pair<uint32, float>> planHealers;
+            for (Unit* u : units)
+            {
+                if (!u || !u->IsAlive() || u->GetMap() != bot->GetMap()) continue;
+                float const maxHp = float(u->GetMaxHealth() ? u->GetMaxHealth() : 1);
+                float const missing = maxHp - float(u->GetHealth());
+                if (missing <= 1.0f) continue;
+                ai::healplan::Need need;
+                need.guid = u->GetGUIDLow();
+                need.missing = missing;
+                need.hpPct = 100.0f * float(u->GetHealth()) / maxHp;
+                need.tank = (u == strategyTank)
+                    || (u->GetTypeId() == TYPEID_PLAYER && PlayerbotAI::IsTank(static_cast<Player*>(u)));
+                need.priority = missing * (1.0f + std::max(0.0f, 80.0f - need.hpPct) / 40.0f)
+                    + (need.tank ? 1500.0f : 0.0f);
+                planNeeds.push_back(need);
+            }
+            for (GroupReference* ref = planGroup->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* healer = ref->getSource();
+                if (!healer || !healer->IsAlive() || !healer->IsInWorld() || !healer->IsInMap(bot)
+                    || !PlayerbotAI::IsHeal(healer) || !healer->GetPlayerbotAI()
+                    || healer->GetPlayerbotAI()->IsRealPlayer()) continue;
+                planHealers.push_back({healer->GetGUIDLow(), healer->GetDistance(bot)});
+            }
+            ai::healplan::Refresh(planGroup->GetId(), bot->GetGUIDLow(), planNeeds, planHealers);
+        }
         for (Unit* u : units)
         {
             if (!u->IsAlive())
