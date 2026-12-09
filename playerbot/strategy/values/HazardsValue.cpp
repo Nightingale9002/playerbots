@@ -911,8 +911,13 @@ namespace ai::botmove
     bool HazardPathSafe(Player* bot,std::vector<hazard::Hazard> const& hazards,Movement::PointsArray const& path,bool allowExit)
     {
         (void)allowExit;
-        return !path.empty() && nightbane::RouteAllowed(bot,path)
-            && OutsideHazards(bot,hazards,path.back()) && HazardRouteSafe(bot,hazards,path);
+        if (path.empty() || !nightbane::RouteAllowed(bot,path)) return false;
+        // [2026-12-10 站长口径] **起点本身就不安全时不要求整条路安全**：人站在火里，
+        //   否则"路径必须全程安全"会让它永远离不开原地。此时只要求终点安全，
+        //   允许沿原生路径穿出当前位置所在的那片危险区。
+        if (!OutsideHazards(bot,hazards,path.front()))
+            return OutsideHazards(bot,hazards,path.back());
+        return OutsideHazards(bot,hazards,path.back()) && HazardRouteSafe(bot,hazards,path);
     }
     bool RouteAroundHazards(Player* bot,std::vector<hazard::Hazard> const& hazards,Movement::PointsArray& path,bool escape,HazardRouteQuery const& query)
     {
