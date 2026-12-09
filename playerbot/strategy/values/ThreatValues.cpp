@@ -104,7 +104,11 @@ float ThreatValue::GetTankThreat(PlayerbotAI* ai, Unit* target, uint32 rank)
     if (encountergroup::HasAssignedOwner(ai->GetBot(), target))
     {
         Player* owner = encountergroup::Owner(ai->GetBot(), target);
-        return owner ? sServerFacade.GetThreatManager(target).getThreat(owner) : 0.0f;
+        float const assignedThreat = owner ? sServerFacade.GetThreatManager(target).getThreat(owner) : 0.0f;
+        // [2026-12-10 站长口径] 指定 owner 还没上仇恨时不能直接把"坦克仇恨"判成 0：
+        //   否则全团 DPS 会被永久按住（实测圣女/王子战出现 tank=0.000 hold=1）。
+        //   退回下面按实际持有仇恨的坦克扫描，只有真的没人有仇恨才返回 0。
+        if (assignedThreat > 0.0f) return assignedThreat;
     }
 
     Group* group = ai->GetBot()->GetGroup();
@@ -121,7 +125,8 @@ float ThreatValue::GetTankThreat(PlayerbotAI* ai, Unit* target, uint32 rank)
     for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
     {
         Player* player = gref->getSource();
-        if (!player || !sServerFacade.IsAlive(player) || !ai->IsSafe(player) || player == ai->GetBot())
+        if (!player || !sServerFacade.IsAlive(player) || !ai->IsSafe(player)
+            || (player == ai->GetBot() && !ai->IsTank(ai->GetBot())))
             continue;
 
         if (ai->IsTank(player))

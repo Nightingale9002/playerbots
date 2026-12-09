@@ -243,6 +243,14 @@ namespace tanksplit
             v.why  = "taken-by-peer";
             return v;
         }
+        // [2026-12-10 站长口径] **无敌/不可攻击的召唤物不需要拉**：王子斧头（17650）
+        //   和地狱火中继（17645）这类目标打不死，坦克应该正常打 boss，而不是被分去拉它们。
+        if (!bot->CanAttack(mob) || mob->GetEntry() == 17650)
+        {
+            v.take = false;
+            v.why  = "invincible-summon";
+            return v;
+        }
         // Combat duties (including co-owners) supersede the one-tank opening
         // order. Otherwise the puller's old claim suppresses assigned tanks.
         if (ai::encountergroup::HasAssignedOwner(bot, mob))
