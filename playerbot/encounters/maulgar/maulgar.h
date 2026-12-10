@@ -170,3 +170,15 @@ namespace ai::maulgartarget {
     bool Allows(unsigned map, unsigned entry, bool melee, bool hunterPet);
 
 } // ai::maulgartarget
+
+namespace ai::maulgarcontrol {
+
+    // Olm the Summoner's Wild Fel Stalkers are demons and belong to the warlock's
+    // Banish for the whole encounter. The Maulgar plan has no control owner for
+    // them, so the encounter itself names the banish as an assigned control duty;
+    // otherwise the boss-focus damage path never runs the generic CC layer.
+    bool Banishable(Unit* target);
+    bool AssignedControl(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target);
+    Unit* FelStalkerToBanish(Player* bot);
+
+} // ai::maulgarcontrol

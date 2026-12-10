@@ -1,5 +1,6 @@
 // Migrated from playerbot/Maulgar*.h (file-architecture move only).
 #include "playerbot/encounters/maulgar/maulgar.h"
+#include "playerbot/PartyControl.h"
 
 namespace ai::maulgarmovement {
 
@@ -1077,3 +1078,52 @@ bool Allows(unsigned map, unsigned entry, bool melee, bool hunterPet) {
     }
 
 } // ai::maulgartarget
+
+namespace ai::maulgarcontrol {
+
+namespace {
+    constexpr uint32 WildFelStalker = 18847;
+    constexpr uint32 Banish = 710;
+}
+
+// Olm the Summoner summons Wild Fel Stalkers for the whole encounter. They are
+// demons, so the encounter's control duty for them is a warlock Banish. This is
+// the same "assigned control" contract Delrissa and Malacrass use: the encounter
+// names the duty, the ordinary cast path still performs the native cast.
+bool Banishable(Unit* target) {
+    return target && target->GetTypeId() == TYPEID_UNIT && target->GetEntry() == WildFelStalker
+        && target->IsAlive() && target->IsInWorld() && !target->GetCombatManager().IsInEvadeMode();
+}
+
+bool AssignedControl(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target) {
+    if (!bot || caster != bot || !spell || !Banishable(target) || bot->GetMapId() != 565
+        || bot->getClass() != CLASS_WARLOCK || !bot->IsAlive() || !bot->IsInWorld()
+        || !target->IsInMap(bot) || !encountergroup::Active(bot)) return false;
+    if (sSpellMgr.GetFirstSpellInChain(spell->Id) != Banish) return false;
+    return partypos::EngagedByParty(bot, target);
+}
+
+Unit* FelStalkerToBanish(Player* bot) {
+    if (!bot || !bot->IsAlive() || !bot->IsInWorld() || bot->GetMapId() != 565
+        || bot->getClass() != CLASS_WARLOCK || !encountergroup::Active(bot)
+        || !bot->GetGroup() || bot->IsBeingTeleported()) return nullptr;
+    Unit* best = nullptr;
+    float bestDistance = 0.0f;
+    // Only the party's own attackers are inspected; the encounter's summons are
+    // never found with a whole-map object scan.
+    for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next()) {
+        Player* member = ref->getSource();
+        if (!member || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot)) continue;
+        for (Unit* enemy : member->getAttackers()) {
+            if (!Banishable(enemy) || !enemy->IsInMap(bot) || !partypos::EngagedByParty(bot, enemy)) continue;
+            // A live or pending banish already owns this dog; do not chain-cast.
+            if (partycontrol::HasBanish(enemy) || partycontrol::PendingLongControl(bot, bot, enemy)) continue;
+            float const distance = bot->GetDistance(enemy);
+            if (distance > 35.0f) continue;
+            if (!best || distance < bestDistance) { best = enemy; bestDistance = distance; }
+        }
+    }
+    return best;
+}
+
+} // ai::maulgarcontrol

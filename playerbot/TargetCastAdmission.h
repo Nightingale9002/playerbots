@@ -32,7 +32,8 @@ namespace ai { namespace targetadmission {
     inline bool AssignedControl(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target)
     {
         return delrissa::AssignedControl(bot, caster, spell, target)
-            || malacrass::AssignedControl(bot, caster, spell, target);
+            || malacrass::AssignedControl(bot, caster, spell, target)
+            || maulgarcontrol::AssignedControl(bot, caster, spell, target);
     }
     inline bool MaintainingControlCast(Player* bot)
     {

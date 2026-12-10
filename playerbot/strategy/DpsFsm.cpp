@@ -3646,6 +3646,39 @@ namespace
             pet->GetMotionMaster()->GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE;
     }
 
+    // [2026-12-10 站长口径] 本体在躲机制时宠物也要躲：停止攻击、回到跟随，
+    //   等本体安全后普通输出 tick 的 CommandPetAttack() 再重新下令咬目标。
+    //   否则近战位宠物会留在原地吃地板/旋风/光环，本体躲完了宠物已经死了。
+    void RecallPetToFollow(Player* bot)
+    {
+        Pet* pet = bot ? bot->GetPet() : nullptr;
+        if (!pet || !pet->IsAlive() || !pet->IsInWorld() || pet->HasActionsDisabled()) return;
+        if (pet->GetVictim() || pet->IsInCombat()) pet->AttackStop();
+        if (pet->GetMotionMaster()
+            && pet->GetMotionMaster()->GetCurrentMovementGeneratorType() != FOLLOW_MOTION_TYPE)
+            pet->GetMotionMaster()->MoveFollow(bot, PET_FOLLOW_DIST, PET_FOLLOW_ANGLE);
+    }
+
+    // "本体正在被危险驱赶"：逃生/追踪锥/首领机制位移的所有权，或脚下/身上/读条危险。
+    //   只读现有判据，不新造危险模型。
+    bool PetEscapeActive(Player* bot)
+    {
+        if (!bot || !bot->IsInCombat() || !bot->GetPet()) return false;
+        MotionMaster* motion = bot->GetMotionMaster();
+        if (motion && (motion->OwnsBotMovement(MovementOwner::Escape)
+            || motion->OwnsBotMovement(MovementOwner::TrackedCone)
+            || motion->OwnsBotMovement(MovementOwner::MeleeEscape)
+            || motion->OwnsBotMovement(MovementOwner::BossMechanic))) return true;
+        if (!partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY())) return true;
+        if (aurahazard::Active(bot) || partypos::CastCoverActive(bot)) return true;
+        return partypos::TrackedConeEnemy(bot) != nullptr;
+    }
+
+    void RecallPetWhileEscaping(Player* bot)
+    {
+        if (PetEscapeActive(bot)) RecallPetToFollow(bot);
+    }
+
     // [2026-10-31 修] **地形卡宠兜底**：`MovePoint(..., generatePath=false)` = 直线点移动（不寻路）。
     //   触发条件只有一种：宠物已经在咬这个目标，但**追击 spline 已经走完（Finalized）却仍够不着**
     //   且**连续 1.5 秒没动** —— 实测态是"dist 恒定 11.7、splineDone=1、moving=0"。
@@ -21899,6 +21932,7 @@ namespace ai
     }
 
     static bool TickMaulgarShield(PlayerbotAI* ai, BotMem* m);
+    static bool TickMaulgarBanish(PlayerbotAI* ai, BotMem* m);
 
     static bool TickEmergencySkills(PlayerbotAI* ai, BotMem* m, Player* bot, bool instantOnly = false)
     {
@@ -24928,6 +24962,8 @@ namespace ai
         }
         if (healingpause::Active(ai)) bot->InterruptNonMeleeSpells(false);
         BotMem* m = Mem(bot->GetGUIDLow());
+        // [2026-12-10 站长口径] 躲避窗口里宠物一起躲，安全后由输出路径重新下令攻击。
+        RecallPetWhileEscaping(bot);
         if (bot->getClass() == CLASS_MAGE && vexallus::OverloadBoss(bot)
             && bot->GetSpellAuraHolder(45438, bot->GetObjectGuid()) && bot->GetSession())
         {
@@ -25684,6 +25720,30 @@ namespace ai
         return true;
     }
 
+    // [2026-12-10 站长口径] 莫加尔：欧尔姆召出的 "Wild Fel Stalker"(18847) 是恶魔，
+    //   由术士全程放逐。莫加尔的遭遇计划没有给狗安排控制职责，而 boss 焦点分支
+    //   （`TryDamageLayers(..., true)`）本来会跳过通用控制层，所以这里把放逐作为
+    //   遭遇指派控制单独执行；放逐中的目标不再重复施法，免疫期间输出端本来就会避开。
+    static bool TickMaulgarBanish(PlayerbotAI* ai, BotMem* m)
+    {
+        Player* bot = ai->GetBot();
+        if (!bot || !bot->IsAlive() || !bot->IsInWorld() || bot->getClass() != CLASS_WARLOCK
+            || bot->GetMapId() != 565 || !encountergroup::Active(bot)
+            || bot->IsNonMeleeSpellCasted(false, false, true) || bot->HasGCD(nullptr)
+            || ai->SkillIssuedThisTick() || PlayerbotAI::IsTank(bot)) return false;
+        Unit* target = maulgarcontrol::FelStalkerToBanish(bot);
+        if (!target) return false;
+        uint32 const spell = SpellId(ai, bot, m, "banish", false);
+        if (!spell) return false;
+        Snapshot s;
+        s.bot = bot;
+        s.target = target;
+        if (!CastChecked(ai, m, s, "banish", target, nullptr, true, spell)) return false;
+        sLog.outError("[MAULGAR-BANISH] bot=%s target=%s(%u) dist=%.1f spell=%u",
+            bot->GetName(), target->GetName(), target->GetEntry(), bot->GetDistance(target), spell);
+        return true;
+    }
+
     static bool TickInner(PlayerbotAI* ai)
         {
             if (!ai || !ai->GetBot())
@@ -25716,6 +25776,8 @@ namespace ai
                 bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPull);
             // [2026-11-08] 按身份撤销超过1.5秒未刷新的宠物动作限制，反应状态不变。
             RefreshOffenseSuspension(bot);
+            // [2026-12-10 站长口径] 机制跑位/逃生期间宠物回跟随；跑完安全后照常攻击。
+            RecallPetWhileEscaping(bot);
             if (!bot->IsInWorld() || !bot->IsAlive())
             {
                 ClearCombatPrep(Mem(bot->GetGUIDLow()));
@@ -25820,6 +25882,7 @@ namespace ai
             // Initialize ownership before any early return (also on the first DPS tick).
             m->mode = int(DecisionMode::Fsm);
             if (TickMaulgarShield(ai, m)) return true;
+            if (TickMaulgarBanish(ai, m)) return true;
             if (bot->GetVictim() && !PossibleAttackTargetsValue::AllowsDamageTarget(bot->GetVictim(), bot))
             {
                 dpsfsm::SuspendOffense(bot);
