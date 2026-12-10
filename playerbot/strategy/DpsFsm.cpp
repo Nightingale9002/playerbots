@@ -19519,6 +19519,71 @@ namespace ai
         return acted;
     }
 
+    // [2026-12-10 站长口径] **坦克 boss 战全程喝铁盾药水**（22849 / 光环 28515，+2500 护甲 2 分钟）：
+    //   · 药水与其它药水共用 2 分钟冷却、光环也是 2 分钟 ⇒ 掉了就补，等于全程覆盖；
+    //   · 背包没有就 item cheat 补一瓶（与 party supply 同一口径）；
+    //   · **熊形态用物品会脱形**：喝完立刻补回巨熊形态（形态掉 = 坦克图丢、减伤全没）。
+    static constexpr uint32 kIronshieldPotion = 22849;
+    static constexpr uint32 kIronshieldAura = 28515;
+
+    static bool UseTankArmorPotion(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+        Player* bot = s.bot;
+        if (!bot || !bot->IsAlive() || !bot->IsInWorld() || !bot->IsInCombat())
+            return false;
+        // [2026-12-10 站长口径] 为铁盾药水**保留公共 CD**：光环快到期时如果当前正卡在 GCD/读条里，
+        //   本 tick 就不要再起手任何技能（返回 true = 占用本 tick），让下一 tick GCD 空出来先喝药。
+        int const remain = TargetAuraRemain(ai, bot, m, "ironshield", bot);
+        if (remain > 1500)
+            return false;
+        if (s.casting || bot->HasGCD(nullptr) || bot->IsNonMeleeSpellCasted(false, false, true))
+            return true;
+        uint32 const safeNow = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+        static std::unordered_map<uint32, uint32> lastTry;
+        auto const it = lastTry.find(bot->GetGUIDLow());
+        if (it != lastTry.end() && WorldTimer::getMSTimeDiff(it->second, safeNow) < 2000)
+            return false;
+
+        auto findPotion = [&](Item*& out, uint8& index)
+        {
+            ai::partysupply::VisitInventory(bot, [&](Item* item)
+            {
+                if (out || !item || item->GetEntry() != kIronshieldPotion) return;
+                for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
+                {
+                    auto const& use = item->GetProto()->Spells[i];
+                    if (use.SpellId == kIronshieldAura && use.SpellTrigger == ITEM_SPELLTRIGGER_ON_USE)
+                    { out = item; index = i; return; }
+                }
+            });
+        };
+        Item* potion = nullptr;
+        uint8 index = 0;
+        findPotion(potion, index);
+        if (!potion && ai->HasCheat(BotCheatMask::item)
+            && bot->StoreNewItemInInventorySlot(kIronshieldPotion, 1))
+            findPotion(potion, index);
+        if (!potion)
+        { lastTry[bot->GetGUIDLow()] = safeNow; return false; }
+
+        bool const wasBear = bot->getClass() == CLASS_DRUID && TankIsBearForm(bot);
+        ai->StopMoving();
+        SpellCastTargets targets;
+        targets.setUnitTarget(bot);
+        bot->CastItemUseSpell(potion, targets, 0, index);
+        if (bot->HasAura(kIronshieldAura))
+        {
+            sLog.outString("[PB-TANK] bot=%s potion=Ironshield armor=%d wasBear=%d",
+                bot->GetName(), bot->GetArmor(), wasBear ? 1 : 0);
+            // 熊：喝物品会脱形 ⇒ 同一 tick 立刻变回熊形态
+            if (bot->getClass() == CLASS_DRUID && !TankIsBearForm(bot))
+                (void)TryCastSelf(ai, m, s, "dire bear form");
+            return true;
+        }
+        lastTry[bot->GetGUIDLow()] = safeNow;
+        return false;
+    }
+
     ai::dpsfsm::TickResult TickTankFsm(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         Player* bot = s.bot;
@@ -19550,6 +19615,9 @@ namespace ai
         uint32 const nowMs = WorldTimer::getMSTime();
         uint32 const now = nowMs ? nowMs : 1;
         TankSampleTaken(m, bot, now);
+        // [2026-12-10 站长口径] 铁盾药水：boss 战全程保持（熊喝完立刻补形态）
+        if (UseTankArmorPotion(ai, m, s))
+            return TickResult::Acted;
         // Evaluate rescue/pickup before optional upkeep; required tank form is
         // still admitted by Prep below, while ordinary buffs cannot delay rescue.
         // [2026-11-01 站长口径·防护骑] 可选技能 id 一次结算（见 PalOptionalIds()）

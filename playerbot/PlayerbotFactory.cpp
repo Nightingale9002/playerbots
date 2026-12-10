@@ -415,6 +415,9 @@ void PlayerbotFactory::Refresh()
     // [2026-12-10 站长口径] **bot 上线重新检查附魔**：只补缺失的部位（已有永久附魔不覆盖），
     //   数据来自 characters.ai_playerbot_enchants（class/spec/slot 模板），见 EnchantEquipment()。
     EnchantEquipment();
+    // [2026-12-10 站长口径] **宝石槽也跟着检查**：只补空槽（onlyEmpty），按专精权重重选，
+    //   固定配装换装后插槽常常是空的（固定配装表本身不带宝石数据）。
+    FillGems(bot, true);
     if(sRandomPlayerbotMgr.GetDatabaseDelay("CharacterDatabase") < 10 * IN_MILLISECONDS)
         bot->SaveToDB();
 }
