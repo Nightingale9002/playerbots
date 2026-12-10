@@ -1093,6 +1093,23 @@ namespace ai
                     if (err > float(M_PI) / 15.0f && !bot->IsMoving())
                         band = BandAction::MoveIn;      // 方位角偏了（>12°）→ 回到共用方位角
                 }
+                // [2026-12-11] 被"摩摩尔之触"点名：跑到 Boss 对面、最远且不吃雷暴（24 码）
+                bool touchTarget = false;
+                if (!boom && ai::murmur::Touched(bot))
+                {
+                    // 坦克被点名：也要跑位，但只能跑到近战范围内（不脱手）
+                    bool const tank = PlayerbotAI::IsTank(bot);
+                    bool const found = tank
+                        ? ai::murmur::TankTouchTarget(bot, boss, workingRange, slot.x, slot.y, slot.z)
+                        : ai::murmur::TouchTarget(bot, boss, slot.x, slot.y, slot.z);
+                    if (found)
+                    {
+                        touchTarget = true;
+                        stationProvided = true;
+                        slotReachable = true;
+                        band = BandAction::MoveIn;
+                    }
+                }
                 // 音爆：以 Boss 为极点做整圈方位角扫描，选"路程最短且能出圈"的方向
                 bool const polarDodge = boom && ai::murmur::BoomDodgePoint(bot, boss, slot.x, slot.y, slot.z);
                 if (polarDodge)
@@ -1138,8 +1155,8 @@ namespace ai
                 }
                 if (emit)
                     sLog.outError("[MURMUR-POS] guid=%u state=%s dist=%.2f target=%.2f action=%s touch=%s",
-                        botGuid, boom ? "boom_run" : "inside_safe", dist, target, action,
-                        deferTouch ? "deferred" : "constrained");
+                        botGuid, boom ? "boom_run" : (touchTarget ? "touch_run" : "inside_safe"),
+                        dist, target, action, deferTouch ? "deferred" : "constrained");
                 // 位置执行统一交给 MoveToPartySlotAction，机制层不再自己 Clear+Launch spline。
                 return false;
             }

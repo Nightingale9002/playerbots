@@ -121,6 +121,92 @@ namespace ai::murmur
         return PointOnBearing(bot, boss, GroupBearing(bot, boss), radius, x, y, z);
     }
 
+    bool Touched(Player* bot)
+    {
+        return bot && (bot->HasAura(33711) || bot->HasAura(38794));
+    }
+
+    bool TankTouchTarget(Player* bot, Creature* boss, float maxMelee, float& x, float& y, float& z)
+    {
+        if (!bot || !boss)
+            return false;
+        float const ring = std::max(1.0f, std::min(24.0f, maxMelee));
+        float const opposite = GroupBearing(bot, boss) + float(M_PI);
+        for (int k = 0; k <= 6; ++k)
+        {
+            float const nudge = (k == 0) ? 0.0f
+                : ((k % 2) ? 1.0f : -1.0f) * float((k + 1) / 2) * (float(M_PI) / 18.0f);
+            float const bearing = opposite + nudge;
+            float const tx = boss->GetPositionX() + ring * std::cos(bearing);
+            float const ty = boss->GetPositionY() + ring * std::sin(bearing);
+            float tz = bot->GetPositionZ();
+            bot->UpdateGroundPositionZ(tx, ty, tz);
+            if (!Walkable(bot, tx, ty, tz))
+                continue;
+            float hx = tx, hy = ty, hz = tz;
+            if (bot->GetMap()->GetHitPosition(bot->GetPositionX(), bot->GetPositionY(),
+                bot->GetPositionZ() + 1.0f, hx, hy, hz, 0.5f))
+                continue;
+            x = tx; y = ty; z = tz;
+            return true;
+        }
+        return false;
+    }
+
+    bool TouchTarget(Player* bot, Creature* boss, float& x, float& y, float& z)
+    {
+        if (!bot || !boss)
+            return false;
+
+        // 雷暴安全圈：脚本用中心距 < 25，取 24（25 - 1）
+        float const stormSafe = 24.0f;
+        // Shockwave(33686) 半径（DBC 20）+ 双方体积 + 余量
+        float shockwave = 20.0f;
+        if (SpellEntry const* info = sSpellTemplate.LookupEntry<SpellEntry>(33686))
+            for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+                shockwave = std::max(shockwave,
+                    GetSpellRadius(sSpellRadiusStore.LookupEntry(info->EffectRadiusIndex[i])));
+
+        float const opposite = GroupBearing(bot, boss) + float(M_PI);
+        for (int k = 0; k <= 6; ++k)
+        {
+            float const nudge = (k == 0) ? 0.0f
+                : ((k % 2) ? 1.0f : -1.0f) * float((k + 1) / 2) * (float(M_PI) / 18.0f);
+            float const bearing = opposite + nudge;
+            float const tx = boss->GetPositionX() + stormSafe * std::cos(bearing);
+            float const ty = boss->GetPositionY() + stormSafe * std::sin(bearing);
+            float tz = bot->GetPositionZ();
+            bot->UpdateGroundPositionZ(tx, ty, tz);
+            if (!Walkable(bot, tx, ty, tz))
+                continue;
+            float hx = tx, hy = ty, hz = tz;
+            if (bot->GetMap()->GetHitPosition(bot->GetPositionX(), bot->GetPositionY(),
+                bot->GetPositionZ() + 1.0f, hx, hy, hz, 0.5f))
+                continue;
+
+            // 与每个队友的中心距必须大于冲击波伤害范围（含双方体积）
+            bool safe = true;
+            if (Group* group = bot->GetGroup())
+                for (GroupReference* ref = group->GetFirstMember(); ref && safe; ref = ref->next())
+                {
+                    Player* member = ref->getSource();
+                    if (!member || member == bot || !member->IsAlive() || !member->IsInWorld()
+                        || !member->IsInMap(bot)) continue;
+                    float const need = shockwave + bot->GetObjectBoundingRadius()
+                        + member->GetObjectBoundingRadius() + 1.5f;
+                    float const dx = member->GetPositionX() - tx;
+                    float const dy = member->GetPositionY() - ty;
+                    if (std::hypot(dx, dy) < need)
+                        safe = false;
+                }
+            if (!safe)
+                continue;
+            x = tx; y = ty; z = tz;
+            return true;
+        }
+        return false;
+    }
+
     bool BoomDodgePoint(Player* bot, Creature* boss, float& x, float& y, float& z)
     {
         if (!bot || !boss)

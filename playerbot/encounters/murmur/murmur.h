@@ -25,6 +25,16 @@ namespace ai::murmur
     // 站桩点：Boss 沿共用方位角、给定半径处（被挡时在同方位角内微调 ±10°/±20°）
     bool StationPoint(Player* bot, Creature* boss, float radius, float& x, float& y, float& z);
 
-    // 音爆躲避点：共用方位角 + 180°，半径 = BoomEscapeRadius（含双方体积）
+    // 音爆躲避点：Boss→自己 的径向方向，半径 = BoomEscapeRadius（含双方体积）
     bool BoomDodgePoint(Player* bot, Creature* boss, float& x, float& y, float& z);
+
+    // 被"摩摩尔之触"点名：跑到 Boss 对面（共用方位角 + 180°）、最远但不吃雷暴（24 码），
+    // 并保证与每个队友的中心距 > Shockwave(20) + 双方体积 + 1.5
+    bool TouchTarget(Player* bot, Creature* boss, float& x, float& y, float& z);
+
+    // 点名坦克：同样跑位（远离大团方向），但半径限制在近战范围内，保证不脱手
+    bool TankTouchTarget(Player* bot, Creature* boss, float maxMelee, float& x, float& y, float& z);
+
+    // 被点名者是否持有 Touch 光环
+    bool Touched(Player* bot);
 }
