@@ -184,6 +184,84 @@ namespace ai { namespace partysupply
                     if (Item* item = bag->GetItemByPos(slot)) visit(item);
     }
 
+    // [2026-12-10 站长口径] **boss 前自动绑灵魂石**：术士在脱战准备阶段把包里的灵魂石
+    //   给队伍的治疗/坦克绑上（已有 Soulstone Resurrection 的跳过）。多个术士自然分工：
+    //   先绑的占住目标，后面的术士看到该 buff 就换下一个目标。战斗里不做（省 GCD）。
+    inline uint32 SoulstoneItemFor(uint8 level)
+    {
+        if (level >= 70) return 22116;      // Master Soulstone（Create Soulstone 27238）
+        if (level >= 60) return 16896;
+        if (level >= 50) return 16895;
+        if (level >= 40) return 16893;
+        if (level >= 30) return 16892;
+        if (level >= 18) return 5232;
+        return 0;
+    }
+
+    inline bool TrySoulstone(PlayerbotAI* ai)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || bot->isRealPlayer() || bot->getClass() != CLASS_WARLOCK || bot->GetLevel() < 18
+            || !bot->GetGroup() || !Available(bot) || OpeningWindow(bot)) return false;
+
+        // 目标：活着的组员、同图 30 码内、身上还没有灵魂石；治疗优先 → 坦克 → 其他，血少的优先
+        Player* target = nullptr;
+        int bestRank = 3;
+        float bestHp = 101.0f;
+        for (auto const& slot : bot->GetGroup()->GetMemberSlots())
+        {
+            Player* member = sObjectMgr.GetPlayer(slot.guid);
+            if (!member || member == bot || !member->IsAlive() || !member->IsInWorld()
+                || !bot->IsInMap(member) || !bot->IsWithinDistInMap(member, 30.0f)
+                || ai->HasAura("soulstone resurrection", member)) continue;
+            int const rank = PlayerbotAI::IsHeal(member) ? 0 : (PlayerbotAI::IsTank(member) ? 1 : 2);
+            float const hp = member->GetHealthPercent();
+            if (rank < bestRank || (rank == bestRank && hp < bestHp))
+            {
+                target = member;
+                bestRank = rank;
+                bestHp = hp;
+            }
+        }
+        if (!target) return false;
+
+        uint32 const itemId = SoulstoneItemFor(bot->GetLevel());
+        ItemPrototype const* proto = itemId ? sObjectMgr.GetItemPrototype(itemId) : nullptr;
+        if (!proto || bot->CanUseItem(proto) != EQUIP_ERR_OK) return false;
+        if (!bot->HasItemCount(itemId, 1) && !(ai->HasCheat(BotCheatMask::item)
+            && bot->StoreNewItemInInventorySlot(itemId, 1))) return false;
+
+        Item* stone = nullptr;
+        uint8 spellIndex = 0;
+        uint32 fullSpell = 0;
+        VisitInventory(bot, [&](Item* item)
+        {
+            if (stone || !item || item->GetEntry() != itemId) return;
+            for (uint8 index = 0; index < MAX_ITEM_PROTO_SPELLS; ++index)
+            {
+                auto const& use = item->GetProto()->Spells[index];
+                if (!use.SpellId || use.SpellTrigger != ITEM_SPELLTRIGGER_ON_USE) continue;
+                SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(use.SpellId);
+                if (!spell || std::string(spell->SpellName[0]) != "Soulstone Resurrection") continue;
+                stone = item;
+                spellIndex = index;
+                fullSpell = use.SpellId;
+                break;
+            }
+        });
+        if (!stone || !fullSpell) return false;
+        if (!bot->IsSpellReady(fullSpell, stone->GetProto())) return false;
+
+        ai->StopMoving();
+        SpellCastTargets targets;
+        targets.setUnitTarget(target);
+        bot->CastItemUseSpell(stone, targets, 0, spellIndex);
+        bool const bound = ai->HasAura("soulstone resurrection", target);
+        sLog.outString("[PB-SUPPLY] bot=%s soulstone=%u target=%s bound=%d",
+            bot->GetName(), fullSpell, target->GetName(), bound ? 1 : 0);
+        return bound;
+    }
+
     inline bool HasHealthstone(Player* bot)
     {
         bool found = false;

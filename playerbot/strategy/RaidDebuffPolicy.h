@@ -43,6 +43,9 @@ namespace ai { namespace raiddebuff {
         for (int slot = 0; slot < CurseCount && count < warlocks.size(); ++slot)
         {
             if (reserved[slot]) continue;
+            // [2026-12-10 站长口径] 常规输出不再派痛苦诅咒（Agony），诅咒位走厄运诅咒（Doom，
+            //   已在优先级里）。Agony 的枚举与 CurseName 保留：旧引擎/真人的 CoA 仍能识别与保留槽位。
+            if (slot == Agony) continue;
             bool known = false;
             for (Warlock const& w : warlocks) if (w.known & (1u << slot)) known = true;
             if (known) { desired[slot] = true; ++count; }

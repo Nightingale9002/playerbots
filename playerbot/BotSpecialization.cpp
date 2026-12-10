@@ -611,7 +611,9 @@ private:
                     if (proto->Class == ITEM_CLASS_ARMOR && proto->SubClass != ITEM_SUBCLASS_ARMOR_MISC && proto->InventoryType != INVTYPE_RELIC &&
                         !sRandomItemMgr.CanEquipArmor(spec.classId,weight,bot->GetLevel(),proto)) continue;
                     if (proto->MaxCount > 0 && bot->HasItemCount(entry,proto->MaxCount,true)) continue;
-                    uint32 const current = sRandomItemMgr.GetStatWeight(entry,weight);
+                    // [2026-12-10 站长口径] 取实时权重：低装等坦克的血/甲加权和命中/精准减权
+                    //   只存在于现场计算路径（缓存的 weights[] 与角色状态无关）。
+                    uint32 const current = sRandomItemMgr.GetLiveStatWeight(bot,entry,weight);
                     if (current > score) { best = entry; score = current; }
                 }
             if (!best)

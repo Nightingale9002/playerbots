@@ -5314,13 +5314,14 @@ namespace
                 if (UseTrinket(ai, m, s)) break;
                 if (AuraStacks(ai, s.bot, m, "curse of elements", s.target) == 0
                     && AuraStacks(ai, s.bot, m, "curse of shadows", s.target) == 0
-                    && AuraStacks(ai, s.bot, m, "curse of agony", s.target) == 0)
+                    && AuraStacks(ai, s.bot, m, "curse of doom", s.target) == 0)
                 {
                     if (affliction || destruction)
                     {
                         if (CastFirst(ai, m, s, { "curse of elements" })) break;
                     }
-                    if (CastFirst(ai, m, s, { "curse of agony" })) break;
+                    // [2026-12-10 站长口径] 常规输出的诅咒位不再用痛苦诅咒（CoA），统一改厄运诅咒（CoD）。
+                    if (CastFirst(ai, m, s, { "curse of doom" })) break;
                 }
                 if (AuraStacks(ai, s.bot, m, "corruption", s.target) == 0 && CastFirst(ai, m, s, { "corruption" })) break;
                 if (affliction)
@@ -16443,6 +16444,33 @@ namespace ai
 
     static HealTgt const* HealLowestCurrent(std::vector<HealTgt> const& list, float& currentPct);
 
+    // [2026-12-10 站长口径] 奶德回蓝：**先把激活给"没蓝的治疗"**（其他治疗蓝量 < 20%、同图 30 码、
+    //   身上没有激活），都不缺蓝才按原逻辑给自己。每个 bot 2 秒最多扫一次组员（组员扫描不便宜）。
+    static Player* InnervateOomHealer(PlayerbotAI* ai, Player* bot, BotMem* m)
+    {
+        if (!ai || !bot || !bot->GetGroup() || !m) return nullptr;
+        uint32 const now = HealSafeNow();
+        static std::unordered_map<uint32, uint32> lastScan;
+        auto it = lastScan.find(bot->GetGUIDLow());
+        if (it != lastScan.end() && WorldTimer::getMSTimeDiff(it->second, now) < 2000) return nullptr;
+        lastScan[bot->GetGUIDLow()] = now;
+        Player* best = nullptr;
+        float bestMana = 101.0f;
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (!member || member == bot || !member->IsAlive() || !member->IsInWorld()
+                || !bot->IsInMap(member) || !bot->IsWithinDistInMap(member, 30.0f)
+                || !PlayerbotAI::IsHeal(member) || !member->GetMaxPower(POWER_MANA)) continue;
+            float const mana = member->GetPowerPercent(POWER_MANA);
+            if (mana >= 20.0f || mana >= bestMana) continue;
+            if (TargetAuraRemain(ai, bot, m, "innervate", member) > 0) continue;
+            best = member;
+            bestMana = mana;
+        }
+        return best;
+    }
+
     static ai::dpsfsm::TickResult TickHealHot(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealCfg const* cfg,
                                               std::vector<HealTgt> const& list, uint32 now)
     {
@@ -16465,14 +16493,26 @@ namespace ai
         HealTgt const* lowest = HealLowestCurrent(list, currentPct);
         bool const emergency = lowest && currentPct < lowest->emergencyHp;
 
-        // ---- ① 激活（给自己，约 15% 就开；放在最前面：它是回蓝，不占治疗节奏）----
-        if (!emergency && cfg->selfDraw && role != 3 && s.power < TP(m, "innervate_mana", 15.0)
-            && TargetAuraRemain(ai, bot, m, cfg->selfDraw, bot) <= 0)
+        // ---- ① 激活（没蓝的治疗优先，再考虑自己；它是回蓝，不占治疗节奏）----
+        //   [2026-12-10 站长口径] 其他治疗已经缺蓝时先把这一手给他们；都不缺蓝才给自己。
+        if (!emergency && cfg->selfDraw && role != 3)
         {
-            if (TryCastSelf(ai, m, s, cfg->selfDraw))
+            if (Player* donor = InnervateOomHealer(ai, bot, m))
             {
-                m->state = State::Recover;
-                return TickResult::Acted;
+                if (TryCast(ai, m, s, cfg->selfDraw, donor))
+                {
+                    m->state = State::Recover;
+                    return TickResult::Acted;
+                }
+            }
+            else if (s.power < TP(m, "innervate_mana", 15.0)
+                && TargetAuraRemain(ai, bot, m, cfg->selfDraw, bot) <= 0)
+            {
+                if (TryCastSelf(ai, m, s, cfg->selfDraw))
+                {
+                    m->state = State::Recover;
+                    return TickResult::Acted;
+                }
             }
         }
 
@@ -20255,6 +20295,13 @@ namespace ai
             ++m->prepCasts;
             return TickResult::Acted;
         }
+        // [2026-12-10 站长口径] boss 前自动绑灵魂石（术士，脱战准备窗口，一次一个 GCD）
+        if (!inCombat && !combatWindow && ai::partysupply::TrySoulstone(ai))
+        {
+            m->castThisTick = true;
+            ++m->prepCasts;
+            return TickResult::Acted;
+        }
         if (!s.bot->IsStandState())
             s.bot->SetStandState(UNIT_STAND_STATE_STAND);
 
@@ -20485,6 +20532,36 @@ namespace ai
             prepLog(item, "castfailed");
             return false;
         };
+
+        // [2026-12-10 站长口径] **武器临时附魔（磨刀石 / 武器油）**：物理/混合职业主手缺 TEMP 槽就补。
+        //   以前只有旧策略层的 `apply stone`/`apply oil` 偶发触发，FSM 接管后副本里就没人补 ⇒
+        //   "有些 bot 没有完整附魔"。这里复用 `PlayerbotAI::FindStoneFor/FindOilFor + ImbueItem`
+        //   （按武器子类选物，不在新层重写），盗贼仍走下面自己的涂毒分支。
+        if (bot->getClass() == CLASS_WARRIOR || bot->getClass() == CLASS_PALADIN
+            || bot->getClass() == CLASS_HUNTER || bot->getClass() == CLASS_DRUID
+            || bot->getClass() == CLASS_SHAMAN || bot->getClass() == CLASS_ROGUE)
+        {
+            Item* const imbueMainhand = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND);
+            if (imbueMainhand && imbueMainhand->GetProto()->Class == ITEM_CLASS_WEAPON)
+            {
+                if (imbueMainhand->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT) != 0)
+                    prepLog("weapon enchant", "aura");
+                else if (Item* const stone = ai->FindStoneFor(imbueMainhand))
+                {
+                    ai->ImbueItem(stone, uint8(EQUIPMENT_SLOT_MAINHAND));
+                    prepLog("weapon enchant", nullptr);
+                    return TickResult::Acted;
+                }
+                else if (Item* const oil = ai->FindOilFor(imbueMainhand))
+                {
+                    ai->ImbueItem(oil, uint8(EQUIPMENT_SLOT_MAINHAND));
+                    prepLog("weapon enchant", nullptr);
+                    return TickResult::Acted;
+                }
+                else
+                    prepLog("weapon enchant", "noitem");
+            }
+        }
 
         switch (bot->getClass())
         {

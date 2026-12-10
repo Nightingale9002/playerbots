@@ -2608,6 +2608,68 @@ uint32 RandomItemMgr::ItemStatWeight(Player* player, Item* item)
     return ItemStatWeight(player, itemQualifier);
 }
 
+// [2026-12-10 站长口径] **低装等坦克偏置**：装等不足的坦克更重视血量与护甲，适度降低精准/命中。
+//   为什么用插值而不是开关：阈值处硬切会让同一件装备在两次换装间来回抖；这里装等 <= 110 时
+//   满量生效、>= 130 时完全不起作用，中间线性过渡。
+//   为什么只动实时权重路径：`ItemInfoEntry::weights[]` 是启动时算好的、与角色无关的缓存，
+//   而低装等是"角色当前状态" ⇒ 只能走 `CalculateStatWeight()` 的现场计算（同 cap 那一套）。
+//   坦克专精按权重表名字判定（`prot` 战/骑、`feraltank`、`frosttank`），不硬编码 spec id。
+static bool IsTankWeightScaleName(std::string const& name)
+{
+    return name == "prot" || name == "feraltank" || name == "frosttank";
+}
+
+// 已装备部位的平均物品等级（跳过身上装饰槽；空槽不计）
+static float EquippedAverageItemLevel(Player* player)
+{
+    if (!player)
+        return 0.0f;
+    uint32 total = 0, count = 0;
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+    {
+        if (slot == EQUIPMENT_SLOT_BODY || slot == EQUIPMENT_SLOT_TABARD)
+            continue;
+        Item* item = player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        if (!item)
+            continue;
+        ItemPrototype const* proto = item->GetProto();
+        if (!proto || !proto->ItemLevel)
+            continue;
+        total += proto->ItemLevel;
+        ++count;
+    }
+    return count ? float(total) / float(count) : 0.0f;
+}
+
+static uint32 BiasLowGearTankWeight(Player* player, std::string const& specName,
+                                    std::string const& stat, uint32 weight)
+{
+    if (!weight || !IsTankWeightScaleName(specName))
+        return weight;
+    float const ilvl = EquippedAverageItemLevel(player);
+    if (ilvl <= 0.0f)
+        return weight;
+    float const lowIlvl = 110.0f, fullIlvl = 130.0f;      // 满量 / 失效 两端
+    float t = (fullIlvl - ilvl) / (fullIlvl - lowIlvl);
+    if (t <= 0.0f)
+        return weight;
+    if (t > 1.0f)
+        t = 1.0f;
+
+    float mult = 1.0f;
+    if (stat == "sta" || stat == "armor")
+        mult = 1.0f + 0.80f * t;                          // 血量 / 护甲：最多 +80%
+    else if (stat == "defrtng" || stat == "dodgertng" || stat == "parryrtng"
+        || stat == "blockrtng" || stat == "block" || stat == "resirtng")
+        mult = 1.0f + 0.40f * t;                          // 免伤：最多 +40%
+    else if (stat == "hitrtng" || stat == "spellhitrtng" || stat == "exprtng")
+        mult = 1.0f - 0.35f * t;                          // 命中 / 精准：最多 -35%
+    else
+        return weight;
+
+    return uint32(float(weight) * mult + 0.5f);
+}
+
 uint32 RandomItemMgr::CalculateSingleStatWeight(uint8 playerclass, uint8 spec, std::string stat, uint32 value, Player* player)
 {
     uint32 statWeight = 0;
@@ -2625,7 +2687,12 @@ uint32 RandomItemMgr::CalculateSingleStatWeight(uint8 playerclass, uint8 spec, s
     // [cap 2026-10-16] 站长口径（方案B）：上限型属性达标后降权（表在 ai_playerbot_weightscale_caps）
     Player* const ctx = player ? player : CurrentWeightPlayer();   // [2026-10-22] 线程局部，见头文件注释
     if (statWeight && ctx)
+    {
         statWeight = ApplyWeightCap(ctx, spec, stat, statWeight);
+        // [2026-12-10] 低装等坦克：血/甲加权、命中/精准减权（同一条实时路径，见函数上注释）
+        if (statWeight)
+            statWeight = BiasLowGearTankWeight(ctx, m_weightScales[spec].info.name, stat, statWeight);
+    }
 
     return statWeight;
 }

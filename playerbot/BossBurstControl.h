@@ -147,6 +147,23 @@ namespace ai { namespace bossburst {
         }
         return false;
     }
+    // [2026-12-10 站长口径] 非团本（5 人本 / 野外）战斗不使用冷却超过 2 分钟的爆发技能：长 CD
+    //   留给团本 boss。取 `max(RecoveryTime, CategoryRecoveryTime)`（两者择一适用，不能相加；
+    //   GCD `StartRecoveryTime` 更不能算进来），且只拦 `OffensiveSpell()` 认定的爆发类 ——
+    //   保命/治疗/复活/资源类（盾墙、圣疗、复生、激活、暗影恶魔、药水）照常可用。
+    //   物品（饰品/药水 on-use）与宠物技能不走这里：物品由调用方按 `itemCast` 排除。
+    inline bool LongBurstAllowed(Player* bot, SpellEntry const* spell, bool item)
+    {
+        if (item || !spell || !bot || !bot->IsAlive() || !bot->IsInWorld() || !bot->GetMap())
+            return true;
+        if (!bot->IsInCombat())
+            return true;                        // 脱战补 buff / 召唤不受影响
+        if (bot->GetMap()->IsRaid())
+            return true;                        // 团本不限
+        if (GetSpellRecoveryTime(spell) <= 120000)
+            return true;
+        return !OffensiveSpell(spell, false);
+    }
     inline bool AllowCast(Unit* caster, SpellEntry const* spell, Item* item, Unit* target, uint32 itemId = 0)
     {
         if (!caster || caster->GetTypeId() != TYPEID_PLAYER) return true;
@@ -162,6 +179,7 @@ namespace ai { namespace bossburst {
         // this gate. Explicit pull commands do not inherit rotation restrictions.
         if (!itemCast && (targetadmission::IsManualOpening(bot, caster, spell, target)
             || maulgaropening::Reserved(bot, caster, spell, target))) return true;
+        if (!LongBurstAllowed(bot, spell, itemCast)) return false;
         if (!chaincc::Allows(caster, spell, target)) return false;
         if (target && bot->IsFriend(target) && !vexallus::AllowsHealing(bot, target)) return false;
         // This gate also runs before cast-time startup, unlike resolved-target admission.
