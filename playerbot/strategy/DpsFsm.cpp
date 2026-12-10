@@ -50,6 +50,7 @@
 #include "playerbot/NalorakkTactics.h"
 #include "playerbot/encounters/malacrass/malacrass.h"
 #include "playerbot/encounters/zuljin/zuljin.h"
+#include "playerbot/encounters/ikiss/ikiss.h"
 #include "playerbot/CastAvoidance.h"
 #include "playerbot/HealingThreatPause.h"
 #include "playerbot/BossHealingThreat.h"
@@ -25297,6 +25298,13 @@ namespace ai
         else
             TickTrackedConePosition(ai, bot, nullptr, encounterRule, 0);
 
+        // [2026-12-11 站长口径] 塞泰克大厅尾王：柱子槽位跑位（本柱 8 点里选当前可见/被挡）。
+        if (ikiss::Tick(ai))
+        {
+            TickSurvivalInstants(ai, m, bot);
+            m->holdThisTick = true;
+            return true;
+        }
         // Configured source-area casts own movement until the cast ends:
         // escape a radius or reach genuine LOS cover, then stop without re-chasing.
         if (castavoid::Tick(ai))
