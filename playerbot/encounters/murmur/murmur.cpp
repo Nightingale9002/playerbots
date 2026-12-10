@@ -43,7 +43,7 @@ namespace ai::murmur
             r += boss->GetCombatReach();
         if (bot)
             r += bot->GetCombatReach();
-        return r + 0.75f;      // 余量
+        return r + 1.0f;       // 余量 1 码（站长口径）
     }
 
     namespace
@@ -194,7 +194,7 @@ namespace ai::murmur
                     if (!member || member == bot || !member->IsAlive() || !member->IsInWorld()
                         || !member->IsInMap(bot)) continue;
                     float const need = shockwave + bot->GetCombatReach()
-                        + member->GetCombatReach() + 1.5f;
+                        + member->GetCombatReach() + 1.0f;
                     float const dx = member->GetPositionX() - tx;
                     float const dy = member->GetPositionY() - ty;
                     if (std::hypot(dx, dy) < need)

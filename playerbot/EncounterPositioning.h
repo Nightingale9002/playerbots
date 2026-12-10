@@ -1062,8 +1062,8 @@ namespace ai
                 float const usable = partypos::UsableCombatCenterRange(bot, boss, role);
                 float const innerTarget = rule.innerRadius - rule.innerMargin;
                 // Melee reach is an exclusive upper bound, not a preferred seat.
-                // Keep a working position; correct an out-of-range melee inward.
-                float const workingRange = melee ? usable * 0.8f : usable;
+                // 余量固定 1 码（站长口径），不要按百分比留。
+                float const workingRange = melee ? std::max(0.0f, usable - 1.0f) : usable;
                 float const insideTarget = workingRange > 0.0f ? std::min(innerTarget, workingRange) : innerTarget;
                 // [2026-12-11] 音爆命中含双方 bounding radius：安全半径按体积计算
                 float const target = boom ? ai::murmur::BoomEscapeRadius(bot, boss) : insideTarget;
