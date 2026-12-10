@@ -104,71 +104,32 @@ namespace ai::ikiss
             return p;
         }
 
-        void ScanPillars(Player* bot, Creature* boss, std::vector<Pillar>& out)
+        // [2026-12-11 站长口径] 柱子硬编码：4 根柱子的圆心/半径（由掩护点圆拟合得出），
+        //   槽位在运行时按 8 等分生成（半径 r+1.5），只保留可走且不在几何内的点。
+        struct PillarDef { float x, y, z, r; };
+        PillarDef const sPillars[] =
         {
-            Map* map = bot->GetMap();
-            if (!map)
+            { 22.95f, 308.31f, 25.93f, 6.88f },   // P1 西北
+            { 23.86f, 265.77f, 25.66f, 7.81f },   // P2 西南
+            { 66.49f, 308.31f, 25.15f, 6.88f },   // P3 东北
+            { 65.58f, 265.77f, 25.15f, 7.81f },   // P4 东南
+        };
+
+        void ScanPillars(Player* bot, Creature* /*boss*/, std::vector<Pillar>& out)
+        {
+            if (!bot)
                 return;
-            float const bx = boss->GetPositionX(), by = boss->GetPositionY(), bz = boss->GetPositionZ();
-
-            struct Hit { float x, y, z, dist, angle; };
-            std::vector<Hit> hits;
-            for (int i = 0; i < 144; ++i)
+            for (auto const& def : sPillars)
             {
-                float const a = float(i) * (2.f * float(M_PI)) / 144.f;
-                float x = bx + std::cos(a) * 34.f;
-                float y = by + std::sin(a) * 34.f;
-                float z = bz + 1.5f;
-                if (!map->GetHitPosition(bx, by, bz + 1.5f, x, y, z, 0.5f))
-                    continue;
-                float const d = std::sqrt((x - bx) * (x - bx) + (y - by) * (y - by));
-                if (d < 3.f || d > 30.f)
-                    continue;
-                hits.push_back({x, y, z, d, a});
-            }
-            if (hits.empty())
-                return;
-
-            // 按角度间隔聚类（相邻射线命中距离也接近才算同一根柱子）
-            std::vector<std::vector<Hit>> groups;
-            for (auto const& h : hits)
-            {
-                bool placed = false;
-                for (auto& g : groups)
-                {
-                    Hit const& last = g.back();
-                    float const dd = std::fabs(h.dist - last.dist);
-                    float const ad = std::fabs(h.angle - last.angle);
-                    if (dd <= 3.5f && ad <= 0.16f)
-                    {
-                        g.push_back(h);
-                        placed = true;
-                        break;
-                    }
-                }
-                if (!placed)
-                    groups.push_back({h});
-            }
-
-            // 只保留至少 3 条射线命中的簇（墙角/柱子），并取距离最短的点作为正面点
-            for (auto& g : groups)
-            {
-                if (g.size() < 3)
-                    continue;
-                Hit const* best = &g.front();
-                for (auto const& h : g)
-                    if (h.dist < best->dist)
-                        best = &h;
                 Pillar p;
-                p.front = {best->x, best->y, best->z};
-                // 8 个槽位：绕正面点每 45°，初始 2.0 码，被挡则外推
+                p.front = {def.x, def.y, def.z};
+                p.radius = def.r;
+                float const ring = def.r + 1.5f;
                 for (int k = 0; k < 8; ++k)
                 {
                     float const a = float(k) * (2.f * float(M_PI)) / 8.f;
-                    Point dir{std::cos(a), std::sin(a), 0.f};
-                    Point slot = PushOutside(bot, p.front, dir, 2.0f);
-                    if (Dist2d(slot, p.front) > 6.0f)
-                        continue;
+                    Point const slot{def.x + std::cos(a) * ring,
+                                     def.y + std::sin(a) * ring, def.z};
                     if (!Walkable(bot, slot))
                         continue;
                     p.slots.push_back(slot);
@@ -195,6 +156,9 @@ namespace ai::ikiss
         if (!e.pillars.empty())
             sLog.outString("[IKISS] scanned %u pillars boss=%u map=%u inst=%u",
                 unsigned(e.pillars.size()), boss->GetGUIDLow(), bot->GetMapId(), bot->GetInstanceId());
+            for (auto const& p : e.pillars)
+                sLog.outString("[IKISS] pillar c=(%.2f,%.2f,%.2f) r=%.2f slots=%u",
+                    p.front.x, p.front.y, p.front.z, p.radius, unsigned(p.slots.size()));
     }
 
     void Forget(uint32 botGuid)

@@ -26,8 +26,9 @@ namespace ai::ikiss
 
     struct Pillar
     {
-        Point front{};                 // 柱子正面命中点（坦克 hold 基准）
-        std::vector<Point> slots;      // 8 个槽位点
+        Point front{};                 // 柱子圆心（射线近/远表面拟合）
+        float radius = 0.f;            // 柱子半径
+        std::vector<Point> slots;      // 绕圆心的 8 个槽位点（半径 r+1.5）
     };
 
     struct BotState
