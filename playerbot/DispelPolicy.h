@@ -5,6 +5,7 @@
 #include "Database/DatabaseEnv.h"
 #include "Util/Timer.h"
 #include <mutex>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -59,9 +60,14 @@ namespace ai { namespace dispelpolicy {
         return defaults;
     }
 
-    inline std::vector<Rule> const& Rules()
+    // [2026-12-11 修复] 热加载与读线程的并发释放：以前 `Rules()` 返回静态 vector 的**引用**，
+    //   `lock_guard` 在函数返回时即析构，另一个地图线程刷新并 `swap` 就把旧元素释放了，
+    //   读线程随后遍历的是已释放内存（ASan 离线复现 heap-use-after-free）。
+    //   现在返回 `shared_ptr` 快照：写线程换表时旧表仍被读者持有，随最后一个读者一起释放。
+    //   语义不变：5 秒刷新、查询失败保留上一份、表为空表示"全部规则失效"。
+    inline std::shared_ptr<std::vector<Rule> const> Rules()
     {
-        static std::vector<Rule> rules;
+        static std::shared_ptr<std::vector<Rule> const> rules;
         static uint32 checked = 0;
         static bool loaded = false;
         std::lock_guard<std::mutex> lock(Mutex());
@@ -73,7 +79,7 @@ namespace ai { namespace dispelpolicy {
                 "SELECT source_entry,aura_spell,aura_name FROM ai_playerbot_dispel_ignore "
                 "WHERE enabled=1 ORDER BY id"))
         {
-            std::vector<Rule> next;
+            auto next = std::make_shared<std::vector<Rule>>();
             do
             {
                 Field* f = rows->Fetch();
@@ -81,12 +87,12 @@ namespace ai { namespace dispelpolicy {
                 rule.sourceEntry = f[0].GetUInt32();
                 rule.auraSpell = f[1].GetUInt32();
                 rule.auraName = f[2].GetCppString();
-                next.push_back(std::move(rule));
+                next->push_back(std::move(rule));
             } while (rows->NextRow());
-            rules.swap(next);
+            rules = std::move(next);
         }
-        else if (rules.empty())
-            rules = Defaults();
+        else if (!rules)
+            rules = std::make_shared<std::vector<Rule> const>(Defaults());
         return rules;
     }
 
@@ -111,7 +117,10 @@ namespace ai { namespace dispelpolicy {
         uint32 const spell = proto->Id;
         uint32 const sourceEntry = CasterEntry(caster);
         char const* name = proto->SpellName[0] ? (char const*)proto->SpellName[0] : nullptr;
-        for (auto const& rule : Rules())
+        // 快照持有 shared_ptr：即使本线程遍历期间别的地图线程换了表，这份规则表也不会被释放。
+        auto const rules = Rules();
+        if (!rules) return false;
+        for (auto const& rule : *rules)
             if (Matches(rule, spell, sourceEntry, name)) return true;
         return false;
     }
