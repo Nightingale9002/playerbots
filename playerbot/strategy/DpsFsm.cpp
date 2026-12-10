@@ -14373,16 +14373,26 @@ namespace ai
             if (s_healTargets.count(bot->GetGUIDLow())) return duty;
         }
         Player* const strategyTank = strategy.tank;
-        struct Healer { Player* player; int role; int raidRank; };
+        struct Healer { Player* player; int role; int raidRank; int tankRank; };
         std::vector<Healer> healers;
         std::vector<Player*> tanks;
+        // [2026-12-10 站长口径] 刷团池：恢复萨 > 神牧 > 奶德；戒律/奶骑负责刷T，
+        //   只有没有上述职业时才回退到团刷（所以给较大的 rank，而不是直接排除）。
         auto raidRank = [](Player* p, BotMem* mem)
         {
             if (p->getClass() == CLASS_SHAMAN) return 0;
             if (p->getClass() == CLASS_PRIEST && mem->spec == Spec::Holy) return 1;
             if (p->getClass() == CLASS_DRUID) return 2;
             if (p->getClass() == CLASS_PRIEST) return 3;
-            return 4;
+            if (p->getClass() == CLASS_PALADIN) return 4;
+            return 5;
+        };
+        // 刷T池：奶骑 > 戒律牧 > 其它（数量不足时回退）。
+        auto tankRank = [](Player* p, BotMem* mem)
+        {
+            if (p->getClass() == CLASS_PALADIN) return 0;
+            if (p->getClass() == CLASS_PRIEST && mem->spec == Spec::Discipline) return 1;
+            return 2;
         };
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
         {
@@ -14398,7 +14408,7 @@ namespace ai
             }
             BotMem* mem = p == bot ? m : Mem(p->GetGUIDLow());
             int const role = int(TP(mem, "heal_role", 0.0) + 0.5);
-            if (role != 3) healers.push_back({p, role, raidRank(p, mem)});
+            if (role != 3) healers.push_back({p, role, raidRank(p, mem), tankRank(p, mem)});
         }
         if (healers.size() < 2)
         {
@@ -14426,9 +14436,9 @@ namespace ai
                 });
                 std::sort(tankPool.begin(), tankPool.end(), [](Healer const& a, Healer const& b)
                 {
-                    // 看t 优先：骑士 > 其它；同档按 guid 稳定。raidRank 不参与看t选择。
-                    int const ar = a.player->getClass() == CLASS_PALADIN ? 0 : 1;
-                    int const br = b.player->getClass() == CLASS_PALADIN ? 0 : 1;
+                    // 看t 优先：奶骑 > 戒律牧 > 其它；同档按 guid 稳定。
+                    int const ar = a.tankRank;
+                    int const br = b.tankRank;
                     return ar != br ? ar < br : a.player->GetGUIDLow() < b.player->GetGUIDLow();
                 });
                 Player* const tankHealer = tankPool.front().player;
@@ -14479,10 +14489,9 @@ namespace ai
         if (raid == bot) { duty.role = 2; return duty; }
         healers.erase(std::remove_if(healers.begin(), healers.end(),
             [&](Healer const& h) { return h.player == raid || h.role == 2; }), healers.end());
-        auto tankRank = [](Player* p) { return p->getClass() == CLASS_PALADIN ? 0 : 1; };
         std::sort(healers.begin(), healers.end(), [&](Healer const& a, Healer const& b)
         {
-            int const ar = tankRank(a.player), br = tankRank(b.player);
+            int const ar = a.tankRank, br = b.tankRank;
             return ar != br ? ar < br : a.player->GetGUIDLow() < b.player->GetGUIDLow();
         });
         std::sort(tanks.begin(), tanks.end(), [&](Player* a, Player* b)
@@ -15335,7 +15344,13 @@ namespace ai
                 continue;
             // Reject encounter-imposed unhealable patients before triage, so a
             // one-health Enfeeble target cannot consume every emergency GCD.
-            if (!encountertactics::AllowsHealingTarget(u) || !encountergroup::AllowsHealing(bot, u))
+            // [2026-12-10 站长口径] 坦克的 HoT/护盾维护不受战斗小组限制：
+            //   奶德/恢复萨即使在别的组，也要能保持主坦的 HoT；走位仍由遭遇计划管。
+            bool const tankPatient = u->GetTypeId() == TYPEID_PLAYER
+                && (encountergroup::IsAssignedTank(bot, u)
+                    || PlayerbotAI::IsTank(static_cast<Player*>(u)));
+            if (!encountertactics::AllowsHealingTarget(u)
+                || (!tankPatient && !encountergroup::AllowsHealing(bot, u)))
                 continue;
             if (bot->GetMap() != u->GetMap())
                 continue;
@@ -16367,8 +16382,27 @@ namespace ai
 
     // One triage order for cast, instant and rescue paths. Collection already
     // enforces the combat group, range/LOS and encounter healing admission.
+    // [2026-12-10 站长口径] 专职刷T的治疗，只有坦克真的需要治疗时才只盯坦克；
+    //   坦克满血/够血（且不是正在被怪打的那个坦克）时回退到全团，
+    //   避免专职治疗挂机；全团都不需要治疗才允许空闲。
+    static bool HealTankNeedsCare(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealDuty const& duty,
+        std::vector<HealTgt> const& patients)
+    {
+        if (!ai || !s.bot) return true;
+        double const targetPct = HealTankTargetPct(m, 1, s.healing, HealWithoutHealthThreshold(ai, s.bot));
+        for (HealTgt const& h : patients)
+        {
+            if (!h.u || !h.tank) continue;
+            // 非指派坦克只在"血量进救援线或正在被怪盯"时才算需要治疗（与原过滤同口径）。
+            if (!duty.tank || h.u != duty.tank)
+                if (h.hpPct >= 50.0f && h.u->getAttackers().empty()) continue;
+            if (h.hpPct < targetPct || h.hpPct < h.emergencyHp) return true;
+        }
+        return false;
+    }
+
     static void HealPrioritizeTanks(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealCfg const* cfg,
-        std::vector<HealTgt>& patients)
+        std::vector<HealTgt>& patients, bool tankDutyIdle = false)
     {
         (void)cfg;
         if (!PlayerbotAI::IsHeal(s.bot)) return;
@@ -16377,7 +16411,9 @@ namespace ai
         // [2026-12-09 站长口径] 看t 只盯自己坦克会漏掉"正在被怪打的另一个坦克"：
         //   判据用**怪物目标**（`getAttackers()`）而不是 owner 名单：正在被怪盯的坦克、
         //   或血量进救援线的坦克，对所有治疗者可见。
-        if (duty.role == 1)
+        // [2026-12-10 站长口径] 但坦克够血时必须回退到全团，不能原地挂机
+        //   （`tankDutyIdle` 由调用方在坦克不需要治疗时置真）。
+        if (duty.role == 1 && !tankDutyIdle)
             patients.erase(std::remove_if(patients.begin(), patients.end(), [&](HealTgt const& h)
                 {
                     if (!duty.tank) return !h.tank;
@@ -16420,6 +16456,9 @@ namespace ai
         double const raidPct = s.healing.healthGoal > 0.0f ? s.healing.healthGoal
             : noHealthThreshold ? 100.0 : TP(m, "heal_target", 80.0);
         int const role = HealDutyFor(bot, m, s.healing).role;
+        // [2026-12-10 站长口径] 坦克够血时专职刷T按团刷口径跑 HoT/群疗分支，不挂机。
+        int const effectiveRole = role == 1 && !HealTankNeedsCare(ai, m, s,
+            HealDutyFor(bot, m, s.healing), list) ? 2 : role;
 
         // 最危险的目标（救急用）
         float currentPct;
@@ -16509,25 +16548,27 @@ namespace ai
         int const rejRefresh = int(TP(m, "renew_refresh_ms", 3000.0));
         int const regRefresh = int(TP(m, "regrowth_refresh_ms", 3000.0));
 
-        // 坦克：三层花已经在上面的第一层保住了，这里补回春/愈合（低优先，先看剩余时间）
-        if (role != 3)
+        // 坦克：三层花已经在上面的第一层保住了，这里补回春/愈合（低优先，先看剩余时间）。
+        // [2026-12-10 站长口径] **T 的 HoT 需要保持**：坦克满血但 HoT 缺失/将断时照样补；
+        //   只有"坦克够血且两个 HoT 都还够久"才跳过。
+        if (effectiveRole != 3)
         {
             for (HealTgt const& h : list)
             {
-                if (!h.tank || (role != 1 && h.hpPct >= tankPct))
-                    continue;
-                bool const want = h.hpPct < tankPct;
-                if (!want)
-                    break;
-                if (cfg->renew && !lowMana
-                    && TargetAuraRemain(ai, bot, m, cfg->renew, h.u) < rejRefresh)
+                if (!h.tank) continue;
+                bool const underTarget = h.hpPct < tankPct;
+                bool const renewDue = cfg->renew && !lowMana
+                    && TargetAuraRemain(ai, bot, m, cfg->renew, h.u) < rejRefresh;
+                bool const fillDue = cfg->hotFill && !lowMana
+                    && TargetAuraRemain(ai, bot, m, cfg->hotFill, h.u) < regRefresh;
+                if (!underTarget && !renewDue && !fillDue) continue;
+                if (renewDue)
                 {
                     if (HealCastNamed(ai, m, s, cfg->renew, h, State::Tank))
                         return TickResult::Acted;
                 }
                 // 愈合按当前缺口选级，不低于固定完整系数档。
-                if (cfg->hotFill && !lowMana
-                    && TargetAuraRemain(ai, bot, m, cfg->hotFill, h.u) < regRefresh)
+                if (fillDue)
                 {
                     int32 theory = 0;
                     uint32 const id = HealPickRank(ai, m, h.u, cfg->hotFill,
@@ -16555,7 +16596,7 @@ namespace ai
         }
 
         // 团队：按当前血量从低到高补 HoT。
-        if (role != 1 && !lowMana)
+        if (effectiveRole != 1 && !lowMana)
         {
             std::vector<HealTgt> sorted(list);
             std::sort(sorted.begin(), sorted.end(),
@@ -17042,11 +17083,15 @@ namespace ai
 
         // Collect once. Emergency healing precedes ordinary dispels and upkeep.
         bool const disc = cfg->disc;
-        int const role = HealDutyFor(s.bot, m, s.healing).role;    // 0=auto 1=tank 2=raid 3=dispel
+        HealDuty const duty = HealDutyFor(s.bot, m, s.healing);
+        int role = duty.role;    // 0=auto 1=tank 2=raid 3=dispel
         std::vector<HealTgt> list;
         HealCollectTargets(ai, m, s, list, true);
         std::vector<HealTgt> const dispelPatients = list;
-        HealPrioritizeTanks(ai, m, s, cfg, list);
+        // [2026-12-10 站长口径] 坦克不需要治疗时，专职刷T按团刷口径继续加别人（不挂机）。
+        bool const tankDutyIdle = role == 1 && !HealTankNeedsCare(ai, m, s, duty, list);
+        HealPrioritizeTanks(ai, m, s, cfg, list, tankDutyIdle);
+        if (duty.role == 1 && tankDutyIdle) role = 2;
         HealFlushPending(ai, m, s, now);
         HealLogHps(m, s, now);
         if (cfg->hotModel)

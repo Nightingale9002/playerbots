@@ -25,7 +25,8 @@ public:
 class FindDeadPlayer : public FindPlayerPredicate, public PlayerbotAIAware
 {
 public:
-    FindDeadPlayer(PlayerbotAI* ai, PartyMemberValue* value) : PlayerbotAIAware(ai), value(value) {}
+    FindDeadPlayer(PlayerbotAI* ai, PartyMemberValue* value, bool humansOnly = false)
+        : PlayerbotAIAware(ai), value(value), humansOnly(humansOnly) {}
 
     virtual bool Check(Unit* unit) override
     {
@@ -37,6 +38,10 @@ public:
 				return false;
 		}
 
+        // [2026-12-10 站长口径] 优先救真人：第一轮只收真人尸体，没有才退回 bot。
+        if (humansOnly && (!player || (player->GetPlayerbotAI() && !player->GetPlayerbotAI()->IsRealPlayer())))
+            return false;
+
         // The enclosing party search already enforces sight and actual map/instance.
         // Do not discard out-of-spell-range corpses before their reach prerequisite.
         return player && !player->isRessurectRequested() && sServerFacade.GetDeathState(player) == CORPSE
@@ -45,12 +50,17 @@ public:
 
 private:
     PartyMemberValue* value;
+    bool humansOnly;
     IsTargetOfResurrectSpell predicate;
 };
 
 ObjectGuid PartyMemberToResurrect::Calculate()
 {
-	FindDeadPlayer finder(ai, this);
-    Unit* target = FindPartyMember(finder);
+    // 先真人、后 bot：两次搜索都在同一套 PartyMemberValue 判据里，不放松距离/地图条件。
+    FindDeadPlayer humans(ai, this, true);
+    if (Unit* human = FindPartyMember(humans))
+        return human->GetObjectGuid();
+    FindDeadPlayer bots(ai, this, false);
+    Unit* target = FindPartyMember(bots);
     return target ? target->GetObjectGuid() : ObjectGuid();
 }

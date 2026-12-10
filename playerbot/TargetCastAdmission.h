@@ -269,7 +269,12 @@ namespace ai { namespace targetadmission {
                 }
             if (bot->IsFriend(target))
             {
-                if (healing && !encountergroup::AllowsHealing(bot, target)) return false;
+                // [2026-12-10 站长口径] 坦克的 HoT/护盾/治疗不受战斗小组边界限制，
+                //   否则别的组的奶德/恢复萨无法维持主坦 HoT。
+                bool const tankPatient = encountergroup::IsAssignedTank(bot, target)
+                    || (target->GetTypeId() == TYPEID_PLAYER
+                        && PlayerbotAI::IsTank(static_cast<Player*>(target)));
+                if (healing && !tankPatient && !encountergroup::AllowsHealing(bot, target)) return false;
             }
             else if (offense && !encountergroup::AllowsTarget(bot, target)) return false;
             if (groupTaunt && encountergroup::HasAssignedOwner(bot, target)

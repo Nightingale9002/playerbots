@@ -193,13 +193,44 @@ namespace ai::encountergroup
         spread::EncounterGroupSpec spec;spec.map=565;spec.encounterEntry=19044;spec.name="gruul";spec.targets={19044};
         spread::GroupAssignment assignment;assignment.membersPerGroup.resize(1);
         std::vector<spread::GroupMember> members;std::map<unsigned,unsigned> classes;
+        // [2026-12-10 站长口径] 刷T/刷团按职业专精分配：奶骑/戒律 → 主坦/副坦；
+        //   神牧/恢复萨/奶德 → 团刷；只有坦位不够时才由团刷职业回退补位。
+        auto tankCapable=[](ReadyMember const& m)
+        {
+            return m.specialization=="hpal" || m.specialization=="discipline"
+                || (m.specialization.empty() && m.member.classId==2);
+        };
+        auto tankOrder=[](ReadyMember const& m){return m.specialization=="hpal"?0:1;};
+        auto raidOrder=[](ReadyMember const& m)
+        {
+            if(m.specialization=="rsham")return 0;
+            if(m.specialization=="holy")return 1;
+            if(m.specialization=="rdruid")return 2;
+            return 3;
+        };
+        std::vector<ReadyMember const*> tankPool,raidPool;
+        for(auto const& m:roster)if(m.member.healer)
+        {
+            if(tankCapable(m))tankPool.push_back(&m);
+            else raidPool.push_back(&m);
+        }
+        std::stable_sort(tankPool.begin(),tankPool.end(),[&](ReadyMember const* a,ReadyMember const* b)
+            {int const ar=tankOrder(*a),br=tankOrder(*b);return ar!=br?ar<br:a->member.guid<b->member.guid;});
+        std::stable_sort(raidPool.begin(),raidPool.end(),[&](ReadyMember const* a,ReadyMember const* b)
+            {int const ar=raidOrder(*a),br=raidOrder(*b);return ar!=br?ar<br:a->member.guid<b->member.guid;});
+        std::vector<unsigned> tankSlots; // [0..1] 主坦, [2..3] 痛苦打击副坦
+        for(ReadyMember const* m:tankPool)if(tankSlots.size()<4)tankSlots.push_back(m->member.guid);
+        for(ReadyMember const* m:raidPool)if(tankSlots.size()<4)tankSlots.push_back(m->member.guid);
+        std::map<unsigned,unsigned> tankAssign;
+        for(std::size_t i=0;i<tankSlots.size();++i)
+            tankAssign[tankSlots[i]]=i<2?out.gruulTanks[0]:out.gruulTanks[1];
         for(auto const& m:roster)
         {
             members.push_back(m.member);assignment.membersPerGroup[0].push_back(m.member.guid);++classes[m.member.classId];
             if(m.member.healer)
             {
-                unsigned patient=healers<2?out.gruulTanks[0]:healers<4?out.gruulTanks[1]:0;
-                out.gruulHealers[m.member.guid]=patient;++healers;
+                auto const patient=tankAssign.find(m.member.guid);
+                out.gruulHealers[m.member.guid]=patient==tankAssign.end()?0:patient->second;++healers;
             }
             if(m.member.classId==3 && (m.abilities&ReadyMisdirection))
                 out.misdirection[m.member.guid]=out.gruulTanks[(hunters++)%2];
@@ -260,9 +291,20 @@ namespace ai::encountergroup
             if(!warlock)return fail("缺少萨满Boss的两名术士远程坦。");
             out.automatic=out.automatic && !warlock->human;
         }
+        // [2026-12-10 站长口径] 每组"主刷本组坦克"的第一个治疗优先奶骑/戒律，
+        //   其余治疗名额再给团刷职业；没有合适职业时才回退。
+        auto tankHealer=[](auto const& m)
+        {
+            return m.member.healer && (m.specialization=="hpal" || m.specialization=="discipline"
+                || (m.specialization.empty() && m.member.classId==2));
+        };
         for(unsigned g=0;g<specs.size();++g)
             for(unsigned i=0;i<specs[g].healers;++i)
-                if(!take(g,[](auto const& m){return m.member.healer;}))return fail("缺少各坦克组所需的治疗。");
+            {
+                ReadyMember const* picked=i==0?take(g,tankHealer):nullptr;
+                if(!picked && !take(g,[](auto const& m){return m.member.healer;}))
+                    return fail("缺少各坦克组所需的治疗。");
+            }
         for(auto const& m:roster)
             if(used.insert(m.member.guid).second)assignment.membersPerGroup[raid].push_back(m.member.guid);
         // The tactical groups describe actual duties, independently of the five

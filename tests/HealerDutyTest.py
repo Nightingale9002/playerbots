@@ -46,7 +46,7 @@ struct GroupReference {Player* player=nullptr;GroupReference* following=nullptr;
 struct Group {GroupReference* first=nullptr;uint32 leader=24;bool raid=false;uint32 count=5;
  GroupReference* GetFirstMember(){return first;}bool IsLeader(uint32 guid){return leader==guid;}
  bool IsRaidGroup()const{return raid;}uint32 GetMembersCount()const{return count;}};
-struct Spec {enum {Unknown,Holy};};
+struct Spec {enum {Unknown,Holy,Discipline};};
 struct BotMem {int role=0,spec=Spec::Unknown;float recover=20;};
 std::map<uint32,BotMem> memories;
 BotMem* Mem(uint32 guid){return &memories[guid];}
