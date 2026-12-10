@@ -3904,7 +3904,10 @@ namespace
         //   等于每 8 秒白扔一次爆发 buff（0/21/40 毁灭的核心增益之一）。
         //   这里放在**唯一召唤入口**：warlock 的 Prep / TickWarlockFsmCore / 猎人的 call-revive
         //   都走它，一处拦住就够（buff 不在时行为一个字节不变）。
+        // [2026-12-10 站长口径] 恶魔术例外：它不交恶魔牺牲（`WarlockCanSacrifice()` 已按 spec 拒），
+        //   身上残留的增益只能来自换天赋前的旧状态 ⇒ 补宠驱散掉、把恶魔守卫拿回来才是对的。
         if (s.bot->getClass() == CLASS_WARLOCK
+            && m->spec != Spec::Demonology
             && WarlockSacrificeAuraActive(s.bot))
         {
             if (!m->demoSacSummonLogAt)
@@ -9475,6 +9478,18 @@ namespace ai
         // 与 SummonPetIfNeeded 共用同一份"实际光环"实现，避免两处口径漂移。
         return WarlockSacrificeAuraActive(s.bot);
     }
+
+    // [2026-12-10 站长口径] **恶魔术永远要被当成"需要宠物"**：它不交恶魔牺牲（见
+    //   `WarlockCanSacrifice()`），所以"牺牲增益在身"对恶魔术只能是一种残留状态
+    //   （换天赋前留下的、或旧版本交过一次）。这时仍要补宠——本服重新召唤会驱散
+    //   18788 的增益，宠物回来、残留增益自然消失；反过来若按"增益在身不补宠"处理，
+    //   恶魔术会永久无宠。其余专精保持原口径（增益在身 = 故意的无宠状态）。
+    bool WarlockKeepsPet(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+        if (m->spec == Spec::Demonology)
+            return true;
+        return !WarlockSacrificeActive(ai, m, s);
+    }
     } // namespace (WarlockSacrificeActive)
 
     State EvalWarlock(PlayerbotAI* ai, BotMem* m, Snapshot& s, ThreatLevel threat)
@@ -9485,7 +9500,7 @@ namespace ai
         // ⓪ 开打前准备：恶魔护甲（fel armor，没学会就不算"缺"）或宠物不在场
         bool const needArmor = SpellId(ai, s.bot, m, "fel armor", false)
             && AuraRemain(ai, m, s, "fel armor") == 0;
-        bool const needPet = !PetPresent(s) && !WarlockSacrificeActive(ai, m, s);
+        bool const needPet = !PetPresent(s) && WarlockKeepsPet(ai, m, s);
         if (needArmor || needPet)
             return State::Prep;
 
@@ -9730,9 +9745,14 @@ namespace ai
     //   ③ 宠物在场，而且**不是刚召唤的**（demo_pet_min_ms 默认 8 秒）—— 刚召出来就牺牲等于把
     //      召唤那个 GCD 白扔；④ 开关 demo_sacrifice（默认 1）便于 A/B。
     //   ⚠️ 这个法术的目标是**自己的恶魔**（对着自己放会 BAD_TARGETS）⇒ 必须走 TryCastPet()。
+    // [2026-12-10 站长口径] **恶魔术（Demonology）不交这张牌**：恶魔系的输出就是宠物本身
+    //   （恶魔守卫/小鬼），牺牲等于把主力换成 30 分钟增益，而且本服重新召唤会驱散该增益 ⇒
+    //   整场大概率无宠。判据集中在这一处，三个调用点（Prep / 状态选择前 / Burst）自动一致。
     namespace {
     bool WarlockCanSacrifice(PlayerbotAI* ai, BotMem* m, Snapshot& s, uint32 safeNow)
     {
+        if (m->spec == Spec::Demonology)
+            return false;
         if (TP(m, "demo_sacrifice", 1.0) < 1.0)
             return false;
         if (!SpellId(ai, s.bot, m, "demonic sacrifice", false))
@@ -9768,9 +9788,10 @@ namespace ai
 
         // ⓪ 开打前准备：恶魔护甲（没学会就不算"缺"）或宠物不在场
         //    [2026-11-08] 恶魔牺牲在身时"没宠物"是**故意的**（补宠会驱散增益）⇒ 不算缺。
+        //    [2026-12-10] 恶魔术例外：它不交牺牲，残留增益也照样补宠（见 WarlockKeepsPet）。
         bool const needArmor = SpellId(ai, s.bot, m, "fel armor", false)
             && AuraRemain(ai, m, s, "fel armor") == 0;
-        bool const needPet = !PetPresent(s) && !WarlockSacrificeActive(ai, m, s);
+        bool const needPet = !PetPresent(s) && WarlockKeepsPet(ai, m, s);
         if (needArmor || needPet)
             return State::Prep;
 
@@ -10237,8 +10258,9 @@ namespace ai
 
         // [2026-11-08] **恶魔牺牲是开怪/群架前的牌，不能只挂在 Burst 分支里**：
         //   群怪时 Eval 先给 Aoe，Burst 永远轮不到 ⇒ 0/21/40 整场不交牺牲。
-        //   放在状态选择之前：任何学会该天赋的术士，宠物在场且过了 demo_pet_min_ms
-        //   就交一次；牺牲后增益在身（WarlockSacrificeActive）⇒ 补宠入口全部自动让路。
+        //   放在状态选择之前：非恶魔天赋、宠物在场且过了 demo_pet_min_ms 就交一次；
+        //   牺牲后增益在身（WarlockSacrificeActive）⇒ 补宠入口全部自动让路。
+        //   [2026-12-10] 恶魔术不走这条路：`WarlockCanSacrifice()` 直接按 spec 拒绝。
         if (WarlockCanSacrifice(ai, m, s, safeNow)
             && TryCastPet(ai, m, s, "demonic sacrifice"))
         {
@@ -10358,10 +10380,11 @@ namespace ai
 
                 // TickEmergencySkills owns both urgent and predictive Soulshatter.
 
-                // 饰品 → 恶魔牺牲（恶魔，宠物不是刚召唤的）→ 暗影灼烧（毁灭）→ 暗影箭
+                // 饰品 → 恶魔牺牲（非恶魔术，宠物不是刚召唤的）→ 暗影灼烧（毁灭）→ 暗影箭
                 if (TP(m, "burst_trinket", 1.0) >= 1.0 && UseTrinket(ai, m, s))
                     result = TickResult::Acted;
-                // Sacrifice is available to any spec that learned the talent; standard 0/21/40 destruction includes it.
+                // Sacrifice is available to any non-Demonology spec that learned the talent;
+                // standard 0/21/40 destruction includes it (Demonology keeps its pet).
                 else if (WarlockCanSacrifice(ai, m, s, safeNow)
                     && TryCastPet(ai, m, s, "demonic sacrifice"))
                     result = TickResult::Acted;
@@ -21072,7 +21095,8 @@ namespace ai
                         return TickResult::Acted;
                 }
                 // [2026-11-08] 恶魔牺牲在身 ⇒ 跳过"补宠"整段（补宠会驱散增益，见 SummonPetIfNeeded）。
-                if (!PetPresent(s) && !WarlockSacrificeActive(ai, m, s))
+                //   [2026-12-10] 恶魔术不交牺牲 ⇒ 它的"增益在身"只能是残留，仍要补宠（见 WarlockKeepsPet）。
+                if (!PetPresent(s) && WarlockKeepsPet(ai, m, s))
                 {
                     char const* const petName = (m->spec == Spec::Demonology)
                         ? "summon felguard" : "summon imp";
@@ -21096,6 +21120,7 @@ namespace ai
                 //   把宠物换成 30 分钟增益；等进战斗再由 TickWarlockFsmCore 交会
                 //   撞上群怪 Aoe/开场攒仇恨。这里按同一份 `WarlockCanSacrifice()`
                 //   判据（学会 + 宠物在场 + 不是刚召唤的 8 秒），成功即占一个 GCD。
+                //   [2026-12-10] 恶魔术被该判据直接拒绝 ⇒ 准备阶段也不会牺牲宠物。
                 if (WarlockCanSacrifice(ai, m, s, now)
                     && TryCastPet(ai, m, s, "demonic sacrifice"))
                 {
