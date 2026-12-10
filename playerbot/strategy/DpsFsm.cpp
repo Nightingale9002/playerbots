@@ -3674,9 +3674,20 @@ namespace
         return partypos::TrackedConeEnemy(bot) != nullptr;
     }
 
+    // [2026-12-10 站长口径] **宠物自己脚下的落石也要躲**：本体站在安全点、宠物留在近战位时，
+    //   上面的 PetEscapeActive() 只看本体 ⇒ 宠物留在落石里被砸死（16:40 实测 5 只宠物死于 Cave In）。
+    //   这里复用本体同一份危险快照，判断**宠物当前位置**是否安全；不安全就跟着本体跑。
+    bool PetStandsInHazard(Player* bot)
+    {
+        if (!bot || !bot->IsInCombat()) return false;
+        Pet* pet = bot->GetPet();
+        if (!pet || !pet->IsAlive() || !pet->IsInWorld()) return false;
+        return !partypos::SafeFromHazards(bot, pet->GetPositionX(), pet->GetPositionY());
+    }
+
     void RecallPetWhileEscaping(Player* bot)
     {
-        if (PetEscapeActive(bot)) RecallPetToFollow(bot);
+        if (PetEscapeActive(bot) || PetStandsInHazard(bot)) RecallPetToFollow(bot);
     }
 
     // [2026-10-31 修] **地形卡宠兜底**：`MovePoint(..., generatePath=false)` = 直线点移动（不寻路）。
@@ -20301,6 +20312,26 @@ namespace ai
             m->castThisTick = true;
             ++m->prepCasts;
             return TickResult::Acted;
+        }
+        // [2026-12-10 站长口径] **合剂按职责喝**（脱战准备窗口；没货就 item cheat 补一件）：
+        //   坦克=强化 22851/28518、治疗=强力恢复 22853/28519、物理 DPS=无情突袭 22854/28520、
+        //   暗影/术士=纯净死亡 22866/28540、其余法系=盲目光芒 22861/28521。
+        if (!inCombat && !combatWindow && TP(m, "flask_enable", 1.0) >= 1.0)
+        {
+            Player* flaskBot = s.bot;
+            uint32 flaskItem = 0;
+            if (PlayerbotAI::IsTank(flaskBot))                                     flaskItem = 22851;
+            else if (PlayerbotAI::IsHeal(flaskBot))                                flaskItem = 22853;
+            else if (flaskBot->getClass() == CLASS_WARRIOR || flaskBot->getClass() == CLASS_ROGUE
+                || flaskBot->getClass() == CLASS_HUNTER)                           flaskItem = 22854;
+            else if (flaskBot->getClass() == CLASS_WARLOCK || m->spec == Spec::Shadow) flaskItem = 22866;
+            else                                                                   flaskItem = 22861;
+            if (flaskItem && ai::partysupply::TryFlask(ai, flaskItem))
+            {
+                m->castThisTick = true;
+                ++m->prepCasts;
+                return TickResult::Acted;
+            }
         }
         if (!s.bot->IsStandState())
             s.bot->SetStandState(UNIT_STAND_STATE_STAND);

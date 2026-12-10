@@ -412,6 +412,9 @@ void PlayerbotFactory::Refresh()
     InitPotions();
     InitReagents();
     AddConsumables();
+    // [2026-12-10 站长口径] **bot 上线重新检查附魔**：只补缺失的部位（已有永久附魔不覆盖），
+    //   数据来自 characters.ai_playerbot_enchants（class/spec/slot 模板），见 EnchantEquipment()。
+    EnchantEquipment();
     if(sRandomPlayerbotMgr.GetDatabaseDelay("CharacterDatabase") < 10 * IN_MILLISECONDS)
         bot->SaveToDB();
 }
@@ -497,6 +500,40 @@ void PlayerbotFactory::AddConsumables()
          }
 #endif
    }
+       break;
+       // [2026-12-10 站长口径] 德/萨也要有武器临时附魔：德（法杖/长柄）用油、野德近战用石，
+       //   萨满法伤用油、增强（锤/斧）用石 —— 具体用哪件由 FindStoneFor()/FindOilFor() 按武器子类选。
+       case CLASS_DRUID:
+       case CLASS_SHAMAN:
+       {
+          if (level >= 5 && level < 20) {
+             StoreItem(CONSUM_ID_MINOR_WIZARD_OIL, 5);
+             StoreItem(CONSUM_ID_ROUGH_SHARPENING_STONE, 5);
+             StoreItem(CONSUM_ID_ROUGH_WEIGHTSTONE, 5);
+          }
+          if (level >= 20 && level < 40) {
+             StoreItem(CONSUM_ID_MINOR_MANA_OIL, 5);
+             StoreItem(CONSUM_ID_MINOR_WIZARD_OIL, 5);
+             StoreItem(CONSUM_ID_HEAVY_SHARPENING_STONE, 5);
+             StoreItem(CONSUM_ID_HEAVY_WEIGHTSTONE, 5);
+          }
+          if (level >= 40 && level < 50) {
+             StoreItem(CONSUM_ID_WIZARD_OIL, 5);
+             StoreItem(CONSUM_ID_SOL_SHARPENING_STONE, 5);
+             StoreItem(CONSUM_ID_SOLID_WEIGHTSTONE, 5);
+          }
+          if (level >= 50 && level < 60) {
+             StoreItem(CONSUM_ID_BRILLIANT_WIZARD_OIL, 5);
+             StoreItem(CONSUM_ID_FEL_SHARPENING_STONE, 5);
+             StoreItem(CONSUM_ID_FEL_WEIGHTSTONE, 5);
+          }
+          if (level >= 60) {
+             StoreItem(CONSUM_ID_SUPERIOR_MANA_OIL, 5);
+             StoreItem(CONSUM_ID_SUPERIOR_WIZARD_OIL, 5);
+             StoreItem(CONSUM_ID_ADAMANTITE_SHARPENING_STONE, 5);
+             StoreItem(CONSUM_ID_ADAMANTITE_WEIGHTSTONE, 5);
+          }
+       }
        break;
        case CLASS_ROGUE:
       {
@@ -5628,14 +5665,19 @@ void PlayerbotFactory::EnchantEquipment()
             LoadEnchantContainer();
         }
 
+        uint32 filled = 0;
         for (uint8 slot = 0; slot < SLOT_EMPTY; slot++)
         {
             Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
-            if (item)
+            // [2026-12-10 站长口径] 只补缺失：已有永久附魔的部位不覆盖（不把权重选好的附魔改回模板）
+            if (item && !item->GetEnchantmentId(PERM_ENCHANTMENT_SLOT))
             {
                 EnchantItem(item);
+                ++filled;
             }
         }
+        if (filled)
+            sLog.outString("[BOT-ENCHANT] guid=%u class=%u filled=%u", bot->GetGUIDLow(), uint32(bot->getClass()), filled);
     }
 }
 

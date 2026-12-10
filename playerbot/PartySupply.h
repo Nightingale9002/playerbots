@@ -262,6 +262,67 @@ namespace ai { namespace partysupply
         return bound;
     }
 
+    // [2026-12-10 站长口径] 通用"从背包用一件物品（缺则 item cheat 补一件）"：
+    //   合剂/灵魂石共用这条路径，避免在 FSM 层重写物品使用逻辑。
+    inline bool UseBagItemOn(PlayerbotAI* ai, uint32 itemId, Unit* target, bool allowCheat = true)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || !itemId || !Available(bot)) return false;
+        ItemPrototype const* proto = sObjectMgr.GetItemPrototype(itemId);
+        if (!proto || bot->CanUseItem(proto) != EQUIP_ERR_OK) return false;
+        if (!bot->HasItemCount(itemId, 1))
+        {
+            if (!allowCheat || !ai->HasCheat(BotCheatMask::item)
+                || !bot->StoreNewItemInInventorySlot(itemId, 1)) return false;
+        }
+        Item* item = nullptr;
+        uint8 index = 0;
+        VisitInventory(bot, [&](Item* candidate)
+        {
+            if (item || !candidate || candidate->GetEntry() != itemId) return;
+            for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
+            {
+                auto const& use = candidate->GetProto()->Spells[i];
+                if (use.SpellId && use.SpellTrigger == ITEM_SPELLTRIGGER_ON_USE)
+                {
+                    item = candidate;
+                    index = i;
+                    return;
+                }
+            }
+        });
+        if (!item) return false;
+        ai->StopMoving();
+        SpellCastTargets targets;
+        targets.setUnitTarget(target ? target : bot);
+        bot->CastItemUseSpell(item, targets, 0, index);
+        return true;
+    }
+
+    // [2026-12-10 站长口径] **合剂**：脱战准备窗口喝一发（缺失用 item cheat 补给），
+    //   已有同一合剂光环就不重复喝。物品/光环 id 用 TBC 合剂本体（见调用方注释）。
+    inline bool TryFlask(PlayerbotAI* ai, uint32 itemId)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || bot->isRealPlayer() || !itemId || !Available(bot)) return false;
+        ItemPrototype const* proto = sObjectMgr.GetItemPrototype(itemId);
+        if (!proto) return false;
+        uint32 spellId = 0;
+        for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
+            if (proto->Spells[i].SpellId && proto->Spells[i].SpellTrigger == ITEM_SPELLTRIGGER_ON_USE)
+            {
+                spellId = proto->Spells[i].SpellId;
+                break;
+            }
+        if (!spellId) return false;
+        if (bot->HasAura(spellId)) return false;                 // 已经是这个合剂：不重复
+        if (!UseBagItemOn(ai, itemId, bot)) return false;
+        bool const applied = bot->HasAura(spellId);
+        sLog.outString("[PB-SUPPLY] bot=%s flask=%u spell=%u applied=%d",
+            bot->GetName(), itemId, spellId, applied ? 1 : 0);
+        return applied;
+    }
+
     inline bool HasHealthstone(Player* bot)
     {
         bool found = false;
