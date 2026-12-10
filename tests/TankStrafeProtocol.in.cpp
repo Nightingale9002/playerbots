@@ -123,6 +123,9 @@ namespace Movement
     bool blocked = false;
     float wall = std::numeric_limits<float>::infinity();
     bool IsServerDrivenMover(Unit const& unit) { return !unit.controlled; }
+    // Production bot-movement diagnostic callback (wired out in this fixture).
+    void BotMoveTrace(Unit&, char const*, char const*, uint32, uint32, uint32, unsigned long,
+        float, float, float, float, float, float) {}
     bool GroundBotMaySettle(Unit const&) { return false; }
     bool GroundBotFloorZ(Unit const&,float,float,float,float,float&) { return false; }
     bool GroundBotRaisedFloorZ(Unit const&,float,float,float,float&) { return false; }

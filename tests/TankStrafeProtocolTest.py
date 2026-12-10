@@ -66,8 +66,13 @@ def main():
     # Keep their production trace calls and stub only the logging dependency.
     launch = ('int32 Movement::MoveSplineInit::LaunchWire() {\n'
               '    auto trace = [](char const*) {};\n'
+              '    auto botMoveTrace = [](char const*, char const*) {};\n'
+              '    bool const previousActive = !unit.movespline->Finalized();\n'
+              '    uint32 const previousSplineId = unit.movespline->GetId();\n'
+              '    uint32 const previousSplineAge = previousActive\n'
+              '        ? uint32(double(unit.movespline->GetElapsedValue()) * double(unit.movespline->Duration())) : 0;\n'
               '    bool const facingOnly = args.path.empty() && args.flags.isFacing();\n'
-              '    (void)facingOnly;\n'
+              '    (void)facingOnly; (void)previousActive; (void)previousSplineId; (void)previousSplineAge;\n'
               + facing_guard + '\n'
               '    if (args.path.empty()) MoveTo(Vector3(unit.GetPositionX(),unit.GetPositionY(),unit.GetPositionZ()));\n'
               + guard + flags + automatic_velocity + tail)
