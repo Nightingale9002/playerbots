@@ -3,6 +3,7 @@
 #include "AI/ScriptDevAI/include/sc_instance.h"
 #include "AI/ScriptDevAI/scripts/eastern_kingdoms/zulaman/zulaman.h"
 #include "playerbot/encounters/janalai/janalai.h"
+#include "playerbot/encounters/murmur/murmur.h"
 #include "playerbot/encounters/janalai/janalai.h"
 #include "playerbot/encounters/akilzon/akilzon.h"
 #include "playerbot/NalorakkTactics.h"
@@ -1064,10 +1065,11 @@ namespace ai
                 // Keep a working position; correct an out-of-range melee inward.
                 float const workingRange = melee ? usable * 0.8f : usable;
                 float const insideTarget = workingRange > 0.0f ? std::min(innerTarget, workingRange) : innerTarget;
-                float const target = boom ? (MurmurBoomRadius() + rule.boomMargin) : insideTarget;
+                // [2026-12-11] 音爆命中含双方 bounding radius：安全半径按体积计算
+                float const target = boom ? ai::murmur::BoomEscapeRadius(bot, boss) : insideTarget;
 
                 float const dist = CenterDistance3d(bot, boss);
-                BandAction const band = boom
+                BandAction band = boom
                     ? (dist < target ? BandAction::MoveOut : BandAction::Stay)
                     : melee ? (bot->CanReachWithMeleeAttack(boss) ? BandAction::Stay : BandAction::MoveIn)
                     : DistanceBandAction(dist, target, rule.hysteresis);
@@ -1078,7 +1080,24 @@ namespace ai
                 bool slotValid = true;   // 槽位提供方在机制战斗中始终生效（避免阵型兜底抢位）
                 bool slotReachable = (band == BandAction::Stay);
                 bool deferTouch = false;
-                if (!slotReachable)
+                // [2026-12-11] 站桩也用"全团共用方位角"：不在该方位角上就回位
+                bool stationProvided = false;
+                if (!boom && ai::murmur::StationPoint(bot, boss, target, slot.x, slot.y, slot.z))
+                {
+                    stationProvided = true;
+                    slotReachable = true;
+                    float const bearing = ai::murmur::GroupBearing(bot, boss);
+                    float const mine = std::atan2(bot->GetPositionY() - boss->GetPositionY(),
+                                                  bot->GetPositionX() - boss->GetPositionX());
+                    float const err = std::fabs(std::remainder(mine - bearing, 2.f * float(M_PI)));
+                    if (err > float(M_PI) / 15.0f && !bot->IsMoving())
+                        band = BandAction::MoveIn;      // 方位角偏了（>12°）→ 回到共用方位角
+                }
+                // 音爆：以 Boss 为极点做整圈方位角扫描，选"路程最短且能出圈"的方向
+                bool const polarDodge = boom && ai::murmur::BoomDodgePoint(bot, boss, slot.x, slot.y, slot.z);
+                if (polarDodge)
+                    slotReachable = true;
+                if (!slotReachable && !polarDodge && !stationProvided)
                 {
                     // Match MoveToPartySlotAction's exact-route arrival tolerance.
                     float timelyLength = 0.0f;
