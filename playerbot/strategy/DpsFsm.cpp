@@ -3783,6 +3783,15 @@ namespace
         if (!s.target->IsInWorld() || !s.target->IsAlive() || s.target->GetMap() != pet->GetMap())
             return false;
 
+        // [2026-12-11 站长口径] 宠物自己脚下有危险时，`RecallPetWhileEscaping()` 发的召回
+        //   不能被同轮后面的普通输出重新下令覆盖（以前 Follow 立刻被 Chase 顶掉，宠物留在危险区）。
+        //   这里在唯一的下令入口拒发，并保持跟随；直到同一份危险快照判定宠物已脱险才恢复咬。
+        if (PetStandsInHazard(s.bot) || PetEscapeActive(s.bot))
+        {
+            RecallPetToFollow(s.bot);
+            return false;
+        }
+
         // 本核心没有 `Unit::GetMeleeReach()`（grep 全仓库无此符号）；近战距离用
         //   `GetCombinedCombatReach(target, true)`（= 双方体积，和 CanReachWithMeleeAttack 同一口径）。
         //   法系宠物（水元素/小鬼）由 PetAI 的 m_meleeEnabled=false 标记，它们要保持距离，
@@ -9624,11 +9633,19 @@ namespace ai
     static float PartyDamageRate(PlayerbotAI* ai, Player* bot, BotMem* m)
     {
         if (!bot || !m) return 0.0f;
+        // [2026-12-11 修复] 以前嵌套 if/for 没有括号，`else` 绑到最内层 `IsAlive() && IsInMap()`：
+        //   无组时 total 恒 0；有成员死亡/离图时 total 被**赋值**成本 bot 的累计（覆盖团队值），
+        //   随后 `uint64 total - m->dmgRateTotal` 下溢成 1.8e19 级正数当团队 DPS 用。
         uint64 total = 0;
         if (Group* group = bot->GetGroup())
+        {
             for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            {
                 if (Player* member = ref->getSource())
-                    if (member->IsAlive() && member->IsInMap(bot)) total += member->botDamageDealt;
+                    if (member->IsAlive() && member->IsInMap(bot))
+                        total += member->botDamageDealt;
+            }
+        }
         else
             total = bot->botDamageDealt;
         uint32 const now = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
@@ -9637,6 +9654,14 @@ namespace ai
             m->dmgRateAt = now;
             m->dmgRateTotal = total;
             return 0.0f;
+        }
+        // 采样集合变了（成员死亡/离图/换图）⇒ 累计真值会变**小**，先重设基线，
+        //   本拍沿上一份速率，下一拍起才是可比较的差分。绝不能让它下溢。
+        if (total < m->dmgRateTotal)
+        {
+            m->dmgRateAt = now;
+            m->dmgRateTotal = total;
+            return m->partyDps;
         }
         uint32 const dt = WorldTimer::getMSTimeDiff(m->dmgRateAt, now);
         if (dt < 1500) return m->partyDps;
@@ -19557,7 +19582,19 @@ namespace ai
             return false;
         // [2026-12-10 站长口径] 为铁盾药水**保留公共 CD**：光环快到期时如果当前正卡在 GCD/读条里，
         //   本 tick 就不要再起手任何技能（返回 true = 占用本 tick），让下一 tick GCD 空出来先喝药。
-        int const remain = TargetAuraRemain(ai, bot, m, "ironshield", bot);
+        // [2026-12-11 修复] 28515 是**物品光环**，不会进法术书 ⇒ 经 `SpellId()` 的
+        //   "没学就返回 0" 恒得 0，等于每 tick 都判"该喝了"；而"本次成功"用 `HasAura()`
+        //   判断，上一瓶的光环还在也算成功 ⇒ 坦克每 tick 都在这里返回 Acted，
+        //   光环存续期间整段坦克循环（技能/接怪/嘲讽）被饿死。
+        //   现在直接用已知光环 ID 读 holder 的真实剩余，并用"本次续上了光环"作成功回执。
+        auto ironshieldRemain = [&]() -> int
+        {
+            SpellAuraHolder* const holder = bot->GetSpellAuraHolder(kIronshieldAura, bot->GetObjectGuid());
+            if (!holder) return 0;
+            int const dur = holder->GetAuraDuration();
+            return dur < 0 ? 999999 : dur;
+        };
+        int const remain = ironshieldRemain();
         if (remain > 1500)
             return false;
         if (s.casting || bot->HasGCD(nullptr) || bot->IsNonMeleeSpellCasted(false, false, true))
@@ -19595,7 +19632,8 @@ namespace ai
         SpellCastTargets targets;
         targets.setUnitTarget(bot);
         bot->CastItemUseSpell(potion, targets, 0, index);
-        if (bot->HasAura(kIronshieldAura))
+        // 只有"本次把光环续上了"才算成功：喝完的剩余必须比喝之前明显更长。
+        if (ironshieldRemain() > remain + 500)
         {
             sLog.outString("[PB-TANK] bot=%s potion=Ironshield armor=%d wasBear=%d",
                 bot->GetName(), bot->GetArmor(), wasBear ? 1 : 0);
@@ -19604,6 +19642,7 @@ namespace ai
                 (void)TryCastSelf(ai, m, s, "dire bear form");
             return true;
         }
+        // 失败（冷却/被打断）必须节流，不能每 tick 重试并占住坦克循环。
         lastTry[bot->GetGUIDLow()] = safeNow;
         return false;
     }
