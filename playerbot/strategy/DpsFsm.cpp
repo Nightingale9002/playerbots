@@ -615,6 +615,8 @@ namespace
         // [2026-11-17] 馆长选球缓存（BuildSnapshot 每 tick 多次调用，500ms 才重扫一次）。
         ObjectGuid encounterFocus;
         ObjectGuid priorityFocus;
+        // [2026-12-10 站长口径] 非治疗职业按**本职业驱散能力**给队友驱散（防骑清洁术等）的节流。
+        uint32 partyDispelAt = 0;
         bool openingMisdirectionCast = false;
         uint32 curatorPickAt = 0;
         ObjectGuid curatorPick;
@@ -8966,10 +8968,16 @@ namespace ai
         {
             if (s.energy >= finEnergy)
             {
-                // 刺杀毒伤：核心要求目标身上有中毒状态（TargetAuraState=16），假人/没上毒的怪永远不成立
-                //   （legacy 实测 res=106）⇒ 放不出就剔骨兜底，别让满星烂在手里。
-                if (assassination ? CastFirst(ai, m, s, { "envenom", "eviscerate" })
-                                  : CastFirst(ai, m, s, { "eviscerate" }))
+                // [2026-12-10 站长口径] **boss 打割裂、小怪打刺骨**；
+                //   刺杀毒伤（envenom）仍优先，放不出来再回落（核心要求目标有中毒状态）。
+                bool const boss = s.target && s.target->GetTypeId() == TYPEID_UNIT
+                    && static_cast<Creature*>(s.target)->IsWorldBoss();
+                bool const casted = boss
+                    ? (assassination ? CastFirst(ai, m, s, { "rupture", "envenom", "eviscerate" })
+                                     : CastFirst(ai, m, s, { "rupture", "eviscerate" }))
+                    : (assassination ? CastFirst(ai, m, s, { "envenom", "eviscerate" })
+                                     : CastFirst(ai, m, s, { "eviscerate" }));
+                if (casted)
                     return TickResult::Acted;
                 return TickResult::Decline;     // 不在射程/条件不满足 ⇒ 交回引擎走位
             }
@@ -9759,11 +9767,16 @@ namespace ai
     // reports a world boss's effective level relative to this attacking player.
     bool RaidDebuffTarget(Player* bot, Unit* target)
     {
+        // [2026-12-10 站长口径] "强化破甲"只在 **25 人团队副本**里要求：
+        //   卡拉赞这种 10 人团本也算 raid，以前一并要求 ⇒ 10 人/5 人本盗贼把连击点
+        //   全留给破甲，一颗伤害终结技都不打。判定用副本本身的团队人数（MaxPlayers），
+        //   不看当前编队人数（缺人/掉线不该改变职责）。
         return bot && target && target->GetTypeId() == TYPEID_UNIT
             && target->IsAlive() && target->IsInWorld() && target->IsInMap(bot)
             && static_cast<Creature*>(target)->IsWorldBoss()
             && target->GetLevelForTarget(bot) == 73
-            && (!target->GetMap()->IsDungeon() || target->GetMap()->IsRaid());
+            && (!target->GetMap()->IsDungeon() || (target->GetMap()->IsRaid()
+                && target->GetMap()->GetMaxPlayers() >= 25));
     }
 
     std::vector<ai::raiddebuff::Curse> RaidCurseAuras(PlayerbotAI* ai, BotMem* m, Unit* target)
@@ -22932,6 +22945,59 @@ namespace ai
         return !HasPendingEmergencyHeal(ai) && TryDelrissaControls(ai, m);
     }
 
+    // [2026-12-10 站长口径] **非治疗职业按本职业驱散能力给队友驱散**。
+    //   以前普通（友方）驱散只存在于治疗链路 `HealTryDispel()`；防护骑/暗牧/法师这类
+    //   "会驱散但不是治疗"的专精整场一次都不驱散（实测防骑 0 次）。
+    //   这里只放**本职业真的会的那几类**，并复用既有 `HasAuraToDispel()`（内含
+    //   `DispelPolicy` 忽略表 + 友方判定）与动作级准入，不新造驱散规则。
+    static bool TryPartyDispel(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+        Player* bot = s.bot;
+        if (!bot || !bot->IsInCombat() || PlayerbotAI::IsHeal(bot)) return false;
+        Group* group = bot->GetGroup();
+        if (!group) return false;
+        struct Rule { DispelType type; char const* spell; };
+        std::vector<Rule> rules;
+        switch (bot->getClass())
+        {
+            case CLASS_PALADIN:
+                rules = {{DISPEL_MAGIC, "cleanse"}, {DISPEL_POISON, "cleanse"}, {DISPEL_DISEASE, "cleanse"}};
+                break;
+            case CLASS_PRIEST:
+                rules = {{DISPEL_MAGIC, "dispel magic"}, {DISPEL_DISEASE, "abolish disease"}, {DISPEL_DISEASE, "cure disease"}};
+                break;
+            case CLASS_DRUID:
+                rules = {{DISPEL_CURSE, "remove curse"}, {DISPEL_POISON, "abolish poison"}, {DISPEL_POISON, "cure poison"}};
+                break;
+            case CLASS_MAGE:
+                rules = {{DISPEL_CURSE, "remove curse"}};
+                break;
+            case CLASS_SHAMAN:
+                rules = {{DISPEL_POISON, "cure poison"}, {DISPEL_DISEASE, "cure disease"}};
+                break;
+            default:
+                return false;
+        }
+        // 一次 GCD 只驱一个；节流只为压掉"同一 debuff 每 tick 重复判定"的开销。
+        uint32 const now = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+        if (m->partyDispelAt && WorldTimer::getMSTimeDiff(m->partyDispelAt, now) < 1500) return false;
+        for (Rule const& rule : rules)
+        {
+            if (!SpellId(ai, bot, m, rule.spell, false)) continue;
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* member = ref->getSource();
+                if (!member || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot)) continue;
+                if (!ai->HasAuraToDispel(member, uint32(rule.type))) continue;
+                if (!CastChecked(ai, m, s, rule.spell, member)) continue;
+                m->partyDispelAt = now;
+                m->state = State::Dispel;
+                return true;
+            }
+        }
+        return false;
+    }
+
     static bool TryBossMechanicDecision(PlayerbotAI* ai, BotMem* m)
     {
         if (!ai || !m)
@@ -22974,11 +23040,17 @@ namespace ai
             m->holdThisTick = true;
             return true;
         }
-        // Healers perform ordinary dispels only after their own rescue decision.
-        if (PlayerbotAI::IsHeal(bot)) return false;
         Snapshot support;
         support.bot = bot;
         support.target = bot->GetVictim();
+        // [2026-12-10 站长口径] 非治疗按**职业驱散能力**驱散队友（防骑清洁术等）。
+        if (TryPartyDispel(ai, m, support))
+        {
+            m->holdThisTick = true;
+            return true;
+        }
+        // Healers perform ordinary dispels only after their own rescue decision.
+        if (PlayerbotAI::IsHeal(bot)) return false;
         return TryOffensiveDispel(ai, m, support);
     }
 
@@ -23173,9 +23245,12 @@ namespace ai
         }
         // Return to the boss when all eligible encounter adds are gone.
         if (!pick) pick = boss;
-        if (pick == boss && !aran && boss->GetEntry() != 15688)
+        // [2026-12-10 站长口径] **真人手动骷髅压过策略要求的集火**（含 boss 模块点名的 add）：
+        //   原来只在"没有紧急 add"时才认骷髅 ⇒ 策略一点名 add，手动骷髅就失效。
+        if (!aran && boss->GetEntry() != 15688)
             if (Unit* marked = encountertactics::ManualFocus(bot))
-                if (!PossibleAttackTargetsValue::IsImmuneToDamage(marked, bot))
+                if (!PossibleAttackTargetsValue::IsImmuneToDamage(marked, bot)
+                    && PossibleAttackTargetsValue::AllowsTarget(marked, bot) && bot->CanAttack(marked))
                     pick = marked;
         if (!pick->IsAlive() || !bot->CanAttack(pick)) return true;
         m->encounterFocus = pick->GetObjectGuid();

@@ -72,6 +72,40 @@ namespace ai::fleerules
             || source == "has aggro" || source == "has nearest adds";
     }
 
+    // [2026-12-10 站长口径] 远离落点必须保留"看得见目标"：
+    //   否则 bot 躲到柱子后面，视线恢复链路（reach/贴脸补视线）把它拉回目标，
+    //   两边每 tick 互相推翻 —— 观感就是原地卡住、一直重试同一个点。
+    //   治疗"要看见的是要治疗的人"（同图、血量百分比最低的队员）；其余职业看当前战斗目标。
+    inline Unit* ViewedTarget(PlayerbotAI* ai)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || !bot->GetMap()) return nullptr;
+        Unit* viewed = nullptr;
+        if (PlayerbotAI::IsHeal(bot) && bot->GetGroup())
+        {
+            float lowest = 101.0f;
+            for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* member = ref->getSource();
+                if (!member || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot)) continue;
+                float const hp = member->GetMaxHealth()
+                    ? 100.0f * float(member->GetHealth()) / float(member->GetMaxHealth()) : 100.0f;
+                if (hp < lowest) { lowest = hp; viewed = member; }
+            }
+        }
+        if (!viewed)
+            viewed = ai->GetUnit(ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get());
+        if (!viewed) viewed = bot->GetVictim();
+        if (!viewed || !viewed->IsAlive() || !viewed->IsInWorld() || !viewed->IsInMap(bot)) return nullptr;
+        return viewed;
+    }
+
+    // 与消费方（`RangeTriggers`/`ReachTargetActions`）逐字相同的视线谓词，避免口径漂移。
+    inline bool KeepsView(Player* bot, Unit* viewed, float x, float y, float z)
+    {
+        return !bot || !viewed || viewed->IsWithinLOS(x, y, z + bot->GetCollisionHeight(), true);
+    }
+
     inline Player* ReceivingTank(Player* bot, Unit* enemy)
     {
         Player* best = nullptr;

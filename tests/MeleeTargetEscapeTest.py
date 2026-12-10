@@ -91,7 +91,7 @@ struct DynamicObject;
 struct Map {std::map<uint32,DynamicObject*> grounds;DynamicObject* GetDynamicObject(ObjectGuid guid){return grounds.count(guid.id)?grounds[guid.id]:nullptr;}};
 struct Unit {
     float x=0,y=0,z=0,radius=0.5f; uint32 guid=1,map=1,instance=1;
-    uint32 level=70;
+    uint32 level=70; int health=100,maxHealth=100; bool losVisible=true;
     bool alive=true,world=true,hostile=true,melee=true,casting=false,ignored=false;
     Unit* victim=nullptr;
     struct Threat {std::map<Unit*,float> values;float getThreat(Unit* member){return values[member];}} threat;
@@ -107,6 +107,9 @@ struct Unit {
     ObjectGuid GetObjectGuid() const {return {guid};}
     float GetPositionX() const { return x; } float GetPositionY() const { return y; } float GetPositionZ() const { return z; }
     float GetObjectBoundingRadius() const { return radius; } uint32 GetGUIDLow() const { return guid; }
+    float GetCollisionHeight() const { return 1.8f; }
+    int GetHealth() const { return health; } int GetMaxHealth() const { return maxHealth; }
+    bool IsWithinLOS(float,float,float,bool) const { return losVisible; }
     float GetDistance(Unit* other) const { return std::max(0.0f,std::sqrt((x-other->x)*(x-other->x)+(y-other->y)*(y-other->y)+(z-other->z)*(z-other->z))-radius-other->radius); }
     float GetDistance(float px,float py,float pz) const{return std::max(0.0f,std::sqrt((x-px)*(x-px)+(y-py)*(y-py)+(z-pz)*(z-pz))-radius);}
 };

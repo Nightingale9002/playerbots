@@ -139,10 +139,10 @@ bool PositionAction::Execute(Event& event)
                 ai->TellPlayer(requester, "已将你当前位置保存为拉回区域；进入战斗后使用 position pullback go。");
                 return true;
             }
-            Unit* selected = ai->GetUnit(event.getPullTarget());
-            bool const newTarget = selected && selected->IsAlive() && selected->IsInMap(bot)
-                && bot->CanAttack(selected) && selected->GetVictim() != bot;
-            if (!bot->IsInCombat() || newTarget)
+            // [2026-12-10 站长口径 v6] 战斗中 pullback = **只回位**，不顺带拉新怪：
+            //   回位点仍是下面统一使用的 `tankorders::GetRally()`（= 下令者当时站的位置），
+            //   只有脱战时才允许"开怪→把怪带回"。
+            if (!bot->IsInCombat())
             {
                 Event pullEvent("pull", "", requester);
                 pullEvent.SetPullAssignment(bot->GetObjectGuid(), event.getPullTarget());

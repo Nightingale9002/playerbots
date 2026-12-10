@@ -1670,6 +1670,13 @@ int PossibleAttackTargetsValue::CompareFocusPriority(Unit* candidate, Unit* curr
     int const currentTier = ThreatTier(current, bot);
     if (candidateTier < 0) return currentTier < 0 ? 0 : -1;
     if (currentTier < 0) return 1;
+    // [2026-12-10 站长口径] **真人手动打的骷髅压过策略要求的集火**：
+    //   策略侧（DB prio5 / 观测表 / boss 模块点名）都在策略这一档里比较；
+    //   真人亲手摆的骷髅是更高一级的指令，先于所有档位比较（只认 `IsPlayerSkullMarked`，
+    //   机器自己按 prio 打的骷髅仍走原来的档位规则，不改变既有语义）。
+    bool const candidatePlayerMark = IsPlayerSkullMarked(candidate, bot);
+    bool const currentPlayerMark = IsPlayerSkullMarked(current, bot);
+    if (candidatePlayerMark != currentPlayerMark) return candidatePlayerMark ? 1 : -1;
     bool const candidateSkull = IsSkullMarked(candidate, bot);
     bool const currentSkull = IsSkullMarked(current, bot);
     if (candidateSkull != currentSkull) return candidateSkull ? 1 : -1;

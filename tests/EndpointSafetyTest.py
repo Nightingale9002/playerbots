@@ -54,6 +54,7 @@ struct Limits {Player* tank=nullptr;float x=0,y=0,radius=8;
  float Distance(float a,float b,float)const{return std::hypot(a-x,b-y);}} limits;
 bool Pursuing(Player*,Unit*){return true;}bool Ignored(Player*,Unit*){return false;}
 Limits Bounds(PlayerbotAI*,Unit*){return limits;}
+Unit* ViewedTarget(PlayerbotAI*){return nullptr;}bool KeepsView(Player*,Unit*,float,float,float){return true;}
 }
 namespace partypos {
 bool TerrainOK(Map*,float,float,float,float& z){z=0;return true;}

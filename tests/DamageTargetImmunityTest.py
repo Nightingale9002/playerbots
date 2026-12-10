@@ -152,6 +152,7 @@ struct PossibleAttackTargetsValue {
  static bool IsCcMarked(Unit* u,Player*){return u->marked;}
  static bool IsMeleeAttacker(Unit* u){return u->melee;}
  static bool IsSkullMarked(Unit* u,Player*){return u->skull;}
+ static bool IsPlayerSkullMarked(Unit* u,Player* p){return IsSkullMarked(u,p);}
 };
 struct FindNonCcTargetStrategy {PlayerbotAI* ai;Unit* result=nullptr;
  explicit FindNonCcTargetStrategy(PlayerbotAI* a):ai(a){}

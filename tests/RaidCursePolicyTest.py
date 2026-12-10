@@ -79,8 +79,9 @@ struct Store {
  template<class T> auto end(){return objects.end();}
 };
 struct Map {
- bool dungeon=false,raid=false; uint32 id=530; Store store;
+ bool dungeon=false,raid=false; uint32 id=530,maxPlayers=10; Store store;
  bool IsDungeon(){return dungeon;} bool IsRaid(){return raid;}
+ uint32 GetMaxPlayers()const{return maxPlayers;}
  Store& GetObjectsStore(){return store;}
 };
 class Unit {
@@ -188,7 +189,8 @@ int main(){
  group.first=&r1;one.group=&group;
  check(RaidDebuffTarget(&one,&boss),"world boss rank and effective73 accepted");
  map.dungeon=true;check(!RaidDebuffTarget(&one,&boss),"five player dungeon excluded");
- map.raid=true;check(RaidDebuffTarget(&one,&boss),"raid boss included");
+ map.raid=true;check(!RaidDebuffTarget(&one,&boss),"ten player raid keeps no expose duty");
+ map.maxPlayers=25;check(RaidDebuffTarget(&one,&boss),"25 player raid boss included");
  boss.level=72;check(!RaidDebuffTarget(&one,&boss),"effective non73 excluded");boss.level=73;
  boss.boss=false;check(!RaidDebuffTarget(&one,&boss),"ordinary level73 elite excluded");boss.boss=true;
  map.dungeon=map.raid=false;

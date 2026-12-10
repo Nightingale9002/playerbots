@@ -455,7 +455,33 @@ bool PullRequestAction::Execute(Event& event)
     //   目标已经进战斗（有 victim 或自己 IsInCombat）⇒ 退回接怪分支，按正常战斗建立仇恨；
     //   否则重复 pull 会把坦克继续按在开怪移动态，仇恨轮转被压住（实测战斗里重复 pull 坦克不出手）。
     bool const targetEngaged = target->IsInCombat() || target->GetVictim() != nullptr;
-    if (manualTank && !(targetEngaged && !push))
+    // [2026-12-10 站长口径 v6] 战斗中 `pull` 一只**已经进战**的怪 = 让坦克拉住这只怪：
+    //   ① **新命令覆盖旧命令**：先结束上一张开怪/回位（含回位计时与回位订单），
+    //      否则坦克会被残留的 pullback 回位态/旧开怪队列拖走，根本不建仇恨；
+    //   ② 绝不进开怪队列：已经进战的目标再"开怪"只会把坦克按在开怪移动态。
+    if (manualTank && targetEngaged)
+    {
+        if (PullStrategy* pull = PullStrategy::Get(ai))
+            if (pull->HasTarget() || pull->IsPlayerPullback())
+            {
+                PullEndAction end(ai);
+                end.Execute(event);
+            }
+        auto& st = ai::combatmovement::StateOf(bot);
+        st.manualPullbackUntil = 0;
+        st.manualPullbackSet = false;
+        st.manualPullbackRecovering = false;
+        st.manualPullbackHeld.clear();
+        bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
+        ai->Unmount();
+        bool const pickedUp = ExecuteTankCombatPickup(ai, target, requester);
+        response.keepManualTarget = pickedUp;
+        reply(pickedUp
+            ? "目标已在战斗中，已改为拉住该目标：" + std::string(target->GetName()) + "。"
+            : "接怪未成功执行。");
+        return pickedUp;
+    }
+    if (manualTank)
     {
         PullEndAction end(ai);
         end.Execute(event);

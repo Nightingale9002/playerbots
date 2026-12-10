@@ -52,7 +52,9 @@ using SpellEffectIndex=int;
 enum class Spec { Assassination,Combat,Subtlety };
 namespace ai::dpsfsm { enum class TickResult { Acted,Hold,Decline }; }
 struct BotMem { Spec spec=Spec::Combat; std::string hold; uint64_t rogueExposeTarget=0; bool rogueExposeSaving=false; int rogueExposeRemain=0; };
-struct Map { bool dungeon=false,raid=false; bool IsDungeon() const{return dungeon;} bool IsRaid() const{return raid;} };
+struct Map { bool dungeon=false,raid=false; uint32 maxPlayers=25;
+    bool IsDungeon() const{return dungeon;} bool IsRaid() const{return raid;}
+    uint32 GetMaxPlayers() const{return maxPlayers;} };
 struct SpellEntry {
     uint32 id=26866;
     float EffectPointsPerComboPoint[3]={-410,0,0};
@@ -214,10 +216,19 @@ int main(){
     {
         World w;w.map.dungeon=w.map.raid=true;
         check(RogueExposeDuty(&w.a,&w.memory,&w.boss),"raid instance world boss must remain eligible");
-        w.map.raid=false;w.first.combo=w.snapshot.combo=5;w.snapshot.targetHp=1;
+        w.map.raid=false;w.boss.worldBoss=false;w.first.combo=w.snapshot.combo=5;w.snapshot.targetHp=1;
         wantSnd=false;
         TickRogueMaintain(&w.a,&w.memory,w.snapshot);
         check(casts==std::vector<std::string>{"eviscerate"},"five-player instance must retain ordinary finisher behavior");
+    }
+    {
+        // [2026-12-10 站长口径] boss 打割裂、小怪打刺骨（5 人本没有强化破甲职责时同样成立）。
+        World w;w.map.dungeon=true;w.map.raid=false;w.boss.worldBoss=true;wantSnd=false;
+        w.first.combo=w.snapshot.combo=5;
+        check(TickRogueMaintain(&w.a,&w.memory,w.snapshot)==TickResult::Acted,"boss five points must act");
+        check(casts==std::vector<std::string>{"rupture"},"boss five points must use Rupture");
+        casts.clear();w.boss.worldBoss=false;TickRogueMaintain(&w.a,&w.memory,w.snapshot);
+        check(casts==std::vector<std::string>{"eviscerate"},"trash five points must use Eviscerate");
     }
     for(int combo=0;combo<=5;++combo)for(float hp:{100.0f,1.0f}){
         World w;w.boss.worldBoss=false;w.first.combo=w.snapshot.combo=combo;w.snapshot.targetHp=hp;

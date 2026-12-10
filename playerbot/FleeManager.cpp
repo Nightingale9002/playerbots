@@ -17,6 +17,9 @@ bool FleeManager::CalculatePursuitPath(PlayerbotAI* ai, Unit* source, std::vecto
     Player* bot = ai->GetBot();
     if (!fleerules::Pursuing(bot, source) || fleerules::Ignored(bot, source)) return false;
     auto const bounds = fleerules::Bounds(ai, source);
+    // [2026-12-10 站长口径] 落点必须保留"看得见目标"的视线（治疗 = 要治疗的人），
+    //   否则躲到柱子后会被视线恢复链路拉回去，两边每 tick 互相推翻。
+    Unit* const viewed = fleerules::ViewedTarget(ai);
     float const bx = bot->GetPositionX(), by = bot->GetPositionY(), bz = bot->GetPositionZ();
     float const start = bounds.Distance(bx, by, bz);
     if (bounds.tank && start <= bounds.radius) return false;
@@ -39,6 +42,7 @@ bool FleeManager::CalculatePursuitPath(PlayerbotAI* ai, Unit* source, std::vecto
             if (!pullback::MoveAllowed(bot, x, y, z, &checked) || checked.size() < 2) continue;
             // Admit the actual destination; native navigation owns intermediate points.
             auto const& end = checked.back();
+            if (viewed && !fleerules::KeepsView(bot, viewed, end.x, end.y, end.z)) continue;
             bool bounded = bounds.Distance(end.x, end.y, end.z) <= std::max(start, bounds.radius)+0.001f;
             if (!bounds.tank)
                 for (Unit* enemy : bot->getAttackers())
