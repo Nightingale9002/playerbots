@@ -125,9 +125,23 @@ namespace ai::murmur
     {
         if (!bot || !boss)
             return false;
-        float const bearing = GroupBearing(bot, boss) + float(M_PI);   // 大团对面
+        // [2026-12-11 站长口径] 音爆读条：直接远离 Boss（Boss→自己 的径向方位角）
+        float dx = bot->GetPositionX() - boss->GetPositionX();
+        float dy = bot->GetPositionY() - boss->GetPositionY();
+        float const len = std::hypot(dx, dy);
+        if (len < 0.1f)
+        {
+            float const a = GroupBearing(bot, boss);
+            dx = std::cos(a);
+            dy = std::sin(a);
+        }
+        else
+        {
+            dx /= len;
+            dy /= len;
+        }
+        float const bearing = std::atan2(dy, dx);
         float const needed = BoomEscapeRadius(bot, boss);
-        // 同方位角内先按必须半径，被挡就沿同方向再往外推
         for (float extra = 0.0f; extra <= 10.0f; extra += 2.0f)
             if (PointOnBearing(bot, boss, bearing, needed + extra, x, y, z))
                 return true;
