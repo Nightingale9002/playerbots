@@ -44,7 +44,9 @@ namespace ai::ikiss
 
     // 一次扫描得到的柱子集合（按副本实例 + Boss guid 缓存）
     void EnsurePillars(Player* bot, Creature* boss);
-    // 每 tick 调用；返回 true 表示本模块接管了移动
+    // 每 tick 调用；返回 true 表示本模块接管了这一帧（移动，或奥爆窗口内整帧停手）。
+    //   [2026-12-11 站长口径] 准入按"队伍在打这个 Boss"判定，不要求 bot 自己有敌对 victim
+    //   （治疗常态没有）；躲藏期间不施法、不输出。
     bool Tick(PlayerbotAI* ai);
     void Forget(uint32 botGuid);
 }

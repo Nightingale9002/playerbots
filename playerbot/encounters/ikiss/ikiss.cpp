@@ -60,6 +60,58 @@ namespace ai::ikiss
             return ai::pullback::MoveAllowed(bot, p.x, p.y, p.z, &checked) && !checked.empty();
         }
 
+        // [2026-12-11 站长口径] 治疗等角色战斗中常常没有敌对 victim，柱位准入不能只认自己的
+        //   目标。按"自己 → 队伍成员的 victim/攻击者"查 Boss，和 `BossStrategyHook` 同一口径，
+        //   不做全场遍历。队伍里只要有人在打这个 Boss 就算进场。
+        Creature* FindBoss(Player* bot)
+        {
+            auto asBoss = [](Unit* unit) -> Creature*
+            {
+                if (!unit || !unit->IsAlive() || !unit->IsInWorld()
+                    || unit->GetTypeId() != TYPEID_UNIT || unit->GetEntry() != Boss)
+                    return nullptr;
+                return dynamic_cast<Creature*>(unit);
+            };
+            if (Creature* const boss = asBoss(bot->GetVictim()))
+                return boss;
+            for (Unit* attacker : bot->getAttackers())
+                if (Creature* const boss = asBoss(attacker))
+                    return boss;
+            if (Group* const group = bot->GetGroup())
+            {
+                for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                {
+                    Player* const member = ref->getSource();
+                    if (!member || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot))
+                        continue;
+                    if (Creature* const boss = asBoss(member->GetVictim()))
+                        return boss;
+                    for (Unit* attacker : member->getAttackers())
+                        if (Creature* const boss = asBoss(attacker))
+                            return boss;
+                }
+            }
+            return nullptr;
+        }
+
+        // 队员在战斗里 ⇒ 这个 bot 也按"战斗中"处理（治疗自己掉血前可能还没进 combat 标记）。
+        bool PartyEngaged(Player* bot)
+        {
+            if (bot->IsInCombat())
+                return true;
+            Group* const group = bot->GetGroup();
+            if (!group)
+                return false;
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* const member = ref->getSource();
+                if (member && member != bot && member->IsAlive() && member->IsInWorld()
+                    && member->IsInMap(bot) && member->IsInCombat())
+                    return true;
+            }
+            return false;
+        }
+
         void MoveTo(PlayerbotAI* ai, Point const& p)
         {
             Player* bot = ai->GetBot();
@@ -172,7 +224,7 @@ namespace ai::ikiss
         if (!ai)
             return false;
         Player* bot = ai->GetBot();
-        if (!bot || !bot->IsInWorld() || !bot->IsAlive() || !bot->IsInCombat())
+        if (!bot || !bot->IsInWorld() || !bot->IsAlive())
             return false;
         if (bot->GetMapId() != MapId)
             return false;
@@ -180,11 +232,9 @@ namespace ai::ikiss
         if (!map || !map->IsDungeon())
             return false;
 
-        Unit* victim = bot->GetVictim();
-        if (!victim || victim->GetEntry() != Boss)
-            return false;
-        Creature* boss = dynamic_cast<Creature*>(victim);
-        if (!boss || !boss->IsAlive())
+        // 治疗在战斗里常态没有敌对 victim，准入不能只认 bot 自己的目标。
+        Creature* boss = FindBoss(bot);
+        if (!boss || !boss->IsAlive() || !PartyEngaged(bot))
             return false;
 
         EnsurePillars(bot, boss);
@@ -303,6 +353,8 @@ namespace ai::ikiss
                 st.stand.x, st.stand.y, st.stand.z,
                 boss->GetPositionX(), boss->GetPositionY(), boss->GetPositionZ());
         }
-        return moved;
+        // [2026-12-11 站长口径] 躲藏期间停手：奥爆读条窗口内整 tick 都不施法/不输出，
+        //   即使已经到位（没产生移动）也要占住这个 tick。
+        return moved || explosion;
     }
 }
