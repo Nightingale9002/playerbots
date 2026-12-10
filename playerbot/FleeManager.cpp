@@ -14,7 +14,17 @@ using namespace ai;
 bool FleeManager::CalculatePursuitPath(PlayerbotAI* ai, Unit* source, std::vector<G3D::Vector3>& path)
 {
     path.clear();
+    if (!ai || !source)
+        return false;
     Player* bot = ai->GetBot();
+    // [2026-12-10 崩溃定位] 云端 20:00:12 segfault 在 CalculatePursuitPath：
+    //   meleeescape::Tick 传进来的 pursuer/bot 可能是"已离开地图/已被移除"的对象
+    //   （GUID 缓存命中但实体已销毁），后续 SlotHasLosTo/MoveAllowed/GetDistance 直接解引用空图或悬垂指针。
+    //   这里只做"对象仍可用"的前置校验，不改任何选点语义。
+    if (!bot || !bot->IsInWorld() || !bot->GetMap() || !bot->IsAlive())
+        return false;
+    if (!source->IsInWorld() || !source->IsInMap(bot))
+        return false;
     if (!fleerules::Pursuing(bot, source) || fleerules::Ignored(bot, source)) return false;
     auto const bounds = fleerules::Bounds(ai, source);
     // [2026-12-10 站长口径] 落点必须保留"看得见目标"的视线（治疗 = 要治疗的人），
