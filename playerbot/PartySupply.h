@@ -257,8 +257,9 @@ namespace ai { namespace partysupply
         targets.setUnitTarget(target);
         bot->CastItemUseSpell(stone, targets, 0, spellIndex);
         bool const bound = ai->HasAura("soulstone resurrection", target);
-        sLog.outString("[PB-SUPPLY] bot=%s soulstone=%u target=%s bound=%d",
-            bot->GetName(), fullSpell, target->GetName(), bound ? 1 : 0);
+        if (bound)
+            sLog.outString("[PB-SUPPLY] bot=%s soulstone=%u target=%s bound=1",
+                bot->GetName(), fullSpell, target->GetName());
         return bound;
     }
 
@@ -316,10 +317,11 @@ namespace ai { namespace partysupply
             }
         if (!spellId) return false;
         if (bot->HasAura(spellId)) return false;                 // 已经是这个合剂：不重复
+        if (!bot->IsSpellReady(spellId)) return false;           // 物品冷却/同类冲突：这一手不做
         if (!UseBagItemOn(ai, itemId, bot)) return false;
         bool const applied = bot->HasAura(spellId);
-        sLog.outString("[PB-SUPPLY] bot=%s flask=%u spell=%u applied=%d",
-            bot->GetName(), itemId, spellId, applied ? 1 : 0);
+        if (applied)
+            sLog.outString("[PB-SUPPLY] bot=%s flask=%u spell=%u applied=1", bot->GetName(), itemId, spellId);
         return applied;
     }
 
