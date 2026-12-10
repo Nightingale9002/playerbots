@@ -64,6 +64,8 @@ stub = r'''
 #include <type_traits>
 using uint32=uint32_t;
 enum { TYPEID_UNIT, TYPEID_PLAYER };
+constexpr unsigned UNIT_STAT_FLEEING=0x00200000u;
+constexpr int SPELL_AURA_MOD_FEAR=7;
 #define MANGOS_ASSERT(condition) assert(condition);
 struct ObjectGuid { uint32 id=0; void Clear(){id=0;}
  bool operator==(ObjectGuid other) const{return id==other.id;} bool operator!=(ObjectGuid other) const{return id!=other.id;} };
@@ -77,7 +79,10 @@ struct Context {
     std::list<ObjectGuid> dynamicObjects;
     template<class T> struct Value {std::remove_reference_t<T>* data; T Get(){return *data;}};
     template<class T> Value<T>* GetValue(char const*){static Value<T> value;
-      if constexpr(std::is_same_v<T,LastMovement&>)value.data=&movement;else value.data=&dynamicObjects;return &value;}
+      if constexpr(std::is_same_v<T,LastMovement&>)value.data=&movement;
+      else if constexpr(std::is_same_v<T,std::list<ObjectGuid>>)value.data=&dynamicObjects;
+      else { static std::remove_reference_t<T> storage{}; value.data=&storage; }
+      return &value;}
 };
 namespace G3D { struct Vector3 { float x=0,y=0,z=0; Vector3()=default;
 Vector3(float a,float b,float c):x(a),y(b),z(c) {} }; }
@@ -110,6 +115,8 @@ struct Unit {
     float GetCollisionHeight() const { return 1.8f; }
     int GetHealth() const { return health; } int GetMaxHealth() const { return maxHealth; }
     bool IsWithinLOS(float,float,float,bool) const { return losVisible; }
+    bool hasUnitState(unsigned) const { return false; }
+    bool HasAuraType(int) const { return false; }
     float GetDistance(Unit* other) const { return std::max(0.0f,std::sqrt((x-other->x)*(x-other->x)+(y-other->y)*(y-other->y)+(z-other->z)*(z-other->z))-radius-other->radius); }
     float GetDistance(float px,float py,float pz) const{return std::max(0.0f,std::sqrt((x-px)*(x-px)+(y-py)*(y-py)+(z-pz)*(z-pz))-radius);}
 };

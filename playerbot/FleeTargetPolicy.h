@@ -26,10 +26,19 @@ namespace ai::fleerules
             && (!static_cast<Creature*>(enemy)->IsElite() || enemy->IsTrivialForTarget(bot));
     }
 
+    // [2026-12-10 站长口径] **被恐惧/自己正在逃跑的怪不算追兵**：它会自己跑开，
+    //   不需要 bot 再"远离"；以前把它当追兵 ⇒ 两边一起跑、bot 越逃越远。
+    inline bool FleeingAway(Unit* enemy)
+    {
+        return enemy && (enemy->hasUnitState(UNIT_STAT_FLEEING)
+            || enemy->HasAuraType(SPELL_AURA_MOD_FEAR));
+    }
+
     inline bool Pursuing(Player* bot, Unit* enemy)
     {
         return bot && enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot)
-            && enemy->GetVictim() == bot && sServerFacade.IsHostileTo(bot, enemy);
+            && enemy->GetVictim() == bot && sServerFacade.IsHostileTo(bot, enemy)
+            && !FleeingAway(enemy);
     }
 
     // Every live pursuer participates. An ignored current damage target must
@@ -75,24 +84,15 @@ namespace ai::fleerules
     // [2026-12-10 站长口径] 远离落点必须保留"看得见目标"：
     //   否则 bot 躲到柱子后面，视线恢复链路（reach/贴脸补视线）把它拉回目标，
     //   两边每 tick 互相推翻 —— 观感就是原地卡住、一直重试同一个点。
-    //   治疗"要看见的是要治疗的人"（同图、血量百分比最低的队员）；其余职业看当前战斗目标。
+    //   "要看见谁"**复用策略自己选的治疗对象**（`party member to heal`，与治疗 FSM 同源），
+    //   其余职业看当前战斗目标；不再另造一套"谁该被治疗"的口径。
     inline Unit* ViewedTarget(PlayerbotAI* ai)
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
-        if (!bot || !bot->GetMap()) return nullptr;
+        if (!bot) return nullptr;
         Unit* viewed = nullptr;
-        if (PlayerbotAI::IsHeal(bot) && bot->GetGroup())
-        {
-            float lowest = 101.0f;
-            for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-            {
-                Player* member = ref->getSource();
-                if (!member || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot)) continue;
-                float const hp = member->GetMaxHealth()
-                    ? 100.0f * float(member->GetHealth()) / float(member->GetMaxHealth()) : 100.0f;
-                if (hp < lowest) { lowest = hp; viewed = member; }
-            }
-        }
+        if (PlayerbotAI::IsHeal(bot))
+            viewed = ai->GetAiObjectContext()->GetValue<Unit*>("party member to heal")->Get();
         if (!viewed)
             viewed = ai->GetUnit(ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get());
         if (!viewed) viewed = bot->GetVictim();

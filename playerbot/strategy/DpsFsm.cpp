@@ -18576,6 +18576,17 @@ namespace ai
         return issued;
     }
 
+    // [2026-12-10 站长口径] 目标的**属性**是否决定它不能移动：
+    //   定身 / 眩晕 / 被控制 / 移动速度 0 —— 这类目标永远不会自己走到坦克身边，
+    //   坦克必须用原生追击走上去（不用"等多久没缩短距离"这种时间判据）。
+    static bool TargetCannotMove(Unit* target)
+    {
+        if (!target) return false;
+        if (target->IsRooted() || target->IsStunned() || target->IsCrowdControlled()) return true;
+        if (target->hasUnitState(UNIT_STAT_ROOT | UNIT_STAT_STUNNED)) return true;
+        return target->GetSpeed(MOVE_RUN) <= 0.01f;
+    }
+
     bool TankApproach(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* target, bool rescue)
     {
         Player* bot = s.bot;
@@ -18603,10 +18614,29 @@ namespace ai
         }
         // An enemy already attacking this tank comes to the tank. Ordinary
         // threat upkeep must not turn a ranged hold into an autonomous chase.
+        // [2026-12-10 站长口径] **先看目标属性**：定身/眩晕/被控制/移动速度为 0 的目标不会
+        //   自己走过来 ⇒ 坦克改用原生追击（`MoveChase`）走上去；其余情况照旧等它过来。
         if (ShouldWaitForTankContact(bot, target))
         {
-            motion.HoldBotPosition(moveOwner);
-            return false;
+            if (!TargetCannotMove(target))
+            {
+                motion.HoldBotPosition(moveOwner);
+                return false;
+            }
+            if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true)
+                || !motion.CanChangeMovement() || bot->HasAura(29768)) return false;
+            float const want = std::max(0.0f, bot->GetCombinedCombatReach(target, true) * 0.8f);
+            motion.MoveChase(target, want, M_PI_F);
+            bool const chasing = motion.OwnsBotMovement(moveOwner) && !bot->movespline->Finalized();
+            if (chasing)
+            {
+                m->tankApproachTarget = target->GetObjectGuid();
+                m->tankApproachSpline = bot->movespline->GetId();
+                sLog.outError("[TANK-CHASE] bot=%u target=%u gap=%.1f rooted=%d stunned=%d speed=%.2f",
+                    bot->GetGUIDLow(), target->GetGUIDLow(), bot->GetDistance(target),
+                    int(target->IsRooted()), int(target->IsStunned()), target->GetSpeed(MOVE_RUN));
+            }
+            return true;
         }
         if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true)
             || !motion.CanChangeMovement() || bot->HasAura(29768)) return false;

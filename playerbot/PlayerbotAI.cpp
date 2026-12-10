@@ -2755,17 +2755,19 @@ bool PlayerbotAI::PrepareDecision(uint32 elapsed, bool minimal)
 
     // [2026-12-06 站长口径] 真人"开门"：最近的法师在脱战状态下开沙塔斯传送门（60 秒 CD）。
     //   传送门 GO 的阵营/partyOnly 已在 world DB 里放开，开门法师离开地图也不影响使用。
+    // [2026-12-10 站长口径] 与"桌子"同口径：战斗中**只记请求、不清请求**，脱战后自动施放。
     if (m_manualPortalUntil)
     {
         Player* requester = bot->GetMap()->GetPlayer(m_manualPortalOwner);
         if (time(nullptr) >= m_manualPortalUntil || !bot->IsAlive() || bot->getClass() != CLASS_MAGE
             || IsRealPlayer() || bot->GetMapId() != m_manualPortalMap
-            || bot->GetInstanceId() != m_manualPortalInstance || bot->IsInCombat()
+            || bot->GetInstanceId() != m_manualPortalInstance
             || bot->IsBeingTeleported() || !requester || !requester->IsAlive()
             || !requester->isRealPlayer() || !bot->GetGroup() || bot->GetGroup() != requester->GetGroup()
             || !bot->IsWithinDistInMap(requester, 30.0f) || !bot->HasSpell(35717))
             m_manualPortalUntil = 0;
-        else if (!m_skillTick.Issued() && !bot->IsNonMeleeSpellCasted(false, false, true))
+        else if (!bot->IsInCombat() && !m_skillTick.Issued()
+            && !bot->IsNonMeleeSpellCasted(false, false, true))
         {
             if (bot->IsMounted())
                 Unmount();
@@ -3369,15 +3371,18 @@ void PlayerbotAI::HandleCommand(uint32 type, const std::string& text, Player& fr
             && bot->HasSpell(35717) && fromPlayer.isRealPlayer() && fromPlayer.IsAlive()
             && fromPlayer.IsInWorld() && bot->GetGroup() && bot->GetGroup() == fromPlayer.GetGroup()
             && bot->IsInMap(&fromPlayer) && bot->IsWithinDistInMap(&fromPlayer, 30.0f)
-            && !bot->IsInCombat() && !bot->IsBeingTeleported()
-            && !bot->IsNonMeleeSpellCasted(false, false, true)
+            && !bot->IsBeingTeleported()
             && !CloserPortalMageExists(bot, &fromPlayer))
         {
-            m_manualPortalUntil = time(nullptr) + 15;
+            // [2026-12-10 站长口径] 开门与"桌子"同一套：**先记下请求**，战斗中不丢，
+            //   脱战后由最近的法师施放（`m_manualPortalUntil` 在非战斗更新里兑现）。
+            m_manualPortalUntil = time(nullptr) + 120;
             m_manualPortalOwner = fromPlayer.GetObjectGuid();
             m_manualPortalMap = bot->GetMapId();
             m_manualPortalInstance = bot->GetInstanceId();
-            TellPlayer(&fromPlayer, "收到，马上开沙塔斯传送门。");
+            TellPlayer(&fromPlayer, bot->IsInCombat() || fromPlayer.IsInCombat()
+                ? "已记下开门请求，脱战后开沙塔斯传送门。"
+                : "收到，马上开沙塔斯传送门。");
         }
         return;
     }

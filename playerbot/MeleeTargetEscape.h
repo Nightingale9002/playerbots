@@ -20,16 +20,19 @@ namespace ai::meleeescape
     {
         // The attacker's live victim is authoritative; no health, threat, LOS,
         // boss-rule or current offensive-target admission is involved.
+        // [2026-12-10 站长口径] 被恐惧/自己正在逃跑的怪会跑开，不算追兵。
         return enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot)
             && enemy->GetVictim() == bot && sServerFacade.IsHostileTo(bot, enemy)
-            && PossibleAttackTargetsValue::IsMeleeAttacker(enemy, true);
+            && PossibleAttackTargetsValue::IsMeleeAttacker(enemy, true)
+            && !fleerules::FleeingAway(enemy);
     }
 
     inline bool ThreatensHealer(Player* bot, Unit* enemy)
     {
         return enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot)
             && sServerFacade.IsHostileTo(bot, enemy) && partypos::EngagedByParty(bot, enemy)
-            && PossibleAttackTargetsValue::IsMeleeAttacker(enemy, true);
+            && PossibleAttackTargetsValue::IsMeleeAttacker(enemy, true)
+            && !fleerules::FleeingAway(enemy);
     }
 
     inline Unit* HealingAnchor(Player* bot)
