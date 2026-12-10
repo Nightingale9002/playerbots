@@ -90,11 +90,17 @@ namespace ai::fleerules
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
         if (!bot) return nullptr;
+        AiObjectContext* ctx = ai->GetAiObjectContext();
+        if (!ctx) return nullptr;
         Unit* viewed = nullptr;
+        // PartyMemberToHeal is a UnitCalculatedValue: it stores ObjectGuid,
+        // not Unit*. A mismatched GetValue<T>() returns nullptr.
         if (PlayerbotAI::IsHeal(bot))
-            viewed = ai->GetAiObjectContext()->GetValue<Unit*>("party member to heal")->Get();
+            if (Value<ObjectGuid>* value = ctx->GetValue<ObjectGuid>("party member to heal"))
+                viewed = ai->GetUnit(value->Get());
         if (!viewed)
-            viewed = ai->GetUnit(ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get());
+            if (Value<ObjectGuid>* value = ctx->GetValue<ObjectGuid>("current target"))
+                viewed = ai->GetUnit(value->Get());
         if (!viewed) viewed = bot->GetVictim();
         if (!viewed || !viewed->IsAlive() || !viewed->IsInWorld() || !viewed->IsInMap(bot)) return nullptr;
         return viewed;
@@ -135,14 +141,18 @@ namespace ai::fleerules
 
     inline PursuitBounds Bounds(PlayerbotAI* ai, Unit* enemy)
     {
-        Player* bot = ai->GetBot();
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || !bot->GetMap())
+            return PursuitBounds{0.f, 0.f, 0.f, 0.f, nullptr};
         Player* tank = ReceivingTank(bot, enemy);
         if (tank)
         {
             PursuitBounds bounds{tank->GetPositionX(), tank->GetPositionY(), tank->GetPositionZ(), 5.0f, tank};
             // An actual, unexpired field owned by the receiving tank is useful
             // only while that tank remains inside it. Never invent a cast/slot.
-            for (ObjectGuid const& guid : ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>("nearest dynamic objects no los")->Get())
+            Value<std::list<ObjectGuid>>* dyn = ai->GetAiObjectContext()
+                ? ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>("nearest dynamic objects no los") : nullptr;
+            for (ObjectGuid const& guid : dyn ? dyn->Get() : std::list<ObjectGuid>())
             {
                 DynamicObject* ground = bot->GetMap()->GetDynamicObject(guid);
                 if (!ground || !ground->IsInWorld() || !ground->IsInMap(bot) || !ground->GetDuration()
@@ -164,8 +174,11 @@ namespace ai::fleerules
 
     inline void Track(PlayerbotAI* ai, Unit* source, uint32 previousSpline)
     {
-        Player* bot = ai->GetBot();
-        auto& last = ai->GetAiObjectContext()->GetValue<LastMovement&>("last movement")->Get();
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || !bot->movespline || !ai->GetAiObjectContext()) return;
+        Value<LastMovement&>* value = ai->GetAiObjectContext()->GetValue<LastMovement&>("last movement");
+        if (!value) return;
+        auto& last = value->Get();
         // A successful movement action can merely wait for another owner.
         // Never label that pre-existing spline as one we just started.
         if (bot->movespline->GetId() == previousSpline) return;
@@ -175,15 +188,21 @@ namespace ai::fleerules
 
     inline void Forget(PlayerbotAI* ai)
     {
-        auto& last = ai->GetAiObjectContext()->GetValue<LastMovement&>("last movement")->Get();
+        if (!ai || !ai->GetAiObjectContext()) return;
+        Value<LastMovement&>* value = ai->GetAiObjectContext()->GetValue<LastMovement&>("last movement");
+        if (!value) return;
+        auto& last = value->Get();
         last.aiFleeSpline = 0;
         last.aiFleeTarget.Clear();
     }
 
     inline void StopObsolete(PlayerbotAI* ai)
     {
-        Player* bot = ai->GetBot();
-        auto& last = ai->GetAiObjectContext()->GetValue<LastMovement&>("last movement")->Get();
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || !bot->movespline || !ai->GetAiObjectContext()) return;
+        Value<LastMovement&>* value = ai->GetAiObjectContext()->GetValue<LastMovement&>("last movement");
+        if (!value) return;
+        auto& last = value->Get();
         if (!bot->IsInCombat())
         { last.aiFleeOrigin = WorldPosition(); last.aiFleeInstance = 0; last.aiFleeOriginSet = false; }
         if (!last.aiFleeSpline) return;

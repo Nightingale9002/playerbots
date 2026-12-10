@@ -482,7 +482,8 @@ std::string ContinueFillRaid(Player* master, std::array<char const*, N> const& r
     std::vector<FillMember> members;
     auto collect = [&](Player* player)
     {
-        if (!Ready(player)) return false;
+        // [2026-12-10 站长口径] 补位只要求在线：不再要求存活/脱战/未传送。
+        if (!player || !player->GetSession() || !player->IsInWorld()) return false;
         members.push_back(DescribeFillMember(player));
         return true;
     };
@@ -490,7 +491,7 @@ std::string ContinueFillRaid(Player* master, std::array<char const*, N> const& r
     {
         for (auto const& slot : group->GetMemberSlots())
             if (!collect(sObjectMgr.GetPlayer(slot.guid)))
-                return "补位暂停：现有团员须全部在线、存活、脱战且未传送；保留现有成员。";
+                return "补位暂停：现有团员须全部在线；保留现有成员。";
     }
     else if (!collect(master)) return "队长状态已变化。";
     std::sort(members.begin(), members.end(), [](FillMember const& a, FillMember const& b)
@@ -666,6 +667,9 @@ int FinishBotRecruitment(Player* bot)
     // thread, so the in-memory cache is authoritative even before the async DB write lands.
     if (sRandomPlayerbotMgr.GetValue(bot, "specQuarantine")) return fail("候选已在隔离池，需管理员恢复后才能招募。", true);
     if (simscenario::IsBotReserved(bot->GetGUIDLow())) return fail("候选已被仿真场景占用。", true);
+    // [2026-12-10 站长口径] 招募允许指定专精：先清掉该 bot 的 specWeight 锁再应用专精，
+    //   否则会因为"专精已锁定"逐个候选失败并重试 4 次。
+    sRandomPlayerbotMgr.SetValue(bot, "specWeight", 0);
     if (!ApplyBotSpecialization(bot, *spec, error)) return fail(error, true);
     master = CurrentMaster(task);
     if (!master) return fail("准备期间队伍或玩家状态发生变化。");
@@ -711,6 +715,7 @@ std::string RespecializeGroupBot(Player* master, std::string const& argument)
     for (auto const& slot : group->GetMemberSlots())
     { Player* member = sObjectMgr.GetPlayer(slot.guid); if (!Ready(member)) return "请等待全队存活、脱战，且不在飞行或传送中后切天赋。"; }
     std::string error;
+    sRandomPlayerbotMgr.SetValue(bot, "specWeight", 0);
     if (!ApplyBotSpecialization(bot, *spec, error)) return "切换失败：" + error;
     return std::string(bot->GetName()) + "已完整切换为" + spec->name + "（天赋、装备和策略已校验）。";
 }

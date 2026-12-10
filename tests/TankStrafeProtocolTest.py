@@ -75,6 +75,9 @@ def main():
               '    (void)facingOnly; (void)previousActive; (void)previousSplineId; (void)previousSplineAge;\n'
               + facing_guard + '\n'
               '    if (args.path.empty()) MoveTo(Vector3(unit.GetPositionX(),unit.GetPositionY(),unit.GetPositionZ()));\n'
+              '    Vector3 realPosition(unit.GetPositionX(),unit.GetPositionY(),unit.GetPositionZ());\n'
+              '    if (unit.GetTransport()) unit.GetTransport()->CalculatePassengerOffset(realPosition.x,realPosition.y,realPosition.z,nullptr);\n'
+              '    args.path[0] = unit.movespline->Finalized() ? realPosition : Vector3(unit.movespline->ComputePosition());\n'
               + guard + flags + automatic_velocity + tail)
     fixture = Path(__file__).with_name('TankStrafeProtocol.in.cpp').read_text(encoding='utf-8')
     generated = fixture.replace('// INSERT_OPCODES', enum_ops).replace('// INSERT_DECLARATIONS', declarations)

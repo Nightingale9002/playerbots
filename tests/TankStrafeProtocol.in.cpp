@@ -154,7 +154,7 @@ namespace Movement
         int32 LaunchWire();
         int32 Launch() { return LaunchWire(); }
         void SetFacing(float angle) { args.facing.angle=angle; args.flags.EnableFacingAngle(); }
-        static void SendPlayerMovement(Unit& unit, bool stop = false);
+        static void SendPlayerMovement(Unit& unit, bool stop = false, bool sendHeartbeat = true);
     };
     // INSERT_COLLISION
 }
@@ -278,17 +278,38 @@ int main()
     create >> createFlags;
     check(createFlags==MOVEFLAG_STRAFE_LEFT, "new observer receives strafe direction");
     size_t initial = left.packets.size();
-    tick(left,50);
-    check(left.packets.size()==initial, "position broadcast waits for 100 ms");
-    tick(left,50);
+    tick(left,400);
+    check(left.packets.size()==initial, "position broadcast waits for 500 ms");
+    tick(left,100);
     auto moving = decode(left.packets.back());
-    check(moving.opcode==MSG_MOVE_HEARTBEAT && near(moving.y,0.5f) && near(moving.o,0) && moving.time==World::now, "100 ms heartbeat sends actual spline position and preserved facing");
+    check(moving.opcode==MSG_MOVE_HEARTBEAT && moving.y>2.4f && near(moving.y,left.movespline->ComputePosition().y)
+        && near(moving.o,0) && moving.time==World::now, "500 ms heartbeat sends actual spline position and preserved facing");
     for (unsigned i=0;i<10;++i) tick(left,100);
     auto arrived = decode(left.packets.back());
     check(arrived.opcode==MSG_MOVE_STOP && !arrived.flags && near(arrived.y,5) && near(arrived.o,0), "arrival stops client at final position");
     check(!left.movespline->UsesPlayerMovement(), "arrival clears protocol mode");
     initial=left.packets.size(); tick(left,1000);
     check(left.packets.size()==initial, "arrival does not leave ongoing direction broadcasts");
+
+    Player replanned;
+    launch(replanned,{{0,0,0},{0,5,0}},0);
+    tick(replanned,300);
+    initial=replanned.packets.size();
+    check(launch(replanned,{{0,1.5f,0},{0,5,0}},0), "same-direction carry route replans");
+    check(replanned.packets.size()==initial, "same-direction replan avoids a client stop or redundant heartbeat");
+    tick(replanned,200);
+    auto replannedHeartbeat=decode(replanned.packets.back());
+    check(replanned.packets.size()==initial+1 && replannedHeartbeat.opcode==MSG_MOVE_HEARTBEAT
+        && replannedHeartbeat.y>2.4f && near(replannedHeartbeat.y,replanned.movespline->ComputePosition().y),
+        "route replacement preserves the 500 ms correction deadline");
+
+    Player replannedTurn;
+    launch(replannedTurn,{{0,0,0},{0,5,0}},0);
+    tick(replannedTurn,300);
+    check(launch(replannedTurn,{{0,1.5f,0},{-3,1.5f,0},{0,5,0}},0), "same-endpoint carry route replans through a new direction");
+    auto replannedDirection=decode(replannedTurn.packets.back());
+    check(replannedDirection.opcode==MSG_MOVE_START_BACKWARD && replannedDirection.flags==MOVEFLAG_BACKWARD,
+        "same-endpoint replan immediately updates the client's movement direction");
 
     Player right;
     launch(right,{{0,0,0},{0,-5,0}},0);

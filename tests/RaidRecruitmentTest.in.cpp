@@ -316,6 +316,12 @@ struct RandomManager
     void CancelPlayerBotLogin(uint32 guid, uint64 owner) { logins.Cancel(guid, owner); }
     Player* GetPlayerBot(uint32 guid) const
     { auto found = bots.find(guid); return found == bots.end() ? nullptr : found->second; }
+    std::set<uint32> lockedSpecs;
+    void SetValue(Player* player, char const* name, uint32 value)
+    {
+        assert(std::string_view(name) == "specWeight" && value == 0);
+        lockedSpecs.erase(player->guid);
+    }
     uint32 GetValue(Player* player, char const*) const { return quarantine.count(player->guid); }
     uint32 GetValue(uint32 guid, char const*) const { return quarantine.count(guid); }
     void LogoutPlayerBot(uint32 guid) { bots.erase(guid); world.erase(guid); }
@@ -402,6 +408,8 @@ void WorldSession::HandleGroupAcceptOpcode(WorldPacket&)
 bool playerbot::ApplyBotSpecialization(Player* player, BotSpecialization const& spec, std::string& error)
 {
     ++prepareCount;
+    if (sRandomPlayerbotMgr.lockedSpecs.count(player->guid))
+    { error = "fixture specialization locked"; return false; }
     if (!prepareAllowed) { error = "fixture prepare failed"; return false; }
     player->key = spec.key;
     if (changeGroupDuringPrepare)
@@ -433,6 +441,7 @@ int RandomManager::FireOne()
     Player* bot = MakePlayer(next.request->guid);
     bot->level = next.level;
     bot->cls = playerbot::FindBotSpecialization(next.spec)->classId;
+    sRandomPlayerbotMgr.lockedSpecs.insert(bot->guid);
     bots[bot->guid] = bot;
     int result = playerbot::FinishBotRecruitment(bot);
     if (result > 0) ++successCount;
@@ -720,17 +729,31 @@ int main()
         assert(messages.back().find("治疗7/0") != std::string::npos);
         assert(messages.back().find("熊坦1/0") != std::string::npos);
     });
-    Case("fill rejects excessive size, unsafe members, nonleader and permission denial", []
+    Case("fill rejects excessive size, offline members, nonleader and permission denial", []
     {
         for (int reason = 0; reason < 4; ++reason)
         {
             Reset(); auto* master = Master(); auto* group = MakeGroup(master, 0);
             if (reason == 0) for (int i = 0; i < 25; ++i) assert(group->AddFirstFree(MakePlayer(nextBot++)));
-            if (reason == 1) AddBot(group, "frost", 0)->combat = true;
+            if (reason == 1) AddBot(group, "frost", 0)->hasSession = false;
             if (reason == 2) group->leader = ObjectGuid(HIGHGUID_PLAYER, 20);
             if (reason == 3) commandAllowed = false;
             playerbot::HandleRaidFillCommand(master, "补位25");
             assert(started.empty() && teamMessages.empty());
+        }
+    });
+    Case("fill retains online dead, fighting and teleporting existing members", []
+    {
+        for (int state = 0; state < 3; ++state)
+        {
+            Reset(); auto* master = Master(); auto* group = MakeGroup(master, 0);
+            auto* member = AddBot(group, "frost", 0);
+            if (state == 0) member->alive = false;
+            if (state == 1) member->combat = true;
+            if (state == 2) member->teleport = true;
+            playerbot::HandleRaidFillCommand(master, "补位25");
+            assert(started.size() == 1 && group->GetMembersCount() == 2);
+            assert(member->group == group && member->key == "frost" && !prepareCount);
         }
     });
     Case("fill cancellation and roster mutation fence late async login", []
