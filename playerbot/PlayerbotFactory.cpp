@@ -505,7 +505,8 @@ void PlayerbotFactory::AddConsumables()
    }
        break;
        // [2026-12-10 站长口径] 德/萨也要有武器临时附魔：德（法杖/长柄）用油、野德近战用石，
-       //   萨满法伤用油、增强（锤/斧）用石 —— 具体用哪件由 FindStoneFor()/FindOilFor() 按武器子类选。
+       //   萨满法伤用油；增强主手归风怒武器（2026-12-11 站长口径：保留风怒，石/油不占这个槽）。
+       //   具体用哪件由 FindStoneFor()/FindOilFor() 按武器子类选。
        case CLASS_DRUID:
        case CLASS_SHAMAN:
        {

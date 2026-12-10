@@ -20656,13 +20656,32 @@ namespace ai
             return false;
         };
 
+        // [2026-12-11 站长口径] **风怒优先**：增强萨的主手临时附魔归风怒武器，通用石/油
+        //   不得占用同一个 TEMP 槽（否则职业分支看到"已有临时附魔"就永远跳风怒）。
+        //   另外：小队已经有风怒图腾时也不抹磨刀石——风怒图腾已经给了同一份近战增益。
+        auto tempEnchantIs = [](Item* const weapon, uint32 spellId)
+        {
+            if (!weapon || !spellId)
+                return false;
+            SpellEntry const* proto = sSpellTemplate.LookupEntry<SpellEntry>(spellId);
+            if (!proto)
+                return false;
+            uint32 const current = weapon->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT);
+            for (uint8 e = 0; e < MAX_EFFECT_INDEX; ++e)
+                if (proto->Effect[e] == SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY
+                    && proto->EffectMiscValue[e] && uint32(proto->EffectMiscValue[e]) == current)
+                    return true;
+            return false;
+        };
         // [2026-12-10 站长口径] **武器临时附魔（磨刀石 / 武器油）**：物理/混合职业主手缺 TEMP 槽就补。
         //   以前只有旧策略层的 `apply stone`/`apply oil` 偶发触发，FSM 接管后副本里就没人补 ⇒
         //   "有些 bot 没有完整附魔"。这里复用 `PlayerbotAI::FindStoneFor/FindOilFor + ImbueItem`
         //   （按武器子类选物，不在新层重写），盗贼仍走下面自己的涂毒分支。
-        if (bot->getClass() == CLASS_WARRIOR || bot->getClass() == CLASS_PALADIN
-            || bot->getClass() == CLASS_HUNTER || bot->getClass() == CLASS_DRUID
-            || bot->getClass() == CLASS_SHAMAN || bot->getClass() == CLASS_ROGUE)
+        bool const ownWeaponImbue = bot->getClass() == CLASS_SHAMAN && m->spec == Spec::Enhancement;
+        if (!ownWeaponImbue
+            && (bot->getClass() == CLASS_WARRIOR || bot->getClass() == CLASS_PALADIN
+                || bot->getClass() == CLASS_HUNTER || bot->getClass() == CLASS_DRUID
+                || bot->getClass() == CLASS_SHAMAN || bot->getClass() == CLASS_ROGUE))
         {
             Item* const imbueMainhand = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND);
             if (imbueMainhand && imbueMainhand->GetProto()->Class == ITEM_CLASS_WEAPON)
@@ -20671,9 +20690,16 @@ namespace ai
                     prepLog("weapon enchant", "aura");
                 else if (Item* const stone = ai->FindStoneFor(imbueMainhand))
                 {
-                    ai->ImbueItem(stone, uint8(EQUIPMENT_SLOT_MAINHAND));
-                    prepLog("weapon enchant", nullptr);
-                    return TickResult::Acted;
+                    // "has totem" 覆盖队里任一萨满的图腾（HasTotemValue 已按小队/队伍校验）。
+                    auto* const windfuryTotem = ai->GetAiObjectContext()->GetValue<bool>("has totem", "windfury totem");
+                    if (windfuryTotem && windfuryTotem->Get())
+                        prepLog("weapon enchant", "windfury totem");
+                    else
+                    {
+                        ai->ImbueItem(stone, uint8(EQUIPMENT_SLOT_MAINHAND));
+                        prepLog("weapon enchant", nullptr);
+                        return TickResult::Acted;
+                    }
                 }
                 else if (Item* const oil = ai->FindOilFor(imbueMainhand))
                 {
@@ -20862,16 +20888,18 @@ namespace ai
                 }
                 if (m->spec == Spec::Enhancement)
                 {
-                    // 武器附魔：主手没有临时附魔才抹；风怒武器 → 没有就石化武器（放不出跳过）
+                    // [2026-12-11 站长口径] 风怒武器优先。主手已经抹的是风怒（或没学风怒时的石化）
+                    //   就不再刷；抹的是别的东西（旧的磨刀石/油）时换回职业附魔。
                     Item* const mh = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND);
+                    uint32 const wfId = SpellId(ai, bot, m, "windfury weapon", false);
+                    uint32 const rbId = SpellId(ai, bot, m, "rockbiter weapon", false);
                     if (!mh)
                         prepLog("windfury weapon", "noitem");
-                    else if (mh->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT) != 0)
+                    else if (tempEnchantIs(mh, wfId) || (!wfId && tempEnchantIs(mh, rbId)))
                         prepLog("windfury weapon", "aura");
-                    else if (learned("windfury weapon") && prepSelf("windfury weapon"))
+                    else if (wfId && prepSelf("windfury weapon"))
                         return TickResult::Acted;
-                    else if (!learned("windfury weapon") && learned("rockbiter weapon")
-                        && prepSelf("rockbiter weapon"))
+                    else if (!wfId && rbId && prepSelf("rockbiter weapon"))
                         return TickResult::Acted;
                 }
                 break;
