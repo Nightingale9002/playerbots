@@ -37,11 +37,12 @@ namespace ai::murmur
 
     float BoomEscapeRadius(Player* bot, Creature* boss)
     {
+        // 核心 WorldObject::_IsWithinDist(): sizefactor = GetCombatReach() + 目标 GetCombatReach()
         float r = RawBoomRadius();
         if (boss)
-            r += boss->GetObjectBoundingRadius();
+            r += boss->GetCombatReach();
         if (bot)
-            r += bot->GetObjectBoundingRadius();
+            r += bot->GetCombatReach();
         return r + 0.75f;      // 余量
     }
 
@@ -192,8 +193,8 @@ namespace ai::murmur
                     Player* member = ref->getSource();
                     if (!member || member == bot || !member->IsAlive() || !member->IsInWorld()
                         || !member->IsInMap(bot)) continue;
-                    float const need = shockwave + bot->GetObjectBoundingRadius()
-                        + member->GetObjectBoundingRadius() + 1.5f;
+                    float const need = shockwave + bot->GetCombatReach()
+                        + member->GetCombatReach() + 1.5f;
                     float const dx = member->GetPositionX() - tx;
                     float const dy = member->GetPositionY() - ty;
                     if (std::hypot(dx, dy) < need)
