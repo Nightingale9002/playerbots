@@ -112,7 +112,7 @@ namespace ai::nalorakk
         if (tanks.size() == 1) return tanks.front();
         auto debuffs = [](Player* tank)
         {
-            return TankDebuffs{tank->HasAura(MangleAura), tank->HasAura(42395) || tank->HasAura(42397)};
+            return TankDebuffs{tank->HasAura(MangleAura), tank->HasAura(ai::nalorakk::LaceratingSlashAura) || tank->HasAura(ai::nalorakk::RendFleshAura)};
         };
         // Fix each cycle's jobs before troll Mangle is applied. The first two
         // bear cycles use external protection; the third gives paladin bubble.
@@ -121,13 +121,13 @@ namespace ai::nalorakk
         auto* instance = static_cast<instance_zulaman*>(boss->GetInstanceData());
         int const preferredBear = firstPal != secondPal
             ? PreferredBearTank(instance->GetNalorakkBearCycle(), firstPal ? 0 : 1) : -1;
-        int const chosen = SelectTank(boss->HasAura(42377), debuffs(tanks[0]), debuffs(tanks[1]), preferredBear);
+        int const chosen = SelectTank(boss->HasAura(ai::nalorakk::BearFormAura), debuffs(tanks[0]), debuffs(tanks[1]), preferredBear);
         return chosen < 0 ? nullptr : tanks[chosen];
     }
 
     bool SurgeReturning(Creature* boss)
     {
-        if (boss->HasAura(42377)) return false;
+        if (boss->HasAura(ai::nalorakk::BearFormAura)) return false;
         auto* instance = static_cast<instance_zulaman*>(boss->GetInstanceData());
         auto const& charge = instance->GetBearCharge();
         if (charge.path.size() < 2) return boss->HasAura(44960);
@@ -173,11 +173,11 @@ namespace ai::nalorakk
                 last = now;
                 sLog.outError("[NALORAKK-STATE] inst=%u tick=%u bot=%u assigned=%u bear=%u mangle=%u bleed=%u returning=%u victim=%u cycle=%u slash=%u rend=%u psMs=%d shieldwall=%u form=%u x=%.3f y=%.3f bossX=%.3f bossY=%.3f",
                     bot->GetInstanceId(), now, bot->GetGUIDLow(), assigned ? assigned->GetGUIDLow() : 0,
-                    uint32(boss->HasAura(42377)), uint32(bot->HasAura(MangleAura)),
-                    uint32(bot->HasAura(42395) || bot->HasAura(42397)), uint32(returning),
+                    uint32(boss->HasAura(ai::nalorakk::BearFormAura)), uint32(bot->HasAura(MangleAura)),
+                    uint32(bot->HasAura(ai::nalorakk::LaceratingSlashAura) || bot->HasAura(ai::nalorakk::RendFleshAura)), uint32(returning),
                     boss->GetVictim() ? boss->GetVictim()->GetGUIDLow() : 0,
                     static_cast<instance_zulaman*>(boss->GetInstanceData())->GetNalorakkBearCycle(),
-                    uint32(bot->HasAura(42395)), uint32(bot->HasAura(42397)),
+                    uint32(bot->HasAura(ai::nalorakk::LaceratingSlashAura)), uint32(bot->HasAura(ai::nalorakk::RendFleshAura)),
                     bot->GetSpellAuraHolder(33206) ? bot->GetSpellAuraHolder(33206)->GetAuraDuration() : 0,
                     uint32(bot->HasAura(871)), uint32(bot->GetShapeshiftForm()),
                     bot->GetPositionX(), bot->GetPositionY(), boss->GetPositionX(), boss->GetPositionY());
@@ -204,11 +204,11 @@ namespace ai::nalorakk
     Player* DoubleBleedTank(Creature* boss)
     {
         Unit* victim = boss ? boss->GetVictim() : nullptr;
-        if (!boss || !boss->HasAura(42377) || !victim || victim->GetTypeId() != TYPEID_PLAYER)
+        if (!boss || !boss->HasAura(ai::nalorakk::BearFormAura) || !victim || victim->GetTypeId() != TYPEID_PLAYER)
             return nullptr;
         Player* tank = static_cast<Player*>(victim);
         return tank->IsAlive() && PlayerbotAI::IsTank(tank)
-            && tank->HasAura(42395) && tank->HasAura(42397) ? tank : nullptr;
+            && tank->HasAura(ai::nalorakk::LaceratingSlashAura) && tank->HasAura(ai::nalorakk::RendFleshAura) ? tank : nullptr;
     }
 
     uint32 RoarRemaining(Creature* boss)
@@ -317,7 +317,7 @@ namespace ai::nalorakk
                     bool const remains = bot->HasAura(id);
                     sLog.outError("[NALORAKK-BOP] tick=%u inst=%u bot=%u caster=%u stage=cancel spell=%u remains=%u slash=%u rend=%u form=%u victim=%u",
                         WorldTimer::getMSTime(), bot->GetInstanceId(), bot->GetGUIDLow(), caster, id, uint32(remains),
-                        uint32(bot->HasAura(42395)), uint32(bot->HasAura(42397)), uint32(bot->GetShapeshiftForm()),
+                        uint32(bot->HasAura(ai::nalorakk::LaceratingSlashAura)), uint32(bot->HasAura(ai::nalorakk::RendFleshAura)), uint32(bot->GetShapeshiftForm()),
                         boss->GetVictim() ? boss->GetVictim()->GetGUIDLow() : 0);
                     if (remains) return true;
                     recovery.at = WorldTimer::getMSTime();
@@ -358,7 +358,7 @@ namespace ai::nalorakk
             {
                 sLog.outError("[NALORAKK-BOP] tick=%u inst=%u caster=%u tank=%u stage=cast-accepted spell=%u slash=%u rend=%u form=%u cycle=%u",
                     WorldTimer::getMSTime(), bot->GetInstanceId(), bot->GetGUIDLow(), tank->GetGUIDLow(), spell,
-                    uint32(tank->HasAura(42395)), uint32(tank->HasAura(42397)), uint32(tank->GetShapeshiftForm()),
+                    uint32(tank->HasAura(ai::nalorakk::LaceratingSlashAura)), uint32(tank->HasAura(ai::nalorakk::RendFleshAura)), uint32(tank->GetShapeshiftForm()),
                     BearCycle(boss));
                 return true;
             }

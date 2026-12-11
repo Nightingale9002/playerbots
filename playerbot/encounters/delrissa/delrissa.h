@@ -58,3 +58,5 @@ struct Task { ObjectGuid owner, target; uint32 spell=0; char const* name=""; };
         unsigned slots);
 
 } // ai::delrissa
+
+namespace ai::delrissa { bool UpdateFocus(PlayerbotAI* ai); }

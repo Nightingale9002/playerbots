@@ -45,3 +45,5 @@ struct Plan
     bool OpeningControlOwner(Player* bot, Unit* target);
 
 } // ai::malacrass
+
+namespace ai::malacrass { bool UpdateFocus(PlayerbotAI* ai); }

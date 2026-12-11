@@ -1,3 +1,4 @@
+#include "playerbot/EncounterPositioning.h"
 // Migrated from playerbot/AkilzonTactics.h (file-architecture move only).
 #include "playerbot/encounters/akilzon/akilzon.h"
 #include "playerbot/BotMovement.h"
@@ -853,3 +854,103 @@ std::vector<Creature*> LiveEagles(Creature* boss) {
     }
 
 } // ai::akilzon
+
+namespace ai::akilzon {
+    bool UpdateFocus(PlayerbotAI* ai)
+    {
+        Player* bot = ai->GetBot();
+        bool const hunter = bot->getClass() == CLASS_HUNTER;
+        if (!hunter && bot->getClass() != CLASS_WARLOCK) return false;
+        Creature* boss = ai::akilzon::ActiveBoss(bot);
+        if (!boss || !partypos::EngagedByParty(bot, boss) || ai::akilzon::OpeningHeld(bot, boss))
+            return false;
+
+        Unit* previous = bot->GetVictim();
+        Unit* target = boss;
+        auto const eagles = ai::akilzon::LiveEagles(boss);
+        size_t const aoeEagles = std::count_if(eagles.begin(), eagles.end(), [](Creature* eagle)
+            { return !targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(eagle)); });
+        if (!hunter && aoeEagles >= ai::akilzon::SeedPackSize)
+        {
+            SpellEntry const* blast = sServerFacade.LookupSpellInfo(ai::akilzon::SeedExplosion);
+            float const radius = blast ? GetSpellRadius(sSpellRadiusStore.LookupEntry(blast->EffectRadiusIndex[EFFECT_INDEX_0])) : 0.0f;
+            Unit* seedTarget = nullptr;
+            size_t bestCount = ai::akilzon::SeedPackSize - 1;
+            auto consider = [&](Unit* center)
+            {
+                if (center->HasAura(ai::akilzon::Seed)) return;
+                size_t count = 0;
+                for (Creature* eagle : eagles)
+                    if (!targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(eagle))
+                        && (eagle == center || center->IsWithinDistInMap(eagle, radius)))
+                        ++count;
+                if (count <= bestCount || !ai->CanCastSpell(ai::akilzon::Seed, center, 0)) return;
+                bestCount = count;
+                seedTarget = center;
+            };
+            if (radius > 0.0f)
+            {
+                consider(boss);
+                for (Creature* eagle : eagles)
+                    if (PossibleAttackTargetsValue::AllowsTarget(eagle, bot))
+                        consider(eagle);
+            }
+            if (seedTarget && ai->CastSpell(ai::akilzon::Seed, seedTarget))
+            {
+                sLog.outDebug("[ZA] Akilzon seed instance=%u bot=%u center=%u live=%zu cluster=%zu",
+                    bot->GetInstanceId(), bot->GetGUIDLow(), seedTarget->GetGUIDLow(), eagles.size(), bestCount);
+                return true;
+            }
+        }
+        if (hunter && !eagles.empty())
+        {
+            // Pick off exposed eagles while the warlock handles the clustered ones.
+            SpellEntry const* blast = sServerFacade.LookupSpellInfo(ai::akilzon::SeedExplosion);
+            float const radius = blast ? GetSpellRadius(sSpellRadiusStore.LookupEntry(blast->EffectRadiusIndex[EFFECT_INDEX_0])) : 0.0f;
+            float distance = std::numeric_limits<float>::max();
+            for (Creature* eagle : eagles)
+            {
+                if (!PossibleAttackTargetsValue::AllowsTarget(eagle, bot)) continue;
+                size_t neighbours = 0;
+                for (Creature* other : eagles)
+                    if (!targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(other))
+                        && (eagle == other || eagle->IsWithinDistInMap(other, radius)))
+                        ++neighbours;
+                if (neighbours >= ai::akilzon::SeedPackSize) continue;
+                float const candidate = eagle == previous ? -1.0f : bot->GetDistance(eagle);
+                if (candidate < distance)
+                {
+                    target = eagle;
+                    distance = candidate;
+                }
+            }
+        }
+
+        auto* context = ai->GetAiObjectContext();
+        if (previous != target)
+        {
+            if (!bot->CanAttack(target) || !PossibleAttackTargetsValue::AllowsTarget(target, bot)) return false;
+            if (bot->IsNonMeleeSpellCasted(false, false, true)) return true;
+            if (!bot->Attack(target, false)) return false;
+            context->GetValue<ObjectGuid>("old target")->Set(previous ? previous->GetObjectGuid() : ObjectGuid());
+            if (hunter && target != boss)
+                sLog.outDebug("[ZA] Akilzon hunter instance=%u bot=%u eagle=%u live=%zu",
+                    bot->GetInstanceId(), bot->GetGUIDLow(), target->GetGUIDLow(), eagles.size());
+        }
+        context->GetValue<ObjectGuid>("current target")->Set(target->GetObjectGuid());
+        bot->SetSelectionGuid(target->GetObjectGuid());
+        return true;
+    }
+    bool IsEagle(Unit const* unit) { return unit && unit->GetMapId() == 568 && unit->GetEntry() == Eagle; }
+}
+
+namespace ai::akilzon
+{
+    bool StormActive(Player* bot)
+    {
+        auto const fight = encounterposition::mechanics::FindZulAmanFight(bot);
+        return fight.boss && fight.boss->GetEntry() == NPC_AKILZON
+            && (fight.instance->HasAkilzonRain()
+                || encounterposition::mechanics::AkilzonStormTarget(fight.boss));
+    }
+}

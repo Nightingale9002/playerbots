@@ -1,108 +1,21 @@
 #pragma once
 #include "playerbot/BossBurstPolicy.h"
-#include "playerbot/encounters/kaelthas/kaelthas.h"
 #include "playerbot/DispelPolicy.h"
 #include "playerbot/TargetCastAdmission.h"
 #include "playerbot/SpellTargetAdmission.h"
 #include "playerbot/encounters/zuljin/zuljin.h"
 #include "playerbot/PartyPositionCoordinator.h"
-#include "playerbot/strategy/DpsFsmPolicy.h"
 #include "Spells/Spell.h"
 #include "Spells/SpellMgr.h"
 #include "Entities/Item.h"
 #include <cctype>
 
 namespace ai { namespace bossburst {
-    inline bool Evocation(Unit* boss)
-    {
-        if (!boss) return false;
-        if (boss->HasAura(30254)) return true;
-        for (CurrentSpellTypes slot : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
-        {
-            Spell* cast = boss->GetCurrentSpell(slot);
-            if (cast && cast->m_spellInfo->Id == 30254 && cast->getState() != SPELL_STATE_FINISHED)
-                return true;
-        }
-        return false;
-    }
-    inline bool CanHitCuratorFlare(Player* bot, Unit* flare, bool melee)
-    {
-        if (!flare || !flare->IsAlive() || !flare->IsInWorld()
-            || flare->GetTypeId() != TYPEID_UNIT || !dpsfsm::policy::IsCuratorFlare(flare->GetEntry())
-            || !bot->CanAttack(flare) || !PossibleAttackTargetsValue::AllowsTarget(flare, bot)
-            || !bot->IsWithinLOSInMap(flare, true)) return false;
-        if (melee) return bot->CanReachWithMeleeAttack(flare);
-        float const minRange = bot->getClass() == CLASS_HUNTER
-            ? partypos::HunterMinimumShotCenterRange(bot, flare) : 0.0f;
-        return bot->GetDistance(flare, true, DIST_CALC_NONE) >= minRange * minRange
-            && bot->GetDistance(flare, true, DIST_CALC_COMBAT_REACH)
-                <= partypos::UsableCombatRange(bot, flare, partypos::ROLE_RANGED);
-    }
-    inline bool CuratorBurnPhase(Player* bot, Unit* boss)
-    {
-        if (!boss || boss->GetTypeId() != TYPEID_UNIT || boss->GetEntry() != 15691) return false;
-        if (Evocation(boss)) return true;
-        if (!boss->HasAura(30403) || !bot || !bot->GetPlayerbotAI()) return false; // Arcane Infusion
-        bool const melee = PlayerbotAI::IsTank(bot) || bot->GetPlayerbotAI()->IsMelee(bot);
-        auto& store = boss->GetMap()->GetObjectsStore();
-        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
-            if (CanHitCuratorFlare(bot, it->second, melee)) return false;
-        return true;
-    }
-    inline Creature* KaelthasEncounter(Player* bot)
-    {
-        if (!bot || !bot->GetPlayerbotAI() || !bot->IsAlive() || !bot->IsInWorld() || !bot->IsInCombat()
-            || bot->GetMapId() != 585 || PlayerbotAI::IsHeal(bot) || PlayerbotAI::IsTank(bot))
-            return nullptr;
-        auto& store = bot->GetMap()->GetObjectsStore();
-        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
-        {
-            Creature* boss = it->second;
-            if (boss && boss->GetEntry() == 24664 && boss->IsAlive() && boss->IsInWorld()
-                && boss->IsInCombat() && partypos::EngagedByParty(bot, boss)) return boss;
-        }
-        return nullptr;
-    }
-    inline bool KaelthasBurstTarget(Player* bot, Creature* boss, Unit* target)
-    {
-        if (!target || !target->IsAlive() || !target->IsInWorld() || kaelthas::GravityFlight(bot)) return false;
-        bool const phoenix = target->GetTypeId() == TYPEID_UNIT && target->GetEntry() == 24674
-            && kaelthas::PhoenixOf(static_cast<Creature*>(target), boss)
-            && kaelthas::MayFocusPhoenix(bot, target);
-        bool const feedback = target == boss && (boss->HasAura(44233) || boss->HasAura(47109));
-        if ((!phoenix && !feedback) || !bot->CanAttack(target)
-            || !PossibleAttackTargetsValue::AllowsTarget(target, bot) || !bot->IsWithinLOSInMap(target, true)) return false;
-        if (bot->GetPlayerbotAI()->IsMelee(bot)) return bot->CanReachWithMeleeAttack(target);
-        float const minimum = bot->getClass() == CLASS_HUNTER
-            ? partypos::HunterMinimumShotCenterRange(bot, target) : 0.f;
-        return bot->GetDistance(target, true, DIST_CALC_NONE) >= minimum * minimum
-            && bot->GetDistance(target, true, DIST_CALC_COMBAT_REACH)
-                <= partypos::UsableCombatRange(bot, target, partypos::ROLE_RANGED);
-    }
-    inline Decision ForEncounter(Player* bot)
-    {
-        if (bot && bot->IsAlive() && bot->IsInWorld() && bot->IsInCombat()
-            && bot->GetMapId() == vexallus::MapId && !PlayerbotAI::IsHeal(bot))
-        {
-            auto const plan = vexallus::Current(bot);
-            if (plan.active) return plan.overload ? Decision::Release : Decision::Hold;
-        }
-        if (Creature* boss = KaelthasEncounter(bot))
-            return KaelthasBurstTarget(bot, boss, bot->GetVictim()) ? Decision::Release : Decision::Hold;
-        if (!bot || !bot->IsAlive() || !bot->IsInWorld() || !bot->IsInCombat()
-            || bot->GetMapId() != 532) return Decision::Inherit;
-        auto& store = bot->GetMap()->GetObjectsStore();
-        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
-        {
-            Creature* boss = it->second;
-            if (!boss || !boss->IsAlive() || !boss->IsInWorld() || !boss->IsInCombat()) continue;
-            if (boss->GetEntry() == 15690 && partypos::EngagedByParty(bot, boss))
-                return Decide(true, true, true, PrinceBurstReady(boss->GetHealthPercent()) && !bot->HasAura(30843));
-            if (boss->GetEntry() == 15691 && !PlayerbotAI::IsHeal(bot) && partypos::EngagedByParty(bot, boss))
-                return Decide(true, true, true, CuratorBurnPhase(bot, boss));
-        }
-        return Decision::Inherit;
-    }
+    enum class Stage { Shield, GroupHaste, Personal };
+    bool Tick(PlayerbotAI* ai, Stage stage, Actions const& actions);
+
+    Decision ForEncounter(Player* bot);
+    bool Held(Player* bot, char const* action);
     inline bool OffensiveSpell(SpellEntry const* spell, bool item, unsigned depth = 0)
     {
         if (!spell || depth > 2) return false;

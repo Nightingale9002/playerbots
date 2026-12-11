@@ -1,4 +1,8 @@
 #pragma once
+#include "playerbot/EncounterCreatureSearch.h"
+#include "Grids/CellImpl.h"
+#include "Grids/GridNotifiers.h"
+#include "Grids/GridNotifiersImpl.h"
 #include "playerbot/playerbot.h"
 #include "playerbot/EncounterSpreadPolicy.h"
 #include "Database/DatabaseEnv.h"
@@ -43,29 +47,18 @@ namespace encounteradds
             for (auto const& e : entries) if (e.first==bot->GetMapId()) bosses.insert(e.second);
         }
         if (bosses.empty()) return nullptr;
-        auto& store=bot->GetMap()->GetObjectsStore();
-        for (auto i=store.begin<Creature>();i!=store.end<Creature>();++i)
-        {
-            Creature* boss=i->second;
-            if (!boss || !boss->IsAlive() || !boss->IsInWorld() || !boss->IsInCombat() || !bosses.count(boss->GetEntry())) continue;
-            for (GroupReference* r=bot->GetGroup()->GetFirstMember();r;r=r->next())
-            {
-                Player* member=r->getSource();
-                if (member && member->IsAlive() && member->IsInWorld() && member->IsInMap(bot)
-                    && (boss->GetVictim()==member || boss->getThreatManager().getThreat(member)>0)) return boss;
-            }
-        }
-        return nullptr;
+        Creature* best = nullptr;
+        for (uint32 entry : bosses)
+            if (Creature* boss = encountertactics::FindCreature(bot, entry, 120.0f))
+                if (!best || boss->GetObjectGuid() < best->GetObjectGuid()) best = boss;
+        return best;
     }
-    inline Match Inspect(Unit* add)
+    inline std::map<std::pair<uint32,uint32>,Rule> Rules()
     {
-        Match match;
-        if (!add || !add->IsInWorld() || !add->IsAlive()) return match;
         static std::mutex mutex;
         static std::map<std::pair<uint32,uint32>,Rule> rules;
         static bool loaded=false;
         static uint32 checked=0;
-        Rule rule;
         {
             std::lock_guard<std::mutex> lock(mutex);
             uint32 const now=WorldTimer::getMSTime();
@@ -86,9 +79,30 @@ namespace encounteradds
                 } while (rows->NextRow());
                 if (valid) rules.swap(next);
             }
-            auto it=rules.find({add->GetMapId(),add->GetEntry()});
-            if (it!=rules.end()) rule=it->second;
+            return rules;
         }
+    }
+    inline float SearchRadius(uint32 map, uint32 anchor)
+    {
+        float radius = 0.0f;
+        for (auto const& item : Rules())
+            if (item.first.first == map && item.second.anchor == anchor)
+                radius = std::max(radius, item.second.radius);
+        size_t count = 0;
+        auto const* combat = ai::spread::CombatRules(count);
+        for (size_t i = 0; i < count; ++i)
+            if (combat[i].mapId == map && combat[i].entry == anchor)
+                radius = std::max(radius, combat[i].addRadius);
+        return radius;
+    }
+    inline Match Inspect(Unit* add)
+    {
+        Match match;
+        if (!add || !add->IsInWorld() || !add->IsAlive()) return match;
+        Rule rule;
+        auto const rules = Rules();
+        auto const found = rules.find({add->GetMapId(), add->GetEntry()});
+        if (found != rules.end()) rule = found->second;
         size_t combatCount=0;
         auto const* combat=ai::spread::CombatRules(combatCount);
         for (size_t i=0;i<combatCount;++i)
@@ -96,13 +110,17 @@ namespace encounteradds
                 rule={combat[i].entry,combat[i].addRadius};
         if (!rule.anchor) return match;
         match.configured=true;
-        auto& store=add->GetMap()->GetObjectsStore();
-        for (auto it=store.begin<Creature>();it!=store.end<Creature>();++it)
+        std::list<Creature*> nearby;
+        MaNGOS::AllCreaturesOfEntryInRangeCheck check(add, rule.anchor, rule.radius);
+        MaNGOS::CreatureListSearcher<MaNGOS::AllCreaturesOfEntryInRangeCheck> searcher(nearby, check);
+        Cell::VisitAllObjects(add, searcher, rule.radius, true);
+        for (Creature* boss : nearby)
         {
-            Creature* boss=it->second;
-            if (!boss || !boss->IsAlive() || !boss->IsInWorld() || !boss->IsInCombat() || boss->GetEntry()!=rule.anchor) continue;
-            float const distance=std::sqrt(add->GetDistance(boss,true,DIST_CALC_NONE));
-            if (!match.anchor || distance<match.distance) { match.anchor=boss; match.distance=distance; }
+            if (!boss->IsAlive() || !boss->IsInWorld() || !boss->IsInCombat()) continue;
+            float const distance = std::sqrt(add->GetDistance(boss,true,DIST_CALC_NONE));
+            if (!match.anchor || distance < match.distance
+                || (distance == match.distance && boss->GetObjectGuid() < match.anchor->GetObjectGuid()))
+                { match.anchor=boss; match.distance=distance; }
         }
         match.urgent=match.anchor && match.distance<=rule.radius;
         return match;

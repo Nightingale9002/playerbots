@@ -1,17 +1,19 @@
+#include "playerbot/strategy/actions/AttackAction.h"
+#include "playerbot/EncounterTactics.h"
+#include "playerbot/MeleeTargetEscape.h"
+#include "playerbot/FleeTargetPolicy.h"
+#include "playerbot/strategy/DpsFsm.h"
 // Migrated from playerbot/Maulgar*.h (file-architecture move only).
 #include "playerbot/encounters/maulgar/maulgar.h"
 #include "playerbot/PartyControl.h"
 
 namespace ai::maulgarmovement {
 
-Creature* Boss(Player* bot, uint32 entry) {
-        if(!bot || bot->GetMapId()!=565 || !bot->IsInWorld())return nullptr;
-        auto& objects=bot->GetMap()->GetObjectsStore();
-        for(auto it=objects.begin<Creature>();it!=objects.end<Creature>();++it)
-            if(Creature* boss=it->second; boss && boss->GetEntry()==entry && boss->IsInWorld()
-                && boss->IsAlive() && boss->IsInMap(bot) && bot->IsWithinDistInMap(boss,120.0f))return boss;
-        return nullptr;
-    }
+Creature* Boss(Player* bot, uint32 entry)
+{
+    return bot && bot->GetMapId() == 565
+        ? encountertactics::FindCreature(bot, entry, 120.0f, false) : nullptr;
+}
 
 float SpellRadius(uint32 spell) {
         SpellEntry const* entry=sServerFacade.LookupSpellInfo(spell);
@@ -1127,3 +1129,534 @@ Unit* FelStalkerToBanish(Player* bot) {
 }
 
 } // ai::maulgarcontrol
+
+namespace ai::maulgarmovement
+{
+    bool Blindeye(Unit const* target)
+    { return target && target->GetMapId() == 565 && target->GetEntry() == 18836; }
+    bool CurseDuty(Player* bot, Unit* target)
+    { return Blindeye(target) && encountergroup::Active(bot); }
+    Unit* ShieldBurstTarget(Player* bot)
+    {
+        Unit* target = encountergroup::Focus(bot);
+        return Blindeye(target) && target->HasAura(33147) ? target : nullptr;
+    }
+    bool PrioritizeFullHealth(Player* bot, Unit* target)
+    {
+        return bot && bot->GetMapId() == 565 && target && target->getClass() == CLASS_MAGE
+            && encountergroup::Active(bot);
+    }
+    namespace
+    {
+        struct PositionState
+        {
+            uint32 maulgarFrontSpline = 0, maulgarFrontAt = 0;
+            ObjectGuid maulgarWhirlBoss;
+            G3D::Vector3 maulgarWhirlHome;
+            uint32 maulgarWhirlSpline = 0, maulgarWhirlAt = 0;
+            bool maulgarWhirlTank = false;
+            uint32 maulgarHealerSpline = 0, maulgarHealerAt = 0, maulgarHealerLogAt = 0;
+        };
+        encounterstate::Store<PositionState>::Access PositionMemory(Player* bot)
+        {
+            encounterstate::Key const key{reinterpret_cast<std::uintptr_t>(bot->GetMap()),
+                bot->GetInstanceId(), bot->GetGUIDLow()};
+            return encounterstate::SharedStore<PositionState>().Get(key, WorldTimer::getMSTime());
+        }
+    }
+    bool TickMagePosition(PlayerbotAI* ai, ai::encounterposition::Result& result)
+    {
+        Player* bot=ai->GetBot();
+        if(bot->GetMapId()!=565 || !encountergroup::Active(bot))return false;
+        auto m = PositionMemory(bot);
+        Creature* boss=maulgarmovement::Boss(bot,18832);
+        Player* mage=encountergroup::FullHealthPatient(bot);
+        if(boss && bot->getClass()==CLASS_MAGE && encountergroup::Owner(bot,boss)==bot)mage=bot;
+        if(!boss || !mage)return false;
+        result.ownsPosition=result.allowsSupport=true;
+        auto const hazards=maulgarmovement::Hazards(bot);
+        float const minimum=maulgarmovement::Radius(bot,33061);
+        float const healRange=std::max(1.0f,ai::dpsfsm::HealingTargetRange(bot)-3.0f);
+        auto usable=[&](G3D::Vector3 const& point)
+        {
+            for(auto const& zone:hazards)if(hazard::HazardBlocks(bot,zone,point.x,point.y,point.z))return false;
+            float const distance=std::hypot(point.x-boss->GetPositionX(),point.y-boss->GetPositionY());
+            if(distance<minimum || (mage==bot && distance>28.0f))return false;
+            Unit* patient=mage==bot?static_cast<Unit*>(boss):static_cast<Unit*>(mage);
+            if(mage!=bot && (point-G3D::Vector3(mage->GetPositionX(),mage->GetPositionY(),mage->GetPositionZ())).length()>healRange)return false;
+            return bot->GetMap()->IsInLineOfSight(point.x,point.y,point.z+bot->GetCollisionHeight(),
+                patient->GetPositionX(),patient->GetPositionY(),patient->GetPositionZ()+patient->GetCollisionHeight(),true);
+        };
+        auto& motion=*bot->GetMotionMaster();
+        MotionMaster::MovementScope owner(motion,MovementOwner::TrackedCone);
+        bool const ownPath=m->maulgarFrontSpline && m->maulgarFrontSpline==bot->movespline->GetId()
+            && !bot->movespline->Finalized() && motion.OwnsBotMovement(MovementOwner::TrackedCone);
+        auto const end=bot->movespline->FinalDestination();
+        if(ownPath && usable(end) && maulgarmovement::Safe(bot,hazards,maulgarmovement::Remaining(bot)))
+        {result.consumesTick=true;return true;}
+        G3D::Vector3 const current(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
+        if(usable(current))
+        {
+            motion.HoldBotPosition(MovementOwner::TrackedCone);
+            m->maulgarFrontSpline=0;
+            return true;
+        }
+        result.consumesTick=true;
+        if(!ai->CanMove() || !motion.CanChangeMovement())return true;
+        uint32 const now=WorldTimer::getMSTime();
+        if(m->maulgarFrontAt && WorldTimer::getMSTimeDiff(m->maulgarFrontAt,now)<500)return true;
+        m->maulgarFrontAt=now?now:1;
+        float bestCost=std::numeric_limits<float>::max(); Movement::PointsArray best;
+        float const bearing=std::atan2(mage->GetPositionY()-boss->GetPositionY(),mage->GetPositionX()-boss->GetPositionX());
+        for(float radius:{minimum+3.0f,minimum+6.0f,28.0f})
+            for(unsigned i=0;i<16;++i)
+            {
+                float const angle=bearing+float(i)*2.0f*M_PI_F/16.0f;
+                G3D::Vector3 point(boss->GetPositionX()+radius*std::cos(angle),boss->GetPositionY()+radius*std::sin(angle),boss->GetPositionZ());
+                if((point-current).length()>=bestCost || !partypos::TerrainOK(bot->GetMap(),point.z,point.x,point.y,point.z) || !usable(point))continue;
+                PathFinder finder(bot,true);
+                if(!finder.calculate(current,point,false) || !finder.IsPathExecutable() || !finder.IsPathComplete())continue;
+                float cost=0.0f; auto const& path=finder.getPath();
+                for(size_t j=1;j<path.size();++j)cost+=(path[j]-path[j-1]).length();
+                if(cost<bestCost){bestCost=cost;best=path;}
+            }
+        if(best.empty())
+        {motion.HoldBotPosition(MovementOwner::TrackedCone);maulgarmovement::TraceRoute(bot,"mage-band-no-route");return true;}
+        bot->InterruptNonMeleeSpells(false);
+        ai::botmove::MovePathTo(bot, best);
+        m->maulgarFrontSpline=bot->movespline->GetId();
+        maulgarmovement::TraceRoute(bot,mage==bot?"mage-band":"mage-healer-band");
+        return true;
+    }
+    bool TickTankHealerPosition(PlayerbotAI* ai, ai::encounterposition::Result& result)
+    {
+        Player* bot=ai->GetBot();
+        if(bot->GetMapId()!=565 || !PlayerbotAI::IsHeal(bot) || !encountergroup::Active(bot))return false;
+        auto m = PositionMemory(bot);
+        Creature* boss=maulgarmovement::Boss(bot,18831);
+        if(!boss || !boss->IsInCombat())return false;
+        Player* maulgarTank=encountergroup::Owner(bot,boss);
+        auto prep=maulgarmovement::FindPreparation(bot);
+        std::vector<Player*> patients;
+        for(GroupReference* ref=bot->GetGroup()->GetFirstMember();ref;ref=ref->next())
+            if(Player* member=ref->getSource();member && member->IsAlive() && member->IsInWorld()
+                && member->IsInMap(bot) && encountergroup::IsAssignedTank(bot,member)
+                && encountergroup::AllowsHealing(bot,member))
+            {
+                if(prep && prep->solved)
+                {
+                    auto const own=prep->plan.membership.find(bot->GetGUIDLow());
+                    auto const other=prep->plan.membership.find(member->GetGUIDLow());
+                    if(own==prep->plan.membership.end() || other==prep->plan.membership.end()
+                        || own->second!=other->second)continue;
+                }
+                patients.push_back(member);
+            }
+        if(patients.empty())return false;
+        Player* tank=encountergroup::FullHealthPatient(bot);
+        if(!tank)tank=patients.front();
+        result.ownsPosition=result.allowsSupport=true;
+        auto& motion=*bot->GetMotionMaster();
+        MotionMaster::MovementScope owner(motion,MovementOwner::TrackedCone);
+        auto const hazards=maulgarmovement::Hazards(bot);
+        G3D::Vector3 const here(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
+        G3D::Vector3 const patient(tank->GetPositionX(),tank->GetPositionY(),tank->GetPositionZ());
+        G3D::Vector3 anchor=patient;
+        if(tank==maulgarTank && boss->HasAura(33238) && !tank->movespline->Finalized()
+            && tank->GetMotionMaster()->OwnsBotMovement(MovementOwner::TrackedCone))
+            anchor=tank->movespline->FinalDestination();
+        float const range=std::max(1.0f,dpsfsm::HealingTargetRange(bot)-3.0f);
+        float const working=range;
+        G3D::Vector3 raidAnchor=here;
+        if(prep && prep->solved && prep->target==boss->GetObjectGuid())raidAnchor=prep->raidAnchor;
+        std::vector<Unit*> threats;
+        for(Unit* enemy:partypos::ScanHostiles(bot,60.0f))
+            if(meleeescape::ThreatensHealer(bot,enemy) && !fleerules::Ignored(bot,enemy))threats.push_back(enemy);
+        auto usable=[&](G3D::Vector3 const& point,float limit)
+        {
+            if((point-anchor).length()>limit || !meleeescape::ClearAt(bot,threats,point))return false;
+            if(maulgarTank && (point-G3D::Vector3(maulgarTank->GetPositionX(),
+                maulgarTank->GetPositionY(),maulgarTank->GetPositionZ())).length()<20.0f)return false;
+            if(tank==maulgarTank && (point-anchor).length()<20.0f)return false;
+            for(auto const& zone:hazards)if(hazard::HazardBlocks(bot,zone,point.x,point.y,point.z))return false;
+            if(std::hypot(point.x-boss->GetPositionX(),point.y-boss->GetPositionY())
+                <maulgarmovement::Radius(bot,33239)+3.0f)return false;
+            for(Player* target:patients)
+            {
+                G3D::Vector3 const at(target->GetPositionX(),target->GetPositionY(),target->GetPositionZ());
+                if((point-at).length()>range || !bot->GetMap()->IsInLineOfSight(
+                    point.x,point.y,point.z+bot->GetCollisionHeight(),at.x,at.y,at.z+target->GetCollisionHeight(),true))return false;
+            }
+            return true;
+        };
+        // Finish the selected safe route; becoming barely clear of melee is
+        // not arrival at the raid-side healing point.
+        if(m->maulgarHealerSpline && m->maulgarHealerSpline==bot->movespline->GetId()
+            && !bot->movespline->Finalized() && motion.OwnsBotMovement(MovementOwner::TrackedCone)
+            && usable(bot->movespline->FinalDestination(),working))
+        {
+            auto const remaining=maulgarmovement::Remaining(bot);
+            if(maulgarmovement::Safe(bot,hazards,remaining) && meleeescape::RouteClear(bot,threats,remaining))
+            {result.consumesTick=true;return true;}
+        }
+        if(usable(here,working))
+        {
+            motion.HoldBotPosition(MovementOwner::TrackedCone);
+            m->maulgarHealerSpline=0;
+            return true;
+        }
+        // Finish an in-range heal before an ordinary coverage adjustment.
+        if(dpsfsm::OwnsCurrentHealCast(bot) && usable(here,range))return true;
+        if(!ai->CanMove() || !motion.CanChangeMovement())return true;
+        uint32 const now=WorldTimer::getMSTime();
+        motion.HoldBotPosition(MovementOwner::TrackedCone);
+        if(m->maulgarHealerAt && WorldTimer::getMSTimeDiff(m->maulgarHealerAt,now)<500)return true;
+        m->maulgarHealerAt=now?now:1;
+        Movement::PointsArray best;float bestCost=std::numeric_limits<float>::max();
+        float const bearing=std::atan2(here.y-anchor.y,here.x-anchor.x);
+        for(float radius:{20.0f,24.0f,28.0f,working})
+            for(unsigned i=0;i<32;++i)
+            {
+                float const angle=bearing+float(i)*2*M_PI_F/32;
+                G3D::Vector3 point=anchor+G3D::Vector3(radius*std::cos(angle),radius*std::sin(angle),0);
+                if(!partypos::TerrainOK(bot->GetMap(),point.z,point.x,point.y,point.z)
+                    || !usable(point,working))continue;
+                Movement::PointsArray path;
+                if(!maulgarmovement::PreparationRoute(bot,point,hazards,path)
+                    || !meleeescape::RouteClear(bot,threats,path))continue;
+                float cost=(point-raidAnchor).squaredLength()+0.01f*maulgaropening::PathLength(path);
+                if(cost<bestCost){best=std::move(path);bestCost=cost;}
+            }
+        if(!m->maulgarHealerLogAt || WorldTimer::getMSTimeDiff(m->maulgarHealerLogAt,now)>=1000)
+        {
+            m->maulgarHealerLogAt=now?now:1;
+            G3D::Vector3 const goal=best.empty()?here:best.back();
+            sLog.outString("[MAULGAR-HEALER] bot=%u tank=%u phase=%s distance=%.3f range=%.3f path=%.3f goal=%.3f,%.3f,%.3f",
+                bot->GetGUIDLow(),tank->GetGUIDLow(),best.empty()?"no-safe-route":"follow",
+                (here-patient).length(),range,best.empty()?0.0f:maulgaropening::PathLength(best),goal.x,goal.y,goal.z);
+        }
+        if(best.empty())return true;
+        bot->InterruptNonMeleeSpells(false);
+        ai::botmove::MovePathTo(bot, best);
+        if(!bot->movespline->Finalized() && motion.OwnsBotMovement(MovementOwner::TrackedCone))
+        {m->maulgarHealerSpline=bot->movespline->GetId();result.consumesTick=true;}
+        return true;
+    }
+    bool TickWhirlwind(PlayerbotAI* ai, std::function<void()> const& survival)
+    {
+        Player* bot=ai->GetBot();
+        if (bot->GetMapId() != 565) return false;
+        auto m = PositionMemory(bot);
+        Creature* boss=maulgarmovement::Boss(bot,18831);
+        auto& motion=*bot->GetMotionMaster();
+        MotionMaster::MovementScope owner(motion,MovementOwner::TrackedCone);
+        auto clear=[&]()
+        {
+            if(m->maulgarWhirlSpline==bot->movespline->GetId())
+                motion.StopOwnedBotMovement(MovementOwner::TrackedCone);
+            m->maulgarWhirlBoss.Clear();m->maulgarWhirlSpline=m->maulgarWhirlAt=0;
+            m->maulgarWhirlTank=false;
+        };
+        if(bot->GetMapId()!=565 || !encountergroup::Active(bot))
+        {if(m->maulgarWhirlBoss)clear();return false;}
+        if(!boss || !boss->IsInCombat() || !partypos::EngagedByParty(bot,boss))
+        {if(m->maulgarWhirlBoss)clear();return false;}
+        bool const spinning=boss->HasAura(33238);
+        bool const tank=encountergroup::Owner(bot,boss)==bot || boss->GetVictim()==bot;
+        float const radius=maulgarmovement::Radius(bot,33239);
+        G3D::Vector3 const here(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
+        G3D::Vector3 const center(boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ());
+        float const distance=std::hypot(here.x-center.x,here.y-center.y);
+        bool const needsUrgentTick=tank || !PlayerbotAI::IsHeal(bot) || distance<radius;
+        if(m->maulgarWhirlBoss && m->maulgarWhirlBoss!=boss->GetObjectGuid())clear();
+        if(!spinning && (!m->maulgarWhirlBoss || !m->maulgarWhirlTank || !tank))
+        {if(m->maulgarWhirlBoss)clear();return false;}
+        if(spinning && !tank && distance>=radius+3.0f)
+        {if(m->maulgarWhirlBoss)clear();return false;}
+        if(!m->maulgarWhirlBoss)
+        {
+            m->maulgarWhirlBoss=boss->GetObjectGuid();m->maulgarWhirlHome=here;m->maulgarWhirlTank=tank;
+            sLog.outString("[MAULGAR-WHIRL] bot=%u phase=start tank=%u distance=%.3f radius=%.3f home=%.3f,%.3f,%.3f",
+                bot->GetGUIDLow(),uint32(tank),distance,radius,here.x,here.y,here.z);
+        }
+        // Urgent movement consumes the ordinary rotation tick, but native
+        // instant protection and emergency healing must still get a chance.
+        survival();
+        auto const hazards=maulgarmovement::Hazards(bot);
+        std::vector<Player*> healers;
+        std::vector<maulgarmovement::Hazard> raid;
+        for(GroupReference* ref=bot->GetGroup()->GetFirstMember();ref;ref=ref->next())
+            if(Player* member=ref->getSource();member && member!=bot && member->IsAlive()
+                && member->IsInWorld() && member->IsInMap(bot) && member->GetPlayerbotAI() && !member->isRealPlayer())
+            {
+                if(PlayerbotAI::IsHeal(member) && encountergroup::AllowsHealing(member,bot))healers.push_back(member);
+                if(tank)raid.push_back(maulgarmovement::SpellHazard(member,hazard::HazardKind::GroundAoe,0,
+                    std::max(maulgarmovement::Radius(member,33239),maulgarmovement::Radius(member,39144))+2.0f));
+            }
+        auto covered=[&](G3D::Vector3 const& point)
+        {
+            if(!tank)return true;
+            for(Player* healer:healers)
+            {
+                float const range=std::max(1.0f,dpsfsm::HealingTargetRange(healer)-3.0f);
+                G3D::Vector3 const from(healer->GetPositionX(),healer->GetPositionY(),healer->GetPositionZ());
+                if((point-from).length()<=range && bot->GetMap()->IsInLineOfSight(
+                    from.x,from.y,from.z+healer->GetCollisionHeight(),point.x,point.y,point.z+bot->GetCollisionHeight(),true))return true;
+            }
+            return false;
+        };
+        struct {uint32 terrain=0,endpoint=0,nav=0,hazard=0,raid=0,coverage=0,pursuit=0;} rejected;
+        auto routeSafe=[&](Movement::PointsArray const& path)
+        {
+            if(path.empty())return false;
+            if(!maulgarmovement::Safe(bot,hazards,path)){++rejected.hazard;return false;}
+            if(!maulgarmovement::Safe(bot,raid,path)){++rejected.raid;return false;}
+            if(!covered(path.back())){++rejected.coverage;return false;}
+            if(tank)
+            {
+                // Validate where the chasing Boss would travel as well as the
+                // tank's route; its slowed pursuit must not sweep the raid.
+                PathFinder pursuit(boss,true);
+                if(!pursuit.calculate(center,path.back(),false) || !pursuit.IsPathExecutable()
+                    || !pursuit.IsPathComplete() || !maulgarmovement::Safe(bot,hazards,pursuit.getPath())
+                    || !maulgarmovement::Safe(bot,raid,pursuit.getPath())){++rejected.pursuit;return false;}
+            }
+            return true;
+        };
+        if(!spinning && (here-m->maulgarWhirlHome).length()<=1.0f)
+        {
+            sLog.outString("[MAULGAR-WHIRL] bot=%u phase=returned distance=%.3f",bot->GetGUIDLow(),distance);
+            clear();return false;
+        }
+        bool const ownPath=m->maulgarWhirlSpline && m->maulgarWhirlSpline==bot->movespline->GetId()
+            && !bot->movespline->Finalized() && motion.OwnsBotMovement(MovementOwner::TrackedCone);
+        if(ownPath && (spinning || (bot->movespline->FinalDestination()-m->maulgarWhirlHome).length()<=1.0f)
+            && routeSafe(maulgarmovement::Remaining(bot)))return true;
+        if(!ai->CanMove() || !motion.CanChangeMovement())return needsUrgentTick;
+        motion.HoldBotPosition(MovementOwner::TrackedCone);
+        // Stop only with enough distance to restart before the next damage tick.
+        if(spinning && tank && distance>=radius+8.0f)return true;
+        uint32 const now=WorldTimer::getMSTime();
+        if(m->maulgarWhirlAt && WorldTimer::getMSTimeDiff(m->maulgarWhirlAt,now)<250)return needsUrgentTick;
+        m->maulgarWhirlAt=now?now:1;
+        Movement::PointsArray best;float bestCost=std::numeric_limits<float>::max();
+        float const bearing=std::atan2(here.y-center.y,here.x-center.x);
+        for(unsigned i=0;i<(spinning?16u:1u);++i)
+        {
+            float const angle=bearing+float(i)*2.0f*M_PI_F/16.0f;
+            G3D::Vector3 point=spinning?center+G3D::Vector3((radius+10.0f)*std::cos(angle),
+                (radius+10.0f)*std::sin(angle),0):m->maulgarWhirlHome;
+            if(!partypos::TerrainOK(bot->GetMap(),point.z,point.x,point.y,point.z)){++rejected.terrain;continue;}
+            if(!covered(point)){++rejected.endpoint;continue;}
+            PathFinder finder(bot,true);
+            if(!finder.calculate(here,point,false) || !finder.IsPathExecutable() || !finder.IsPathComplete())
+            {++rejected.nav;continue;}
+            auto const& path=finder.getPath();
+            if(!routeSafe(path))continue;
+            float cost=0;for(size_t j=1;j<path.size();++j)cost+=(path[j]-path[j-1]).length();
+            if(cost<bestCost){best=path;bestCost=cost;}
+        }
+        sLog.outString("[MAULGAR-WHIRL] bot=%u phase=%s spinning=%u tank=%u distance=%.3f path=%.3f healers=%zu rejected=terrain:%u,endpoint:%u,nav:%u,hazard:%u,raid:%u,coverage:%u,pursuit:%u",
+            bot->GetGUIDLow(),best.empty()?"no-safe-route":spinning?"retreat":"return",uint32(spinning),uint32(tank),
+            distance,best.empty()?0.0f:bestCost,healers.size(),rejected.terrain,rejected.endpoint,rejected.nav,
+            rejected.hazard,rejected.raid,rejected.coverage,rejected.pursuit);
+        // A failed precautionary move outside the danger circle must not
+        // suppress a healer's normal casts for the entire whirlwind.
+        if(best.empty())return needsUrgentTick;
+        bot->InterruptNonMeleeSpells(false);
+        ai::botmove::MovePathTo(bot, best);
+        if(!bot->movespline->Finalized() && motion.OwnsBotMovement(MovementOwner::TrackedCone))
+            m->maulgarWhirlSpline=bot->movespline->GetId();
+        return true;
+    }
+    bool TickFront(PlayerbotAI* ai)
+    {
+        Player* bot = ai->GetBot();
+        if (bot->GetMapId() != 565 || !encountergroup::Active(bot)) return false;
+        auto m = PositionMemory(bot);
+        Creature* boss = encountertactics::FindCreature(bot, 18831, 120.0f);
+        if (!boss || encountergroup::Owner(bot, boss) == bot || boss->GetVictim() == bot) return false;
+        SpellEntry const* smash = sServerFacade.LookupSpellInfo(39144);
+        if (!smash) return false;
+        float const radius = GetSpellRadius(sSpellRadiusStore.LookupEntry(smash->EffectRadiusIndex[EFFECT_INDEX_0]))
+            + bot->GetCombatReach() + 2.0f;
+        float const facing = boss->GetOrientation();
+        auto unsafe = [&](float x, float y)
+        {
+            float const dx = x - boss->GetPositionX(), dy = y - boss->GetPositionY();
+            return dx * dx + dy * dy < radius * radius
+                && dx * cosf(facing) + dy * sinf(facing) > 0.0f;
+        };
+        auto& motion = *bot->GetMotionMaster();
+        MotionMaster::MovementScope owner(motion, MovementOwner::TrackedCone);
+        if (!bot->movespline->Finalized())
+        {
+            auto remaining=maulgarmovement::Remaining(bot);
+            auto const hazards=maulgarmovement::Hazards(bot);
+            if (!maulgarmovement::Safe(bot,hazards,remaining)
+                && !unsafe(bot->GetPositionX(),bot->GetPositionY()) && motion.CanChangeMovement())
+            {
+                motion.HoldBotPosition(MovementOwner::TrackedCone);
+                ai::botmove::MovePathTo(bot, remaining);
+                m->maulgarFrontSpline=bot->movespline->GetId();
+                maulgarmovement::TraceRoute(bot,"recheck-remaining-route");
+                return true;
+            }
+        }
+        bool const ownPath = m->maulgarFrontSpline && m->maulgarFrontSpline == bot->movespline->GetId()
+            && !bot->movespline->Finalized() && motion.OwnsBotMovement(MovementOwner::TrackedCone);
+        auto const end = bot->movespline->FinalDestination();
+        if (ownPath && !unsafe(end.x, end.y)) return true;
+        if (!unsafe(bot->GetPositionX(), bot->GetPositionY()))
+        {
+            if (ownPath) motion.StopOwnedBotMovement(MovementOwner::TrackedCone);
+            m->maulgarFrontSpline = 0;
+            return false;
+        }
+        if (!ai->CanMove() || !motion.CanChangeMovement()) return false;
+        uint32 const now = WorldTimer::getMSTime();
+        if (m->maulgarFrontAt && WorldTimer::getMSTimeDiff(m->maulgarFrontAt, now) < 500) return true;
+        m->maulgarFrontAt = now ? now : 1;
+        Movement::PointsArray best;
+        float bestCost = std::numeric_limits<float>::max();
+        for (float side : {-1.0f, 1.0f})
+            for (float offset : {0.0f, 0.4f})
+            {
+                float const angle = facing + side * (M_PI_F * 0.5f + 0.25f + offset);
+                float const distance = std::min(radius, std::max(5.0f, std::hypot(
+                    bot->GetPositionX() - boss->GetPositionX(), bot->GetPositionY() - boss->GetPositionY())));
+                spread::Point goal{boss->GetPositionX() + distance * cosf(angle),
+                    boss->GetPositionY() + distance * sinf(angle), bot->GetPositionZ()};
+                if (!partypos::TerrainOK(bot->GetMap(), goal.z, goal.x, goal.y, goal.z)) continue;
+                Movement::PointsArray path; float cost = 0.0f;
+                if (!spread::Route(bot, goal, path, cost, 0.5f) || path.size() < 2
+                    || unsafe(path.back().x, path.back().y)) continue;
+                if (partypos::SafeFromHazards(bot, path.back().x, path.back().y) && cost < bestCost)
+                { best = std::move(path); bestCost = cost; }
+            }
+        sLog.outError("[MAULGAR-FRONT] bot=%u boss=%u phase=%s path=%.1f",
+            bot->GetGUIDLow(), boss->GetGUIDLow(), best.empty() ? "no-route" : "escape", best.empty() ? 0.0f : bestCost);
+        if (best.empty()) return true;
+        bot->InterruptNonMeleeSpells(false);
+        ai::botmove::MovePathTo(bot, best);
+        m->maulgarFrontSpline = bot->movespline->GetId();
+        return motion.OwnsBotMovement(MovementOwner::TrackedCone);
+    }
+}
+
+namespace ai::maulgarmovement {
+    bool ShieldAction(PlayerbotAI* ai, ShieldRequest& request, ShieldSpell const& spell, ShieldReady const& ready, ShieldAura const& remains)
+    {
+        Player* bot = ai->GetBot();
+        if (!bot->IsAlive() || !bot->IsInWorld() || bot->getClass() != CLASS_MAGE || bot->GetMapId() != 565
+            || !bot->HasSpell(30449) || !encountergroup::Active(bot)) return false;
+        Unit* target = encountergroup::Focus(bot);
+        if (!target || target->GetEntry() != 18832
+            || encountergroup::Owner(bot, target) != bot) return false;
+        for (auto const& application : bot->GetSpellAuraHolderMap())
+            if (application.first == 33054 && !application.second->IsDeleted()
+                && application.second->GetAuraDuration() > 5000) return false;
+        if (bot->HasGCD(nullptr) || ai->SkillIssuedThisTick()) return false;
+        char const* name = "spellsteal";
+        uint32 id = 30449;
+        Unit* recipient = target;
+        if (!target->HasAura(33054))
+        {
+            // Native shields bridge the gap before Krosh reapplies his stealable
+            // shield. Talent shields must be learned; never fabricate an aura.
+            name = nullptr;
+            for (char const* defense : {"fire ward", "ice barrier", "mana shield"})
+            {
+                uint32 const candidate = spell(defense);
+                SpellEntry const* entry = candidate ? sServerFacade.LookupSpellInfo(candidate) : nullptr;
+                if (!entry || !bot->HasSpell(candidate) || !ready(candidate)
+                    || remains(defense) > 0) continue;
+                bool protectsFire = false;
+                float manaPerDamage = 0.0f;
+                int32 absorb = 0;
+                for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+                    if ((entry->EffectApplyAuraName[i] == SPELL_AURA_SCHOOL_ABSORB
+                            || entry->EffectApplyAuraName[i] == SPELL_AURA_MANA_SHIELD)
+                        && (entry->EffectMiscValue[i] & SPELL_SCHOOL_MASK_FIRE))
+                    {
+                        protectsFire = true;
+                        if (entry->EffectApplyAuraName[i] == SPELL_AURA_MANA_SHIELD)
+                        {
+                            manaPerDamage = entry->EffectMultipleValue[i];
+                            absorb = bot->CalculateSpellEffectValue(bot, entry, SpellEffectIndex(i));
+                        }
+                    }
+                if (!protectsFire) continue;
+                if (manaPerDamage > 0.0f)
+                {
+                    SpellEntry const* steal = sServerFacade.LookupSpellInfo(30449);
+                    uint32 const reserve = Spell::CalculatePowerCost(entry, bot)
+                        + Spell::CalculatePowerCost(steal, bot) + uint32(std::max(0, absorb) * manaPerDamage);
+                    if (bot->GetPower(POWER_MANA) < reserve) continue;
+                }
+                name = defense; id = candidate; recipient = bot; break;
+            }
+            if (!name) return false;
+        }
+        // Renew the actual stolen shield before another damage cast. Do not
+        // cancel utility casts or cancel damage while Spellsteal is out of range.
+        if (recipient == target && (bot->GetDistance(target) > 30.0f || !bot->IsWithinLOSInMap(target))) return false;
+        for (CurrentSpellTypes type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+            if (Spell* cast = bot->GetCurrentSpell(type))
+            {
+                bool damage = false;
+                for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+                    damage |= IsSpellEffectDamage(*cast->m_spellInfo, SpellEffectIndex(i));
+                if (!damage) return false;
+                bot->InterruptSpell(type, false);
+            }
+        request = {name, recipient, target, id};
+        return true;
+    }
+}
+
+namespace ai::maulgarmovement {
+    void NoteShield(Player* bot, ShieldRequest const& request)
+    {
+        sLog.outString("[MAULGAR-SHIELD] instance=%u raid=%u mage=%u target=%u spell=%u phase=%s",
+            bot->GetInstanceId(), bot->GetGroup()->GetId(), bot->GetGUIDLow(), request.target->GetGUIDLow(), request.spell,
+            request.recipient == bot ? "bridge" : "steal");
+    }
+}
+
+namespace ai::maulgarmovement
+{
+    bool TryShieldBurst(PlayerbotAI* ai, bossburst::Actions const& actions)
+    {
+        Player* bot = ai->GetBot();
+        if (PlayerbotAI::IsHeal(bot) || PlayerbotAI::IsTank(bot)
+            || ai->SkillIssuedThisTick() || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+        Unit* target = maulgarmovement::ShieldBurstTarget(bot);
+        if (!target
+            || AttackAction::WaitingForTankThreat(ai, bot, target)) return false;
+        for (std::string const& name : actions())
+            if (ai->DoSpecificAction(name, Event("blindeye shield"), true))
+            {
+                sLog.outError("[MAULGAR-BLINDEYE] bot=%u phase=break-shield action=%s",
+                    bot->GetGUIDLow(), name.c_str());
+                return true;
+            }
+        return false;
+    }
+}
+
+namespace ai::maulgarmovement
+{
+    void NoteHealRejected(Player* bot, Unit* target, uint32 spell, uint32 result)
+    {
+        if (bot->GetMapId() != 565 || !encountergroup::IsAssignedTank(bot, target)) return;
+        static thread_local std::map<uint32, uint32> last;
+        uint32 const now = WorldTimer::getMSTime();
+        uint32& previous = last[bot->GetGUIDLow()];
+        if (previous && WorldTimer::getMSTimeDiff(previous, now) < 1000) return;
+        previous = now ? now : 1;
+        sLog.outString("[MAULGAR-HEAL-REJECT] bot=%u patient=%u spell=%u gate=admission result=%u hp=%.2f distance=%.3f moving=%u",
+            bot->GetGUIDLow(), target->GetGUIDLow(), spell, result, target->GetHealthPercent(),
+            bot->GetDistance(target), uint32(!bot->movespline->Finalized()));
+    }
+}

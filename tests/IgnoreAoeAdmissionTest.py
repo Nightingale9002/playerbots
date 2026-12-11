@@ -151,8 +151,8 @@ def main():
     change('struct Config {float contactDistance=5;}', 'struct Config {float contactDistance=5,aoeRadius=5;}')
     change('namespace bossburst {bool AllowCast(Player*,SpellEntry const*,void*,Unit*){return true;}}',
            'namespace bossburst {bool AllowCast(Player*,SpellEntry const*,void*,Unit*);}')
-    change('namespace bossburst {bool CuratorBurnPhase(Player*,Unit*){return burnPhase;}}',
-           'namespace ai::bossburst {bool CuratorBurnPhase(Player*,Unit*){return burnPhase;}}')
+    change('namespace curator {bool BurnPhase(Player*,Unit*){return burnPhase;}}',
+           'namespace ai::curator {bool BurnPhase(Player*,Unit*){return burnPhase;} Unit* FocusTarget(Player*){return nullptr;}}')
     change('struct AttackAction {static bool WaitingForTankThreat',
            'struct AttackAction {static bool IsDamageArea(SpellEntry const* spell){return spell->area;}'
            'static bool WaitingForTankThreat')

@@ -20,26 +20,28 @@ def main():
     parser.add_argument('--output-dir', type=Path)
     args = parser.parse_args()
     root = args.source_dir or Path(__file__).resolve().parents[1]/'playerbot'
-    tactics = (root/'MalacrassTactics.h').read_text(encoding='utf-8-sig')
+    header = (root/'encounters/malacrass/malacrass.h').read_text(encoding='utf-8-sig')
+    tactics = (root/'encounters/malacrass/malacrass.cpp').read_text(encoding='utf-8-sig')
     targets = (root/'strategy/values/PossibleAttackTargetsValue.cpp').read_text(encoding='utf-8-sig')
-    fsm = (root/'strategy/DpsFsm.cpp').read_text(encoding='utf-8-sig')
-    delrissa = (root/'DelrissaTactics.h').read_text(encoding='utf-8-sig')
+    fsm = (root/'encounters/malacrass/malacrass.cpp').read_text(encoding='utf-8-sig')
+    delrissa = (root/'encounters/delrissa/delrissa.cpp').read_text(encoding='utf-8-sig')
     pieces = {
-        '@MATCH@': (root/'DelrissaControlPolicy.h').read_text(encoding='utf-8-sig').replace('#pragma once',''),
-        '@MEMBER@': block(delrissa, '    inline bool Member('),
-        '@PLAN@': block(tactics, '    struct Plan')+';',
-        '@ACTOR@': block(tactics, '    inline int GroupOf(')+'\n'+block(tactics, '    inline bool IsActor('),
-        '@CURRENT@': block(tactics, '    inline Plan Current('),
-        '@RESERVED@': block(tactics, '    inline bool Reserved(')+'\n'+block(tactics, '    inline bool AllowsDamage('),
+        '@MATCH@': 'namespace ai::delrissa { ' + block((root/'encounters/delrissa/delrissa.h').read_text(encoding='utf-8-sig'), '    struct ControlEdge') + ';\n' + block(delrissa, 'std::array<int, 4> MatchControls(') + '\n}',
+        '@MEMBER@': block(delrissa, 'bool Member('),
+        '@PLAN@': block(header, 'struct Plan')+';',
+        '@ACTOR@': block(tactics, 'int GroupOf(')+'\n'+block(tactics, 'bool IsActor('),
+        '@CURRENT@': block(tactics, 'Plan Current('),
+        '@RESERVED@': block(tactics, 'bool Reserved(')+'\n'+block(tactics, 'bool AllowsDamage('),
         '@IGNORE@': block(targets, 'targetpolicy::IgnoreMode PossibleAttackTargetsValue::IgnoreModeOf('),
         '@PROTECT@': block(targets, 'bool PossibleAttackTargetsValue::ShouldProtectCrowdControl('),
-        '@FOCUS@': block(fsm, '    static bool MalacrassFocus('),
+        '@FOCUS@': block(fsm, '    bool UpdateFocus(').replace('bool UpdateFocus(', 'static bool MalacrassFocus(', 1),
     }
     fixture = r'''
 #include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <mutex>

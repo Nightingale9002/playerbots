@@ -1,3 +1,4 @@
+#include "playerbot/encounters/curator/curator.h"
 #include "playerbot/playerbot.h"
 #include "FsmStrategyActions.h"
 #include "FsmSupportRules.h"
@@ -302,7 +303,7 @@ bool ai::dpsfsm::detail::TickRegisteredActions(PlayerbotAI* ai, StrategyActionPh
                     && IsFsmSupportAction(parent) && dynamic_cast<CastCasterFormAction*>(action)
                     && bot->getClass() == CLASS_DRUID
                     && !ai->IsTank(bot) && !HasPendingEmergencyHeal(ai);
-                if ((encounteradds::PolicyBoss(ai->GetBot()) || ai::dpsfsm::CuratorFocusTarget(ai->GetBot()))
+                if ((encounteradds::PolicyBoss(ai->GetBot()) || ai::curator::FocusTarget(ai->GetBot()))
                     && !preparation && !engine->IsRestrictedSupportAction(action,candidate.relevance))
                     return false;
 

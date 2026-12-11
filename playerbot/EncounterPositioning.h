@@ -1611,6 +1611,8 @@ namespace ai
                 return false;
             }
 
+            constexpr uint32 ZulAmanMapId = 568;
+
             struct ZulAmanFight
             {
                 instance_zulaman* instance = nullptr;

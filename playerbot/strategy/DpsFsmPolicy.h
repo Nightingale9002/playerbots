@@ -49,10 +49,7 @@ namespace ai
                 return tier >= 5 && rank == 0;
             }
 
-            inline bool IsCuratorFlare(uint32_t entry)
-            {
-                return entry == 17096 || entry == 19781 || entry == 19782 || entry == 19783;
-            }
+
 
             // Both strict inequalities must hold: self*pct/100 < tank,
             // and self+lead < tank. Equality must hold fire as well.

@@ -1,4 +1,5 @@
 #pragma once
+#include "playerbot/EncounterCreatureSearch.h"
 
 #include "playerbot/playerbot.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
@@ -20,6 +21,16 @@
 // pointers, so refreshes cannot invalidate a caller's rule.
 namespace encountertactics
 {
+    bool UsesDirectRangeRecovery(Player* bot, Unit* target);
+
+    struct FocusDecision
+    {
+        bool ownsFocus = false;
+        bool allowsPriorityPreempt = true;
+        bool orderedPreemptOnly = false;
+    };
+    FocusDecision UpdateFocus(PlayerbotAI* ai);
+
     inline Creature* ManualFocus(Player* bot)
     {
         if (!bot || !bot->IsInWorld() || !bot->IsInCombat() || !bot->GetMap() || !bot->GetGroup()) return nullptr;

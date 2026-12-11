@@ -1523,9 +1523,14 @@ namespace partypos
         return true;
     }
 
+    inline bool HasEpochBreath(Unit const* boss)
+    {
+        return boss && (boss->GetEntry() == 18096 || boss->GetEntry() == 20531);
+    }
+
     inline bool EpochBreathUnsafe(Unit* boss, float x, float y)
     {
-        if (!boss || (boss->GetEntry() != 18096 && boss->GetEntry() != 20531))
+        if (!HasEpochBreath(boss))
             return false;
         float const dx = x - boss->GetPositionX();
         float const dy = y - boss->GetPositionY();

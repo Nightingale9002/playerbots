@@ -12,6 +12,7 @@ namespace ai::nalorakk
 {
     // 42389 triggers this Nature-school bleed vulnerability aura.
     constexpr std::uint32_t MangleAura = 44955;
+    constexpr std::uint32_t BearFormAura = 42377, LaceratingSlashAura = 42395, RendFleshAura = 42397;
 
     struct TankDebuffs
     {

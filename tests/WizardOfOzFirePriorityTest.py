@@ -182,7 +182,8 @@ def main():
     source_path = args.source or module / 'playerbot/strategy/DpsFsm.cpp'
     source = source_path.read_text(encoding='utf-8-sig')
     markers = ['    static bool WizardOfOzFireFocus(', '    static bool TryWizardOfOzSpells(']
-    functions = [extract(source, marker) for marker in markers]
+    focus_source = (source_path.parents[0].parent / 'EncounterTactics.cpp').read_text(encoding='utf-8-sig') if not args.source else source
+    functions = [extract(focus_source if 'WizardOfOzFireFocus(' in marker else source, marker) for marker in markers]
     manifest = {'source': str(source_path), 'source_sha256': hashlib.sha256(source_path.read_bytes()).hexdigest(),
                 'functions': [{'symbol': marker.strip(), 'sha256': hashlib.sha256(value.encode()).hexdigest()}
                               for marker, value in zip(markers, functions)]}

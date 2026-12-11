@@ -1,4 +1,5 @@
 #pragma once
+#include "playerbot/BossBurstPolicy.h"
 
 #include "playerbot/PlayerbotAI.h"
 #include "playerbot/BotMovementPrimitives.h"
@@ -67,3 +68,11 @@ struct FlightState
     bool TickGravity(PlayerbotAI* ai, FlightState& state, bool& moving);
 
 } }
+
+namespace ai::kaelthas { bool IsPhoenix(Unit const* unit); }
+
+namespace ai::kaelthas
+{
+    bossburst::Decision BurstDecision(Player* bot);
+    bool TryBurst(PlayerbotAI* ai, bossburst::Actions const& actions);
+}

@@ -96,7 +96,7 @@ struct PlayerbotAI {
  static bool IsTank(Player*) { return false; }
  static void RecordSpellCast(int,uint32) {}
 };
-bool CuratorBurstHeld(BotMem*,Snapshot&,char const*) { return false; }
+bool EncounterBurstHeld(BotMem*,Snapshot&,char const*) { return false; }
 bool NoGcd(char const*) { return false; }
 bool Ready(Player*,uint32) { return ready; }
 bool MageAreaSafe(PlayerbotAI*,Player*,uint32,float,float,float) { return true; }

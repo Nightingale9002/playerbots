@@ -41,8 +41,8 @@ def main():
             subprocess.run(common + flags + ['-c', str(path), '-o', str(output / name)], check=True)
         subprocess.run(['g++', '-fsanitize=address,undefined', '-no-pie', '-pthread',
                         *[str(output / name) for _, name, _ in inputs], '-o', str(binary)], check=True)
-        files = [root / 'playerbot/MaulgarStateStore.h', root / 'playerbot/MaulgarMovement.h',
-                 root / 'playerbot/MaulgarOpening.h', source]
+        files = [root / 'playerbot/EncounterStateStore.h', root / 'playerbot/encounters/maulgar/state_store.h',
+                 root / 'playerbot/encounters/maulgar/maulgar.h', root / 'playerbot/encounters/maulgar/maulgar.cpp', source]
         manifest.write_text(json.dumps(dict(binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
                                            sources={str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in files}), indent=2), encoding='utf-8')
         print('Combined regression compiled:', binary, flush=True)

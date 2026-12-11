@@ -140,7 +140,7 @@ uint32 SpellId(PlayerbotAI*,Player* bot,BotMem*,char const* name,bool=true){
     // The synthetic learned-name/rank resolver returns only learned spells.
     auto it=ids.find(name);return it==ids.end()||!bot->HasSpell(it->second)?0:it->second;
 }
-bool CuratorBurstHeld(BotMem*,Snapshot&,char const*){return false;}
+bool EncounterBurstHeld(BotMem*,Snapshot&,char const*){return false;}
 bool TankMovingSpellAllowed(Player*,SpellEntry const*){return true;}
 bool PrepareHealingChannel(PlayerbotAI*,BotMem*,Snapshot&,uint32,bool& acted){acted=false;return true;}
 bool MageAreaSafe(PlayerbotAI*,Player*,uint32,float,float,float){return true;}

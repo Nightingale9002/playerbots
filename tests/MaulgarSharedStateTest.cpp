@@ -1,4 +1,4 @@
-#include "playerbot/MaulgarStateStore.h"
+#include "playerbot/EncounterStateStore.h"
 #include <condition_variable>
 #include <future>
 #include <iostream>
@@ -13,14 +13,14 @@ struct SharedStatePayload
     unsigned visits=0;
     std::shared_ptr<Clock> opening;
 };
-using StateStore=ai::maulgarstate::Store<SharedStatePayload>;
-using StateKey=ai::maulgarstate::Key;
+using StateStore=ai::encounterstate::Store<SharedStatePayload>;
+using StateKey=ai::encounterstate::Key;
 
 std::uintptr_t PeerTouch(StateKey const& key,std::uint32_t now);
 #ifdef MAULGAR_STATE_PEER
 std::uintptr_t PeerTouch(StateKey const& key,std::uint32_t now)
 {
-    auto state=ai::maulgarstate::SharedStore<SharedStatePayload>().Find(key,now);
+    auto state=ai::encounterstate::SharedStore<SharedStatePayload>().Find(key,now);
     if(!state || state->goal!=71 || !state->opening)return 0;
     ++state->visits;++state->opening->edges;
     return reinterpret_cast<std::uintptr_t>(&*state);
@@ -38,7 +38,7 @@ int main()
 {
     try
     {
-        auto& shared=ai::maulgarstate::SharedStore<SharedStatePayload>();
+        auto& shared=ai::encounterstate::SharedStore<SharedStatePayload>();
         StateKey const key{0x565,3,181};
         std::uintptr_t original=0;std::uint64_t openingToken=0;
         {

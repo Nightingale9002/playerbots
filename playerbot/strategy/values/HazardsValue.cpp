@@ -982,8 +982,8 @@ namespace ai::botmove
         if(!bot)return HazardEscape::NotNeeded;
         auto& cached=combatmovement::StateOf(bot).escapeHazards;
         auto& motion=*bot->GetMotionMaster();
-        MotionMaster::MovementScope owner(motion,MovementOwner::Escape);
-        if(!bot->movespline->Finalized() && motion.OwnsBotMovement(MovementOwner::Escape))
+        MotionMaster::MovementScope owner(motion,search.owner);
+        if(!bot->movespline->Finalized() && motion.OwnsBotMovement(search.owner))
         {
             if(!admits && cached.Unchanged(bot,hazards))return HazardEscape::Moving;
             auto const& spline=bot->movespline->_Spline();
@@ -993,7 +993,7 @@ namespace ai::botmove
             // is validation of the issued suffix, with no new path query.
             if(HazardPathSafe(bot,hazards,remaining) && (!admits || admits(remaining)))
             {cached.Remember(bot,hazards);return HazardEscape::Moving;}
-            motion.StopOwnedBotMovement(MovementOwner::Escape);
+            motion.StopOwnedBotMovement(search.owner);
         }
         Point const start(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
         if(OutsideHazards(bot,hazards,start))return HazardEscape::NotNeeded;

@@ -104,7 +104,7 @@ struct WorldTimer {static uint32 getMSTime(){return nowMs;}
 uint32 SpellId(PlayerbotAI*,Player*,BotMem*,char const* name,bool=true){
     auto it=ids.find(name);return it==ids.end()?0:it->second;
 }
-bool CuratorBurstHeld(BotMem*,Snapshot&,char const*){return false;}
+bool EncounterBurstHeld(BotMem*,Snapshot&,char const*){return false;}
 bool TankMovingSpellAllowed(Player*,SpellEntry const*){return true;}
 bool PrepareHealingChannel(PlayerbotAI*,BotMem*,Snapshot&,uint32,bool& acted){acted=false;return true;}
 bool MageAreaSafe(PlayerbotAI*,Player*,uint32,float,float,float){return true;}

@@ -26,6 +26,8 @@ def function(signature, text=source):
         pos += 1
     return text[start:pos]
 
+curator = (MODULE / 'playerbot/encounters/curator/curator.cpp').read_text(encoding='utf-8')
+maulgar = (MODULE / 'playerbot/encounters/maulgar/maulgar.cpp').read_text(encoding='utf-8')
 production = '\n'.join(function(signature) for signature in [
     '    bool RaidDebuffTarget(Player*',
     '    std::vector<ai::raiddebuff::Curse> RaidCurseAuras(',
@@ -37,8 +39,8 @@ production = '\n'.join(function(signature) for signature in [
     '    bool WarlockCurseTick(',
 ])
 gate = function('    bool AllowsAutomaticCurse(')
-zuljin = (MODULE / 'playerbot/ZuljinTactics.h').read_text(encoding='utf-8')
-eagle_curse = function('    inline bool EagleCurseTarget(', zuljin)
+zuljin = (MODULE / 'playerbot/encounters/zuljin/zuljin.cpp').read_text(encoding='utf-8')
+eagle_curse = function('bool EagleCurseTarget(', zuljin)
 assert 'spell->Dispel == DISPEL_CURSE\n                && !raiddebuff::AllowsAutomaticCurse' in zuljin
 if args.negative_control:
     old_choice = ('        if (zuljin::EagleCurseTarget(ai->GetBot(), target))\n'
@@ -97,7 +99,7 @@ public:
  int GetTypeId(){return type;} bool IsAlive(){return alive;} bool IsInWorld(){return world;}
  bool IsInCombat(){return combat;} bool IsInMap(Unit* o){return map==o->map;}
  int GetLevelForTarget(Player*){return level;} Map* GetMap(){return map;}
- uint32 GetMapId(){return map->id;} uint32 GetEntry(){return entry;}
+ uint32 GetMapId()const{return map->id;} uint32 GetEntry()const{return entry;}
  bool HasAura(uint32 id){return id==30403&&enrage;}
  uint32 GetPower(int){return mana;} ObjectGuid GetObjectGuid(){return guid;}
  std::multimap<uint32,SpellAuraHolder*>& GetSpellAuraHolderMap(){return auras;}
@@ -142,7 +144,7 @@ struct Snapshot {Player* bot=nullptr; Unit* target=nullptr;};
 uint32 currentTime=100000;
 struct WorldTimer {static uint32 getMSTime(){return currentTime;}};
 struct Config {float sightDistance=90;} sPlayerbotAIConfig;
-struct Log {template<class... T> void outError(char const*,T...){}} sLog;
+struct Log {template<class... T> void outError(char const*,T...){} template<class... T> void outString(char const*,T...){}} sLog;
 std::string cast; Unit* castTarget=nullptr; bool castResult=true;
 bool TryCast(PlayerbotAI*,BotMem*,Snapshot& s,char const* name,Unit* target) {
  cast=name;castTarget=target?target:s.target;return castResult;
@@ -153,9 +155,20 @@ int TargetAuraRemain(PlayerbotAI* ai,Player* bot,BotMem* m,char const* name,Unit
   if(sSpellMgr.GetFirstSpellInChain(entry.first)==id)duration=std::max(duration,entry.second->duration);
  return duration;
 }
-namespace ai { namespace bossburst {bool Evocation(Unit* target){return target->evocation;}} }
+namespace ai::curator {
+constexpr uint32 Boss=15691;
+bool Evocation(Unit* target){return target->evocation;}
+bool IsBoss(Unit* target){return target&&target->GetMapId()==532&&target->GetEntry()==15691;}
+Creature* ActiveBoss(Player* bot){for(auto const& row:bot->GetMap()->store.objects)if(IsBoss(row.second))return row.second;return nullptr;}
+// CURATOR_DOOM_WINDOW
+}
+namespace encountergroup {bool Active(Player*){return true;} bool AllowsTarget(Player*,Unit*){return true;}}
+namespace maulgarmovement {
+// MAULGAR_CURSE_DUTY
+}
 namespace partypos {bool EngagedByParty(Player*,Unit*){return true;}}
 '''
+stub = stub.replace('// CURATOR_DOOM_WINDOW', function('    bool DoomWindow(', curator)).replace('// MAULGAR_CURSE_DUTY', function('    bool Blindeye(', maulgar) + '\n' + function('    bool CurseDuty(', maulgar))
 stub += '\nnamespace ai { namespace zuljin {\nconstexpr uint32 Boss=23863;\n' \
         'bool eagle=false; bool Eagle(Player*){return eagle;}\n' + eagle_curse + '\n} }\n'
 cases = r'''

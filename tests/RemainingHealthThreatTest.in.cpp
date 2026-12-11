@@ -266,7 +266,7 @@ struct CombatRule {uint32 mapId=0,entry=0,priorityAdd=0;bool ignoreThreat=false;
 CombatRule const* CombatRules(size_t& count){count=0;return nullptr;}
 }
 namespace curatorburst {bool IsCuratorBoss(uint32 entry){return entry==15691;}}
-namespace bossburst {bool CuratorBurnPhase(Player*,Unit*){return false;}}
+namespace curator {bool BurnPhase(Player*,Unit*){return false;}}
 namespace targetpolicy {bool IgnoresThreat(bool value){return value;}}
 struct PossibleAttackTargetsValue {
     static bool IgnoreModeOf(Unit* target){return target&&target->ignoresThreat;}

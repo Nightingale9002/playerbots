@@ -44,9 +44,9 @@ survival = extract(dps, '    bool TickSurvival(PlayerbotAI* ai)')
 urgent = extract(dps, '    static ai::encounterposition::Result TickPosition(PlayerbotAI* ai, BotMem* m,\n        PositionPhase phase, bool playerPull, bool skipSpread)')
 election = 'if (ai::encounterposition::mechanics::MurmurMayShareAuraHazard(bot))'
 assert survival.index(election) < survival.index('MoveAwayFromHazard escape(ai)')
-assert survival.index(election) < survival.index('if (TickAuraSeparation(ai, bot))')
+assert survival.index(election) < survival.index('if (aurahazard::TickSeparation(ai, bot))')
 assert 'MoveToPartySlotAction' not in survival and 'ExecuteSeatMove(' not in survival
-assert urgent.index('MurmurMayShareAuraHazard(bot)') < urgent.index('if (TickMaulgarWhirlwind(ai, m))')
+assert urgent.index('MurmurMayShareAuraHazard(bot)') < urgent.index('if (maulgarmovement::TickWhirlwind(ai,')
 assert 'executeSlot = urgent = true;' in urgent
 assert urgent.count('MoveToPartySlotAction move(ai)') == 1
 assert '!m->positionSlotAttempted' in urgent

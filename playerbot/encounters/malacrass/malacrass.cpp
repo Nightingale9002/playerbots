@@ -1,3 +1,4 @@
+#include "playerbot/strategy/DpsFsm.h"
 // Migrated from playerbot/MalacrassTactics.h (file-architecture move only).
 #include "playerbot/encounters/malacrass/malacrass.h"
 
@@ -305,3 +306,37 @@ bool OpeningControlOwner(Player* bot, Unit* target) {
     }
 
 } // ai::malacrass
+
+namespace ai::malacrass
+{
+    bool UpdateFocus(PlayerbotAI* ai)
+    {
+        Player* bot = ai->GetBot();
+        auto const plan = malacrass::Current(bot);
+        if (!plan.active) return false;
+        if (!bot->IsInCombat() && !dpsfsm::PartyInCombat(bot, false)) return true;
+        // Unassigned helpers take priority, then native summons, then the boss.
+        Unit* target = bot->GetMap()->GetUnit(plan.focus);
+        // The shared ignore rule keeps casting-only helpers out of tank duties.
+        if (target && PlayerbotAI::IsTank(bot)
+            && !targetpolicy::Allows(PossibleAttackTargetsValue::IgnoreModeOf(target), true))
+            target = bot->GetMap()->GetUnit(plan.boss);
+        Unit* ordered = bot->GetVictim();
+        if (!PlayerbotAI::IsTank(bot) && ordered && PossibleAttackTargetsValue::IsOrderedFocus(ordered, bot)
+            && PossibleAttackTargetsValue::AllowsDamageTarget(ordered, bot)) target = ordered;
+        if (!target || PlayerbotAI::IsHeal(bot)
+            || !PossibleAttackTargetsValue::AllowsTarget(target, bot)) return true;
+        Unit* previous = bot->GetVictim();
+        if (previous != target)
+        {
+            dpsfsm::SuspendOffense(bot);
+            if (previous) bot->MeleeAttackStop(previous);
+            bot->Attack(target, ai->IsMelee(bot));
+            ai->GetAiObjectContext()->GetValue<ObjectGuid>("old target")->Set(
+                previous ? previous->GetObjectGuid() : ObjectGuid());
+        }
+        ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Set(target->GetObjectGuid());
+        bot->SetSelectionGuid(target->GetObjectGuid());
+        return true;
+    }
+}

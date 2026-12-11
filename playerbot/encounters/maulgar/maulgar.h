@@ -1,4 +1,5 @@
 #pragma once
+#include "playerbot/BossBurstPolicy.h"
 
 #include "playerbot/playerbot.h"
 
@@ -182,3 +183,29 @@ namespace ai::maulgarcontrol {
     Unit* FelStalkerToBanish(Player* bot);
 
 } // ai::maulgarcontrol
+
+namespace ai::maulgarmovement
+{
+    bool Blindeye(Unit const* target);
+    bool CurseDuty(Player* bot, Unit* target);
+    Unit* ShieldBurstTarget(Player* bot);
+    bool PrioritizeFullHealth(Player* bot, Unit* target);
+    bool TickMagePosition(PlayerbotAI* ai, encounterposition::Result& result);
+    bool TickTankHealerPosition(PlayerbotAI* ai, encounterposition::Result& result);
+    bool TickWhirlwind(PlayerbotAI* ai, std::function<void()> const& survival);
+    bool TickFront(PlayerbotAI* ai);
+    struct ShieldRequest { char const* name = nullptr; Unit* recipient = nullptr; Unit* target = nullptr; uint32 spell = 0; };
+    using ShieldSpell = std::function<uint32(char const*)>;
+    using ShieldReady = std::function<bool(uint32)>;
+    using ShieldAura = std::function<int32(char const*)>;
+    bool ShieldAction(PlayerbotAI* ai, ShieldRequest& request, ShieldSpell const& spell,
+        ShieldReady const& ready, ShieldAura const& remains);
+    void NoteShield(Player* bot, ShieldRequest const& request);
+}
+
+namespace ai::maulgarmovement
+{
+    bool TryShieldBurst(PlayerbotAI* ai, bossburst::Actions const& actions);
+}
+
+namespace ai::maulgarmovement { void NoteHealRejected(Player* bot, Unit* target, uint32 spell, uint32 result); }

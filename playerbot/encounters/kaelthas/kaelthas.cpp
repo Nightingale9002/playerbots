@@ -1,3 +1,6 @@
+#include "playerbot/EncounterTactics.h"
+#include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/strategy/actions/AttackAction.h"
 // Migrated from playerbot/KaelthasTactics.h (file-architecture move only).
 #include "playerbot/encounters/kaelthas/kaelthas.h"
 
@@ -303,3 +306,57 @@ bool TickGravity(PlayerbotAI* ai, FlightState& state, bool& moving) {
     }
 
 } }
+
+namespace ai::kaelthas { bool IsPhoenix(Unit const* unit) { return unit && unit->GetMapId() == 585 && unit->GetEntry() == 24674; } }
+
+namespace ai::kaelthas
+{
+    static Creature* BurstEncounter(Player* bot)
+    {
+        if (!bot || !bot->GetPlayerbotAI() || !bot->IsAlive() || !bot->IsInWorld() || !bot->IsInCombat()
+            || bot->GetMapId() != 585 || PlayerbotAI::IsHeal(bot) || PlayerbotAI::IsTank(bot))
+            return nullptr;
+        return encountertactics::FindCreature(bot, 24664, 120.0f);
+    }
+    static bool BurstTarget(Player* bot, Creature* boss, Unit* target)
+    {
+        if (!target || !target->IsAlive() || !target->IsInWorld() || kaelthas::GravityFlight(bot)) return false;
+        bool const phoenix = target->GetTypeId() == TYPEID_UNIT && IsPhoenix(target)
+            && kaelthas::PhoenixOf(static_cast<Creature*>(target), boss)
+            && kaelthas::MayFocusPhoenix(bot, target);
+        bool const feedback = target == boss && (boss->HasAura(44233) || boss->HasAura(47109));
+        if ((!phoenix && !feedback) || !bot->CanAttack(target)
+            || !PossibleAttackTargetsValue::AllowsTarget(target, bot) || !bot->IsWithinLOSInMap(target, true)) return false;
+        if (bot->GetPlayerbotAI()->IsMelee(bot)) return bot->CanReachWithMeleeAttack(target);
+        float const minimum = bot->getClass() == CLASS_HUNTER
+            ? partypos::HunterMinimumShotCenterRange(bot, target) : 0.f;
+        return bot->GetDistance(target, true, DIST_CALC_NONE) >= minimum * minimum
+            && bot->GetDistance(target, true, DIST_CALC_COMBAT_REACH)
+                <= partypos::UsableCombatRange(bot, target, partypos::ROLE_RANGED);
+    }
+    bossburst::Decision BurstDecision(Player* bot)
+    {
+        Creature* boss = BurstEncounter(bot);
+        return !boss ? bossburst::Decision::Inherit : BurstTarget(bot, boss, bot->GetVictim())
+            ? bossburst::Decision::Release : bossburst::Decision::Hold;
+    }
+    bool TryBurst(PlayerbotAI* ai, bossburst::Actions const& actions)
+    {
+        Player* bot = ai->GetBot();
+        Creature* boss = BurstEncounter(bot);
+        Unit* target = bot->GetVictim();
+        if (!boss || !BurstTarget(bot, boss, target)
+            || bot->IsNonMeleeSpellCasted(false, false, true)
+            || kaelthas::MovingForCast(bot)
+            || AttackAction::WaitingForTankThreat(ai, bot, target)) return false;
+        for (std::string const& name : actions())
+            if (ai->DoSpecificAction(name, Event("kaelthas burst"), true))
+            {
+                sLog.outError("[KAELTHAS-BURST] inst=%u bot=%u target=%u window=%s action=%s",
+                    bot->GetInstanceId(), bot->GetGUIDLow(), target->GetEntry(),
+                    target == boss ? "feedback" : "phoenix", name.c_str());
+                return true;
+            }
+        return false;
+    }
+}

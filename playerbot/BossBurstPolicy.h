@@ -1,17 +1,17 @@
 #pragma once
 #include <string>
+#include <functional>
+#include <vector>
 
 namespace ai { namespace bossburst {
+    using Actions = std::function<std::vector<std::string> const&()>;
     enum class Decision { Inherit, Hold, Release };
     inline Decision Decide(bool encounter, bool alive, bool engaged, bool evocation)
     {
         if (!encounter || !alive || !engaged) return Decision::Inherit;
         return evocation ? Decision::Release : Decision::Hold;
     }
-    inline bool PrinceBurstReady(float healthPercent)
-    {
-        return healthPercent <= 60.0f;
-    }
+
     // Resource/survival cooldowns (Shamanistic Rage, Shadowfiend, Innervate,
     // mana/health potions) deliberately remain outside this offensive category.
     inline bool OffensiveCooldown(std::string const& name)

@@ -26,6 +26,7 @@ struct Unit
     Player* controller = nullptr;
     virtual ~Unit() = default;
     virtual bool IsPlayer() const { return false; }
+    virtual bool IsInCombat() const { return false; }
     unsigned GetMapId() const { return map; }
     unsigned GetEntry() const { return entry; }
     Player const* GetControllingPlayer() const { return controller; }
@@ -74,8 +75,8 @@ namespace pullback { bool HoldDps(Player*, Unit*) { return false; } }
 namespace botmove { bool Reserve(Player* p, MovementOwner owner) { p->motion.ReserveBotMovement(owner); return true; } }
 struct PossibleAttackTargetsValue
 {
-    static bool AllowsDamageTarget(Unit*, Player*);
-    static bool AllowsTarget(Unit*, Player* bot) { return bot->eligible; }
+    static bool AllowsDamageTarget(Unit*, Player*, bool manualPull = false);
+    static bool AllowsTarget(Unit*, Player* bot, bool = false) { return bot->eligible; }
     static bool IsImmuneToDamage(Unit*, Player* bot) { return bot->immune; }
 };
 @DAMAGE_TARGET@
@@ -156,7 +157,10 @@ namespace operalovers { bool AllowsDamage(Player*, Unit*) { return true; } }
 namespace delrissa { bool AllowsDamage(Player*, Unit*) { return true; } }
 namespace malacrass { bool AllowsDamage(Player*, Unit*) { return true; } }
 namespace gruul { bool ThreatHold(Player*, Unit*, bool&, bool* = nullptr) { return false; } }
+namespace nightbane { bool AllowsSpell(Player*, SpellEntry const*) { return true; } }
 namespace targetadmission {
+bool AllowsUtility(Player*, SpellEntry const*, Unit*, uint8) { return true; }
+bool AllowsPriorityControl(Player*, Unit*, SpellEntry const*, Unit*, uint8) { return true; }
 @CONTROLLER@
 @HELPER@
 @ATTACK@

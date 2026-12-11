@@ -40,18 +40,20 @@ def main():
         return text
 
     gate = 'playerbot/TargetCastAdmission.h'
-    opening = 'playerbot/MaulgarOpening.h'
+    opening = 'playerbot/encounters/maulgar/maulgar.cpp'
+    header = 'playerbot/encounters/maulgar/maulgar.h'
     template = (root / 'tests/MaulgarCombatPolicyTest.in.cpp').read_text(encoding='utf-8')
+    template = template.replace('#include \"playerbot/MaulgarTargetPolicy.h\"', take(opening, 'namespace ai::maulgartarget'))
     pieces = {
-        'STEP': take(opening, '    struct Step') + ';',
-        'OPENING': take(opening, '    struct Opening') + ';',
-        'START': take(opening, '    inline bool Start('),
-        'WAIT_MAGE': take(opening, '    inline bool WaitingForMage('),
-        'RELEASE_MAGE': take(opening, '    inline void ReleaseMage('),
-        'SPELL_OBSERVER': take(opening, '    inline void NativeSpellLaunched('),
-        'OBSERVER': take(opening, '    inline void NativeCombatStart('),
-        'OPENING_ATTACK': take(opening, '    inline bool AllowsAttack('),
-        'OWNS_AI': take(opening, '    inline bool OwnsAI('),
+        'STEP': take(header, '    struct Step') + ';',
+        'OPENING': take(header, '    struct Opening') + ';',
+        'START': take(opening, 'bool Start('),
+        'WAIT_MAGE': take(opening, 'bool WaitingForMage('),
+        'RELEASE_MAGE': take(opening, 'void ReleaseMage('),
+        'SPELL_OBSERVER': take(opening, 'void NativeSpellLaunched('),
+        'OBSERVER': take(opening, 'void NativeCombatStart('),
+        'OPENING_ATTACK': take(opening, 'bool AllowsAttack('),
+        'OWNS_AI': take(opening, 'bool OwnsAI('),
         'CONTROLLER': take(gate, '    inline Player* Controller('),
         'HELPER': take(gate, '    inline bool AllowsMaulgarTarget('),
         'ATTACK': take(gate, '    inline bool AllowsAttack('),
@@ -59,7 +61,7 @@ def main():
                               'bool PossibleAttackTargetsValue::AllowsDamageTarget('),
         'COUNTDOWN': take('playerbot/EncounterGroupRuntime.cpp', 'namespace encounterpull\n'),
     }
-    pulse = take(opening, '    inline void Pulse(Unit& owner,std::uint64_t token)\n')
+    pulse = take(opening, 'void Pulse(Unit& owner, std::uint64_t token)')
     start = pulse.index('            uint32 lead=0;')
     end = pulse.index('            state->scheduled=true;', start) + len('            state->scheduled=true;')
     pieces['SCHEDULE_READY'] = pulse[start:end]

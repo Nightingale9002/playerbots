@@ -2,6 +2,7 @@
 #include "playerbot/HazardModel.h"
 #include "Movement/MoveSplineInit.h"
 #include <functional>
+#include "MotionGenerators/MovementOwnership.h"
 
 namespace ai::botmove
 {
@@ -32,6 +33,7 @@ namespace ai::botmove
         bool localDirections = false;
         uint32 maxQueries = 0; // zero retains the ordinary complete search
         G3D::Vector3 const* towards = nullptr; // prefer this side of the current hazard
+        MovementOwner owner = MovementOwner::Escape;
     };
     HazardEscape EscapeFromHazards(Player* bot, std::vector<hazard::Hazard> const& hazards,
         HazardPathAdmission const& admits = {}, HazardEscapeSearch const& search = {});

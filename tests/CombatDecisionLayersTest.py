@@ -191,7 +191,7 @@ struct Config {float contactDistance=5;}sPlayerbotAIConfig;
 double TP(BotMem*,char const*,double fallback){return fallback;}int AoEPack(BotMem*){return 3;}
 bool singleMechanic=false,scenario=false,encounterAoe=false,burnPhase=false;
 bool KargathSingleTarget(Player*){return singleMechanic;}bool SkipEngine(uint32){return scenario;}
-bool IsMeleeSpec(Spec){return false;}bool CuratorBurstHeld(BotMem*,Snapshot&,char const*){return false;}
+bool IsMeleeSpec(Spec){return false;}bool EncounterBurstHeld(BotMem*,Snapshot&,char const*){return false;}
 uint32 SpellId(PlayerbotAI*,Player*,BotMem*,char const* name,bool=true){return spellIds.count(name)?spellIds.at(name):0;}
 std::set<uint32> cooldowns;
 bool Ready(Player*,uint32 id){return id&&spellBook.count(id)&&!cooldowns.count(id);}bool NoGcd(char const*){return false;}
@@ -213,7 +213,7 @@ namespace dpsfsm=ai::dpsfsm;
 namespace maulgaropening {bool Reserved(Player*,Player*,SpellEntry const*,Unit*){return false;}}
 namespace kaelthas {bool MovingForCast(Player*){return false;}}
 namespace janalai {bool active=false;bool ActiveInstance(Player*){return active;}}
-namespace bossburst {bool CuratorBurnPhase(Player*,Unit*){return burnPhase;}}
+namespace curator {bool BurnPhase(Player*,Unit*){return burnPhase;}}
 Unit* CuratorFocusTarget(Player* bot){return bot->victim;}
 namespace akilzon {bool active=false;std::vector<Unit*> enemies;bool GauntletActive(Player*){return active;}
  void GauntletGroundPoint(Player*,uint32,float&,float&,float&){}

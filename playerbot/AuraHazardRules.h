@@ -15,6 +15,8 @@
 // holder alone moves away from party members; shared path checks validate escape.
 namespace aurahazard
 {
+    bool TickSeparation(PlayerbotAI* ai, Player* bot);
+
     struct Rule
     {
         uint32 boss = 0, aura = 0, damage = 0, effect = 0;

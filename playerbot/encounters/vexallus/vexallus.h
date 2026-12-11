@@ -1,4 +1,5 @@
 #pragma once
+#include "playerbot/BossBurstPolicy.h"
 
 #include "playerbot/playerbot.h"
 #include "playerbot/PlayerbotAI.h"
@@ -75,3 +76,13 @@ namespace ai::vexallus {
     bool AllowsTarget(Unit const* target, Player* bot);
 
 } // ai::vexallus
+
+namespace ai::vexallus { Unit* FocusTarget(Player* bot, Plan const& plan); bool WandResting(Player* bot); }
+
+namespace ai::vexallus
+{
+    bossburst::Decision BurstDecision(Player* bot);
+    bool TryBurst(PlayerbotAI* ai, bossburst::Actions const& actions);
+}
+
+namespace ai::vexallus { bool UpdateFocus(PlayerbotAI* ai); }

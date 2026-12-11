@@ -1,3 +1,5 @@
+#include "playerbot/strategy/DpsFsm.h"
+#include "playerbot/strategy/actions/AttackAction.h"
 // Migrated from playerbot/VexallusTactics.h (file-architecture move only).
 #include "playerbot/encounters/vexallus/vexallus.h"
 
@@ -362,3 +364,94 @@ bool AllowsTarget(Unit const* target, Player* bot) {
     }
 
 } // ai::vexallus
+
+namespace ai::vexallus
+{
+    namespace
+    {
+        struct WandState { ObjectGuid target; uint32 started = 0, rested = 0; };
+        std::map<uint32, WandState> wandStates;
+        std::mutex wandMutex;
+    }
+    Unit* FocusTarget(Player* bot, Plan const& plan)
+    {
+        ObjectGuid focus = plan.boss, wandTarget;
+        if (bot->getClass() != CLASS_MAGE && bot->getClass() != CLASS_HUNTER)
+            for (auto const& task : plan.tasks)
+                if (task.owner == bot->GetObjectGuid()) { wandTarget = task.target; break; }
+        uint32 const now = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+        std::lock_guard<std::mutex> lock(wandMutex);
+        auto& state = wandStates[bot->GetGUIDLow()];
+        if (wandTarget != state.target) state = {wandTarget, now, 0};
+        if (wandTarget)
+        {
+            if (PlayerbotAI::IsTank(bot)) focus = wandTarget;
+            else
+            {
+                if (state.rested && WorldTimer::getMSTimeDiff(state.rested, now) >= 2000)
+                { state.rested = 0; state.started = now; }
+                if (!state.rested && WorldTimer::getMSTimeDiff(state.started, now) >= 2000) state.rested = now;
+                if (!state.rested) focus = wandTarget;
+            }
+        }
+        return bot->GetMap()->GetUnit(focus);
+    }
+    bool WandResting(Player* bot)
+    {
+        std::lock_guard<std::mutex> lock(wandMutex);
+        auto const it = wandStates.find(bot->GetGUIDLow());
+        return it != wandStates.end() && it->second.rested;
+    }
+}
+
+namespace ai::vexallus
+{
+    bossburst::Decision BurstDecision(Player* bot)
+    {
+        if (bot->GetMapId() != MapId || PlayerbotAI::IsHeal(bot)) return bossburst::Decision::Inherit;
+        auto const plan = Current(bot);
+        return !plan.active ? bossburst::Decision::Inherit : plan.overload
+            ? bossburst::Decision::Release : bossburst::Decision::Hold;
+    }
+    bool TryBurst(PlayerbotAI* ai, bossburst::Actions const& actions)
+    {
+        Player* bot = ai->GetBot();
+        Creature* boss = vexallus::OverloadBoss(bot);
+        if (!boss || PlayerbotAI::IsHeal(bot) || PlayerbotAI::IsTank(bot)
+            || bot->GetVictim() != boss || bot->IsNonMeleeSpellCasted(false, false, true)
+            || !bot->IsWithinLOSInMap(boss) || AttackAction::WaitingForTankThreat(ai, bot, boss)) return false;
+        for (std::string const& name : actions())
+            if (ai->DoSpecificAction(name, Event("vexallus overload burst"), true))
+            {
+                sLog.outError("[VEXALLUS-BURST] inst=%u bot=%u hp=%.2f action=%s",
+                    bot->GetInstanceId(), bot->GetGUIDLow(), boss->GetHealthPercent(), name.c_str());
+                return true;
+            }
+        return false;
+    }
+}
+
+namespace ai::vexallus
+{
+    bool UpdateFocus(PlayerbotAI* ai)
+    {
+        Player* bot = ai->GetBot();
+        auto const plan = vexallus::Current(bot);
+        if (!plan.active) return false;
+        if (PlayerbotAI::IsHeal(bot)) return true;
+        Unit* target = vexallus::FocusTarget(bot, plan);
+        if (!target || !PossibleAttackTargetsValue::AllowsTarget(target, bot)) return true;
+        Unit* previous = bot->GetVictim();
+        if (previous != target)
+        {
+            dpsfsm::SuspendOffense(bot);
+            if (previous) bot->MeleeAttackStop(previous);
+            bot->Attack(target, ai->IsMelee(bot));
+            ai->GetAiObjectContext()->GetValue<ObjectGuid>("old target")->Set(
+                previous ? previous->GetObjectGuid() : ObjectGuid());
+        }
+        ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Set(target->GetObjectGuid());
+        bot->SetSelectionGuid(target->GetObjectGuid());
+        return true;
+    }
+}

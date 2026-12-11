@@ -16,7 +16,7 @@
 #include "playerbot/CombatControl.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/CreatureThreatRules.h"
-#include "playerbot/CuratorBurstPolicy.h"
+#include "playerbot/encounters/curator/curator.h"
 #include "playerbot/BossBurstControl.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "Combat/ThreatManager.h"
@@ -112,7 +112,7 @@ bool AttackAction::AttackOrdered(Player* requester, Unit* target)
 
 bool AttackAction::Attack(Player* requester, Unit* target, bool ordered)
 {
-    if (Unit* focus = ai::dpsfsm::CuratorFocusTarget(bot)) target = focus;
+    if (Unit* focus = ai::curator::FocusTarget(bot)) target = focus;
     else if (!ordered)
     {
         Unit* focus = ai::dpsfsm::ActiveEncounterFocusTarget(bot);
@@ -388,7 +388,7 @@ bool AttackAction::UsesRankedTankCeiling(Unit* target, Player* bot)
     if (!target || target->GetTypeId() != TYPEID_UNIT) return false;
     if (target->GetMapId()==565 && target->GetEntry()==19044)
         return bot && target->CanReachWithMeleeAttack(bot);
-    if (target->GetMapId() != 532 || !curatorburst::IsCuratorBoss(target->GetEntry()))
+    if (!curator::IsBoss(target))
         return creaturecombat::GetThreatRule(target->GetMapId(), target->GetEntry()).tankRank > 1;
 
     // Hateful Bolt targets the runner-up on Curator's threat list.
@@ -429,8 +429,8 @@ bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* targe
     if (target && (target->GetTypeId() != TYPEID_UNIT ||
         (!strictEliteArea && MaNGOS::XP::IsTrivialLevelDifference(bot->GetLevel(), target->GetLevelForTarget(bot)))
         || (map->IsContinent() && !static_cast<Creature const*>(target)->IsElite()))) return false;
-    if (!strictEliteArea && target && target->GetMapId() == 532 && curatorburst::IsCuratorBoss(target->GetEntry())
-        && bossburst::CuratorBurnPhase(bot, target)) return false;
+    if (!strictEliteArea && curator::IsBoss(target)
+        && curator::BurnPhase(bot, target)) return false;
     if (!strictEliteArea && targetpolicy::IgnoresThreat(PossibleAttackTargetsValue::IgnoreModeOf(target))) return false;
     if (ai->IsTank(bot)) return false;
     if (PlayerbotAI::IsHeal(bot)) return false;

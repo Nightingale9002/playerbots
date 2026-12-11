@@ -109,3 +109,7 @@ struct GauntletProgress
     std::vector<Creature*> LiveEagles(Creature* boss);
 
 } // ai::akilzon
+
+namespace ai::akilzon { bool UpdateFocus(PlayerbotAI* ai); bool IsEagle(Unit const* unit); }
+
+namespace ai::akilzon { bool StormActive(Player* bot); }

@@ -1,4 +1,5 @@
 #pragma once
+#include "playerbot/Refreshment.h"
 #include "GenericActions.h"
 #include "playerbot/ServerFacade.h"
 #include "playerbot/RandomItemMgr.h"
@@ -612,7 +613,7 @@ namespace ai
 
                 float drinkDuration = AI_VALUE(float, "drink duration");
 
-                const SpellEntry* pSpellInfo = sServerFacade.LookupSpellInfo(24355);
+                const SpellEntry* pSpellInfo = sServerFacade.LookupSpellInfo(refreshment::DrinkAura);
                 if (!pSpellInfo)
                     return false;
 
@@ -622,18 +623,18 @@ namespace ai
                 //   而饮水光环带"站起即取消"标记 ⇒ 施法成功也立刻掉）。
                 if (!bot->IsStandState())
                     bot->SetStandState(UNIT_STAND_STATE_SIT);
-                ai->AddAura(bot, 24355);
+                ai->AddAura(bot, refreshment::DrinkAura);
                 SetDuration(drinkDuration);
                 bot->RemoveSpellCooldown(*pSpellInfo);
 
                 // Eat and drink at the same time
 
-                if (AI_VALUE(bool, "should eat") && !bot->HasAura(24005))
+                if (AI_VALUE(bool, "should eat") && !bot->HasAura(refreshment::FoodAura))
                 {
-                    const SpellEntry* pSpellInfo2 = sServerFacade.LookupSpellInfo(24005);
+                    const SpellEntry* pSpellInfo2 = sServerFacade.LookupSpellInfo(refreshment::FoodAura);
                     if (pSpellInfo2)
                     {
-                        ai->AddAura(bot, 24005);
+                        ai->AddAura(bot, refreshment::FoodAura);
                         bot->RemoveSpellCooldown(*pSpellInfo2);
                     }
                 }
@@ -671,7 +672,7 @@ namespace ai
             if (sServerFacade.IsInCombat(bot))
                 return false;
 
-            // [2026-11-23 站长口径] 同 `DrinkAction`：走"魔法点心"通道（24005），
+            // [2026-11-23 站长口径] 同 `DrinkAction`：走"魔法点心"通道（refreshment::FoodAura），
             //   不依赖背包；并且**不能再 `addUnitState(UNIT_STAND_STATE_SIT)`**
             //   （UNIT_STAND_STATE_SIT=1 在这里等于 `UNIT_STAT_MELEE_ATTACKING`），
             //   必须 `SetStandState()` 才真的坐下；上光环同样改 `AddAura`，否则一施法就站起。
@@ -696,23 +697,23 @@ namespace ai
 
                 float eatDuration = AI_VALUE(float, "eat duration");
 
-                const SpellEntry* pSpellInfo = sServerFacade.LookupSpellInfo(24005);
+                const SpellEntry* pSpellInfo = sServerFacade.LookupSpellInfo(refreshment::FoodAura);
                 if (!pSpellInfo)
                     return false;
 
                 ai->Unmount();
 
-                ai->AddAura(bot, 24005);
+                ai->AddAura(bot, refreshment::FoodAura);
                 SetDuration(eatDuration);
                 bot->RemoveSpellCooldown(*pSpellInfo);
 
                 // Eat and drink at the same time
-                if (AI_VALUE(bool, "should drink") && !bot->HasAura(24355))
+                if (AI_VALUE(bool, "should drink") && !bot->HasAura(refreshment::DrinkAura))
                 {
-                    const SpellEntry* pSpellInfo2 = sServerFacade.LookupSpellInfo(24355);
+                    const SpellEntry* pSpellInfo2 = sServerFacade.LookupSpellInfo(refreshment::DrinkAura);
                     if (pSpellInfo2)
                     {
-                        ai->AddAura(bot, 24355);
+                        ai->AddAura(bot, refreshment::DrinkAura);
                         bot->RemoveSpellCooldown(*pSpellInfo2);
                     }
                 }

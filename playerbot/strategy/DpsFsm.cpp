@@ -8,7 +8,6 @@
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/encounters/maulgar/maulgar.h"
-#include "playerbot/encounters/maulgar/maulgar.h"
 #include "playerbot/strategy/actions/ReachTargetActions.h"
 #include "playerbot/strategy/actions/PullActions.h"
 #include "playerbot/strategy/triggers/PullTriggers.h"
@@ -56,10 +55,13 @@
 #include "playerbot/BossHealingThreat.h"
 #include "playerbot/BotActionTrace.h"
 #include "playerbot/strategy/shaman/ShamanShieldPolicy.h"
-#include "playerbot/CuratorBurstPolicy.h"
+#include "playerbot/encounters/curator/curator.h"
+#include "playerbot/encounters/prince/prince.h"
+#include "playerbot/CombatAura.h"
+#include "playerbot/Refreshment.h"
+#include "playerbot/strategy/paladin/PaladinAuraPolicy.h"
+#include "playerbot/strategy/warlock/WarlockAuraPolicy.h"
 #include "playerbot/strategy/RaidDebuffPolicy.h"
-#include "AI/ScriptDevAI/base/CombatAI.h"
-#include "AI/ScriptDevAI/scripts/eastern_kingdoms/karazhan/CuratorActions.h"
 #include "playerbot/CreatureThreatRules.h"
 #include "playerbot/BossBurstControl.h"
 #include "playerbot/FillDamagePolicy.h"
@@ -280,8 +282,6 @@ namespace
         Spec tabSpec = Spec::Unknown;      // 天赋页算出的专精（SpecFromTalentTabs 缓存，60 秒）
         time_t tabSpecAt = 0;
         time_t specCheckedAt = 0;
-        ObjectGuid vexWandTarget;
-        uint32 vexWandStarted = 0, vexWandRested = 0;
         uint32 vexSupportLogAt = 0;
         std::map<std::string, uint32> ids;      // 技能名 → 已学会的最高 rank id
         std::set<std::string> unresolved;       // 只报一次的"没有这个技能"
@@ -328,13 +328,6 @@ namespace
         uint32 rescueSkipAt = 0;    // [TANK-RESCUE-SKIP]（第四种情况）诊断节流
         bool policyLogged = false;
         bool behindWarned = false;
-        uint32 maulgarFrontSpline = 0, maulgarFrontAt = 0;
-        ObjectGuid maulgarWhirlBoss;
-        G3D::Vector3 maulgarWhirlHome;
-        uint32 maulgarWhirlSpline = 0, maulgarWhirlAt = 0;
-        bool maulgarWhirlTank = false;
-        uint32 maulgarHealerSpline = 0, maulgarHealerAt = 0, maulgarHealerLogAt = 0;
-        uint32 maulgarHealRejectAt = 0;
         bool coverageLogged = false;    // 覆盖率断言只打一次
         bool aoeLogDone = false;        // [2026-10-31 站长口径] 冰法 Aoe 的 [DPSFSM-AOE] 诊断只打一次
         std::set<std::string> rankWarned;   // [2026-10-31 站长口径] "没有这条 rank 链/rank 越界"只报一次
@@ -619,11 +612,6 @@ namespace
         // [2026-12-10 站长口径] 非治疗职业按**本职业驱散能力**给队友驱散（防骑清洁术等）的节流。
         uint32 partyDispelAt = 0;
         bool openingMisdirectionCast = false;
-        uint32 curatorPickAt = 0;
-        ObjectGuid curatorPick;
-        // [2026-11-19] 馆长无球判定：本实例内**所有存活光芒**（含不可达/无视野）
-        //   都算数。只有 0 个时才允许对 Boss 开本职业既有爆发；有球绝不抢球目标。
-        uint32 curatorBurstLogAt = 0;
         ObjectGuid totemObserved[MAX_TOTEM_SLOT];
         uint32 totemCastAt[MAX_TOTEM_SLOT] = {};
         uint32 totemEntry[MAX_TOTEM_SLOT] = {};
@@ -1898,7 +1886,7 @@ namespace
                 || NearbyThreatOpen(m, s, e.myThreat, e.tankThreat, e.tankAlive);
             if (groupOwner)
                 e.threatOpen = !AttackAction::WaitingForTankThreat(ai, s.bot, u);
-            else if (rankedTankCeiling || (u->GetMapId() == 532 && ai::curatorburst::IsCuratorBoss(u->GetEntry())))
+            else if (rankedTankCeiling || curator::IsBoss(u))
             {
                 if (!AttackAction::ShouldControlThreat(ai, s.bot, u))
                     e.threatOpen = true;
@@ -2035,162 +2023,7 @@ namespace
         m->autoRepeatWasPresent = repeatPresent;
     }
 
-
-    // Target changes belong to the decision step, never the read-only snapshot.
-    // A flare is eligible only when it can be hit from the current position.
-    static bool TryCuratorFocus(PlayerbotAI* ai, BotMem* m)
-    {
-        Player* bot = ai->GetBot();
-        if (!bot->IsInWorld() || !bot->IsInCombat() || bot->GetMapId() != 532 || !bot->GetGroup())
-        { m->curatorPickAt = 0; m->curatorPick.Clear(); return false; }
-        Creature* boss = nullptr;
-        auto& store = bot->GetMap()->GetObjectsStore();
-        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
-        {
-            Creature* c = it->second;
-            if (c && c->IsAlive() && c->IsInWorld() && c->GetEntry() == 15691
-                && c->IsInCombat() && partypos::EngagedByParty(bot, c)) { boss = c; break; }
-        }
-        if (!boss) { m->curatorPickAt = 0; m->curatorPick.Clear(); return false; }
-        if (PlayerbotAI::IsHeal(bot)) return true;
-        Unit* pick = boss;
-        float nearest = std::numeric_limits<float>::max();
-        bool const tank = PlayerbotAI::IsTank(bot);
-        bool const melee = tank || ai->IsMelee(bot);
-        bool const burnPhase = ai::bossburst::CuratorBurnPhase(bot, boss);
-        // Stick to the flare already being killed. Re-picking "nearest" every tick
-        // abandons a flare sitting at a few hundred HP the moment the next one
-        // spawns, so no flare ever dies and its chain damage keeps ticking. The
-        // stickiness is dropped as soon as the flare is gone, out of reach or out
-        // of line of sight, which keeps the no-chase rule intact.
-        if (!tank && !burnPhase && !m->curatorPick.IsEmpty())
-        {
-            Unit* sticky = bot->GetMap()->GetUnit(m->curatorPick);
-            if (ai::bossburst::CanHitCuratorFlare(bot, sticky, melee))
-            {
-                pick = sticky;
-                nearest = std::sqrt(bot->GetDistance(sticky, true, DIST_CALC_NONE));
-            }
-        }
-        if (!tank && !burnPhase && pick == boss)
-        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
-        {
-            Creature* c = it->second;
-            if (!ai::bossburst::CanHitCuratorFlare(bot, c, melee)) continue;
-            float const distance = std::sqrt(bot->GetDistance(c, true, DIST_CALC_NONE));
-            if (distance < nearest || (distance == nearest && c->GetObjectGuid() < pick->GetObjectGuid()))
-            { nearest = distance; pick = c; }
-        }
-        if (!tank && !burnPhase)
-            if (Unit* marked = encountertactics::ManualFocus(bot)) pick = marked;
-        if (std::getenv("BOT_KARA_AUDIT") && m->curatorPick != pick->GetObjectGuid())
-            sLog.outError("[KARA-PICK] tick=%u guid=%u entry=%u targetGuid=%u melee=%u nearest=%.3f x=%.3f y=%.3f z=%.3f",
-                WorldTimer::getMSTime(), bot->GetGUIDLow(), pick->GetEntry(), pick->GetGUIDLow(), uint32(melee),
-                pick == boss ? -1.0f : nearest, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
-        m->curatorPickAt = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
-        m->curatorPick = pick->GetObjectGuid();
-        Unit* previous = bot->GetVictim();
-        if (previous != pick)
-        {
-            // Do not finish an offensive cast at the previous target after a target switch.
-            if (bot->IsNonMeleeSpellCasted(false, false, true)) bot->InterruptNonMeleeSpells(false);
-            bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
-            behavoraudit::Note(bot, behavoraudit::Kind::Target, burnPhase && pick == boss ? "curator_burn" : "curator_nearest", "in_place");
-            if (previous) bot->MeleeAttackStop(previous);
-            bot->Attack(pick, melee);
-            ai->GetAiObjectContext()->GetValue<ObjectGuid>("old target")->Set(previous ? previous->GetObjectGuid() : ObjectGuid());
-        }
-        ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Set(pick->GetObjectGuid());
-        return true;
-    }
-
-    static bool TrySoaringEagleFocus(PlayerbotAI* ai)
-    {
-        Player* bot = ai->GetBot();
-        bool const hunter = bot->getClass() == CLASS_HUNTER;
-        if (!hunter && bot->getClass() != CLASS_WARLOCK) return false;
-        Creature* boss = ai::akilzon::ActiveBoss(bot);
-        if (!boss || !partypos::EngagedByParty(bot, boss) || ai::akilzon::OpeningHeld(bot, boss))
-            return false;
-
-        Unit* previous = bot->GetVictim();
-        Unit* target = boss;
-        auto const eagles = ai::akilzon::LiveEagles(boss);
-        size_t const aoeEagles = std::count_if(eagles.begin(), eagles.end(), [](Creature* eagle)
-            { return !targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(eagle)); });
-        if (!hunter && aoeEagles >= ai::akilzon::SeedPackSize)
-        {
-            SpellEntry const* blast = sServerFacade.LookupSpellInfo(ai::akilzon::SeedExplosion);
-            float const radius = blast ? GetSpellRadius(sSpellRadiusStore.LookupEntry(blast->EffectRadiusIndex[EFFECT_INDEX_0])) : 0.0f;
-            Unit* seedTarget = nullptr;
-            size_t bestCount = ai::akilzon::SeedPackSize - 1;
-            auto consider = [&](Unit* center)
-            {
-                if (center->HasAura(ai::akilzon::Seed)) return;
-                size_t count = 0;
-                for (Creature* eagle : eagles)
-                    if (!targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(eagle))
-                        && (eagle == center || center->IsWithinDistInMap(eagle, radius)))
-                        ++count;
-                if (count <= bestCount || !ai->CanCastSpell(ai::akilzon::Seed, center, 0)) return;
-                bestCount = count;
-                seedTarget = center;
-            };
-            if (radius > 0.0f)
-            {
-                consider(boss);
-                for (Creature* eagle : eagles)
-                    if (PossibleAttackTargetsValue::AllowsTarget(eagle, bot))
-                        consider(eagle);
-            }
-            if (seedTarget && ai->CastSpell(ai::akilzon::Seed, seedTarget))
-            {
-                sLog.outDebug("[ZA] Akilzon seed instance=%u bot=%u center=%u live=%zu cluster=%zu",
-                    bot->GetInstanceId(), bot->GetGUIDLow(), seedTarget->GetGUIDLow(), eagles.size(), bestCount);
-                return true;
-            }
-        }
-        if (hunter && !eagles.empty())
-        {
-            // Pick off exposed eagles while the warlock handles the clustered ones.
-            SpellEntry const* blast = sServerFacade.LookupSpellInfo(ai::akilzon::SeedExplosion);
-            float const radius = blast ? GetSpellRadius(sSpellRadiusStore.LookupEntry(blast->EffectRadiusIndex[EFFECT_INDEX_0])) : 0.0f;
-            float distance = std::numeric_limits<float>::max();
-            for (Creature* eagle : eagles)
-            {
-                if (!PossibleAttackTargetsValue::AllowsTarget(eagle, bot)) continue;
-                size_t neighbours = 0;
-                for (Creature* other : eagles)
-                    if (!targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(other))
-                        && (eagle == other || eagle->IsWithinDistInMap(other, radius)))
-                        ++neighbours;
-                if (neighbours >= ai::akilzon::SeedPackSize) continue;
-                float const candidate = eagle == previous ? -1.0f : bot->GetDistance(eagle);
-                if (candidate < distance)
-                {
-                    target = eagle;
-                    distance = candidate;
-                }
-            }
-        }
-
-        auto* context = ai->GetAiObjectContext();
-        if (previous != target)
-        {
-            if (!bot->CanAttack(target) || !PossibleAttackTargetsValue::AllowsTarget(target, bot)) return false;
-            if (bot->IsNonMeleeSpellCasted(false, false, true)) return true;
-            if (!bot->Attack(target, false)) return false;
-            context->GetValue<ObjectGuid>("old target")->Set(previous ? previous->GetObjectGuid() : ObjectGuid());
-            if (hunter && target != boss)
-                sLog.outDebug("[ZA] Akilzon hunter instance=%u bot=%u eagle=%u live=%zu",
-                    bot->GetInstanceId(), bot->GetGUIDLow(), target->GetGUIDLow(), eagles.size());
-        }
-        context->GetValue<ObjectGuid>("current target")->Set(target->GetObjectGuid());
-        bot->SetSelectionGuid(target->GetObjectGuid());
-        return true;
-    }
-    // Reuse the class burst actions during Curator's Evocation or enrage. The normal
-    // action path still checks resources, cooldowns and target range.
+    // Encounter modules reuse the ordinary class actions and cast admission.
     static std::vector<std::string> const& EncounterBurstActions(PlayerbotAI* ai, BotMem* m)
     {
         static std::mutex mutex;
@@ -2216,149 +2049,10 @@ namespace
         return cache.emplace(key, std::move(names)).first->second;
     }
 
-    static bool TryBlindeyeShieldBurst(PlayerbotAI* ai, BotMem* m)
+    static bool TryEncounterBurst(PlayerbotAI* ai, BotMem* m, bossburst::Stage stage)
     {
-        Player* bot = ai->GetBot();
-        if (bot->GetMapId() != 565 || PlayerbotAI::IsHeal(bot) || PlayerbotAI::IsTank(bot)
-            || ai->SkillIssuedThisTick() || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
-        Unit* target = encountergroup::Focus(bot);
-        if (!target || target->GetEntry() != 18836 || !target->HasAura(33147)
-            || AttackAction::WaitingForTankThreat(ai, bot, target)) return false;
-        for (std::string const& name : EncounterBurstActions(ai, m))
-            if (ai->DoSpecificAction(name, Event("blindeye shield"), true))
-            {
-                sLog.outError("[MAULGAR-BLINDEYE] bot=%u phase=break-shield action=%s",
-                    bot->GetGUIDLow(), name.c_str());
-                return true;
-            }
-        return false;
-    }
-
-    static bool TryCuratorBurst(PlayerbotAI* ai, BotMem* m)
-    {
-        if (!ai || !m)
-            return false;
-        Player* bot = ai->GetBot();
-        Unit* target = bot ? bot->GetVictim() : nullptr;
-        if (!target || !target->IsAlive() || target->GetTypeId() != TYPEID_UNIT
-            || !ai::bossburst::CuratorBurnPhase(bot, target))
-            return false;
-        Creature* boss = bot->GetMap()->GetCreature(target->GetObjectGuid());
-        bool const engaged = boss && boss->IsInCombat() && partypos::EngagedByParty(bot, boss);
-        if (!ai::curatorburst::BossBurstEligible(bot->IsInCombat(), bot->IsAlive(),
-            PlayerbotAI::IsHeal(bot), ai::curatorburst::IsCuratorBoss(target->GetEntry()),
-            boss && boss->IsAlive(), engaged))
-            return false;
-        // The ordinary offensive hold still wins: a burst cast must not jump the
-        // tank threat gate during Evocation.
-        if (AttackAction::WaitingForTankThreat(ai, bot, target))
-            return false;
-        std::vector<std::string> const& names = EncounterBurstActions(ai, m);
-        if (names.empty())
-            return false;
-        uint32 const now = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
-        bool const quiet = m->curatorBurstLogAt
-            && WorldTimer::getMSTimeDiff(m->curatorBurstLogAt, now) < 10000;
-        bool logged = false;
-        for (std::string const& name : names)
-        {
-            if (ai->DoSpecificAction(name, Event("curator burst"), true))
-            {
-                m->curatorBurstLogAt = now;
-                sLog.outError("[KARA-BURST] inst=%u guid=%u class=%u evocation=1 eligible=1 spell=%s result=success",
-                    bot->GetInstanceId(), bot->GetGUIDLow(), uint32(bot->getClass()), name.c_str());
-                return true;
-            }
-            if (!quiet)
-            {
-                logged = true;
-                sLog.outError("[KARA-BURST] inst=%u guid=%u class=%u evocation=1 eligible=1 spell=%s result=blocked",
-                    bot->GetInstanceId(), bot->GetGUIDLow(), uint32(bot->getClass()), name.c_str());
-            }
-        }
-        if (logged)
-            m->curatorBurstLogAt = now;
-        return false;
-    }
-
-    static bool TryKaelthasBurst(PlayerbotAI* ai, BotMem* m)
-    {
-        Player* bot = ai->GetBot();
-        Creature* boss = bossburst::KaelthasEncounter(bot);
-        Unit* target = bot->GetVictim();
-        if (!boss || !bossburst::KaelthasBurstTarget(bot, boss, target)
-            || bot->IsNonMeleeSpellCasted(false, false, true)
-            || kaelthas::MovingForCast(bot)
-            || AttackAction::WaitingForTankThreat(ai, bot, target)) return false;
-        for (std::string const& name : EncounterBurstActions(ai, m))
-            if (ai->DoSpecificAction(name, Event("kaelthas burst"), true))
-            {
-                sLog.outError("[KAELTHAS-BURST] inst=%u bot=%u target=%u window=%s action=%s",
-                    bot->GetInstanceId(), bot->GetGUIDLow(), target->GetEntry(),
-                    target == boss ? "feedback" : "phoenix", name.c_str());
-                return true;
-            }
-        return false;
-    }
-
-    static bool TryVexallusBurst(PlayerbotAI* ai, BotMem* m)
-    {
-        Player* bot = ai->GetBot();
-        Creature* boss = vexallus::OverloadBoss(bot);
-        if (!boss || PlayerbotAI::IsHeal(bot) || PlayerbotAI::IsTank(bot)
-            || bot->GetVictim() != boss || bot->IsNonMeleeSpellCasted(false, false, true)
-            || !bot->IsWithinLOSInMap(boss) || AttackAction::WaitingForTankThreat(ai, bot, boss)) return false;
-        for (std::string const& name : EncounterBurstActions(ai, m))
-            if (ai->DoSpecificAction(name, Event("vexallus overload burst"), true))
-            {
-                sLog.outError("[VEXALLUS-BURST] inst=%u bot=%u hp=%.2f action=%s",
-                    bot->GetInstanceId(), bot->GetGUIDLow(), boss->GetHealthPercent(), name.c_str());
-                return true;
-            }
-        return false;
-    }
-
-    static bool TryPrinceBurst(PlayerbotAI* ai, BotMem* m, bool groupHaste)
-    {
-        Player* bot = ai->GetBot();
-        if (bot->GetMapId() != 532 || !bot->IsInCombat() || bot->HasAura(30843)
-            || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
-        if (groupHaste && bot->getClass() != CLASS_SHAMAN) return false;
-
-        Unit* prince = bot->GetVictim();
-        if (groupHaste && (!prince || prince->GetEntry() != 15690))
-        {
-            auto& store = bot->GetMap()->GetObjectsStore();
-            for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
-                if (it->second && it->second->GetEntry() == 15690 && partypos::EngagedByParty(bot, it->second))
-                { prince = it->second; break; }
-        }
-        if (!prince || prince->GetEntry() != 15690 || !partypos::EngagedByParty(bot, prince)
-            || !bossburst::PrinceBurstReady(prince->GetHealthPercent())) return false;
-
-        auto const cast = [&](std::string const& name)
-        {
-            if (!ai->DoSpecificAction(name, Event("prince burst"), true)) return false;
-            sLog.outError("[PRINCE-BURST] inst=%u guid=%u hp=%.2f action=%s",
-                bot->GetInstanceId(), bot->GetGUIDLow(), prince->GetHealthPercent(), name.c_str());
-            return true;
-        };
-        if (groupHaste)
-        {
-            if (bot->HasAura(2825) || bot->HasAura(32182)) return false;
-            return cast("heroism") || cast("bloodlust");
-        }
-
-        bool const melee = ai->IsMelee(bot);
-        float const range = partypos::UsableCombatRange(bot, prince,
-            melee ? partypos::ROLE_MELEE : partypos::ROLE_RANGED, false);
-        bool const inRange = melee ? bot->IsWithinDistInMap(prince, range)
-            : bot->IsInMap(prince) && bot->GetDistance(prince, true, DIST_CALC_COMBAT_REACH) <= range;
-        if (!inRange || !bot->IsWithinLOSInMap(prince)
-            || AttackAction::WaitingForTankThreat(ai, bot, prince)) return false;
-        for (std::string const& name : EncounterBurstActions(ai, m))
-            if (cast(name)) return true;
-        return false;
+        return bossburst::Tick(ai, stage, [&]() -> std::vector<std::string> const&
+            { return EncounterBurstActions(ai, m); });
     }
 
     // [2026-11-23 站长口径] **AOE 口径 = "AOE 技能能打到的怪"**（替代"以 bot 为圆心 10/30 码"）。
@@ -2366,6 +2060,8 @@ namespace
     //     big=false  → 自身周围技（旋风/奥爆/奉献/冰环…），圆心 = bot
     //     big=true   → 远程/落点技（暴风雪/烈焰风暴/种子/飓风/乱射…），圆心 = 当前击杀目标
     //   半径一律取 DBC `spellradius`；解析不到才回落到旧值（10/30）。
+
+
     char const* SpecAoeSpellName(Player* bot, BotMem* m, bool big)
     {
         // 档案表在 DpsProfiles.h；本函数只做查表（纯搬运，行为不变）。
@@ -3181,7 +2877,7 @@ namespace
         Unit* const primary = jumpTarget ? jumpTarget : bot->GetVictim();
         auto const reject = [&](uint32 reason, Unit* enemy = nullptr)
         {
-            if (bot->GetMapId() == 568 && sPlayerbotAIConfig.simMode && PlayerbotAI::PullAdmissionTraceEnabled())
+            if (bot->GetMapId() == encounterposition::mechanics::ZulAmanMapId && sPlayerbotAIConfig.simMode && PlayerbotAI::PullAdmissionTraceEnabled())
             {
                 static thread_local std::map<std::tuple<uint32, uint32, uint32>, uint32> logged;
                 uint32 const now = WorldTimer::getMSTime();
@@ -3298,10 +2994,9 @@ namespace
         return FsmAreaCanAffect(bot, sServerFacade.LookupSpellInfo(id), x, y, z, reserveDamage);
     }
 
-    bool CuratorBurstHeld(BotMem*, Snapshot& s, char const* name)
+    bool EncounterBurstHeld(BotMem*, Snapshot& s, char const* name)
     {
-        return ai::bossburst::OffensiveCooldown(name)
-            && ai::bossburst::ForEncounter(s.bot) == ai::bossburst::Decision::Hold;
+        return bossburst::Held(s.bot, name);
     }
 
     static bool PrepareHealingChannel(PlayerbotAI* ai, BotMem* m, Snapshot& s, uint32 id, bool& acted);
@@ -3312,16 +3007,7 @@ namespace
         if (!ai || ai->SkillIssuedThisTick()) return false;
         // A rejection belongs to this center, not every target of this spell.
         retryNextDecision = retryNextDecision || s.aoeLayer;
-        if (CuratorBurstHeld(m, s, name))
-        {
-            uint32 const now = WorldTimer::getMSTime();
-            if (!m->curatorBurstLogAt || WorldTimer::getMSTimeDiff(m->curatorBurstLogAt, now) >= 10000)
-            {
-                m->curatorBurstLogAt = now ? now : 1;
-                sLog.outError("[KARA-BURST] bot=%s target=15691 spell=%s result=held reason=await-evocation", s.bot->GetName(), name);
-            }
-            return false;
-        }
+        if (EncounterBurstHeld(m, s, name)) return false;
         uint32 const id = knownSpell ? knownSpell : SpellId(ai, s.bot, m, name);
         if (knownSpell && !s.bot->HasSpell(knownSpell)) return false;
         if (dpsfsm::IsForbiddenRankOneHeal(id)) return false;
@@ -4742,8 +4428,8 @@ namespace
     {
         MotionMaster::MovementScope movementOwner(*s.bot->GetMotionMaster(), MovementOwner::Combat);
         if (!s.bot->GetMotionMaster()->CanChangeMovement()) return false;
-        if (s.target && s.bot->GetMapId() == 532 && ai::dpsfsm::policy::IsCuratorFlare(s.target->GetEntry())) return false;
-        if (s.bot->HasAura(29768) || PlayerbotAI::IsTank(s.bot)
+        if (curator::IsFlare(s.target)) return false;
+        if (PlayerbotAI::IsTank(s.bot)
             || partypos::TrackedConeEnemy(s.bot) || aurahazard::Active(s.bot) || partypos::CastCoverActive(s.bot)
             || !s.target || !ai->IsMelee(s.bot)
             || (s.dist > 15.0f && !partypos::MeleeFrontUnsafe(s.bot, s.target,
@@ -4818,8 +4504,8 @@ namespace
             return false;
         };
         if (!s.bot->GetMotionMaster()->CanChangeMovement()) return fail("can-not-change-movement");
-        if (s.target && s.bot->GetMapId() == 532 && ai::dpsfsm::policy::IsCuratorFlare(s.target->GetEntry())) return fail("curator-flare");
-        if (s.bot->HasAura(29768) || partypos::TankWallAssigned(s.bot) || aurahazard::Active(s.bot) || partypos::CastCoverActive(s.bot)
+        if (curator::IsFlare(s.target)) return fail("curator-flare");
+        if (partypos::TankWallAssigned(s.bot) || aurahazard::Active(s.bot) || partypos::CastCoverActive(s.bot)
             || (partypos::TrackedConeEnemy(s.bot)
                 && (!PlayerbotAI::IsTank(s.bot) || partypos::TrackedConeActive(s.bot)))) return fail("position-owned-by-policy");
         if (!s.target || !s.bot->IsInWorld())
@@ -5849,18 +5535,6 @@ namespace ai
             return !PossibleAttackTargetsValue::IsPlayerSkullMarked(target, bot)
                 && !(pull && pull->IsPlayerPushTarget(target))
                 && !ai::combatmovement::StateOf(bot).combatPushTarget;
-        }
-
-        Unit* CuratorFocusTarget(Player* bot)
-        {
-            if (!bot || bot->GetMapId() != 532 || !bot->IsAlive() || !bot->IsInCombat()
-                || PlayerbotAI::IsHeal(bot) || !bot->GetPlayerbotAI()) return nullptr;
-            BotMem* m = Mem(bot->GetGUIDLow());
-            uint32 const now = WorldTimer::getMSTime();
-            if (!m->curatorPickAt || WorldTimer::getMSTimeDiff(m->curatorPickAt, now) > 1000) return nullptr;
-            Unit* target = bot->GetPlayerbotAI()->GetUnit(m->curatorPick);
-            return target && target->IsAlive() && target->IsInMap(bot) && bot->CanAttack(target)
-                && PossibleAttackTargetsValue::AllowsTarget(target, bot) ? target : nullptr;
         }
 
         bool SkipEngine(uint32 guid)
@@ -7793,47 +7467,7 @@ namespace ai
     //   Maintain 的动作表只读 Snapshot 里的 autoRemainMs / steadyCastMs / *Ready，
     //   窗口不够就返回 Hold（有意空着，引擎也不许插），而不是"随便放一个"把平射顶掉。
     // ==========================================================================
-    bool SeparateOverload(PlayerbotAI* ai, BotMem* m, Player* bot)
-    {
-        if (!bot->HasAura(29768) || !bot->GetGroup() || !ai->CanMove()) return false;
-        float radius = 10.0f;
-        if (SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(29766))
-            for (int effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
-                if (SpellRadiusEntry const* entry = sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[effect]))
-                    radius = std::max(radius, GetSpellRadius(entry) + 1.0f);
-        std::vector<Player*> members;
-        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-            if (Player* member = ref->getSource())
-                if (member != bot && member->IsAlive() && member->IsInMap(bot)) members.push_back(member);
-        auto clear = [&](float x, float y) -> bool
-        {
-            for (Player* member : members)
-                if (partypos::Dist2d(x, y, member->GetPositionX(), member->GetPositionY()) < radius) return false;
-            return true;
-        };
-        if (clear(bot->GetPositionX(), bot->GetPositionY())) return false;
-        uint32 const now = WorldTimer::getMSTime();
-        if (m->hunterRangeMoveAt && WorldTimer::getMSTimeDiff(m->hunterRangeMoveAt, now) < 750) return bot->IsMoving();
-        m->hunterRangeMoveAt = now ? now : 1;
-        auto const hostiles = partypos::ScanHostiles(bot, 40.0f);
-        for (float r = 0.75f; r <= 35.0f; r += 0.75f)
-            for (int direction = 0; direction < 24; ++direction)
-            {
-                float const angle = float(direction) * float(M_PI) / 12.0f;
-                float const x = bot->GetPositionX() + r*cosf(angle), y = bot->GetPositionY() + r*sinf(angle);
-                float z;
-                if (!clear(x,y) || !partypos::TerrainOK(bot->GetMap(), bot->GetPositionZ(), x,y,z)
-                    || !partypos::SafeFromIdleHostiles(bot,x,y,hostiles) || !partypos::SafeFromHazards(bot,x,y)
-                    || !partypos::PathLooksWalkable(bot->GetMap(),bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ(),x,y,z)
-                    || !partypos::PathSafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ(),x,y,z)) continue;
-                if (!ai::pullback::MoveAllowed(bot, x, y, z)
-                    || !bot->GetMotionMaster()->CanChangeMovement()) continue;
-                bot->InterruptNonMeleeSpells(false);
-                ai::botmove::MovePointTo(bot, x, y, z);
-                return true;
-            }
-        return false;
-    }
+
 
     // [2026-11-17 站长口径] 开战窗口：进战后前 10 秒，远程把"太近"阈值抬到 15 码，
     //   先站位再输出 —— 拉怪/接敌阶段 boss 还压在队伍里（实测前 10~20 秒是 <12 码样本的唯一来源，
@@ -7948,10 +7582,9 @@ namespace ai
     {
         MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Combat);
         if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
-        if (target && bot->GetMapId() == 532 && ai::dpsfsm::policy::IsCuratorFlare(target->GetEntry())) return false;
+        if (curator::IsFlare(target)) return false;
         if (!target || !target->IsAlive() || !target->IsInMap(bot) || !bot->CanAttack(target)
             || PlayerbotAI::IsHeal(bot) || PlayerbotAI::IsTank(bot)
-            || bot->HasAura(29768)
             || aurahazard::Active(bot) || partypos::CastCoverActive(bot)
             || (bot->getClass() == CLASS_WARLOCK && partypos::MechanicOwnsPosition(bot))
             || bot->getClass() == CLASS_HUNTER
@@ -7959,8 +7592,7 @@ namespace ai
         // A cone hold protects the assigned safe spot until the cast ends.
         bool const coneOwns = partypos::TcHoldsSlot(bot);
         bool const melee = ai->IsMelee(bot);
-        if (bot->GetMapId() == 532 && (target->GetEntry() == 16524
-            || (target->GetEntry() == 17167 && encounteradds::PolicyBoss(bot))))
+        if (encountertactics::UsesDirectRangeRecovery(bot, target))
         {
             float const reach = melee ? bot->GetCombinedCombatReach(target, true)
                 : partypos::RangedRotationRange(bot, 30.0f) + bot->GetCombatReach() + target->GetCombatReach();
@@ -8042,13 +7674,13 @@ namespace ai
     {
         MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Combat);
         if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
-        if (target && bot->GetMapId() == 532 && ai::dpsfsm::policy::IsCuratorFlare(target->GetEntry())) return false;
+        if (curator::IsFlare(target)) return false;
         // [2026-11-17 站长口径] 远程最小距离在 tracked_cone 场次也必须生效：
         //   以前这里一句 TrackedConeEnemy 就把整个猎手距离修正挡掉，夸格米拉实测
         //   猎人最小 4.38/5.29 码（死区 8 码都没守住）。现在只让 tracked_cone 管站位，
         //   "太近"仍然由这里把猎人拉出去；超距/换位继续交给执行器。
         bool const coneOwns = partypos::TcHoldsSlot(bot);
-        if (bot->HasAura(29768) || aurahazard::Active(bot) || partypos::CastCoverActive(bot)) return false;
+        if (aurahazard::Active(bot) || partypos::CastCoverActive(bot)) return false;
         if (!target || !target->IsAlive() || !target->IsInMap(bot)
             || !bot->GetWeaponForAttack(RANGED_ATTACK, true, true))
             return false;
@@ -8061,8 +7693,7 @@ namespace ai
         float const minimum = RangedOpeningWindow(bot, nowWindow) && openingDistance < maximum
             ? std::max(openingDistance, shotMinimum) : shotMinimum;
         if (minimum > maximum) return false;
-        if (bot->GetMapId() == 532 && (target->GetEntry() == 16524
-            || (target->GetEntry() == 17167 && encounteradds::PolicyBoss(bot))))
+        if (encountertactics::UsesDirectRangeRecovery(bot, target))
         {
             return MoveIntoAttackRange(ai, m, bot, target, minimum, maximum);
         }
@@ -9895,8 +9526,7 @@ namespace ai
     std::vector<ai::raiddebuff::Warlock> RaidWarlocks(PlayerbotAI* ai, BotMem* m, Unit* target)
     {
         std::vector<ai::raiddebuff::Warlock> members;
-        bool const blindeye = target->GetMapId() == 565 && target->GetEntry() == 18836
-            && encountergroup::Active(ai->GetBot());
+        bool const blindeye = maulgarmovement::CurseDuty(ai->GetBot(), target);
         auto add = [&](Player* player)
         {
             if (!player || !player->IsInWorld() || !player->IsAlive() || player->IsBeingTeleported()
@@ -9929,27 +9559,7 @@ namespace ai
     // from the bot's first target acquisition (which can happen mid-fight).
     bool CuratorDoomWindow(PlayerbotAI* ai, BotMem* m, Unit* target)
     {
-        if (!target || target->GetMapId() != 532 || target->GetEntry() != 15691
-            || ai::bossburst::Evocation(target) || target->HasAura(30403)) return false;
-        auto* combat = dynamic_cast<CombatAI*>(static_cast<Creature*>(target)->AI());
-        uint32 remaining = 0;
-        if (!combat || !combat->GetCombatActionRemaining(CURATOR_ACTION_FLARE, remaining)) return false;
-        uint32 cost = 0;
-        for (uint32 id : {30236u, 30239u, 30240u, 30241u})
-        {
-            SpellEntry const* flare = sServerFacade.LookupSpellInfo(id);
-            if (!flare) return false;
-            uint32 const thisCost = Spell::CalculatePowerCost(flare, target);
-            if (!thisCost || (cost && cost != thisCost)) return false;
-            cost = thisCost;
-        }
-        uint32 const flares = std::max(1u, target->GetPower(POWER_MANA) / cost);
-        uint32 const until = remaining + (flares - 1) * 11000u;
-        uint32 const doomId = SpellId(ai, ai->GetBot(), m, "curse of doom", false);
-        SpellEntry const* doom = sServerFacade.LookupSpellInfo(doomId);
-        SpellEntry const* evocation = sServerFacade.LookupSpellInfo(30254);
-        return doom && evocation && ai::raiddebuff::DoomWindow(until,
-            GetSpellDuration(evocation), GetSpellDuration(doom));
+        return curator::DoomWindow(target, SpellId(ai, ai->GetBot(), m, "curse of doom", false));
     }
 
     int RaidWarlockCurse(PlayerbotAI* ai, BotMem* m, Unit* target)
@@ -9961,8 +9571,7 @@ namespace ai
         auto curses = RaidCurseAuras(ai, m, target);
         auto members = RaidWarlocks(ai, m, target);
         uint64 const self = ai->GetBot()->GetObjectGuid().GetRawValue();
-        if (target->GetMapId() == 565 && target->GetEntry() == 18836
-            && encountergroup::Active(ai->GetBot()))
+        if (maulgarmovement::CurseDuty(ai->GetBot(), target))
         {
             uint64 executor = 0;
             for (Warlock const& warlock : members)
@@ -9976,7 +9585,7 @@ namespace ai
         }
         // Tongues is an encounter duty, not an extra generic raid curse slot.
         for (Warlock& warlock : members) warlock.known &= ~(1u << Tongues);
-        bool const curator = target->GetMapId() == 532 && target->GetEntry() == 15691;
+        bool const curator = curator::IsBoss(target);
         bool doomUp = false;
         if (curator)
             for (Curse const& curse : curses)
@@ -10017,15 +9626,13 @@ namespace ai
 
     bool TryCuratorTimedDoom(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
-        if (s.bot->GetMapId() != 532 || !s.bot->IsInCombat()) return false;
-        auto& store = s.bot->GetMap()->GetObjectsStore();
-        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+        if (!s.bot->IsInCombat()) return false;
+        if (Creature* boss = curator::ActiveBoss(s.bot))
         {
-            Creature* boss = it->second;
-            if (!boss || boss->GetEntry() != 15691 || !boss->IsAlive() || !boss->IsInCombat()
+            if (!boss->IsAlive() || !boss->IsInCombat()
                 || !RaidDebuffTarget(s.bot, boss) || !partypos::EngagedByParty(s.bot, boss)
                 || RaidWarlockCurse(ai, m, boss) != ai::raiddebuff::Doom
-                || !RaidCurseDue(ai, m, boss, ai::raiddebuff::Doom)) continue;
+                || !RaidCurseDue(ai, m, boss, ai::raiddebuff::Doom)) return false;
             // The current damage target can be a flare; cast on the boss without
             // changing that target or interrupting an existing cast/channel.
             return TryCast(ai, m, s, "curse of doom", boss);
@@ -10074,7 +9681,7 @@ namespace ai
         }
         if (!TryCast(ai, m, s, curse, nullptr))
             return false;
-        if (s.target->GetMapId() == 565 && s.target->GetEntry() == 18836
+        if (maulgarmovement::Blindeye(s.target)
             && std::string(curse) == "curse of tongues")
             sLog.outString("[MAULGAR-CURSE] phase=cast bot=%u entry=%u spell=%u", s.bot->GetGUIDLow(), s.target->GetEntry(), id);
         if (++m->wlCurseTries >= 2)
@@ -10160,7 +9767,7 @@ namespace ai
     {
         // Imp sacrifice grants Burning Wish (fire); succubus grants Touch of
         // Shadow. Follow the buff actually present, rather than a fixed filler.
-        return s.bot->HasAura(18789) && !s.bot->HasAura(18791)
+        return warlockaura::PrefersFire(s.bot)
             && SpellId(ai, s.bot, m, "incinerate", false);
     }
 
@@ -11726,7 +11333,7 @@ namespace ai
         if (fireTarget && bot->IsInCombat())
         {
             bool const burst = partypos::IsBossLike(fireTarget)
-                && (bot->HasAura(2825) || bot->HasAura(32182) || fireTarget->GetHealthPercent() <= BurstHp(m));
+                && (combataura::HasBloodlustOrHeroism(bot) || fireTarget->GetHealthPercent() <= BurstHp(m));
             m->shFireBurst = firePack >= int(TP(m, "aoe_pack", 3.0)) || burst;
         }
         // [2026-12-07] 落地救援仅检查本人/同小队，与战栗的 party 作用范围一致。
@@ -14913,17 +14520,7 @@ namespace ai
         }
         if (!canCast)
         {
-            if(s.bot->GetMapId()==565 && encountergroup::IsAssignedTank(s.bot,tgt))
-            {
-                uint32 const stamp=WorldTimer::getMSTime();
-                if(!m->maulgarHealRejectAt || WorldTimer::getMSTimeDiff(m->maulgarHealRejectAt,stamp)>=1000)
-                {
-                    m->maulgarHealRejectAt=stamp?stamp:1;
-                    sLog.outString("[MAULGAR-HEAL-REJECT] bot=%u patient=%u spell=%u gate=admission result=%u hp=%.2f distance=%.3f moving=%u",
-                        s.bot->GetGUIDLow(),tgt->GetGUIDLow(),id,uint32(res),tgt->GetHealthPercent(),
-                        s.bot->GetDistance(tgt),uint32(!s.bot->movespline->Finalized()));
-                }
-            }
+            maulgarmovement::NoteHealRejected(s.bot, tgt, id, uint32(res));
             if (res == SPELL_FAILED_NO_POWER && healEntry)
                 HealLogNoPower(m, s.bot, tgt, id, Spell::CalculatePowerCost(healEntry, s.bot));
             bool const selfFix = (res == SPELL_FAILED_TARGET_FRIENDLY)
@@ -15430,8 +15027,7 @@ namespace ai
             h.priorityHealGoal = std::max(h.priorityHealGoal, gruul::HealthGoal(bot,u));
             if (u->IsPlayer()) h.priorityHealGoal=std::max(h.priorityHealGoal,s.healing.healthGoal);
             if (fullHealthPatient==u) h.priorityHealGoal=100.0f;
-            if (duty.tank == u && bot->GetMapId() == 565 && u->getClass() == CLASS_MAGE
-                && encountergroup::Active(bot)) h.priorityHealGoal = 100.0f;
+            if (duty.tank == u && maulgarmovement::PrioritizeFullHealth(bot, u)) h.priorityHealGoal = 100.0f;
             {
                 Player* mp = u->IsPlayer() ? static_cast<Player*>(u) : nullptr;
                 h.tank = mp && (encountergroup::IsAssignedTank(bot, u)
@@ -18138,14 +17734,7 @@ namespace ai
     // Judgements are triggered effects, not learned spells. Check all TBC ranks.
     bool PalProtJudgementUp(Unit* target, bool wisdom)
     {
-        if (!target || !target->IsAlive())
-            return false;
-        if (wisdom)
-            return target->HasAura(20186) || target->HasAura(20354)
-                || target->HasAura(20355) || target->HasAura(27164);
-        return target->HasAura(21183) || target->HasAura(20188)
-            || target->HasAura(20300) || target->HasAura(20301)
-            || target->HasAura(20302) || target->HasAura(20303) || target->HasAura(27159);
+        return paladinaura::JudgementUp(target, wisdom);
     }
 
     // Preparation/upkeep and combat must agree on the seal, including a
@@ -18802,7 +18391,7 @@ namespace ai
                 return false;
             }
             if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true)
-                || !motion.CanChangeMovement() || bot->HasAura(29768)) return false;
+                || !motion.CanChangeMovement() || aurahazard::Active(bot)) return false;
             float const want = std::max(0.0f, bot->GetCombinedCombatReach(target, true) * 0.8f);
             motion.MoveChase(target, want, M_PI_F);
             bool const chasing = motion.OwnsBotMovement(moveOwner) && !bot->movespline->Finalized();
@@ -18817,7 +18406,7 @@ namespace ai
             return true;
         }
         if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true)
-            || !motion.CanChangeMovement() || bot->HasAura(29768)) return false;
+            || !motion.CanChangeMovement() || aurahazard::Active(bot)) return false;
         if (!playerDirected && (ai::spread::OwnsPosition(bot) || partypos::TankWallAssigned(bot)
             || partypos::TrackedConeEnemy(bot) || partypos::CastCoverActive(bot) || aurahazard::Active(bot)))
             return false;
@@ -19098,7 +18687,7 @@ namespace ai
         // Nalorakk's troll tank is meant to take Mangle. Keep this recovery
         // for the bear phase's actual double bleed instead of clearing Mangle.
         if (ai::nalorakk::ActiveBoss(bot) == boss
-            && (!boss->HasAura(42377) || !bot->HasAura(42395) || !bot->HasAura(42397))) return false;
+            && (!boss->HasAura(ai::nalorakk::BearFormAura) || !bot->HasAura(ai::nalorakk::LaceratingSlashAura) || !bot->HasAura(ai::nalorakk::RendFleshAura))) return false;
         uint32 const shield = ruleShield ? ruleShield : SpellId(ai, bot, m, "divine shield", false);
         // Only learned TBC player ranks; same-name NPC spell rows are not candidates.
         if ((shield != 642 && shield != 1020) || !Ready(bot, shield) || !Ready(bot, 31789)
@@ -19691,8 +19280,8 @@ namespace ai
         //   副本里退回"附近可攻击目标"（不改变原行为）。
         std::vector<Unit*> adds;
         CountHostilesNear(ai, bot, float(TP(m, "tank_scan_range", 30.0)), &adds, true);
-        Unit* sharedBoss = ai::dpsfsm::CuratorFocusTarget(bot);
-        if (sharedBoss && sharedBoss->GetEntry() == 15691
+        Unit* sharedBoss = curator::FocusTarget(bot);
+        if (curator::IsBoss(sharedBoss)
             && AttackAction::UsesRankedTankCeiling(sharedBoss, bot))
             adds.assign(1, sharedBoss);
         else
@@ -19872,7 +19461,7 @@ namespace ai
         }
 
         bool const phoenixRescue = phoenixFocus || (tankPickupAdds >= 1.0 && rescue
-            && rescue->GetMapId() == 585 && rescue->GetEntry() == 24674);
+            && kaelthas::IsPhoenix(rescue));
         // ---- ① Prep：姿态 / 形态 / 长 buff（没有敌人也要补，开打前先站对）----
         bool needPrep = false;
         if (kind == TankKind::WarriorProt)
@@ -20002,8 +19591,8 @@ namespace ai
                     TankFocusTarget(ai, m, s, boss);
                     if (std::getenv("BOT_NALORAKK_TRACE"))
                         sLog.outError("[NALORAKK-SWAP] inst=%u tick=%u bot=%u bear=%u mangle=%u bleed=%u",
-                            bot->GetInstanceId(), now, bot->GetGUIDLow(), uint32(boss->HasAura(42377)),
-                            uint32(bot->HasAura(ai::nalorakk::MangleAura)), uint32(bot->HasAura(42395) || bot->HasAura(42397)));
+                            bot->GetInstanceId(), now, bot->GetGUIDLow(), uint32(boss->HasAura(ai::nalorakk::BearFormAura)),
+                            uint32(bot->HasAura(ai::nalorakk::MangleAura)), uint32(bot->HasAura(ai::nalorakk::LaceratingSlashAura) || bot->HasAura(ai::nalorakk::RendFleshAura)));
                     return TickResult::Acted;
                 }
             }
@@ -21257,7 +20846,7 @@ namespace ai
         float const enterMana = 80.0f;
         float const exitMana = 100.0f;
         m->prepRecovering = mana < enterMana
-            || (!bot->IsStandState() && bot->HasAura(24355) && mana < exitMana);
+            || (!bot->IsStandState() && refreshment::Drinking(bot) && mana < exitMana);
         return m->prepRecovering;
     }
 
@@ -21594,9 +21183,9 @@ namespace ai
         bool const health = bot->GetHealth() < bot->GetMaxHealth();
         bool const sitting = !bot->IsStandState();
         Event recovery("post-combat refreshment");
-        if (mana && (!sitting || !bot->HasAura(24355)))
+        if (mana && (!sitting || !refreshment::Drinking(bot)))
             (void)ai->DoSpecificAction("drink", recovery, true);
-        else if (health && (!sitting || !bot->HasAura(24005)))
+        else if (health && (!sitting || !refreshment::Eating(bot)))
             (void)ai->DoSpecificAction("food", recovery, true);
         // The AI member caller caps the native action duration before yielding.
         return true;
@@ -22334,8 +21923,8 @@ namespace ai
                     if (!warlock || !warlock->IsAlive() || !warlock->IsInWorld() || !warlock->IsInMap(bot)
                         || warlock->getClass() != CLASS_WARLOCK || !warlock->IsInCombat()
                         || !warlock->GetVictim()
-                        || warlock->HasAura(1022) || warlock->HasAura(5599) || warlock->HasAura(10278)
-                        || warlock->HasAura(25771)) continue;
+                        || paladinaura::HasBlessingOfProtection(warlock)
+                        || paladinaura::HasForbearance(warlock)) continue;
                     bool const pursued = std::any_of(enemies.begin(), enemies.end(), [&](Unit* enemy)
                         { return enemy->GetVictim() == warlock; });
                     if (!pursued && gathered < akilzon::SeedPackSize) continue;
@@ -22598,151 +22187,6 @@ namespace ai
     // One real successful action consumes this tick, even when it is movement rather
     // than a spell; failure leaves the FSM rotation available. No SIM-specific policy.
     // ==========================================================================
-    static bool RomuloJulianneFocus(PlayerbotAI* ai)
-    {
-        Player* bot = ai->GetBot();
-        Unit* target = operalovers::Focus(bot);
-        if (!target || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot)
-            || !PossibleAttackTargetsValue::AllowsTarget(target, bot)) return false;
-        Unit* previous = bot->GetVictim();
-        if (previous != target)
-        {
-            dpsfsm::SuspendOffense(bot);
-            if (previous) bot->MeleeAttackStop(previous);
-            bot->Attack(target, ai->IsMelee(bot));
-            ai->GetAiObjectContext()->GetValue<ObjectGuid>("old target")->Set(
-                previous ? previous->GetObjectGuid() : ObjectGuid());
-        }
-        ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Set(target->GetObjectGuid());
-        bot->SetSelectionGuid(target->GetObjectGuid());
-        return true;
-    }
-
-    static bool DelrissaFocus(PlayerbotAI* ai)
-    {
-        Player* bot = ai->GetBot();
-        auto const plan = delrissa::Current(bot);
-        if (!plan.active) return false;
-        Unit* target = bot->GetMap()->GetUnit(plan.focus);
-        if (!target || PlayerbotAI::IsHeal(bot)
-            || !PossibleAttackTargetsValue::AllowsTarget(target, bot)) return true;
-        Unit* previous = bot->GetVictim();
-        if (previous != target)
-        {
-            dpsfsm::SuspendOffense(bot);
-            if (previous) bot->MeleeAttackStop(previous);
-            bot->Attack(target, ai->IsMelee(bot));
-            ai->GetAiObjectContext()->GetValue<ObjectGuid>("old target")->Set(
-                previous ? previous->GetObjectGuid() : ObjectGuid());
-        }
-        ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Set(target->GetObjectGuid());
-        bot->SetSelectionGuid(target->GetObjectGuid());
-        return true;
-    }
-
-    static bool MalacrassFocus(PlayerbotAI* ai)
-    {
-        Player* bot = ai->GetBot();
-        auto const plan = malacrass::Current(bot);
-        if (!plan.active) return false;
-        if (!bot->IsInCombat() && !PartyInCombat(bot, false)) return true;
-        // Unassigned helpers take priority, then native summons, then the boss.
-        Unit* target = bot->GetMap()->GetUnit(plan.focus);
-        // The shared ignore rule keeps casting-only helpers out of tank duties.
-        if (target && PlayerbotAI::IsTank(bot)
-            && !targetpolicy::Allows(PossibleAttackTargetsValue::IgnoreModeOf(target), true))
-            target = bot->GetMap()->GetUnit(plan.boss);
-        Unit* ordered = bot->GetVictim();
-        if (!PlayerbotAI::IsTank(bot) && ordered && PossibleAttackTargetsValue::IsOrderedFocus(ordered, bot)
-            && PossibleAttackTargetsValue::AllowsDamageTarget(ordered, bot)) target = ordered;
-        if (!target || PlayerbotAI::IsHeal(bot)
-            || !PossibleAttackTargetsValue::AllowsTarget(target, bot)) return true;
-        Unit* previous = bot->GetVictim();
-        if (previous != target)
-        {
-            dpsfsm::SuspendOffense(bot);
-            if (previous) bot->MeleeAttackStop(previous);
-            bot->Attack(target, ai->IsMelee(bot));
-            ai->GetAiObjectContext()->GetValue<ObjectGuid>("old target")->Set(
-                previous ? previous->GetObjectGuid() : ObjectGuid());
-        }
-        ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Set(target->GetObjectGuid());
-        bot->SetSelectionGuid(target->GetObjectGuid());
-        return true;
-    }
-
-    static bool VexallusFocus(PlayerbotAI* ai, BotMem* m)
-    {
-        Player* bot = ai->GetBot();
-        auto const plan = vexallus::Current(bot);
-        if (!plan.active) return false;
-        if (PlayerbotAI::IsHeal(bot)) return true;
-        ObjectGuid focus = plan.boss;
-        // Instant collectors keep boss damage running. A wand collector gets
-        // at most two seconds per attempt, then two seconds back on the boss.
-        ObjectGuid wandTarget;
-        if (bot->getClass() != CLASS_MAGE && bot->getClass() != CLASS_HUNTER)
-            for (auto const& task : plan.tasks)
-                if (task.owner == bot->GetObjectGuid()) { wandTarget = task.target; break; }
-        uint32 const now = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
-        if (wandTarget != m->vexWandTarget)
-        {
-            m->vexWandTarget = wandTarget;
-            m->vexWandStarted = now;
-            m->vexWandRested = 0;
-        }
-        if (wandTarget)
-        {
-            if (PlayerbotAI::IsTank(bot)) focus = wandTarget;
-            else
-            {
-                if (m->vexWandRested && WorldTimer::getMSTimeDiff(m->vexWandRested, now) >= 2000)
-                { m->vexWandRested = 0; m->vexWandStarted = now; }
-                if (!m->vexWandRested && WorldTimer::getMSTimeDiff(m->vexWandStarted, now) >= 2000)
-                    m->vexWandRested = now;
-                if (!m->vexWandRested) focus = wandTarget;
-            }
-        }
-        Unit* target = bot->GetMap()->GetUnit(focus);
-        if (!target || !PossibleAttackTargetsValue::AllowsTarget(target, bot)) return true;
-        Unit* previous = bot->GetVictim();
-        if (previous != target)
-        {
-            dpsfsm::SuspendOffense(bot);
-            if (previous) bot->MeleeAttackStop(previous);
-            bot->Attack(target, ai->IsMelee(bot));
-            ai->GetAiObjectContext()->GetValue<ObjectGuid>("old target")->Set(
-                previous ? previous->GetObjectGuid() : ObjectGuid());
-        }
-        ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Set(target->GetObjectGuid());
-        bot->SetSelectionGuid(target->GetObjectGuid());
-        return true;
-    }
-
-    static bool WizardOfOzFireFocus(PlayerbotAI* ai)
-    {
-        Player* bot = ai->GetBot();
-        auto const fight = wizardofoz::Inspect(bot);
-        Unit* straw = fight.straw;
-        if (!fight.active || !straw || !straw->IsInCombat()
-            || straw->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PLAYER)
-            || !PossibleAttackTargetsValue::AllowsTarget(straw, bot)
-            || wizardofoz::FireOwner(bot) != bot) return false;
-        Unit* target = encountertactics::ManualFocus(bot);
-        // Automatic skull marks follow prio; only a player's mark overrides this duty.
-        if (target && !bot->GetGroup()->IsPlayerTargetIcon(7)) target = nullptr;
-        if (!target) target = straw;
-        Unit* previous = bot->GetVictim();
-        if (previous != target)
-        {
-            bot->InterruptNonMeleeSpells(false);
-            if (previous) bot->MeleeAttackStop(previous);
-            bot->Attack(target, false);
-        }
-        ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Set(target->GetObjectGuid());
-        bot->SetSelectionGuid(target->GetObjectGuid());
-        return true;
-    }
 
     static bool ReachWizardOfOzSpell(PlayerbotAI* ai, Unit* target, char const* spell)
     {
@@ -23021,7 +22465,7 @@ namespace ai
                 return TryCast(ai, m, s, "arcane shot", target);
             case CLASS_WARLOCK:
             case CLASS_PRIEST:
-                return bot->GetVictim() == target && !m->vexWandRested && VexallusWand(ai, m, s);
+                return bot->GetVictim() == target && !vexallus::WandResting(bot) && VexallusWand(ai, m, s);
             default:
                 return false; // Existing melee/other class rotation handles its assigned spark.
         }
@@ -23497,27 +22941,13 @@ namespace ai
         auto* jan = janalai::ActiveInstance(bot);
         Unit* boss = jan ? jan->GetSingleCreatureFromStorage(NPC_JANALAI, true)
             : encounteradds::PolicyBoss(bot);
-        if (!boss && bot->GetMapId() == 532)
-        {
-            auto& store = bot->GetMap()->GetObjectsStore();
-            for (auto i = store.begin<Creature>(); i != store.end<Creature>(); ++i)
-            {
-                Creature* candidate = i->second;
-                if (candidate && candidate->GetEntry() == 15688 && candidate->IsAlive() && candidate->IsInCombat()
-                    && partypos::EngagedByParty(bot, candidate))
-                {
-                    boss = candidate;
-                    break;
-                }
-            }
-        }
         if (!boss) return false;
         static std::mutex mutex;
         static std::map<std::tuple<uint32,uint32,uint32,uint32>,ObjectGuid> focuses;
         Unit* pick=nullptr;
         uint32 priorityAdd=0;
         bool inRangeOnly=false;
-        bool const aran = boss->GetMapId() == 532 && boss->GetEntry() == 16524;
+        bool const rescoreAdds = encountertactics::UsesDirectRangeRecovery(bot, boss);
         bool const dragonhawks = jan != nullptr;
         bool const packCaster = dragonhawks && janalai::IsPackCaster(bot);
         bool const packWork = packCaster && !janalai::Hatchlings(bot).empty();
@@ -23558,7 +22988,7 @@ namespace ai
                 return bot->IsWithinLOSInMap(add, true);
             if (inRangeOnly && melee)
                 return bot->CanReachWithMeleeAttack(add) && bot->IsWithinLOSInMap(add, true);
-            if (aran && melee)
+            if (rescoreAdds && melee)
                 return bot->CanReachWithMeleeAttack(add) && bot->IsWithinLOSInMap(add,true);
             if (!inRangeOnly) return true;
             float const minimum = bot->getClass() == CLASS_HUNTER
@@ -23582,7 +23012,7 @@ namespace ai
             if (dragonhawks && pick && !reachable(pick)) pick = nullptr;
             bool const oldReachable = pick && reachable(pick);
             // For Aran, rescore the current target alongside every valid elemental.
-            if (aran || dragonhawks || !oldReachable)
+            if (rescoreAdds || dragonhawks || !oldReachable)
             {
                 auto rank = [&](Unit* add, float distance)
                 {
@@ -23590,7 +23020,7 @@ namespace ai
                         : janalai::IsHatcher(add) ? (packWork ? 4u : 0u)
                         : (janalai::LooseHatchling(bot, add) ? 1u
                             : (!packCaster && janalai::UnslowedHatchling(add) ? 2u : 3u));
-                    return std::make_tuple(!reachable(add), hatchPriority, aran ? add->GetHealth() : 0u,
+                    return std::make_tuple(!reachable(add), hatchPriority, rescoreAdds ? add->GetHealth() : 0u,
                         distance, add->GetObjectGuid());
                 };
                 auto best = pick ? rank(pick, oldRange.distance) : decltype(rank(pick, 0.0f)){};
@@ -23615,8 +23045,14 @@ namespace ai
                 }
                 else
                 {
-                    auto& store=bot->GetMap()->GetObjectsStore();
-                    for (auto i=store.begin<Creature>();i!=store.end<Creature>();++i) consider(i->second);
+                    // The encounter anchor bounds its configured adds. Every tick
+                    // still scores every candidate, including neutral/passive adds.
+                    float const radius = encounteradds::SearchRadius(bot->GetMapId(), boss->GetEntry());
+                    MaNGOS::AnyUnitInObjectRangeCheck check(boss, radius);
+                    std::list<Creature*> nearby;
+                    MaNGOS::CreatureListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(nearby, check);
+                    Cell::VisitAllObjects(boss, searcher, radius, true);
+                    for (Creature* add : nearby) consider(add);
                 }
                 focuses[key]=pick ? pick->GetObjectGuid() : ObjectGuid();
             }
@@ -23625,7 +23061,7 @@ namespace ai
         if (!pick) pick = boss;
         // [2026-12-10 站长口径] **真人手动骷髅压过策略要求的集火**（含 boss 模块点名的 add）：
         //   原来只在"没有紧急 add"时才认骷髅 ⇒ 策略一点名 add，手动骷髅就失效。
-        if (!aran && boss->GetEntry() != 15688)
+        if (!rescoreAdds && boss->GetEntry() != 15688)
             if (Unit* marked = encountertactics::ManualFocus(bot))
                 if (!PossibleAttackTargetsValue::IsImmuneToDamage(marked, bot)
                     && PossibleAttackTargetsValue::AllowsTarget(marked, bot) && bot->CanAttack(marked))
@@ -23996,7 +23432,7 @@ namespace ai
             if (TryEncounterAddAoe(ai, m, s)) return true;
             if (janalai::ActiveInstance(bot)) continue;
             Unit* focus = bot->GetVictim();
-            if (bossburst::CuratorBurnPhase(bot, CuratorFocusTarget(bot))
+            if (curator::BurnPhase(bot, curator::FocusTarget(bot))
                 || (focus && focus->GetMapId() == 532 && focus->GetEntry() == 17248)) continue;
             bool const gauntlet = akilzon::GauntletActive(bot)
                 && GauntletAoeCount(bot) >= size_t(AoEPack(m));
@@ -24425,7 +23861,7 @@ namespace ai
     {
         MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Combat);
         if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
-        if (!bot->GetGroup() || !ai->CanMove() || bot->HasAura(29768)
+        if (!bot->GetGroup() || !ai->CanMove() || aurahazard::Active(bot)
             || partypos::MechanicOwnsPosition(bot)
             || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
         uint32 const now = WorldTimer::getMSTime();
@@ -25013,147 +24449,6 @@ namespace ai
         return true;
     }
 
-    // The named player leaves the party. Unnamed members are constraints only.
-    static bool TickAuraSeparation(PlayerbotAI* ai, Player* bot)
-    {
-        MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::AuraSeparation);
-        struct Escape { uint32 spline = 0, aura = 0, lastLog = 0; Movement::PointsArray path; };
-        static std::mutex escapeMutex;
-        static std::map<uint32, std::shared_ptr<Escape>> escapes;
-        std::shared_ptr<Escape> shared;
-        {
-            std::lock_guard<std::mutex> lock(escapeMutex);
-            auto& entry = escapes[bot->GetGUIDLow()];
-            if (!entry) entry = std::make_shared<Escape>();
-            shared = entry;
-        }
-        // Map updates are serial for this bot, but successive updates may run on
-        // different workers. Lock only lookup/creation, never pathfinding/movement.
-        Escape& state = *shared;
-        auto stopOwn = [&]()
-        {
-            if (state.spline && state.spline == bot->movespline->GetId() && !bot->movespline->Finalized()
-                && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::AuraSeparation))
-            {
-                ai->StopMoving();
-                bot->GetMotionMaster()->Clear(false);
-            }
-            state.spline = 0; state.path.clear();
-        };
-        aurahazard::Rule rule;
-        if (!aurahazard::Active(bot, &rule))
-        {
-            stopOwn();
-            std::lock_guard<std::mutex> lock(escapeMutex);
-            auto const it = escapes.find(bot->GetGUIDLow());
-            if (it != escapes.end() && it->second == shared) escapes.erase(it);
-            return false;
-        }
-        if (!bot->GetMotionMaster()->CanChangeMovement()
-            || bot->IsFalling() || ai->IsJumping() || bot->hasUnitState(UNIT_STAT_PROPELLED)) return false;
-        if (state.aura && state.aura != rule.aura) stopOwn();
-        state.aura = rule.aura;
-        // A normal chase must not continue after the player becomes the bomb.
-        auto const motion = bot->GetMotionMaster()->GetCurrentMovementGeneratorType();
-        if (motion == CHASE_MOTION_TYPE || motion == FOLLOW_MOTION_TYPE)
-        {
-            ai->StopMoving(); bot->GetMotionMaster()->Clear(false);
-        }
-        std::vector<Player*> peers;
-        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-        {
-            Player* peer = ref->getSource();
-            if (peer && peer != bot && peer->IsAlive() && peer->IsInWorld() && peer->IsInMap(bot)) peers.push_back(peer);
-        }
-        // [统一危险模型 2026-11-20] 点名光环 = kind.PlayerAura：每个队友是一个"危险圆"，
-        //   半径 = rule.radius + 队友 combat reach + rule.margin，3D 距离 —— 逐条等价于原实现。
-        auto separated = [&](float x, float y, float z)
-        {
-            return hazard::AuraSeparationSafe(bot, rule.aura, rule.radius, rule.margin, x, y, z);
-        };
-        std::vector<castavoid::Threat> casts;
-        auto const castRules = castavoid::Rules(bot->GetMapId());
-        std::set<ObjectGuid> seen;
-        auto addCaster = [&](Unit* enemy)
-        {
-            if (!enemy || !enemy->IsAlive() || !enemy->IsInMap(bot) || !enemy->IsInCombat()
-                || !seen.insert(enemy->GetObjectGuid()).second) return;
-            Spell* spell = enemy->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-            if (!spell) spell = enemy->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
-            if (!spell) return;
-            for (auto const& r : castRules)
-                if (r.spell == spell->m_spellInfo->Id) casts.push_back({enemy,r});
-        };
-        addCaster(bot->GetVictim());
-        for (Unit* enemy : bot->getAttackers()) addCaster(enemy);
-        for (Player* peer : peers)
-        {
-            addCaster(peer->GetVictim());
-            for (Unit* enemy : peer->getAttackers()) addCaster(enemy);
-        }
-        auto const idle = partypos::ScanHostiles(bot,80.0f);
-        auto safeEnd = [&](float x, float y, float z)
-        {
-            return separated(x,y,z) && castavoid::SafeAt(bot,casts,x,y,z)
-                && partypos::SafeFromHazards(bot,x,y)
-                && partypos::SafeFromIdleHostiles(bot,x,y,idle);
-        };
-        float const cx=bot->GetPositionX(), cy=bot->GetPositionY(), cz=bot->GetPositionZ();
-        if (safeEnd(cx,cy,cz))
-        {
-            stopOwn();
-            bot->GetMotionMaster()->HoldBotPosition(MovementOwner::AuraSeparation);
-            return false; // Safely isolated: keep ordinary healing/DPS available.
-        }
-        auto pathSafe = [&](Movement::PointsArray const& path)
-        {
-            if (path.size()<2 || !castavoid::RemainingPathSafe(bot,path,nullptr,&idle)) return false;
-            auto const& end=path.back();
-            if (!safeEnd(end.x,end.y,end.z)) return false;
-            return true;
-        };
-        uint32 const expectedSpline = state.spline;
-        uint32 const actualSpline = bot->movespline->GetId();
-        bool const previousFinished = bot->movespline->Finalized();
-        if (state.spline && state.spline==actualSpline && !previousFinished
-            && pathSafe(state.path)) return true;
-        stopOwn();
-        Movement::PointsArray best;
-        float bestLength=std::numeric_limits<float>::max();
-        float const maxSearch=std::min(80.0f,rule.radius*2.0f+20.0f);
-        for (float distance=0.75f;distance<=maxSearch && distance<=bestLength+0.1f;distance+=0.75f)
-            for (uint32 direction=0;direction<48;++direction)
-            {
-                float const angle=float(direction)*2.0f*float(M_PI)/48.0f;
-                float const x=cx+distance*cosf(angle), y=cy+distance*sinf(angle);
-                float z;
-                if (!partypos::TerrainOK(bot->GetMap(),cz,x,y,z) || !safeEnd(x,y,z)) continue;
-                PathFinder finder(bot);
-                if (!finder.calculate(x,y,z) || (finder.getPathType()&(PATHFIND_NOPATH|PATHFIND_INCOMPLETE))) continue;
-                auto path=finder.getPath();
-                if (path.size()<2 || (path.back()-G3D::Vector3(x,y,z)).squaredLength()>0.25f || !pathSafe(path)) continue;
-                float length=0;
-                for (size_t i=1;i<path.size();++i) length+=(path[i]-path[i-1]).length();
-                if (length<bestLength) { bestLength=length; best=std::move(path); }
-            }
-        uint32 const now=WorldTimer::getMSTime();
-        if (!state.lastLog || WorldTimer::getMSTimeDiff(state.lastLog,now)>=1000)
-        {
-            state.lastLog=now ? now : 1;
-            SpellAuraHolder const* holder=bot->GetSpellAuraHolder(rule.aura);
-            sLog.outError("[AURA-SEPARATION] bot=%s map=%u inst=%u aura=%u remainingMs=%d peers=%u found=%u path=%.2f radius=%.2f state=%p expectedSpline=%u actualSpline=%u finished=%u motion=%u from=%.2f,%.2f,%.2f",
-                bot->GetName(),bot->GetMapId(),bot->GetInstanceId(),rule.aura,holder ? holder->GetAuraDuration() : 0,
-                uint32(peers.size()),uint32(!best.empty()),best.empty()?0.0f:bestLength,rule.radius,
-                static_cast<void*>(&state),expectedSpline,actualSpline,uint32(previousFinished),uint32(motion),cx,cy,cz);
-        }
-        if (best.empty()) return false;
-        bot->InterruptNonMeleeSpells(false);
-        ai::botmove::MovePathTo(bot, best);
-        if (!bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::AuraSeparation)) return false;
-        state.spline=bot->movespline->GetId(); state.path=std::move(best);
-        return !bot->movespline->Finalized();
-    }
-
     static bool TickTankSidestep(BotMem* m, Player* bot)
     {
         if (!PlayerbotAI::IsTank(bot) || !bot->IsInCombat() || bot->GetTransport()
@@ -25343,7 +24638,7 @@ namespace ai
             }
         }
 
-        if (TickAuraSeparation(ai, bot))
+        if (aurahazard::TickSeparation(ai, bot))
         {
             TickSurvivalInstants(ai, m, bot);
             m->holdThisTick = true;
@@ -25468,7 +24763,7 @@ namespace ai
                 if (!member || !member->IsAlive() || !member->IsInMap(bot)) continue;
                 for (Unit* attacker : member->getAttackers())
                     if (attacker && attacker->IsAlive()
-                        && (attacker->GetEntry() == 18096 || attacker->GetEntry() == 20531))
+                        && partypos::HasEpochBreath(attacker))
                     { breathBoss = attacker; break; }
             }
             if (breathBoss)
@@ -25969,75 +25264,15 @@ namespace ai
     static bool TickMaulgarShield(PlayerbotAI* ai, BotMem* m)
     {
         Player* bot = ai->GetBot();
-        if (!bot->IsAlive() || !bot->IsInWorld() || bot->getClass() != CLASS_MAGE || bot->GetMapId() != 565
-            || !bot->HasSpell(30449) || !encountergroup::Active(bot)) return false;
-        Unit* target = encountergroup::Focus(bot);
-        if (!target || target->GetEntry() != 18832
-            || encountergroup::Owner(bot, target) != bot) return false;
-        for (auto const& application : bot->GetSpellAuraHolderMap())
-            if (application.first == 33054 && !application.second->IsDeleted()
-                && application.second->GetAuraDuration() > 5000) return false;
-        if (bot->HasGCD(nullptr) || ai->SkillIssuedThisTick()) return false;
-        char const* name = "spellsteal";
-        uint32 id = 30449;
-        Unit* recipient = target;
-        if (!target->HasAura(33054))
-        {
-            // Native shields bridge the gap before Krosh reapplies his stealable
-            // shield. Talent shields must be learned; never fabricate an aura.
-            name = nullptr;
-            for (char const* defense : {"fire ward", "ice barrier", "mana shield"})
-            {
-                uint32 const candidate = SpellId(ai, bot, m, defense, false);
-                SpellEntry const* entry = candidate ? sServerFacade.LookupSpellInfo(candidate) : nullptr;
-                if (!entry || !bot->HasSpell(candidate) || !Ready(bot, candidate)
-                    || TargetAuraRemain(ai, bot, m, defense, bot) > 0) continue;
-                bool protectsFire = false;
-                float manaPerDamage = 0.0f;
-                int32 absorb = 0;
-                for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
-                    if ((entry->EffectApplyAuraName[i] == SPELL_AURA_SCHOOL_ABSORB
-                            || entry->EffectApplyAuraName[i] == SPELL_AURA_MANA_SHIELD)
-                        && (entry->EffectMiscValue[i] & SPELL_SCHOOL_MASK_FIRE))
-                    {
-                        protectsFire = true;
-                        if (entry->EffectApplyAuraName[i] == SPELL_AURA_MANA_SHIELD)
-                        {
-                            manaPerDamage = entry->EffectMultipleValue[i];
-                            absorb = bot->CalculateSpellEffectValue(bot, entry, SpellEffectIndex(i));
-                        }
-                    }
-                if (!protectsFire) continue;
-                if (manaPerDamage > 0.0f)
-                {
-                    SpellEntry const* steal = sServerFacade.LookupSpellInfo(30449);
-                    uint32 const reserve = Spell::CalculatePowerCost(entry, bot)
-                        + Spell::CalculatePowerCost(steal, bot) + uint32(std::max(0, absorb) * manaPerDamage);
-                    if (bot->GetPower(POWER_MANA) < reserve) continue;
-                }
-                name = defense; id = candidate; recipient = bot; break;
-            }
-            if (!name) return false;
-        }
-        // Renew the actual stolen shield before another damage cast. Do not
-        // cancel utility casts or cancel damage while Spellsteal is out of range.
-        if (recipient == target && (bot->GetDistance(target) > 30.0f || !bot->IsWithinLOSInMap(target))) return false;
-        for (CurrentSpellTypes type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
-            if (Spell* cast = bot->GetCurrentSpell(type))
-            {
-                bool damage = false;
-                for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
-                    damage |= IsSpellEffectDamage(*cast->m_spellInfo, SpellEffectIndex(i));
-                if (!damage) return false;
-                bot->InterruptSpell(type, false);
-            }
+        maulgarmovement::ShieldRequest request;
+        if (!maulgarmovement::ShieldAction(ai, request,
+            [&](char const* name) { return SpellId(ai, bot, m, name, false); },
+            [&](uint32 id) { return Ready(bot, id); },
+            [&](char const* name) { return TargetAuraRemain(ai, bot, m, name, bot); })) return false;
         Snapshot shield;
-        shield.bot = bot;
-        shield.target = target;
-        if (!CastChecked(ai, m, shield, name, recipient, nullptr, true, id)) return false;
-        sLog.outString("[MAULGAR-SHIELD] instance=%u raid=%u mage=%u target=%u spell=%u phase=%s",
-            bot->GetInstanceId(), bot->GetGroup()->GetId(), bot->GetGUIDLow(), target->GetGUIDLow(), id,
-            recipient == bot ? "bridge" : "steal");
+        shield.bot = bot; shield.target = request.target;
+        if (!CastChecked(ai, m, shield, request.name, request.recipient, nullptr, true, request.spell)) return false;
+        maulgarmovement::NoteShield(bot, request);
         return true;
     }
 
@@ -26049,7 +25284,6 @@ namespace ai
     {
         Player* bot = ai->GetBot();
         if (!bot || !bot->IsAlive() || !bot->IsInWorld() || bot->getClass() != CLASS_WARLOCK
-            || bot->GetMapId() != 565 || !encountergroup::Active(bot)
             || bot->IsNonMeleeSpellCasted(false, false, true) || bot->HasGCD(nullptr)
             || ai->SkillIssuedThisTick() || PlayerbotAI::IsTank(bot)) return false;
         Unit* target = maulgarcontrol::FelStalkerToBanish(bot);
@@ -26214,42 +25448,17 @@ namespace ai
             if (TickChannelReeval(ai, m))
                 return true;
             bool const interruptHold = interrupts::ShouldHoldForInterrupt(ai);
-            bool const curatorFight = TryCuratorFocus(ai, m);
-            Unit* curatorTarget = CuratorFocusTarget(bot);
-            bool const curatorBurnPhase = ai::bossburst::CuratorBurnPhase(bot, curatorTarget);
-            bool const curatorSeat = curatorFight && spread::OwnsPosition(bot);
-            if (curatorFight && (curatorBurnPhase || !curatorSeat))
-                bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::BossMechanic);
-            if (curatorSeat && !curatorBurnPhase && !PlayerbotAI::IsTank(bot))
-            {
-                auto& motion = *bot->GetMotionMaster();
-                MotionMaster::MovementScope position(motion, MovementOwner::BossMechanic);
-                if (motion.GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE && motion.CanChangeMovement())
-                {
-                    bot->InterruptMoving(true);
-                    motion.Clear(false, true);
-                    motion.MoveIdle();
-                }
-                if (motion.OwnsBotMovement(MovementOwner::BossMechanic))
-                    motion.ReserveBotMovement(MovementOwner::BossMechanic);
-                else
-                    motion.HoldBotPosition(MovementOwner::BossMechanic);
-            }
+            auto const encounterFocus = encountertactics::UpdateFocus(ai);
             bool const groupFight = encountergroup::Active(bot);
-            bool const ozFire = WizardOfOzFireFocus(ai);
-            bool const loversFight = RomuloJulianneFocus(ai);
-            bool const delrissaFight = DelrissaFocus(ai);
-            bool const malacrassFight = MalacrassFocus(ai);
-            bool const vexallusFight = VexallusFocus(ai, m);
             bool const emergencyRecovering = EmergencyRecovery(ai, m, bot);
             if (!healSpec && !PlayerbotAI::IsTank(bot) && !emergencyRecovering)
             {
                 Snapshot priority;
                 priority.bot = bot;
                 priority.target = bot->GetVictim();
-                if (!groupFight && !curatorFight && !ozFire && !loversFight && !delrissaFight && !vexallusFight
-                    && !janalai::ActiveInstance(bot) && !TrySoaringEagleFocus(ai) && !encounteradds::PolicyBoss(bot))
-                    (void)TryPriorityPreempt(ai, m, priority, malacrassFight);
+                if (!groupFight && encounterFocus.allowsPriorityPreempt
+                    && !janalai::ActiveInstance(bot) && !akilzon::UpdateFocus(ai) && !encounteradds::PolicyBoss(bot))
+                    (void)TryPriorityPreempt(ai, m, priority, encounterFocus.orderedPreemptOnly);
                 else
                     m->priorityFocus.Clear();
             }
@@ -26260,9 +25469,8 @@ namespace ai
             {
                 PullStrategy* pull = PullStrategy::Get(ai);
                 bool const pendingPull = pull && pull->IsPullPendingToStart();
-                bool const encounterFocus = groupFight || curatorFight || ozFire || loversFight || delrissaFight
-                    || malacrassFight || vexallusFight || bool(m->encounterFocus);
-                if (!pendingPull && !encounterFocus)
+                bool const focusOwned = groupFight || encounterFocus.ownsFocus || bool(m->encounterFocus);
+                if (!pendingPull && !focusOwned)
                     (void)SelectSingleDamageLayer(ai, m, false);
             }
 
@@ -26317,7 +25525,7 @@ namespace ai
             // Update runs survival before reaction and cast-time sleeps.
             if (emergencyRecovering) return true;
             if (TryOpeningMisdirection(ai, m, bot)) return true;
-            if (!curatorFight && !ozFire && !loversFight && !delrissaFight && !malacrassFight && !vexallusFight && !healSpec && !PlayerbotAI::IsTank(bot))
+            if (!encounterFocus.ownsFocus && !healSpec && !PlayerbotAI::IsTank(bot))
                 (void)TryEncounterAddFocus(ai, m);
             bool const healingThreatHold = healSpec && healingpause::Active(ai);
             if (healingThreatHold) bot->InterruptNonMeleeSpells(false);
@@ -26325,11 +25533,6 @@ namespace ai
             // Necessary strategy behavior precedes rotations, healing, offensive threat hold
             // and rotation throttling. The constrained engine executor admits mechanics and
             // support only; spell-level isPossible owns GCD/CC checks, not this global gate.
-            if (SeparateOverload(ai, m, bot))
-            {
-                m->holdThisTick = true;
-                return true;
-            }
             // Reuse the early priority branch when it ran; event-owned frames
             // retain the same fallback without evaluating emergency skills twice.
             if (TickPriorityProtection(ai, m, bot)) return true;
@@ -26374,9 +25577,8 @@ namespace ai
                 if (m->castThisTick || bot->IsNonMeleeSpellCasted(false,false,true)) return true;
             }
             bool damageTargetReady = true;
-            bool const forcedFocus = groupFight || curatorFight || ozFire || loversFight || delrissaFight
-                || malacrassFight || vexallusFight || bool(m->encounterFocus)
-                || (bot->GetVictim() && bot->GetMapId() == 568 && bot->GetVictim()->GetEntry() == 24858);
+            bool const forcedFocus = groupFight || encounterFocus.ownsFocus || bool(m->encounterFocus)
+                || akilzon::IsEagle(bot->GetVictim());
             // Boss decisions above own their controls and focus. Every ordinary
             // offensive cast goes through control -> AOE -> single below.
             // This precedes ordinary range/threat holds, which must inspect the
@@ -26384,7 +25586,7 @@ namespace ai
             if (!healSpec && !PlayerbotAI::IsTank(bot) && !interruptHold
                 && (bot->IsInCombat() || bot->GetVictim() || PartyInCombat(bot, false)))
             {
-                if (TryBlindeyeShieldBurst(ai, m)) return true;
+                if (TryEncounterBurst(ai, m, bossburst::Stage::Shield)) return true;
                 DamageLayerResult const layer = TryDamageLayers(ai, m, forcedFocus);
                 if (layer == DamageLayerResult::Acted)
                 {
@@ -26417,7 +25619,7 @@ namespace ai
             if (!mechanic.ownsPosition)
             {
                 auto const position = TickPosition(ai, m, PositionPhase::Formation,
-                    playerPullMovement, curatorBurnPhase);
+                    playerPullMovement, curator::BurnPhase(bot, curator::FocusTarget(bot)));
                 spreadAssigned = position.ownsPosition;
                 if (position.consumesTick)
                 {
@@ -26485,7 +25687,7 @@ namespace ai
                 m->holdThisTick = true;
                 return true;
             }
-            if (TryPrinceBurst(ai, m, true)) return true;
+            if (TryEncounterBurst(ai, m, bossburst::Stage::GroupHaste)) return true;
             if (healDispatched) return true;
             if (healSpec && HealNeedsDispatch(ai, m, bot))
             {
@@ -26890,8 +26092,7 @@ namespace ai
             // threat hold has already won, and flares (if any) kept the normal
             // flare target selection. When it fires this tick, the class rotation
             // simply gets the next available GCD.
-            if (!healSpec && (TryKaelthasBurst(ai, m) || TryVexallusBurst(ai, m)
-                || TryCuratorBurst(ai, m) || TryPrinceBurst(ai, m, false)))
+            if (!healSpec && TryEncounterBurst(ai, m, bossburst::Stage::Personal))
                 return true;
 
             ++m->tickCount;
@@ -27008,7 +26209,7 @@ namespace ai
                     return false;
                 }
                 s.singleTargetOnly = true;
-                if (curatorBurnPhase || (s.target && s.target->GetMapId() == 532
+                if (curator::BurnPhase(bot, curator::FocusTarget(bot)) || (s.target && s.target->GetMapId() == 532
                     && (s.target->GetEntry() == 15688 || s.target->GetEntry() == 17248)))
                     s.pack10 = s.pack30 = s.engaged10 = s.engaged30 = 1;
                 // Priority target arbitration already ran before casting/GCD gates.
@@ -27086,387 +26287,6 @@ namespace ai
             return false;
         uint32 const now = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
         return WorldTimer::getMSTimeDiff(last, now) < 2000;
-    }
-
-    static bool TickMaulgarMagePosition(PlayerbotAI* ai, BotMem* m, ai::encounterposition::Result& result)
-    {
-        Player* bot=ai->GetBot();
-        if(bot->GetMapId()!=565 || !encountergroup::Active(bot))return false;
-        Creature* boss=maulgarmovement::Boss(bot,18832);
-        Player* mage=encountergroup::FullHealthPatient(bot);
-        if(boss && bot->getClass()==CLASS_MAGE && encountergroup::Owner(bot,boss)==bot)mage=bot;
-        if(!boss || !mage)return false;
-        result.ownsPosition=result.allowsSupport=true;
-        auto const hazards=maulgarmovement::Hazards(bot);
-        float const minimum=maulgarmovement::Radius(bot,33061);
-        float const healRange=std::max(1.0f,ai::dpsfsm::HealingTargetRange(bot)-3.0f);
-        auto usable=[&](G3D::Vector3 const& point)
-        {
-            for(auto const& zone:hazards)if(hazard::HazardBlocks(bot,zone,point.x,point.y,point.z))return false;
-            float const distance=std::hypot(point.x-boss->GetPositionX(),point.y-boss->GetPositionY());
-            if(distance<minimum || (mage==bot && distance>28.0f))return false;
-            Unit* patient=mage==bot?static_cast<Unit*>(boss):static_cast<Unit*>(mage);
-            if(mage!=bot && (point-G3D::Vector3(mage->GetPositionX(),mage->GetPositionY(),mage->GetPositionZ())).length()>healRange)return false;
-            return bot->GetMap()->IsInLineOfSight(point.x,point.y,point.z+bot->GetCollisionHeight(),
-                patient->GetPositionX(),patient->GetPositionY(),patient->GetPositionZ()+patient->GetCollisionHeight(),true);
-        };
-        auto& motion=*bot->GetMotionMaster();
-        MotionMaster::MovementScope owner(motion,MovementOwner::TrackedCone);
-        bool const ownPath=m->maulgarFrontSpline && m->maulgarFrontSpline==bot->movespline->GetId()
-            && !bot->movespline->Finalized() && motion.OwnsBotMovement(MovementOwner::TrackedCone);
-        auto const end=bot->movespline->FinalDestination();
-        if(ownPath && usable(end) && maulgarmovement::Safe(bot,hazards,maulgarmovement::Remaining(bot)))
-        {result.consumesTick=true;return true;}
-        G3D::Vector3 const current(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
-        if(usable(current))
-        {
-            motion.HoldBotPosition(MovementOwner::TrackedCone);
-            m->maulgarFrontSpline=0;
-            return true;
-        }
-        result.consumesTick=true;
-        if(!ai->CanMove() || !motion.CanChangeMovement())return true;
-        uint32 const now=WorldTimer::getMSTime();
-        if(m->maulgarFrontAt && WorldTimer::getMSTimeDiff(m->maulgarFrontAt,now)<500)return true;
-        m->maulgarFrontAt=now?now:1;
-        float bestCost=std::numeric_limits<float>::max(); Movement::PointsArray best;
-        float const bearing=std::atan2(mage->GetPositionY()-boss->GetPositionY(),mage->GetPositionX()-boss->GetPositionX());
-        for(float radius:{minimum+3.0f,minimum+6.0f,28.0f})
-            for(unsigned i=0;i<16;++i)
-            {
-                float const angle=bearing+float(i)*2.0f*M_PI_F/16.0f;
-                G3D::Vector3 point(boss->GetPositionX()+radius*std::cos(angle),boss->GetPositionY()+radius*std::sin(angle),boss->GetPositionZ());
-                if((point-current).length()>=bestCost || !partypos::TerrainOK(bot->GetMap(),point.z,point.x,point.y,point.z) || !usable(point))continue;
-                PathFinder finder(bot,true);
-                if(!finder.calculate(current,point,false) || !finder.IsPathExecutable() || !finder.IsPathComplete())continue;
-                float cost=0.0f; auto const& path=finder.getPath();
-                for(size_t j=1;j<path.size();++j)cost+=(path[j]-path[j-1]).length();
-                if(cost<bestCost){bestCost=cost;best=path;}
-            }
-        if(best.empty())
-        {motion.HoldBotPosition(MovementOwner::TrackedCone);maulgarmovement::TraceRoute(bot,"mage-band-no-route");return true;}
-        bot->InterruptNonMeleeSpells(false);
-        ai::botmove::MovePathTo(bot, best);
-        m->maulgarFrontSpline=bot->movespline->GetId();
-        maulgarmovement::TraceRoute(bot,mage==bot?"mage-band":"mage-healer-band");
-        return true;
-    }
-
-    static bool TickMaulgarTankHealerPosition(PlayerbotAI* ai, BotMem* m, ai::encounterposition::Result& result)
-    {
-        Player* bot=ai->GetBot();
-        if(bot->GetMapId()!=565 || !PlayerbotAI::IsHeal(bot) || !encountergroup::Active(bot))return false;
-        Creature* boss=maulgarmovement::Boss(bot,18831);
-        if(!boss || !boss->IsInCombat())return false;
-        Player* maulgarTank=encountergroup::Owner(bot,boss);
-        auto prep=maulgarmovement::FindPreparation(bot);
-        std::vector<Player*> patients;
-        for(GroupReference* ref=bot->GetGroup()->GetFirstMember();ref;ref=ref->next())
-            if(Player* member=ref->getSource();member && member->IsAlive() && member->IsInWorld()
-                && member->IsInMap(bot) && encountergroup::IsAssignedTank(bot,member)
-                && encountergroup::AllowsHealing(bot,member))
-            {
-                if(prep && prep->solved)
-                {
-                    auto const own=prep->plan.membership.find(bot->GetGUIDLow());
-                    auto const other=prep->plan.membership.find(member->GetGUIDLow());
-                    if(own==prep->plan.membership.end() || other==prep->plan.membership.end()
-                        || own->second!=other->second)continue;
-                }
-                patients.push_back(member);
-            }
-        if(patients.empty())return false;
-        Player* tank=encountergroup::FullHealthPatient(bot);
-        if(!tank)tank=patients.front();
-        result.ownsPosition=result.allowsSupport=true;
-        auto& motion=*bot->GetMotionMaster();
-        MotionMaster::MovementScope owner(motion,MovementOwner::TrackedCone);
-        auto const hazards=maulgarmovement::Hazards(bot);
-        G3D::Vector3 const here(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
-        G3D::Vector3 const patient(tank->GetPositionX(),tank->GetPositionY(),tank->GetPositionZ());
-        G3D::Vector3 anchor=patient;
-        if(tank==maulgarTank && boss->HasAura(33238) && !tank->movespline->Finalized()
-            && tank->GetMotionMaster()->OwnsBotMovement(MovementOwner::TrackedCone))
-            anchor=tank->movespline->FinalDestination();
-        float const range=std::max(1.0f,HealingTargetRange(bot)-3.0f);
-        float const working=range;
-        G3D::Vector3 raidAnchor=here;
-        if(prep && prep->solved && prep->target==boss->GetObjectGuid())raidAnchor=prep->raidAnchor;
-        std::vector<Unit*> threats;
-        for(Unit* enemy:partypos::ScanHostiles(bot,60.0f))
-            if(meleeescape::ThreatensHealer(bot,enemy) && !fleerules::Ignored(bot,enemy))threats.push_back(enemy);
-        auto usable=[&](G3D::Vector3 const& point,float limit)
-        {
-            if((point-anchor).length()>limit || !meleeescape::ClearAt(bot,threats,point))return false;
-            if(maulgarTank && (point-G3D::Vector3(maulgarTank->GetPositionX(),
-                maulgarTank->GetPositionY(),maulgarTank->GetPositionZ())).length()<20.0f)return false;
-            if(tank==maulgarTank && (point-anchor).length()<20.0f)return false;
-            for(auto const& zone:hazards)if(hazard::HazardBlocks(bot,zone,point.x,point.y,point.z))return false;
-            if(std::hypot(point.x-boss->GetPositionX(),point.y-boss->GetPositionY())
-                <maulgarmovement::Radius(bot,33239)+3.0f)return false;
-            for(Player* target:patients)
-            {
-                G3D::Vector3 const at(target->GetPositionX(),target->GetPositionY(),target->GetPositionZ());
-                if((point-at).length()>range || !bot->GetMap()->IsInLineOfSight(
-                    point.x,point.y,point.z+bot->GetCollisionHeight(),at.x,at.y,at.z+target->GetCollisionHeight(),true))return false;
-            }
-            return true;
-        };
-        // Finish the selected safe route; becoming barely clear of melee is
-        // not arrival at the raid-side healing point.
-        if(m->maulgarHealerSpline && m->maulgarHealerSpline==bot->movespline->GetId()
-            && !bot->movespline->Finalized() && motion.OwnsBotMovement(MovementOwner::TrackedCone)
-            && usable(bot->movespline->FinalDestination(),working))
-        {
-            auto const remaining=maulgarmovement::Remaining(bot);
-            if(maulgarmovement::Safe(bot,hazards,remaining) && meleeescape::RouteClear(bot,threats,remaining))
-            {result.consumesTick=true;return true;}
-        }
-        if(usable(here,working))
-        {
-            motion.HoldBotPosition(MovementOwner::TrackedCone);
-            m->maulgarHealerSpline=0;
-            return true;
-        }
-        // Finish an in-range heal before an ordinary coverage adjustment.
-        if(dpsfsm::OwnsCurrentHealCast(bot) && usable(here,range))return true;
-        if(!ai->CanMove() || !motion.CanChangeMovement())return true;
-        uint32 const now=WorldTimer::getMSTime();
-        motion.HoldBotPosition(MovementOwner::TrackedCone);
-        if(m->maulgarHealerAt && WorldTimer::getMSTimeDiff(m->maulgarHealerAt,now)<500)return true;
-        m->maulgarHealerAt=now?now:1;
-        Movement::PointsArray best;float bestCost=std::numeric_limits<float>::max();
-        float const bearing=std::atan2(here.y-anchor.y,here.x-anchor.x);
-        for(float radius:{20.0f,24.0f,28.0f,working})
-            for(unsigned i=0;i<32;++i)
-            {
-                float const angle=bearing+float(i)*2*M_PI_F/32;
-                G3D::Vector3 point=anchor+G3D::Vector3(radius*std::cos(angle),radius*std::sin(angle),0);
-                if(!partypos::TerrainOK(bot->GetMap(),point.z,point.x,point.y,point.z)
-                    || !usable(point,working))continue;
-                Movement::PointsArray path;
-                if(!maulgarmovement::PreparationRoute(bot,point,hazards,path)
-                    || !meleeescape::RouteClear(bot,threats,path))continue;
-                float cost=(point-raidAnchor).squaredLength()+0.01f*maulgaropening::PathLength(path);
-                if(cost<bestCost){best=std::move(path);bestCost=cost;}
-            }
-        if(!m->maulgarHealerLogAt || WorldTimer::getMSTimeDiff(m->maulgarHealerLogAt,now)>=1000)
-        {
-            m->maulgarHealerLogAt=now?now:1;
-            G3D::Vector3 const goal=best.empty()?here:best.back();
-            sLog.outString("[MAULGAR-HEALER] bot=%u tank=%u phase=%s distance=%.3f range=%.3f path=%.3f goal=%.3f,%.3f,%.3f",
-                bot->GetGUIDLow(),tank->GetGUIDLow(),best.empty()?"no-safe-route":"follow",
-                (here-patient).length(),range,best.empty()?0.0f:maulgaropening::PathLength(best),goal.x,goal.y,goal.z);
-        }
-        if(best.empty())return true;
-        bot->InterruptNonMeleeSpells(false);
-        ai::botmove::MovePathTo(bot, best);
-        if(!bot->movespline->Finalized() && motion.OwnsBotMovement(MovementOwner::TrackedCone))
-        {m->maulgarHealerSpline=bot->movespline->GetId();result.consumesTick=true;}
-        return true;
-    }
-
-    static bool TickMaulgarWhirlwind(PlayerbotAI* ai, BotMem* m)
-    {
-        Player* bot=ai->GetBot();
-        Creature* boss=maulgarmovement::Boss(bot,18831);
-        auto& motion=*bot->GetMotionMaster();
-        MotionMaster::MovementScope owner(motion,MovementOwner::TrackedCone);
-        auto clear=[&]()
-        {
-            if(m->maulgarWhirlSpline==bot->movespline->GetId())
-                motion.StopOwnedBotMovement(MovementOwner::TrackedCone);
-            m->maulgarWhirlBoss.Clear();m->maulgarWhirlSpline=m->maulgarWhirlAt=0;
-            m->maulgarWhirlTank=false;
-        };
-        if(bot->GetMapId()!=565 || !encountergroup::Active(bot))
-        {if(m->maulgarWhirlBoss)clear();return false;}
-        if(!boss || !boss->IsInCombat() || !partypos::EngagedByParty(bot,boss))
-        {if(m->maulgarWhirlBoss)clear();return false;}
-        bool const spinning=boss->HasAura(33238);
-        bool const tank=encountergroup::Owner(bot,boss)==bot || boss->GetVictim()==bot;
-        float const radius=maulgarmovement::Radius(bot,33239);
-        G3D::Vector3 const here(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
-        G3D::Vector3 const center(boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ());
-        float const distance=std::hypot(here.x-center.x,here.y-center.y);
-        bool const needsUrgentTick=tank || !PlayerbotAI::IsHeal(bot) || distance<radius;
-        if(m->maulgarWhirlBoss && m->maulgarWhirlBoss!=boss->GetObjectGuid())clear();
-        if(!spinning && (!m->maulgarWhirlBoss || !m->maulgarWhirlTank || !tank))
-        {if(m->maulgarWhirlBoss)clear();return false;}
-        if(spinning && !tank && distance>=radius+3.0f)
-        {if(m->maulgarWhirlBoss)clear();return false;}
-        if(!m->maulgarWhirlBoss)
-        {
-            m->maulgarWhirlBoss=boss->GetObjectGuid();m->maulgarWhirlHome=here;m->maulgarWhirlTank=tank;
-            sLog.outString("[MAULGAR-WHIRL] bot=%u phase=start tank=%u distance=%.3f radius=%.3f home=%.3f,%.3f,%.3f",
-                bot->GetGUIDLow(),uint32(tank),distance,radius,here.x,here.y,here.z);
-        }
-        // Urgent movement consumes the ordinary rotation tick, but native
-        // instant protection and emergency healing must still get a chance.
-        TickSurvivalInstants(ai,m,bot);
-        auto const hazards=maulgarmovement::Hazards(bot);
-        std::vector<Player*> healers;
-        std::vector<maulgarmovement::Hazard> raid;
-        for(GroupReference* ref=bot->GetGroup()->GetFirstMember();ref;ref=ref->next())
-            if(Player* member=ref->getSource();member && member!=bot && member->IsAlive()
-                && member->IsInWorld() && member->IsInMap(bot) && member->GetPlayerbotAI() && !member->isRealPlayer())
-            {
-                if(PlayerbotAI::IsHeal(member) && encountergroup::AllowsHealing(member,bot))healers.push_back(member);
-                if(tank)raid.push_back(maulgarmovement::SpellHazard(member,hazard::HazardKind::GroundAoe,0,
-                    std::max(maulgarmovement::Radius(member,33239),maulgarmovement::Radius(member,39144))+2.0f));
-            }
-        auto covered=[&](G3D::Vector3 const& point)
-        {
-            if(!tank)return true;
-            for(Player* healer:healers)
-            {
-                float const range=std::max(1.0f,HealingTargetRange(healer)-3.0f);
-                G3D::Vector3 const from(healer->GetPositionX(),healer->GetPositionY(),healer->GetPositionZ());
-                if((point-from).length()<=range && bot->GetMap()->IsInLineOfSight(
-                    from.x,from.y,from.z+healer->GetCollisionHeight(),point.x,point.y,point.z+bot->GetCollisionHeight(),true))return true;
-            }
-            return false;
-        };
-        struct {uint32 terrain=0,endpoint=0,nav=0,hazard=0,raid=0,coverage=0,pursuit=0;} rejected;
-        auto routeSafe=[&](Movement::PointsArray const& path)
-        {
-            if(path.empty())return false;
-            if(!maulgarmovement::Safe(bot,hazards,path)){++rejected.hazard;return false;}
-            if(!maulgarmovement::Safe(bot,raid,path)){++rejected.raid;return false;}
-            if(!covered(path.back())){++rejected.coverage;return false;}
-            if(tank)
-            {
-                // Validate where the chasing Boss would travel as well as the
-                // tank's route; its slowed pursuit must not sweep the raid.
-                PathFinder pursuit(boss,true);
-                if(!pursuit.calculate(center,path.back(),false) || !pursuit.IsPathExecutable()
-                    || !pursuit.IsPathComplete() || !maulgarmovement::Safe(bot,hazards,pursuit.getPath())
-                    || !maulgarmovement::Safe(bot,raid,pursuit.getPath())){++rejected.pursuit;return false;}
-            }
-            return true;
-        };
-        if(!spinning && (here-m->maulgarWhirlHome).length()<=1.0f)
-        {
-            sLog.outString("[MAULGAR-WHIRL] bot=%u phase=returned distance=%.3f",bot->GetGUIDLow(),distance);
-            clear();return false;
-        }
-        bool const ownPath=m->maulgarWhirlSpline && m->maulgarWhirlSpline==bot->movespline->GetId()
-            && !bot->movespline->Finalized() && motion.OwnsBotMovement(MovementOwner::TrackedCone);
-        if(ownPath && (spinning || (bot->movespline->FinalDestination()-m->maulgarWhirlHome).length()<=1.0f)
-            && routeSafe(maulgarmovement::Remaining(bot)))return true;
-        if(!ai->CanMove() || !motion.CanChangeMovement())return needsUrgentTick;
-        motion.HoldBotPosition(MovementOwner::TrackedCone);
-        // Stop only with enough distance to restart before the next damage tick.
-        if(spinning && tank && distance>=radius+8.0f)return true;
-        uint32 const now=WorldTimer::getMSTime();
-        if(m->maulgarWhirlAt && WorldTimer::getMSTimeDiff(m->maulgarWhirlAt,now)<250)return needsUrgentTick;
-        m->maulgarWhirlAt=now?now:1;
-        Movement::PointsArray best;float bestCost=std::numeric_limits<float>::max();
-        float const bearing=std::atan2(here.y-center.y,here.x-center.x);
-        for(unsigned i=0;i<(spinning?16u:1u);++i)
-        {
-            float const angle=bearing+float(i)*2.0f*M_PI_F/16.0f;
-            G3D::Vector3 point=spinning?center+G3D::Vector3((radius+10.0f)*std::cos(angle),
-                (radius+10.0f)*std::sin(angle),0):m->maulgarWhirlHome;
-            if(!partypos::TerrainOK(bot->GetMap(),point.z,point.x,point.y,point.z)){++rejected.terrain;continue;}
-            if(!covered(point)){++rejected.endpoint;continue;}
-            PathFinder finder(bot,true);
-            if(!finder.calculate(here,point,false) || !finder.IsPathExecutable() || !finder.IsPathComplete())
-            {++rejected.nav;continue;}
-            auto const& path=finder.getPath();
-            if(!routeSafe(path))continue;
-            float cost=0;for(size_t j=1;j<path.size();++j)cost+=(path[j]-path[j-1]).length();
-            if(cost<bestCost){best=path;bestCost=cost;}
-        }
-        sLog.outString("[MAULGAR-WHIRL] bot=%u phase=%s spinning=%u tank=%u distance=%.3f path=%.3f healers=%zu rejected=terrain:%u,endpoint:%u,nav:%u,hazard:%u,raid:%u,coverage:%u,pursuit:%u",
-            bot->GetGUIDLow(),best.empty()?"no-safe-route":spinning?"retreat":"return",uint32(spinning),uint32(tank),
-            distance,best.empty()?0.0f:bestCost,healers.size(),rejected.terrain,rejected.endpoint,rejected.nav,
-            rejected.hazard,rejected.raid,rejected.coverage,rejected.pursuit);
-        // A failed precautionary move outside the danger circle must not
-        // suppress a healer's normal casts for the entire whirlwind.
-        if(best.empty())return needsUrgentTick;
-        bot->InterruptNonMeleeSpells(false);
-        ai::botmove::MovePathTo(bot, best);
-        if(!bot->movespline->Finalized() && motion.OwnsBotMovement(MovementOwner::TrackedCone))
-            m->maulgarWhirlSpline=bot->movespline->GetId();
-        return true;
-    }
-
-    static bool TickMaulgarFront(PlayerbotAI* ai, BotMem* m)
-    {
-        Player* bot = ai->GetBot();
-        if (bot->GetMapId() != 565 || !encountergroup::Active(bot)) return false;
-        Creature* boss = nullptr;
-        auto& store = bot->GetMap()->GetObjectsStore();
-        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
-            if (Creature* actor = it->second; actor && actor->GetEntry() == 18831
-                && actor->IsAlive() && actor->IsInCombat() && partypos::EngagedByParty(bot, actor)) { boss = actor; break; }
-        if (!boss || encountergroup::Owner(bot, boss) == bot || boss->GetVictim() == bot) return false;
-        SpellEntry const* smash = sServerFacade.LookupSpellInfo(39144);
-        if (!smash) return false;
-        float const radius = GetSpellRadius(sSpellRadiusStore.LookupEntry(smash->EffectRadiusIndex[EFFECT_INDEX_0]))
-            + bot->GetCombatReach() + 2.0f;
-        float const facing = boss->GetOrientation();
-        auto unsafe = [&](float x, float y)
-        {
-            float const dx = x - boss->GetPositionX(), dy = y - boss->GetPositionY();
-            return dx * dx + dy * dy < radius * radius
-                && dx * cosf(facing) + dy * sinf(facing) > 0.0f;
-        };
-        auto& motion = *bot->GetMotionMaster();
-        MotionMaster::MovementScope owner(motion, MovementOwner::TrackedCone);
-        if (!bot->movespline->Finalized())
-        {
-            auto remaining=maulgarmovement::Remaining(bot);
-            auto const hazards=maulgarmovement::Hazards(bot);
-            if (!maulgarmovement::Safe(bot,hazards,remaining)
-                && !unsafe(bot->GetPositionX(),bot->GetPositionY()) && motion.CanChangeMovement())
-            {
-                motion.HoldBotPosition(MovementOwner::TrackedCone);
-                ai::botmove::MovePathTo(bot, remaining);
-                m->maulgarFrontSpline=bot->movespline->GetId();
-                maulgarmovement::TraceRoute(bot,"recheck-remaining-route");
-                return true;
-            }
-        }
-        bool const ownPath = m->maulgarFrontSpline && m->maulgarFrontSpline == bot->movespline->GetId()
-            && !bot->movespline->Finalized() && motion.OwnsBotMovement(MovementOwner::TrackedCone);
-        auto const end = bot->movespline->FinalDestination();
-        if (ownPath && !unsafe(end.x, end.y)) return true;
-        if (!unsafe(bot->GetPositionX(), bot->GetPositionY()))
-        {
-            if (ownPath) motion.StopOwnedBotMovement(MovementOwner::TrackedCone);
-            m->maulgarFrontSpline = 0;
-            return false;
-        }
-        if (!ai->CanMove() || !motion.CanChangeMovement()) return false;
-        uint32 const now = WorldTimer::getMSTime();
-        if (m->maulgarFrontAt && WorldTimer::getMSTimeDiff(m->maulgarFrontAt, now) < 500) return true;
-        m->maulgarFrontAt = now ? now : 1;
-        Movement::PointsArray best;
-        float bestCost = std::numeric_limits<float>::max();
-        for (float side : {-1.0f, 1.0f})
-            for (float offset : {0.0f, 0.4f})
-            {
-                float const angle = facing + side * (M_PI_F * 0.5f + 0.25f + offset);
-                float const distance = std::min(radius, std::max(5.0f, std::hypot(
-                    bot->GetPositionX() - boss->GetPositionX(), bot->GetPositionY() - boss->GetPositionY())));
-                spread::Point goal{boss->GetPositionX() + distance * cosf(angle),
-                    boss->GetPositionY() + distance * sinf(angle), bot->GetPositionZ()};
-                if (!partypos::TerrainOK(bot->GetMap(), goal.z, goal.x, goal.y, goal.z)) continue;
-                Movement::PointsArray path; float cost = 0.0f;
-                if (!spread::Route(bot, goal, path, cost, 0.5f) || path.size() < 2
-                    || unsafe(path.back().x, path.back().y)) continue;
-                if (partypos::SafeFromHazards(bot, path.back().x, path.back().y) && cost < bestCost)
-                { best = std::move(path); bestCost = cost; }
-            }
-        sLog.outError("[MAULGAR-FRONT] bot=%u boss=%u phase=%s path=%.1f",
-            bot->GetGUIDLow(), boss->GetGUIDLow(), best.empty() ? "no-route" : "escape", best.empty() ? 0.0f : bestCost);
-        if (best.empty()) return true;
-        bot->InterruptNonMeleeSpells(false);
-        ai::botmove::MovePathTo(bot, best);
-        m->maulgarFrontSpline = bot->movespline->GetId();
-        return motion.OwnsBotMovement(MovementOwner::TrackedCone);
     }
 
     // Mounting and travel share the encounter's existing slot executor.
@@ -27557,30 +26377,27 @@ namespace ai
         }
         else if (phase == PositionPhase::Urgent)
         {
-            if (TickMaulgarWhirlwind(ai, m))
+            if (maulgarmovement::TickWhirlwind(ai, [&] { TickSurvivalInstants(ai, m, bot); }))
             {
                 result.ownsPosition = result.consumesTick = true;
                 return result;
             }
-            if (TickMaulgarTankHealerPosition(ai, m, result)) return result;
-            if (TickMaulgarMagePosition(ai, m, result)) return result;
-            if (TickMaulgarFront(ai, m))
+            if (maulgarmovement::TickTankHealerPosition(ai, result)) return result;
+            if (maulgarmovement::TickMagePosition(ai, result)) return result;
+            if (maulgarmovement::TickFront(ai))
             {
                 result.ownsPosition = result.consumesTick = true;
                 return result;
             }
-            auto const fight = ai::encounterposition::mechanics::FindZulAmanFight(bot);
-            bool const storm = fight.boss && fight.boss->GetEntry() == NPC_AKILZON
-                && (fight.instance->HasAkilzonRain()
-                    || ai::encounterposition::mechanics::AkilzonStormTarget(fight.boss));
+            bool const storm = akilzon::StormActive(bot);
             auto const interrupt = partypos::MechanicInterruptProvider();
             executeSlot = storm || (partypos::MechanicOwnsPosition(bot) && interrupt && interrupt(bot));
-            urgent = executeSlot && bot->GetMapId() == 568;
+            urgent = executeSlot && bot->GetMapId() == encounterposition::mechanics::ZulAmanMapId;
         }
         else if (phase == PositionPhase::Mechanic)
         {
-            if (TickMaulgarTankHealerPosition(ai, m, result)) return result;
-            if (TickMaulgarMagePosition(ai, m, result)) return result;
+            if (maulgarmovement::TickTankHealerPosition(ai, result)) return result;
+            if (maulgarmovement::TickMagePosition(ai, result)) return result;
             result = ai::encounterposition::TickMechanic(ai);
             // Support permission must not run a second position executor after
             // the boss strategy has already moved or deliberately held ground.

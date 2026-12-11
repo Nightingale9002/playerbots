@@ -323,7 +323,6 @@ namespace ai
         Unit* ActiveEncounterFocusTarget(Player* bot);
         Unit* ActivePriorityTarget(Player* bot);
         bool ShouldWaitForTankContact(Player* bot, Unit* target);
-        Unit* CuratorFocusTarget(Player* bot);
         bool SkipEngine(uint32 guid);
 
 

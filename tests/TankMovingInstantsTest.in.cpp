@@ -139,7 +139,7 @@ struct Snapshot {Player* bot=nullptr;Unit* target=nullptr;bool casting=false,aoe
 BotMem* Mem(uint32){return &memory;}
 bool IsForbiddenRankOneHeal(uint32){return false;}
 bool CanStartDamageArea(Player*,SpellEntry const*,Unit*){return env::area;}
-bool CuratorBurstHeld(BotMem*,Snapshot&,char const*){return false;}
+bool EncounterBurstHeld(BotMem*,Snapshot&,char const*){return false;}
 bool MageAreaSafe(PlayerbotAI*,Player*,uint32,float,float,float,bool=true){return env::area;}
 void FaceForCombat(Player*,Unit*){++env::faces;}
 uint32 SpellId(PlayerbotAI*,Player*,BotMem*,char const* name,bool=true){auto i=ids.find(name);return i==ids.end()?0:i->second;}

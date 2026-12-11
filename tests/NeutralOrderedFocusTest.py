@@ -127,7 +127,7 @@ struct ServerFacade {
 } sServerFacade;
 namespace kaelthas { bool MayFocusPhoenix(Player*,Unit* target){return !target||target->focusAllowed;} }
 // This admission fixture has no Akilzon wave; real stage ordering has its own suite.
-namespace akilzon { int GauntletDamageOrder(Player*,Unit*){return 0;} }
+namespace akilzon { bool GauntletPermitsPull(Player*, Unit*){return false;} int GauntletDamageOrder(Player*,Unit*){return 0;} }
 namespace partypos { bool EngagedByParty(Player*,Unit* target){return target->partyEngaged;} }
 struct RtiTargetValue { static int GetRtiIndex(std::string const&){return 7;} };
 struct CanFreeMoveValue { static bool CanFreeAttack(PlayerbotAI*,Unit* target){return target->freeAttack;} };
@@ -160,7 +160,8 @@ bool IsEngagedHostile(Unit* target){return target->combat;}
 struct AttackAction { static bool WaitingForTankThreat(PlayerbotAI*,Player*,Unit* target){return target->threatHold;} };
 std::vector<Unit*> world;
 struct FocusMemory { void Clear(){} };
-struct BotMem { std::set<ObjectGuid> priorityPreempted; FocusMemory priorityFocus; };
+struct GuidMemory {void Clear(){}};
+struct BotMem { GuidMemory lastPreempt; unsigned lastPreemptAt=0; std::set<ObjectGuid> priorityPreempted; FocusMemory priorityFocus; };
 bool PreemptCombatGate(Player* bot,BotMem* m){
     // ACTUAL_COMBAT_GATE
     return true;

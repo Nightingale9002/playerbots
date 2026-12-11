@@ -17,8 +17,8 @@ def main():
     out=args.output_dir or Path(tempfile.mkdtemp(prefix='maulgar-hazard-contract-'))
     out.mkdir(parents=True,exist_ok=True)
     sources={
-        'COMBAT_HAZARDS':block((root/'playerbot/MaulgarMovement.h').read_text(encoding='utf-8-sig'),
-                               '    inline std::vector<Hazard> CombatHazards('),
+        'COMBAT_HAZARDS':block((root/'playerbot/encounters/maulgar/maulgar.cpp').read_text(encoding='utf-8-sig'),
+                               'std::vector<Hazard> CombatHazards('),
         'DODGE_ROLES':block((root/'playerbot/strategy/values/HazardsValue.cpp').read_text(encoding='utf-8-sig'),
                            '    uint8 EffectiveDodgeRoles('),
     }

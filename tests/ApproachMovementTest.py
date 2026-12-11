@@ -140,7 +140,7 @@ struct PossibleAttackTargetsValue {
 };
 namespace encountertactics {bool IgnoresThreat(Unit* unit){return unit&&unit->ignoreThreat;}}
 namespace curatorburst {bool IsCuratorBoss(int){return false;}}
-namespace bossburst {bool CuratorBurnPhase(Player*,Unit*){return false;}}
+namespace curator {bool BurnPhase(Player*,Unit*){return false;}}
 namespace targetpolicy {bool IgnoresThreat(int){return false;}}
 namespace creaturecombat {
 struct ThreatRule {bool Enabled()const{return false;}};
