@@ -25,6 +25,10 @@ def main():
     parser.add_argument('--negative-control', action='store_true', help='Disable the optional player packet dispatch.')
     parser.add_argument('--stop-negative-control', action='store_true', help='Restore the stale server position at ordinary stops.')
     parser.add_argument('--facing-negative-control', action='store_true', help='Allow facing-only requests to replace active bot routes.')
+    parser.add_argument('--follow-negative-control', action='store_true', help='Reintroduce the 1.5-yard endpoint continuity gate.')
+    parser.add_argument('--speed-negative-control', action='store_true', help='Keep caller velocity for player direction packets.')
+    parser.add_argument('--ground-heartbeat-negative-control', action='store_true',
+                        help='Restore the floor correction heartbeat that bypasses player synchronization.')
     args = parser.parse_args()
     root = args.source_root.resolve()
     output = args.output_dir or Path(tempfile.mkdtemp(prefix='tank-strafe-'))
@@ -41,7 +45,26 @@ def main():
     definitions = '\n\n'.join(extract(unit, marker) for marker in [
         'void MovementInfo::Write(', 'void Unit::UpdateSplineMovement(',
         'void Unit::DisableSpline(', 'void Unit::EndSpline(', 'void Unit::SetFacingTo(float ori)'])
+    # Keep world relocation lightweight, but execute the actual ground admission
+    # expression and dispatch branch reached by UpdateSplineMovement/follow polls.
+    position = extract(unit, 'void Unit::UpdateSplinePosition(')
+    ground_admission = position[position.index('    bool const settledGroundBot ='):
+                                position.index('    m_lastMoveTime =')]
+    ground_dispatch = extract(position, '    if (settledGroundBot')
+    if args.ground_heartbeat_negative_control:
+        ground_dispatch = ground_dispatch.replace(
+            'if (settledGroundBot && !movespline->UsesPlayerMovement())', 'if (settledGroundBot)', 1)
+    definitions += ('\nvoid Unit::UpdateSplinePosition() {\n'
+                    '    auto p = spline.ComputePosition();\n'
+                    '    if (transport) p.x += transport->offsetX;\n'
+                    '    Position pos(p.x,p.y,p.z,p.orientation);\n'
+                    '    bool const relocateOnly = false;\n'
+                    + ground_admission +
+                    '    SetPosition(pos.x,pos.y,pos.z,pos.o);\n'
+                    '    if (!player) m_movementInfo.ChangePosition(pos.x,pos.y,pos.z,pos.o);\n'
+                    + ground_dispatch + '\n}\n')
     definitions += '\nnamespace Movement {\n' + '\n'.join(extract(init, marker) for marker in [
+        'MovementFlags MoveSplineInit::PlayerMovementDirection(',
         'void MoveSplineInit::SendPlayerMovement(', 'void MoveSplineInit::Stop(']) + '\n}\n'
     if args.stop_negative_control:
         definitions = definitions.replace('bool const serverDriven = IsServerDrivenMover(unit);',
@@ -53,11 +76,17 @@ def main():
         definitions = definitions.replace(extract(init, '        if (serverDriven)\n'), '')
     # Keep the actual movement flag and wire-dispatch sections. Terrain admission
     # remains covered by the existing collision tests and the complete core build.
-    flags = init[init.index('        uint32 moveFlags ='):init.index('        if (args.velocity == 0.f)')]
-    tail = init[init.index('        args.splineId = splineCounter++;'):init.index('    void MoveSplineInit::Stop(')]
+    flags = init[init.index('        uint32 moveFlags ='):init.index('        if (!args.Validate(&unit))')]
+    velocity_marker = '        if (args.playerMovement)\n        {\n            // Observers extrapolate'
+    tail = init[init.index(velocity_marker):init.index('    void MoveSplineInit::Stop(')]
+    if args.follow_negative_control:
+        tail = tail.replace('&& !move_spline.Finalized();',
+                            '&& !move_spline.Finalized()\n'
+                            '            && (move_spline.FinalDestination()-args.path.back()).squaredLength()<=2.25f;', 1)
+    if args.speed_negative_control:
+        tail = tail.replace(extract(init, velocity_marker), '')
     guard = extract(init, '        if (args.playerMovement &&')
     facing_guard = extract(init, '        if (facingOnly && unit.IsPlayer()')
-    automatic_velocity = extract(init, '        if (args.velocity == 0.f)')
     if args.facing_negative_control:
         facing_guard = ''
     if args.negative_control:
@@ -78,7 +107,7 @@ def main():
               '    Vector3 realPosition(unit.GetPositionX(),unit.GetPositionY(),unit.GetPositionZ());\n'
               '    if (unit.GetTransport()) unit.GetTransport()->CalculatePassengerOffset(realPosition.x,realPosition.y,realPosition.z,nullptr);\n'
               '    args.path[0] = unit.movespline->Finalized() ? realPosition : Vector3(unit.movespline->ComputePosition());\n'
-              + guard + flags + automatic_velocity + tail)
+              + guard + flags + tail)
     fixture = Path(__file__).with_name('TankStrafeProtocol.in.cpp').read_text(encoding='utf-8')
     generated = fixture.replace('// INSERT_OPCODES', enum_ops).replace('// INSERT_DECLARATIONS', declarations)
     collision_source = read('src/game/Movement/MovementCollision.h')

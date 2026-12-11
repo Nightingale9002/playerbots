@@ -71,6 +71,8 @@ public:
     MotionMaster i_motionMaster;
     uint32 m_lastMoveTime = 0;
     bool player = true, controlled = false;
+    bool groundSettle = false;
+    float groundFloor = -12.428153f;
     GenericTransport* transport = nullptr;
     std::vector<WorldPacket> packets;
     Map map;
@@ -94,14 +96,8 @@ public:
     std::string GetGuidStr() const { return "fixture"; }
     float GetSpeed(UnitMoveType type) const { return type == MOVE_RUN_BACK ? 4.5f : 7.f; }
     void SetPosition(float x, float y, float z, float orientation) { pos = Position(x,y,z,orientation); }
-    // World relocation is a test double; interpolation and facing are production MoveSpline.
-    void UpdateSplinePosition()
-    {
-        auto p = spline.ComputePosition();
-        if (transport) p.x += transport->offsetX;
-        SetPosition(p.x,p.y,p.z,p.orientation);
-        if (!player) m_movementInfo.ChangePosition(p.x,p.y,p.z,p.orientation);
-    }
+    // World relocation is a test double; ground correction/dispatch is extracted production code.
+    void UpdateSplinePosition();
     void SendMessageToAllWhoSeeMeMove(WorldPacket const& packet, ObjectGuid) { packets.push_back(packet); }
     void SendHeartBeat() { WorldPacket p(MSG_MOVE_HEARTBEAT); p << GetPackGUID() << m_movementInfo; packets.push_back(p); }
     void UpdateSplineMovement(uint32 diff);
@@ -126,9 +122,14 @@ namespace Movement
     // Production bot-movement diagnostic callback (wired out in this fixture).
     void BotMoveTrace(Unit&, char const*, char const*, uint32, uint32, uint32, unsigned long,
         float, float, float, float, float, float) {}
-    bool GroundBotMaySettle(Unit const&) { return false; }
+    bool GroundBotMaySettle(Unit const& unit) { return unit.groundSettle; }
     bool GroundBotFloorZ(Unit const&,float,float,float,float,float&) { return false; }
-    bool GroundBotRaisedFloorZ(Unit const&,float,float,float,float&) { return false; }
+    bool GroundBotRaisedFloorZ(Unit const& unit,float,float,float z,float& floor)
+    {
+        if (!unit.groundSettle || unit.groundFloor <= z) return false;
+        floor = unit.groundFloor;
+        return true;
+    }
     bool GroundBotStopZ(Unit const&,float,float,float&) { return false; }
     bool ChecksMovementCollision(Unit const&) { return true; }
     float MovementSegmentFraction(Unit const&, Vector3 const& from, Vector3 const& to, bool = false)
@@ -155,6 +156,7 @@ namespace Movement
         int32 Launch() { return LaunchWire(); }
         void SetFacing(float angle) { args.facing.angle=angle; args.flags.EnableFacingAngle(); }
         static void SendPlayerMovement(Unit& unit, bool stop = false, bool sendHeartbeat = true);
+        static MovementFlags PlayerMovementDirection(Vector3 const& from, Vector3 const& to, float facing);
     };
     // INSERT_COLLISION
 }
@@ -303,6 +305,77 @@ int main()
         && replannedHeartbeat.y>2.4f && near(replannedHeartbeat.y,replanned.movespline->ComputePosition().y),
         "route replacement preserves the 500 ms correction deadline");
 
+    Player following;
+    launch(following,{{0,0,0},{10,0,0}},0,true,7);
+    for (unsigned poll=1;poll<=6;++poll)
+    {
+        tick(following,400);
+        size_t const beforeRepath=following.packets.size();
+        check(launch(following,{{0,0,0},{10+2.8f*poll,0,0}},0,true,7),
+            "moving leader extends the follow route by 2.8 yards");
+        check(following.packets.size()==beforeRepath,
+            "moving follow endpoint does not interrupt or restart the client animation");
+    }
+    unsigned followStops=0,followStarts=0;
+    for (auto const& packet:following.packets)
+    {
+        followStops+=packet.opcode==MSG_MOVE_STOP;
+        followStarts+=packet.opcode==MSG_MOVE_START_FORWARD;
+    }
+    std::cout << "follow starts=" << followStarts << " stops=" << followStops
+        << " distance=" << following.movespline->ComputePosition().x << '\n';
+    check(followStops==0 && followStarts==1 && std::fabs(following.movespline->ComputePosition().x-16.8f)<0.02f,
+        "six follow polls retain one forward start and continuous advertised run speed");
+
+    // Simulate the navmesh/floor mismatch from the outdoor packet capture. Follow
+    // polls relocate every 100 ms, before the player protocol's 500 ms deadline.
+    float const navZ=-12.7454f;
+    Player grounded;
+    grounded.groundSettle=true;
+    grounded.SetPosition(0,0,navZ,0);
+    check(launch(grounded,{{0,0,navZ},{-20,0,navZ}},0), "ground-corrected backward route launches");
+    size_t const groundStartPackets=grounded.packets.size();
+    uint32 const groundStartTime=grounded.m_movementInfo.stime;
+    for (unsigned poll=0;poll<4;++poll)
+    {
+        tick(grounded,100);
+        grounded.UpdateSplinePosition();
+    }
+    check(grounded.packets.size()==groundStartPackets && near(grounded.GetPositionZ(),grounded.groundFloor)
+        && near(grounded.movespline->ComputePosition().z,navZ),
+        "player ground correction keeps the floor position without bypass heartbeats before deadline");
+    tick(grounded,100);
+    auto groundHeartbeat=decode(grounded.packets.back());
+    check(grounded.packets.size()==groundStartPackets+1 && groundHeartbeat.opcode==MSG_MOVE_HEARTBEAT
+        && groundHeartbeat.flags==MOVEFLAG_BACKWARD && near(groundHeartbeat.x,-2.25f)
+        && near(groundHeartbeat.z,grounded.groundFloor) && groundHeartbeat.time==World::now
+        && groundHeartbeat.time>groundStartTime,
+        "deadline heartbeat publishes corrected floor Z and a new timestamp through player dispatch");
+    grounded.UpdateSplinePosition();
+    check(grounded.packets.size()==groundStartPackets+1,
+        "player floor relocation after deadline does not append a stale-timestamp heartbeat");
+    for (unsigned poll=0;poll<5;++poll)
+    {
+        tick(grounded,100);
+        grounded.UpdateSplinePosition();
+    }
+    auto nextGroundHeartbeat=decode(grounded.packets.back());
+    check(grounded.packets.size()==groundStartPackets+2 && nextGroundHeartbeat.opcode==MSG_MOVE_HEARTBEAT
+        && nextGroundHeartbeat.time-groundHeartbeat.time==500 && near(nextGroundHeartbeat.z,grounded.groundFloor),
+        "repeated floor corrections preserve one fresh heartbeat per player sync deadline");
+
+    Player nativeGround;
+    nativeGround.groundSettle=true;
+    nativeGround.SetPosition(0,0,navZ,0);
+    check(launch(nativeGround,{{0,0,navZ},{-20,0,navZ}},0,false,4.5f), "native ground-corrected route launches");
+    tick(nativeGround,100);
+    size_t const nativeBeforeCorrection=nativeGround.packets.size();
+    nativeGround.UpdateSplinePosition();
+    auto nativeGroundHeartbeat=decode(nativeGround.packets.back());
+    check(!nativeGround.movespline->UsesPlayerMovement() && nativeGround.packets.size()==nativeBeforeCorrection+1
+        && nativeGroundHeartbeat.opcode==MSG_MOVE_HEARTBEAT && near(nativeGroundHeartbeat.z,nativeGround.groundFloor),
+        "native spline keeps its existing floor-correction heartbeat");
+
     Player replannedTurn;
     launch(replannedTurn,{{0,0,0},{0,5,0}},0);
     tick(replannedTurn,300);
@@ -317,16 +390,18 @@ int main()
     tick(right,100);
     Movement::MoveSplineInit explicitStop(right); explicitStop.Stop();
     auto stopped=decode(right.packets.back());
-    check(stopped.opcode==MSG_MOVE_STOP && !stopped.flags && near(stopped.y,-0.5f) && near(stopped.o,0), "explicit stop clears strafe at actual position");
+    check(stopped.opcode==MSG_MOVE_STOP && !stopped.flags && near(stopped.y,-0.7f) && near(stopped.o,0), "explicit stop clears strafe at actual position");
     check(right.movespline->Finalized() && !right.movespline->UsesPlayerMovement(), "explicit stop resets spline protocol mode");
 
     Player backward;
     launch(backward,{{0,0,0},{-5,0,0}},0);
     auto back=decode(backward.packets.back());
     check(back.opcode==MSG_MOVE_START_BACKWARD && back.flags==MOVEFLAG_BACKWARD, "backpedal broadcasts backward without forward");
+    check(near(backward.movespline->Speed(),backward.GetSpeed(MOVE_RUN_BACK)),
+        "backward animation and server spline use the same advertised backward speed");
     tick(backward,200); backward.DisableSpline();
     auto interrupted=decode(backward.packets.back());
-    check(interrupted.opcode==MSG_MOVE_STOP && !interrupted.flags && near(interrupted.x,-1), "DisableSpline interruption stops current client position");
+    check(interrupted.opcode==MSG_MOVE_STOP && !interrupted.flags && near(interrupted.x,-0.9f), "DisableSpline interruption stops current client position");
     check(!backward.movespline->UsesPlayerMovement(), "DisableSpline clears protocol mode");
 
     Player corner;
