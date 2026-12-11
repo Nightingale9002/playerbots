@@ -19,6 +19,7 @@ def validate_loadout(row, data):
     phase, cls, tab, name = row["phase"], row["cls"], row["tab"], row["spec"]
     key = f"P{phase}/{cls}/{tab}/{name}"
     gear = {int(s): e for s, e in row["items"].items()}
+    gs_first = row.get('policy') == 'recovered_gs_first'
     if set(gear) != set(range(19)):
         return [key + ": incomplete 19-slot definition"]
     if row["role"] == "preserved":
@@ -40,6 +41,10 @@ def validate_loadout(row, data):
                 errors.append(key + f": preserved slot {slot} fails source/cap/loader check ({entry})")
         elif not data.legal(item, cls, name, slot, CAPS[phase]):
             errors.append(key + f": illegal/source-less/over-cap slot {slot} ({entry})")
+        if gs_first and item:
+            from fixed_gear_gs_policy import weapon_suits_role
+            if not weapon_suits_role(item, data.item_stats(item, name, slot), name, slot):
+                errors.append(key + f': physical role has caster-only weapon in slot {slot} ({entry})')
     main = data.items.get(gear.get(15))
     if main and (main["InventoryType"] == 17) != (gear[16] == 0):
         errors.append(key + ": invalid twohand/offhand pairing")
@@ -57,6 +62,9 @@ def validate_loadout(row, data):
     if row["role"] == "preserved":
         return errors
     pins, requirements, forbidden = prescribed(name, phase)
+    if gs_first:
+        from fixed_gear_gs_policy import requirements as recovered_requirements, hard_floors, gear_score
+        pins, requirements, forbidden = recovered_requirements(name, phase)
     for slot, entry in pins.items():
         if gear[slot] != entry:
             errors.append(key + f": prescribed slot {slot} must be {entry}, got {gear[slot]}")
@@ -71,7 +79,7 @@ def validate_loadout(row, data):
         if sid in forbidden or name in ("arms", "fury") and sid == 672 and count == 4:
             errors.append(key + f": forbidden set {sid}/{count}")
     for sid, count in requirements.items():
-        if sets[sid] != count:
+        if sets[sid] < count if gs_first else sets[sid] != count:
             errors.append(key + f": required set {sid}={count}, got {sets[sid]}")
     totals = Counter()
     for slot, entry in gear.items():
@@ -81,7 +89,31 @@ def validate_loadout(row, data):
         for threshold, spell in data.sets[sid]["bonuses"]:
             if threshold <= count:
                 totals.update(data.spell_stats(spell, name))
-    if row["role"] == "tank":
+    if gs_first:
+        for field, floor in hard_floors(name, row['talents'], phase).items():
+            if totals[field] < floor:
+                errors.append(key + f': hard {field} {totals[field]} < {floor}')
+        if name == 'bear':
+            if totals['defrtng'] < 156 and totals['resirtng'] < 102:
+                errors.append(key + ': bear needs defense >=156 OR resilience >=102')
+            armor = totals['armor'] * 5.5 + totals['armor_flat'] + 2.96 * (75 + totals['agi'])
+            if armor + .001 < row['estimated_bear_armor_floor']:
+                errors.append(key + ': bear armor below proved historical floor')
+        units = sum(gear_score(data.items.get(e), cls, s) for s, e in gear.items())
+        stages = {s['objective']: s['optimum'] for s in row.get('stages', ())}
+        from decimal import Decimal, ROUND_CEILING
+        maximum = stages.get('max_base_gs_units', 0)
+        loss = row.get('gs_loss_pct', 0)
+        minimum = int((Decimal(maximum) * (100 - Decimal(str(loss))) / 100).to_integral_value(rounding=ROUND_CEILING))
+        if not 0 <= loss <= 100 or not minimum <= units <= maximum or units != row.get('base_gs_units'):
+            errors.append(key + ': GS differs from the proved optimum or permitted tradeoff')
+        if loss and (row.get('minimum_base_gs_units') != minimum or stages.get('max_GS_at_locked_EP') != units):
+            errors.append(key + ': GS tradeoff receipt differs from the independently checked bound')
+        excess = sum(max(0, totals[field] - threshold) for field, (threshold, after) in row['curves'].items()
+                     if not after and field in ('hitrtng', 'spellhitrtng', 'exprtng'))
+        if excess != stages.get('min_zero_value_excess', 0):
+            errors.append(key + ': zero-value excess differs from the locked minimum')
+    elif row["role"] == "tank":
         need = 5.6 - row["talents"].get("crit_reduction_pct", 0) if name == "bear" else 5.6
         reduction = totals["defrtng"] / 59.25 + totals["resirtng"] / 39.42
         if reduction + 1e-7 < need:
@@ -93,7 +125,11 @@ def validate_loadout(row, data):
             errors.append(key + f": reported {field} does not equal independently summed equipment/set effects")
     spec = next(s for s in SPECS if s[:2] == (cls, tab))
     talents = talent_profile(data.snapshot, cls, spec[5], name)
-    if row["curves"] != {k: list(v) for k, v in curves_for(name, talents).items()} and row["curves"] != curves_for(name, talents):
+    expected_curves = curves_for(name, talents)
+    if gs_first:
+        from fixed_gear_gs_policy import scoring
+        _, expected_curves, _ = scoring(data.snapshot, name, spec[3], talents)
+    if row["curves"] != {k: list(v) for k, v in expected_curves.items()} and row["curves"] != expected_curves:
         errors.append(key + ": hit/expertise curves do not match bound talent configuration")
     if row["solver"]["status"] != 0 or row["solver"]["gap"] > .0001 + 1e-8:
         errors.append(key + ": solver did not meet declared optimality tolerance")
@@ -140,6 +176,8 @@ def main():
                           ("optimizer_sha256", "fixed_gear_optimizer.py")):
         if payload.get(key) != digest(Path(__file__).with_name(filename)):
             errors.append("Generation source hash mismatch: " + filename)
+    if payload.get('policy') == 'recovered_gs_first' and payload.get('gs_policy_sha256') != digest(Path(__file__).with_name('fixed_gear_gs_policy.py')):
+        errors.append('Generation source hash mismatch: fixed_gear_gs_policy.py')
     report = dict(ok=not errors, loadouts=len(payload["plan"]), slots=sum(len(r["items"]) for r in payload["plan"]),
                   errors=errors, input_sha256=digest(args.input), plan_sha256=digest(args.plan),
                   validation="offline result checks only; no database application or in-game equip/combat test")

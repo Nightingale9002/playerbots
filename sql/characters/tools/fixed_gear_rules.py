@@ -216,7 +216,8 @@ def curves_for(name, talents):
         curves["hitrtng"] = (max(0, math.ceil((9 - melee_bonus) * 15.7692)),
                              .86 if name == "fury" else .5 if name in ("combat", "assassination", "subtlety", "enhance") else 0)
         if name not in ("bm", "marks", "surv"):
-            curves["exprtng"] = (max(0, math.ceil((26 - expertise) * 3.9423)), 0)
+            dodge_points = talents.get('enemy_dodge_reduction_pct', 0) * 4
+            curves["exprtng"] = (max(0, math.ceil((26 - expertise - dodge_points) * 3.9423)), 0)
     if name in CASTERS or name in ("protpal", "enhance"):
         # Exact ratio avoids rounded 12.6154 turning a 13% budget of 164 into 165.
         curves["spellhitrtng"] = (max(0, math.ceil(Fraction(164, 13) * (16 - spell_bonus))), 0)

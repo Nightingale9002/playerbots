@@ -67,7 +67,7 @@ def talent_profile(snapshot, cls, premade, name):
     link = links.get(key, "")
     result = dict(premade=premade, path=key[1] if key else None, link=link,
                   melee_hit_pct=0, spell_hit_pct=0, expertise_points=0,
-                  crit_reduction_pct=0, spells=[])
+                  crit_reduction_pct=0, enemy_dodge_reduction_pct=0, spells=[])
     if not link:
         result["warning"] = "No matching level-70 template: conservative zero talent hit/expertise credit"
         return result
@@ -88,7 +88,7 @@ def talent_profile(snapshot, cls, premade, name):
                 raise ValueError(f"Missing talent spell {sid}")
             spell_name = spell["SpellName"]
             result["spells"].append(dict(id=sid, name=spell_name, rank=int(rank)))
-            if spell_name == "Precision" or spell_name == "Nature's Guidance":
+            if spell_name in ("Precision", "Nature's Guidance", "Surefooted"):
                 for effect in (1, 2, 3):
                     aura, amount = spell[f"EffectApplyAuraName{effect}"], spell[f"EffectBasePoints{effect}"] + 1
                     if aura == 54:
@@ -107,6 +107,9 @@ def talent_profile(snapshot, cls, premade, name):
             if spell_name in ("Weapon Expertise", "Combat Expertise", "Defiance"):
                 result["expertise_points"] += sum(spell[f"EffectBasePoints{i}"] + 1 for i in (1, 2, 3)
                                                    if spell[f"EffectApplyAuraName{i}"] == 240)
+            if spell_name == 'Weapon Mastery':
+                result['enemy_dodge_reduction_pct'] += sum(-(spell[f'EffectBasePoints{i}'] + 1)
+                    for i in (1, 2, 3) if spell[f'EffectApplyAuraName{i}'] == 248 and spell[f'EffectMiscValue{i}'] == 2)
             if name == "bear" and spell_name == "Survival of the Fittest":
                 result["crit_reduction_pct"] += sum(-(spell[f"EffectBasePoints{i}"] + 1) for i in (1, 2, 3)
                                                       if spell[f"EffectApplyAuraName{i}"] == 187)
@@ -183,6 +186,8 @@ class GearData:
             if name == "assassination" and sub != 15:
                 return False
             if name in ("feral", "bear") and inv != 17:
+                return False
+            if name == 'bear' and item['Armor'] <= 0:
                 return False
             stats = self.item_stats(item, name, slot)
             if name == "protpal" and stats.get("splpwr", 0) <= 0:
@@ -310,7 +315,7 @@ class Model:
         self.rows.append({i: value for i, value in values.items() if value})
         self.lows.append(low); self.highs.append(high)
 
-    def solve(self, seconds):
+    def solve(self, seconds, gap=.0001):
         rows, cols, values = [], [], []
         for r, coefficients in enumerate(self.rows):
             for c, value in coefficients.items():
@@ -319,21 +324,56 @@ class Model:
         return milp(-np.array(self.objective), integrality=self.integer,
                     bounds=Bounds(self.lower, self.upper),
                     constraints=LinearConstraint(matrix, self.lows, self.highs),
-                    options={"time_limit": seconds, "mip_rel_gap": .0001, "presolve": True})
+                    options={"time_limit": seconds, "mip_rel_gap": gap, "presolve": True})
 
 
-def solve_loadout(data, spec, phase, seconds=45):
+def lock_optimum(model, objective, seconds, label, integral=False):
+    """Solve one lexicographic objective and constrain every later solve to it."""
+    model.objective = [objective.get(i, 0) for i in range(len(model.upper))]
+    result = model.solve(seconds, gap=0)
+    if result.status != 0 or result.x is None:
+        raise RuntimeError(f"{label}: optimum not proved: status={result.status}: {result.message}")
+    value = sum(coef * result.x[i] for i, coef in objective.items())
+    if integral:
+        value = int(round(value))
+        model.add(objective, value, value)
+    else:
+        model.add(objective, value - 1e-6, value + 1e-6)
+    return result, value
+
+
+def gs_window(model, objective, seconds, label, loss_pct=0):
+    """Prove maximum GS, then permit an explicitly bounded EP tradeoff."""
+    if not 0 <= loss_pct <= 100:
+        raise ValueError('GS loss percentage must be between 0 and 100')
+    model.objective = [objective.get(i, 0) for i in range(len(model.upper))]
+    result = model.solve(seconds, gap=0)
+    if result.status != 0 or result.x is None:
+        raise RuntimeError(f'{label}: maximum GS not proved: {result.message}')
+    maximum = int(round(sum(coef * result.x[i] for i, coef in objective.items())))
+    from decimal import Decimal, ROUND_CEILING
+    minimum = int((Decimal(maximum) * (100 - Decimal(str(loss_pct))) / 100).to_integral_value(rounding=ROUND_CEILING))
+    model.add(objective, minimum, maximum)
+    return maximum, minimum
+
+
+def solve_loadout(data, spec, phase, seconds=45, gs_first=False, gs_loss_pct=0):
     cls, tab, name, wid, role, premade = spec
     cap = CAPS[phase]
     pins, required_sets, forbidden_sets = prescribed(name, phase)
     talents = talent_profile(data.snapshot, cls, premade, name)
     weights, curves = weights_for(name, phase), curves_for(name, talents)
+    weight_provenance = {}
+    if gs_first:
+        from fixed_gear_gs_policy import requirements, scoring, hard_floors, gear_score, weapon_suits_role
+        pins, required_sets, forbidden_sets = requirements(name, phase)
+        weights, curves, weight_provenance = scoring(data.snapshot, name, wid, talents)
     weights["armor_flat"] = weights.get("armor", 0) / (5.5 if name == "bear" else 1)
     # Feral AP is normalized to atkpwr by item_stats().
     weights.pop("feratkpwr", None)
     model = Model()
     options, byslot, byset, byentry, byfamily = {}, defaultdict(list), defaultdict(list), defaultdict(list), defaultdict(list)
-    stats_by_var = {}
+    stats_by_var, gs_objective = {}, {}
     for slot in range(19):
         if slot in (3, 18):
             candidates = [0]
@@ -343,6 +383,10 @@ def solve_loadout(data, spec, phase, seconds=45):
             candidates = [e for e, item in data.items.items() if data.legal(item, cls, name, slot, cap)]
         if slot in pins:
             candidates = [e for e in candidates if e == pins[slot]]
+        if gs_first:
+            candidates = [e for e in candidates if not e or 2 <= data.items[e]['Quality'] <= 4]
+            candidates = [e for e in candidates if not e or weapon_suits_role(
+                data.items[e], data.item_stats(data.items[e], name, slot), name, slot)]
         if not candidates:
             raise ValueError(f"{phase}/{name} slot {slot}: no legal source-backed candidate, pin={pins.get(slot)}")
         # No arbitrary top-N pruning: hard set/unique/threshold combinations stay available.
@@ -353,9 +397,12 @@ def solve_loadout(data, spec, phase, seconds=45):
             for field, (_, after) in curves.items():
                 score += stats.get(field, 0) * after
             # Stable tie-break only; never offsets an EP difference of practical size.
-            score += (1e-8 / (entry + 1)) if entry else 0
+            if not gs_first:
+                score += (1e-8 / (entry + 1)) if entry else 0
             i = model.variable(score=score)
             options[i] = (slot, entry); stats_by_var[i] = stats; byslot[slot].append(i)
+            if gs_first:
+                gs_objective[i] = gear_score(item, cls, slot)
             if item:
                 byentry[entry].append(i)
                 if item["ItemSet"]:
@@ -400,7 +447,10 @@ def solve_loadout(data, spec, phase, seconds=45):
             count = required_sets[sid]
             if count not in count_vars:
                 raise ValueError(f"{phase}/{name}: ItemSet {sid} has no requested {count}-piece threshold")
-            model.add({count_vars[count]: 1}, 1, 1)
+            if gs_first:
+                model.add({i: 1 for n, i in count_vars.items() if n >= count}, 1, 1)
+            else:
+                model.add({count_vars[count]: 1}, 1, 1)
         set_vars[sid] = count_vars
     if set(required_sets) - set(byset):
         raise ValueError(f"{phase}/{name}: required sets have no candidates: {set(required_sets)-set(byset)}")
@@ -409,7 +459,35 @@ def solve_loadout(data, spec, phase, seconds=45):
             continue
         b = model.variable(score=weights[field] - after, upper=cap_value, integer=0)
         model.add({**{i: -stats.get(field, 0) for i, stats in stats_by_var.items() if stats.get(field, 0)}, b: 1}, high=0)
-    if role == "tank":
+    floors = hard_floors(name, talents, phase) if gs_first else {}
+    armor_floor = None
+    if gs_first:
+        for field, floor in floors.items():
+            model.add({i: stats.get(field, 0) for i, stats in stats_by_var.items()}, floor, np.inf)
+        if name == 'bear':
+            # Keep the recovered OR rule, not the rejected combined-only model.
+            defense = {i: stats.get('defrtng', 0) for i, stats in stats_by_var.items()}
+            resilience = {i: stats.get('resirtng', 0) for i, stats in stats_by_var.items()}
+            branch = model.variable()
+            model.add({**defense, branch: -156}, 0, np.inf)
+            model.add({**resilience, branch: 102}, 102, np.inf)
+            need = 5.6 - talents.get('crit_reduction_pct', 0)
+            model.add({i: stats.get('defrtng', 0) / 59.25 + stats.get('resirtng', 0) / 39.42
+                       for i, stats in stats_by_var.items()}, need, np.inf)
+            armor = {i: 5.5 * stats.get('armor', 0) + stats.get('armor_flat', 0) + 2.96 * stats.get('agi', 0)
+                     for i, stats in stats_by_var.items()}
+            armor_floor = 27500 - 2.96 * 75
+            if phase == 0:
+                # Original rule proves the attainable starter armor first.
+                saved_ep = list(model.objective)
+                model.objective = [armor.get(i, 0) for i in range(len(model.upper))]
+                attainable = model.solve(seconds, gap=0)
+                if attainable.status != 0 or attainable.x is None:
+                    raise RuntimeError(f'{phase}/{name}: cannot prove starter armor: {attainable.message}')
+                armor_floor = min(armor_floor, -attainable.fun)
+                model.objective = saved_ep
+            model.add(armor, armor_floor - 1e-4, np.inf)
+    elif role == "tank":
         # Combined reduction is valid: neither Defense-only nor Resilience-only is required.
         need = 5.6 - talents.get("crit_reduction_pct", 0) if name == "bear" else 5.6
         crit = {i: stats.get("defrtng", 0) / 59.25 + stats.get("resirtng", 0) / 39.42
@@ -417,7 +495,34 @@ def solve_loadout(data, spec, phase, seconds=45):
         model.add(crit, need, np.inf)
         model.add({i: stats.get("sta", 0) for i, stats in stats_by_var.items()}, 350 if phase == 0 else 418, np.inf)
     start = time.monotonic()
-    result = model.solve(seconds)
+    stages = []
+    if gs_first:
+        ep_objective = {i: value for i, value in enumerate(model.objective) if value}
+        # Zero-value excess has zero marginal EP, not an overriding objective:
+        # no tiny overcap reduction may displace valuable damage or survival.
+        excess_objective = {}
+        for field, (threshold, after) in curves.items():
+            if after or field not in ('hitrtng', 'spellhitrtng', 'exprtng'):
+                continue
+            excess = model.variable(upper=np.inf, integer=0)
+            model.add({**{i: stats.get(field, 0) for i, stats in stats_by_var.items()}, excess: -1}, high=threshold)
+            excess_objective[excess] = -1
+        best_gs, min_gs = gs_window(model, gs_objective, seconds, f'{phase}/{name} GS', gs_loss_pct)
+        stages.append(dict(objective='max_base_gs_units', optimum=best_gs))
+        result, ep = lock_optimum(model, ep_objective, seconds, f'{phase}/{name} EP')
+        stages.append(dict(objective='max_EP_at_locked_GS', optimum=round(ep, 6)))
+        if excess_objective:
+            _, excess = lock_optimum(model, excess_objective, seconds, f'{phase}/{name} excess', integral=True)
+            stages.append(dict(objective='min_zero_value_excess', optimum=-excess))
+        if gs_loss_pct:
+            _, final_gs = lock_optimum(model, gs_objective, seconds, f'{phase}/{name} GS after EP', integral=True)
+            stages.append(dict(objective='max_GS_at_locked_EP', optimum=final_gs))
+        unchanged = {i: 1 for i, (slot, entry) in options.items()
+                     if data.current.get((phase, cls, tab, slot)) == entry}
+        result, kept = lock_optimum(model, unchanged, seconds, f'{phase}/{name} keep original', integral=True)
+        stages.append(dict(objective='keep_original_at_locked_GS_and_EP', optimum=kept))
+    else:
+        result = model.solve(seconds)
     if result.status != 0 or result.x is None:
         raise RuntimeError(f"{phase}/{name}: hard constraints not solved optimally: status={result.status}: {result.message}")
     picks = {slot: entry for i, (slot, entry) in options.items() if result.x[i] > .5}
@@ -433,12 +538,19 @@ def solve_loadout(data, spec, phase, seconds=45):
             totals.get("armor_flat", 0) + 2.96 * (75 + totals.get("agi", 0)))
     else:
         totals["equipment_armor"] = totals.get("armor", 0) + totals.get("armor_flat", 0)
+    policy_info = dict(policy='recovered_gs_first', hard_floors=floors, stages=stages,
+                       gs_loss_pct=gs_loss_pct, minimum_base_gs_units=min_gs,
+                       weight_provenance=weight_provenance, required_sets_are_minimum=True,
+                       low_tank_hit_expertise_soft=role == 'tank' and phase <= 1,
+                       hit_requirement_source='user_20261211_actual_template_with_low_tank_survival_exception',
+                       estimated_bear_armor_floor=armor_floor + 2.96 * 75 if armor_floor is not None else None,
+                       base_gs_units=sum(gs_objective[i] for i in gs_objective if result.x[i] > .5)) if gs_first else {}
     return dict(phase=phase, cls=cls, tab=tab, spec=name, role=role, wid=wid,
                 cap=cap, items=picks, weights=weights, curves=curves, pins=pins,
                 required_sets=required_sets, forbidden_sets=sorted(forbidden_sets), sets=selected_sets,
-                talents=talents, totals=dict(totals), objective=round(-result.fun, 6),
+                talents=talents, totals=dict(totals), objective=round(ep if gs_first else -result.fun, 6),
                 solver=dict(status=result.status, gap=float(result.mip_gap), seconds=round(time.monotonic()-start, 3),
-                            variables=len(model.upper), candidates=len(options)))
+                            variables=len(model.upper), candidates=len(options)), **policy_info)
 
 
 def write_seed(rows, data, path):
@@ -466,7 +578,11 @@ def main():
     parser.add_argument("--only", help="Optional debug selection: name:phase (no publish SQL)")
     parser.add_argument("--talent-config", type=Path, help="Optional exported current PremadeSpecName/Link config")
     parser.add_argument("--baseline", type=Path, help="Current fixed-gear TSV; preserves its extra mage-tank set")
+    parser.add_argument('--gs-first', action='store_true', default=True, help='Recovered hard rules, then maximum GS, then EP (default); local comparison only')
+    parser.add_argument('--legacy-ep', action='store_true', help='Analyze the withdrawn EP objective only; never emits SQL')
+    parser.add_argument('--gs-loss-pct', type=float, default=0, help='Optional maximum GS loss from the proved feasible optimum before EP selection')
     args = parser.parse_args()
+    args.gs_first = not args.legacy_ep
     args.output_dir.mkdir(parents=True, exist_ok=True)
     snapshot = load_snapshot(args.input)
     if args.talent_config:
@@ -481,7 +597,7 @@ def main():
             if args.only and args.only != f"{spec[2]}:{phase}":
                 continue
             try:
-                row = solve_loadout(data, spec, phase, args.seconds)
+                row = solve_loadout(data, spec, phase, args.seconds, gs_first=args.gs_first, gs_loss_pct=args.gs_loss_pct)
                 plan.append(row)
                 print(f"OK P{phase} {spec[2]} candidates={row['solver']['candidates']} time={row['solver']['seconds']} score={row['objective']}", flush=True)
             except (ValueError, RuntimeError) as error:
@@ -498,20 +614,23 @@ def main():
                    talent_config_sha256=digest(args.talent_config) if args.talent_config else None,
                    baseline_sha256=digest(args.baseline) if args.baseline else None,
                    policy_sha256=digest(Path(__file__).with_name("fixed_gear_rules.py")),
+                   gs_policy_sha256=digest(Path(__file__).with_name('fixed_gear_gs_policy.py')) if args.gs_first else None,
+                   policy='recovered_gs_first' if args.gs_first else 'withdrawn_EP_analysis',
+                   gs_loss_pct=args.gs_loss_pct,
                    optimizer_sha256=digest(__file__), plan=plan, failures=failures,
-                   model_notes=["Directional EP; not a combat simulation or measured BiS",
+                   model_notes=["Hard rules, exact maximum base GS, EP, then avoidable zero-value excess at equal GS/EP; no combat simulation" if args.gs_first else "Withdrawn directional EP objective; analysis only",
                                 "Base items and passive equipment/set auras only; no proc/on-use uptime guesses",
                                 "No gems, enchants, external buffs, racial hit or raid debuffs",
-                                "Hit/expertise breakpoints derived from named level-70 template; not hard floors",
-                                "Tank immunity uses combined defense+resilience, plus 3% Survival of the Fittest for bear",
+                                "Actual-template hit hard floors; expertise remains a soft curve unless previously specified" if args.gs_first else "Hit/expertise are soft breakpoints",
+                                "Recovered plate defense 332 and bear defense 156 OR resilience 102; bear historic stamina/armor model" if args.gs_first else "Withdrawn mixed-immunity model",
                                 "Full candidate pool, exact 0/2/4 set counts, source-backed and deterministic items"],
                    source_info=data.source_info)
     (args.output_dir / "plan.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     used = {int(e) for r in plan for e in r["items"].values() if e}
     proofs = {str(e): dict(name=data.items[e]["name"], sources=data.sources[e]) for e in sorted(used)}
     (args.output_dir / "source_proofs.json").write_text(json.dumps(proofs, ensure_ascii=False, indent=2), encoding="utf-8")
-    if not args.only and not failures and len(plan) == 113:
-        write_seed(plan, data, args.output_dir / "ai_playerbot_fixed_gear_generated.sql")
+    # Reviewable local comparisons only. A new publication needs a separate,
+    # explicitly reviewed migration against the current original-cloud baseline.
     print(f"complete={len(plan)} failures={len(failures)}", flush=True)
     return bool(failures)
 
