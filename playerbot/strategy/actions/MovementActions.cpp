@@ -3021,6 +3021,8 @@ bool SetBehindTargetAction::Execute(Event& event)
     if (!target)
         return false;
 
+    // [2026-12-11 站长口径] 找背就按宠物那套：只算"目标背面的点"然后直接走，
+    //   **不做路径安全性/视线预筛**（不再因为命中点/遮挡而放弃绕背）。
     float angle = GetFollowAngle() / 3 + target->GetOrientation() + M_PI / 2.0f;
 
     float distance = bot->GetCombinedCombatReach(target, true) * 0.8f;
@@ -3028,29 +3030,10 @@ bool SetBehindTargetAction::Execute(Event& event)
         y = target->GetPositionY() + sin(target->GetOrientation()) * -1.0f * distance,
         z = target->GetPositionZ();
     bot->UpdateGroundPositionZ(x, y, z);
-
-    // prevent going into terrain
-    float ox, oy, oz;
-    target->GetPosition(ox, oy, oz);
-#ifdef MANGOSBOT_TWO
-    target->GetMap()->GetHitPosition(ox, oy, oz + bot->GetCollisionHeight(), x, y, z, bot->GetPhaseMask(), -0.5f);
-#else
-    target->GetMap()->GetHitPosition(ox, oy, oz + bot->GetCollisionHeight(), x, y, z, -0.5f);
-#endif
-
-    const bool isLos = target->IsWithinLOS(x, y, z + bot->GetCollisionHeight(), true);
-    bool moved = MoveTo(bot->GetMapId(), x, y, z);
-    if (!moved && !isLos)
-    {
-        distance = sPlayerbotAIConfig.contactDistance;
-        x = target->GetPositionX() + cos(angle) * distance;
-        y = target->GetPositionY() + sin(angle) * distance;
-        z = target->GetPositionZ();
-        bot->UpdateGroundPositionZ(x, y, z);
-        moved = MoveTo(bot->GetMapId(), x, y, z);
-    }
-
-    return moved;
+    (void)angle;
+    // [2026-12-11 站长口径] 找背也不查路径安全，但**落点必须安全**：背面点是危险区/站不住就不绕。
+    if (!partypos::SafeFromHazards(bot, x, y)) return false;
+    return MoveTo(bot->GetMapId(), x, y, z);
 }
 
 bool SetBehindTargetAction::isUseful()
@@ -3059,7 +3042,9 @@ bool SetBehindTargetAction::isUseful()
         return false;
 
     Unit* target = ai->GetUnit(AI_VALUE(ObjectGuid, "current target"));
-    if (target && !bot->IsFacingTargetsBack(target))
+    // [2026-12-11 站长口径] 目标正在打我时不需要绕背（会原地转圈），只有"目标不是我"才找背；
+    //   每 tick 都会复查，不在背后就重新找一次。
+    if (target && target->GetVictim() != bot && !bot->IsFacingTargetsBack(target))
     {
         // Don't move behind if the target is too far away
         const float distance = bot->GetDistance(target, false);

@@ -12,6 +12,7 @@
 #include "playerbot/SharedDamagePositioning.h"
 #include "playerbot/BotMovementPrimitives.h"
 #include "playerbot/BotHazardPath.h"
+#include "playerbot/EncounterCreatureSearch.h"
 // ---------------------------------------------------------------------------
 // [2026-11-19] 遭遇位置（encounter positioning）通用执行层。
 // 从 DpsFsm.cpp 抽出的两段位置代码：
@@ -1199,19 +1200,21 @@ namespace ai
                         state.slot.x, state.slot.y, state.slot.z, CenterDistance3d(bot, boss));
             }
 
+            // Resolve the party's active explosion band through the shared bounded
+            // query. Its working range covers either room and never scans the map.
+            inline Creature* ExplosionBandBoss(Player* bot)
+            {
+                if (!bot || !bot->IsAlive() || !bot->IsInWorld() || !bot->IsInCombat()
+                    || bot->GetMapId() != 532 || !bot->GetMap()) return nullptr;
+                Creature* aran = encountertactics::FindCreature(bot, 16524, 120.0f);
+                return aran ? aran : encountertactics::FindCreature(bot, 15690, 120.0f);
+            }
+
             inline void TickExplosionBand(PlayerbotAI* ai)
             {
                 Player* bot = ai ? ai->GetBot() : nullptr;
                 if (!bot || !bot->IsAlive() || !bot->IsInWorld() || bot->GetMapId() != 532) return;
-                Creature* boss = nullptr;
-                auto& store = bot->GetMap()->GetObjectsStore();
-                for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
-                {
-                    Creature* candidate = it->second;
-                    if (candidate && (candidate->GetEntry() == 16524 || candidate->GetEntry() == 15690) && candidate->IsAlive()
-                        && candidate->IsInCombat() && partypos::EngagedByParty(bot, candidate))
-                    { boss = candidate; break; }
-                }
+                Creature* boss = ExplosionBandBoss(bot);
                 uint32 const guid = bot->GetGUIDLow();
                 if (!boss)
                 {

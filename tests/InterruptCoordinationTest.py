@@ -136,7 +136,7 @@ production += '\nnamespace encountertactics {\n' + '\n'.join(block(read('playerb
     marker) for marker in ['    inline bool InterruptWindowOpen(', '    inline bool InterruptAllowed(']) + '\n}\n'
 target = read('playerbot/strategy/values/TargetValue.cpp')
 production += '\n' + '\n'.join(block(target, marker) for marker in [
-    '    static bool IsEnemyCastingCandidate(', '    static void ObservePriorityCastOf(',
+    '    static bool IsEnemyCastingCandidate(',
     'ObjectGuid EnemyCastingTargetValue::Calculate()'])
 admission = read('playerbot/TargetCastAdmission.h')
 classification = admission[admission.index('        bool hostile = false'):admission.index('        // Clear native phoenixes')]

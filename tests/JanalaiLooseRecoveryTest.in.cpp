@@ -209,13 +209,14 @@ namespace ThreatValue {
 }
 namespace partypos { enum { ROLE_MELEE = 1 }; int RoleOf(Player*, Unit*) { return 0; } }
 namespace ai::combatmovement {
-    struct BotState { uint32 threatHolds = 0, threatLogAt = 0; } state;
+    struct BotState { uint32 threatHolds = 0, threatLogAt = 0, threatGateTarget = 0;
+        bool threatGateHolding = false; } state;
     BotState& StateOf(Player*) { return state; }
     bool IsRouteBoss(uint32, uint32) { return false; }
     bool IsImmuneToTaunt(Creature*) { return false; }
 }
 struct Config {
-    uint32 waitForAttackThreatMeleePercent = 100, waitForAttackThreatPercent = 120,
+    uint32 waitForAttackThreatHoldPercent = 100, waitForAttackThreatResumePercent = 90,
            waitForAttackThreatLead = 500, waitForAttackThreatLeadBoss = 1500,
            waitForAttackThreatLeadImmune = 3000;
 } sPlayerbotAIConfig;

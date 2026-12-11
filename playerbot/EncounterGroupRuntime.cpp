@@ -121,6 +121,14 @@ namespace ai::encountergroup
         }
         void PublishReady(Player* scope,ReadyState const& state)
         {
+            // [2026-12-11 站长口径] 五人本不刷屏：职责分配/意外开怪只在**团队**里播报，
+            //   小队副本一律静默（服务器日志仍保留）。
+            if (!scope || !scope->GetGroup() || !scope->GetGroup()->IsRaidGroup())
+            {
+                sLog.outDetail("[ENCOUNTER-GROUP] publish suppressed in party scope=%s temporary=%d",
+                    scope && scope->GetName() ? scope->GetName() : "-", int(state.temporary));
+                return;
+            }
             auto const& plan=state.duties.plan;
             std::string const encounter=(state.single || state.gruul)?ActorName(scope,state.actors,plan.specs.front().encounterEntry):"莫加尔议会";
             RaidSay(scope,(state.temporary?"意外开怪：":"就位确认：")+encounter

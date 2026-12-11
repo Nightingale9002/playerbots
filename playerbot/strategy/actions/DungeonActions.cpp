@@ -296,14 +296,18 @@ bool MoveAwayFromHazard::Execute(Event& event)
             // Each destination must be safe. Rejected points advance to another angle.
             auto escape = [&](Unit* wallBoss)
             {
-                // Search near to far with the original 24 directions per ring.
+                // 候选点以**危险源为圆心**、`危险半径 + 阈值`为半径搜索，单圈 24 方向：
+                // 落点天然落在这个圆的阈外，再被别的圆盖住就换方向。一圈全被盖住就说
+                // 明整片火海没有缝隙——直接放弃，不往远处扩圈烧服务器算力。
+                constexpr float escapeThreshold = 1.5f;
+                constexpr uint8 escapeDirections = 24;
                 float const initialAngle = closestHazard->first.getAngleTo(origin);
-                for (float distance = 0.75f; distance <= maxEscapeDistance; distance += 0.75f)
-                for (uint8 i = 0; i < 24; ++i)
+                float const distance = hazard::Reach(closestHazard->info) + escapeThreshold;
+                for (uint8 i = 0; i < escapeDirections; ++i)
                 {
                     if (traceEscape) ++candidates;
-                    float const angle = initialAngle + float(i) * float(2 * M_PI / 24);
-                    WorldPosition point = origin + WorldPosition(0, distance * cos(angle), distance * sin(angle), 0.0f);
+                    float const angle = initialAngle + float(i) * float(2 * M_PI / escapeDirections);
+                    WorldPosition point = closestHazard->first + WorldPosition(0, distance * cos(angle), distance * sin(angle), 0.0f);
                     float ground;
                     bool const onFloor = partypos::TerrainOK(bot->GetMap(), origin.getZ(), point.getX(), point.getY(), ground);
                     if (onFloor) point.setZ(ground);

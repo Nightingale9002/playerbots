@@ -5,6 +5,7 @@
 #include "playerbot/strategy/FsmPullActions.h"
 #include "playerbot/KargathArena.h"
 #include "playerbot/encounters/kaelthas/kaelthas.h"
+#include "playerbot/encounters/illhoof/illhoof.h"
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/encounters/maulgar/maulgar.h"
@@ -385,6 +386,11 @@ namespace
         //   已经抢过的目标**不再抢** ⇒ 同一个目标不会因为引擎把 victim 换回去而每 tick 来回抖。
         //   脱战（`!bot->IsInCombat()`）时清空 ⇒ 下一场战斗重新开始记；一场副本里最多几十个 guid。
         std::set<ObjectGuid> priorityPreempted;
+        // [2026-12-11 效率修] 同一目标重复抢占的时间记账：实测单个 bot 一场副本里抢占 1000+ 次，
+        //   每次都要 `InterruptNonMeleeSpells()` + `StopMoving()` + 重建快照 ⇒ 施法频率掉到
+        //   8.6 次/分（正常 20~30）。2 秒内对**同一个**目标的重抢不再打断/停步，只把 victim 咬回来。
+        ObjectGuid lastPreempt;
+        uint32 lastPreemptAt = 0;
         uint32 prio5Preempts = 0;              // 累计抢占次数（只做诊断，不参与决策）
         uint32 prio5FailLogAt = 0;             // "抢不动"日志的 10 秒节流（WorldTimer 毫秒）
         time_t lastBehindTry = 0;              // 上一次尝试绕背的时间（别每 tick 都动）
@@ -517,6 +523,10 @@ namespace
         uint32 idsNegAt = 0;
         uint32 lastIdsLog = 0;
         char const* holdIntent = nullptr;
+        // [diag 2026-12-11 站长口径] `holdIntent` 过去只存不输出 ⇒ 外部只能看到"这一手没包"，
+        //   回答不了"为什么不放"。下面两个字段只服务 `bot_events.csv` 的 `hold` 事件（5 秒/原因节流）。
+        uint32 holdLoggedAt = 0;
+        char const* holdLoggedIntent = nullptr;
         uint32 spDiagAt = 0;
         // [2026-11-01 站长口径] 法师·火法（mode=5）专用（详见 DpsFsm.cpp 的“法师·火法”一节）：
         //   fireFbSinceScorch —— 自上次补灼烧以来**放出的火球数**：维护节奏的**主**判据
@@ -597,6 +607,9 @@ namespace
         bool priorityProtectionChecked = false;
         bool mechanicPositionChecked = false;
         bool aoeLayerChecked = false;
+        // [2026-12-11] 控制层每个 tick 只跑一次：`TickInner()` 在 add 焦点之前会先给它一次机会，
+        //   下面 `TryDamageLayers()` 的非焦点分支不能在同一 tick 再跑第二遍（重复扫描 = 白烧 CPU）。
+        bool controlLayerRan = false;
         ai::encounterposition::Result mechanicPosition;
         bool positionSlotAttempted = false;
         bool positionSlotOwned = false;
@@ -1078,12 +1091,12 @@ namespace
     //   诊断日志仍然打 pack10/pack30 原值，不混用。
     int AoeCount10(Snapshot const& s, BotMem* m)
     {
-        if (s.singleTargetOnly || KargathSingleTarget(s.bot)) return 0;
+        if (KargathSingleTarget(s.bot)) return 0;
         return s.aoe10;
     }
     int AoeCount30(Snapshot const& s, BotMem* m)
     {
-        if (s.singleTargetOnly || KargathSingleTarget(s.bot)) return 0;
+        if (KargathSingleTarget(s.bot)) return 0;
         return s.aoe30;
     }
     float AoERange(BotMem* m) { return float(TP(m, "aoe_range", 11.0)); }
@@ -1612,6 +1625,15 @@ namespace
         {
             if (!u || !u->IsAlive() || u->GetTypeId() != TYPEID_UNIT)
                 continue;
+            // [2026-12-11 站长口径] **设计上不可选中/不可交互的怪不是候选**。
+            //   例：王子 60% 之后的地狱火（17646）`UnitFlags = UNIT_FLAG_UNINTERACTIBLE(0x02000000)`，
+            //   核心 `Unit::CanAttackServerside()` 的拒绝掩码里就含这一位 ⇒ 它永远不能被"攻击"。
+            //   但本候选池只按"敌对 + 存活 + 距离"过滤，于是它照样进 pack/AoE 计数，
+            //   甚至被当成 AoE 落点候选 —— bot 会对一个打不到的落点反复走位/寻路/施法。
+            //   这里按"设计上不可交互"的标志一次剔干净，覆盖所有走这条扫描的层。
+            if (u->HasFlag(UNIT_FIELD_FLAGS,
+                    UNIT_FLAG_NOT_ATTACKABLE_1 | UNIT_FLAG_UNTARGETABLE | UNIT_FLAG_UNINTERACTIBLE))
+                continue;
             if (bot->GetDistance(u) > range)
                 continue;
             if (!sServerFacade.IsHostileTo(bot, u)
@@ -1814,7 +1836,10 @@ namespace
             return true;
         if (dpsfsm::SkipEngine(s.bot->GetGUIDLow()))
             return true;
-        return myThreat < tankThreat * float(TP(m, "threat_throttle", 0.80));
+        // [2026-12-11 站长口径] 与停手/继续门槛读同一份配置（云端 100%）。
+        return myThreat < tankThreat * float(TP(m, "threat_resume",
+            float(sPlayerbotAIConfig.waitForAttackThreatResumePercent
+                ? sPlayerbotAIConfig.waitForAttackThreatResumePercent : 100u) / 100.0f));
     }
 
     void BuildNearbyEnemies(PlayerbotAI* ai, BotMem* m, Snapshot& s)
@@ -2973,11 +2998,22 @@ namespace
         if (id == 33206 && !ai::nalorakk::AllowsPainSuppression(bot, target)) return SPELL_FAILED_BAD_TARGETS;
         SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
         if (!TankMovingSpellAllowed(bot, spell)) return traceResult(SPELL_FAILED_MOVING, "moving");
-        if (!ai::targetadmission::Allows(bot, spell, target, EFFECT_MASK_ALL, true))
+        // [2026-12-11 效率修] **以自己为目标的伤害型 AoE**（奉献 26573、挫志怒吼、神圣愤怒…）：
+        //   单位目标准入 `targetadmission::Allows()` 与 `spelladmission::CanAffect(bot, spell, bot)`
+        //   都是给"敌方目标"设计的，对自身施法恒失败 —— 云端实测：奉献 34 次结果全是 36（IMMUNE）、
+        //   熊的挫志怒吼 47 次是 63（NOT_READY），等于每次都在白扔一个 GCD/读条。
+        //   这类法术的守门交给下面按**足迹逐个目标**做的 area 准入（CC/仇恨/免疫都在那里判）。
+        bool const selfHarmfulArea = spell && target == bot && !IsPositiveSpell(spell, bot, bot);
+        if (selfHarmfulArea ? ai::pullback::HoldDps(bot, bot)
+                            : !ai::targetadmission::Allows(bot, spell, target, EFFECT_MASK_ALL, true))
             return traceResult(SPELL_FAILED_NOT_READY, "target-admission");
-        if (!ai::spelladmission::CanAffect(bot, spell, target)
-            || !dpsfsm::CanStartDamageArea(bot, spell, target))
+        // [2026-12-11 站长口径] 准入拒绝**不许再伪装成"免疫"**：真免疫才算 IMMUNE，
+        //   面积/足迹准入没过一律 NOT_READY（与上面 target-admission 同口径）。否则日志里
+        //   "放不出 result=36" 会把"我们自己挡的"与"目标真免疫"混成一团（奉献 34 次就是这样被掩盖的）。
+        if (!selfHarmfulArea && !ai::spelladmission::CanAffect(bot, spell, target))
             return traceResult(SPELL_FAILED_IMMUNE, "effect-or-area-admission");
+        if (!dpsfsm::CanStartDamageArea(bot, spell, target))
+            return traceResult(SPELL_FAILED_NOT_READY, "effect-or-area-admission");
         SpellCastResult const result = bottrace::Cast(bot, reason, target, id, flags);
         if (result == SPELL_CAST_OK && spell && PlayerbotAI::IsTank(bot)
             && !IsPositiveSpell(id)
@@ -5496,8 +5532,8 @@ namespace ai
                 Unit* boss = encounteradds::PolicyBoss(bot);
                 auto const add = encounteradds::Inspect(target);
                 active = (boss && (target == boss || add.anchor == boss))
-                    || (add.urgent && add.anchor->GetEntry() == 15688 && partypos::EngagedByParty(bot, add.anchor))
-                    || (target && target->GetEntry() == 15688 && target->IsInCombat()
+                    || (add.urgent && illhoof::IsBoss(add.anchor) && partypos::EngagedByParty(bot, add.anchor))
+                    || (target && illhoof::IsBoss(target) && target->IsInCombat()
                         && partypos::EngagedByParty(bot, target));
             }
             return active && target && target->IsAlive() && target->IsInMap(bot) && bot->CanAttack(target)
@@ -6498,24 +6534,18 @@ namespace ai
         return "?";
     }
 
-    static bool JanalaiLooseSingleTarget(Snapshot const& s)
-    {
-        return s.singleTargetOnly && !s.aoeLayer
-            && janalai::LooseHatchling(s.bot, s.target);
-    }
-
     ThreatLevel EvalThreat(BotMem* m, Snapshot& s)
     {
         ThreatLevel level;
 
-        // [2026-10-31 修正] 方向搞反过一次：**威胁越高越该收手**，不是越低。
-        //   旧写法是 myThreat < 0.7*tank ⇒ Wait（越安全越不打），组队里会永久空转 —— 已改。
-        //   新语义：danger（≥95% 坦克威胁）⇒ 等坦克拉开；throttle（≥80%）⇒ 收高威胁牌；否则放开打。
-        //   进入 Wait 后因为自己不再产生威胁、坦克继续涨，比值必然回落 ⇒ 会自己退出，不会死锁。
+        // [2026-11-30 → 2026-12-11 站长口径] 方向修正两次后的现行口径：
+        //   **≥100% 坦克仇恨 ⇒ Wait（停手，同 tick 由 EmergencyFsm 消仇恨），
+        //   掉到 90% 以下才恢复**；90%～100% 之间是 Throttle（照打、不开爆发、不用高威胁牌）。
+        //   与 `AttackAction::WaitingForTankThreat()` 的停手/继续门槛同一组数（100% / 90%）。
         bool const inDungeon = s.bot->GetMap()
             && (s.bot->GetMap()->IsDungeon() || s.bot->GetMap()->IsRaid());
 
-        if (JanalaiLooseSingleTarget(s) || !s.tankAlive || !inDungeon || dpsfsm::SkipEngine(s.bot->GetGUIDLow())
+        if (!s.tankAlive || !inDungeon || dpsfsm::SkipEngine(s.bot->GetGUIDLow())
             || !AttackAction::ShouldControlThreat(s.bot->GetPlayerbotAI(), s.bot, s.target))
         {
             // 无需控制仇恨的目标可以直接输出。
@@ -6529,13 +6559,17 @@ namespace ai
         {
             level = ThreatLevel::Open;          // 坦克还没建立仇恨，无法判断 ⇒ 先放开
         }
-        else if (s.myThreat >= s.tankThreat * float(TP(m, "threat_danger", 0.95)))
+        else if (s.myThreat >= s.tankThreat * float(TP(m, "threat_hold", 1.00)))
         {
-            level = ThreatLevel::Wait;          // 快 OT：停手等坦克拉开（会自己退出）
+            level = ThreatLevel::Wait;          // ≥HoldPercent：停手 + 消仇恨
         }
-        else if (s.myThreat >= s.tankThreat * float(TP(m, "threat_throttle", 0.80)))
+        else if (s.myThreat >= s.tankThreat * float(TP(m, "threat_resume",
+            float(sPlayerbotAIConfig.waitForAttackThreatResumePercent
+                ? sPlayerbotAIConfig.waitForAttackThreatResumePercent : 100u) / 100.0f)))
         {
-            level = ThreatLevel::Throttle;      // 中间态：打，但把高威胁牌收起来
+            // [2026-12-11 站长口径] 继续门槛**读配置**（`AiPlayerbot.WaitForAttackThreatResumePercent`，
+            //   云端现行 100）：中间带只在 hold>resume 时才存在。
+            level = ThreatLevel::Throttle;      // resume%～hold%：照打，但收高威胁牌/不开爆发
         }
         else
         {
@@ -6594,11 +6628,12 @@ namespace ai
             || s.target->GetMaxNegativeAuraModifier(SPELL_AURA_MOD_DECREASE_SPEED) < 0
             || !ScanSpellbookByName(s.bot, "Improved Blizzard"))
             return false;
-        // Explicit slowing duty may cover the tank's pack. Nightbane's airborne
-        // skeleton wave also needs that shared duty; other automatic downranking
-        // remains limited to a mage that is actually being chased.
-        return TP(m, "slow_role", -1.0) >= 1.0 || s.target->GetVictim() == s.bot
-            || (nightbane::Airborne(s.bot) && nightbane::Handles(s.bot, s.target));
+        // [2026-12-11 站长口径] 夜之魇空中阶段刷骷髅那一段不再铺暴风雪（改魔爆术），
+        //   所以这里也不再把"空中骷髅波"当成减速职责。
+        if (nightbane::Airborne(s.bot)) return false;
+        // Explicit slowing duty may cover the tank's pack; other automatic
+        // downranking remains limited to a mage that is actually being chased.
+        return TP(m, "slow_role", -1.0) >= 1.0 || s.target->GetVictim() == s.bot;
     }
 
     State EvalFrost(PlayerbotAI* ai, BotMem* m, Snapshot& s)
@@ -8797,7 +8832,7 @@ namespace ai
     // shared with the ordinary attack gate.
     bool WarlockThreatOk(BotMem* m, Snapshot& s)
     {
-        if (JanalaiLooseSingleTarget(s) || dpsfsm::SkipEngine(s.bot->GetGUIDLow()) || !s.tankAlive) return true;
+        if (dpsfsm::SkipEngine(s.bot->GetGUIDLow()) || !s.tankAlive) return true;
         PlayerbotAI* const ai = s.bot->GetPlayerbotAI();
         if (!ai || !AttackAction::ShouldControlThreat(ai, s.bot, s.target)
             || AttackAction::CanFinishWithinTankThreat(ai, s.bot, s.target)) return true;
@@ -9151,7 +9186,7 @@ namespace ai
 
         // Count the engaged pack even when Thunderclap keeps us beyond 30 yards.
         if (AoeCount30(s, m) >= AoEPack(m)
-            || (!s.singleTargetOnly && akilzon::GauntletActive(s.bot)
+            || (akilzon::GauntletActive(s.bot)
                 && GauntletAoeCount(s.bot) >= size_t(AoEPack(m))))
             return State::Aoe;
 
@@ -9318,7 +9353,6 @@ namespace ai
     static bool MultiDotSpread(PlayerbotAI* ai, BotMem* m, Snapshot& s, int& outCount)
     {
         outCount = 1;
-        if (s.singleTargetOnly) return false;
         ai::dpsfsm::profiles::DotProfile const* prof = ai::dpsfsm::profiles::DotProfileOf(m->spec);
         if (!prof || prof->count <= 0) return false;
         int const cap = prof->maxTargets > 0 ? prof->maxTargets : int(TP(m, "multidot_max", 5.0));
@@ -9457,7 +9491,7 @@ namespace ai
             return State::Recover;
 
         // The eagle gauntlet uses spreading Seed for every warlock spec.
-        if ((!s.singleTargetOnly && akilzon::GauntletActive(s.bot)
+        if ((akilzon::GauntletActive(s.bot)
                 && GauntletAoeCount(s.bot) >= size_t(AoEPack(m)))
             || (m->spec == Spec::Demonology && AoeCount30(s, m) >= AoEPack(m)))
             return State::Aoe;
@@ -10495,7 +10529,8 @@ namespace ai
         }
 
         // 减速需求（`slow_role`）：暴风雪（1 级一样减速、蓝耗低得多；中心点就是这堆怪）
-        if (TP(m, "slow_role", 0.0) >= 1.0)
+        // [2026-12-11 站长口径] 夜之魇空中刷骷髅段不放暴风雪（改魔爆术）。
+        if (TP(m, "slow_role", 0.0) >= 1.0 && !nightbane::Airborne(s.bot))
         {
             uint32 const slowRank = uint32(TP(m, "aoe_slow_rank", 1.0) + 0.5);
             uint32 const blizzardId = SpellIdAtRank(ai, m, "blizzard", slowRank ? slowRank : 1);
@@ -11147,7 +11182,7 @@ namespace ai
     //     ⇒ 自己记账（BotMem 的 totemCastAt / totemEntry / totemExpireAt / totemPos），四条判据：
     //         ① 槽位没有登记过（从没插过 / 上一轮清过）
     //         ② 剩余时间 < totem_refresh_ms(3000)
-    //         ③ 离插下去的位置 > totem_range(40)（队伍移动，光环照不到）
+    //         ③ 离插下去的位置 > totem_range(10)（站长 2026-12-11：自己离图腾超过 10 码就重放）
     //         ④ 想要的法术变了（切图腾组：单体↔群体、元素↔增强、图腾舞 优雅↔风怒）
     //     图腾时长取 `SpellEntry` 的 Duration（sSpellMgr.GetSpellDuration）；拿不到/无限按 120 秒兜底。
     //     补图腾占**一个 GCD**，优先级：空槽/快到期 > 输出技能。
@@ -11607,8 +11642,9 @@ namespace ai
         if (elemental && m->totemEntry[slot] == wantId && m->totemExpireAt[slot] > now)
             return false;
         int const refreshMs = int(TP(m, "totem_refresh_ms", 3000.0));
+        // [2026-12-11 站长口径] 图腾要一直存在：自己离插下去的位置超过 10 码就重放。
         float const range = wantId == SpellId(ai, s.bot, m, "tremor totem", false)
-            ? 30.0f : float(TP(m, "totem_range", 40.0));
+            ? 10.0f : float(TP(m, "totem_range", 10.0));
 
         // ① 槽位没有登记过
         if (!m->totemEntry[slot])
@@ -12550,7 +12586,6 @@ namespace ai
     //      conf 里可调（`shadow:multidot_fill_ticks=N`），不是从真实伤害模型推出来的。
     bool ShadowMultiDot(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
-        if (s.singleTargetOnly) return false;
         int const cap = int(TP(m, "multidot_max", 5.0));
         float const fillTicks = float(TP(m, "multidot_fill_ticks", 4.0));
         if (cap <= 1 || !s.target || KargathSingleTarget(s.bot))
@@ -18492,13 +18527,6 @@ namespace ai
         Player* const destinationOwner = tanksplit::PullOwner(bot, target);
         bool const peerDestination = destinationOwner && destinationOwner != bot;
         auto& state = ai::combatmovement::StateOf(bot);
-        bool const unsecuredHeld = std::any_of(state.combatPushHeld.begin(), state.combatPushHeld.end(),
-            [&](ObjectGuid guid)
-            {
-                Unit* old = ai->GetUnit(guid);
-                return old && old->IsAlive() && old->IsInWorld() && old->IsInMap(bot)
-                    && old->GetVictim() != bot;
-            });
         // Pausing must not forget enemies picked up during an earlier step.
         auto pause = [&]()
         {
@@ -18533,28 +18561,11 @@ namespace ai
             }
             return false;
         }
-        // Require secured threat on the old pack, plus every enemy already
-        // carried. Do not require melee threat on the remote destination before
-        // allowing the tank to approach it, even if it is already in combat.
+        // [2026-12-11 站长口径] push 是**命令**，不做仇恨判断：不再要求旧的那一批怪都已拉住，
+        //   也不再要求抵达目标的仇恨已稳，直接按命令推进；到位后由上面的 gathered 分支取消。
         bool const wasHeld = std::find(state.combatPushHeld.begin(), state.combatPushHeld.end(),
             target->GetObjectGuid()) != state.combatPushHeld.end();
         Unit* approaching = wasHeld ? nullptr : target;
-        bool const heldThreatStable = !unsecuredHeld
-            && tankcarry::ThreatSecured(bot, state.combatPushCarry.threatBaseline, false)
-            && tankcarry::ThreatSecured(bot, tankcarry::CollectThreat(bot, approaching), false);
-        if (!heldThreatStable)
-        {
-            pause();
-            if (motion.CanChangeMovement()) motion.ReserveBotMovement(MovementOwner::ManualPull);
-            uint32 const now = WorldTimer::getMSTime();
-            if (!state.combatPushLogAt || WorldTimer::getMSTimeDiff(state.combatPushLogAt, now) >= 2000)
-            {
-                state.combatPushLogAt = now ? now : 1;
-                sLog.outError("[COMBAT-PUSH] bot=%u target=%u phase=wait reason=held-victim dist=%.2f",
-                    bot->GetGUIDLow(), target->GetGUIDLow(), bot->GetDistance(target));
-            }
-            return false;
-        }
         tankcarry::Progress const progress = tankcarry::Poll(bot, state.combatPushCarry,
             MovementOwner::ManualPull, TankThreatSequence(bot), approaching, false);
         if (!motion.CanChangeMovement()) return false;
@@ -18568,7 +18579,7 @@ namespace ai
         // A player-directed push admits idle packs along the route. Charge and
         // walking still share the navigation, arena and hazard checks.
         // Keep native stance, rage, cooldown, immunity and charge-path checks.
-        if (!peerDestination && heldThreatStable && TankChargeOpener(ai, m, s, target))
+        if (!peerDestination && TankChargeOpener(ai, m, s, target))
             return true;
         if (needPrep) return false;
         path = tankcarry::ShortPrefix(path);
@@ -21993,9 +22004,7 @@ namespace ai
         Unit* disarmTarget = nullptr;
         Unit* coilTarget = nullptr;
         Unit* fearTarget = nullptr;
-        uint32 const nova = in.role == EmergencyClass::Mage ? SpellId(ai, bot, m, "frost nova", false) : 0;
         uint32 const disarm = in.role == EmergencyClass::Warrior ? SpellId(ai, bot, m, "disarm", false) : 0;
-        in.novaPressure = nova && EmergencyNovaPressure(bot, sServerFacade.LookupSpellInfo(nova));
         char const* const fearName = in.role == EmergencyClass::Warrior ? "intimidating shout"
             : in.role == EmergencyClass::Priest ? "psychic scream" : "howl of terror";
         uint32 const fear = (in.role == EmergencyClass::Warrior || in.role == EmergencyClass::Priest
@@ -22064,8 +22073,9 @@ namespace ai
             // Do not dump an unopened pack onto the healer before a tank has threat.
             if (tankThreat <= 0.0f || mine <= 0.0f) return;
             float const ratio = mine / tankThreat;
+            // [2026-12-11 站长口径] 消仇恨的触发线与停手线同一条：≥100% 坦克仇恨。
             bool const high = AttackAction::WaitingForTankThreat(ai, bot, enemy)
-                || enemy->GetVictim() == bot || ratio >= float(TP(m, "threat_danger", 0.95));
+                || enemy->GetVictim() == bot || ratio >= float(TP(m, "threat_hold", 1.00));
             in.threatHigh = in.threatHigh || high;
             if (!reliefTarget || (high && !reliefHigh) || (high == reliefHigh && ratio > reliefRatio))
             {
@@ -22079,7 +22089,9 @@ namespace ai
         in.fearSafe = fearTarget && fear
             && ((in.lowHealth && in.meleePressure) || in.partyMeleeDanger || in.fearInterrupt)
             && EmergencyFearSafe(ai, bot, sServerFacade.LookupSpellInfo(fear), fearName);
-        in.threatRising = in.threatHigh || (reliefTarget && reliefRatio >= float(TP(m, "threat_throttle", 0.80)));
+        // [2026-12-11 站长口径] 消仇恨只在 100% 那条线上触发（不再用 80% 提前放风）：
+        //   所有职业同一条线，掉到 90% 以下自然退出。
+        in.threatRising = in.threatHigh;
         if (in.role == EmergencyClass::Priest && TP(m, "fade_throttle", 1.0) < 1.0) in.threatRising = false;
 
         if (in.role == EmergencyClass::Warlock)
@@ -22115,9 +22127,7 @@ namespace ai
             switch (skill)
             {
                 case EmergencySkill::Evasion: name = "evasion"; break;
-                case EmergencySkill::FrostNova: name = "frost nova"; break;
-                case EmergencySkill::Disarm: name = "disarm"; break;
-                case EmergencySkill::IntimidatingShout: name = "intimidating shout"; break;
+                case EmergencySkill::Disarm: name = "disarm"; break;                case EmergencySkill::IntimidatingShout: name = "intimidating shout"; break;
                 case EmergencySkill::DesperatePrayer: name = "desperate prayer"; break;
                 case EmergencySkill::PsychicScream: name = "psychic scream"; break;
                 case EmergencySkill::DeathCoil: name = "death coil"; break;
@@ -22126,17 +22136,14 @@ namespace ai
                 case EmergencySkill::Fade: name = "fade"; break;
                 case EmergencySkill::Soulshatter: name = "soulshatter"; break;
                 case EmergencySkill::FeignDeath: name = "feign death"; break;
-                // Feint's legacy buff action targets self; native TBC Feint must
-                // instead receive the enemy whose threat is being reduced.
-                case EmergencySkill::Feint:
-                    name = "feint";
-                    break;
+                // [2026-12-11 站长口径] 法师：冰箱保命、隐身消仇恨（佯攻 Feint 已废）。
+                case EmergencySkill::IceBlock: name = "ice block"; break;
+                case EmergencySkill::Invisibility: name = "invisibility"; break;
                 case EmergencySkill::Blind:
                     name = "blind";
                     break;
             }
             Unit* target = bot;
-            if (skill == EmergencySkill::Feint) target = reliefTarget;
             if (skill == EmergencySkill::Blind) target = blindTarget;
             if (skill == EmergencySkill::DeathCoil) target = coilTarget;
             if (skill == EmergencySkill::IntimidatingShout) target = fearTarget;
@@ -22155,17 +22162,18 @@ namespace ai
                     continue;
                 }
             }
-            bool const selfArea = skill == EmergencySkill::FrostNova || skill == EmergencySkill::PsychicScream
+            // [2026-12-11 站长口径] 冰环不消仇恨，已从紧急规划里取消（只留冰箱/隐身）。
+            bool const selfArea = skill == EmergencySkill::PsychicScream
                 || skill == EmergencySkill::HowlOfTerror;
             bool const action = skill == EmergencySkill::Vanish || skill == EmergencySkill::FeignDeath;
             bool const relief = skill == EmergencySkill::Fade || skill == EmergencySkill::Soulshatter
-                || skill == EmergencySkill::FeignDeath || skill == EmergencySkill::Feint;
+                || skill == EmergencySkill::FeignDeath || skill == EmergencySkill::Invisibility;
             if (relief && bot->IsNonMeleeSpellCasted(false, false, true)
                 && !(in.lowHealth && in.underAttack)) continue;
             acted = target && EmergencyCast(ai, m, s, name, target, instantOnly, selfArea, action);
             if (!acted) continue;
             m->state = (skill == EmergencySkill::Fade || skill == EmergencySkill::Soulshatter
-                || skill == EmergencySkill::FeignDeath || skill == EmergencySkill::Feint) ? State::ThreatRelief : State::Survival;
+                || skill == EmergencySkill::FeignDeath || skill == EmergencySkill::Invisibility) ? State::ThreatRelief : State::Survival;
             if (skill == EmergencySkill::Soulshatter) m->shatterUsed = true;
             if (skill == EmergencySkill::FeignDeath) m->emergencyFeignSpell = m->lastCastId;
             if (skill == EmergencySkill::Vanish) m->emergencyVanished = true;
@@ -23061,7 +23069,7 @@ namespace ai
         if (!pick) pick = boss;
         // [2026-12-10 站长口径] **真人手动骷髅压过策略要求的集火**（含 boss 模块点名的 add）：
         //   原来只在"没有紧急 add"时才认骷髅 ⇒ 策略一点名 add，手动骷髅就失效。
-        if (!rescoreAdds && boss->GetEntry() != 15688)
+        if (!rescoreAdds && !illhoof::IsBoss(boss))
             if (Unit* marked = encountertactics::ManualFocus(bot))
                 if (!PossibleAttackTargetsValue::IsImmuneToDamage(marked, bot)
                     && PossibleAttackTargetsValue::AllowsTarget(marked, bot) && bot->CanAttack(marked))
@@ -23120,7 +23128,10 @@ namespace ai
         };
         switch (s.bot->getClass())
         {
-            case CLASS_MAGE: return ground("blizzard");
+            case CLASS_MAGE:
+                // [2026-12-11 站长口径] 夜之魇空中刷骷髅段：魔爆术，不放暴风雪。
+                if (nightbane::Airborne(s.bot)) return CastSelfCentered(ai, m, s, "arcane explosion");
+                return ground("blizzard");
             case CLASS_HUNTER: return ground("volley");
             case CLASS_WARLOCK:
                 if (akilzon::GauntletActive(s.bot)) return CastWarlockPackSeed(ai, m, s);
@@ -23256,6 +23267,9 @@ namespace ai
         {
             case CLASS_MAGE:
             {
+                // [2026-12-11 站长口径] 夜之魇**空中阶段刷骷髅**这一段：法师 AoE 只放魔爆术，
+                //   不放暴风雪，也不站到远程环上（站位见 `nightbane::SkeletonWorkingPosition`）。
+                if (nightbane::Airborne(s.bot)) return CastSelfCentered(ai, m, s, "arcane explosion");
                 if (m->spec == Spec::Fire)
                     return TickFireAoe(ai, m, s, EvalThreat(m, s), false) == TickResult::Acted;
                 if (melee && TryCast(ai, m, s, "arcane explosion", nullptr)) return true;
@@ -23433,7 +23447,7 @@ namespace ai
             if (janalai::ActiveInstance(bot)) continue;
             Unit* focus = bot->GetVictim();
             if (curator::BurnPhase(bot, curator::FocusTarget(bot))
-                || (focus && focus->GetMapId() == 532 && focus->GetEntry() == 17248)) continue;
+                || (focus && illhoof::IsChain(focus))) continue;
             bool const gauntlet = akilzon::GauntletActive(bot)
                 && GauntletAoeCount(bot) >= size_t(AoEPack(m));
             if (!gauntlet && AoeCount30(s, m) < AoEPack(m) && AoeCount10(s, m) < AoEPack(m)) continue;
@@ -23541,6 +23555,8 @@ namespace ai
         if (!bot->IsInCombat())
         {
             m->priorityPreempted.clear();
+            m->lastPreempt.Clear();
+            m->lastPreemptAt = 0;
             m->priorityFocus.Clear();
             return false;
         }
@@ -23638,7 +23654,14 @@ namespace ai
             return false;
         }
 
-        if (victim)
+        // [2026-12-11 效率修] 2 秒内对同一目标的重抢：不再打断读条/清追击/停步。
+        //   这些动作每次都会把刚起手的技能掐掉（实测单 bot 一场 1000+ 次抢占、施法 8.6 次/分）；
+        //   只把 victim 咬回来就够，必要时下面的 AttackStop 分支还能兜一次。
+        uint32 const preemptNow = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+        bool const repeatPreempt = !m->lastPreempt.IsEmpty()
+            && m->lastPreempt == pick->GetObjectGuid() && m->lastPreemptAt
+            && WorldTimer::getMSTimeDiff(m->lastPreemptAt, preemptNow) < 2000;
+        if (victim && !repeatPreempt)
         {
             bot->InterruptNonMeleeSpells(false);
             bot->clearUnitState(UNIT_STAT_FOLLOW | UNIT_STAT_CHASE);
@@ -23690,14 +23713,20 @@ namespace ai
         ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(), "current target", pick->GetObjectGuid());
 
         m->priorityPreempted.insert(pick->GetObjectGuid());
+        m->lastPreempt = pick->GetObjectGuid();
+        m->lastPreemptAt = preemptNow;
         m->priorityFocus = pickTier > 0 || PossibleAttackTargetsValue::IsSkullMarked(pick, bot)
             ? pick->GetObjectGuid() : ObjectGuid();
-        ++m->prio5Preempts;
-
-        // 每个目标一条（抢占本身是离散事件，数量 = 本轮副本里 tier>=5 的怪数；不按 tick 刷）。
-        sLog.outError("[PRIO5-PREEMPT] %s 转火 %s(entry %u) tier=%d dist=%.1f engaged=%d from=%s preempts=%u",
-            bot->GetName(), pick->GetName(), pick->GetEntry(), pickTier, pickDist,
-            pickEngaged ? 1 : 0, victim ? victim->GetName() : "-", m->prio5Preempts);
+        // [2026-12-11 站长口径] 抢占去重：2 秒内对同一目标的"重复抢占"只重咬，**不记账、不打日志**。
+        //   原实现每个 tick 都 +1 并打一行（云端实测 Emmari 9 分钟 1012 行、计数冲到 1024），
+        //   日志本身成了负载，也让人误判成"一直在转火"，掩盖了真正的问题是读条被反复打断。
+        if (!repeatPreempt)
+        {
+            ++m->prio5Preempts;
+            sLog.outError("[PRIO5-PREEMPT] %s 转火 %s(entry %u) tier=%d dist=%.1f engaged=%d from=%s preempts=%u",
+                bot->GetName(), pick->GetName(), pick->GetEntry(), pickTier, pickDist,
+                pickEngaged ? 1 : 0, victim ? victim->GetName() : "-", m->prio5Preempts);
+        }
 
         // 同一 tick 立刻按新目标重建快照：后面的专精派发照原语义出手（不改 castThisTick）。
         BuildSnapshot(ai, m, s);
@@ -24989,6 +25018,7 @@ namespace ai
         if (PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot)
             || bot->IsNonMeleeSpellCasted(false, false, true) || bot->HasGCD(nullptr)
             || ai->SkillIssuedThisTick()) return false;
+        m->controlLayerRan = true;
         // Cast only from the current route position. This scope permits stopping
         // an owned pullback spline to cast, never a MoveNear/chase detour.
         MotionMaster::MovementScope control(*bot->GetMotionMaster(), MovementOwner::Pullback);
@@ -25238,8 +25268,8 @@ namespace ai
                 if (TryEncounterAddAoe(ai, m, s)) return DamageLayerResult::Acted;
             }
             Unit* const focus = bot->GetVictim();
-            if (focus && focus->IsAlive() && focus->GetMapId() == 532
-                && (focus->GetEntry() == 15688 || nightbane::IsSummonedSkeleton(bot, focus))
+            if (focus && focus->IsAlive()
+                && (illhoof::IsBoss(focus) || nightbane::IsSummonedSkeleton(bot, focus))
                 && TryThreatAllowedAoe(ai, m)) return DamageLayerResult::Acted;
             // 首领焦点下仍允许铺 DoT：AoE → 多目标 → 单目标 的同一回落链。
             if (TryMultiDotLayer(ai, m)) return DamageLayerResult::Acted;
@@ -25248,7 +25278,8 @@ namespace ai
         }
         // This is a new cast opportunity, not a persistent mode. Always begin
         // again at control, and let every refused layer fall through.
-        if (TickControlLayer(ai, m))
+        // 本 tick 控制层若已在 `TickInner()` 的 add 焦点之前跑过就不再跑第二遍。
+        if (!m->controlLayerRan && TickControlLayer(ai, m))
             return DamageLayerResult::Acted;
         // [2026-12-10 站长口径] 骷髅 / prio5 单目标 > AoE：点名目标在场时先单点，不铺 AoE。
         if (PrioritySingleFocus(ai, m))
@@ -25525,6 +25556,14 @@ namespace ai
             // Update runs survival before reaction and cast-time sleeps.
             if (emergencyRecovering) return true;
             if (TryOpeningMisdirection(ai, m, bot)) return true;
+            // [2026-12-11 站长口径] **控制优先于 add 集火**：Aran 的 `AB_ADD_FOCUS` 行
+            //   （`EncounterSpreadPolicy.h → CombatRules()`，`priorityAdd = 17167`）会在下一行把
+            //   水元素直接点成集火焦点，而 `TryDamageLayers(encounterFocus = true)` 分支
+            //   **跳过整个控制层**（`TickControlLayer()`），`CanStartCrowdControl()` 又会因为
+            //   "有队员正以它为目标"否决开控 ⇒ add 焦点的遭遇里 prio4（优先级 4 + 可开控标识）
+            //   永远不会变成一次控制施法。这里在 add 焦点落地前先给控制层一次机会；
+            //   控上了由通用 CC 保护把它移出伤害列表，控不上才落到下面的 add 集火。
+            if (!healSpec && !PlayerbotAI::IsTank(bot) && TickControlLayer(ai, m)) return true;
             if (!encounterFocus.ownsFocus && !healSpec && !PlayerbotAI::IsTank(bot))
                 (void)TryEncounterAddFocus(ai, m);
             bool const healingThreatHold = healSpec && healingpause::Active(ai);
@@ -26208,10 +26247,16 @@ namespace ai
                     NoteBail(bot, "no-hostiles");
                     return false;
                 }
-                s.singleTargetOnly = true;
-                if (curator::BurnPhase(bot, curator::FocusTarget(bot)) || (s.target && s.target->GetMapId() == 532
-                    && (s.target->GetEntry() == 15688 || s.target->GetEntry() == 17248)))
-                    s.pack10 = s.pack30 = s.engaged10 = s.engaged30 = 1;
+                // [2026-12-11 站长口径] 这里原有三处 AoE 压制，全部撤掉，且**不再用改写目标计数这种手段**：
+                //   ① 无条件置 `singleTargetOnly`（4a70b616 2026-11-28）——
+                //      `TryRotationAoe()`/`TryAreaRotation()` 首行就是 `if (s.singleTargetOnly) return false;`
+                //      ⇒ 等于对**所有**走 mode=5 的专精全局关掉 AoE（术士不撒种、法师不暴风雪都源于此）；
+                //   ② 目标为 15688(邪蹄)/17248(恶魔之链) 时把 pack 计数压成 1（6443872f 2026-11-22）——
+                //      邪蹄战术士就是要对场上所有目标撒种，不许压目标计数；
+                //   ③ 馆长燃烧阶段同样压 pack 计数 —— 站长：馆长也不该用这种方法实现。
+                //   方向：要不要 AoE 一律由**场上真实目标数**决定；确实需要"只打单体"的地方，
+                //   由各自的机制策略表达（馆长燃烧期已由 `ai::curator::BurnPhase()` 判定，
+                //   而它的判据本身就要求"打得着的星火为 0"，本来就没有 AoE 目标，无需伪造计数）。
                 // Priority target arbitration already ran before casting/GCD gates.
                 // [2026-10-31 站长口径] 三态返回：Acted=我出手了；Hold=我有意空着（引擎也别插）；
                 //   Decline=我不处理，交回引擎（走位/追击/开怪/喝水）。
@@ -26590,6 +26635,7 @@ namespace ai
         m->priorityProtectionChecked = false;
         m->mechanicPositionChecked = false;
         m->aoeLayerChecked = false;
+        m->controlLayerRan = false;
         m->mechanicPosition = {};
         m->positionSlotAttempted = false;
         m->positionSlotOwned = false;
@@ -26643,6 +26689,21 @@ namespace ai
         Player* bot = ai->GetBot();
         uint32 const guid = bot->GetGUIDLow();
         BotMem* m = Mem(guid);
+
+        // [diag 2026-12-11 站长口径] 把"这一手**有意空着**的原因"落盘。
+        //   `BotMem::holdIntent` 过去只存不输出 ⇒ 外部只看到"没有包"，回答不了"为什么不放"，
+        //   这正是"每个技能后发呆"长期定不了案的原因。常开、按"原因变化 或 5 秒"节流，不刷屏。
+        if (m && m->holdIntent)
+        {
+            uint32 const holdNow = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
+            if (m->holdLoggedIntent != m->holdIntent || !m->holdLoggedAt
+                || WorldTimer::getMSTimeDiff(m->holdLoggedAt, holdNow) >= 5000)
+            {
+                m->holdLoggedAt = holdNow;
+                m->holdLoggedIntent = m->holdIntent;
+                sPlayerbotAIConfig.logEvent(ai, "hold", std::string(m->holdIntent));
+            }
+        }
 
         // ---- [2026-11-02 PERF] 度量：每个 bot 每 30 秒一条 ----
         //   `avg_us` 只统计**过了闸门**的真决策（读条/GCD/节流早退不计，否则会被稀释成个位数）；

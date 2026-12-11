@@ -190,12 +190,13 @@ bool WaitForAttackStrategy::ShouldWait(PlayerbotAI* ai, SpellEntry const* areaSp
             }
         }
 
-        // [threat 2026-10-16 站长口径] 看自己的仇恨：自己的仇恨 ≥ 坦克仇恨的 X% 时压着不出手
-        //   （AiPlayerbot.WaitForAttackThreatPercent，0 = 关；"threat" 值 = 自己仇恨 ×100 / 坦克仇恨，
-        //    坦克还没上仇恨而怪已进战斗时它会给 100 ⇒ 也顺带盖住"坦克还没拉住"的情况）
+        // [threat 2026-12-11 站长口径] 三段仇恨门统一口径：伤害面积走完整的
+        //   WaitingForTankThreat()（起手 lead / 100% 停手 / 90% 继续）；
+        //   单目标这边用同一份 "threat" 值（自己仇恨 ×100 / 坦克仇恨）对 100% 这条线，
+        //   不再用已经废弃的 WaitForAttackThreatPercent。
         if (checkThreat && (damageArea ? AttackAction::WaitingForTankThreat(ai, bot, damageTarget, areaSpell)
-            : (sPlayerbotAIConfig.waitForAttackThreatPercent > 0 &&
-                AI_VALUE2(uint8, "threat", "current target") >= sPlayerbotAIConfig.waitForAttackThreatPercent)))
+            : (sPlayerbotAIConfig.waitForAttackThreatHoldPercent > 0 &&
+                AI_VALUE2(uint8, "threat", "current target") >= sPlayerbotAIConfig.waitForAttackThreatHoldPercent)))
         {
             return true;
         }

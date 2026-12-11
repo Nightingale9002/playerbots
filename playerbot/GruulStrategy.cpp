@@ -1510,10 +1510,11 @@ namespace ai::gruul
             && spread::BossDamagePending({target->GetPositionX(),target->GetPositionY(),target->GetPositionZ()},
                 {s->center.x,s->center.y,s->center.z}))
         {hold=true;return true;}
-        bool melee=target->CanReachWithMeleeAttack(bot);
-        float ceiling=melee?(off && target->CanReachWithMeleeAttack(off)?target->getThreatManager().getThreat(off):0):mt;
-        hold=mt<=self*1.08f+200 || ceiling<=self*(melee?1.08f:1.2f)+200;
-        return true;
+        // [2026-12-11 站长口径] **不给单独 boss 做额外仇恨门限**：Gruul 的伤害准入交回通用门
+        //   （`AttackAction::WaitingForTankThreat()`：起手 lead 阶梯 / 100% 停手 / 90% 继续）。
+        //   这里返回 false = "本策略不接管"，只保留上面的角色职责（主副坦、MD 接收者）、
+        //   `control` 输出，以及上面已经处理过的初始带位位移 hold。
+        return false;
     }
     Player* FullHealthPatient(Player* bot)
     {

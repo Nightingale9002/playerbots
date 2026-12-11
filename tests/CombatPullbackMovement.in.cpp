@@ -83,6 +83,8 @@ public:
         float const squared=(x-a)*(x-a)+(y-b)*(y-b)+(z-c)*(z-c);
         return calculation==DIST_CALC_NONE?squared:std::max(0.0f,std::sqrt(squared)-boundingRadius);}
     float GetDistance(Unit const*b)const{return GetDistance(b->x,b->y,b->z);} void InterruptNonMeleeSpells(bool){++interrupts;casting=false;autoRepeat=false;}
+    void SetFacingTo(float angle){spline.faceTarget=false;spline.facing.angle=angle;}
+    float GetAngle(float ax,float ay)const{return std::atan2(ay-y,ax-x);}
 };
 Player*Map::GetPlayer(ObjectGuid g){auto p=players.find(g);return p==players.end()||!p->second->world?nullptr:p->second;}
 Unit*Map::GetUnit(ObjectGuid g){auto u=units.find(g);return u==units.end()?nullptr:u->second;}
@@ -138,6 +140,7 @@ namespace encountergroup {
 namespace combatmovement {struct State {
     bool manualPullbackRecovering=false;bool manualPullbackSet=false; uint32 manualPullbackUntil=0,manualPullbackMap=0,manualPullbackInstance=0,manualPullbackMoveAt=0;
     ObjectGuid manualPullbackOwner,combatPushTarget;float manualPullbackX=20,manualPullbackY=0,manualPullbackZ=0,manualPullbackRadius=4;
+    float manualPullbackStopX=0,manualPullbackStopY=0,manualPullbackStopZ=0;uint32 manualPullbackSettleTicks=0;
     std::vector<ObjectGuid>manualPullbackHeld;
 };static State state;State&StateOf(Player*){return state;} }
 }

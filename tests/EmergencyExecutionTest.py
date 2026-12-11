@@ -274,8 +274,10 @@ float PartyRadius(Player*,SpellEntry const*,int){return 30;}
 void PartyTargets(Player*,SpellEntry const*,float radius,UnitList& out){lastRadius=radius;out=party;}
 void ChainTargets(Player*,SpellEntry const*,int,Unit* first,UnitList& out){out.push_back(first);}
 }
+namespace encounterposition {namespace mechanics {constexpr uint32 ZulAmanMapId=568;}}
 struct HealTgt {Unit* u=nullptr;float hpPct=100;uint32 hp=1000;float rate=0;
-    uint32 maxHp=1000;bool tank=false;bool priorityTank=false;};
+    uint32 maxHp=1000;bool tank=false;bool priorityTank=false;
+    float emergencyHp=35;bool rescuePriority=false;};
 struct HealCfg {char const* shield="shield";char const* flashHeal="flash";
     char const* instantHeal=nullptr;char const* finisher=nullptr;char const* bigCdHeal=nullptr;
     char const* filler=nullptr;char const* hotFill=nullptr;char const* bigHeal=nullptr;
@@ -294,6 +296,7 @@ std::vector<Unit*> nearby;
 namespace Cell {template<class T>void VisitAllObjects(Player*,T& out,float){out.units.insert(out.units.end(),nearby.begin(),nearby.end());}}
 '''
 functions = ''.join(extract(fsm, marker) for marker in (
+    '    static unsigned HealTriagePriority(',
     '    static float EmergencyRadius(', '    static bool EmergencyPartyMember(',
     '    static std::set<Unit*> EmergencyEnemies(', '    static bool EmergencyMeleePursuit(',
     '    static bool EmergencyControlAffects(', '    static bool EmergencyNovaPressure(',
@@ -501,6 +504,8 @@ int main(){
         assert(!HealEmergencyCooldown(&ai,&memory,snapshot,&config,patients[1],instantOnly));
     assert(bot.form==2 && bot.cancels==recoveryCancels && !ai.issued);
     partyCombat=true;
+    assert(!HealEmergencyCooldown(&ai,&memory,snapshot,&config,patients[1],true));
+    patients[1].tank=true; // NS combinations are reserved for tank rescue.
     assert(HealEmergencyCooldown(&ai,&memory,snapshot,&config,patients[1],true));
     assert(bot.form==0 && bot.moving && bot.spline==77 && !memory.healPending.active);
     assert(HealEmergencyCooldown(&ai,&memory,snapshot,&config,patients[1],true));

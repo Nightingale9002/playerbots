@@ -52,29 +52,18 @@ using namespace ai;
 using namespace MaNGOS;
 
 // ===========================================================================
-// [aggro 2026-10-17 站长口径] **攻略点名的重点小怪**表（数据优先于一切启发式）。
+// **人工优先级表**（数据优先于一切启发式）。
 //
-// 表：`tbcmangos.ai_playerbot_priority_target`（现 dev/182_机器人相关_整合.sql）
-//   entry / priority / source / reason
-//   [2026-10-19 口径·定稿] 数字越大越优先，含义分档（站长原文）：
-//     priority 5 = 任何情况必须**立刻转火击杀**（压过一切；吃控制也不降级）
-//     priority 3 = 有读条类控制技能、瞬发治疗、不可驱散伤害类 dot、本身高伤害或者有高伤害技能
-//                  ⇒ **优先控制，如果控制不够则优先击杀**
-//     priority 2 = 有伤害类 dot，**没有对应驱散**的情况下优先击杀（队里有对应驱散 ⇒ 不优先）
-//     priority 1 = 有读条类治疗，只需要**打断**；打断好就不用优先击杀（击杀优先级 0，交给打断逻辑）
-//     priority 4 = **优先控制，最后击杀**
-//     通用规则：**吃控制的怪，控制能替我们处理 ⇒ 优先级降到最后，不能打醒控制**
+// 表：`tbccharacters.ai_playerbot_priority_target`
+//   entry / priority / source / reason / ignore_mode
 //
-// 为什么要有它（站长原话）：**"并不是每个有技能的怪都是高威胁"** —— 所以高威胁名单不能靠
-//   引擎扫技能表推出来（那样会把 487 个"有治疗/召唤"的怪全算进去），必须用**人工校订过的攻略名单**。
-//   引擎自己的"观察它施放过高威胁技能"只作为**名字不在表里**时的回落。
+// [2026-12-11 站长口径] **prio 只是手动标注的参数，和怪有什么技能没有关系**：
+//   · 它是"优先级 + 标识符"：数字越大，击杀顺位越靠前（与 `ThreatTier()` 同序）；
+//     同时标记这只怪归哪一类处理 —— 控制资格
+//     （`PossibleAttackTargetsValue::IsControlEligible()`：priority 3/4 = 可开控）也读它。
+//   · 0 = 不在表里，走默认启发式。旧的"1..5 各代表哪种战术"档位表已删除（追溯看 git 历史）。
+//   · **不从怪物技能、模板或运行期观察反推 prio**；要改就人工改表（`.bot prio` 或 SQL）。
 //
-// 口径映射（表里的 priority 越大越优先，与 ThreatTier 同级语义）：
-//   表 priority 5 -> ThreatTier 5（不降级，必须立刻杀）
-//   表 priority 3 -> ThreatTier 4/3（吃控制降 1 级；控制够就先控，控制不够则优先击杀）
-//   表 priority 2 -> ThreatTier 0/3（队里有驱散 ⇒ 0；否则 3，吃控制再降）
-//   表 priority 1 -> ThreatTier 0（只交给打断逻辑）
-//   表 priority 4 -> ThreatTier 1（击杀放到最后；优先控制由 CcTargetValue 负责）
 //
 // 刷新：每 kPriorityRefreshSeconds 秒重读一次 ⇒ 改数据不用重启（与 BossStrategyHook 同范式）。
 //   多地图线程会同时调到这里 ⇒ 用 mutex；读路径走 thread_local 缓存，避免每 tick 抢锁。
@@ -85,305 +74,18 @@ namespace
     const uint32 kPriorityRefreshSeconds = 300;
 
     std::mutex priorityMutex;
-    std::map<uint32, int32> priorityByEntry;   // entry -> 表里的 priority（1 最高）
+    std::map<uint32, int32> priorityByEntry;   // entry -> 表里的 priority（越大越靠前）
     std::map<uint32, targetpolicy::IgnoreMode> ignoreByEntry;
     time_t priorityLoadedAt = 0;
     bool priorityLoadTried = false;
 
-    // ===========================================================================
-    // 观测层：**引擎真的看见它读过的条**（治疗 / 控制）→ 计数 → 生效 → 落库。
-    //
-    // 站长口径（2026-10-18）：
-    //   ① "对于怪物所有读条的治疗都标记为优先级[最高]，对于读条的控制技能，包括击晕、魅惑、恐惧
-    //      等等标记为[优先击杀]，不包括缠绕"；
-    //   ② "ai_playerbot_priority_obs 表 + 观测持久化，每个变化加日志"。
-    //
-    // 按**现行**等级口径（数字越大越优先，5 = 任何情况必须立刻转火杀）换算：
-    //   读条治疗 → priority 5（不打掉它，其它目标都打不死）
-    //   读条控制 → priority 3（优先击杀；缠绕/定身、减速、缴械**不算**控制）
-    //
-    // 为什么不猜静态技能表：本站怪物的技能在 `creature_template.SpellList` 模板里，
-    //   静态展开要处理模板继承、还把"会不会"当成"此刻在不在读"，容易把几百只有治疗技能的怪
-    //   全算成最高优先。这里与 HasHighThreatAbility 同思路：**它真的读过**才算证据。
-    //
-    // 优先级来源（高 → 低）：人工表 `ai_playerbot_priority_target` > 观测表 > 启发式。
-    //   观测只补"人工表里没有这只怪"的 entry。
-    // 生效门槛：同一 entry 同一类观察到 >= 2 次（一次可能是被打断的残条 / 偶然）。
-    // 持久化：count 落 `tbccharacters.ai_playerbot_priority_obs`（见 dev/193），
-    //   `ON DUPLICATE KEY UPDATE count = GREATEST(count, VALUES(count))` ⇒ 只增 + 重复落库幂等；
-    //   进程重启后从库里读回来，不用重新攒。表不存在 ⇒ 只记内存（可选增强，缺了不能影响出怪）。
-    // ===========================================================================
-    const uint32 kPriorityObsMinCount = 2;          // 观察几次才算数
-    const uint32 kPriorityObsTtlSeconds = 600;      // 内存里"还没生效"的条目多久没再看到就清
-    const uint32 kPriorityObsFlushSeconds = 120;    // 定时落库间隔（拉怪结束时也会落一次）
-    const size_t kPriorityObsMaxEntries = 4096;     // 内存条目上限（防无限增长）
-    const uint8 kPriorityObsHealTier = 5;           // 读条治疗 ⇒ 表 priority 5
-    const uint8 kPriorityObsControlTier = 3;        // 读条控制 ⇒ 表 priority 3
-
-    enum PriorityObsKind : uint8
-    {
-        PRIO_OBS_HEAL = 1,          // 读条治疗
-        PRIO_OBS_CONTROL = 2,       // 读条控制（击晕/魅惑/恐惧/沉默/变形/放逐…）
-    };
-
-    struct PriorityObsRecord
-    {
-        uint32 count;
-        time_t lastSeen;
-        uint32 lastMap;
-        uint32 lastSpell;
-        time_t effectiveAt;         // 首次达到生效门槛的时刻（0 = 还没生效）
-
-        PriorityObsRecord() : count(0), lastSeen(0), lastMap(0), lastSpell(0), effectiveAt(0) {}
-    };
-
-    std::mutex obsMutex;
-    std::map<std::pair<uint32, uint8>, PriorityObsRecord> obsByKey;  // (entry, kind) -> 观测
-    std::set<std::pair<uint32, uint8>> obsDirty;                     // 待落库的 key
-    bool obsLoaded = false;
-    time_t obsLastFlush = 0;
-    bool obsTableChecked = false;
-    bool obsTableExists = false;
-    time_t obsTableCheckedAt = 0;
-
-    const char* PriorityObsKindName(uint8 kind)
-    {
-        return kind == PRIO_OBS_CONTROL ? "control" : "heal";
-    }
-
-    uint8 PriorityObsKindTier(uint8 kind)
-    {
-        return kind == PRIO_OBS_CONTROL ? kPriorityObsControlTier : kPriorityObsHealTier;
-    }
-
-    std::string PriorityObsCreatureName(uint32 entry)
+    // 怪名只用于 [PRIO-CHANGE] 日志。
+    std::string PriorityCreatureName(uint32 entry)
     {
         CreatureInfo const* info = ObjectMgr::GetCreatureTemplate(entry);
         if (!info || !info->Name || !info->Name[0])
             return "?";
         return info->Name;
-    }
-
-    // 表存在性（可选增强：缺表不能影响出怪/推图）
-    bool PriorityObsTableExists()
-    {
-        std::scoped_lock lock(obsMutex);
-        const time_t now = time(nullptr);
-        if (obsTableChecked && (now - obsTableCheckedAt) < (time_t)kPriorityRefreshSeconds)
-            return obsTableExists;
-
-        obsTableChecked = true;
-        obsTableCheckedAt = now;
-
-        std::unique_ptr<QueryResult> res = CharacterDatabase.Query(
-            "SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() "
-            "AND table_name = 'ai_playerbot_priority_obs'");
-        obsTableExists = (res != nullptr);
-        if (!obsTableExists)
-        {
-            static bool warned = false;
-            if (!warned)
-            {
-                warned = true;
-                sLog.outError("[PRIO-DB] ai_playerbot_priority_obs 不存在 —— 观测只记内存、不落库"
-                              "（应用 dev/193_优先级观测表.sql 可启用持久化）");
-            }
-        }
-        return obsTableExists;
-    }
-
-    // 从 chars 库把历史观测读回来（只在首次使用时读一次；之后内存是权威，落库用 GREATEST 合并）
-    void LoadPriorityObs()
-    {
-        if (!PriorityObsTableExists())
-            return;
-
-        std::unique_ptr<QueryResult> results = CharacterDatabase.Query(
-            "SELECT `entry`,`kind`,`count`,`last_seen`,`last_map`,`last_spell` FROM `ai_playerbot_priority_obs`");
-        if (!results)
-            return;
-
-        std::scoped_lock lock(obsMutex);
-        do
-        {
-            Field* fields = results->Fetch();
-            const uint32 entry = fields[0].GetUInt32();
-            if (!entry)
-                continue;
-
-            // ENUM 列：只有 'heal' / 'control' 两种。驱动一般返回字符串，这里再按数值兜一层
-            //   （2 = control），保证换驱动/换连接串时不会把控制观测错记成治疗。
-            const std::string kindStr = fields[1].GetString() ? fields[1].GetString() : "";
-            const bool isControl = (kindStr == "control" || kindStr == "CONTROL" ||
-                                    fields[1].GetUInt32() == uint32(PRIO_OBS_CONTROL));
-            const uint8 kind = isControl ? uint8(PRIO_OBS_CONTROL) : uint8(PRIO_OBS_HEAL);
-
-            PriorityObsRecord& rec = obsByKey[std::make_pair(entry, kind)];
-            rec.count = std::max(rec.count, fields[2].GetUInt32());
-            rec.lastSeen = std::max(rec.lastSeen, time_t(fields[3].GetUInt32()));
-            rec.lastMap = fields[4].GetUInt32();
-            rec.lastSpell = fields[5].GetUInt32();
-            if (!rec.effectiveAt && rec.count >= kPriorityObsMinCount)
-                rec.effectiveAt = rec.lastSeen;
-        } while (results->NextRow());
-
-        sLog.outString("[PRIO-DB] 载入历史观测 %u 条（entry×kind）", (uint32)obsByKey.size());
-    }
-
-    void EnsurePriorityObsLoaded()
-    {
-        {
-            std::scoped_lock lock(obsMutex);
-            if (obsLoaded)
-                return;
-            obsLoaded = true;       // 先置标记：并发调用只真正加载一次
-        }
-        LoadPriorityObs();
-    }
-
-    // 控制类机制（**不含缠绕/定身**，站长明确排除；减速/缴械也不算"控制"）
-    bool IsPriorityObsControlMechanic(uint32 mechanic)
-    {
-        switch (mechanic)
-        {
-            case MECHANIC_STUN:
-            case MECHANIC_FEAR:
-            case MECHANIC_CHARM:
-            case MECHANIC_SILENCE:
-            case MECHANIC_SLEEP:
-            case MECHANIC_POLYMORPH:
-            case MECHANIC_BANISH:
-            case MECHANIC_HORROR:
-            case MECHANIC_DISORIENTED:
-            case MECHANIC_SHACKLE:
-            case MECHANIC_FREEZE:
-            case MECHANIC_SAPPED:
-            case MECHANIC_KNOCKOUT:
-            case MECHANIC_TURN:
-                return true;
-            // MECHANIC_ROOT（缠绕/定身）、MECHANIC_SNARE（减速）、MECHANIC_DISARM（缴械）不算
-            default:
-                return false;
-        }
-    }
-
-    // 一条法术属于哪一类观测：0 = 既不是治疗也不是控制（不记）
-    uint8 ClassifyPriorityObsSpell(uint32 spellId)
-    {
-        SpellEntry const* spellInfo = sSpellTemplate.LookupEntry<SpellEntry>(spellId);
-        if (!spellInfo)
-            return 0;
-
-        bool control = IsPriorityObsControlMechanic(spellInfo->Mechanic);
-        bool heal = false;
-
-        for (int i = 0; i < MAX_EFFECT_INDEX; ++i)
-        {
-            if (IsPriorityObsControlMechanic(spellInfo->EffectMechanic[i]))
-                control = true;
-
-            switch (spellInfo->Effect[i])
-            {
-                case SPELL_EFFECT_HEAL:
-                case SPELL_EFFECT_HEAL_MAX_HEALTH:
-                case SPELL_EFFECT_HEAL_MECHANICAL:
-                case SPELL_EFFECT_HEAL_PCT:
-                case SPELL_EFFECT_HEALTH_LEECH:
-                    heal = true;
-                    break;
-
-                case SPELL_EFFECT_APPLY_AURA:
-                case SPELL_EFFECT_APPLY_AREA_AURA_PARTY:
-                case SPELL_EFFECT_APPLY_AREA_AURA_FRIEND:
-                    switch (spellInfo->EffectApplyAuraName[i])
-                    {
-                        case SPELL_AURA_PERIODIC_HEAL:
-                        case SPELL_AURA_MOD_HEALING_PCT:
-                        case SPELL_AURA_MOD_HEALING_DONE:
-                            heal = true;
-                            break;
-                        case SPELL_AURA_MOD_STUN:
-                        case SPELL_AURA_MOD_FEAR:
-                        case SPELL_AURA_MOD_SILENCE:
-                        case SPELL_AURA_MOD_CONFUSE:
-                        case SPELL_AURA_MOD_CHARM:
-                            control = true;
-                            break;
-                        default:
-                            break;
-                    }
-                    break;
-
-                default:
-                    break;
-            }
-        }
-
-        if (heal)              // 治疗优先于控制：治疗会让其它目标都打不死
-            return PRIO_OBS_HEAL;
-        if (control)
-            return PRIO_OBS_CONTROL;
-        return 0;
-    }
-
-    void PrunePriorityObsLocked(time_t now)
-    {
-        for (std::map<std::pair<uint32, uint8>, PriorityObsRecord>::iterator it = obsByKey.begin();
-             it != obsByKey.end();)
-        {
-            // 只丢"还没生效 + 很久没看到 + 没有待落库数据"的条目；已生效的是证据，永久保留
-            if (it->second.count < kPriorityObsMinCount &&
-                now > it->second.lastSeen + (time_t)kPriorityObsTtlSeconds &&
-                obsDirty.find(it->first) == obsDirty.end())
-                it = obsByKey.erase(it);
-            else
-                ++it;
-        }
-    }
-
-    // 观测表里该 entry 的**有效优先级原值**（0 = 证据不足）；ThreatTier / PriorityRankOf 用
-    uint8 ObservedPriorityRankFor(Unit* target)
-    {
-        if (!target)
-            return 0;
-
-        Creature* creature = dynamic_cast<Creature*>(target);
-        if (!creature || !creature->GetCreatureInfo())
-            return 0;
-
-        const uint32 entry = creature->GetEntry();
-
-        // 读路径缓存：结论最多 5s 重算一次（观测积累很慢，不必每 tick 抢锁）
-        struct CacheEntry { int32 rank; time_t expire; };
-        thread_local std::unordered_map<uint32, CacheEntry> cache;
-        const time_t now = time(nullptr);
-
-        auto hit = cache.find(entry);
-        if (hit != cache.end() && hit->second.expire > now)
-            return hit->second.rank;
-
-        EnsurePriorityObsLoaded();
-
-        int32 rank = 0;
-        {
-            std::scoped_lock lock(obsMutex);
-
-            auto heal = obsByKey.find(std::make_pair(entry, uint8(PRIO_OBS_HEAL)));
-            if (heal != obsByKey.end() && heal->second.count >= kPriorityObsMinCount)
-                rank = kPriorityObsHealTier;
-            else
-            {
-                auto control = obsByKey.find(std::make_pair(entry, uint8(PRIO_OBS_CONTROL)));
-                if (control != obsByKey.end() && control->second.count >= kPriorityObsMinCount)
-                    rank = kPriorityObsControlTier;
-            }
-        }
-
-        if (cache.size() > 4096)
-            cache.clear();
-
-        cache[entry] = CacheEntry{rank, now + 5};
-        return rank;
     }
 
     void LoadPriorityTargets()
@@ -446,14 +148,14 @@ namespace
 
             if (old != i->second)
                 sLog.outString("[PRIO-CHANGE] entry=%u name=%s old=%d -> new=%d source=table",
-                    i->first, PriorityObsCreatureName(i->first).c_str(), old, i->second);
+                    i->first, PriorityCreatureName(i->first).c_str(), old, i->second);
         }
 
         for (std::map<uint32, int32>::const_iterator i = priorityByEntry.begin(); i != priorityByEntry.end(); ++i)
         {
             if (loaded.find(i->first) == loaded.end())
                 sLog.outString("[PRIO-CHANGE] entry=%u name=%s old=%d -> new=0 source=table(removed)",
-                    i->first, PriorityObsCreatureName(i->first).c_str(), i->second);
+                    i->first, PriorityCreatureName(i->first).c_str(), i->second);
         }
 
         for (auto const& rule : loadedIgnore)
@@ -528,7 +230,7 @@ bool PossibleAttackTargetsValue::SetPriorityRank(uint32 entry, int32 priority, c
         priorityByEntry.erase(entry);
 
     sLog.outString("[PRIO-CHANGE] entry=%u name=%s old=%d -> new=%d source=%s",
-        entry, PriorityObsCreatureName(entry).c_str(), oldPriority, priority, src);
+        entry, PriorityCreatureName(entry).c_str(), oldPriority, priority, src);
 
     return true;
 }
@@ -939,10 +641,6 @@ bool PossibleAttackTargetsValue::HasHighThreatAbility(Unit* target)
     {
         if (Spell* spell = target->GetCurrentSpell(CURRENT_GENERIC_SPELL))
         {
-            // [2026-10-18 站长口径] 顺手把"这只怪读过治疗/控制条"记进观测层（dev/193）：
-            //   威胁等级表里没有的 entry 靠这份证据自适应；落库 + 每次生效变化都有 [PRIO-*] 日志。
-            if (spell->m_spellInfo)
-                ObservePriorityCast(target, spell->m_spellInfo->Id);
 
             if (spell->m_spellInfo && IsHighThreatSpell(spell->m_spellInfo->Id))
             {
@@ -1035,17 +733,16 @@ bool PossibleAttackTargetsValue::IsPlayerSkullMarked(Unit* target, Player* bot)
 
 // [aggro 2026-10-17 站长口径] 威胁分级（定义见头文件注释）。
 //   第 0 步是**数据优先**：攻略点名的重点小怪（dev/179）直接压过所有启发式判定。
-//   站长口径："并不是每个有技能的怪都是高威胁" ⇒ 名单只认人工校订的攻略表；
-//   引擎自己的"观察它施放过高威胁技能"（HasHighThreatAbility）只在**表里没有这只怪**时回落。
-// [2026-10-18 站长口径] 暴露"表里的优先级原值"，给 CC 选目标用（4 = 需要优先控制）
+//   站长口径："并不是每个有技能的怪都是高威胁" ⇒ 名单只认人工校订的表；
+//   引擎自己的"观察它施放过高威胁技能"（HasHighThreatAbility）只作启发式，不改 prio。
+// [2026-12-11 站长口径] prio 只是手动标注：优先级 + 标识符（CC 选目标读它，3/4 = 可开控）。
 int32 PossibleAttackTargetsValue::PriorityRankOf(Unit* target)
 {
     if (int32 const manual = PriorityTargetRank(target)) return manual;
     auto const addRange=encounteradds::Inspect(target);
     if (addRange.configured) return addRange.urgent ? 5 : 0;
-    // 优先级来源：人工表(ai_playerbot_priority_target) > 观测表(ai_playerbot_priority_obs)
-    //   观测只补"人工表里没有这只怪"的 entry。
-    return ObservedPriorityRankFor(target);
+    // 只有这两处来源；不再从运行期观察或怪物技能推 prio。
+    return 0;
 }
 
 targetpolicy::IgnoreMode PossibleAttackTargetsValue::IgnoreModeOf(Unit* target)
@@ -1087,6 +784,14 @@ bool PossibleAttackTargetsValue::AllowsTarget(Unit* target, Player* bot, bool ma
 bool PossibleAttackTargetsValue::AllowsTargetWithoutControl(Unit* target, Player* bot, bool manualPull)
 {
     if (!target || !bot || target->GetTypeId() != TYPEID_UNIT) return true;
+    // [2026-12-11 站长口径] **设计上不可选中/不可交互的怪永远不是攻击目标**。
+    //   例：王子 60% 之后的地狱火（17646）`UnitFlags = UNIT_FLAG_UNINTERACTIBLE(0x02000000)`，
+    //   核心 `Unit::CanAttackServerside()` 的拒绝掩码里就含这一位 —— 它本来就不能被选中。
+    //   但 bot 这条准入口此前只查 ignore 位与各遭遇插件，没跟核心对齐，于是它会进
+    //   `AttackAction::Attack()`/AoE 落点候选，bot 对着一个打不到的落点反复走位寻路。
+    if (target->HasFlag(UNIT_FIELD_FLAGS,
+            UNIT_FLAG_NOT_ATTACKABLE_1 | UNIT_FLAG_UNTARGETABLE | UNIT_FLAG_UNINTERACTIBLE))
+        return false;
     if (!encountergroup::AllowsTarget(bot, target) || !nightbane::AllowsTarget(bot,target)) return false;
     // Gravity Lapse spheres are flying hazards, never OT pickups or attack targets.
     if (target->GetMapId() == 585 && target->GetEntry() == 24708) return false;
@@ -1174,176 +879,6 @@ bool PossibleAttackTargetsValue::IsOrderedFocus(Unit* target, Player* bot)
 }
 
 // [2026-10-18 站长口径] 观测表里该 entry 的有效优先级原值（0 = 证据不足 / 不在观测表里）
-uint8 PossibleAttackTargetsValue::ObservedPriorityRank(Unit* target)
-{
-    return ObservedPriorityRankFor(target);
-}
-
-// [2026-10-18 站长口径] 观测一次施法："对于怪物所有读条的治疗都标记为优先级[最高]，
-//   对于读条的控制技能（击晕/魅惑/恐惧等，**不含缠绕**）标记为[优先击杀]"。
-//   只记"怪在战斗中真的读过这个条"：同一 guid 同一法术 1 秒内只算一次（清 target 值每 ~1s 扫一遍）。
-void PossibleAttackTargetsValue::ObservePriorityCast(Unit* caster, uint32 spellId)
-{
-    if (!caster || !spellId)
-        return;
-
-    Creature* creature = dynamic_cast<Creature*>(caster);
-    if (!creature || !creature->IsInWorld() || !creature->GetCreatureInfo())
-        return;
-
-    // 非战斗施法多半是城镇 NPC / 剧情 / 自己刷 buff，不进威胁等级
-    if (!creature->IsInCombat())
-        return;
-
-    const uint32 entry = creature->GetEntry();
-    const uint32 guid = creature->GetGUIDLow();
-    const time_t now = time(nullptr);
-
-    // 同一 guid + 同一法术 + 6 秒内 = 同一次施法（重复扫描不重复计数；长读条/引导条也只记一次）。
-    //   为什么不是 1 秒：EnemyCastingTargetValue 每 ~1s 扫一遍，1 秒窗口会让**一次 3 秒的读条**
-    //   被记成 2 次，直接骗过"同一 entry 至少观察到 2 次"的门槛。
-    const uint32 kPriorityObsSameCastSeconds = 6;
-    thread_local std::map<uint32, std::pair<uint32, time_t>> dedup;
-    std::pair<uint32, time_t>& seen = dedup[guid];
-    if (seen.first == spellId && now < seen.second)
-        return;
-    seen.first = spellId;
-    seen.second = now + (time_t)kPriorityObsSameCastSeconds;
-    if (dedup.size() > 4096)
-        dedup.clear();
-
-    const uint8 kind = ClassifyPriorityObsSpell(spellId);
-    if (!kind)
-        return;
-
-    EnsurePriorityObsLoaded();
-
-    bool becameEffective = false;
-    {
-        std::scoped_lock lock(obsMutex);
-
-        PriorityObsRecord& rec = obsByKey[std::make_pair(entry, kind)];
-        ++rec.count;
-        rec.lastSeen = now;
-        rec.lastMap = creature->GetMapId();
-        rec.lastSpell = spellId;
-        obsDirty.insert(std::make_pair(entry, kind));
-
-        if (!rec.effectiveAt && rec.count >= kPriorityObsMinCount)
-        {
-            rec.effectiveAt = now;
-            becameEffective = true;
-        }
-
-        if (obsByKey.size() > kPriorityObsMaxEntries)
-            PrunePriorityObsLocked(now);
-    }
-
-    if (becameEffective)
-    {
-        const uint8 tier = PriorityObsKindTier(kind);
-        sLog.outString("[PRIO-OBS] entry=%u name=%s kind=%s spell=%u count=%u 达到生效门槛 -> priority %u",
-            entry, PriorityObsCreatureName(entry).c_str(), PriorityObsKindName(kind), spellId,
-            kPriorityObsMinCount, uint32(tier));
-        sLog.outString("[PRIO-CHANGE] entry=%u name=%s old=0 -> new=%u source=obs(kind=%s)",
-            entry, PriorityObsCreatureName(entry).c_str(), uint32(tier), PriorityObsKindName(kind));
-    }
-
-    // 定时兜底落库（非副本场景也要持久化；副本里另有 PullEnd 触发）
-    if (now - obsLastFlush >= (time_t)kPriorityObsFlushSeconds)
-        FlushPriorityObs();
-}
-
-// [2026-10-18 站长口径] 观测落库：批量 upsert，count 只增（GREATEST）⇒ 重复落库幂等。
-//   表不存在 ⇒ 把脏数据放回去、静默降级（观测仍在内存生效）。
-void PossibleAttackTargetsValue::FlushPriorityObs()
-{
-    struct Row
-    {
-        uint32 entry;
-        uint8 kind;
-        uint32 count;
-        uint32 lastSeen;
-        uint32 lastMap;
-        uint32 lastSpell;
-    };
-    std::vector<Row> rows;
-
-    {
-        std::scoped_lock lock(obsMutex);
-        obsLastFlush = time(nullptr);
-        if (obsDirty.empty())
-            return;
-
-        for (std::set<std::pair<uint32, uint8>>::const_iterator i = obsDirty.begin(); i != obsDirty.end(); ++i)
-        {
-            auto found = obsByKey.find(*i);
-            if (found == obsByKey.end())
-                continue;
-
-            Row row;
-            row.entry = i->first;
-            row.kind = i->second;
-            row.count = found->second.count;
-            row.lastSeen = uint32(found->second.lastSeen);
-            row.lastMap = found->second.lastMap;
-            row.lastSpell = found->second.lastSpell;
-            rows.push_back(row);
-        }
-        obsDirty.clear();
-    }
-
-    if (rows.empty())
-        return;
-
-    if (!PriorityObsTableExists())
-    {
-        std::scoped_lock lock(obsMutex);
-        for (size_t i = 0; i < rows.size(); ++i)
-            obsDirty.insert(std::make_pair(rows[i].entry, rows[i].kind));
-        return;
-    }
-
-    const size_t chunkSize = 100;   // 一条 INSERT 100 行：秒级、可重复执行
-    for (size_t offset = 0; offset < rows.size(); offset += chunkSize)
-    {
-        std::string sql =
-            "INSERT INTO `ai_playerbot_priority_obs` "
-            "(`entry`,`kind`,`count`,`last_seen`,`last_map`,`last_spell`) VALUES ";
-
-        const size_t end = std::min(offset + chunkSize, rows.size());
-        for (size_t i = offset; i < end; ++i)
-        {
-            char buf[256];
-            snprintf(buf, sizeof(buf), "%s('%u','%s','%u','%u','%u','%u')",
-                (i == offset ? "" : ","),
-                rows[i].entry, PriorityObsKindName(rows[i].kind), rows[i].count,
-                rows[i].lastSeen, rows[i].lastMap, rows[i].lastSpell);
-            sql += buf;
-        }
-
-        sql += " ON DUPLICATE KEY UPDATE "
-               "`count`=GREATEST(`count`,VALUES(`count`)), "
-               "`last_seen`=VALUES(`last_seen`), `last_map`=VALUES(`last_map`), "
-               "`last_spell`=VALUES(`last_spell`)";
-
-        CharacterDatabase.Execute(sql.c_str());
-    }
-
-    uint32 obsRows = 0;
-    if (std::unique_ptr<QueryResult> res = CharacterDatabase.Query(
-            "SELECT COUNT(*) FROM `ai_playerbot_priority_obs`"))
-        obsRows = res->Fetch()[0].GetUInt32();
-
-    uint32 targetRows = 0;
-    {
-        std::scoped_lock lock(priorityMutex);
-        targetRows = (uint32)priorityByEntry.size();
-    }
-
-    sLog.outString("[PRIO-DB] obs 落库 %u 行（entry×kind）；表行数 obs=%u target=%u",
-        (uint32)rows.size(), obsRows, targetRows);
-}
 // [2026-10-18 站长口径] 星星标记 = 控制标记（与骷髅=击杀标记同理）
 bool PossibleAttackTargetsValue::IsCcMarked(Unit* target, Player* bot)
 {

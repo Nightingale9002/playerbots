@@ -1,4 +1,5 @@
 #pragma once
+#include "playerbot/PartyPositionCoordinator.h"
 
 #include "playerbot/strategy/Action.h"
 #include "MovementActions.h"
@@ -65,6 +66,21 @@ namespace ai
             if (target)
             {
                 UpdateMovementState();
+                // [2026-12-11 站长口径] 近战（含坦克）复用宠物那条原生入口：
+                //   宠物是 CMSG_PET_ACTION → 核心 AttackStart（Attack+MoveChase），bot 侧不算距离；
+                //   这里同样交给核心追击，寻路/绕障碍/跟丢重追都由核心负责。
+                if (ai->HasStrategy("close", BotState::BOT_STATE_COMBAT)
+                    && sServerFacade.IsHostileTo(bot, target))
+                {
+                    // [2026-12-11 站长口径] 追击**不查路径安全**（不判沿途、不判 IsSafe），
+                    //   但**落点必须安全**：目标所处位置是危险区/不安全地形时不追。
+                    if (!partypos::SafeFromHazards(bot, target->GetPositionX(), target->GetPositionY()))
+                        return false;
+                    bot->SetTarget(target);
+                    bot->Attack(target, true);
+                    bot->GetMotionMaster()->MoveChase(target);
+                    return true;
+                }
 
                 // Ignore movement if too far
                 const float distanceToTarget = bot->GetDistance(target, false, DIST_CALC_COMBAT_REACH);
@@ -120,6 +136,11 @@ namespace ai
                         // Force move if not in los
                         if (bot->IsWithinLOSInMap(target, true))
                         {
+                            // [2026-12-11 站长口径] 近战/坦克的"够不够得着"用核心挥砍判定，
+                            //   不再用扣掉双方战斗触及的 bot 侧距离（口径不同会站在范围外不追）。
+                            if (ai->HasStrategy("close", BotState::BOT_STATE_COMBAT)
+                                && sServerFacade.IsHostileTo(bot, target))
+                                return !bot->CanReachWithMeleeAttack(target);
                             // Check if the bot is already on the range required
                             // [2026-10-30] 同一套"接近距离"：远程 bot 在射程内就不要再走近战位
                             return bot->GetDistance(target, true, DIST_CALC_COMBAT_REACH) > GetApproachRange(target);

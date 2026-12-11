@@ -511,11 +511,11 @@ namespace ai::nightbane
         }
         bool SpreadAfterBones(Player* bot, Fight const& f)
         {
-            // Stage B: the rain is over and the whole wave is bunched on the
-            // collector, so the non-tanks may move to the ranged ring.
-            return BonesFinished(f)
-                && bot!=f.main && bot!=f.adds && !PlayerbotAI::IsHeal(bot)
-                && AddsPresent(bot,f) && SkeletonsCollected(bot,f);
+            // [2026-12-11 站长口径] 空中刷骷髅这一段**所有人原地 AoE**，不再散到远程环、
+            //   不再拉开距离（法师魔爆术、其它职业放自己的 AoE）。这里恒为 false：
+            //   原来"骨头落地后非坦克去远程环"的 Stage B 撤离作废。
+            (void)bot; (void)f;
+            return false;
         }
         struct SkeletonWork
         {

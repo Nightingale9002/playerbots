@@ -134,6 +134,11 @@ bool PositionAction::Execute(Event& event)
                 st.manualPullbackZ = rally.z;
                 st.manualPullbackRadius = rally.radius;
             }
+            // 到位落点默认就是区域中心；真正派出移动时会被实际路径终点覆盖。
+            st.manualPullbackStopX = st.manualPullbackX;
+            st.manualPullbackStopY = st.manualPullbackY;
+            st.manualPullbackStopZ = st.manualPullbackZ;
+            st.manualPullbackSettleTicks = 0;
             if (!immediate)
             {
                 ai->TellPlayer(requester, "已将你当前位置保存为拉回区域；进入战斗后使用 position pullback go。");
@@ -178,6 +183,10 @@ bool PositionAction::Execute(Event& event)
                 st.manualPullbackY = rally.y;
                 st.manualPullbackZ = rally.z;
                 st.manualPullbackRadius = rally.radius;
+                st.manualPullbackStopX = rally.x;
+                st.manualPullbackStopY = rally.y;
+                st.manualPullbackStopZ = rally.z;
+                st.manualPullbackSettleTicks = 0;
             }
         }
         if ((immediate || action == "go") && !(input >> extra) && st.manualPullbackSet
@@ -194,12 +203,19 @@ bool PositionAction::Execute(Event& event)
             }
             PullEndAction end(ai);
             end.Execute(event);
+            // [2026-12-12 站长口径] 新命令清理旧命令：战斗内 `pullback` 覆盖进行中的 pull/push。
+            if (PullStrategy* pull = PullStrategy::Get(ai))
+                pull->ClearManualPull();
             st.manualPullbackHeld.clear();
             bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
             st.manualPullbackOwner = requester->GetObjectGuid();
             st.manualPullbackUntil = WorldTimer::getMSTime() + 30000;
             st.manualPullbackRecovering = false;
             st.manualPullbackMoveAt = 0;
+            st.manualPullbackStopX = st.manualPullbackX;
+            st.manualPullbackStopY = st.manualPullbackY;
+            st.manualPullbackStopZ = st.manualPullbackZ;
+            st.manualPullbackSettleTicks = 0;
             tankorders::MarkReturning(bot);
             for (Unit* enemy : bot->getAttackers())
                 if (enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot)
@@ -299,6 +315,10 @@ void ai::SyncAssignedPullback(PlayerbotAI* ai)
     st.manualPullbackY = rally.y;
     st.manualPullbackZ = rally.z;
     st.manualPullbackRadius = rally.radius;
+    st.manualPullbackStopX = rally.x;
+    st.manualPullbackStopY = rally.y;
+    st.manualPullbackStopZ = rally.z;
+    st.manualPullbackSettleTicks = 0;
     tankorders::MarkReturning(bot);
     if (opening)
     {
@@ -349,7 +369,8 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
     uint32 const now = WorldTimer::getMSTime();
     // [2026-12-06 站长口径] 自动集结点取**最新**一次拉怪命令的位置：
     //   回位途中若又有人下了新的 pull，目标点随之更新，几包怪最终收拢到同一个新点。
-    if (afterPull)
+    // [2026-12-12 站长口径] 纯战斗中的调整（不是"开怪后带回"）同样每 tick 跟最新 rally 刷新：
+    //   30 秒回位窗口里又下了一次 pull/pullback，坦克必须往新点走，不能死在旧点上。
     {
         auto const rally = tankorders::GetRally(bot);
         if (rally.set)
@@ -429,12 +450,37 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
     }
     st.manualPullbackRecovering = false;
     bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::ManualPullback);
-    float const distanceSq = bot->GetDistance(st.manualPullbackX, st.manualPullbackY, st.manualPullbackZ, DIST_CALC_NONE);
-    if (distanceSq <= st.manualPullbackRadius * st.manualPullbackRadius)
+    // [2026-12-12 站长口径] 到位标准收紧（原来"进区域即到位"太松）：
+    //   ① 距这一趟实际派去的落点水平 ≤ 1 码；② 高度差 ≤ 1.5 码；
+    //   ③ 连续 2 tick 都满足。三条同时满足才算到位，否则继续走到点上。
+    //   改这三个常量即可整体收紧/放松。
+    constexpr float kPullbackArriveHorizontal = 1.0f;
+    constexpr float kPullbackArriveVertical = 1.5f;
+    constexpr uint32 kPullbackArriveTicks = 2;
+    if (st.manualPullbackStopX == 0.0f && st.manualPullbackStopY == 0.0f && st.manualPullbackStopZ == 0.0f)
     {
+        st.manualPullbackStopX = st.manualPullbackX;
+        st.manualPullbackStopY = st.manualPullbackY;
+        st.manualPullbackStopZ = st.manualPullbackZ;
+    }
+    float const arrivalDx = bot->GetPositionX() - st.manualPullbackStopX;
+    float const arrivalDy = bot->GetPositionY() - st.manualPullbackStopY;
+    float const arrivalDz = bot->GetPositionZ() - st.manualPullbackStopZ;
+    bool const atStopPoint = arrivalDx * arrivalDx + arrivalDy * arrivalDy <= kPullbackArriveHorizontal * kPullbackArriveHorizontal
+        && std::fabs(arrivalDz) <= kPullbackArriveVertical
+        && bot->movespline->Finalized() && !bot->IsMoving();
+    st.manualPullbackSettleTicks = atStopPoint ? st.manualPullbackSettleTicks + 1 : 0;
+    if (st.manualPullbackSettleTicks >= kPullbackArriveTicks)
+    {
+        // 到位后必须面向目标，否则回到点上是背对怪开局。
+        if (Unit* facing = afterPull ? pull->GetTarget() : bot->GetVictim())
+            if (facing->IsInMap(bot))
+                bot->SetFacingTo(bot->GetAngle(facing->GetPositionX(), facing->GetPositionY()));
         if (!afterPull)
         {
             bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
+            // 稳定站住的点就是坦克"最近一次稳定站位"，记进开怪点记录供后续调整参考。
+            tankorders::MarkPullOrigin(bot);
             bool together = true;
             for (auto const& sample : carried)
                 if (Unit* enemy = tankcarry::ThreatEnemy(bot, sample))
@@ -471,7 +517,11 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
         }
         return true; // Stay inside the chosen area while the pulled target approaches.
     }
-    if (distanceSq > 60.0f * 60.0f) { finish("out-of-range", "拉回已结束：指定位置超出 60 码。"); return false; }
+    if (bot->GetDistance(st.manualPullbackX, st.manualPullbackY, st.manualPullbackZ, DIST_CALC_NONE) > 60.0f * 60.0f)
+    {
+        finish("out-of-range", "拉回已结束：指定位置超出 60 码。");
+        return false;
+    }
     if (!afterPull)
     {
         if (!ai->CanMove()) return false;
@@ -492,6 +542,10 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
                 <= st.manualPullbackRadius * st.manualPullbackRadius)
         {
             bot->InterruptNonMeleeSpells(false);
+            st.manualPullbackStopX = route.back().x;
+            st.manualPullbackStopY = route.back().y;
+            st.manualPullbackStopZ = route.back().z;
+            st.manualPullbackSettleTicks = 0;
             if (ai::pullback::MoveFacingEnemy(bot, route, pull->GetTarget(), true,
                 Movement::PathOrigin::Unverified, true))
                 return true;
@@ -499,15 +553,18 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
     }
     // The command chooses an area: one blocked point on its near edge must not
     // reject every other endpoint. Bound the search to ten points inside it.
+    // [2026-12-12 站长口径] 到位标准收紧到 1 码后，**先走区域中心**（命令点本身），
+    //   中心不可达才退回周边的备选点；否则永远停在半径边缘、算不上到位。
     float const dx = bot->GetPositionX() - st.manualPullbackX;
     float const dy = bot->GetPositionY() - st.manualPullbackY;
     float const dz = bot->GetPositionZ() - st.manualPullbackZ;
     float const length = std::sqrt(dx*dx + dy*dy + dz*dz);
     float const radius = st.manualPullbackRadius - 0.5f;
     std::vector<ai::pullback::Point> candidates;
-    candidates.push_back({st.manualPullbackX + dx * radius / length,
-        st.manualPullbackY + dy * radius / length, st.manualPullbackZ + dz * radius / length});
     candidates.push_back({st.manualPullbackX, st.manualPullbackY, st.manualPullbackZ});
+    if (length > 0.01f)
+        candidates.push_back({st.manualPullbackX + dx * radius / length,
+            st.manualPullbackY + dy * radius / length, st.manualPullbackZ + dz * radius / length});
     float const bearing = std::atan2(dy, dx);
     for (unsigned i = 0; i < 8; ++i)
     {
@@ -527,6 +584,11 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
         std::vector<ai::pullback::Point> route;
         for (auto const& point : path.getPath()) route.push_back({point.x, point.y, point.z});
         route.front() = {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+        // 这一趟实际会被派到的落点 = 路径终点；到位判据按它算。
+        st.manualPullbackStopX = end.x;
+        st.manualPullbackStopY = end.y;
+        st.manualPullbackStopZ = end.z;
+        st.manualPullbackSettleTicks = 0;
         if (!afterPull)
         {
             if (ai::pullback::MoveFacingEnemy(bot, route, bot->GetVictim(), true, Movement::PathOrigin::Navmesh, true))

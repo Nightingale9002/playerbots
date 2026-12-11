@@ -1,3 +1,4 @@
+import re
 #!/usr/bin/env python3
 """Run complete production decision layers against explicit engine facts in WSL.
 
@@ -178,7 +179,7 @@ struct Snapshot {
  float dist=20,power=100;int aoe10=0,aoe30=0,pack30=0,engaged30=0;
  struct NearbyEnemy {ObjectGuid guid;bool threatOpen=true,dotFull=false;};std::vector<NearbyEnemy> nearby;
 };
-struct BotMem {Spec spec=Spec::Other;bool tankMovingInstants=false,castThisTick=false,scanCacheValid=true,aoeLayerChecked=false;uint32 ccCastAt=0,curatorBurstLogAt=0;ObjectGuid priorityFocus=0;
+struct BotMem {Spec spec=Spec::Other;bool tankMovingInstants=false,castThisTick=false,scanCacheValid=true,aoeLayerChecked=false,controlLayerRan=false;uint32 ccCastAt=0,curatorBurstLogAt=0;ObjectGuid priorityFocus=0;
  uint32 dmgRateAt=0;uint64 dmgRateTotal=0;float partyDps=0;
  std::set<ObjectGuid> ccTargets;
  int castCount=0,lastCastId=0,tankThreatSequence=0,wlMulti=0;std::map<uint32,time_t>failUntil,lastOk;};
@@ -213,14 +214,19 @@ namespace dpsfsm=ai::dpsfsm;
 namespace maulgaropening {bool Reserved(Player*,Player*,SpellEntry const*,Unit*){return false;}}
 namespace kaelthas {bool MovingForCast(Player*){return false;}}
 namespace janalai {bool active=false;bool ActiveInstance(Player*){return active;}}
-namespace curator {bool BurnPhase(Player*,Unit*){return burnPhase;}}
+namespace curator {Unit* FocusTarget(Player* bot){return bot->GetVictim();}bool BurnPhase(Player*,Unit*){return burnPhase;}}
 Unit* CuratorFocusTarget(Player* bot){return bot->victim;}
 namespace akilzon {bool active=false;std::vector<Unit*> enemies;bool GauntletActive(Player*){return active;}
  void GauntletGroundPoint(Player*,uint32,float&,float&,float&){}
  std::vector<Unit*> GauntletEnemies(Player*){return enemies;}bool GauntletAoeTargetAllowed(Player*,Unit*){return true;}}
 namespace partypos {bool owns=false;bool MechanicOwnsPosition(Player*){return owns;}bool EngagedByParty(Player*,Unit* u){return u->engaged;}}
 namespace spread {bool owns=false;bool OwnsPosition(Player*){return owns;}}
-namespace nightbane {bool active=false;bool IsSummonedSkeleton(Player* bot,Unit* target){return active&&bot->map==532&&target->map==532&&target->entry==17261;}}
+namespace nightbane {bool active=false;bool airborne=false;bool Airborne(Player*){return airborne;}bool IsSummonedSkeleton(Player* bot,Unit* target){return active&&bot->map==532&&target->map==532&&target->entry==17261;}}
+namespace illhoof {bool IsBoss(Unit* u){return u&&u->map==532&&u->entry==15688;}bool IsChain(Unit* u){return u&&u->map==532&&u->entry==17248;}
+ bool IsKilrek(Unit* u){return u&&u->map==532&&u->entry==17229;}bool IsImp(Unit* u){return u&&u->map==532&&u->entry==17267;}
+ bool IsEncounterFocus(Unit* u){return IsBoss(u)||IsChain(u);}
+ bool IsSeedCandidate(Unit* u){return IsBoss(u)||IsChain(u)||IsKilrek(u)||IsImp(u);}
+ bool AllowsAoe(Unit* u){return IsBoss(u)||IsChain(u);}}
 // Position limits and movement results are engine facts; the dispatch is production below.
 struct DamageRange {float minimum=17,maximum=30;bool Contains(float squared)const{
  return maximum>minimum&&squared>=minimum*minimum&&squared<=maximum*maximum;}};
@@ -308,7 +314,7 @@ struct Fixture {
   janalai::active=akilzon::active=nightbane::active=false;partypos::owns=spread::owns=false;positionSucceeds=true;
   akilzon::enemies.clear();nativeAreaSafe=nativeTargetAdmission=true;cooldowns.clear();events.clear();nowMs+=2000;}
  DamageLayerResult run(){return TryDamageLayers(&ai,&mem,false);}
- void next(){events.clear();ai.issued=false;mem.castThisTick=false;mem.aoeLayerChecked=false;nowMs+=2000;}
+ void next(){events.clear();ai.issued=false;mem.castThisTick=false;mem.aoeLayerChecked=false;mem.controlLayerRan=false;nowMs+=2000;}
 };
 int main(){
  spellIds["blizzard"]=701;
@@ -467,11 +473,9 @@ int main(){
   bool const cast=helper==0?CastChecked(&f.ai,&f.mem,snap,"chain lightning",snap.target)
    :helper==1?TryCastAt(&f.ai,&f.mem,snap,"ground",20,0,0):CastIdAt(&f.ai,&f.mem,snap,201,20,0,0);
   check(!cast&&!count("native"),"non-AOE helper preserves existing spell-wide cache");}
- {Fixture f;f.mem.spec=Spec::Affliction;f.bot.cls=CLASS_WARLOCK;Snapshot snap;snap.bot=&f.bot;snap.target=&f.s;snap.aoe10=snap.aoe30=8;snap.pack30=3;snap.engaged30=3;snap.singleTargetOnly=true;
+ {Fixture f;f.mem.spec=Spec::Affliction;f.bot.cls=CLASS_WARLOCK;Snapshot snap;snap.bot=&f.bot;snap.target=&f.s;snap.aoe10=snap.aoe30=8;snap.pack30=3;snap.engaged30=3;
   snap.nearby={{20,true,false},{21,true,false}};int out=0;f.a.health=f.b.health=100000;
-  check(AoeCount10(snap,&f.mem)==0&&AoeCount30(snap,&f.mem)==0,"single snapshot exposes no AOE budget");
-  check(!ShadowMultiDot(&f.ai,&f.mem,snap)&&!WarlockMultiCorruption(&f.ai,&f.mem,snap,out)&&out==1&&!count("native"),"complete real multi-dot functions decline before probing in single layer");
-  snap.singleTargetOnly=false;check(AoeCount10(snap,&f.mem)==8&&AoeCount30(snap,&f.mem)==8,"AOE snapshot retains measured budgets");
+  check(AoeCount10(snap,&f.mem)==8&&AoeCount30(snap,&f.mem)==8,"AOE budget comes from measured counts, no global single-target switch");
   check(WarlockMultiCorruption(&f.ai,&f.mem,snap,out)&&count("native",300)==1,"same real warlock multidot body remains usable outside the AoE layer");}
  {Fixture f;f.mem.spec=Spec::Shadow;f.bot.cls=CLASS_PRIEST;Snapshot snap;snap.bot=&f.bot;snap.target=&f.s;
   snap.pack30=snap.engaged30=2;snap.nearby={{20,true,false},{21,true,false}};
@@ -537,18 +541,18 @@ def main():
     snapshot = take(fsm_path, '    void BuildSnapshot(')
     assert 's.target = selectedTarget ? selectedTarget' in snapshot
     assert 'm->scanCacheTarget == snapTargetGuid' in snapshot
-    _control = fsm.index('if (TickControlLayer(ai, m))')
+    _control = fsm.index('if (!m->controlLayerRan && TickControlLayer(ai, m))')
     _aoe = fsm.index('if (TryThreatAllowedAoe(ai, m)) return DamageLayerResult::Acted;', _control)
     _multi = fsm.index('if (TryMultiDotLayer(ai, m)) return DamageLayerResult::Acted;', _aoe)
     assert _aoe < _multi, 'AoE -> multi-dot -> single fallback order'
     tick = take(fsm_path, '    static bool TickInner(')
     assert 'DamageLayerResult const layer = TryDamageLayers(ai, m, forcedFocus);' in tick
-    assert 's.singleTargetOnly = true;' in tick
-    assert tick.index('DamageLayerResult const layer = TryDamageLayers(') < tick.rindex('s.singleTargetOnly = true;')
+    # [2026-12-11 站长口径] 不许再用全局开关压 AoE：共享阈值由真实拍照计数决定。
+    assert 'singleTargetOnly' not in re.sub(r'//[^\n]*', '', tick)
     no_target = block(tick, '                if (layer == DamageLayerResult::NoTarget)')
     assert 'damageTargetReady = false;' in no_target and 'return' not in no_target
     assert tick.index('ShTickCombatTotems(ai, m, bot)') < tick.index('if (!damageTargetReady) return false;')
-    assert tick.index('if (!damageTargetReady) return false;') < tick.rindex('s.singleTargetOnly = true;')
+    assert 'singleTargetOnly' not in re.sub(r'//[^\n]*', '', tick)
     boss_control = take(fsm_path, '    static bool TryDelrissaControls(')
     assert boss_control[:boss_control.index('{')].strip() == 'static bool TryDelrissaControls(PlayerbotAI* ai, BotMem* m)'
     assigned_control = take(fsm_path, '    static bool TryAssignedControls(')
@@ -560,6 +564,9 @@ def main():
     assert 'TryDelrissaControls(ai, m)' in priority_control
     assert 'TickPriorityControls(ai, m)' in boss_decision and tick.index('TryBossMechanicDecision(ai, m)') < tick.index('DamageLayerResult const layer = TryDamageLayers(')
     assert 'if (!damageTargetReady && !forcedFocus && PossibleAttackTargetsValue::MaintainStar(ai))' in tick and 'TryDelrissaControls(' not in tick
+    # [2026-12-11 站长口径] 控制优先于 add 集火：add 焦点落地前必须给控制层一次机会 ——
+    #   `m->encounterFocus` 一置位，`TryDamageLayers(true)` 就整支跳过控制层（埃兰水元素放逐靠这条才生效）。
+    assert tick.index('TickControlLayer(ai, m)) return true;') < tick.index('(void)TryEncounterAddFocus(ai, m);')
     generated = FIXTURE.replace('// ACTUAL_RANKING', ranking).replace('// ACTUAL_CASTS_AND_GUARDS', casts).replace('// ACTUAL_LAYERS', layers)
     source, binary = output / 'combat_decision_layers_fixture.cpp', output / 'combat_decision_layers_fixture'
     source.write_text(generated, encoding='utf-8')
@@ -574,7 +581,7 @@ def main():
     (output / 'result.log').write_text(result.stdout + result.stderr, encoding='utf-8')
     print(result.stdout + result.stderr, end='')
     result.check_returncode()
-    print('PASS 12 source-wiring checks: snapshot/dispatch/NoTarget boundaries, original Boss control movement, Boss priority, forced-focus fallback exclusion')
+    print('PASS 13 source-wiring checks: snapshot/dispatch/NoTarget boundaries, original Boss control movement, Boss priority, forced-focus fallback exclusion, control before add focus')
 
 
 if __name__ == '__main__':

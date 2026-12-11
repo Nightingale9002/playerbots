@@ -26,6 +26,9 @@
 #include "Spells/SpellTargets.h"
 #include "Server/DBCStores.h"
 #include "Globals/ObjectAccessor.h"
+#include "Grids/GridNotifiers.h"
+#include "Grids/GridNotifiersImpl.h"
+#include "Grids/CellImpl.h"
 #include "playerbot/SpellTargetAdmission.h"
 #include "playerbot/encounters/janalai/janalai.h"
 #include "playerbot/encounters/nightbane/nightbane.h"
@@ -421,7 +424,7 @@ bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* targe
     bool gruulHold=false,gruulControl=false;
     if(gruul::ThreatHold(bot,target,gruulHold,&gruulControl))return gruulControl;
     if (encountergroup::HasAssignedOwner(bot, target))
-        return !encountergroup::IsOwner(bot, target) && !PlayerbotAI::IsHeal(bot);
+        return !encountergroup::IsOwner(bot, target);
     if ((!target || !target->IsIgnoringMisdirection()) && RedirectingThreatToTank(bot)) return false;
     Map const* map = bot->GetMap();
     if (!map || (!map->IsDungeon() && !map->IsContinent())) return false;
@@ -433,7 +436,7 @@ bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* targe
         && curator::BurnPhase(bot, target)) return false;
     if (!strictEliteArea && targetpolicy::IgnoresThreat(PossibleAttackTargetsValue::IgnoreModeOf(target))) return false;
     if (ai->IsTank(bot)) return false;
-    if (PlayerbotAI::IsHeal(bot)) return false;
+    // [2026-12-11 站长口径] 治疗不再豁免：同样走 100% 停手 / 90% 继续。
     Group* group = bot->GetGroup();
     if (!group) return false;
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
@@ -923,6 +926,77 @@ bool AttackAction::CanFinishWithinTankThreat(PlayerbotAI* ai, Player* bot, Unit*
     return fits(largest);
 }
 
+namespace
+{
+    // 面积伤害的足迹半径：与 `AttackAction::AreaCastCanHit()` 同一套口径，
+    // 取触发链上最大 EffectRadiusIndex（不含目标/落点判定，这里只用来圈范围）。
+    float AreaFootprintRadius(SpellEntry const* root)
+    {
+        float radius = 0.0f;
+        std::vector<SpellEntry const*> pending{root};
+        std::set<uint32> visited;
+        for (size_t i = 0; i < pending.size(); ++i)
+        {
+            SpellEntry const* spell = pending[i];
+            if (!spell || !visited.insert(spell->Id).second) continue;
+            for (uint32 e = 0; e < MAX_EFFECT_INDEX; ++e)
+            {
+                radius = std::max(radius, GetSpellRadius(sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[e])));
+                if (spell->EffectTriggerSpell[e])
+                    pending.push_back(sServerFacade.LookupSpellInfo(spell->EffectTriggerSpell[e]));
+            }
+        }
+        return radius;
+    }
+
+    // [2026-12-11 站长口径] 面积伤害按**面积内每一只怪**判 OT：
+    //   任何一只的（它自己的当前仇恨 + 这一发按暴击算的预计仇恨）达到它自己坦克的 100%
+    //   ⇒ 这一发不能放。`AreaDamageThreat()` 内部已经取"最大掷点 + 暴击"的最坏值。
+    //   还没被任何人接的怪（自己 0、坦克也 0）不参与：那不是 OT，是"没人开怪"。
+    bool AreaThreatWouldOverdraw(PlayerbotAI* ai, Player* bot, Unit* primary,
+        SpellEntry const* spell, unsigned seedExplosions)
+    {
+        if (!ai || !bot || !primary || !spell) return true;
+        // [2026-12-11 站长口径] 坦克自己就是那条仇恨线：坦克的自身中心 AoE（奉献）用于拉怪/建仇恨，
+        //   不能拿"自己的仇恨 vs 自己的仇恨"去判 OT —— 那样 selfThreat + extra >= tankThreat 恒成立，
+        //   每一发都会被拒（云端实测 34 次 result=36，被 FsmCast 记成 SPELL_FAILED_IMMUNE）。
+        //   坦克一律不做 primary 投影。
+        if (ai->IsTank(bot)) return false;
+        float radius = AreaFootprintRadius(spell);
+        if (!(radius > 0.0f) || !std::isfinite(radius)) return true;
+        bot->ApplySpellMod(spell->Id, SPELLMOD_RADIUS, radius, false);
+        float const search = radius + 5.0f;
+        std::list<Unit*> found;
+        MaNGOS::AnyUnitInObjectRangeCheck check(primary, search);
+        MaNGOS::UnitListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(found, check);
+        Cell::VisitAllObjects(primary, searcher, search);
+        found.push_back(primary); // 地面 AOE 的中心没有实体目标时，至少检查主目标
+        float const cx = primary->GetPositionX(), cy = primary->GetPositionY(), cz = primary->GetPositionZ();
+        for (Unit* unit : found)
+        {
+            if (!unit || !unit->IsAlive() || !unit->IsInWorld() || !unit->IsInMap(bot)
+                || !bot->CanAttack(unit) || unit->GetCombatManager().IsInEvadeMode()) continue;
+            float const distance = std::sqrt(unit->GetDistance(cx, cy, cz, DIST_CALC_NONE));
+            if (distance > radius + unit->GetCombatReach()) continue;
+            bool affects = false;
+            for (uint32 e = 0; e < MAX_EFFECT_INDEX && !affects; ++e)
+                if (IsThreatDamageEffect(spell, e) && !unit->IsImmuneToSpellEffect(spell, SpellEffectIndex(e), false))
+                    affects = spelladmission::CanAffect(bot, spell, unit);
+            if (!affects) continue;
+            if (!unit->IsWithinLOS(cx, cy, cz + bot->GetCollisionHeight(), true)) continue;
+            float const selfThreat = unit->getThreatManager().getThreat(bot);
+            float const tankThreat = ThreatValue::GetTankThreat(ai, unit, 0);
+            if (!(selfThreat > 0.0f) && !(tankThreat > 0.0f)) continue; // 没人接的怪不算 OT
+            float const extra = AttackAction::AreaDamageThreat(bot, unit, spell, seedExplosions);
+            // 投影无法界定 ⇒ 保守按停手处理（沿用旧口径）。
+            if (!std::isfinite(extra) || extra < 0.0f || !std::isfinite(selfThreat)) return true;
+            if (!(tankThreat > 0.0f)) return true; // 只有自己有仇恨 ⇒ 放出去必然由自己顶住
+            if (selfThreat + extra >= tankThreat) return true;
+        }
+        return false;
+    }
+}
+
 bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target)
 {
     return WaitingForTankThreat(ai, bot, target, nullptr);
@@ -947,11 +1021,9 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
     bool gruulHold=false;
     if(gruul::ThreatHold(bot,target,gruulHold))return gruulHold;
 
+    // [2026-12-11 站长口径] 治疗也纳入 100%/90% 仇恨门（不再整体豁免）。
     if (ai->IsTank(bot) && !encountergroup::HasAssignedOwner(bot, target))
         return false;
-
-    // The production hold-fire gate governs DPS, never healing.
-    if (PlayerbotAI::IsHeal(bot)) return false;
 
     Group* group = bot->GetGroup();
     if (!group)
@@ -982,27 +1054,22 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
 
     // Priority rank never bypasses threat; explicit no_threat_wait is handled by ShouldControlThreat.
 
-    // [2026-10-25 站长口径] **坦克没有仇恨，DPS 就不该开始打**：
-    //   原来这里只在"坦克仇恨 > 0"时才审判，坦克完全不在仇恨表上（tankThreat == 0）反而放行 ——
-    //   正好违反这条。现在无条件审判：坦克仇恨 < lead（含 0）就不许开打。
+    // ==========================================================================
+    // [2026-12-11 站长口径] 仇恨门重做：**三个门槛分开**，全职业同一条线，
+    //   不给任何单独 boss 加额外门限（`ai_playerbot_threat_rule` 的 tank_rank/dps_pct
+    //   不再参与 DPS 准入；这里也不再按 boss 名次取基准）。
+    //     ① 起手门槛：坦克没领先 `lead` ⇒ 不许开打；
+    //        lead 阶梯不变：Lead → 世界 boss 1500 → 免嘲讽 3000 → 否则 min(Lead, 精英500/普通200)。
+    //     ② 停手门槛：自己对坦克的仇恨 ≥ 100% ⇒ 停手（同一刻由 EmergencyFsm 触发消仇恨）；
+    //     ③ 继续门槛：掉到 < 90% 才恢复输出；100%～90% 之间保持原状态（每目标锁存，防抖）。
+    //   旧写法 `self*pct/100 >= tank` 把 pct 乘在**自己**身上，方向是反的
+    //   （配 120 等于 83% 就停手），已废。
+    // ==========================================================================
     {
         // DPS-only strict lead constraints; healers and tanks return above.
         float const selfThreat = target->getThreatManager().getThreat(bot);
-        bool const rankedTankCeiling = UsesRankedTankCeiling(target, bot);
-        float const tankThreat = ThreatValue::GetTankThreat(ai, target, rankedTankCeiling ? 1u : 0u);
-        float const rankedTankThreat = rankedTankCeiling ? ThreatValue::GetTankThreat(ai, target) : 0.0f;
-        bool const melee=partypos::RoleOf(bot,target)==partypos::ROLE_MELEE;
-        uint32 const configuredPct=melee?sPlayerbotAIConfig.waitForAttackThreatMeleePercent:sPlayerbotAIConfig.waitForAttackThreatPercent;
-        uint32 const globalPct=configuredPct?configuredPct:(melee?100u:120u);
-        bool const damageArea=IsDamageArea(damageSpell);
-        float const basePct = hasThreatRule && !rankedTankCeiling ? std::max(float(globalPct),threatRule.dpsPct) : float(globalPct);
-        float const pct=damageArea?float(dpsfsm::policy::AreaThreatWithMargin(basePct)):basePct;
-        // [2026-12-06 站长口径] ranked ceiling（"第 N 个坦克仇恨基准"）也要吃数据里的 `dps_pct`：
-        //   表里写 90 就是"DPS 到基准的 90% 提前停手"，原来这里固定 100（到 100% 才停）⇒ 数据形同虚设。
-        //   `TankThreatHolds` 的判据是 `self*pct/100 >= baseline`，所以 90% 要换写成 100*100/90。
-        float const rankedBasePct = hasThreatRule && threatRule.dpsPct > 0.0f
-            ? 10000.0f / threatRule.dpsPct : 100.0f;
-        float const rankedPct=damageArea?float(dpsfsm::policy::AreaThreatWithMargin(rankedBasePct)):rankedBasePct;
+        float const tankThreat = ThreatValue::GetTankThreat(ai, target, 0);
+        bool const damageArea = IsDamageArea(damageSpell);
         // [2026-12-02] Trash lead caps: ordinary 200, elite 500. Bosses and
         // taunt-immune or explicitly configured targets retain their configured lead.
         uint32 absLead = sPlayerbotAIConfig.waitForAttackThreatLead;
@@ -1020,20 +1087,58 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
 
         if (damageArea) absLead=uint32(std::ceil(dpsfsm::policy::AreaThreatWithMargin(absLead)));
 
-        // Ranged: self*1.2 < tank; melee: self < tank.
-        // Both also require self+absLead < tank, with equality held.
-        bool const ordinaryHold = dpsfsm::policy::TankThreatHolds(true, tankThreat, selfThreat, pct, float(absLead))
-            || dpsfsm::policy::TankThreatHolds(rankedTankCeiling, rankedTankThreat, selfThreat, rankedPct);
+        // ②③ 的百分比门槛：都**读配置**（`AiPlayerbot.WaitForAttackThreatHoldPercent` /
+        //   `...ResumePercent`）。[2026-12-11 站长口径] 配置里写多少就按多少生效，
+        //   代码不再硬编码 100，也不再无视配置文件。
+        float const holdPct = float(sPlayerbotAIConfig.waitForAttackThreatHoldPercent
+            ? sPlayerbotAIConfig.waitForAttackThreatHoldPercent : 100u);
+        float const resumePct = float(sPlayerbotAIConfig.waitForAttackThreatResumePercent
+            ? sPlayerbotAIConfig.waitForAttackThreatResumePercent : 100u);
+        // 伤害面积先算"这一发打完会不会越线"的预计仇恨；起手/停手/继续都用同一份。
         float const extra = eliteArea ? AreaDamageThreat(bot, target, damageSpell, seedExplosions) : 0.0f;
-        float const predicted = selfThreat + extra;
-        bool const eliteHold = eliteArea && (!std::isfinite(extra) || extra < 0.0f || !std::isfinite(predicted)
-            || !std::isfinite(tankThreat) || !std::isfinite(rankedTankThreat) || !std::isfinite(selfThreat)
-            || dpsfsm::policy::TankThreatHolds(true, tankThreat, predicted, pct, float(absLead))
-            || dpsfsm::policy::TankThreatHolds(rankedTankCeiling, rankedTankThreat, predicted, rankedPct));
-        bool const finishAllowed = !eliteArea && ordinaryHold && CanFinishWithinTankThreat(ai, bot, target,
-            IsDamageArea(damageSpell) ? damageSpell : nullptr);
-        bool const hold = eliteHold || (ordinaryHold && !finishAllowed);
+        bool const projectedValid = !eliteArea
+            || (std::isfinite(extra) && extra >= 0.0f && std::isfinite(selfThreat));
+        // 面积伤害的预计仇恨无法界定 ⇒ 保守按停手处理（原语义，不放行）。
+        if (eliteArea && !projectedValid)
+            return true;
+        float const line = eliteArea ? selfThreat + extra : selfThreat;
+
         ai::combatmovement::BotState& state=ai::combatmovement::StateOf(bot);
+        if (state.threatGateTarget != target->GetObjectGuid())
+        {
+            state.threatGateTarget = target->GetObjectGuid();
+            state.threatGateHolding = false;
+        }
+        bool hold = state.threatGateHolding;
+
+        if (eliteArea)
+        {
+            // [2026-12-11 站长口径] 面积伤害判据重做：
+            //   ① 检查**面积内每一只怪**会不会 OT（不是只看主目标）；
+            //   ② 阈值仍是 100%，恢复也用 100% —— 只要不会越过任何一只就放行（不再走 90% 迟滞）；
+            //   ③ 起手仍要过 lead 阶梯（`absLead` 已按面积 ×1.1 留余量）。
+            bool const overdraw = AreaThreatWouldOverdraw(ai, bot, target, damageSpell, seedExplosions);
+            bool const openingHold = selfThreat <= 0.0f
+                && dpsfsm::policy::TankThreatOpeningHolds(tankThreat, line, float(absLead));
+            hold = state.threatGateHolding = overdraw || openingHold;
+        }
+        else
+        {
+            // ① 起手门槛：还没在这只怪身上产生过仇恨 ⇒ 坦克必须领先 lead。
+            if (selfThreat <= 0.0f)
+                return dpsfsm::policy::TankThreatOpeningHolds(tankThreat, line, float(absLead))
+                    || dpsfsm::policy::TankThreatHoldLine(tankThreat, line, holdPct);
+            if (hold)
+                hold = state.threatGateHolding = !dpsfsm::policy::TankThreatResumeLine(tankThreat, line, resumePct);
+            else if (dpsfsm::policy::TankThreatHoldLine(tankThreat, line, holdPct))
+                hold = state.threatGateHolding = true;
+        }
+
+        // 收尾阀：剩余生命能压在坦克剩下的空间里 ⇒ 放行（不改锁存，下一 tick 重新判）。
+        bool const finishAllowed = hold && !eliteArea && CanFinishWithinTankThreat(ai, bot, target,
+            IsDamageArea(damageSpell) ? damageSpell : nullptr);
+        if (finishAllowed) hold = false;
+
         if(hold)++state.threatHolds;
         uint32 const now=WorldTimer::getMSTime();
         if (finishAllowed && IsDamageArea(damageSpell) && PlayerbotAI::PullAdmissionTraceEnabled())
@@ -1053,9 +1158,10 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
             || WorldTimer::getMSTimeDiff(state.threatLogAt,now?now:1)>=(audit?1000u:30000u)))
         {
             state.threatLogAt=now?now:1;
-            sLog.outError("[THREAT-GATE] bot=%u entry=%u tank=%.3f self=%.3f pct=%.1f lead=%u hold=%u melee=%u ranked=%.3f ranked_ceiling=%u elite_area=%u spell=%u extra=%.3f predicted=%.3f",
-                bot->GetGUIDLow(),target->GetEntry(),tankThreat,selfThreat,pct,absLead,uint32(hold),uint32(melee),rankedTankThreat,uint32(rankedTankCeiling),
-                uint32(eliteArea),damageSpell?damageSpell->Id:0u,extra,predicted);
+            sLog.outError("[THREAT-GATE] bot=%u entry=%u tank=%.3f self=%.3f lead=%u hold=%u latch=%u melee=%u elite_area=%u spell=%u extra=%.3f projected=%.3f",
+                bot->GetGUIDLow(),target->GetEntry(),tankThreat,selfThreat,absLead,uint32(hold),uint32(state.threatGateHolding),
+                uint32(partypos::RoleOf(bot,target)==partypos::ROLE_MELEE),
+                uint32(eliteArea),damageSpell?damageSpell->Id:0u,extra,line);
         }
         return hold;
     }

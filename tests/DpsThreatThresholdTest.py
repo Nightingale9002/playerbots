@@ -18,17 +18,26 @@ def main():
     attack = (root / 'playerbot/strategy/actions/AttackAction.cpp').read_text(encoding='utf-8-sig')
     config = (root / 'playerbot/PlayerbotAIConfig.cpp').read_text(encoding='utf-8-sig')
     begin = attack.index('        uint32 absLead =', attack.index('bool AttackAction::WaitingForTankThreat('))
-    end = attack.index('        // Ranged:', begin)
+    end = attack.index('        // ②③ 的百分比门槛', begin)
     selection = attack[begin:end]
     defaults = '\n'.join(re.findall(r'    waitForAttackThreatLead\w* = [^\n]+', config))
     assert defaults.count('GetIntDefault(') == 3
-    assert 'TankThreatHolds(true, tankThreat, selfThreat, pct, float(absLead))' in attack
+    assert 'dpsfsm::policy::TankThreatOpeningHolds(tankThreat, line, float(absLead))' in attack
+    assert 'dpsfsm::policy::TankThreatHoldLine(tankThreat, line, holdPct)' in attack
+    # [2026-12-11 站长口径] 面积伤害按"面积内每一只怪 + 暴击投影 + 100% 阈值"判 OT，
+    #   停手/恢复同一条线 ⇒ 旧的 resumePct 局部变量必须不存在。
+    assert 'AreaThreatWouldOverdraw(ai, bot, target, damageSpell, seedExplosions)' in attack
+    # [2026-12-11 站长口径] 继续门槛**读配置**（`AiPlayerbot.WaitForAttackThreatResumePercent`），
+    #   不再硬编码 100/90。
+    assert 'waitForAttackThreatResumePercent' in attack
     fixture = r'''
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <iostream>
 #include "playerbot/strategy/DpsFsmPolicy.h"
 using uint32=std::uint32_t;
+using namespace ai;
 constexpr uint32 TYPEID_UNIT=1;
 struct Config { uint32 GetIntDefault(char const*,uint32 value){return value;} }config;
 struct BotConfig {
@@ -50,11 +59,14 @@ namespace ai::combatcontrol {
     bool IsImmuneToTaunt(Creature* unit){return unit->immune;}
 }
 uint32 lead(Unit* target,bool hasThreatRule=false){
+    bool damageArea=false;
 // INSERT_SELECTION
     return absLead;
 }
 int main(){
-    using ai::dpsfsm::policy::TankThreatHolds;
+    using ai::dpsfsm::policy::TankThreatOpeningHolds;
+    using ai::dpsfsm::policy::TankThreatHoldLine;
+    using ai::dpsfsm::policy::TankThreatResumeLine;
     int checks=0,failures=0;
     auto check=[&](bool valid,char const* label){++checks;if(!valid){++failures;std::cout<<"FAIL "<<label<<"\n";}};
     sPlayerbotAIConfig.Initialize();
@@ -75,17 +87,26 @@ int main(){
     check(lead(&normal)==100&&lead(&elite)==100,"trash caps preserve smaller configured lead");
     check(lead(&unlistedBoss)==1500&&lead(&immune)==3000,"trash tuning preserves separate boss and immune config");
     sPlayerbotAIConfig.Initialize();
-    for(Unit* target:{&normal,&elite,&boss,&immune,&unlistedBoss})for(float pct:{100.0f,120.0f}){
+    // ① 起手门槛（lead 阶梯不变）
+    for(Unit* target:{&normal,&elite,&boss,&immune,&unlistedBoss}){
         float const required=lead(target);
-        check(TankThreatHolds(true,required-1,0,pct,required),"below opening boundary holds");
-        check(TankThreatHolds(true,required,0,pct,required),"equal opening boundary holds");
-        check(!TankThreatHolds(true,required+1,0,pct,required),"above opening boundary releases");
-        check(TankThreatHolds(true,1000+required,1000,pct,required),"continuous output maintains absolute lead");
-        check(!TankThreatHolds(true,1001+required,1000,pct,required),"continuous output resumes above required lead");
+        check(TankThreatOpeningHolds(required-1,0,required),"below opening boundary holds");
+        check(TankThreatOpeningHolds(required,0,required),"equal opening boundary holds");
+        check(!TankThreatOpeningHolds(required+1,0,required),"above opening boundary releases");
+        check(TankThreatOpeningHolds(1000+required,1000,required),"continuous output maintains absolute lead");
+        check(!TankThreatOpeningHolds(1001+required,1000,required),"continuous output resumes above required lead");
     }
-    check(!TankThreatHolds(true,1000,0,100,lead(&elite)),"tank carry lead 1000 now releases elite DPS");
-    check(TankThreatHolds(true,20000,17000,120,lead(&elite)),"ranged percent ceiling remains stricter when applicable");
-    check(!TankThreatHolds(true,20000,17000,100,lead(&elite)),"melee percent remains unchanged");
+    check(!TankThreatOpeningHolds(1000,0,lead(&elite)),"tank carry lead 1000 now releases elite DPS");
+    check(TankThreatOpeningHolds(0,0,lead(&elite)),"tank without threat still holds the opening");
+    // ② 停手/③ 继续门槛都是 100% 坦克仇恨（2026-12-11 起 90% 中间带作废）
+    check(TankThreatHoldLine(20000,20000),"hold line triggers at 100% tank threat");
+    check(!TankThreatHoldLine(20000,19999),"below 100% keeps attacking");
+    check(TankThreatHoldLine(20000,24000),"above 100% stays held");
+    check(TankThreatResumeLine(20000,19999),"resume requires dropping below 100%");
+    check(!TankThreatResumeLine(20000,20000),"exactly 100% keeps holding");
+    check(TankThreatResumeLine(20000,19500),"95% resumes on the 100% line");
+    check(TankThreatResumeLine(20000,0),"zero self threat resumes");
+    check(!TankThreatHoldLine(0,10000),"no tank threat never enters the hold latch");
     std::cout<<"checks="<<checks<<" failures="<<failures<<"\n";return failures?1:0;
 }
 '''

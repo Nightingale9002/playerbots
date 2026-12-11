@@ -95,23 +95,6 @@ namespace ai
         static bool SetPriorityRank(uint32 entry, int32 priority, char const* source = "gm");
         static bool SetIgnoreMode(uint32 entry, targetpolicy::IgnoreMode ignore);
 
-        // -------------------------------------------------------------------
-        // [2026-10-18 站长口径] **读条观测**层（dev/193_优先级观测表.sql）
-        //   站长原话："对于怪物所有读条的治疗都标记为优先级[最高]，对于读条的控制技能，
-        //   包括击晕、魅惑、恐惧等等标记为[优先击杀]，不包括缠绕"；
-        //   以及 "ai_playerbot_priority_obs 表 + 观测持久化，每个变化加日志"。
-        //
-        //   按现行等级口径（数字越大越优先）换算：读条治疗 → 5；读条控制 → 3。
-        //   来源是"引擎确实看见它读过这个条"（同 HasHighThreatAbility 的思路），不是静态猜。
-        //   生效门槛：同一 entry 同类观察 >= 2 次；观测计数落 chars 库，跨重启保留。
-        //   优先级来源：人工表 > 观测表 > 启发式（观测只补人工表里没有的 entry）。
-        // -------------------------------------------------------------------
-        // 观测一次施法（同一 guid 同一法术 1s 内不重复计；只认敌对怪 / 战斗中）。
-        static void ObservePriorityCast(Unit* caster, uint32 spellId);
-        // 观测表里该 entry 的**有效优先级原值**（0 = 还没攒够证据 / 不在观测表里）。
-        static uint8 ObservedPriorityRank(Unit* target);
-        // 把内存里积累的观测批量落库（拉怪结束调；表不存在 ⇒ 静默降级为只记内存）。
-        static void FlushPriorityObs();
         virtual std::string Format() override;
 
 #ifdef GenerateBotHelp

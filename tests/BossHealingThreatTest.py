@@ -138,16 +138,17 @@ int main() {
     expect(allows(),"ordinary tank still admits safe healing without assignments");
     boss.tauntImmune=true;
     boss.threats.values[&healer]=2600;
-    expect(!allows(),"taunt-immune boss holds a heal projected above seventy percent");
-    boss.threats.values[&healer]=2500;
-    expect(allows(),"taunt-immune boss admits a heal exactly at seventy percent");
-    boss.threats.values[&healer]=2501;
-    expect(!allows(),"one point above the taunt-immune threshold is held");
+    expect(allows(),"taunt-immune boss admits safe healing above the retired seventy-percent margin");
+    boss.threats.values[&healer]=4000;
+    expect(allows(),"taunt-immune boss admits healing exactly at full tank threat");
+    boss.threats.values[&healer]=4001;
+    expect(!allows(),"one point above full tank threat is held");
     patient.hp=3500;
     expect(allows(),"taunt-immune threshold retains emergency healing"); patient.hp=6000;
     spell.attrs=SPELL_ATTR_EX_NO_THREAT;
     expect(allows(),"taunt-immune threshold retains threatless healing"); spell.attrs=0;
     boss.tauntImmune=false;
+    boss.threats.values[&healer]=2600;
     expect(allows(),"tauntable boss retains its full ordinary threshold");
     boss.threats.values[&healer]=500;
     boss.threats.values[&tank]=100; encountergroup::owners[&boss]={&mage};
@@ -241,9 +242,9 @@ def main():
         clause = 'HealingThreat(caster, target, spell, mask) / recipients'
         assert production.count(clause) == 1, 'Expected native threat sharing'
         variants.append(('unshared_threat', production.replace(clause, 'HealingThreat(caster, target, spell, mask)', 1)))
-        clause = 'combatcontrol::IsImmuneToTaunt(boss) ? 0.70f : 1.0f'
+        clause = 'float const limit = tankThreat;'
         assert production.count(clause) == 1
-        variants.append(('no_taunt_margin', production.replace(clause, 'combatcontrol::IsImmuneToTaunt(boss) ? 1.0f : 1.0f', 1)))
+        variants.append(('old_taunt_margin', production.replace(clause, 'float const limit = tankThreat * (combatcontrol::IsImmuneToTaunt(boss) ? 0.70f : 1.0f);', 1)))
     for name, code in variants:
         cpp, binary = output / (name + '.cpp'), output / name
         cpp.write_text(fixture.replace('@ALLOWS@', code), encoding='utf-8')
@@ -263,8 +264,8 @@ def main():
             raise RuntimeError('Old role selection must fail the assigned tank cases')
         if name == 'unshared_threat' and (run.returncode != 1 or 'five council bosses' not in run.stdout):
             raise RuntimeError('Unshared threat must fail the native council sharing case')
-        if name == 'no_taunt_margin' and (run.returncode != 1 or 'seventy percent' not in run.stdout):
-            raise RuntimeError('Missing margin must fail taunt-immune threshold cases')
+        if name == 'old_taunt_margin' and (run.returncode != 1 or 'retired seventy-percent' not in run.stdout):
+            raise RuntimeError('Retired margin must fail the full tank-threat contract')
     (output / 'result.json').write_text(json.dumps({
         'production_source_sha256': hashlib.sha256(production.encode()).hexdigest(),
         'native_threat_assist_sha256': hashlib.sha256(threat_assist.encode()).hexdigest(),

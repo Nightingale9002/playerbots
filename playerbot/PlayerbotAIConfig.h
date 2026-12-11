@@ -294,9 +294,10 @@ public:
     bool randomBotSayWithoutMaster;
     bool randomBotInvitePlayer;
     bool randomBotGroupNearby;
-    // Self-threat multiplier: self*pct/100 must be strictly below tank threat.
-    uint8 waitForAttackThreatPercent;
-    uint8 waitForAttackThreatMeleePercent;
+    // [2026-12-11 站长口径] 门槛分开：起手看 lead 阶梯，停手/继续都看坦克仇恨的百分比
+    //   （2026-12-11 起继续门槛也是 100%，不再有 90% 中间带）。pct 不再乘在自己身上。
+    uint8 waitForAttackThreatHoldPercent;      // self >= tank * pct/100 ⇒ 停手并消仇恨（默认 100）
+    uint8 waitForAttackThreatResumePercent;    // self <  tank * pct/100 ⇒ 恢复输出（默认 100）
     // Required tank lead: self+lead must be strictly below tank threat.
     uint32 waitForAttackThreatLead;
     // Elites/bosses default to 1500; taunt-immune creatures to 3000. Normal mobs cap at 500.
@@ -479,6 +480,13 @@ public:
     std::list<std::string> debugFilter;
 
     std::unordered_map <std::string, std::pair<FILE*, bool>> logFiles;
+
+    // [diag 2026-12-11 站长口径] 诊断数据出口**默认常开**，不再只认 BOT_METRICS 环境变量：
+    //   过去启动时没带那个变量，整场跑测就没有任何动作级数据，等于白打一场。
+    //   `AiPlayerbot.BotMetrics`（默认 1）控制 bot_events.csv；环境变量仍可在不改配置时临时覆盖（置空关闭）。
+    //   `AiPlayerbot.BotMetricsMaxMB`（默认 256）到位后轮转成 bot_events.1.csv，常开也不会无限长大。
+    bool botMetrics = true;
+    uint32 botMetricsMaxBytes = 256u * 1024u * 1024u;
 
     uint32 botCheatMask = 0;
     uint32 rndBotCheatMask = 0;

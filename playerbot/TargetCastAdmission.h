@@ -86,6 +86,12 @@ namespace ai { namespace targetadmission {
         // A held off-tank must not rebuild threat through automatic melee.
         bool gruulHold=false;
         if(bot && gruul::ThreatHold(bot,target,gruulHold) && gruulHold)return false;
+        // [2026-12-11 站长口径] **已经进战斗的怪一律放行**：
+        //   它已经在打队伍了，就不能再被"选目标/遭遇目标挑选"这一类判据挡住
+        //   （线上表现就是坦克收到 pull 却"不满足可攻击条件"、然后站着不动）。
+        //   注意：上面三道"归属类"闸保持不动 —— 带位 hold、Maulgar 分包、猛犸 hold，
+        //   它们管的是"这一只现在该谁打"，不是"能不能攻击"。
+        if (target && target->IsInCombat()) return true;
         return !bot || (PossibleAttackTargetsValue::AllowsDamageTarget(target, bot)
             && kaelthas::MayFocusPhoenix(bot, target)
             && !wizardofoz::ReservedLion(bot, target) && operalovers::AllowsDamage(bot, target)

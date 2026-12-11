@@ -69,7 +69,7 @@ struct Facade {
     float tankDistance=0;float GetDistance2d(Player*,Player*)const{return tankDistance;}
     ThreatManager& GetThreatManager(Unit* target)const{return target->threat;}
 }sServerFacade;
-struct Config {uint8 waitForAttackThreatPercent=80;float waitForAttackTankBackDistance=10;}sPlayerbotAIConfig;
+struct Config {uint8 waitForAttackThreatHoldPercent=100;float waitForAttackTankBackDistance=10;}sPlayerbotAIConfig;
 namespace ai {
 enum class ActionThreatType {ACTION_THREAT_NONE,ACTION_THREAT_LOW,ACTION_THREAT_SINGLE,ACTION_THREAT_AOE};
 struct Action {
@@ -132,7 +132,9 @@ int main(){
     check(wait.GetValue(&cast)==1,"rank one Blizzard survives percentage wait");
     cast.id=30;cast.type=ActionThreatType::ACTION_THREAT_SINGLE;
     check(threat.GetValue(&cast)==0,"single target retains high threat suppression");
-    check(wait.GetValue(&cast)==0,"single target retains old percentage wait");
+    owner.context.threat.value=100;
+    check(wait.GetValue(&cast)==0,"single target suppresses at the 100% hold line");
+    owner.context.threat.value=95;
     cast.id=999;cast.type=ActionThreatType::ACTION_THREAT_AOE;
     check(threat.GetValue(&cast)==0,"missing spell data retains old area maximum");
     Action generic;generic.type=ActionThreatType::ACTION_THREAT_AOE;
@@ -153,7 +155,7 @@ int main(){
     check(wait.GetValue(&cast)==1,"expired opening timer releases safe area");
     owner.waitStrategy=false;
     check(wait.GetValue(&cast)==1,"disabled wait strategy stays disabled");
-    owner.waitStrategy=true;sServerFacade.tankDistance=0;owner.context.threat.value=95;
+    owner.waitStrategy=true;sServerFacade.tankDistance=0;owner.context.threat.value=100;
     check(WaitForAttackStrategy::ShouldWait(&owner),"public wait API retains old target gate");
     primary.areaHold=true;
     check(!MechanicCastAllowed(&owner,&primary,&spells[20]),"mechanic guard rejects unsafe concrete area");

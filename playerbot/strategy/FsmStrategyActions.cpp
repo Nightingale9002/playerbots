@@ -37,9 +37,15 @@ namespace
         return strategySource.size() > prefix.size() && strategySource.compare(0, prefix.size(), prefix) == 0;
     }
 
-    static bool IsStunAction(Action* action)
+    // 复活类动作（战复 / 普通复活）。按动作名判定，覆盖 DB boss-rule 与 SupportRules 两条来源。
+    static bool IsResurrectionActionName(std::string const& action)
     {
-        CastSpellAction* cast = dynamic_cast<CastSpellAction*>(action);
+        return action == "rebirth" || action == "resurrection"
+            || action == "ancestral spirit" || action == "ancestral spirit on party";
+    }
+
+    static bool IsStunAction(Action* action)
+    {        CastSpellAction* cast = dynamic_cast<CastSpellAction*>(action);
         SpellEntry const* spell = cast ? sSpellTemplate.LookupEntry<SpellEntry>(cast->GetSpellID()) : nullptr;
         if (spell)
             for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
@@ -198,6 +204,11 @@ bool ai::dpsfsm::detail::TickRegisteredActions(PlayerbotAI* ai, StrategyActionPh
                     node->getName(), handlers[j]->getName()))
                     continue;
                 Action* action = engine->aiObjectContext->GetAction(handlers[j]->getName());
+                // [2026-12-11 站长口径] **战复不交给坦克**：熊T/防战这类一旦起手 Rebirth 就放下仇恨、
+                //   停手施法；实测一个熊德整场刷了 2462 次 rebirth 尝试（一次没成），战斗中等于发呆。
+                //   这里按动作名拦，DB boss-rule 与下面的 SupportRules 两条来源都覆盖。
+                if (PlayerbotAI::IsTank(bot) && IsResurrectionActionName(handlers[j]->getName()))
+                    continue;
                 // Ordinary Strategy rules cannot reintroduce a migrated capability.
                 // Encounter roots and explicit event commands retain their own policy.
                 if (!autonomousReactions && !bossRule && IsFsmSupportAction(action))
@@ -232,6 +243,8 @@ bool ai::dpsfsm::detail::TickRegisteredActions(PlayerbotAI* ai, StrategyActionPh
         {
             if (rule.playerClass != bot->getClass()
                 || (!rule.resurrection && PlayerbotAI::IsHeal(bot))) continue;
+            // 战复同样不交给坦克（见上面 boss-rule 处的口径）。
+            if (rule.resurrection && PlayerbotAI::IsTank(bot)) continue;
             Action* action = primaryEngine->aiObjectContext->GetAction(rule.action);
             if (!action || !primaryEngine->IsRestrictedSupportAction(action, rule.relevance)) continue;
             Trigger* trigger = primaryEngine->aiObjectContext->GetTrigger(rule.trigger);

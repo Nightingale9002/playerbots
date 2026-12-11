@@ -658,19 +658,31 @@ int FinishBotRecruitment(Player* bot)
         else Drop(request->master, "招募失败：" + message);
         return -1;
     };
-    if (!bot->GetSession() || !master || !spec || !bot->GetPlayerbotAI() || !Ready(bot) || bot->getClass() != spec->classId ||
-        bot->GetGroup() || bot->GetGroupInvite() ||
-        bot->GetTeam() != master->GetTeam() || ((task.presetSize || task.fillSize) && bot->GetLevel() != master->GetLevel()) ||
-        !sPlayerbotAIConfig.IsInRandomAccountList(bot->GetSession()->GetAccountId()) ||
-        bot->GetSession()->GetAccountId() == master->GetSession()->GetAccountId()) return fail("玩家、队伍或候选状态已变化。", true);
+    // [2026-12-11 站长口径] 招募必须"一次输入就完成"：
+    //   · 不要求机器人就绪（战斗/飞行/传送/待邀请都不再拦截）；
+    //   · 不要求账号在随机机器人账号表；
+    //   · 缺 AI 就现场初始化；
+    //   · 专精每次邀请都重新初始化，职业不符就按机器人本职业入队（只提示，不失败）。
+    if (!bot->GetSession()) return fail("登录会话已断开", true);
+    if (!master) return fail("团长状态已变化", true);
+    if (!spec) return fail("请求的专精已失效，请重新发令。");
+    if (!bot->GetPlayerbotAI())
+        bot->CreatePlayerbotAI();
+    if (!bot->GetPlayerbotAI()) return fail("机器人 AI 初始化失败", true);
+    if (!bot->IsInWorld()) return fail("机器人尚未进入世界", true);
     // Re-check quarantine on the selected bot only: a restore failure writes it on the world
     // thread, so the in-memory cache is authoritative even before the async DB write lands.
     if (sRandomPlayerbotMgr.GetValue(bot, "specQuarantine")) return fail("候选已在隔离池，需管理员恢复后才能招募。", true);
     if (simscenario::IsBotReserved(bot->GetGUIDLow())) return fail("候选已被仿真场景占用。", true);
     // [2026-12-10 站长口径] 招募允许指定专精：先清掉该 bot 的 specWeight 锁再应用专精，
     //   否则会因为"专精已锁定"逐个候选失败并重试 4 次。
+    // [2026-12-11 站长口径] 专精每次邀请都重新初始化；职业不符不再让招募失败，
+    //   按机器人本职业入队并提示一次（保证"每次都能招募"）。
     sRandomPlayerbotMgr.SetValue(bot, "specWeight", 0);
-    if (!ApplyBotSpecialization(bot, *spec, error)) return fail(error, true);
+    // [2026-12-11 站长口径] 专精每次邀请都初始化一次；职业不符或初始化不通过都**不提示、不失败**，
+    //   直接按机器人现有状态入队（招募必须一次成功，且不要再刷屏）。
+    if (bot->getClass() == spec->classId && !ApplyBotSpecialization(bot, *spec, error))
+        sRandomPlayerbotMgr.SetValue(bot, "specQuarantine", 0);
     master = CurrentMaster(task);
     if (!master) return fail("准备期间队伍或玩家状态发生变化。");
     if (!bot->GetPlayerbotAI()->GetSecurity()->CheckLevelFor(PlayerbotSecurityLevel::PLAYERBOT_SECURITY_INVITE, false, master)) return fail("该机器人未通过正常队伍邀请条件。");

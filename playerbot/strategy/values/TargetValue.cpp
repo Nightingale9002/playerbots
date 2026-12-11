@@ -164,7 +164,7 @@ void PullTargetValue::Set(ObjectGuid unitGuid)
 }
 
 ObjectGuid PullTargetValue::Get()
-{   
+{
     return guid;
 }
 
@@ -314,22 +314,6 @@ namespace
         return true;
     }
 
-    // [2026-10-18 站长口径] 观测"怪在读治疗/控制条"（dev/193）：
-    //   打断扫描覆盖所有视野内的敌对施法者，比只靠 ThreatTier 被调到的时机更全，
-    //   观测计数才攒得起来（ ThreatTier 里也会观测，两处去重由 ObservePriorityCast 保证）。
-    static void ObservePriorityCastOf(Unit* unit)
-    {
-        if (!unit || !unit->IsNonMeleeSpellCasted(true))
-            return;
-
-        if (Spell* spell = unit->GetCurrentSpell(CURRENT_GENERIC_SPELL))
-            if (spell->m_spellInfo)
-                PossibleAttackTargetsValue::ObservePriorityCast(unit, spell->m_spellInfo->Id);
-
-        if (Spell* spell = unit->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
-            if (spell->m_spellInfo)
-                PossibleAttackTargetsValue::ObservePriorityCast(unit, spell->m_spellInfo->Id);
-    }
 }
 
 ObjectGuid EnemyCastingTargetValue::Calculate()
@@ -379,7 +363,6 @@ ObjectGuid EnemyCastingTargetValue::Calculate()
     if (!interruptibleOnly && IsEnemyCastingCandidate(ai, bot, currentTarget, interruptibleOnly, spellFilter) &&
         sServerFacade.GetDistance2d(bot, currentTarget) <= range)
     {
-        ObservePriorityCastOf(currentTarget);
         return currentTarget->GetObjectGuid();
     }
 
@@ -401,8 +384,6 @@ ObjectGuid EnemyCastingTargetValue::Calculate()
         Unit* unit = *i;
         if (!IsEnemyCastingCandidate(ai, bot, unit, interruptibleOnly, spellFilter))
             continue;
-
-        ObservePriorityCastOf(unit);
 
         float distance = sServerFacade.GetDistance2d(bot, unit);
         if (distance > range)
@@ -667,7 +648,6 @@ namespace ai { namespace interrupts {
                 if (Enemy(ai, enemy) && std::find(enemies.begin(), enemies.end(), enemy) == enemies.end())
                 {
                     enemies.push_back(enemy);
-                    ObservePriorityCastOf(enemy);
                     if (PossibleAttackTargetsValue::IsHealerCaster(enemy)) memory.healers.insert(enemy->GetObjectGuid());
                 }
         }

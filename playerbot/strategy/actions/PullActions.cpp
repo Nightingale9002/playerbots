@@ -462,11 +462,13 @@ bool PullRequestAction::Execute(Event& event)
     if (manualTank && targetEngaged)
     {
         if (PullStrategy* pull = PullStrategy::Get(ai))
-            if (pull->HasTarget() || pull->IsPlayerPullback())
-            {
-                PullEndAction end(ai);
-                end.Execute(event);
-            }
+        {
+            // [2026-12-12 站长口径] 新命令清理旧命令：`ClearManualPull()` 连同已接受未开完的
+            //   旧开怪、残留回位态、进行中的 push 一起清；后面再按这条命令重新建立目标。
+            pull->ClearManualPull();
+            PullEndAction end(ai);
+            end.Execute(event);
+        }
         auto& st = ai::combatmovement::StateOf(bot);
         st.manualPullbackUntil = 0;
         st.manualPullbackSet = false;
@@ -483,6 +485,10 @@ bool PullRequestAction::Execute(Event& event)
     }
     if (manualTank)
     {
+        // [2026-12-12 站长口径] 新命令清理旧命令：`pull`/`push` 一被接受就先清掉上一条手动指令
+        //   （未开完的旧开怪、残留的 pullback 回位态、进行中的 push），再按本条命令建立目标。
+        //   否则旧命令的移动状态会在下一 tick 把坦克往旧方向拖，这条命令看起来像没执行。
+        strategy->ClearManualPull();
         PullEndAction end(ai);
         end.Execute(event);
         // Explicit opening replaces travel, just like an ordered attack. The

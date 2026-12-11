@@ -109,9 +109,9 @@ namespace ai::bosshealing
                 tankThreat = std::max(tankThreat, boss->getThreatManager().getThreat(tank));
             }
             float const current = boss->getThreatManager().getThreat(caster);
-            // A taunt-immune boss cannot be recovered by a forced target swap.
-            // Keep room for heals already in flight and continuing HoT ticks.
-            float const limit = tankThreat * (combatcontrol::IsImmuneToTaunt(boss) ? 0.70f : 1.0f);
+            // [2026-12-11 站长口径] 治疗的基础仇恨要求就是 100%：不再给免嘲讽 Boss
+            //   额外压到 70%，统一用坦克仇恨作为上限
+            float const limit = tankThreat;
             if (hasTank && current + projected > limit)
             {
                 if (bot->GetMapId() == 565 && std::getenv("BOT_KARA_AUDIT"))

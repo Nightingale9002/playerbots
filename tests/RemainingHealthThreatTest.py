@@ -5,6 +5,7 @@ The fixture supplies explicit world/spell data. It is not a game encounter test.
 """
 import argparse
 import csv
+import os
 import re
 import struct
 from pathlib import Path
@@ -69,7 +70,7 @@ def area_data(core):
             for index in range(3):
                 code.append(f's.{name}[{index}]={row[f"{name}{index+1}"]};')
         code.append(f'spells[{spell_id}]=s; }}')
-    dbc = core.parent / 'x64_Debug/dbc'
+    dbc = Path(os.environ.get('KABU_TEST_DBC_DIR', core.parent / 'x64_Debug/dbc'))
     for name, target, field, floating in [('SpellDuration', 'durations', 1, False),
                                         ('SpellCastTimes', 'castTimes', 1, False),
                                         ('SpellRadius', 'sSpellRadiusStore.data', 1, True),
@@ -131,7 +132,9 @@ def main():
     generated = generated.replace('// ACTUAL_DAMAGE_THREAT', extract(attack, 'float AttackAction::DamageThreat('))
     generated = generated.replace('// ACTUAL_SPELL_TARGETS', extract(targets, 'enum SpellTarget\n') + ';')
     generated = generated.replace('// ACTUAL_AREA_TARGET', extract(spell_manager, 'inline bool IsAreaEffectTarget('))
-    generated = generated.replace('// ACTUAL_THREAT_POLICY', extract(policy, 'inline bool TankThreatHolds(')
+    generated = generated.replace('// ACTUAL_THREAT_POLICY', extract(policy, 'inline bool TankThreatOpeningHolds(')
+        + '\n' + extract(policy, 'inline bool TankThreatHoldLine(')
+        + '\n' + extract(policy, 'inline bool TankThreatResumeLine(')
         + '\n' + extract(policy, 'inline double AreaThreatWithMargin('))
     generated = generated.replace('// ACTUAL_DAMAGE_EFFECT', extract(attack, 'bool IsThreatDamageEffect('))
     generated = generated.replace('// ACTUAL_DAMAGE_AREA', extract(attack, 'bool AttackAction::IsDamageArea('))
@@ -147,6 +150,15 @@ def main():
         'namespace janalai { bool LooseHatchling(Player*, Unit*) { return false; } }\n'
         + extract(attack, 'bool AttackAction::ShouldControlThreat('))
     generated = generated.replace('// ACTUAL_WAIT_THREAT', extract(attack, 'bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target)'))
+    # [2026-12-11 站长口径] 面积伤害改成"面积内每一只怪 + 暴击投影 + 100%"判定；
+    #   网格枚举（Cell::VisitAllObjects）不进这个通用预算夹具，按"不越线"打桩，
+    #   面积口径本身由 AttackAction 的静态断言与实机验证覆盖。
+    assert 'AreaThreatWouldOverdraw(ai, bot, target, damageSpell, seedExplosions)' in attack, \
+        'elite AOE must consult every target in the area'
+    generated = generated.replace('// ACTUAL_AREA_OVERDRAW',
+        'bool gAreaOverdrawForTest = false;\n'
+        'bool AreaThreatWouldOverdraw(PlayerbotAI*, Player*, Unit*, SpellEntry const*, unsigned)'
+        '{ return gAreaOverdrawForTest; }')
     generated = generated.replace('// ACTUAL_WAIT_SPELL_THREAT', extract(attack, 'bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target, SpellEntry const* damageSpell,'))
     if args.negative_nightbane:
         old = 'nightbane::IgnoresThreat(bot, target)'

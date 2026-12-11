@@ -2776,7 +2776,7 @@ bool PlayerbotAI::PrepareDecision(uint32 elapsed, bool minimal)
                 m_manualPortalUntil = 0;
                 sLog.outString("[BOT-MANUAL-PORTAL] %s requester=%s",
                     bot->GetName(), requester->GetName());
-                TellPlayer(requester, "沙塔斯传送门已开启。");
+                TellPlayer(requester, "传送门已开启。");
                 return false;
             }
         }
@@ -3296,6 +3296,8 @@ static bool ManualCooldownCommandCanQueue(PlayerbotAI* ai, Player* bot, Player* 
     return false;
 }
 
+// [2026-12-11 站长口径] 「开门」是**聊天词**（不是 `.开门` 命令），只开**沙塔斯**传送门 35717；
+//   法师初始化（PlayerbotFactory::InitSpells）时已学会全部传送门，所以 HasSpell(35717) 必然成立。
 // [2026-12-06 站长口径] "开门"只让**最近**的法师响应：组里其他法师更近（同距按 GUID 小的优先）时，
 //   本 bot 不抢。否则一队多法师会同时开出好几个沙塔斯传送门。
 static bool CloserPortalMageExists(Player* bot, Player* requester)

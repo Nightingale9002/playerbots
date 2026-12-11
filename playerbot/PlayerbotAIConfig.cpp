@@ -657,10 +657,13 @@ bool PlayerbotAIConfig::Initialize()
     randomBotGroupNearby = config.GetBoolDefault("AiPlayerbot.RandomBotGroupNearby", true);
     // [group 2026-10-16] 队伍里没有真人时的自动解散（0 关 / 1 真人离开后解散 / 2 任何纯机器人队伍）
     autoDisbandBotOnlyGroups = (uint8)config.GetIntDefault("AiPlayerbot.AutoDisbandBotOnlyGroups", 2);
-    // [threat 2026-10-16 站长口径] 自己仇恨 ≥ 坦克仇恨的这个百分比就压着不出手（0 = 关）
-    waitForAttackThreatPercent = (uint8)config.GetIntDefault("AiPlayerbot.WaitForAttackThreatPercent", 120);
-    waitForAttackThreatMeleePercent = (uint8)config.GetIntDefault("AiPlayerbot.WaitForAttackThreatMeleePercent", 100);
-    // Both self*pct/100 < tank and self+fixed < tank are required.
+    // [threat 2026-12-11 站长口径] 三个门槛分开（全职业同一条线）：
+    //   ② 停手门槛 = 自己仇恨 ≥ 坦克仇恨 × HoldPercent（默认 100%）
+    //   ③ 继续门槛 = 自己仇恨 < 坦克仇恨 × ResumePercent（2026-12-11 起也是 100%，不再有 90% 中间带）
+    //   起手门槛仍看下面的 lead 阶梯（Lead → 世界 boss → 免嘲讽 → 精英/普通上限）。
+    waitForAttackThreatHoldPercent = (uint8)config.GetIntDefault("AiPlayerbot.WaitForAttackThreatHoldPercent", 100);
+    waitForAttackThreatResumePercent = (uint8)config.GetIntDefault("AiPlayerbot.WaitForAttackThreatResumePercent", 100);
+    // 起手门槛的固定余量：坦克必须领先这么多（self+lead < tank）才许开打。
     waitForAttackThreatLead = (uint32)config.GetIntDefault("AiPlayerbot.WaitForAttackThreatLead", 1500);
     waitForAttackThreatLeadBoss = (uint32)config.GetIntDefault("AiPlayerbot.WaitForAttackThreatLeadBoss", 1500);
     waitForAttackThreatLeadImmune = (uint32)config.GetIntDefault("AiPlayerbot.WaitForAttackThreatLeadImmune", 3000);
@@ -1016,15 +1019,41 @@ bool PlayerbotAIConfig::Initialize()
     LoadTalentSpecs();
     PlayerbotLogRss("after LoadTalentSpecs");
 
-    // [BOT-METRICS 2026-10-17] 数据采集出口：`BOT_METRICS=1` 时强制打开 bot_events.csv。
-    //   logEvent() 本身被 hasLog("bot_events.csv") 门控，而该文件名默认不在启用列表里
-    //   ⇒ 过去 bot_events.csv 根本不会生成（本地实测不存在/0 字节）。
-    //   openLog(file, mode, haslog=true) 会绕过 hasLog 检查（见 openLog 实现）。
-    //   不设 BOT_METRICS 时这一段完全跳过 ⇒ 线上零成本、零行为变化。
-    if (std::getenv("BOT_METRICS"))
+    // [diag 2026-12-11 站长口径] 数据采集出口**默认常开**：`AiPlayerbot.BotMetrics`（默认 1）。
+    //   过去这里只认 `BOT_METRICS` 环境变量，启动时没带上就让整场跑测没有任何动作级数据 —— 等于白打一场。
+    //   现在：配置项决定默认值；环境变量若**已设置**则覆盖（置空串 = 本次强制关闭，便于临时静音）。
+    //   轮转：bot_events.csv 超过 `AiPlayerbot.BotMetricsMaxMB` 后改名为 bot_events.1.csv，常开也不会无限长大。
     {
-        openLog("bot_events.csv", "a", true);
-        sLog.outString("[BM] metrics enabled -> bot_events.csv (LogsDir=%s)", sConfig.GetStringDefault("LogsDir").c_str());
+        botMetrics = config.GetBoolDefault("AiPlayerbot.BotMetrics", true);
+        botMetricsMaxBytes = uint32(config.GetIntDefault("AiPlayerbot.BotMetricsMaxMB", 256)) * 1024u * 1024u;
+
+        char const* metricsEnv = std::getenv("BOT_METRICS");
+        bool const metricsEnabled = metricsEnv ? (metricsEnv[0] != '\0') : botMetrics;
+        if (metricsEnabled)
+        {
+            std::string logsDir = sConfig.GetStringDefault("LogsDir");
+            if (!logsDir.empty())
+            {
+                if (logsDir.back() != '/' && logsDir.back() != '\\')
+                    logsDir.append("/");
+                std::string const eventsPath = logsDir + "bot_events.csv";
+                if (botMetricsMaxBytes)
+                {
+                    long size = -1;
+                    if (FILE* probe = fopen(eventsPath.c_str(), "rb"))
+                    {
+                        fseek(probe, 0, SEEK_END);
+                        size = ftell(probe);
+                        fclose(probe);
+                    }
+                    if (size >= (long)botMetricsMaxBytes)
+                        std::rename(eventsPath.c_str(), (logsDir + "bot_events.1.csv").c_str());
+                }
+            }
+            openLog("bot_events.csv", "a", true);
+            sLog.outString("[BM] metrics enabled -> bot_events.csv (LogsDir=%s source=%s)",
+                sConfig.GetStringDefault("LogsDir").c_str(), metricsEnv ? "env" : "config");
+        }
     }
 
 
@@ -1312,11 +1341,14 @@ void PlayerbotAIConfig::log(std::string fileName, const char* str, ...)
 
 void PlayerbotAIConfig::logEvent(PlayerbotAI* ai, std::string eventName, std::string info1, std::string info2)
 {
-    // [BOT-ML 2026-10-17] BOT_METRICS=1 时强制启用 bot_events.csv：
-    //   openLog(..., haslog=true) 只把文件打开，并不会让 hasLog() 变 true，
-    //   所以这里必须显式放行，否则 44 处 logEvent() 仍然全部静默（实测 0 字节）。
+    // [diag 2026-12-11 站长口径] 诊断出口默认常开，判据集中在 botMetrics（配置 `AiPlayerbot.BotMetrics`），
+    //   环境变量 BOT_METRICS 仍可临时覆盖；`hasLog()` 保留兼容旧的显式放行。
+    //   另外这里兜一次"文件没打开"：只要开关是开的就必须真的落盘，绝不能再出现"跑了一场、零数据"。
     char const* bmMetricsEnv = std::getenv("BOT_METRICS");
-    if (hasLog("bot_events.csv") || (bmMetricsEnv && bmMetricsEnv[0] != '\0'))
+    bool const metricsEnabled = bmMetricsEnv ? (bmMetricsEnv[0] != '\0') : botMetrics;
+    if (metricsEnabled && !isLogOpen("bot_events.csv"))
+        openLog("bot_events.csv", "a", true);
+    if (metricsEnabled || hasLog("bot_events.csv"))
     {
         Player* bot = ai->GetBot();
 
@@ -1368,6 +1400,10 @@ bool PlayerbotAIConfig::CanLogAction(PlayerbotAI* ai, std::string actionName, bo
 {
     bool forRpg = (actionName.find("rpg") == 0) && ai->HasStrategy("debug rpg", BotState::BOT_STATE_NON_COMBAT);
 
+    // [diag 2026-12-11] **不放宽这里**：`Engine::ListenAndExecute()` 在同一个分支里还会
+    //   `ai->TellPlayerNoFacing()` 把动作告诉团长；一旦按 botMetrics 放行，25 个 bot 的动作变更
+    //   会把团长聊天刷爆（且是每个动作一次 I/O）。动作级 `do` 行继续只随 `debug` 策略打开。
+    //   常开的诊断走 `bot_events.csv` 的 `bm_*` 与新增的 `hold` 事件。
     if (!forRpg)
     {
         if (isExecute && !ai->HasStrategy("debug", BotState::BOT_STATE_NON_COMBAT))

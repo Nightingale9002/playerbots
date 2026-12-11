@@ -2652,6 +2652,18 @@ void PlayerbotFactory::InitSpells()
 {
     for (int i = 0; i < 15; i++)
         InitAvailableSpells();
+    // [2026-12-11 站长口径] 法师初始化时学会**所有传送门**（训练师补不全这些门，
+    //   `.开门` 又要求 HasSpell ⇒ 不补就永远开不了门）。按阵营只学自己阵营的六大门 + 沙塔斯。
+    if (bot->getClass() == CLASS_MAGE)
+    {
+        static uint32 const alliancePortals[] = {10059, 11416, 11419, 32266, 35717};
+        static uint32 const hordePortals[]    = {11417, 11420, 11418, 32267, 35717};
+        bool const alliance = bot->GetTeam() == ALLIANCE;
+        uint32 const* portals = alliance ? alliancePortals : hordePortals;
+        size_t const count = alliance ? 5 : 5;
+        for (size_t i = 0; i < count; ++i)
+            if (!bot->HasSpell(portals[i])) bot->learnSpell(portals[i], false);
+    }
     ai::dpsfsm::InvalidateSpellCache(bot->GetGUIDLow());
 }
 

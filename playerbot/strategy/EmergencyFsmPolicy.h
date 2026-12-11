@@ -5,8 +5,12 @@
 namespace ai { namespace dpsfsm { namespace policy
 {
     enum class EmergencyClass { Other, Mage, Warrior, Priest, Warlock, Hunter, Rogue };
-    enum class EmergencySkill { FrostNova, Disarm, IntimidatingShout, DesperatePrayer,
-        PsychicScream, DeathCoil, HowlOfTerror, Evasion, Vanish, Blind, Feint, Fade, Soulshatter, FeignDeath };
+    // [2026-12-11 站长口径] 法师：冰箱（保命）+ 隐身（消仇恨）；盗贼只用消失；
+    //   佯攻（Feint）与德鲁伊畏缩（Cower）不适用，故不再保留 Feint；
+    //   冰环不消仇恨，已从紧急规划里取消（只作为普通技能留在法师循环里）。
+    enum class EmergencySkill { Disarm, IntimidatingShout, DesperatePrayer,
+        PsychicScream, DeathCoil, HowlOfTerror, Evasion, Vanish, Blind, Fade, Soulshatter, FeignDeath,
+        IceBlock, Invisibility };
 
     struct EmergencyInput
     {
@@ -22,7 +26,6 @@ namespace ai { namespace dpsfsm { namespace policy
         bool threatRising = false;
         bool threatHigh = false;
         bool predictiveShatter = false;
-        bool novaPressure = false;
         bool disarmTarget = false;
         bool fearSafe = false;
         bool coilTarget = false;
@@ -48,7 +51,9 @@ namespace ai { namespace dpsfsm { namespace policy
         switch (in.role)
         {
             case EmergencyClass::Mage:
-                if (in.novaPressure) plan.Add(EmergencySkill::FrostNova);
+                // [2026-12-11 站长口径] 法师用冰箱保命、用隐身消仇恨；冰环不消仇恨。
+                if (in.lowHealth || in.criticalHealth) plan.Add(EmergencySkill::IceBlock);
+                if (in.threatHigh) plan.Add(EmergencySkill::Invisibility);
                 break;
             case EmergencyClass::Warrior:
                 if (in.fearInterrupt && in.fearSafe) plan.Add(EmergencySkill::IntimidatingShout);
@@ -75,17 +80,22 @@ namespace ai { namespace dpsfsm { namespace policy
                 if (in.threatHigh) plan.Add(EmergencySkill::FeignDeath);
                 break;
             case EmergencyClass::Rogue:
+            {
                 if (in.meleePressure && !in.evasionActive) plan.Add(EmergencySkill::Evasion);
+                bool vanishPlanned = false;
                 if (in.lowHealth && in.underAttack)
                 {
                     if (!in.evasionActive || in.criticalHealth)
                     {
-                        if (in.vanishAllowed) plan.Add(EmergencySkill::Vanish);
+                        if (in.vanishAllowed) { plan.Add(EmergencySkill::Vanish); vanishPlanned = true; }
                         if (in.blindSafe) plan.Add(EmergencySkill::Blind);
                     }
                 }
-                if (in.threatRising) plan.Add(EmergencySkill::Feint);
+                // [2026-12-11 站长口径] 盗贼只用消失消仇恨（佯攻不适用）；
+                //   已经为保命排过就不再重复排一次。
+                if (in.threatRising && in.vanishAllowed && !vanishPlanned) plan.Add(EmergencySkill::Vanish);
                 break;
+            }
             default:
                 break;
         }

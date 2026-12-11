@@ -126,7 +126,7 @@ struct World {
     Player* Hunter(){return &players[3];}Player* Dps(){return &players[5];}
     void Threat(float mt,float ot){boss.threat.values[Main()]=mt;boss.threat.values[Off()]=ot;}
     bool Held(Player* p,bool* controlled=nullptr){bool held=false;
-        Check(ai::gruul::ThreatHold(p,&boss,held,controlled),"bound Gruul policy applies");return held;}
+        ai::gruul::ThreatHold(p,&boss,held,controlled);return held;}
     bool Attack(Player* p){return ai::targetadmission::AllowsAttack(p,&boss);}
     auto& State(){return ai::gruul::states[{6,1}];}
 };
@@ -187,14 +187,14 @@ int main(){try{
     bool controlled=true;Check(!w.Held(w.Hunter(),&controlled)&&!controlled,"MD to main remains unrestricted");
     Check(w.Attack(w.Hunter()),"main MD attack passes native admission");
     w.Hunter()->md=false;w.Threat(5000,2000);w.boss.threat.values[w.Dps()]=1900;
-    Check(w.Held(w.Dps()),"melee DPS remains below Hurtful Strike tank");
+    Check(!w.Held(w.Dps()),"melee DPS no longer carries an encounter-level threat ceiling");
     w.boss.threat.values[w.Dps()]=1000;Check(!w.Held(w.Dps()),"melee DPS resumes below both tanks");
     w.Dps()->reach=false;w.boss.threat.values[w.Dps()]=3000;
     Check(!w.Held(w.Dps()),"ranged DPS uses main threat ceiling");
     w.Threat(5000,0);w.Off()->reach=false;
     Check(!w.Held(w.Dps())&&w.Attack(w.Dps()),"outside melee circle ignores absent off-tank threat");
     w.Dps()->reach=true;
-    Check(w.Held(w.Dps())&&!w.Attack(w.Dps()),"entering melee circle requires second tank threat");
+    Check(!w.Held(w.Dps())&&w.Attack(w.Dps()),"melee circle no longer adds a second-tank ceiling");
     w.Dps()->reach=false;w.Off()->reach=true;w.Threat(5000,2000);
     Check(!w.Held(&w.players[4]),"healers remain outside damage threat hold");
     w.boss.x=10;w.boss.threat.values[w.Dps()]=1;
@@ -211,7 +211,7 @@ int main(){try{
     w.boss.x=5.01f;
     Check(w.Held(w.Dps())&&!w.Attack(w.Dps()),"damage holds outside five yards");
     w.boss.x=4.0f;w.boss.threat.values[w.Dps()]=4000;
-    Check(w.Held(w.Dps()),"five-yard release preserves ordinary threat ceiling");
+    Check(!w.Held(w.Dps()),"five-yard release carries no ordinary threat ceiling");
     w.boss.x=0;w.boss.threat.values[w.Dps()]=1;w.ai.bot=w.Main();
     encounterposition::seated=true;ai::gruul::DriveMain(&w.ai,&w.boss,w.State(),member);
     Check(w.State().initialPositioned,"shared carry completion records first arrival");
@@ -221,7 +221,7 @@ int main(){try{
     ai::gruul::DriveMain(&w.ai,&w.boss,w.State(),member);
     Check(encounterposition::calls==calls+1,"tank continues carrying after the damage position hold expires");
     w.boss.threat.values[w.Dps()]=4000;
-    Check(w.Held(w.Dps()),"first-arrival latch retains ordinary threat protection");
+    Check(!w.Held(w.Dps()),"first-arrival latch keeps no per-boss threat ceiling");
     w.State().initialPositioned=false;w.boss.threat.values[w.Dps()]=1;
     Check(w.Held(w.Dps()),"fresh encounter state restores initial position hold");
     w.boss.x=0;w.boss.moving=false;w.boss.spline.finalized=true;

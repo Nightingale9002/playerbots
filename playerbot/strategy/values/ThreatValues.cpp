@@ -118,9 +118,11 @@ float ThreatValue::GetTankThreat(PlayerbotAI* ai, Unit* target, uint32 rank)
     float maxThreat = -1.0f;
     std::vector<float> tankThreats;
     creaturecombat::ThreatRule const rule = creaturecombat::GetThreatRule(target->GetMapId(), target->GetEntry());
-    bool const curator = target->GetMapId() == 532 && target->GetEntry() == 15691;
+    // [2026-12-11 站长口径] 取消馆长(15691)的"第二仇恨/第二坦克名额"写死口径 —— 第二仇恨太慢，
+    //   馆长、莫罗斯 15687、骷髅招待员 16471 一律走表（tank_rank=0 即关闭），格鲁尔 19044 不变。
+    //   原实现：curator ? (UsesRankedTankCeiling(...) ? 2u : 0u) : rule.tankRank（把 rank 钉成 2）。
     if (!rank)
-        rank = curator ? (AttackAction::UsesRankedTankCeiling(target, ai->GetBot()) ? 2u : 0u) : rule.tankRank;
+        rank = rule.tankRank;
 
     for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
     {
@@ -132,7 +134,7 @@ float ThreatValue::GetTankThreat(PlayerbotAI* ai, Unit* target, uint32 rank)
         if (ai->IsTank(player))
         {
             if (!player->IsInMap(target)) continue;
-            if (!curator && rule.meleeTanksOnly && !target->CanReachWithMeleeAttack(player)) continue;
+            if (rule.meleeTanksOnly && !target->CanReachWithMeleeAttack(player)) continue;
             float threat = sServerFacade.GetThreatManager(target).getThreat(player);
             if (maxThreat < threat)
                 maxThreat = threat;

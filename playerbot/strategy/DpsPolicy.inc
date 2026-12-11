@@ -858,7 +858,8 @@ namespace dpspolicy
                 {
                     // [2026-10-31 站长口径] 图腾**不能用时间间隔判断**：队伍移动走了必须补铺。
                     //   正确判据 = 槽位为空（含召唤后未登记的情况）**或** 图腾离当前站位超过 `totem_range`。
-                    //   `totem_range` 是可调参数（默认 30 码），由优化器决定"多远该补"。
+                    //   `totem_range` 是可调参数（[2026-12-11 站长口径] 默认 10 码：
+                    //   自己离图腾超过 10 码就重放，保证图腾一直在）。
                     int const slot = TotemSlotOf(st.name);
                     bool needTotem = true;
                     if (slot != TOTEM_SLOT_NONE)
@@ -867,7 +868,7 @@ namespace dpspolicy
                         ObjectGuid const tg = s.bot->GetTotemGuid(ts);
                         if (!tg.IsEmpty())
                         {
-                            float const range = float(TP(m, "totem_range", 30.0));
+                            float const range = float(TP(m, "totem_range", 10.0));
                             Creature* tc = s.bot->GetMap() ? s.bot->GetMap()->GetCreature(tg) : nullptr;
                             if (tc && s.bot->GetDistance(tc) <= range)
                                 needTotem = false;      // 还在范围内 ⇒ 不补

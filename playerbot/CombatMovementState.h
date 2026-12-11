@@ -34,6 +34,10 @@ namespace ai::combatmovement
         uint32 manualPullbackUntil = 0, manualPullbackMoveAt = 0;
         bool manualPullbackRecovering = false;
         std::vector<ObjectGuid> manualPullbackHeld;
+        // [2026-12-12 站长口径] pullback 到位标准收紧：记住这一趟**实际派去的落点**，
+        //   到位 = 水平 1 码 / 高度差 1.5 码且连续 2 tick 都满足（不再"进区域即到位"）。
+        float manualPullbackStopX = 0, manualPullbackStopY = 0, manualPullbackStopZ = 0;
+        uint32 manualPullbackSettleTicks = 0;
         uint32 combatPositionLogged = 0;
         // A point request retains its accepted native spline until arrival,
         // interruption, a changed goal, or an obstacle invalidates the suffix.
@@ -45,6 +49,10 @@ namespace ai::combatmovement
         botmove::HazardPathCache pointHazards, escapeHazards;
         uint32 threatHolds = 0;
         uint32 threatLogAt = 0;
+        // [2026-12-11 站长口径] 仇恨门迟滞：同一目标 ≥100% 进停手、<100% 才恢复，
+
+        ObjectGuid threatGateTarget;
+        bool threatGateHolding = false;
         // First raid-opening request starts the shared countdown; reset for the next pull.
         uint32 openingCountdownAt = 0;
         uint32 lastSeenAt = 0;

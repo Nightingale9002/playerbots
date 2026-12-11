@@ -137,6 +137,7 @@ struct Player
     static uint32 TeamForRace(uint8 race) { return race == 1 ? 0 : 1; }
     bool GetPlayerbotMgr() const { return manager; }
     void CreatePlayerbotMgr() { manager = true; }
+    void CreatePlayerbotAI() {}
     ObjectGuid GetObjectGuid() const { return ObjectGuid(HIGHGUID_PLAYER, guid); }
     uint32 GetGUIDLow() const { return guid; }
     uint32 GetLevel() const { return level; }
@@ -319,6 +320,12 @@ struct RandomManager
     std::set<uint32> lockedSpecs;
     void SetValue(Player* player, char const* name, uint32 value)
     {
+        if (std::string_view(name) == "specQuarantine")
+        {
+            assert(value == 0);
+            quarantine.erase(player->guid);
+            return;
+        }
         assert(std::string_view(name) == "specWeight" && value == 0);
         lockedSpecs.erase(player->guid);
     }
@@ -994,14 +1001,14 @@ int main()
         playerbot::RecruitBot(master, "防战");
         auto old = playerbot::state.ForMaster(1);
         assert(old->bot == 100);
-        prepareAllowed = false;
+        inviteAllowed = false;
         assert(sRandomPlayerbotMgr.FireOne() < 0);
         assert(playerbot::pending.at(1).retrying && started.size() == 1);
         playerbot::UpdateBotRecruitment();
         assert(started.size() == 1);
         assert(playerbot::RecruitBot(master, "状态").find("重试") != std::string::npos);
         assert(playerbot::RecruitBot(master, "防战").find("已有") != std::string::npos);
-        prepareAllowed = true; RetryNow();
+        inviteAllowed = true; RetryNow();
         auto fresh = playerbot::state.ForMaster(1);
         assert(fresh->bot == 101 && fresh->owner != old->owner);
         assert(playerbot::pending.at(1).attemptedBots == std::vector<uint32>({100, 101}));
@@ -1021,7 +1028,7 @@ int main()
     Case("exhausted candidate pool reports failure and releases command", []
     {
         auto* master = Master(); candidateIds = {100};
-        playerbot::RecruitBot(master, "防战"); prepareAllowed = false;
+        playerbot::RecruitBot(master, "防战"); inviteAllowed = false;
         assert(sRandomPlayerbotMgr.FireOne() < 0);
         RetryNow();
         assert(playerbot::pending.empty() && !playerbot::state.ForMaster(1));
@@ -1060,9 +1067,9 @@ int main()
         playerbot::HandleRaidFillCommand(master, "补位25");
         for (int i = 0; i < 6; ++i) assert(sRandomPlayerbotMgr.FireOne() == 1);
         auto joined = master->group->GetMemberSlots();
-        prepareAllowed = false; assert(sRandomPlayerbotMgr.FireOne() < 0);
+        inviteAllowed = false; assert(sRandomPlayerbotMgr.FireOne() < 0);
         assert(master->group->GetMembersCount() == 7 && playerbot::pending.at(1).fillSize == 25);
-        prepareAllowed = true; RetryNow(); Drain();
+        inviteAllowed = true; RetryNow(); Drain();
         assert(master->group->GetMembersCount() == 25 && playerbot::pending.empty());
         for (auto const& slot : joined) assert(world.at(slot.guid.value)->group == master->group);
     });
@@ -1092,12 +1099,20 @@ int main()
             assert(playerbot::pending.empty() && started.size() == 1);
         }
     });
-    Case("candidate preparation invite and accept failures retry while security refusal stops", []
+    Case("specialization initialization failure still completes recruitment", []
     {
-        for (int failure = 0; failure < 4; ++failure)
+        auto* master = Master();
+        playerbot::RecruitBot(master, "防战");
+        prepareAllowed = false;
+        assert(sRandomPlayerbotMgr.FireOne() == 1 && successCount == 1 && prepareCount == 1);
+        assert(playerbot::pending.empty() && started.size() == 1);
+        assert(master->group && master->group->GetMembersCount() == 2);
+    });
+    Case("invite and accept failures retry while security refusal stops", []
+    {
+        for (int failure = 1; failure < 4; ++failure)
         {
             Reset(); auto* master = Master(); playerbot::RecruitBot(master, "25p");
-            if (failure == 0) prepareAllowed = false;
             if (failure == 1) permissionAllowed = false;
             if (failure == 2) inviteAllowed = false;
             if (failure == 3) acceptAllowed = false;

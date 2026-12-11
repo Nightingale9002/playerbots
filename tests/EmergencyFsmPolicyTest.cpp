@@ -17,9 +17,7 @@ int main()
     EmergencyInput in;
     in.inCombat = true;
     in.role = EmergencyClass::Mage;
-    in.novaPressure = true;
-    assert(Has(PlanEmergency(in), EmergencySkill::FrostNova)); // Full HP, no threat hold.
-    in.novaPressure = false;
+    // [2026-12-11 站长口径] 冰环不消仇恨：法师的紧急规划里没有 FrostNova。
     assert(PlanEmergency(in).count == 0);
     in.role = EmergencyClass::Rogue;
     in.meleePressure = true;
@@ -55,21 +53,38 @@ int main()
     in.lowHealth = true;
     assert(Has(PlanEmergency(in), EmergencySkill::DesperatePrayer));
 
+    // [2026-12-11 站长口径] 法师：冰箱保命 + 隐身消仇恨；盗贼：只用消失（无佯攻）。
+    in = EmergencyInput{};
+    in.inCombat = true;
+    in.role = EmergencyClass::Mage;
+    in.threatHigh = true;
+    assert(Has(PlanEmergency(in), EmergencySkill::Invisibility));
+    in.threatHigh = false;
+    in.lowHealth = true;
+    assert(Has(PlanEmergency(in), EmergencySkill::IceBlock));
+    in = EmergencyInput{};
+    in.inCombat = true;
+    in.role = EmergencyClass::Rogue;
+    in.threatRising = true;
+    in.vanishAllowed = true;
+    assert(Has(PlanEmergency(in), EmergencySkill::Vanish));
+    assert(!Has(PlanEmergency(in), EmergencySkill::Blind));
+
     // Exhaust all combinations of the planner's independent safety signals:
     // every class plan stays bounded, unique, and empty outside combat.
     unsigned plans = 0;
     for (EmergencyClass role : { EmergencyClass::Other, EmergencyClass::Mage, EmergencyClass::Warrior,
         EmergencyClass::Priest, EmergencyClass::Warlock, EmergencyClass::Hunter, EmergencyClass::Rogue })
-        for (unsigned mask = 0; mask < (1u << 19); ++mask)
+        for (unsigned mask = 0; mask < (1u << 18); ++mask)
         {
             in = EmergencyInput{};
             in.role = role;
             bool* flags[] = { &in.inCombat, &in.lowHealth, &in.criticalHealth, &in.evasionActive,
                 &in.underAttack, &in.meleePressure, &in.vanishAllowed, &in.blindSafe,
-                &in.threatRising, &in.threatHigh, &in.predictiveShatter, &in.novaPressure,
+                &in.threatRising, &in.threatHigh, &in.predictiveShatter,
                 &in.disarmTarget, &in.fearSafe, &in.coilTarget, &in.partyMeleeDanger,
                 &in.fearInterrupt, &in.coilInterrupt, &in.coilRescue };
-            for (unsigned bit = 0; bit < 19; ++bit) *flags[bit] = (mask & (1u << bit)) != 0;
+            for (unsigned bit = 0; bit < 18; ++bit) *flags[bit] = (mask & (1u << bit)) != 0;
             auto const plan = PlanEmergency(in);
             assert(plan.count <= 6);
             std::set<EmergencySkill> unique(plan.skills, plan.skills + plan.count);

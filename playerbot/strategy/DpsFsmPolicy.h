@@ -51,13 +51,24 @@ namespace ai
 
 
 
-            // Both strict inequalities must hold: self*pct/100 < tank,
-            // and self+lead < tank. Equality must hold fire as well.
-            inline bool TankThreatHolds(bool configured, float tankThreat, float selfThreat, float pct, float lead = 0.0f)
+            // [2026-12-11 站长口径] 仇恨门的**门槛分开**，不再共用一个"乘自己"的 pct：
+            //   ① 起手：坦克必须领先 lead（坦克没仇恨 ⇒ 不许开打）；
+            //   ② 停手：self >= tank × holdPct/100（默认 100%）⇒ 停手并进消仇恨；
+            //   ③ 继续：self <  tank × resumePct/100（2026-12-11 起也是 100%，90% 中间带作废）⇒ 才恢复输出。
+            // 旧写法 `self*pct/100 >= tank` 把 pct 乘在自己身上（120 等于 83% 就停手），方向反了，已废。
+            inline bool TankThreatOpeningHolds(float tankThreat, float selfThreat, float lead)
             {
-                return configured && (tankThreat <= 0.0f
-                    || selfThreat*pct/100.0f >= tankThreat
-                    || selfThreat+lead >= tankThreat);
+                return tankThreat <= 0.0f || selfThreat + lead >= tankThreat;
+            }
+
+            inline bool TankThreatHoldLine(float tankThreat, float selfThreat, float holdPct = 100.0f)
+            {
+                return tankThreat > 0.0f && selfThreat * 100.0f >= tankThreat * holdPct;
+            }
+
+            inline bool TankThreatResumeLine(float tankThreat, float selfThreat, float resumePct = 100.0f)
+            {
+                return tankThreat > 0.0f && selfThreat * 100.0f < tankThreat * resumePct;
             }
 
             // Reserve ten percent more room for a damage area, including its
