@@ -1,3 +1,4 @@
+#include "playerbot/WeaponEnchantPolicy.h"
 #include "playerbot/GruulStrategy.h"
 #include "playerbot/EncounterMovementLock.h"
 #include "playerbot/EncounterGroupRuntime.h"
@@ -10862,6 +10863,8 @@ static const uint32 uPriorizedWeightStoneIds[8] =
  */
 Item* PlayerbotAI::FindStoneFor(Item* weapon) const
 {
+    if (ai::weaponenchant::ForSpec(bot->getClass(), AiFactory::GetPlayerSpecTab(bot)) != ai::weaponenchant::Kind::Stone)
+        return nullptr;
     Item* stone;
     ItemPrototype const* pProto = weapon->GetProto();
     if (pProto && pProto->Class == ITEM_CLASS_WEAPON && (pProto->SubClass == ITEM_SUBCLASS_WEAPON_SWORD || pProto->SubClass == ITEM_SUBCLASS_WEAPON_SWORD2
@@ -10900,46 +10903,20 @@ static const uint32 uPriorizedManaOilIds[4] =
 
 Item* PlayerbotAI::FindOilFor(Item* weapon) const
 {
-    Item* oil = nullptr;
-    ItemPrototype const* pProto = weapon->GetProto();
-
-    const std::vector<uint32> uPriorizedWizardOilIds = { MINOR_WIZARD_OIL, LESSER_WIZARD_OIL, BRILLIANT_WIZARD_OIL, WIZARD_OIL, SUPERIOR_WIZARD_OIL };
-    const std::vector<uint32> uPriorizedManaOilIds = { MINOR_MANA_OIL, LESSER_MANA_OIL, BRILLIANT_MANA_OIL, SUPERIOR_MANA_OIL };
-
-    if (pProto && (pProto->SubClass == ITEM_SUBCLASS_WEAPON_SWORD || pProto->SubClass == ITEM_SUBCLASS_WEAPON_STAFF || pProto->SubClass == ITEM_SUBCLASS_WEAPON_DAGGER))
+    if (!weapon || !weapon->GetProto() || weapon->GetProto()->Class != ITEM_CLASS_WEAPON)
+        return nullptr;
+    auto const kind = ai::weaponenchant::ForSpec(bot->getClass(), AiFactory::GetPlayerSpecTab(bot));
+    if (kind == ai::weaponenchant::Kind::WizardOil)
     {
-        for (uint8 i = 0; i < uPriorizedWizardOilIds.size(); i++)
-        {
-            oil = FindConsumable(uPriorizedWizardOilIds[i]);
-            if (!oil && i < uPriorizedManaOilIds.size())
-            {
-                oil = FindConsumable(uPriorizedManaOilIds[i]);
-            }
-
-            if(oil)
-            {
-                break;
-            }
-        }
+        for (uint32 display : {SUPERIOR_WIZARD_OIL, BRILLIANT_WIZARD_OIL, WIZARD_OIL, LESSER_WIZARD_OIL, MINOR_WIZARD_OIL})
+            if (Item* oil = FindConsumable(display)) return oil;
     }
-    else if (pProto && (pProto->SubClass == ITEM_SUBCLASS_WEAPON_MACE || pProto->SubClass == ITEM_SUBCLASS_WEAPON_MACE2))
+    else if (kind == ai::weaponenchant::Kind::ManaOil)
     {
-        for (uint8 i = 0; i < uPriorizedManaOilIds.size(); i++)
-        {
-            oil = FindConsumable(uPriorizedManaOilIds[i]);
-            if (!oil && i < uPriorizedWizardOilIds.size())
-            {
-                oil = FindConsumable(uPriorizedWizardOilIds[i]);
-            }
-
-            if (oil)
-            {
-                break;
-            }
-        }
+        for (uint32 display : {SUPERIOR_MANA_OIL, BRILLIANT_MANA_OIL, LESSER_MANA_OIL, MINOR_MANA_OIL})
+            if (Item* oil = FindConsumable(display)) return oil;
     }
-
-    return oil;
+    return nullptr;
 }
 
 //  on self

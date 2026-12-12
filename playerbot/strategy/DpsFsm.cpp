@@ -61,6 +61,7 @@
 #include "playerbot/CombatAura.h"
 #include "playerbot/Refreshment.h"
 #include "playerbot/strategy/paladin/PaladinAuraPolicy.h"
+#include "playerbot/WeaponEnchantPolicy.h"
 #include "playerbot/strategy/warlock/WarlockAuraPolicy.h"
 #include "playerbot/strategy/RaidDebuffPolicy.h"
 #include "playerbot/CreatureThreatRules.h"
@@ -20312,42 +20313,45 @@ namespace ai
                     return true;
             return false;
         };
-        // [2026-12-10 站长口径] **武器临时附魔（磨刀石 / 武器油）**：物理/混合职业主手缺 TEMP 槽就补。
-        //   以前只有旧策略层的 `apply stone`/`apply oil` 偶发触发，FSM 接管后副本里就没人补 ⇒
-        //   "有些 bot 没有完整附魔"。这里复用 `PlayerbotAI::FindStoneFor/FindOilFor + ImbueItem`
-        //   （按武器子类选物，不在新层重写），盗贼仍走下面自己的涂毒分支。
-        bool const ownWeaponImbue = bot->getClass() == CLASS_SHAMAN && m->spec == Spec::Enhancement;
-        if (!ownWeaponImbue
-            && (bot->getClass() == CLASS_WARRIOR || bot->getClass() == CLASS_PALADIN
-                || bot->getClass() == CLASS_HUNTER || bot->getClass() == CLASS_DRUID
-                || bot->getClass() == CLASS_SHAMAN || bot->getClass() == CLASS_ROGUE))
+        // Each specialization chooses stone, spell-power oil, mana oil or its own class imbue.
+        auto const weaponKind = ai::weaponenchant::ForSpec(bot->getClass(), AiFactory::GetPlayerSpecTab(bot));
+        if (weaponKind == ai::weaponenchant::Kind::Stone
+            || weaponKind == ai::weaponenchant::Kind::WizardOil
+            || weaponKind == ai::weaponenchant::Kind::ManaOil)
         {
             Item* const imbueMainhand = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND);
             if (imbueMainhand && imbueMainhand->GetProto()->Class == ITEM_CLASS_WEAPON)
             {
-                if (imbueMainhand->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT) != 0)
-                    prepLog("weapon enchant", "aura");
-                else if (Item* const stone = ai->FindStoneFor(imbueMainhand))
+                Item* selected = nullptr;
+                if (weaponKind == ai::weaponenchant::Kind::Stone)
+                    selected = ai->FindStoneFor(imbueMainhand);
+                else
+                    selected = ai->FindOilFor(imbueMainhand);
+
+                bool matches = imbueMainhand->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT) != 0;
+                // Oils must match the selected specialization, including when an old stone occupies TEMP.
+                if (selected && weaponKind != ai::weaponenchant::Kind::Stone)
                 {
-                    // "has totem" 覆盖队里任一萨满的图腾（HasTotemValue 已按小队/队伍校验）。
+                    matches = false;
+                    for (auto const& spell : selected->GetProto()->Spells)
+                        if (spell.SpellId && tempEnchantIs(imbueMainhand, spell.SpellId)) matches = true;
+                }
+                if (matches)
+                    prepLog("weapon enchant", "aura");
+                else if (!selected)
+                    prepLog("weapon enchant", "noitem");
+                else if (!inCombat && !combatWindow)
+                {
                     auto* const windfuryTotem = ai->GetAiObjectContext()->GetValue<bool>("has totem", "windfury totem");
-                    if (windfuryTotem && windfuryTotem->Get())
+                    if (weaponKind == ai::weaponenchant::Kind::Stone && windfuryTotem && windfuryTotem->Get())
                         prepLog("weapon enchant", "windfury totem");
                     else
                     {
-                        ai->ImbueItem(stone, uint8(EQUIPMENT_SLOT_MAINHAND));
+                        ai->ImbueItem(selected, uint8(EQUIPMENT_SLOT_MAINHAND));
                         prepLog("weapon enchant", nullptr);
                         return TickResult::Acted;
                     }
                 }
-                else if (Item* const oil = ai->FindOilFor(imbueMainhand))
-                {
-                    ai->ImbueItem(oil, uint8(EQUIPMENT_SLOT_MAINHAND));
-                    prepLog("weapon enchant", nullptr);
-                    return TickResult::Acted;
-                }
-                else
-                    prepLog("weapon enchant", "noitem");
             }
         }
 

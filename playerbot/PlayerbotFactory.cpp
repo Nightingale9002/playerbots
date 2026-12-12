@@ -1,6 +1,7 @@
 
 #include "playerbot/playerbot.h"
 #include "playerbot/PlayerbotFactory.h"
+#include "playerbot/WeaponEnchantPolicy.h"
 
 #include <array>
 #include <mutex>    // [2026-10-22 崩溃修] FillGems 的懒构建缓存要加锁（多 map 线程并发）
@@ -425,120 +426,41 @@ void PlayerbotFactory::Refresh()
 void PlayerbotFactory::AddConsumables()
 {
     auto pmo = sPerformanceMonitor.start(PERF_MON_RNDBOT, "PlayerbotFactory_Consumables");
-   switch (bot->getClass())
-   {
-      case CLASS_PRIEST:
-      case CLASS_MAGE:
-      case CLASS_WARLOCK:
-      {
-         if (level >= 5 && level < 20) {
-            StoreItem(CONSUM_ID_MINOR_WIZARD_OIL, 5);
-            }
-         if (level >= 20 && level < 40) {
-            StoreItem(CONSUM_ID_MINOR_MANA_OIL, 5);
-            StoreItem(CONSUM_ID_MINOR_WIZARD_OIL, 5);
-         }
-         if (level >= 40 && level < 45) {
-             StoreItem(CONSUM_ID_MINOR_MANA_OIL, 5);
-             StoreItem(CONSUM_ID_WIZARD_OIL, 5);
-         }
-#ifdef MANGOSBOT_ZERO
-         if (level >= 45) {
-             StoreItem(CONSUM_ID_BRILLIANT_MANA_OIL, 5);
-             StoreItem(CONSUM_ID_BRILLIANT_WIZARD_OIL, 5);
-         }
-#else
-         if (level >= 45 && level < 52) {
-            StoreItem(CONSUM_ID_BRILLIANT_MANA_OIL, 5);
-            StoreItem(CONSUM_ID_BRILLIANT_WIZARD_OIL, 5);
-         }
-         if (level >= 52 && level < 58) {
-            StoreItem(CONSUM_ID_SUPERIOR_MANA_OIL, 5);
-            StoreItem(CONSUM_ID_BRILLIANT_WIZARD_OIL, 5);
-         }
-         if (level >= 58 && level < 72) {
-           StoreItem(CONSUM_ID_SUPERIOR_MANA_OIL, 5);
-           StoreItem(CONSUM_ID_SUPERIOR_WIZARD_OIL, 5);
-      }
-#endif
-   }
-      break;
-      case CLASS_PALADIN:
-      case CLASS_WARRIOR:
-      case CLASS_HUNTER:
-       {
-         if (level >= 1 && level < 5) {
-            StoreItem(CONSUM_ID_ROUGH_SHARPENING_STONE, 5);
-            StoreItem(CONSUM_ID_ROUGH_WEIGHTSTONE, 5);
-        }
-         if (level >= 5 && level < 15) {
-            StoreItem(CONSUM_ID_COARSE_WEIGHTSTONE, 5);
-            StoreItem(CONSUM_ID_COARSE_SHARPENING_STONE, 5);
-         }
-         if (level >= 15 && level < 25) {
-            StoreItem(CONSUM_ID_HEAVY_WEIGHTSTONE, 5);
-            StoreItem(CONSUM_ID_HEAVY_SHARPENING_STONE, 5);
-         }
-         if (level >= 25 && level < 35) {
-            StoreItem(CONSUM_ID_SOL_SHARPENING_STONE, 5);
-            StoreItem(CONSUM_ID_SOLID_WEIGHTSTONE, 5);
-         }
-#ifdef MANGOSBOT_ZERO
-         if (level >= 35) {
-             StoreItem(CONSUM_ID_DENSE_WEIGHTSTONE, 5);
-             StoreItem(CONSUM_ID_DENSE_SHARPENING_STONE, 5);
-         }
-#else
-         if (level >= 35 && level < 50) {
-            StoreItem(CONSUM_ID_DENSE_WEIGHTSTONE, 5);
-            StoreItem(CONSUM_ID_DENSE_SHARPENING_STONE, 5);
-         }
-         if (level >= 50 && level < 60) {
-            StoreItem(CONSUM_ID_FEL_SHARPENING_STONE, 5);
-            StoreItem(CONSUM_ID_FEL_WEIGHTSTONE, 5);
-         }
-         if (level >= 60) {
-            StoreItem(CONSUM_ID_ADAMANTITE_WEIGHTSTONE, 5);
-            StoreItem(CONSUM_ID_ADAMANTITE_SHARPENING_STONE, 5);
-         }
-#endif
-   }
-       break;
-       // [2026-12-10 站长口径] 德/萨也要有武器临时附魔：德（法杖/长柄）用油、野德近战用石，
-       //   萨满法伤用油；增强主手归风怒武器（2026-12-11 站长口径：保留风怒，石/油不占这个槽）。
-       //   具体用哪件由 FindStoneFor()/FindOilFor() 按武器子类选。
-       case CLASS_DRUID:
-       case CLASS_SHAMAN:
-       {
-          if (level >= 5 && level < 20) {
-             StoreItem(CONSUM_ID_MINOR_WIZARD_OIL, 5);
-             StoreItem(CONSUM_ID_ROUGH_SHARPENING_STONE, 5);
-             StoreItem(CONSUM_ID_ROUGH_WEIGHTSTONE, 5);
-          }
-          if (level >= 20 && level < 40) {
-             StoreItem(CONSUM_ID_MINOR_MANA_OIL, 5);
-             StoreItem(CONSUM_ID_MINOR_WIZARD_OIL, 5);
-             StoreItem(CONSUM_ID_HEAVY_SHARPENING_STONE, 5);
-             StoreItem(CONSUM_ID_HEAVY_WEIGHTSTONE, 5);
-          }
-          if (level >= 40 && level < 50) {
-             StoreItem(CONSUM_ID_WIZARD_OIL, 5);
-             StoreItem(CONSUM_ID_SOL_SHARPENING_STONE, 5);
-             StoreItem(CONSUM_ID_SOLID_WEIGHTSTONE, 5);
-          }
-          if (level >= 50 && level < 60) {
-             StoreItem(CONSUM_ID_BRILLIANT_WIZARD_OIL, 5);
-             StoreItem(CONSUM_ID_FEL_SHARPENING_STONE, 5);
-             StoreItem(CONSUM_ID_FEL_WEIGHTSTONE, 5);
-          }
-          if (level >= 60) {
-             StoreItem(CONSUM_ID_SUPERIOR_MANA_OIL, 5);
-             StoreItem(CONSUM_ID_SUPERIOR_WIZARD_OIL, 5);
-             StoreItem(CONSUM_ID_ADAMANTITE_SHARPENING_STONE, 5);
-             StoreItem(CONSUM_ID_ADAMANTITE_WEIGHTSTONE, 5);
-          }
-       }
-       break;
+    auto const kind = ai::weaponenchant::ForSpec(bot->getClass(), AiFactory::GetPlayerSpecTab(bot));
+    using ai::weaponenchant::Kind;
+    if (kind == Kind::WizardOil)
+    {
+        uint32 const oil = level >= 58 ? CONSUM_ID_SUPERIOR_WIZARD_OIL
+            : level >= 45 ? CONSUM_ID_BRILLIANT_WIZARD_OIL
+            : level >= 40 ? CONSUM_ID_WIZARD_OIL : CONSUM_ID_MINOR_WIZARD_OIL;
+        if (level >= 5) StoreItem(oil, 5);
+    }
+    else if (kind == Kind::ManaOil)
+    {
+        uint32 const oil = level >= 52 ? CONSUM_ID_SUPERIOR_MANA_OIL
+            : level >= 45 ? CONSUM_ID_BRILLIANT_MANA_OIL
+            : level >= 40 ? CONSUM_ID_LESSER_MANA_OIL : CONSUM_ID_MINOR_MANA_OIL;
+        if (level >= 20) StoreItem(oil, 5);
+    }
+    else if (kind == Kind::Stone)
+    {
+        uint32 const sharp = level >= 60 ? CONSUM_ID_ADAMANTITE_SHARPENING_STONE
+            : level >= 50 ? CONSUM_ID_FEL_SHARPENING_STONE
+            : level >= 35 ? CONSUM_ID_DENSE_SHARPENING_STONE
+            : level >= 25 ? CONSUM_ID_SOL_SHARPENING_STONE
+            : level >= 15 ? CONSUM_ID_HEAVY_SHARPENING_STONE
+            : level >= 5 ? CONSUM_ID_COARSE_SHARPENING_STONE : CONSUM_ID_ROUGH_SHARPENING_STONE;
+        uint32 const weight = level >= 60 ? CONSUM_ID_ADAMANTITE_WEIGHTSTONE
+            : level >= 50 ? CONSUM_ID_FEL_WEIGHTSTONE
+            : level >= 35 ? CONSUM_ID_DENSE_WEIGHTSTONE
+            : level >= 25 ? CONSUM_ID_SOLID_WEIGHTSTONE
+            : level >= 15 ? CONSUM_ID_HEAVY_WEIGHTSTONE
+            : level >= 5 ? CONSUM_ID_COARSE_WEIGHTSTONE : CONSUM_ID_ROUGH_WEIGHTSTONE;
+        StoreItem(sharp, 5);
+        StoreItem(weight, 5);
+    }
+    switch (bot->getClass())
+    {
        case CLASS_ROGUE:
       {
          if (level >= 20 && level < 28) {
