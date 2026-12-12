@@ -13,7 +13,7 @@ using int32 = int32_t;
 using ObjectGuid = unsigned;
 using SpellEffectIndex = int;
 constexpr int SPELLMOD_COOLDOWN = 1, MAX_EFFECT_INDEX = 3;
-constexpr int SPELL_AURA_PERIODIC_DAMAGE = 6, CURRENT_CHANNELED_SPELL = 1, SPELL_STATE_CASTING = 1;
+constexpr int SPELL_AURA_PERIODIC_DAMAGE = 6, CURRENT_CHANNELED_SPELL = 1, SPELL_STATE_CASTING = 1, SPELL_STATE_CHANNELING = 6;
 // These are fixture identifiers, not game spell IDs.
 constexpr uint32 SWP_LOW = 101, SWP_HIGH = 102, VT = 201, MB = 301;
 // Mind Flay's real root is selected by the production helper; rank IDs remain fixtures.
@@ -176,6 +176,7 @@ struct AttackAction {
     static bool WaitingForTankThreat(PlayerbotAI*, Player*, Unit*, SpellEntry const*) { return facts::threat; }
 };
 bool AdmittedAreaCast(Player*, Spell*, Unit*) { return true; }
+bool UpgradeBlizzardChannel(PlayerbotAI*, BotMem*, Player*, Spell*) { return false; }
 bool HealCastCovers(Player*, Spell*, Unit*) { return false; }
 struct Logger {
     void outError(char const*, char const*, char const* reason, uint32, char const*) {

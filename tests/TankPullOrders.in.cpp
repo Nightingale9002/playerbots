@@ -40,6 +40,9 @@ struct SpellEntry;
 struct Unit
 {
     ObjectGuid guid;Map*map=nullptr;Unit*victim=nullptr;bool alive=true,world=true,los=true,combat=false;float x=0,y=0,z=0,lead=1000;
+    std::set<Unit*>attackers;unsigned combatClears=0;
+    std::set<Unit*>const&getAttackers()const{return attackers;}
+    void ClearInCombat(){combat=false;++combatClears;}
     uint32 entryId=0,unitMapId=1;bool tauntImmune=false;
     bool IsImmuneToSpellEffect(SpellEntry const*,int,bool){return tauntImmune;}
     uint32 GetEntry()const{return entryId;}uint32 GetMapId()const{return unitMapId;}
@@ -64,12 +67,12 @@ struct UnitAI{int GetReactState(){return 0;}void SetReactState(int){}};
 struct Creature{UnitAI*AI(){return nullptr;}};struct Pet:Creature{};
 struct Player:Unit
 {
-    Group*group=nullptr;PlayerbotAI*ai=nullptr;std::set<Unit*>attackers;MotionMaster motion;
+    Group*group=nullptr;PlayerbotAI*ai=nullptr;MotionMaster motion;
     bool tank=true,healer=false,real=false,teleport=false,gcd=false,casting=false,stunned=false;int cls=CLASS_WARRIOR,attackStops=0;
     ObjectGuid selection;uint32 mapId=1,instanceId=1;
     Group*GetGroup()const{return group;}PlayerbotAI*GetPlayerbotAI()const{return ai;}
     bool isRealPlayer()const{return real;}bool IsBeingTeleported()const{return teleport;}
-    std::set<Unit*>const&getAttackers()const{return attackers;}Map*GetMap()const{return map;}Map*FindMap()const{return map;}
+    Map*GetMap()const{return map;}Map*FindMap()const{return map;}
     uint32 GetMapId()const{return mapId;}uint32 GetInstanceId()const{return instanceId;}int getClass()const{return cls;}
     char const*GetName()const override{return healer?"healer":real?"requester":cls==CLASS_PALADIN?"pal":"war";}
     MotionMaster*GetMotionMaster(){return &motion;}bool HasGCD(void const*)const{return gcd;}
@@ -85,7 +88,7 @@ struct Player:Unit
 struct GroupReference{Player*p=nullptr;GroupReference*n=nullptr;Player*getSource(){return p;}GroupReference*next(){return n;}};
 struct Group
 {
-    GroupReference refs[2];uint32 id=1;ObjectGuid leader{9};
+    GroupReference refs[3];uint32 id=1;ObjectGuid leader{9};
     GroupReference*GetFirstMember(){return &refs[0];}ObjectGuid GetLeaderGuid()const{return leader;}uint32 GetId()const{return id;}
     bool IsLeader(ObjectGuid guid)const{return guid==leader;}
 };
@@ -231,8 +234,10 @@ struct PossibleAttackTargetsValue
     static bool IsPossibleTarget(Unit*,Player*,float,bool,bool manualPull=false){manualPullSeen=manualPull;return targetValid;}
     static bool CanReachTarget(Unit*,Player*){return true;}
 };
-void ClearStalePartyCombat(Player*){}bool IsTankCombatPickup(PlayerbotAI*){return partyCombat;}
+// INSERT_COMBAT_HELPERS
+bool IsTankCombatPickup(PlayerbotAI*){return partyCombat;}
 bool ExecuteTankCombatPickup(PlayerbotAI*,Unit*,Player*){++pickups;return true;}
+namespace ai::gruul{bool EntranceReady(Player*,Unit*){return true;}}
 namespace ai{void StopFoodDrink(Player*){++foodStops;}}
 namespace ai{void SyncAssignedPullback(PlayerbotAI*);}
 namespace ai::tankpullhealer
@@ -387,6 +392,21 @@ void drain(PlayerbotAI&ai){while(!ai.commands->empty()){ChatCommandHolder holder
 void drainBoth(bool reverse=false){drain(reverse?palAI:warAI);drain(reverse?warAI:palAI);}
 int main()
 {
+    for(char const*verb:{"pull","push"})
+        for(int outcome=0;outcome<4;++outcome)
+        {
+            reset();war.combat=pal.combat=requester.combat=true;
+            group.refs[1].n=&group.refs[2];group.refs[2]={&requester,nullptr};
+            // Real core combat can have only threat references or an active timer,
+            // with no melee victim/attacker links. Command admission must preserve it.
+            if(outcome==1)mobs[0].combat=true;
+            if(outcome==2)mobs[0].x=1000;
+            if(outcome==3)targetValid=false;
+            request(warAI,0,verb);
+            check(war.combat&&pal.combat&&requester.combat
+                &&!war.combatClears&&!pal.combatClears&&!requester.combatClears,
+                "pull and push preserve tank party and human combat on acceptance pickup or rejection");
+        }
     using Mode=PullStrategy::OpeningMode;
     PlayerbotHolder holder;
     for(std::string const prefix:{std::string(),std::string("!")})

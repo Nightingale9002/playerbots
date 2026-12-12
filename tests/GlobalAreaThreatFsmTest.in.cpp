@@ -2,6 +2,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <ctime>
 #include <iostream>
 #include <list>
 #include <map>
@@ -20,6 +21,11 @@ constexpr uint32 SPELL_EFFECT_SCHOOL_DAMAGE=2,SPELL_EFFECT_PERSISTENT_AREA_AURA=
     NPC_HATCHLING=23598;
 enum SpellEffectIndex {EFFECT_INDEX_0,EFFECT_INDEX_1,EFFECT_INDEX_2};
 enum CurrentSpellTypes {CURRENT_GENERIC_SPELL,CURRENT_CHANNELED_SPELL,CURRENT_AUTOREPEAT_SPELL};
+// ACTUAL_SPELL_STATE
+using SpellCastResult=int;
+// Controlled native probe results; only SPELL_CAST_OK drives replacement.
+constexpr SpellCastResult SPELL_CAST_OK=0,SPELL_FAILED_DONT_REPORT=1,SPELL_FAILED_NO_POWER=2,
+    SPELL_FAILED_OUT_OF_RANGE=3,SPELL_FAILED_LINE_OF_SIGHT=4,SPELL_FAILED_NOT_READY=5,SPELL_FAILED_MOVING=6;
 struct ObjectGuid {uint32 value=0;explicit operator bool()const{return value!=0;}bool operator<(ObjectGuid other)const{return value<other.value;}};
 struct Unit;struct Player;struct Spell;struct PlayerbotAI;
 struct SpellEntry {
@@ -30,7 +36,7 @@ struct SpellRadiusEntry {float radius=8;};
 struct RadiusStore {SpellRadiusEntry radius;SpellRadiusEntry const* LookupEntry(uint32)const{return &radius;}}sSpellRadiusStore;
 float GetSpellRadius(SpellRadiusEntry const* radius){return radius?radius->radius:0;}
 struct SpellTargetMgr {static float GetJumpRadius(uint32){return 10;}};
-struct SpellMgr {uint32 GetFirstSpellInChain(uint32 id)const{return id;}}sSpellMgr;
+struct SpellMgr {uint32 GetFirstSpellInChain(uint32 id)const{return id==27085?10:id;}}sSpellMgr;
 struct Map {bool dungeon=true;bool IsDungeon()const{return dungeon;}}worldMap;
 struct Unit {
     virtual ~Unit()=default;
@@ -57,25 +63,31 @@ struct Unit {
     bool HasBreakableByDamageCrowdControlAura()const{return cc;}
     bool GetSpellAuraHolder(uint32,ObjectGuid)const{return seeded;}
     Spell* GetCurrentSpell(CurrentSpellTypes slot)const{return casts[slot];}
+    void InterruptSpell(CurrentSpellTypes slot,bool){++interrupts;casts[slot]=nullptr;}
+    char const* GetName()const{return "fixture-unit";}
     bool hasUnitState(uint32)const{return melee;}void MeleeAttackStop(Unit*){melee=false;}
     void InterruptNonMeleeSpells(bool,uint32);
 };
 struct Player:Unit {
-    PlayerbotAI* ai=nullptr;bool tank=false;
+    PlayerbotAI* ai=nullptr;bool tank=false,healer=false,teleported=false,learnedFull=true,ready=true;
     uint32 playerClass=9;bool learnedSlow=true,improved=true,casting=false,gcd=false;
     Player(){type=TYPEID_PLAYER;}
     PlayerbotAI* GetPlayerbotAI()const{return ai;}
     bool CanAttack(Unit* target)const{return target->hostile;}
     uint32 getClass()const{return playerClass;}
-    bool HasSpell(uint32)const{return learnedSlow;}bool HasOverrideScript(uint32)const{return improved;}
-    bool IsNonMeleeSpellCasted(bool,bool,bool)const{return casting;}bool HasGCD(void*)const{return gcd;}
+    bool HasSpell(uint32 id)const{return id==27085?learnedFull:learnedSlow;}bool HasOverrideScript(uint32)const{return improved;}
+    bool IsSpellReady(uint32)const{return ready;}
+    bool IsBeingTeleported()const{return teleported;}
+    bool IsNonMeleeSpellCasted(bool,bool,bool)const{return casting;}bool HasGCD(SpellEntry const*)const{return gcd;}
     void ApplySpellMod(uint32,uint32,float&,bool){}
     char const* GetName()const{return "fixture";}
 };
 struct DynamicObject:Unit {};
 struct Spell {
     SpellEntry const* m_spellInfo=nullptr;
+    SpellState state=SPELL_STATE_CHANNELING;SpellState getState()const{return state;}
     struct Targets {
+        Unit* unit=nullptr;Unit* getUnitTarget()const{return unit;}
         ObjectGuid guid;uint32 m_targetMask=TARGET_FLAG_DEST_LOCATION;float x=0,y=0,z=0;
         ObjectGuid getUnitTargetGuid()const{return guid;}
         void getDestination(float& a,float& b,float& c)const{a=x;b=y;c=z;}
@@ -87,12 +99,23 @@ struct ObjectAccessor {
     static Unit* GetUnit(Unit&,ObjectGuid guid){for(Unit* unit:worldUnits)if(unit&&unit->guid==guid.value)return unit;return nullptr;}
 };
 struct PlayerbotAI {
-    Player* bot=nullptr;
+    Player* bot=nullptr;bool real=false,issued=false,native=true,emits=true;
+    SpellCastResult probeResult=SPELL_CAST_OK;
+    unsigned probes=0,emissions=0;uint32 emittedId=0;float emittedX=0,emittedY=0,emittedZ=0;
+    Player* GetBot()const{return bot;}bool IsRealPlayer()const{return real;}
+    bool SkillIssuedThisTick()const{return issued;}
+    bool CanCastSpell(uint32,float,float,float,int,bool,void*,bool,bool,bool,SpellCastResult* result){
+        ++probes;*result=probeResult;return native;}
+    bool CastSpell(uint32 id,float x,float y,float z){
+        ++emissions;emittedId=id;emittedX=x;emittedY=y;emittedZ=z;return emits;}
+    static void RecordSpellCast(ObjectGuid,uint32){}
     static bool IsTank(Player* player){return player->tank;}
+    static bool IsHeal(Player* player){return player->healer;}
+    static bool IsHealSpell(SpellEntry const*){return false;}
     static bool PullAdmissionTraceEnabled(){return false;}
 };
 struct Config {bool simMode=false;}sPlayerbotAIConfig;
-struct Timer {static uint32 getMSTime(){return 1;}static uint32 getMSTimeDiff(uint32 a,uint32 b){return b-a;}};
+struct Timer {inline static uint32 now=1;static uint32 getMSTime(){return now;}static uint32 getMSTimeDiff(uint32 a,uint32 b){return b-a;}};
 using WorldTimer=Timer;
 struct Log {template<class...Args>void outError(char const*,Args...)const{}}sLog;
 struct Facade {
@@ -116,14 +139,16 @@ struct ThreatRule {bool value=false;bool Enabled()const{return value;}};
 ThreatRule GetThreatRule(uint32,uint32 entry){return {enabled[entry]};}
 }
 namespace ai {
+namespace encounterposition {namespace mechanics {constexpr uint32 ZulAmanMapId=568;}}
 namespace spelladmission {bool CanAffect(Player*,SpellEntry const* spell,Unit* target){return !target->immune&&!(target->immuneExplosion&&spell->Id==27285);}}
-namespace partypos {struct Slot{float x=0,y=0,z=0;};bool safe=true;bool SafeFromHazards(Player*,float,float){return safe;}bool EngagedByParty(Player*,Unit* target){return target->engaged;}}
+namespace partypos {struct Slot{float x=0,y=0,z=0;};bool safe=true,cover=false;bool CastCoverActive(Player*){return cover;}bool SafeFromHazards(Player*,float,float){return safe;}bool EngagedByParty(Player*,Unit* target){return target->engaged;}}
 namespace aurahazard {bool active=false;bool Active(Player*){return active;}}
 namespace akilzon {
-bool gauntlet=false,seated=true;DynamicObject ground;Player* tank=nullptr;
+bool gauntlet=false,seated=true,aoeTarget=true;DynamicObject ground;Player* tank=nullptr;
 bool GauntletActive(Player*){return gauntlet;}uint32 GauntletStage(Player*){return gauntlet?3u:0u;}
 bool ProtectedGauntletAoe(Player*,Unit* target){return target->protectedAoe;}
-bool GauntletAoeTargetAllowed(Player*,Unit*){return true;}
+bool GauntletAoeTargetAllowed(Player*,Unit*){return aoeTarget;}
+void GauntletGroundPoint(Player*,uint32,float&,float&,float&){}
 Player* GauntletTank(Player*){return tank;}DynamicObject* GauntletConsecration(Player*,Player*){return &ground;}
 bool GauntletCasterSlot(Player*,Player*,partypos::Slot&){return seated;}
 bool InsideConsecration(Unit* enemy,DynamicObject* aura){return enemy->GetDistance(aura)<=8.0f;}
@@ -146,9 +171,21 @@ namespace partypos=ai::partypos;
 bool SkipEngine(uint32){return false;}
 bool JanalaiDamageReady(Player*,Unit* target){return target->collected;}
 bool JanalaiAoeReady(Player*){return true;}
-struct BotMem {uint32 wlSeedRadiusLogAt=0,wlSeedThreatLogAt=0;bool castThisTick=false,holdThisTick=false;char const* holdIntent=nullptr;}memory;
-struct Snapshot {Player* bot=nullptr;Unit* target=nullptr;};
-uint32 SpellId(PlayerbotAI*,Player*,BotMem*,char const*,bool){return 27243;}
+enum class Spec {Unknown,Shadow,Frost};
+struct BotMem {uint32 wlSeedRadiusLogAt=0,wlSeedThreatLogAt=0,channelCheckAt=0,castCount=0;
+    Spec spec=Spec::Unknown;bool castThisTick=false,holdThisTick=false;char const* holdIntent=nullptr;
+    std::map<uint32,time_t> failUntil,lastOk;}memory;
+struct Snapshot {Player* bot=nullptr;Unit* target=nullptr;bool aoeLayer=false;};
+uint32 learnedBlizzard=27085;
+uint32 SpellId(PlayerbotAI*,Player*,BotMem*,char const* name,bool){return std::string(name)=="blizzard"?learnedBlizzard:27243;}
+bool maintenance=true,wantBlizzard=true,singleTarget=false;
+BotMem* Mem(uint32){return &memory;}bool OwnsMaintenance(PlayerbotAI*){return maintenance;}
+int AoEPack(BotMem*){return 3;}
+bool AoeWantBlizzard(PlayerbotAI*,BotMem*,Snapshot&){return wantBlizzard;}
+bool KargathSingleTarget(Player*){return singleTarget;}
+bool ShadowChannelDotDue(PlayerbotAI*,BotMem*,Player*,Spell*){return false;}
+bool HealCastCovers(Player*,Spell*,Player*){return false;}
+bool HasPendingEmergencyHeal(PlayerbotAI*){return false;}
 void CountHostilesNear(PlayerbotAI*,Player* bot,float,std::vector<Unit*>* out){for(Unit* unit:worldUnits)if(unit&&unit->hostile&&unit->IsInMap(bot))out->push_back(unit);}
 bool DungeonFrostNovaAllowed(Player*,SpellEntry const*){return true;}
 // ACTUAL_AREA
@@ -158,11 +195,12 @@ bool CanStartDamageArea(Player* bot,SpellEntry const* spell,Unit* target){return
 bool IsNonDamagingControl(SpellEntry const* spell){return spell->control;}
 // ACTUAL_ADMITTED
 // ACTUAL_SUSPEND
-unsigned slowAttempts=0;uint32 slowSpell=0;float slowX=0,slowY=0,slowZ=0;bool slowNative=true;
-bool CastIdAt(PlayerbotAI*,BotMem*,Snapshot& s,uint32 id,float x,float y,float z){
-    ++slowAttempts;slowSpell=id;slowX=x;slowY=y;slowZ=z;
-    return slowNative&&FsmAreaCanAffect(s.bot,sServerFacade.LookupSpellInfo(id),x,y,z);
-}
+// ACTUAL_READY
+// ACTUAL_MAGE_AREA
+// ACTUAL_CAST_ID
+// ACTUAL_BLIZZARD_UPGRADE
+// ACTUAL_CHANNEL_REEVAL
+// ACTUAL_CHANNEL_OBSERVER
 // ACTUAL_GAUNTLET_SLOW
 }
 }
@@ -267,17 +305,109 @@ int main(){
     bot.casts[CURRENT_CHANNELED_SPELL]=nullptr;bot.playerClass=CLASS_MAGE;akilzon::gauntlet=true;
     sServerFacade.spells[10]=area;sServerFacade.spells[10].Id=10;
     a.held=b.held=false;
-    auto slow=[&]{dpsfsm::memory.holdThisTick=false;return dpsfsm::TryGauntletAreaSlow(&owner,&dpsfsm::memory,&bot);};
-    check(slow()&&dpsfsm::slowSpell==10&&dpsfsm::slowAttempts==1,"gauntlet prioritizes exact rank-one slow");
-    check(dpsfsm::slowX==0&&dpsfsm::slowY==0&&dpsfsm::slowZ==0,"gauntlet slow uses real consecration center");
-    a.slow=-50;check(!slow()&&dpsfsm::slowAttempts==1,"fewer than two unslowed enemies does not recast slow");a.slow=0;
-    bot.improved=false;check(!slow()&&dpsfsm::slowAttempts==1,"mage without improved Blizzard does not cast utility slow");bot.improved=true;
+    auto slow=[&]{dpsfsm::memory.holdThisTick=false;dpsfsm::memory.castThisTick=false;return dpsfsm::TryGauntletAreaSlow(&owner,&dpsfsm::memory,&bot);};
+    check(slow()&&owner.emittedId==10&&owner.emissions==1,"gauntlet prioritizes exact rank-one slow");
+    check(owner.emittedX==0&&owner.emittedY==0&&owner.emittedZ==0,"gauntlet slow uses real consecration center");
+    a.slow=-50;check(!slow()&&owner.emissions==1,"fewer than two unslowed enemies does not recast slow");a.slow=0;
+    bot.improved=false;check(!slow()&&owner.emissions==1,"mage without improved Blizzard does not cast utility slow");bot.improved=true;
     akilzon::seated=false;check(!slow(),"slow waits until side position reached");akilzon::seated=true;
     partypos::safe=false;check(!slow(),"unsafe floor prevents utility slow");partypos::safe=true;
     a.elite=true;a.held=true;
     check(slow()&&dpsfsm::memory.holdThisTick,"unsafe elite rank one holds instead of escalating rank");a.elite=false;a.held=false;
-    dpsfsm::slowNative=false;
-    check(slow()&&dpsfsm::memory.holdThisTick,"native slow rejection consumes offensive decision");dpsfsm::slowNative=true;
+    owner.native=false;
+    check(slow()&&dpsfsm::memory.holdThisTick,"native slow rejection consumes offensive decision");owner.native=true;
     akilzon::gauntlet=false;check(!slow(),"gauntlet slow does not alter other encounters");
+
+    // Real native CHANNELING state, complete production observer/recheck,
+    // footprint admission and CastIdAt; native spell results are controlled.
+    sServerFacade.spells[27085]=area;sServerFacade.spells[27085].Id=27085;
+    auto resetChannel=[&](uint32 id=10){
+        dpsfsm::memory={};dpsfsm::memory.spec=dpsfsm::Spec::Frost;
+        bot.playerClass=CLASS_MAGE;bot.interrupts=0;bot.gcd=false;bot.learnedFull=bot.ready=true;
+        bot.teleported=false;bot.alive=bot.world=true;bot.victim=&a;
+        owner.native=owner.emits=true;owner.real=owner.issued=false;owner.probeResult=SPELL_CAST_OK;
+        owner.emissions=owner.probes=0;owner.emittedId=0;
+        a.x=1;b.x=2;c.x=3;a.y=b.y=c.y=0;
+        a.held=b.held=c.held=false;a.elite=b.elite=c.elite=false;
+        a.cc=b.cc=c.cc=false;a.ignore=b.ignore=c.ignore=0;
+        a.immune=b.immune=c.immune=false;
+        a.engaged=b.engaged=c.engaged=true;
+        worldUnits={&a,&b,&c};channel={};channel.m_spellInfo=&sServerFacade.spells.at(id);
+        bot.casts[CURRENT_CHANNELED_SPELL]=&channel;
+        dpsfsm::maintenance=dpsfsm::wantBlizzard=true;dpsfsm::singleTarget=false;
+        dpsfsm::learnedBlizzard=27085;akilzon::aoeTarget=true;
+        partypos::cover=aurahazard::active=false;WorldTimer::now=100;
+    };
+    auto recheck=[&]{return dpsfsm::CheckChannelCast(&owner);};
+    resetChannel();a.held=b.held=c.held=true;
+    check(!recheck()&&bot.casts[CURRENT_CHANNELED_SPELL]==&channel&&owner.probes==0,
+        "rank-one channel remains while full-rank footprint threat is unsafe");
+    a.held=b.held=false;WorldTimer::now+=1000;
+    check(recheck()&&bot.interrupts==1&&owner.emissions==1&&owner.emittedId==27085,
+        "newly sufficient threat interrupts rank one and casts highest learned Blizzard");
+    check(dpsfsm::memory.castThisTick&&dpsfsm::memory.castCount==1&&dpsfsm::memory.lastOk.count(27085),
+        "replacement uses shared cast accounting");
+    resetChannel();a.held=b.held=c.held=true;check(!recheck(),"valid slowed pack retains utility channel");
+    a.x=31;b.x=32;c.x=33;bot.victim=&a;channel.m_targets.unit=&a;WorldTimer::now+=1000;
+    check(recheck()&&bot.interrupts==1&&!owner.emissions,
+        "moving monsters out of fixed destination cancels native channel even if unit target is alive");
+    resetChannel(27085);a.x=31;b.x=32;c.x=33;
+    check(recheck()&&bot.interrupts==1&&!owner.emissions,"empty full-rank channel is cancelled too");
+    resetChannel();worldUnits={&a,&b};
+    check(!recheck()&&bot.interrupts==0&&owner.probes==0,"two enemies keep utility rank instead of upgrading to damage rank");
+    resetChannel();c.x=30;
+    check(!recheck()&&bot.interrupts==0,"third enemy outside original footprint cannot unlock full rank");
+    resetChannel();c.ignore=128;
+    check(!recheck()&&bot.interrupts==0,"AOE-masked third enemy cannot unlock full rank");
+    resetChannel();c.engaged=false;
+    check(!recheck()&&bot.interrupts==0,"unengaged third enemy cannot unlock full rank");
+    resetChannel();c.immune=true;
+    check(!recheck()&&bot.interrupts==0,"immune third enemy cannot unlock full rank");
+    resetChannel();bot.gcd=true;
+    check(!recheck()&&bot.interrupts==0&&owner.probes==0,"active GCD preserves existing slow channel");
+    resetChannel();bot.ready=false;
+    check(!recheck()&&bot.interrupts==0,"spell cooldown preserves existing slow channel");
+    resetChannel();bot.learnedFull=false;
+    check(!recheck()&&bot.interrupts==0,"unlearned damage rank does not break utility channel");
+    resetChannel();dpsfsm::learnedBlizzard=10;
+    check(!recheck()&&bot.interrupts==0,"rank one as highest learned is not restarted");
+    for(SpellCastResult result:{SPELL_FAILED_NO_POWER,SPELL_FAILED_OUT_OF_RANGE,SPELL_FAILED_LINE_OF_SIGHT,SPELL_FAILED_MOVING}){
+        resetChannel();owner.probeResult=result;owner.native=(result==SPELL_FAILED_MOVING);
+        check(!recheck()&&bot.interrupts==0&&owner.probes==1&&!owner.emissions,
+            "native failed replacement probe preserves current channel including tolerated moving result");
+    }
+    resetChannel();owner.issued=true;
+    check(!recheck()&&bot.interrupts==0,"another skill issued this tick cannot force an unusable replacement");
+    resetChannel();akilzon::aoeTarget=false;
+    check(!recheck()&&bot.interrupts==0,"gauntlet target restriction checked before cancellation");
+    resetChannel();dpsfsm::wantBlizzard=false;
+    check(!recheck()&&bot.interrupts==0,"disabled damage Blizzard is not forced by channel observer");
+    resetChannel();dpsfsm::singleTarget=true;
+    check(!recheck()&&bot.interrupts==0,"single-target encounter restriction prevents upgrade");
+    resetChannel(27085);
+    check(!recheck()&&bot.interrupts==0,"highest-rank channel is not restarted with safe live footprint");
+    resetChannel();a.held=b.held=c.held=true;check(!recheck(),"initial throttle sample retains channel");
+    a.x=31;b.x=32;c.x=33;WorldTimer::now+=999;
+    check(!recheck()&&bot.interrupts==0,"ordinary channel review remains throttled to one second");
+    ++WorldTimer::now;check(recheck()&&bot.interrupts==1,"next one-second review cancels empty footprint");
+    resetChannel();a.x=21;b.x=22;c.x=23;channel.m_targets.x=20;
+    check(recheck()&&owner.emittedX==20&&owner.emittedY==0&&owner.emittedZ==0,
+        "replacement uses copied ground destination rather than the moving unit target");
+    resetChannel();owner.real=true;a.x=31;b.x=32;c.x=33;
+    check(!recheck()&&bot.interrupts==0,"real player's channel is not controlled");
+    resetChannel();dpsfsm::maintenance=false;a.x=31;b.x=32;c.x=33;
+    check(!recheck()&&bot.interrupts==0,"FSM ownership remains required");
+    resetChannel();bot.teleported=true;a.x=31;b.x=32;c.x=33;
+    check(!recheck()&&bot.interrupts==0,"teleporting bot channel is not touched");
+    resetChannel();bot.playerClass=9;a.x=31;b.x=32;c.x=33;
+    check(!recheck()&&bot.interrupts==0,"new early review remains limited to Mage and Shadow");
+    resetChannel();aurahazard::active=true;
+    check(recheck()&&bot.interrupts==1&&!owner.emissions,"hazard cancellation precedes Blizzard upgrade");
+    resetChannel();c.cc=true;
+    check(recheck()&&bot.interrupts==1&&!owner.emissions,"crowd-control protection cancels channel before upgrade");
+    resetChannel();a.elite=a.held=true;
+    check(recheck()&&bot.interrupts==1&&!owner.emissions,"unsafe elite cancels even rank-one channel");
+    resetChannel();channel.state=SPELL_STATE_FINISHED;a.x=31;b.x=32;c.x=33;
+    check(!recheck()&&bot.interrupts==0,"finished channel is not revisited");
     std::cout<<"checks="<<checks<<" failures="<<failed<<"\n";return failed?1:0;
 }

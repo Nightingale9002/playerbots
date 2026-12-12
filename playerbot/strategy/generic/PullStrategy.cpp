@@ -680,9 +680,8 @@ void PullStrategy::RequestPull(Unit* target, bool resetTime)
     if (!target || target->GetObjectGuid() != feedbackTarget)
         ClearFeedback();
     AiObjectContext* context = ai->GetAiObjectContext();
-    // A pending pull must not be held hostage by a stale combat flag left by an
-    // earlier aborted attempt. Only flags with no victim and no attacker are cleared.
-    ClearStalePartyCombat(ai->GetBot());
+    // Combat state belongs to the core: threat references and combat timers can
+    // remain active even without a melee victim or attacker.
     ObjectGuid const oldTarget = PlayerbotAI::PullAdmissionTraceEnabled() ? AI_VALUE(ObjectGuid, "pull target") : ObjectGuid();
     bool const before = pendingToStart;
     time_t const started = pullStartTime;

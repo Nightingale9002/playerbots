@@ -428,11 +428,6 @@ bool PullRequestAction::Execute(Event& event)
         return false;
     }
 
-    // A new pull request clears only stale combat flags (in combat, no victim, no
-    // attacker) so a leftover flag cannot force the pickup path or keep the party in
-    // "waiting-existing-party-combat" for the rest of the instance.
-    ClearStalePartyCombat(bot);
-
     const float maxPullDistance = sPlayerbotAIConfig.reactDistance * 3;
     const float distanceToPullTarget = target->GetDistance(ai->GetBot());
     if (distanceToPullTarget > maxPullDistance)

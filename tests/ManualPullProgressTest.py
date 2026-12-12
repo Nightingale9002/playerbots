@@ -202,7 +202,7 @@ struct PullStrategy {enum class OpeningMode {Automatic,Ranged,Push};PlayerbotAI*
  void AllowManualPull(Unit*,Player*,OpeningMode=OpeningMode::Automatic);
 };
 bool ai::dpsfsm::CanStartDamageArea(Player* p,SpellEntry const*,Unit*){++p->ai->areaChecks;return p->ai->areaSafe;}
-void ClearStalePartyCombat(Player*){}template<class... T>void TraceAdmissionPullState(T...){}
+template<class... T>void TraceAdmissionPullState(T...){}
 #define AI_VALUE(T,N) context->GetValue<T>(N)->Get()
 '''
     request_markers = {'void PullStrategy::RequestPull('}
@@ -246,6 +246,9 @@ int main(){
  SpellEntry exorcism;exorcism.Id=27138;spells[27138]=exorcism;
  Player bot;Unit target;PlayerbotAI ai{&bot};bot.ai=&ai;ai.target=&target;PullStrategy pull{&ai};ai.pull=&pull;
  ai.ctx.ids["avenger's shield"].value=31935;ai.ctx.ids["exorcism"].value=27138;sObjectMgr.requester=&bot;
+ bot.combat=true;pull.RequestPull(&target);
+ check(bot.combat&&pull.IsPullPendingToStart(),"queued pull preserves core combat state while accepting an opening");
+ bot.combat=false;
  check(pull.RefreshManualPullOpener()&&pull.GetSpellName()=="avenger's shield","safe chain unchanged");
  ai.areaSafe=false;check(pull.RefreshManualPullOpener()&&!pull.GetManualPullFailure(),"manual unsafe chain keeps command pending");
  check(pull.GetSpellName()=="avenger's shield"&&pull.GetPreActionName().empty(),"unsafe chain never changes opener or seal");

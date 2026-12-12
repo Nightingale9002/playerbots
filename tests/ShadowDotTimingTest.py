@@ -52,9 +52,10 @@ def main():
     parser.add_argument('--output-dir', type=Path)
     parser.add_argument('--sanitizers', default='address,undefined')
     parser.add_argument('--negative-controls', action='store_true')
+    parser.add_argument('--source', type=Path, help='DpsFsm.cpp snapshot for regression comparison')
     args = parser.parse_args()
     module = Path(__file__).resolve().parents[1]
-    source_file = module / 'playerbot/strategy/DpsFsm.cpp'
+    source_file = args.source or module / 'playerbot/strategy/DpsFsm.cpp'
     source = source_file.read_text(encoding='utf-8-sig')
     output = args.output_dir or Path(tempfile.mkdtemp(prefix='shadow-dot-timing-'))
     output.mkdir(parents=True, exist_ok=True)

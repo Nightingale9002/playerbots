@@ -2835,9 +2835,9 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
         return;
     }
 
-    // Observe active heals and Shadow DoT deadlines before cast-time AI sleeps.
-    // A successful cancellation owns this tick; reconsider healing on the next one.
-    if (!bot->IsBeingTeleported() && (dpsfsm::CheckHealCast(ai) || dpsfsm::CheckShadowChannelCast(ai)))
+    // Observe active heals, Shadow deadlines and Mage ground channels before AI sleeps.
+    // A cancellation or channel replacement owns this tick.
+    if (!bot->IsBeingTeleported() && (dpsfsm::CheckHealCast(ai) || dpsfsm::CheckChannelCast(ai)))
     {
         // Interrupting the channel must also release its eight-second action wait.
         // Preserve unrelated reactions and pending events.

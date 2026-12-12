@@ -165,7 +165,7 @@ bool PartyInCombat(Player*, bool) { note("party-check"); return env::partyCombat
 namespace ai::combatmovement {struct State {uint32 bossCarryUntil=0;};State& StateOf(Player*){static State s;return s;}}
 namespace ai {
 namespace encountergroup {void Update(Player*){}}
-namespace gruul {bool Tick(PlayerbotAI*){return false;}}
+namespace gruul {bool Tick(PlayerbotAI*){return false;}bool WaitAtClosedGate(PlayerbotAI*){return false;}}
 namespace bossstrategy { void Update(PlayerbotAI*) { note("bossstrategy"); } }
 bool TickCombatPlayerPullback(PlayerbotAI*) {
     note("direct-pull");
@@ -224,7 +224,7 @@ bool TickTankMovingInstants(PlayerbotAI*) {
 }
 bool TickControl(PlayerbotAI*){return false;}
 bool CheckHealCast(PlayerbotAI*) { note("check-heal"); return env::healCancel; }
-bool CheckShadowChannelCast(PlayerbotAI*) { note("check-shadow-channel"); return env::shadowChannelCancel; }
+bool CheckChannelCast(PlayerbotAI*) { note("check-shadow-channel"); return env::shadowChannelCancel; }
 bool NeedsNonCombatRecovery(PlayerbotAI*) { return env::recovery; }
 bool TickUrgentPosition(PlayerbotAI*) {
     note("urgent"); if (env::urgent) memory.holdThisTick = true; return env::urgent;

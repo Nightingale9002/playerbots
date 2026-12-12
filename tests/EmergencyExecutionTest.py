@@ -68,7 +68,7 @@ constexpr int MAX_EFFECT_INDEX=3, TYPEID_PLAYER=1, TYPEID_UNIT=2,
     TARGET_ENUM_UNITS_PARTY_WITHIN_CASTER_RANGE=1, TARGET_UNIT_FRIEND_CHAIN_HEAL=2,
     TARGET_UNIT_CASTER=3, TARGET_UNIT_FRIEND=4,
     SPELL_CAST_OK=0, SPELL_FAILED_SPELL_IN_PROGRESS=1, SPELL_FAILED_NOT_READY=2,
-    SPELL_STATE_CASTING=1, POWER_MANA=0, SPELL_AURA_MOD_SHAPESHIFT=10,SPELL_AURA_MOD_PACIFY_SILENCE=11;
+    SPELL_STATE_CASTING=1, SPELL_STATE_CHANNELING=6, POWER_MANA=0, SPELL_AURA_MOD_SHAPESHIFT=10,SPELL_AURA_MOD_PACIFY_SILENCE=11;
 struct SpellEntry {
     uint32 Id=1, EffectRadiusIndex[3]={10,0,0}, Effect[3]={SPELL_EFFECT_APPLY_AURA,0,0},
         EffectApplyAuraName[3]={SPELL_AURA_MOD_ROOT,0,0};
@@ -243,6 +243,8 @@ bool partyCombat=true;
 bool PartyInCombat(Player*,bool){return partyCombat;}
 // Shadow periodic-damage timing is covered by ShadowDotTimingTest.py.
 bool ShadowChannelDotDue(PlayerbotAI*,BotMem*,Player*,Spell*){return false;}
+// Mage replacement is covered with the actual footprint by GlobalAreaThreatFsmTest.py.
+bool UpgradeBlizzardChannel(PlayerbotAI*,BotMem*,Player*,Spell*){return false;}
 // Encounter readiness and threat classification remain explicit fixture seams.
 constexpr uint32 NPC_HATCHLING=23598;
 bool JanalaiAoeReady(Player*){return true;}

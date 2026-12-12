@@ -50,6 +50,7 @@ def main():
     parser.add_argument('--source-root', type=Path, help='Optional candidate source overlay; missing files use repository sources.')
     parser.add_argument('--skip-negative-controls', action='store_true')
     parser.add_argument('--taunt-only', action='store_true', help='Run production and only the immunity negative control.')
+    parser.add_argument('--before-pull-header', type=Path, help='Optional old PullStrategy.h for the forced-combat-clear negative control.')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     out = args.output_dir or Path(tempfile.mkdtemp(prefix='tank-pull-orders-'))
@@ -216,6 +217,16 @@ def main():
             if generated.count(before) != 1:
                 raise RuntimeError('Negative control requires one production anchor: ' + name)
             variants.append((name, generated.replace(before, after, 1), expected))
+    if args.before_pull_header:
+        before_header = args.before_pull_header.read_text(encoding='utf-8-sig')
+        before_helpers = 'namespace ai {\n' + extract(before_header, 'inline bool HasCombatEnemy(') + '\n'
+        before_helpers += extract(before_header, 'inline void ClearStalePartyCombat(') + '\n}\n'
+        before_source = generated.replace('// INSERT_COMBAT_HELPERS', before_helpers)
+        anchor = '    const float maxPullDistance = sPlayerbotAIConfig.reactDistance * 3;'
+        assert before_source.count(anchor) == 1
+        before_source = before_source.replace(anchor, '    ai::ClearStalePartyCombat(bot);\n' + anchor, 1)
+        variants.append(('before_forced_combat_clear', before_source,
+                         'pull and push preserve tank party and human combat on acceptance pickup or rejection'))
     env = os.environ.copy()
     env['ASAN_OPTIONS'] = 'detect_leaks=1:abort_on_error=1'
     env['UBSAN_OPTIONS'] = 'halt_on_error=1:print_stacktrace=1'

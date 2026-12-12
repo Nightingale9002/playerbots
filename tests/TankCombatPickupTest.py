@@ -57,7 +57,6 @@ source_bytes = {path.name:path.read_bytes() for path in (header_path, actions_pa
 header = header_path.read_text(encoding='utf-8-sig')
 actions = actions_path.read_text(encoding='utf-8-sig')
 helper = extract(header, 'inline bool HasCombatEnemy(Unit* unit)')
-cleanup = extract(header, 'inline void ClearStalePartyCombat(Player* bot)')
 pickup = extract(actions, 'bool ai::IsTankCombatPickup(PlayerbotAI* ai)')
 guard = '!unit || !unit->IsInCombat()'
 if guard not in helper:
@@ -71,15 +70,14 @@ result = {
     'scope': 'Extracted predicates plus interface stubs; pending is only a dispatch model.',
     'source_paths': [str(header_path), str(actions_path)],
     'source_sha256': {name:hashlib.sha256(data).hexdigest() for name,data in source_bytes.items()},
-    'extracted_sha256': {'HasCombatEnemy':sha(helper), 'IsTankCombatPickup':sha(pickup),
-                         'ClearStalePartyCombat':sha(cleanup)},
+    'extracted_sha256': {'HasCombatEnemy':sha(helper), 'IsTankCombatPickup':sha(pickup)},
     'compiler': subprocess.check_output(['g++','--version'],text=True).splitlines()[0],
     'runs': {},
 }
 for name, predicate in [('fixed', helper), ('before_guard_negative_control', old_helper)]:
     cpp = OUT/(name+'.cpp')
     executable = OUT/(name+'.bin')
-    cpp.write_text(template.replace('@@HELPERS@@',predicate+'\n'+cleanup)
+    cpp.write_text(template.replace('@@HELPERS@@',predicate)
                    .replace('@@PICKUP@@',pickup), encoding='utf-8')
     command = ['g++','-std=c++17','-O1','-g','-Wall','-Wextra','-Werror',
                '-fsanitize=address,undefined','-fno-omit-frame-pointer',str(cpp),'-o',str(executable)]

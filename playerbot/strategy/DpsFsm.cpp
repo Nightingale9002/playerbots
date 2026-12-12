@@ -2873,7 +2873,7 @@ namespace
     }
 
     bool FsmAreaCanAffect(Player* bot, SpellEntry const* spell, float x, float y, float z,
-        bool checkPack = true, Unit* jumpTarget = nullptr, bool defensive = false)
+        bool checkPack = true, Unit* jumpTarget = nullptr, bool defensive = false, unsigned minTargets = 2)
     {
         if (!spell) return false;
         if (IsPositiveSpell(spell->Id) || (!jumpTarget && !IsAreaOfEffectSpell(spell))) return true;
@@ -2970,7 +2970,7 @@ namespace
         // start a fight. The complete CC/target scan and primary threat gate still apply.
         bool const chainOpening = openingTargetFound
             && ai::targetadmission::IsReservedOpening(bot, bot, spell, jumpTarget);
-        if (damage) return chainOpening || ((tankConsecration || defensive) ? actualHits >= 1u : hits >= 2u) || reject(5);
+        if (damage) return chainOpening || ((tankConsecration || defensive) ? actualHits >= 1u : hits >= minTargets) || reject(5);
         return false;
     }
 
@@ -25084,13 +25084,51 @@ namespace ai
             && TickControlLayer(ai, Mem(bot->GetGUIDLow()));
     }
 
+    static bool UpgradeBlizzardChannel(PlayerbotAI* ai, BotMem* m, Player* bot, Spell* ch)
+    {
+        if (bot->getClass() != CLASS_MAGE || ch->m_spellInfo->Id != 10
+            || !(ch->m_targets.m_targetMask & TARGET_FLAG_DEST_LOCATION)
+            || ai->SkillIssuedThisTick()) return false;
+        uint32 const id = SpellId(ai, bot, m, "blizzard", false);
+        SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
+        if (id == 10 || !spell || !Ready(bot, id) || bot->HasGCD(spell)) return false;
+
+        Snapshot s;
+        s.bot = bot;
+        s.target = ch->m_targets.getUnitTarget();
+        if (!s.target) s.target = bot->GetVictim();
+        s.aoeLayer = true;
+        if (!AoeWantBlizzard(ai, m, s) || KargathSingleTarget(bot)
+            || !akilzon::GauntletAoeTargetAllowed(bot, s.target)) return false;
+        float x, y, z;
+        ch->m_targets.getDestination(x, y, z);
+        akilzon::GauntletGroundPoint(bot, id, x, y, z);
+        // Keep the ordinary damage-pack threshold at the actual landing point;
+        // two enemies may still justify the rank-one utility slow.
+        if (!CanStartDamageArea(bot, spell, x, y, z)
+            || !FsmAreaCanAffect(bot, spell, x, y, z, true, nullptr, false,
+                unsigned(std::max(2, AoEPack(m))))) return false;
+        SpellCastResult result = SPELL_FAILED_DONT_REPORT;
+        if (!ai->CanCastSpell(id, x, y, z, 0, true, nullptr, false, false, false, &result)
+            || result != SPELL_CAST_OK) return false;
+
+        // The replacement has passed native power/range/LOS/cooldown checks.
+        // InterruptSpell can release ch; retain only the copied destination.
+        bot->InterruptSpell(CURRENT_CHANNELED_SPELL, false);
+        bool const started = CastIdAt(ai, m, s, id, x, y, z);
+        sLog.outError("[DPSFSM-CHANNEL] %s break reason=blizzard-upgrade spell=10 replacement=%u started=%u",
+            bot->GetName(), id, unsigned(started));
+        return true;
+    }
+
     // ③ 引导重判：每秒一次。判据只认"这一发还有没有意义"：
     //   目标没了 / 站在伤害区里 / 治疗有更急的病人 / 敌对引导已经撞上仇恨门。
     static bool TickChannelReeval(PlayerbotAI* ai, BotMem* m)
     {
         Player* bot = ai->GetBot();
         Spell* ch = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
-        if (!ch || !ch->m_spellInfo || ch->getState() != SPELL_STATE_CASTING)
+        if (!ch || !ch->m_spellInfo
+            || (ch->getState() != SPELL_STATE_CASTING && ch->getState() != SPELL_STATE_CHANNELING))
             return false;
         uint32 const now = WorldTimer::getMSTime();
         uint32 const safeNow = now ? now : 1;
@@ -25118,7 +25156,7 @@ namespace ai
         else if (shadowDotDue)
             why = "shadow-dot-due";
         if (!why)
-            return false;
+            return UpgradeBlizzardChannel(ai, m, bot, ch);
 
         // 先把日志要用的值抓下来：InterruptSpell 之后 `ch` 可能已被释放。
         uint32 const spellId = ch->m_spellInfo->Id;
@@ -25129,13 +25167,13 @@ namespace ai
         return true;
     }
 
-    bool CheckShadowChannelCast(PlayerbotAI* ai)
+    bool CheckChannelCast(PlayerbotAI* ai)
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
         if (!bot || ai->IsRealPlayer() || !bot->IsAlive() || !bot->IsInWorld()
             || bot->IsBeingTeleported() || !OwnsMaintenance(ai)) return false;
         BotMem* m = Mem(bot->GetGUIDLow());
-        return m->spec == Spec::Shadow && TickChannelReeval(ai, m);
+        return (m->spec == Spec::Shadow || bot->getClass() == CLASS_MAGE) && TickChannelReeval(ai, m);
     }
 
     static bool ShTickCombatTotems(PlayerbotAI* ai, BotMem* m, Player* bot)

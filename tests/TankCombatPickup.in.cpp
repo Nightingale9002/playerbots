@@ -108,18 +108,6 @@ int main()
     { Fixture f; f.bot.group=nullptr; pickup("no-group", &f.ai, false); }
     { Fixture f; f.bot.combat=true; f.mate.combat=true; f.mate.victim=&f.enemy; pickup("own-stale-party-real-combat", &f.ai, true); }
 
-    { Fixture f; ++cases; f.bot.combat=true; ai::ClearStalePartyCombat(&f.bot); expect("clear-own-stale-once", !f.bot.combat && f.bot.clears==1); }
-    { Fixture f; ++cases; f.mate.combat=true; ai::ClearStalePartyCombat(&f.bot); expect("clear-party-stale", !f.mate.combat && f.mate.clears==1); }
-    { Fixture f; ++cases; f.bot.combat=f.mate.combat=true; f.bot.victim=f.mate.victim=&f.enemy; ai::ClearStalePartyCombat(&f.bot); expect("preserve-combat1-victims", f.bot.combat && f.mate.combat && !f.bot.clears && !f.mate.clears); }
-    { Fixture f; ++cases; f.bot.combat=f.mate.combat=true; f.bot.attackers.push_back(&f.enemy); f.mate.attackers.push_back(&f.enemy); ai::ClearStalePartyCombat(&f.bot); expect("preserve-combat1-attackers", f.bot.combat && f.mate.combat && !f.bot.clears && !f.mate.clears); }
-    { Fixture f; ++cases; f.bot.victim=&f.enemy; f.mate.attackers.push_back(&f.enemy); ai::ClearStalePartyCombat(&f.bot); expect("combat0-never-cleared", !f.bot.clears && !f.mate.clears); }
-    { Fixture f; ++cases; f.mate.combat=true; f.mate.alive=false; ai::ClearStalePartyCombat(&f.bot); expect("preserve-dead-stale", f.mate.combat && !f.mate.clears); }
-    { Fixture f; ++cases; f.mate.combat=true; f.mate.world=false; ai::ClearStalePartyCombat(&f.bot); expect("preserve-out-of-world-stale", f.mate.combat && !f.mate.clears); }
-    { Fixture f; ++cases; f.mate.combat=true; f.mate.map=2; ai::ClearStalePartyCombat(&f.bot); expect("preserve-other-map-stale", f.mate.combat && !f.mate.clears); }
-    { Fixture f; ++cases; f.bot.combat=f.mate.combat=true; f.bot.world=false; ai::ClearStalePartyCombat(&f.bot); expect("out-of-world-driver-no-cleanup", f.bot.combat && f.mate.combat && !f.bot.clears && !f.mate.clears); }
-    { Fixture f; ++cases; f.bot.combat=true; f.bot.alive=false; ai::ClearStalePartyCombat(&f.bot); expect("preserve-dead-own-stale", f.bot.combat && !f.bot.clears); }
-    { ++cases; ai::ClearStalePartyCombat(nullptr); expect("null-cleanup-safe", true); }
-    { Fixture f; ++cases; f.bot.combat=true; ai::ClearStalePartyCombat(&f.bot); pickup("after-stale-cleanup-pending", &f.ai, false); }
     std::cout << "cases=" << cases << " checks=" << checks << " failures=" << failures << '\n';
     return failures ? 1 : 0;
 }

@@ -216,6 +216,12 @@ python3 tests/PushOpeningTest.py
 
 2026-12-03：ASan/UBSan一次执行通过30组、76项新增断言及95项原有分组断言。证据位于工作区 `_agent_tmp/ready_duties_20261203/`。MaulgarCombatPolicyTest 的开场夹具已增加已锁定职责接口桩，本轮只编译该旧夹具。
 
+## 暴风雪引导与满级替换
+
+从模块根运行 `python3 tests/GlobalAreaThreatFsmTest.py --negative-controls --output-dir <目录>`。夹具抽取核心 `SpellState`、生产 `CheckChannelCast()`、`TickChannelReeval()`、`UpgradeBlizzardChannel()`、落点准入与 `CastIdAt()`，覆盖原落点清空、一级转最高已学等级、两怪减速保留、实际落点目标数、仇恨变化、冷却/GCD/法力等原生检查失败保留引导，以及控场、精英和每秒节流。三个负对照分别恢复旧读条状态、旧暗牧入口和无升级行为，要求行为断言能识别回归。
+
+世界对象、逐怪仇恨判断、原生施法探测和发出结果为显式替身；此夹具不运行服务器或副本。`FsmDispatchTest.py` 另验证完整 AI Update 在施法等待前调用观察入口并释放取消后的等待；`TankPullOrdersTest.py --before-pull-header <旧头文件>` 可用旧清战斗函数验证 pull/push 不应清除本人、机器人队员或真人的战斗标记。
+
 ## 地狱火城墙移动参数
 
 从模块根运行 `python3 tests/RampartsMovementTest.py`。ASan/UBSan执行生产 `DpsFsm.cpp → TargetCannotMove()`，区分正常追来的目标与脚本禁用战斗移动但速度正常的奥摩尔，并保留定身、眩晕、控制及零移速判据；同时包含生产内外环参数与座位分配，检查近战内圈、外圈间距超过光环安全距离、单治疗覆盖范围、一人一席及旧圣女容量保留。Unit状态为接口桩，不执行导航或Boss实战。
