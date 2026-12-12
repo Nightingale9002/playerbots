@@ -29,6 +29,8 @@ def main():
     parser.add_argument('--speed-negative-control', action='store_true', help='Keep caller velocity for player direction packets.')
     parser.add_argument('--ground-heartbeat-negative-control', action='store_true',
                         help='Restore the floor correction heartbeat that bypasses player synchronization.')
+    parser.add_argument('--hybrid-negative-control', action='store_true', help='Promote native follow to player packets again.')
+    parser.add_argument('--leg-facing-negative-control', action='store_true', help='Restore fixed facing across path bends.')
     args = parser.parse_args()
     root = args.source_root.resolve()
     output = args.output_dir or Path(tempfile.mkdtemp(prefix='tank-strafe-'))
@@ -51,6 +53,9 @@ def main():
     ground_admission = position[position.index('    bool const settledGroundBot ='):
                                 position.index('    m_lastMoveTime =')]
     ground_dispatch = extract(position, '    if (settledGroundBot')
+    leg_facing = extract(position, '    if (movespline->UsesPlayerMovement() && !movespline->Finalized())')
+    if args.leg_facing_negative_control:
+        leg_facing = ''
     if args.ground_heartbeat_negative_control:
         ground_dispatch = ground_dispatch.replace(
             'if (settledGroundBot && !movespline->UsesPlayerMovement())', 'if (settledGroundBot)', 1)
@@ -58,6 +63,7 @@ def main():
                     '    auto p = spline.ComputePosition();\n'
                     '    if (transport) p.x += transport->offsetX;\n'
                     '    Position pos(p.x,p.y,p.z,p.orientation);\n'
+                    + leg_facing.replace('        faced = true;\n', '') + '\n'
                     '    bool const relocateOnly = false;\n'
                     + ground_admission +
                     '    SetPosition(pos.x,pos.y,pos.z,pos.o);\n'
@@ -65,6 +71,7 @@ def main():
                     + ground_dispatch + '\n}\n')
     definitions += '\nnamespace Movement {\n' + '\n'.join(extract(init, marker) for marker in [
         'MovementFlags MoveSplineInit::PlayerMovementDirection(',
+        'float MoveSplineInit::PlayerMovementFacing(',
         'void MoveSplineInit::SendPlayerMovement(', 'void MoveSplineInit::Stop(']) + '\n}\n'
     if args.stop_negative_control:
         definitions = definitions.replace('bool const serverDriven = IsServerDrivenMover(unit);',
@@ -86,6 +93,9 @@ def main():
     if args.speed_negative_control:
         tail = tail.replace(extract(init, velocity_marker), '')
     guard = extract(init, '        if (args.playerMovement &&')
+    promotion = extract(init, '        if (!args.playerMovement && !args.nativeMovement')
+    if args.hybrid_negative_control:
+        promotion = promotion.replace(' && !args.nativeMovement', '')
     facing_guard = extract(init, '        if (facingOnly && unit.IsPlayer()')
     if args.facing_negative_control:
         facing_guard = ''
@@ -101,13 +111,14 @@ def main():
               '    uint32 const previousSplineAge = previousActive\n'
               '        ? uint32(double(unit.movespline->GetElapsedValue()) * double(unit.movespline->Duration())) : 0;\n'
               '    bool const facingOnly = args.path.empty() && args.flags.isFacing();\n'
+              '    bool const pathEmpty = args.path.empty();\n'
               '    (void)facingOnly; (void)previousActive; (void)previousSplineId; (void)previousSplineAge;\n'
               + facing_guard + '\n'
               '    if (args.path.empty()) MoveTo(Vector3(unit.GetPositionX(),unit.GetPositionY(),unit.GetPositionZ()));\n'
               '    Vector3 realPosition(unit.GetPositionX(),unit.GetPositionY(),unit.GetPositionZ());\n'
               '    if (unit.GetTransport()) unit.GetTransport()->CalculatePassengerOffset(realPosition.x,realPosition.y,realPosition.z,nullptr);\n'
               '    args.path[0] = unit.movespline->Finalized() ? realPosition : Vector3(unit.movespline->ComputePosition());\n'
-              + guard + flags + tail)
+              + promotion + '\n' + guard + flags + tail)
     fixture = Path(__file__).with_name('TankStrafeProtocol.in.cpp').read_text(encoding='utf-8')
     generated = fixture.replace('// INSERT_OPCODES', enum_ops).replace('// INSERT_DECLARATIONS', declarations)
     collision_source = read('src/game/Movement/MovementCollision.h')

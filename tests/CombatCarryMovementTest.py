@@ -48,7 +48,6 @@ def main():
     generated = fixture.replace('// INSERT_MOVEMENT', moves).replace('// INSERT_DPS', functions)
     executor=read('playerbot/BotMovementPrimitives.h')
     generated=generated.replace('// INSERT_BOT_EXECUTOR',extract(executor,'struct PathOptions')+';\n'+extract(executor,'inline bool ExecutePath('))
-    generated=generated.replace('WorldObject* face = nullptr;', 'Unit* face = nullptr;')
     generated = generated.replace('// INSERT_CLEAR', extract(pull, 'void PullStrategy::ClearManualPull('))
     generated = generated.replace('// INSERT_MOVE_FACING', extract(read('playerbot/PullbackSafety.cpp'), 'bool MoveFacingEnemy('))
     cpp = output / 'generated.cpp'

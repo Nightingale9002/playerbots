@@ -20,6 +20,7 @@ struct ObjectGuid
     bool operator<(ObjectGuid b)const{return v<b.v;}
 };
 class Player; class Unit; class PlayerbotAI;
+using WorldObject=Unit;
 enum class MovementOwner { Native,Combat,Opening,ManualPullback,Follow,Hazard,ManualPull };
 constexpr unsigned IDLE_MOTION_TYPE=1;
 namespace G3D {struct Vector3{float x=0,y=0,z=0;Vector3()=default;Vector3(float a,float b,float c):x(a),y(b),z(c){}
@@ -112,14 +113,15 @@ enum class PathOrigin {Unverified,Navmesh};
 static PathOrigin routeOrigin=PathOrigin::Unverified;static bool routeComplete=false;
 static int launches=0; static PointsArray route; static bool playerMovement=false;
 static bool facingSet=false,walking=true; static float facing=0,velocity=0;
+static WorldObject* facingTarget=nullptr;
 class MoveSplineInit
 {
     Player&bot;
 public:
-    explicit MoveSplineInit(Player& b):bot(b){playerMovement=false;facingSet=false;walking=true;velocity=0;}
+    explicit MoveSplineInit(Player& b):bot(b){playerMovement=false;facingSet=false;facingTarget=nullptr;walking=true;velocity=0;}
     void MovebyPath(PointsArray const&p,PathOrigin origin=PathOrigin::Unverified,bool complete=false)
     {route=p;routeOrigin=origin;routeComplete=complete;}void SetFacing(float value){facing=value;facingSet=true;}
-    void SetFacing(Unit*){facingSet=true;}
+    void SetFacing(WorldObject* value){facingSet=true;facingTarget=value;}
     void SetWalk(bool value){walking=value;}void SetVelocity(float value){velocity=value;}
     void SetPlayerMovement(){playerMovement=true;}
     bool Launch(){++launches;++bot.spline.id;bot.spline.finalized=false;bot.spline.elapsed=0;return true;}
@@ -181,9 +183,12 @@ static SpellEntry spell;
 static bool spellAffects=true,spellAreaAllowed=true,spellPositive=false,spellChanneled=false,spellNextMelee=false;
 static int spellCastTime=0;static SpellCastResult castResult=SPELL_CAST_OK;
 struct Facade{SpellEntry const*LookupSpellInfo(uint32){return &spell;}}sServerFacade;
-bool IsPositiveSpell(uint32){return spellPositive;}int GetSpellCastTime(SpellEntry const*,Player*,Spell* =nullptr){return spellCastTime;}
+bool IsPositiveSpell(uint32){return spellPositive;}
+bool IsPositiveSpell(SpellEntry const*,Player*,Player*){return spellPositive;}
+int GetSpellCastTime(SpellEntry const*,Player*,Spell* =nullptr){return spellCastTime;}
 bool IsChanneledSpell(SpellEntry const*){return spellChanneled;}bool IsNextMeleeSwingSpell(SpellEntry const*){return spellNextMelee;}
 namespace ai::spelladmission{bool CanAffect(Player*,SpellEntry const*,Unit*){return spellAffects;}}
+namespace ai::pullback{bool HoldDps(Player*,Unit*){return false;}}
 namespace ai::bottrace{SpellCastResult Cast(Player*,char const*,Unit*,uint32,uint32){++nativeCastCalls;return castResult;}}
 namespace ai::targetadmission{bool IsManualOpening(Player*,Player*,SpellEntry const*,Unit*){return false;}}
 namespace ai::interrupts{bool AllowsSpellUse(PlayerbotAI*,uint32,Unit*){return true;}}
@@ -245,7 +250,7 @@ void reset()
     ai::pullback::allowed=true;ai::pullback::calls=0;ai::pullback::broad=false;ai::pullback::permitted=nullptr;Movement::launches=0;endCalls=0;
     spellAffects=spellAreaAllowed=true;spellPositive=spellChanneled=spellNextMelee=false;spellCastTime=0;castResult=SPELL_CAST_OK;
     ai::tanksplit::assignedOwner=nullptr;
-    Movement::playerMovement=false;Movement::facingSet=false;Movement::walking=true;Movement::facing=Movement::velocity=0;
+    Movement::playerMovement=false;Movement::facingSet=false;Movement::facingTarget=nullptr;Movement::walking=true;Movement::facing=Movement::velocity=0;
 }
 bool start(){return ai::dpsfsm::StartCombatPush(&botAi,&target,&requester);}
 bool tick(bool urgent=false,bool prep=false,bool stable=true)
@@ -286,14 +291,18 @@ int main()
         check(ai::tankcarry::Launch(&bot,checked,nullptr,MovementOwner::ManualPull,carry,0),"checked carry with a bend launches");
         check(Movement::routeOrigin==Movement::PathOrigin::Unverified&&!Movement::routeComplete,
             "an arbitrary point array never invents navigation proof or completion");
-        check(!Movement::playerMovement&&Movement::route.size()==checked.size(),"bent carry submits the complete polyline through ordinary spline dispatch");
+        check(Movement::playerMovement&&Movement::route.size()==checked.size(),"bent carry submits the complete polyline through player movement dispatch");
         bool same=Movement::route.size()==checked.size();
         for(std::size_t i=0;same&&i<checked.size();++i)
             same=Movement::route[i].x==checked[i].x&&Movement::route[i].y==checked[i].y&&Movement::route[i].z==checked[i].z;
         check(same,"carry preserves the admitted corner instead of replacing it with an endpoint shortcut");
-        check(Movement::facingSet&&std::fabs(std::remainder(Movement::facing,2*ai::tankcarry::Pi))<0.05f&&!Movement::walking,
-            "shared pullback executor faces the held enemy and retains run mode");
-        check(Movement::velocity==bot.GetSpeed(MOVE_RUN_BACK),"a backward carry leg retains the selected backpedal speed");
+        std::vector<ai::tankcarry::Point> const facingPath{{0,0,0},{0,1,0},{-3,1,0}};
+        check(Movement::facingSet&&!Movement::facingTarget&&!ai::tankcarry::RequiresBackward(facingPath,Movement::facing)&&!Movement::walking,
+            "shared pullback executor selects a forward or strafe preference and retains run mode");
+        check(Movement::velocity==bot.GetSpeed(MOVE_RUN),"bent carry retains normal run speed");
+        check(ai::pullback::MoveFacingEnemy(&bot,checked,&old,false,Movement::PathOrigin::Unverified,false)
+            &&Movement::facingTarget==&old&&Movement::playerMovement&&Movement::velocity==bot.GetSpeed(MOVE_RUN),
+            "target-facing pullback passes its preferred target to the shared run executor");
     }
     {
         reset();old.x=100;

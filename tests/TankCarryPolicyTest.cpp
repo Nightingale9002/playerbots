@@ -16,7 +16,8 @@ int main()
     std::vector<Point> const packs{{-5, 0, 0}, {-5, 0.5f, 0}, {5, 0, 0}, {5, 0.5f, 0}};
     Facing facing = ChooseFacing(right, packs, 0);
     check(facing.minimumCoverage >= 2);
-    check(facing.totalCoverage >= 8);
+    check(facing.totalCoverage >= 6);
+    check(!RequiresBackward(right, facing.orientation));
     for (Point const& sample : Samples(right))
     {
         std::size_t covered = 0;
@@ -31,11 +32,13 @@ int main()
         facing = ChooseFacing(path, ahead, 0);
         check(facing.minimumCoverage == ahead.size());
         check(Turn(facing.orientation, 0) < 0.0001f);
-        check(!facing.backward);
+        check(!RequiresBackward(path, facing.orientation));
     }
     facing = ChooseFacing(back, ahead, 0);
-    check(facing.minimumCoverage == ahead.size());
-    check(facing.backward);
+    // Facing all three enemies would require backing up. Sideways coverage
+    // loses one enemy but is the only admitted way to retain this route.
+    check(facing.minimumCoverage == 2);
+    check(!RequiresBackward(back, facing.orientation));
     check(RequiresBackward(back, 0));
 
     // Carry old mobs while advancing to a new pack: equal coverage must choose
@@ -43,7 +46,7 @@ int main()
     std::vector<Point> const forward{{0, 0, 0}, {2, 0, 0}};
     facing = ChooseFacing(forward, {{-2, 0, 0}}, Pi);
     check(facing.minimumCoverage == 1);
-    check(!facing.backward);
+    check(!RequiresBackward(forward, facing.orientation));
     check(std::fabs(std::cos(facing.orientation)) < 0.0001f);
 
     // Angles spanning zero share a small forward arc, not a spurious half-turn.
@@ -60,6 +63,43 @@ int main()
     Point const preferred{10, 1, 0};
     facing = ChooseFacing(right, {}, Pi, &preferred);
     check(Turn(facing.orientation, 0) < 0.0001f);
+
+    // No attackers must not preserve an initial or preferred facing that backs up.
+    facing = ChooseFacing(back, {}, 0);
+    check(!RequiresBackward(back, facing.orientation));
+    facing = ChooseFacing(back, {}, Pi, &preferred);
+    check(!RequiresBackward(back, facing.orientation));
+    check(std::fabs(std::cos(facing.orientation)) < 0.0001f);
+
+    // The no-backward rule applies before coverage, for every straight heading.
+    for (unsigned direction = 0; direction < 8; ++direction)
+        for (unsigned initial = 0; initial < 8; ++initial)
+        {
+            float const heading = float(direction) * Pi / 4.0f;
+            std::vector<Point> const route{{0, 0, 0}, {2 * std::cos(heading), 2 * std::sin(heading), 0}};
+            float const orientation = float(initial) * Pi / 4.0f;
+            for (auto const& threats : {std::vector<Point>(), ahead, packs})
+                check(!RequiresBackward(route, ChooseFacing(route, threats, orientation).orientation));
+        }
+
+    // A bend with a common forward half-plane keeps a legal fixed preference.
+    std::vector<Point> const turn{{0, 0, 0}, {2, 0, 0}, {2, 2, 0}};
+    check(!RequiresBackward(turn, ChooseFacing(turn, ahead, Pi).orientation));
+    check(!RequiresBackward(turn, ChooseFacing(turn, {}, Pi).orientation));
+
+    // A complete square has no fixed facing that permits all four legs. Begin
+    // forward on the first moving leg; the shared core turns with later segments.
+    std::vector<Point> const loop{{0, 0, 0}, {2, 0, 0}, {2, 2, 0}, {0, 2, 0}, {0, 0, 0}};
+    for (auto const& threats : {std::vector<Point>(), ahead})
+    {
+        facing = ChooseFacing(loop, threats, Pi);
+        check(Turn(facing.orientation, 0) < 0.0001f);
+        check(!RequiresBackward(forward, facing.orientation));
+        check(RequiresBackward(loop, facing.orientation));
+    }
+    std::vector<Point> const repeatedStart{{0, 0, 0}, {0, 0, 0}, {0, 2, 0}, {-2, 2, 0}, {-2, 0, 0}, {0, 0, 0}};
+    facing = ChooseFacing(repeatedStart, ahead, Pi);
+    check(Turn(facing.orientation, Pi * 0.5f) < 0.0001f);
 
     // Prefix follows a bend and samples its arclength midpoint, with no corner cutting.
     std::vector<Point> const bent{{0, 0, 0}, {1, 0, 0}, {1, 3, 0}};

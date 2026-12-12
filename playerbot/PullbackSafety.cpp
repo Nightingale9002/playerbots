@@ -471,16 +471,13 @@ namespace ai { namespace pullback
             if (enemy) anchor = {enemy->GetPositionX(), enemy->GetPositionY(), enemy->GetPositionZ()};
             auto const facing = tankcarry::ChooseFacing(route, threats, tank->GetOrientation(), enemy ? &anchor : nullptr);
             options.orientation = facing.orientation;
-            options.backpedal = facing.backward;
         }
         else if (enemy)
         {
             options.face = enemy;
-            options.backpedal = true;
         }
-        // Straight legs use the player direction protocol (observers see strafe and
-        // backpedal); a bent carry keeps the complete monster spline. ExecutePath
-        // decides straightness because a navmesh route may carry collinear points.
+        // The core follows the complete checked route with forward/strafe packets.
+        // Enemy facing is preferred only while it permits movement without backing up.
         options.playerMovement = true;
         return botmove::ExecutePath(tank, path, options);
     }

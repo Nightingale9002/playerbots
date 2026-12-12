@@ -86,6 +86,8 @@ public:
     bool IsAlive() const { return true; }
     bool IsInWorld() const { return true; }
     bool IsClientControlled() const { return controlled; }
+    bool IsFlying() const { return false; }
+    bool IsInWater() const { return false; }
     bool IsLevitating() const { return false; }
     bool IsHovering() const { return false; }
     GenericTransport* GetTransport() const { return transport; }
@@ -93,6 +95,7 @@ public:
     PackedGuid GetPackGUID() const { return {1}; }
     Map* GetMap() { return &map; }
     Terrain* GetTerrain() { return &terrain; }
+    MotionMaster* GetMotionMaster() { return &i_motionMaster; }
     std::string GetGuidStr() const { return "fixture"; }
     float GetSpeed(UnitMoveType type) const { return type == MOVE_RUN_BACK ? 4.5f : 7.f; }
     void SetPosition(float x, float y, float z, float orientation) { pos = Position(x,y,z,orientation); }
@@ -155,8 +158,10 @@ namespace Movement
         int32 LaunchWire();
         int32 Launch() { return LaunchWire(); }
         void SetFacing(float angle) { args.facing.angle=angle; args.flags.EnableFacingAngle(); }
+        void SetNativeMovement() { args.nativeMovement=true;args.playerMovement=false; }
         static void SendPlayerMovement(Unit& unit, bool stop = false, bool sendHeartbeat = true);
         static MovementFlags PlayerMovementDirection(Vector3 const& from, Vector3 const& to, float facing);
+        static float PlayerMovementFacing(Vector3 const& from, Vector3 const& to, float preferred);
     };
     // INSERT_COLLISION
 }
@@ -207,6 +212,11 @@ struct MonsterRoute
 };
 MonsterRoute decodeMonsterRoute(WorldPacket packet)
 {
+    if(packet.opcode!=SMSG_MONSTER_MOVE)
+    {
+        check(false,"native route retains monster-move dispatch");
+        return {};
+    }
     uint8 mask=0;
     packet>>mask;
     for(unsigned i=0;i<8;++i) if(mask&(1<<i)){uint8 byte;packet>>byte;}
@@ -244,6 +254,7 @@ bool launch(Player& bot, Movement::PointsArray path, float facing, bool playerPr
     init.args.flags.runmode = true;
     init.args.velocity = speed;
     init.args.playerMovement = playerProtocol;
+    if (!playerProtocol) init.SetNativeMovement();
     return init.LaunchWire() > 0;
 }
 void tick(Player& bot,uint32 diff)
@@ -254,6 +265,72 @@ void tick(Player& bot,uint32 diff)
 int main()
 {
     using Movement::Vector3;
+    for(auto const& segment : {Vector3(-0.0005f,0,0),Vector3(0,0,0.5f)})
+    {
+        Player shortLeg;
+        check(launch(shortLeg,{{0,0,0},segment,{5,0,0}},segment.x ? 0.f : M_PI_F),"short or vertical initial leg launches");
+        for(auto const& packet : shortLeg.packets)
+        {
+            auto wire=decode(packet);
+            check(!(wire.flags&MOVEFLAG_BACKWARD) && wire.opcode!=MSG_MOVE_START_BACKWARD,
+                "zero-duration short/vertical leg never emits a backward start");
+        }
+    }
+    Player automatic;
+    Movement::MoveSplineInit autoInit(automatic);
+    autoInit.args.path={{0,0,0},{4,0,0},{4,4,0}};
+    autoInit.args.flags.runmode=true;
+    check(autoInit.Launch()>0 && automatic.movespline->UsesPlayerMovement(),
+        "production ground promotion selects direction packets without forcing final facing");
+    auto automaticStart=decode(automatic.packets.back());
+    check(automaticStart.flags==MOVEFLAG_FORWARD && near(automaticStart.o,0),
+        "ordinary push/pull starts facing the first leg, not the final leg");
+    tick(automatic,600);
+    auto automaticTurn=decode(automatic.packets.back());
+    check(automaticTurn.flags==MOVEFLAG_FORWARD && near(automaticTurn.o,M_PI_F/2),
+        "unfaced route turns forward along the next checked leg");
+
+    Player petFollow;
+    check(launch(petFollow,{{0,0,0},{20,0,0}},0,false,7), "native follow launches");
+    for(unsigned poll=1;poll<=6;++poll)
+    {
+        tick(petFollow,400);
+        check(launch(petFollow,{{0,0,0},{20+2.8f*poll,0,0}},0,false,7), "native follow route extends with moving leader");
+        check(petFollow.packets.back().opcode==SMSG_MONSTER_MOVE && !petFollow.movespline->UsesPlayerMovement(),
+            "explicit follow keeps native route packets through production ground promotion");
+    }
+    check(std::all_of(petFollow.packets.begin(),petFollow.packets.end(),[](WorldPacket const& p){return p.opcode==SMSG_MONSTER_MOVE;})
+        && std::fabs(petFollow.movespline->ComputePosition().x-16.8f)<0.02f,
+        "native follow replans continuously at advertised run speed without direction/stop packets");
+    ByteBuffer nativeCreate;
+    petFollow.BuildCreate(&nativeCreate,UPDATEFLAG_LIVING);
+    check(nativeCreate.size()>61 && petFollow.m_movementInfo.HasMovementFlag(MOVEFLAG_SPLINE_ENABLED),
+        "new observers receive the active native follow spline");
+
+    // A fixed preferred orientation cannot face every leg of a U-shaped route.
+    // Compare the wire direction vector to the server leg on every update.
+    Player uTurn;
+    check(launch(uTurn,{{0,0,0},{2,0,0},{2,2,0},{-2,2,0}},0), "U-shaped pullback launches");
+    std::size_t checkedPackets=0;
+    while(!uTurn.movespline->Finalized())
+    {
+        tick(uTurn,50);
+        while(checkedPackets<uTurn.packets.size())
+        {
+            auto wire=decode(uTurn.packets[checkedPackets++]);
+            check(!(wire.flags&MOVEFLAG_BACKWARD) && wire.opcode!=MSG_MOVE_START_BACKWARD,
+                "every pullback leg excludes backward flags and opcodes");
+            if(!(wire.flags&(MOVEFLAG_FORWARD|MOVEFLAG_STRAFE_LEFT|MOVEFLAG_STRAFE_RIGHT)))continue;
+            float localX=(wire.flags&MOVEFLAG_FORWARD)?1.f:0.f;
+            float localY=(wire.flags&MOVEFLAG_STRAFE_LEFT)?1.f:((wire.flags&MOVEFLAG_STRAFE_RIGHT)?-1.f:0.f);
+            float wireHeading=wire.o+std::atan2(localY,localX);
+            auto target=uTurn.movespline->CurrentDestination();
+            float legHeading=std::atan2(target.y-wire.y,target.x-wire.x);
+            check(std::fabs(std::remainder(wireHeading-legHeading,2*M_PI_F))<0.002f,
+                "direction and facing extrapolate along the active admitted leg");
+        }
+        check(near(uTurn.movespline->Speed(),7.f),"U-shaped route retains the same advertised run speed");
+    }
     Player direct;
     check(launch(direct,{{0,0,0},{0,10,0}},0,false,7), "direct Idle-style route launches");
     auto const routeId=direct.movespline->GetId();
@@ -333,7 +410,7 @@ int main()
     Player grounded;
     grounded.groundSettle=true;
     grounded.SetPosition(0,0,navZ,0);
-    check(launch(grounded,{{0,0,navZ},{-20,0,navZ}},0), "ground-corrected backward route launches");
+    check(launch(grounded,{{0,0,navZ},{-20,0,navZ}},0), "ground-corrected pullback route launches");
     size_t const groundStartPackets=grounded.packets.size();
     uint32 const groundStartTime=grounded.m_movementInfo.stime;
     for (unsigned poll=0;poll<4;++poll)
@@ -347,7 +424,7 @@ int main()
     tick(grounded,100);
     auto groundHeartbeat=decode(grounded.packets.back());
     check(grounded.packets.size()==groundStartPackets+1 && groundHeartbeat.opcode==MSG_MOVE_HEARTBEAT
-        && groundHeartbeat.flags==MOVEFLAG_BACKWARD && near(groundHeartbeat.x,-2.25f)
+        && !(groundHeartbeat.flags&MOVEFLAG_BACKWARD) && near(groundHeartbeat.x,-3.5f)
         && near(groundHeartbeat.z,grounded.groundFloor) && groundHeartbeat.time==World::now
         && groundHeartbeat.time>groundStartTime,
         "deadline heartbeat publishes corrected floor Z and a new timestamp through player dispatch");
@@ -381,8 +458,8 @@ int main()
     tick(replannedTurn,300);
     check(launch(replannedTurn,{{0,1.5f,0},{-3,1.5f,0},{0,5,0}},0), "same-endpoint carry route replans through a new direction");
     auto replannedDirection=decode(replannedTurn.packets.back());
-    check(replannedDirection.opcode==MSG_MOVE_START_BACKWARD && replannedDirection.flags==MOVEFLAG_BACKWARD,
-        "same-endpoint replan immediately updates the client's movement direction");
+    check(!(replannedDirection.flags&MOVEFLAG_BACKWARD) && replannedTurn.movespline->Speed()==7.f,
+        "same-endpoint replan turns without changing to backward movement or speed");
 
     Player right;
     launch(right,{{0,0,0},{0,-5,0}},0);
@@ -396,19 +473,19 @@ int main()
     Player backward;
     launch(backward,{{0,0,0},{-5,0,0}},0);
     auto back=decode(backward.packets.back());
-    check(back.opcode==MSG_MOVE_START_BACKWARD && back.flags==MOVEFLAG_BACKWARD, "backpedal broadcasts backward without forward");
-    check(near(backward.movespline->Speed(),backward.GetSpeed(MOVE_RUN_BACK)),
-        "backward animation and server spline use the same advertised backward speed");
+    check(back.opcode!=MSG_MOVE_START_BACKWARD && !(back.flags&MOVEFLAG_BACKWARD), "pullback uses forward or sideways movement");
+    check(near(backward.movespline->Speed(),backward.GetSpeed(MOVE_RUN)),
+        "pullback animation and server spline use the advertised run speed");
     tick(backward,200); backward.DisableSpline();
     auto interrupted=decode(backward.packets.back());
-    check(interrupted.opcode==MSG_MOVE_STOP && !interrupted.flags && near(interrupted.x,-0.9f), "DisableSpline interruption stops current client position");
+    check(interrupted.opcode==MSG_MOVE_STOP && !interrupted.flags && near(interrupted.x,-1.4f), "DisableSpline interruption stops current client position");
     check(!backward.movespline->UsesPlayerMovement(), "DisableSpline clears protocol mode");
 
     Player corner;
     launch(corner,{{0,0,0},{0,1,0},{-4,1,0}},0);
     tick(corner,300);
     auto turn=decode(corner.packets.back());
-    check(turn.opcode==MSG_MOVE_START_BACKWARD && turn.flags==MOVEFLAG_BACKWARD && near(turn.o,0), "route bend changes strafe to backward while keeping facing");
+    check(!(turn.flags&MOVEFLAG_BACKWARD) && near(corner.movespline->Speed(),7.f), "route bend turns forward/sideways at the same run speed");
     Movement::wall=1.5f;
     Player collision;
     launch(collision,{{0,0,0},{0,5,0}},0);
@@ -454,7 +531,7 @@ int main()
     check(finalizedStop.opcode==MSG_MOVE_STOP && !finalizedStop.flags && near(finalizedStop.y,5) &&
         !finalized.movespline->UsesPlayerMovement(), "EndSpline finalizes position and clears protocol mode");
     uint32 const expected[] = { MOVEFLAG_FORWARD, MOVEFLAG_FORWARD|MOVEFLAG_STRAFE_LEFT, MOVEFLAG_STRAFE_LEFT,
-        MOVEFLAG_BACKWARD|MOVEFLAG_STRAFE_LEFT, MOVEFLAG_BACKWARD, MOVEFLAG_BACKWARD|MOVEFLAG_STRAFE_RIGHT,
+        MOVEFLAG_STRAFE_LEFT, MOVEFLAG_STRAFE_LEFT, MOVEFLAG_STRAFE_RIGHT,
         MOVEFLAG_STRAFE_RIGHT, MOVEFLAG_FORWARD|MOVEFLAG_STRAFE_RIGHT };
     for (unsigned i=0;i<8;++i)
     {
@@ -462,7 +539,11 @@ int main()
         float const facing=0.75f,angle=facing+i*M_PI_F/4.f;
         launch(direction,{{0,0,0},{5*std::cos(angle),5*std::sin(angle),0}},facing);
         auto wire=decode(direction.packets.back());
-        check(wire.flags==expected[i] && near(wire.o,facing), "eight directions rotate with fixed facing");
+        check((wire.flags==expected[i] || (i==4 && wire.flags==MOVEFLAG_STRAFE_RIGHT))
+            && !(wire.flags&MOVEFLAG_BACKWARD), "eight route headings choose legal forward/sideways movement");
+        float const relative=std::remainder(angle-wire.o,2*M_PI_F);
+        check(near(relative,std::round(relative/(M_PI_F/4))*(M_PI_F/4)),
+            "wire facing and direction reproduce the exact route heading");
     }
     Player invalid;
     invalid.controlled=true;

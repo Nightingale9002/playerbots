@@ -71,9 +71,8 @@ namespace ai::botmove
         bool complete = true;
         bool backpedal = false;
         bool continueEscape = false;
-        // A straight carry leg may use the player direction protocol so observers see
-        // strafe/backpedal. Bent routes keep the monster spline: direction packets
-        // quantize the polyline and extrapolate between the 100 ms corrections.
+        // Core keeps the checked spline and aligns forward/strafe packets with
+        // each current segment, including bends, at the advertised run speed.
         bool playerMovement = false;
     };
 
@@ -99,56 +98,17 @@ namespace ai::botmove
         bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
         Movement::MoveSplineInit movement(*bot);
         movement.MovebyPath(path, options.origin, options.complete);
-        // A straight leg can carry the player direction protocol: the client then plays
-        // the same walk/run/strafe/backpedal animation a real player's client would.
-        // Bent routes stay on the monster spline, because direction packets quantize
-        // the polyline and extrapolate between the 100 ms corrections.
-        bool const straightLeg = [&]()
-        {
-            if (path.size() <= 2) return true;
-            float const ax = bot->GetPositionX(), ay = bot->GetPositionY();
-            float const dx = path.back().x - ax, dy = path.back().y - ay;
-            float const lengthSq = dx * dx + dy * dy;
-            if (lengthSq < 0.25f) return false;
-            for (size_t i = 1; i + 1 < path.size(); ++i)
-            {
-                float const px = path[i].x - ax, py = path[i].y - ay;
-                float const t = std::min(1.0f, std::max(0.0f, (px * dx + py * dy) / lengthSq));
-                float const ex = px - t * dx, ey = py - t * dy;
-                if (ex * ex + ey * ey > 0.25f) return false;         // more than half a yard off the line
-            }
-            return true;
-        }();
-        bool const playerProtocol = options.playerMovement && straightLeg
+        bool const playerProtocol = options.playerMovement
             && !bot->isRealPlayer()
             && !bot->GetTransport()
             && !bot->IsFlying() && !bot->IsLevitating() && !bot->IsHovering()
             && !bot->movespline->IsFalling();
-        float const dx = path.back().x - bot->GetPositionX();
-        float const dy = path.back().y - bot->GetPositionY();
-        float const moveAngle = std::atan2(dy, dx);
-        bool haveFacing = options.orientation.has_value();
-        float facingAngle = haveFacing ? *options.orientation : 0.0f;
-        if (!haveFacing && options.face)
-        {
-            facingAngle = bot->GetAngle(options.face);
-            haveFacing = true;
-        }
-        if (!haveFacing) facingAngle = moveAngle;
-        // The client derives its speed from the direction octant it picks, so a
-        // backward octant must run at MOVE_RUN_BACK or the 100 ms corrections pull
-        // the model every tick.
-        float constexpr kPi = 3.14159265358979323846f;
-        float const relative = std::remainder(moveAngle - facingAngle, 2.0f * kPi);
-        bool const backward = std::fabs(relative) >= 0.625f * kPi;
-        if (playerProtocol)
-            movement.SetFacing(facingAngle);
-        else if (options.orientation) movement.SetFacing(*options.orientation);
+        // Facing is a preference; the shared player protocol keeps each leg
+        // forward or lateral without reducing its run speed on a turn.
+        if (options.orientation) movement.SetFacing(*options.orientation);
         else if (options.face) movement.SetFacing(options.face);
         movement.SetWalk(false);
-        movement.SetVelocity(bot->GetSpeed(playerProtocol
-            ? (backward ? MOVE_RUN_BACK : MOVE_RUN)
-            : (options.backpedal ? MOVE_RUN_BACK : MOVE_RUN)));
+        movement.SetVelocity(bot->GetSpeed(!playerProtocol && options.backpedal ? MOVE_RUN_BACK : MOVE_RUN));
         if (playerProtocol) movement.SetPlayerMovement();
         else if (options.backpedal && options.face && !options.orientation) bot->SetFacingToObject(options.face);
         if (!movement.Launch()) return reject("spline-launch");

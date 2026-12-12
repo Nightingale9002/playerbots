@@ -189,7 +189,6 @@ namespace ai::tankcarry
     {
         float orientation = 0;
         std::size_t minimumCoverage = 0, totalCoverage = 0;
-        bool backward = false;
     };
 
     inline Facing ChooseFacing(std::vector<Point> const& path, std::vector<Point> const& threats,
@@ -199,17 +198,39 @@ namespace ai::tankcarry
         best.orientation = Normalize(currentFacing);
         if (path.size() < 2 || !std::isfinite(PathLength(path))) return best;
         auto const samples = Samples(path);
+        float preferredFacing = best.orientation;
         if (threats.empty())
         {
             if (preferred && Finite(*preferred) && Distance(samples[1], *preferred) > 0.0001f)
-                best.orientation = Normalize(std::atan2(preferred->y - samples[1].y, preferred->x - samples[1].x));
-            best.backward = RequiresBackward(path, best.orientation);
-            return best;
+                preferredFacing = Normalize(std::atan2(preferred->y - samples[1].y, preferred->x - samples[1].x));
+            if (!RequiresBackward(path, preferredFacing))
+            {
+                best.orientation = preferredFacing;
+                return best;
+            }
         }
 
-        float const movement = std::atan2(path.back().y - path.front().y, path.back().x - path.front().x);
-        std::vector<float> candidates{Normalize(currentFacing), Normalize(movement + Pi * 0.5f),
-            Normalize(movement - Pi * 0.5f), Normalize(movement), Normalize(movement + Pi)};
+        std::vector<float> candidates{preferredFacing};
+        float movement = preferredFacing;
+        bool firstSegment = true;
+        for (std::size_t i = 1; i < path.size(); ++i)
+        {
+            float const x = path[i].x - path[i - 1].x, y = path[i].y - path[i - 1].y;
+            if (x * x + y * y <= 0.00000001f) continue;
+            float const heading = std::atan2(y, x);
+            if (firstSegment)
+            {
+                movement = heading;
+                // Some bent routes have no single legal facing. Begin along
+                // the first leg; the core resolves preferred facing per segment.
+                best.orientation = Normalize(heading);
+                firstSegment = false;
+            }
+            candidates.push_back(Normalize(heading));
+            candidates.push_back(Normalize(heading + Pi * 0.5f));
+            candidates.push_back(Normalize(heading - Pi * 0.5f));
+        }
+        if (firstSegment) return best;
         for (Point const& sample : samples)
             for (Point const& threat : threats)
             {
@@ -232,9 +253,9 @@ namespace ai::tankcarry
 
         float bestTurn = std::numeric_limits<float>::infinity();
         float bestSide = std::numeric_limits<float>::infinity();
-        bool bestBackward = true;
         for (float const facing : candidates)
         {
+            if (RequiresBackward(path, facing)) continue;
             std::size_t minimum = threats.size(), total = 0;
             for (Point const& sample : samples)
             {
@@ -244,22 +265,18 @@ namespace ai::tankcarry
                 minimum = std::min(minimum, covered);
                 total += covered;
             }
-            float const turn = Turn(facing, currentFacing);
+            float const turn = Turn(facing, preferredFacing);
             float const side = std::fabs(std::cos(facing - movement));
-            bool const backward = RequiresBackward(path, facing);
             if (minimum < best.minimumCoverage || (minimum == best.minimumCoverage && total < best.totalCoverage)) continue;
             if (minimum == best.minimumCoverage && total == best.totalCoverage
-                && (backward > bestBackward
-                    || (backward == bestBackward && (side > bestSide + 0.00001f
-                        || (std::fabs(side - bestSide) <= 0.00001f && turn >= bestTurn - 0.00001f))))) continue;
+                && (side > bestSide + 0.00001f
+                    || (std::fabs(side - bestSide) <= 0.00001f && turn >= bestTurn - 0.00001f))) continue;
             best.orientation = facing;
             best.minimumCoverage = minimum;
             best.totalCoverage = total;
             bestTurn = turn;
             bestSide = side;
-            bestBackward = backward;
         }
-        best.backward = RequiresBackward(path, best.orientation);
         return best;
     }
 }
