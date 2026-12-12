@@ -1177,6 +1177,57 @@ namespace
             it = loaded.erase(it);
         }
 
+        // Plans are bound to every socket-bearing item, never to a slot alone.
+        // An incomplete/stale group does not affect its equipment snapshot.
+        std::map<uint32, uint32> gemSlots;
+        std::set<uint32> badGems;
+        auto gems = CharacterDatabase.Query("SELECT phase,`class`,tab,slot,item_entry,enchant_1,enchant_2,enchant_3 FROM ai_playerbot_fixed_gems");
+        if (gems)
+        {
+            do
+            {
+                Field* fields = gems->Fetch();
+                uint32 const key = FixedGearCacheKey(fields[0].GetUInt32(), fields[1].GetUInt32(), fields[2].GetUInt32());
+                auto group = loaded.find(key);
+                uint32 const slot = fields[3].GetUInt32();
+                if (group == loaded.end() || slot >= EQUIPMENT_SLOT_END) continue;
+                auto& loadout = group->second;
+                uint32 const entry = fields[4].GetUInt32();
+                ItemPrototype const* proto = sObjectMgr.GetItemPrototype(entry);
+                if (!proto || loadout.items[slot] != int32(entry) || (gemSlots[key] & (uint32(1) << slot)))
+                { badGems.insert(key); continue; }
+                gemSlots[key] |= uint32(1) << slot;
+                for (uint32 index = 0; index < MAX_GEM_SOCKETS; ++index)
+                {
+                    uint32 const id = fields[5 + index].GetUInt32();
+                    SpellItemEnchantmentEntry const* enchant = sSpellItemEnchantmentStore.LookupEntry(id);
+                    ItemPrototype const* gem = enchant ? sObjectMgr.GetItemPrototype(enchant->GemID) : nullptr;
+                    GemPropertiesEntry const* properties = gem ? sGemPropertiesStore.LookupEntry(gem->GemProperties) : nullptr;
+                    uint32 const color = proto->Socket[index].Color;
+                    if ((!color && id) || (color && (!properties || properties->spellitemenchantement != id ||
+                        bool(color & SOCKET_COLOR_META) != bool(properties->color & SOCKET_COLOR_META))))
+                        badGems.insert(key);
+                    loadout.gems[slot][index] = id;
+                }
+            } while (gems->NextRow());
+        }
+        for (auto& group : loaded)
+        {
+            auto& loadout = group.second;
+            uint32 expected = 0;
+            uint32 revision = 2166136261u;
+            for (uint32 slot = 0; slot < EQUIPMENT_SLOT_END; ++slot)
+            {
+                ItemPrototype const* proto = sObjectMgr.GetItemPrototype(loadout.items[slot]);
+                if (proto)
+                    for (uint32 index = 0; index < MAX_GEM_SOCKETS; ++index)
+                        if (proto->Socket[index].Color) expected |= uint32(1) << slot;
+                revision = (revision ^ uint32(loadout.items[slot])) * 16777619u;
+                for (uint32 id : loadout.gems[slot]) revision = (revision ^ id) * 16777619u;
+            }
+            if (expected && gemSlots[group.first] == expected && !badGems.count(group.first))
+                loadout.gemRevision = revision ? revision : 1;
+        }
         fixedGearDb.loadouts.swap(loaded);
         if (fixedGearDb.reportedGroups != fixedGearDb.loadouts.size())
         {
@@ -1193,6 +1244,15 @@ std::optional<FixedGearLoadout> FindFixedGearLoadout(unsigned phase, unsigned cl
     auto const found = fixedGearDb.loadouts.find(FixedGearCacheKey(phase, classId, tab));
     if (found != fixedGearDb.loadouts.end())
         return found->second;
+    return std::nullopt;
+}
+
+std::optional<FixedGearLoadout> FindFixedGearGemLoadout(Player* bot, unsigned weight)
+{
+    if (!UsesFixedBotGear(bot) || bot->GetLevel() < DEFAULT_MAX_LEVEL) return std::nullopt;
+    for (auto const& spec : specs)
+        if (spec.classId == bot->getClass() && sRandomItemMgr.GetSpecId(spec.classId, spec.gearName) == weight)
+            return FindFixedGearLoadout(FixedBotGearPhase(bot), spec.classId, FixedEquipmentTab(bot, spec));
     return std::nullopt;
 }
 
@@ -1376,10 +1436,11 @@ namespace
     std::mutex fixedGearRefreshMutex;
     std::map<uint32,FixedGearRefreshStamp> fixedGearRefresh;
 
-    bool FixedGearRefreshSnapshot(Player* bot,uint32 weight,uint32 loadout,FixedGearRefreshStamp& stamp)
+    bool FixedGearRefreshSnapshot(Player* bot,uint32 weight,uint32 loadout,FixedGearRefreshStamp& stamp,uint32 gemRevision=0)
     {
         stamp={};stamp[0]=weight;stamp[1]=loadout;stamp[2]=bot->GetLevel();
         stamp[3]=bool(sRandomPlayerbotMgr.GetValue(bot,"metaGemColorsPlanned"));
+        stamp[3]^=gemRevision;
         bool complete=true;
         for(uint8 slot=0;slot<EQUIPMENT_SLOT_END;++slot)
         {
@@ -1420,7 +1481,7 @@ bool UpdateFixedBotGear(Player* bot, std::string& error)
     uint32 const key=FixedGearCacheKey(phase,spec->classId,tab);
     bool const replanMeta=!sRandomPlayerbotMgr.GetValue(bot,"metaGemColorsPlanned");
     FixedGearRefreshStamp stamp;
-    bool const complete=FixedGearRefreshSnapshot(bot,weight,key,stamp);
+    bool const complete=FixedGearRefreshSnapshot(bot,weight,key,stamp,loadout->gemRevision);
     bool matches = true;
     for (uint8 slot=0;slot<EQUIPMENT_SLOT_END;++slot)
     {
@@ -1444,7 +1505,7 @@ bool UpdateFixedBotGear(Player* bot, std::string& error)
             sRandomPlayerbotMgr.SetValue(bot, "metaGemColorsPlanned", 1, "", INT32_MAX);
         // Missing sockets keep the existing retry behavior. A settled loadout
         // needs only an input comparison on subsequent ready checks.
-        if((changed || replanMeta)?FixedGearRefreshSnapshot(bot,weight,key,stamp):complete)
+        if((changed || replanMeta)?FixedGearRefreshSnapshot(bot,weight,key,stamp,loadout->gemRevision):complete)
         {
             std::lock_guard<std::mutex> lock(fixedGearRefreshMutex);
             fixedGearRefresh[bot->GetGUIDLow()]=stamp;

@@ -41,7 +41,7 @@ struct RandomItemMgr {
  unsigned GetSpecId(unsigned,char const*){return weight;}
 } sRandomItemMgr;
 struct BotSpecialization {unsigned classId=8;char const* gearName="mage";} profile;
-struct FixedGearLoadout {std::array<int,4> items{100,200,0,0};};
+struct FixedGearLoadout {std::array<int,4> items{100,200,0,0};unsigned gemRevision=0;};
 std::map<unsigned,FixedGearLoadout> loadouts{{2,{}},{3,{{300,400,0,0}}}};
 bool UsesFixedBotGear(Player* p){return p->fixed;}
 uint8 FixedBotGearPhase(Player* p){return p->phase;}
@@ -99,5 +99,9 @@ int main(){
  bot.combat=true;Check(!UpdateFixedBotGear(&bot,error)&&!error.empty()&&gemCalls==calls,"combat gate precedes refresh cache");bot.combat=false;
  weight=0;Check(!UpdateFixedBotGear(&bot,error)&&!error.empty(),"missing weight remains an error");weight=1;
  loadouts[2].items[0]=500;Check(UpdateFixedBotGear(&bot,error)&&bot.items[0].entry==500,"changed target loadout cannot reuse old refresh");
+ UpdateFixedBotGear(&bot,error);calls=gemCalls;
+ loadouts[2].gemRevision=1234;UpdateFixedBotGear(&bot,error);
+ Check(gemCalls==calls+1,"changed gem plan revalidates unchanged equipment and existing nonempty sockets");
+ calls=gemCalls;UpdateFixedBotGear(&bot,error);Check(gemCalls==calls,"unchanged gem plan settles");
  std::printf("PASS %u fixed-gear refresh checks; 100 unchanged requests: gem_plans=0 transactions=0 saves=0; inventory/gem execution are doubles\n",checks);
 }

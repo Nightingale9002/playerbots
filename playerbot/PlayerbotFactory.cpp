@@ -15,6 +15,7 @@
 #include "Globals/SharedDefines.h"
 #include "RandomItemMgr.h"
 #include "BotSpecialization.h"
+#include "FixedGearLoadouts.h"
 #include "RandomPlayerbotFactory.h"
 #include "playerbot/ServerFacade.h"
 #include "playerbot/FixedPotionPolicy.h"
@@ -5944,6 +5945,52 @@ bool FindGemColors(std::vector<std::vector<GemColorChoice>> const& sockets, uint
 }
 }
 
+namespace
+{
+    using GemPlan = std::map<std::pair<uint8, uint8>, uint32>;
+
+    std::optional<GemPlan> FixedGemPlan(Player* bot, uint32 weight)
+    {
+        auto loadout = playerbot::FindFixedGearGemLoadout(bot, weight);
+        if (!loadout || !loadout->gemRevision) return std::nullopt;
+        GemPlan plan;
+        GemColorCounts counts{};
+        std::vector<SpellItemEnchantmentConditionEntry const*> requirements;
+        std::set<uint32> unique;
+        for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+        {
+            if (slot == EQUIPMENT_SLOT_BODY || slot == EQUIPMENT_SLOT_TABARD) continue;
+            Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+            if (uint32(loadout->items[slot]) != (item ? item->GetEntry() : 0)) return std::nullopt;
+            if (!item) continue;
+            for (uint8 index = 0; index < MAX_GEM_SOCKETS; ++index)
+            {
+                uint32 const color = item->GetProto()->Socket[index].Color;
+                if (!color) continue;
+                if (item->IsBroken()) return std::nullopt;
+                uint32 const id = loadout->gems[slot][index];
+                SpellItemEnchantmentEntry const* enchant = sSpellItemEnchantmentStore.LookupEntry(id);
+                ItemPrototype const* gem = enchant ? ObjectMgr::GetItemPrototype(enchant->GemID) : nullptr;
+                GemPropertiesEntry const* properties = gem ? sGemPropertiesStore.LookupEntry(gem->GemProperties) : nullptr;
+                if (!properties || properties->spellitemenchantement != id || bot->CanUseItem(gem) != EQUIP_ERR_OK ||
+                    bool(color & SOCKET_COLOR_META) != bool(properties->color & SOCKET_COLOR_META)) return std::nullopt;
+                if ((gem->Flags & ITEM_FLAG_UNIQUE_EQUIPPABLE) && !unique.insert(enchant->GemID).second) return std::nullopt;
+                AddGemColors(counts, properties->color);
+                if (enchant->EnchantmentCondition)
+                {
+                    auto condition = sSpellItemEnchantmentConditionStore.LookupEntry(enchant->EnchantmentCondition);
+                    if (!condition) return std::nullopt;
+                    requirements.push_back(condition);
+                }
+                plan[{slot, index}] = id;
+            }
+        }
+        for (auto condition : requirements)
+            if (!GemColorsMeetCondition(*condition, counts.data())) return std::nullopt;
+        return plan;
+    }
+}
+
 // Choose the meta and its supporting colors before changing equipped gems.
 uint32 PlayerbotFactory::FillGems(Player* bot, bool onlyEmpty, bool replanMeta)
 {
@@ -5969,11 +6016,12 @@ uint32 PlayerbotFactory::FillGems(Player* bot, bool onlyEmpty, bool replanMeta)
 
     bool const fixedGear = playerbot::UsesFixedBotGear(bot) && bot->GetLevel() >= DEFAULT_MAX_LEVEL;
     bool const protectionPaladin = cls == CLASS_PALADIN && specId == sRandomItemMgr.GetSpecId(cls, "prot");
+    auto const fixedPlan = fixedGear ? FixedGemPlan(bot, specId) : std::nullopt;
 
     auto needsGem = [&](Item const* item, uint32 index, bool meta)
     {
         uint32 const id = item->GetEnchantmentId(EnchantmentSlot(SOCK_ENCHANTMENT_SLOT + index));
-        if (!onlyEmpty || !id)
+        if (fixedPlan || !onlyEmpty || !id)
             return true;
         if (!fixedGear)
             return false;
@@ -6016,6 +6064,96 @@ uint32 PlayerbotFactory::FillGems(Player* bot, bool onlyEmpty, bool replanMeta)
 
     if (ordinarySlots.empty() && !needsMeta)
         return 0;
+
+    auto applyPlan = [&](GemPlan const& planned, auto const& chooseFallback) -> uint32
+    {
+        uint32 insertedGems = 0;
+        uint32 repairedBonuses = 0;
+        bool refreshMetaEffects = false;
+
+        auto fillItem = [&](uint8 slot, bool meta)
+        {
+            Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+            if (!item || item->IsBroken())
+                return;
+
+            ItemPrototype const* proto = item->GetProto();
+            bool changed = false;
+            for (uint8 i = 0; i < MAX_GEM_SOCKETS; ++i)
+            {
+                uint32 const socketColor = proto->Socket[i].Color;
+                if (!socketColor || bool(socketColor & SOCKET_COLOR_META) != meta)
+                    continue;
+
+                EnchantmentSlot const enchantSlot = EnchantmentSlot(SOCK_ENCHANTMENT_SLOT + i);
+                auto const selected = planned.find({slot, i});
+                uint32 bestEnchant = 0;
+                if (selected != planned.end())
+                    bestEnchant = selected->second;
+                else
+                    bestEnchant = chooseFallback(item, slot, i, meta);
+
+                if (!bestEnchant)
+                    continue;
+
+                if (gemLog)
+                    sLog.outString("[GEM] %s cls %u spec %u slot %u socket %u -> enchant %u",
+                        bot->GetName(), cls, specId, slot, socketColor, bestEnchant);
+
+                if (item->GetEnchantmentId(enchantSlot) == bestEnchant)
+                    continue;                                   // 已经插对，不重复写库
+
+                // The socket packet handler also removes conditional effects before changing the color counts.
+                if (!refreshMetaEffects)
+                {
+                    bot->ToggleMetaGemsActive(EQUIPMENT_SLOT_END, false);
+                    refreshMetaEffects = true;
+                }
+
+                changed = true;
+                insertedGems++;
+                SpellItemEnchantmentEntry const* previous = sSpellItemEnchantmentStore.LookupEntry(item->GetEnchantmentId(enchantSlot));
+                SpellItemEnchantmentEntry const* next = sSpellItemEnchantmentStore.LookupEntry(bestEnchant);
+                if (!previous || !previous->EnchantmentCondition)
+                    bot->ApplyEnchantment(item, enchantSlot, false);
+                item->SetEnchantment(enchantSlot, bestEnchant, 0, 0, bot->GetObjectGuid());
+                if (!next || !next->EnchantmentCondition)
+                    bot->ApplyEnchantment(item, enchantSlot, true);
+            }
+
+            // Repair the actual bonus enchant even when the gem colors were already right.
+            bool const socketBonusAfter = item->GemsFitSockets();
+            uint32 const bonus = socketBonusAfter ? proto->socketBonus : 0;
+            if (item->GetEnchantmentId(BONUS_ENCHANTMENT_SLOT) != bonus)
+            {
+                bot->ApplyEnchantment(item, BONUS_ENCHANTMENT_SLOT, false);
+                item->SetEnchantment(BONUS_ENCHANTMENT_SLOT, bonus, 0, 0, bot->GetObjectGuid());
+                bot->ApplyEnchantment(item, BONUS_ENCHANTMENT_SLOT, true);
+                ++repairedBonuses;
+                changed = true;
+            }
+            if (changed) item->SetState(ITEM_CHANGED, bot);
+        };
+
+        if (!planned.empty())
+            for (auto const& socket : planned)
+                ordinarySlots.push_back(socket.first.first);
+        std::sort(ordinarySlots.begin(), ordinarySlots.end());
+        ordinarySlots.erase(std::unique(ordinarySlots.begin(), ordinarySlots.end()), ordinarySlots.end());
+        for (uint8 slot : ordinarySlots)
+            fillItem(slot, false);
+        for (uint8 slot : metaSlots)
+            fillItem(slot, true);
+        if (refreshMetaEffects)
+            bot->ToggleMetaGemsActive(EQUIPMENT_SLOT_END, true);
+
+        if (insertedGems)
+            sLog.outError("[GEMS] %s 更新 %u 颗宝石（补插模式=%u）", bot->GetName(), insertedGems, onlyEmpty ? 1 : 0);
+
+        return insertedGems + repairedBonuses;
+    };
+    if (fixedPlan)
+        return applyPlan(*fixedPlan, [](Item*, uint8, uint8, bool) -> uint32 { return 0; });
 
     // 宝石候选表（物品id / 附魔id / 颜色掩码 / 物品等级），只建一次
     struct GemCandidate { uint32 itemId; uint32 enchantId; uint32 color; uint32 itemLevel; uint32 condition; bool protectionPaladin; };
@@ -6268,92 +6406,12 @@ uint32 PlayerbotFactory::FillGems(Player* bot, bool onlyEmpty, bool replanMeta)
             planned[{ordinarySockets[i].slot, ordinarySockets[i].index}] = plan[i];
     }
 
-    uint32 insertedGems = 0;
-    bool refreshMetaEffects = false;
-
-    auto fillItem = [&](uint8 slot, bool meta)
+    return applyPlan(planned, [&](Item* item, uint8 slot, uint8 index, bool meta) -> uint32
     {
-        Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
-        if (!item || item->IsBroken())
-            return;
-
-        ItemPrototype const* proto = item->GetProto();
-        bool const socketBonusBefore = item->GemsFitSockets();
-        bool changed = false;
-        for (uint8 i = 0; i < MAX_GEM_SOCKETS; ++i)
-        {
-            uint32 const socketColor = proto->Socket[i].Color;
-            if (!socketColor || bool(socketColor & SOCKET_COLOR_META) != meta)
-                continue;
-
-            EnchantmentSlot const enchantSlot = EnchantmentSlot(SOCK_ENCHANTMENT_SLOT + i);
-            auto const selected = planned.find({slot, i});
-            uint32 bestEnchant = 0;
-            if (selected != planned.end())
-                bestEnchant = selected->second;
-            else if (needsGem(item, i, meta))
-                if (GemCandidate const* gem = chooseGem(item, slot, i, meta, nullptr))
-                    bestEnchant = gem->enchantId;
-
-            if (!bestEnchant)
-                continue;
-
-            if (gemLog)
-                sLog.outString("[GEM] %s cls %u spec %u slot %u socket %u -> enchant %u",
-                    bot->GetName(), cls, specId, slot, socketColor, bestEnchant);
-
-            if (item->GetEnchantmentId(enchantSlot) == bestEnchant)
-                continue;                                   // 已经插对，不重复写库
-
-            // The socket packet handler also removes conditional effects before changing the color counts.
-            if (!refreshMetaEffects)
-            {
-                bot->ToggleMetaGemsActive(EQUIPMENT_SLOT_END, false);
-                refreshMetaEffects = true;
-            }
-
-            changed = true;
-            insertedGems++;
-            SpellItemEnchantmentEntry const* previous = sSpellItemEnchantmentStore.LookupEntry(item->GetEnchantmentId(enchantSlot));
-            SpellItemEnchantmentEntry const* next = sSpellItemEnchantmentStore.LookupEntry(bestEnchant);
-            if (!previous || !previous->EnchantmentCondition)
-                bot->ApplyEnchantment(item, enchantSlot, false);
-            item->SetEnchantment(enchantSlot, bestEnchant, 0, 0, bot->GetObjectGuid());
-            if (!next || !next->EnchantmentCondition)
-                bot->ApplyEnchantment(item, enchantSlot, true);
-        }
-
-        if (!changed)
-            return;
-
-        item->SetState(ITEM_CHANGED, bot);
-
-        // 插槽奖励：颜色是否凑齐发生变化 ⇒ 写 BONUS_ENCHANTMENT_SLOT 并(去)应用（等于 core 的 socket 处理）
-        bool const socketBonusAfter = item->GemsFitSockets();
-        if (socketBonusBefore != socketBonusAfter)
-        {
-            bot->ApplyEnchantment(item, BONUS_ENCHANTMENT_SLOT, false);
-            item->SetEnchantment(BONUS_ENCHANTMENT_SLOT, socketBonusAfter ? proto->socketBonus : 0, 0, 0, bot->GetObjectGuid());
-            bot->ApplyEnchantment(item, BONUS_ENCHANTMENT_SLOT, true);
-        }
-    };
-
-    if (!planned.empty())
-        for (Socket const& socket : ordinarySockets)
-            ordinarySlots.push_back(socket.slot);
-    std::sort(ordinarySlots.begin(), ordinarySlots.end());
-    ordinarySlots.erase(std::unique(ordinarySlots.begin(), ordinarySlots.end()), ordinarySlots.end());
-    for (uint8 slot : ordinarySlots)
-        fillItem(slot, false);
-    for (uint8 slot : metaSlots)
-        fillItem(slot, true);
-    if (refreshMetaEffects)
-        bot->ToggleMetaGemsActive(EQUIPMENT_SLOT_END, true);
-
-    if (insertedGems)
-        sLog.outError("[GEMS] %s 更新 %u 颗宝石（补插模式=%u）", bot->GetName(), insertedGems, onlyEmpty ? 1 : 0);
-
-    return insertedGems;
+        if (!needsGem(item, index, meta)) return 0;
+        GemCandidate const* gem = chooseGem(item, slot, index, meta, nullptr);
+        return gem ? gem->enchantId : 0;
+    });
 }
 
 // 装备创建链（PlayerbotFactory::EquipGear → InitEquipment(false,false) → InitGems）用的入口：

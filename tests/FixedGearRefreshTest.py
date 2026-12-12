@@ -25,6 +25,7 @@ def main():
         'negative_repeat_gems': code.replace('if(previous!=fixedGearRefresh.end() && previous->second==stamp)', 'if(false)'),
         'negative_gem_change': code.replace('stamp[offset+2+i]=gem;', 'stamp[offset+2+i]=0;'),
         'negative_phase_change': code.replace('stamp[1]=loadout;', 'stamp[1]=0;'),
+        'negative_gem_plan_change': code.replace('stamp[3]^=gemRevision;', 'stamp[3]^=0;'),
     }
     out = args.output_dir or Path(tempfile.mkdtemp(prefix='fixed-gear-refresh-'))
     out.mkdir(parents=True, exist_ok=True)
