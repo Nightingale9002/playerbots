@@ -45,7 +45,8 @@ struct Player {
 struct PlayerbotFactory {static void InitPortalSpells(Player*);};
 @LEARNING@
 enum {MECHANIC_POLYMORPH=1,MECHANIC_SAPPED,MECHANIC_SLEEP,MECHANIC_FREEZE,
- MECHANIC_BANISH,MECHANIC_SHACKLE,MECHANIC_FEAR};
+ MECHANIC_BANISH,MECHANIC_SHACKLE,MECHANIC_FEAR,MECHANIC_STUN,MECHANIC_KNOCKOUT,
+ MECHANIC_DISORIENTED,MECHANIC_HORROR,MECHANIC_TURN};
 enum {SPELL_AURA_MOD_STUN=1,SPELL_AURA_MOD_FEAR,SPELL_AURA_MOD_CONFUSE,
  SPELL_AURA_MOD_CHARM,SPELL_AURA_MOD_POSSESS,SPELL_AURA_MOD_ROOT};
 using SpellEffectIndex=uint32;
@@ -86,11 +87,16 @@ int main(){
  SpellEntry stun;stun.EffectApplyAuraName[0]=SPELL_AURA_MOD_STUN;
  check(!IsTankSeparationControl(&stun),"ordinary stun does not separate");
  stun.AuraInterruptFlags=AURA_INTERRUPT_FLAG_DAMAGE;
- check(IsTankSeparationControl(&stun),"damage-breakable incapacitation retains separation");
- Aura controlled{&stun},frightened{&fear},banished{&banish};Unit target;
+ check(!IsTankSeparationControl(&stun),"damage-breakable stun does not move the held pack");
+ SpellEntry sheep;sheep.mechanicMask=1u<<(MECHANIC_POLYMORPH-1);
+ SpellEntry freeze;freeze.mechanicMask=1u<<(MECHANIC_FREEZE-1);freeze.EffectApplyAuraName[0]=SPELL_AURA_MOD_STUN;
+ check(IsTankSeparationControl(&freeze),"freezing trap keeps stationary separation despite stun aura");
+ SpellEntry shackle;shackle.mechanicMask=1u<<(MECHANIC_SHACKLE-1);shackle.EffectApplyAuraName[0]=SPELL_AURA_MOD_STUN;
+ check(IsTankSeparationControl(&shackle),"shackle keeps stationary separation despite stun aura");
+ Aura controlled{&sheep},frightened{&fear},banished{&banish};Unit target;
  target.auras={{1,&frightened},{2,&banished}};
  check(!HasTankSeparationControl(&target),"fear and banish together still do not separate");
- target.auras[3]=&controlled;check(HasTankSeparationControl(&target),"independent breakable aura still needs clearance");
+ target.auras[3]=&controlled;check(HasTankSeparationControl(&target),"stationary polymorph still needs clearance");
  controlled.duration=0;check(!HasTankSeparationControl(&target),"expired aura releases clearance");
  controlled.duration=10000;controlled.deleted=true;
  check(!HasTankSeparationControl(&target),"deleted aura releases clearance");

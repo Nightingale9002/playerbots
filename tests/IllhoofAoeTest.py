@@ -159,7 +159,7 @@ def generate(module, source, policy):
 
     layers = layer_geometry_stub + '\n'.join(take(source, fsm, marker) + (';' if 'enum class' in marker else '') for marker in [
         '    static bool TryEncounterAddAoe(', '    static bool TryRotationAoe(', '    static bool SpecHasMultiDot(', '    static bool TryMultiDotLayer(',
-        '    static bool PrioritySingleFocus(',
+        '    static Unit* PrioritySingleTarget(',
         '    static int SlowCoverage(', '    static uint32 RankOneSpellId(',
         '    static bool TryUtilitySlow(',
         '    static bool TryThreatAllowedAoe(',

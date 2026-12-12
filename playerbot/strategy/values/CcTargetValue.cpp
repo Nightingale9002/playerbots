@@ -49,6 +49,8 @@ public:
         bool const marked = AI_VALUE(ObjectGuid,"rti cc target") == creature->GetObjectGuid()
             || PossibleAttackTargetsValue::IsCcMarked(creature, bot);
         int32 const priority = PossibleAttackTargetsValue::PriorityRankOf(creature);
+        // [2026-12-12 站长口径] `cc` 位只禁长控；击晕/定身仍可作为控制手段。
+        bool const ignoresControl = targetpolicy::IgnoresControl(PossibleAttackTargetsValue::IgnoreModeOf(creature));
         bool allowsPeriodicDamage = spell == "fear" || spell == "banish";
         if (spells.empty())
         {
@@ -63,6 +65,8 @@ public:
                 SpellEntry const* info = sServerFacade.LookupSpellInfo(id);
                 if (!info || !Spell::CheckTargetCreatureType(creature, info)
                     || creature->IsImmuneToSpell(info, false, EFFECT_MASK_ALL, bot))
+                    continue;
+                if (ignoresControl && partycontrol::IsLongControl(info))
                     continue;
                 std::string const name = ControlSpellName(info);
                 bool const allowsDamage = name == "fear" || name == "banish";

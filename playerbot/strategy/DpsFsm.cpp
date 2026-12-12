@@ -1720,6 +1720,21 @@ namespace
         return control;
     }
 
+    // [2026-12-12 站长口径] 转火只打断**敌对输出**读条；正在读的控制/治疗/增益让它读完。
+    //   实测问题：控制读一半被抢占打断改成输出，输出又没落到 prio5，等于两头空。
+    static void InterruptForRetarget(Unit* u)
+    {
+        if (!u) return;
+        for (CurrentSpellTypes type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+        {
+            Spell* cast = u->GetCurrentSpell(type);
+            if (!cast || !cast->m_spellInfo) continue;
+            if (IsNonDamagingControl(cast->m_spellInfo) || IsPositiveSpell(cast->m_spellInfo)) continue;
+            u->InterruptSpell(type, false);
+        }
+        u->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+    }
+
     static bool AdmittedAreaCast(Player* bot, Spell* cast, Unit* target)
     {
         if (!cast || !AttackAction::IsDamageArea(cast->m_spellInfo)) return false;
@@ -22868,11 +22883,9 @@ namespace ai
         if (previous!=pick)
         {
             if (AttackAction::WaitingForTankThreat(ai,bot,pick)) return true;
-            // Preserve friendly support casts; only an offensive cast needs cancellation.
-            bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
-            for (CurrentSpellTypes type : {CURRENT_GENERIC_SPELL,CURRENT_CHANNELED_SPELL})
-                if (Spell* cast=bot->GetCurrentSpell(type))
-                    if (cast->m_spellInfo && !IsPositiveSpell(cast->m_spellInfo)) bot->InterruptSpell(type,false);
+            // Preserve friendly support and control casts; only offensive damage
+            // casts may be replaced by the encounter focus switch.
+            InterruptForRetarget(bot);
             auto const movement=bot->GetMotionMaster()->GetCurrentMovementGeneratorType();
             if (movement==CHASE_MOTION_TYPE || movement==FOLLOW_MOTION_TYPE)
             { bot->GetMotionMaster()->Clear(false); ai->StopMoving(); }
@@ -23247,7 +23260,7 @@ namespace ai
     }
 
     static Unit* SelectSingleDamageTarget(PlayerbotAI* ai, BotMem* m, bool encounterFocus,
-        std::vector<Unit*> const* refused = nullptr)
+        std::vector<Unit*> const* refused = nullptr, Unit* required = nullptr)
     {
         Player* bot = ai->GetBot();
         auto const admitted = [&](Unit* target)
@@ -23257,6 +23270,9 @@ namespace ai
                 && bot->CanAttack(target) && PossibleAttackTargetsValue::AllowsDamageTarget(target, bot)
                 && !AttackAction::WaitingForTankThreat(ai, bot, target);
         };
+        // An explicit skull/prio5 focus owns this cast even when the encounter
+        // planner holds its own focus target.
+        if (required) return admitted(required) ? required : nullptr;
         if (encountergroup::Active(bot))
         {
             Unit* target = encountergroup::Focus(bot);
@@ -23278,12 +23294,13 @@ namespace ai
         return strategy.GetResult();
     }
 
-    static bool SelectSingleDamageLayer(PlayerbotAI* ai, BotMem* m, bool encounterFocus)
+    static bool SelectSingleDamageLayer(PlayerbotAI* ai, BotMem* m, bool encounterFocus,
+        Unit* required = nullptr)
     {
         Player* bot = ai->GetBot();
         std::vector<Unit*> refused;
         Unit* previous = bot->GetVictim();
-        while (Unit* target = SelectSingleDamageTarget(ai, m, encounterFocus, &refused))
+        while (Unit* target = SelectSingleDamageTarget(ai, m, encounterFocus, &refused, required))
         {
             // Suspension preserves the victim. Once the single-target layer admits
             // it again, restore melee swings without bypassing the threat gate.
@@ -23451,7 +23468,7 @@ namespace ai
             && WorldTimer::getMSTimeDiff(m->lastPreemptAt, preemptNow) < 2000;
         if (victim && !repeatPreempt)
         {
-            bot->InterruptNonMeleeSpells(false);
+            InterruptForRetarget(bot);
             bot->clearUnitState(UNIT_STAT_FOLLOW | UNIT_STAT_CHASE);
             ai->StopMoving();
         }
@@ -25097,15 +25114,31 @@ namespace ai
     }
 
     // [2026-12-10 站长口径] **骷髅 / prio5 单目标优先于 AoE**：点名目标在挂就先单点它。
-    static bool PrioritySingleFocus(PlayerbotAI* ai, BotMem* m)
+    // [2026-12-12 站长口径] 群战（遭遇焦点/集火分支）同样要点杀 prio5：
+    //   遭遇焦点会把 `m->priorityFocus` 清掉，所以 `rescan` 时直接在已接战列表里重找。
+    static Unit* PrioritySingleTarget(PlayerbotAI* ai, BotMem* m, bool rescan = false)
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
-        if (!bot) return false;
-        if (Unit* focused = ai->GetUnit(m->priorityFocus))
-            if (focused->IsAlive() && focused->IsInWorld() && focused->IsInMap(bot)
-                && bot->CanAttack(focused)) return true;
+        if (!bot || !m || !bot->IsInWorld()) return nullptr;
+        Unit* focused = ai->GetUnit(m->priorityFocus);
+        if (focused && focused->IsAlive() && focused->IsInWorld() && focused->IsInMap(bot)
+            && bot->CanAttack(focused) && PossibleAttackTargetsValue::IsOrderedFocus(focused, bot))
+            return focused;
         Unit* victim = bot->GetVictim();
-        return victim && victim->IsAlive() && PossibleAttackTargetsValue::IsOrderedFocus(victim, bot);
+        if (victim && victim->IsAlive() && PossibleAttackTargetsValue::IsOrderedFocus(victim, bot))
+            return victim;
+        if (!rescan) return nullptr;
+        Unit* best = nullptr;
+        for (ObjectGuid const& guid : ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>("attackers")->Get())
+        {
+            Unit* u = ai->GetUnit(guid);
+            if (!u || u == victim || !u->IsAlive() || !u->IsInWorld() || !u->IsInMap(bot)
+                || !bot->CanAttack(u) || !PossibleAttackTargetsValue::IsOrderedFocus(u, bot)
+                || !PossibleAttackTargetsValue::AllowsDamageTarget(u, bot)
+                || AttackAction::WaitingForTankThreat(ai, bot, u)) continue;
+            if (!best || PossibleAttackTargetsValue::CompareFocusPriority(u, best, bot) > 0) best = u;
+        }
+        return best;
     }
 
     static DamageLayerResult TryDamageLayers(PlayerbotAI* ai, BotMem* m, bool encounterFocus)
@@ -25116,6 +25149,11 @@ namespace ai
         m->scanCacheValid = false;
         if (encounterFocus)
         {
+            // [2026-12-12 站长口径] 群战/遭遇焦点也必须先点杀骷髅/prio5：
+            //   焦点分支以前直接进 AoE，点名目标只能被 AoE 顺带蹭到。
+            if (Unit* priority = PrioritySingleTarget(ai, m, true))
+                return SelectSingleDamageLayer(ai, m, false, priority)
+                    ? DamageLayerResult::Single : DamageLayerResult::NoTarget;
             // The boss planner has already chosen its target and control duties.
             // Illhoof uses ordinary pack selection until chains need focused damage.
             // Other encounters keep their explicit add-cleave policy.
@@ -25143,8 +25181,8 @@ namespace ai
         if (!m->controlLayerRan && TickControlLayer(ai, m))
             return DamageLayerResult::Acted;
         // [2026-12-10 站长口径] 骷髅 / prio5 单目标 > AoE：点名目标在场时先单点，不铺 AoE。
-        if (PrioritySingleFocus(ai, m))
-            return SelectSingleDamageLayer(ai, m, true)
+        if (Unit* priority = PrioritySingleTarget(ai, m))
+            return SelectSingleDamageLayer(ai, m, false, priority)
                 ? DamageLayerResult::Single : DamageLayerResult::NoTarget;
         // AoE → 多目标 → 单目标：前一层不满足就落到下一层，保证输出最大化。
         if (TryThreatAllowedAoe(ai, m)) return DamageLayerResult::Acted;

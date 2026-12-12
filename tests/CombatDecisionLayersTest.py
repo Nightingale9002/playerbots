@@ -535,7 +535,7 @@ def main():
 
     layers = layer_geometry_stub + '\n'.join(take(fsm_path, marker) + (';' if 'enum class' in marker else '') for marker in [
         '    static bool TryRotationAoe(', '    static bool SpecHasMultiDot(', '    static bool TryMultiDotLayer(',
-        '    static bool PrioritySingleFocus(',
+        '    static Unit* PrioritySingleTarget(',
         '    static int SlowCoverage(', '    static uint32 RankOneSpellId(',
         '    static bool TryUtilitySlow(',
         '    static bool TryThreatAllowedAoe(',
@@ -577,6 +577,19 @@ def main():
     # [2026-12-11 站长口径] 控制优先于 add 集火：add 焦点落地前必须给控制层一次机会 ——
     #   `m->encounterFocus` 一置位，`TryDamageLayers(true)` 就整支跳过控制层（埃兰水元素放逐靠这条才生效）。
     assert tick.index('TickControlLayer(ai, m)) return true;') < tick.index('(void)TryEncounterAddFocus(ai, m);')
+    # [2026-12-12 站长口径] 群战/遭遇焦点也要先点杀骷髅/prio5；转火不得掐断控制读条。
+    priority = take(fsm_path, '    static Unit* PrioritySingleTarget(')
+    assert 'm->priorityFocus' in priority and '"attackers"' in priority
+    layers_body = take(fsm_path, '    static DamageLayerResult TryDamageLayers(')
+    encounter = block(layers_body, '        if (encounterFocus)')
+    assert 'PrioritySingleTarget(ai, m, true)' in encounter
+    assert layers_body.index('PrioritySingleTarget(ai, m, true)') < layers_body.index('TryThreatAllowedAoe(ai, m)')
+    assert layers_body.index('TickControlLayer(ai, m)') < layers_body.rindex('PrioritySingleTarget(ai, m))')
+    assert 'SelectSingleDamageLayer(ai, m, false, priority)' in layers_body
+    retarget = take(fsm_path, '    static void InterruptForRetarget(')
+    assert 'IsNonDamagingControl' in retarget and 'InterruptNonMeleeSpells' not in retarget
+    preempt = take(fsm_path, '    static bool TryPriorityPreempt(')
+    assert 'InterruptForRetarget(bot);' in preempt and 'InterruptNonMeleeSpells(false)' not in preempt
     fixture = FIXTURE.replace('// ACTUAL_DOT_PROFILES', take('playerbot/strategy/DpsProfiles.h',
                             '            inline DotProfile const* DotProfileOf('))
     generated = fixture.replace('// ACTUAL_RANKING', ranking).replace('// ACTUAL_CASTS_AND_GUARDS', casts).replace('// ACTUAL_LAYERS', layers)
@@ -593,7 +606,7 @@ def main():
     (output / 'result.log').write_text(result.stdout + result.stderr, encoding='utf-8')
     print(result.stdout + result.stderr, end='')
     result.check_returncode()
-    print('PASS 13 source-wiring checks: snapshot/dispatch/NoTarget boundaries, original Boss control movement, Boss priority, forced-focus fallback exclusion, control before add focus')
+    print('PASS 20 source-wiring checks: snapshot/dispatch/NoTarget boundaries, boss control/priority, forced-focus fallback exclusion, control before add focus, group-fight prio5 single, control-safe retarget')
 
 
 if __name__ == '__main__':

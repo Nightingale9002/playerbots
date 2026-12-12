@@ -155,7 +155,7 @@ namespace ai { namespace targetadmission {
             if (mask & (1 << i))
             {
                 if (targetpolicy::IgnoresControl(ignore)
-                    && partycontrol::IsCrowdControlEffect(spell, SpellEffectIndex(i))) return false;
+                    && partycontrol::IsLongControlEffect(spell, SpellEffectIndex(i))) return false;
                 if (targetpolicy::IgnoresDecur(ignore)
                     && (spell->Effect[i] == SPELL_EFFECT_DISPEL
                         || spell->Effect[i] == SPELL_EFFECT_STEAL_BENEFICIAL_BUFF)) return false;
@@ -184,7 +184,7 @@ namespace ai { namespace targetadmission {
         bool control = false;
         for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
             if (mask & (1 << i))
-                control |= partycontrol::IsCrowdControlEffect(spell, SpellEffectIndex(i));
+                control |= partycontrol::IsLongControlEffect(spell, SpellEffectIndex(i));
         if (!control) return true;
         // Only breakable long control separates a target from the damage pack.
         // A star or an explicit encounter assignment may authorize prio 0;

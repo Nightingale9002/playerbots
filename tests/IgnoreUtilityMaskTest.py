@@ -78,7 +78,8 @@ struct Unit;struct Player;struct PlayerbotAI;
 struct SpellEntry {uint32 Id=1,Dispel=DISPEL_MAGIC,Mechanic=0,AuraInterruptFlags=0;
  uint32 Effect[3]{},EffectMechanic[3]{},EffectApplyAuraName[3]{},EffectChainTarget[3]{},EffectImplicitTargetA[3]{};
  char const* SpellName[1]{};bool positive=false,positiveAura=false,area=false,requireTarget=true;};
-struct Aura {SpellEntry const* info;int effect=0,duration=10000;
+using ObjectGuid = uint32;
+struct Aura {ObjectGuid GetCasterGuid() const {return 0;}SpellEntry const* info;int effect=0,duration=10000;
  SpellEntry const* GetSpellProto()const{return info;}int GetEffIndex()const{return effect;}
  int GetAuraDuration()const{return duration;}};
 struct Spell {SpellEntry const* m_spellInfo;uint32 remaining=300;int state=SPELL_STATE_CASTING;
@@ -177,7 +178,7 @@ namespace janalai {bool AllowsTarget(Player*,Unit*){return true;}bool IsHatcher(
 namespace kargath {bool AllowsTarget(Player*,Unit*){return true;}}
 namespace bosshealing {bool Allows(Player*,Unit*,Unit*,SpellEntry const*,uint8){return true;}}
 // The fixture has no NPC-specific friendly dispel exclusion auras.
-namespace dispelpolicy {bool AllowsCast(Player*,SpellEntry const*,Unit*){return true;}
+namespace dispelpolicy {bool Ignored(SpellEntry const*, ObjectGuid){return false;}bool AllowsCast(Player*,SpellEntry const*,Unit*){return true;}
  bool AllowsMask(Player*,Unit*,uint32){return true;}}
 namespace wizardofoz {bool assigned=false;bool AssignedFear(Player*,Unit*,SpellEntry const*,Unit*){return assigned;}bool ReservedLion(Player*,Unit*){return false;}}
 namespace operalovers {bool AllowsDamage(Player*,Unit*){return true;}}
@@ -188,10 +189,11 @@ namespace bossburst {bool LongBurstAllowed(Player*,SpellEntry const*,bool){retur
  int ForEncounter(Player*){return 0;}bool Allows(int,bool){return true;}}
 namespace spread {struct Rule{uint32 mapId,entry,spell,remainingMs;};std::vector<Rule> timing;
  Rule const* InterruptTimingRules(size_t& count){count=timing.size();return timing.data();}}
+namespace maulgarcontrol {bool AssignedControl(Player*,Unit*,SpellEntry const*,Unit*){return false;}}
 namespace maulgaropening {bool reserved=false;bool Reserved(Player*,Unit*,SpellEntry const*,Unit*){return reserved;}
  bool Salvation(SpellEntry const*){return false;}bool AllowsSpell(Player*,Unit*,SpellEntry const*,Unit*){return true;}
  bool AllowsAttack(Player*,Unit*,Unit*){return true;}}
-namespace encountergroup {bool Active(Player*){return false;}bool PlannedTank(Player*,Player*){return false;}
+namespace encountergroup {bool IsAssignedTank(Player*,Unit*){return false;}bool Active(Player*){return false;}bool PlannedTank(Player*,Player*){return false;}
  bool HasAssignedOwner(Player*,Unit*){return false;}Player* Owner(Player*,Unit*){return nullptr;}
  bool AllowsHealing(Player*,Unit*){return true;}bool AllowsTarget(Player*,Unit*){return true;}}
 namespace maulgartarget {bool Allows(uint32,uint32,bool,bool){return true;}}
@@ -217,7 +219,7 @@ void check(bool okay,char const* name){++checks;if(!okay){++failures;std::cerr<<
     parts += ['namespace ai::partycontrol {']
     parts += [take('playerbot/PartyControl.h', marker) for marker in [
         '    inline bool IsBreakableIncapacitation(', '    inline bool IsLongControl(',
-        '    inline bool IsCrowdControlEffect(']]
+        '    inline bool IsLongControlEffect(']]
     parts += ['}', 'namespace encountertactics {']
     parts += [take('playerbot/EncounterTactics.h', marker) for marker in [
         '    inline bool InterruptWindowOpen(', '    inline bool InterruptAllowed(']]
@@ -302,42 +304,42 @@ int main(){
  {
   unsigned const cc=unsigned(targetpolicy::IgnoreMode::Control);
   check(cc==256,"control bit has verified ninth-bit identity");
-  uint32 const hardAuras[]={SPELL_AURA_MOD_ROOT,SPELL_AURA_MOD_STUN,SPELL_AURA_MOD_CONFUSE,
+  uint32 const hardAuras[]={SPELL_AURA_MOD_CONFUSE,
    SPELL_AURA_MOD_FEAR,SPELL_AURA_MOD_CHARM,SPELL_AURA_MOD_POSSESS};
   uint32 const auraEffects[]={SPELL_EFFECT_APPLY_AURA,SPELL_EFFECT_PERSISTENT_AREA_AURA,
    SPELL_EFFECT_APPLY_AREA_AURA_PARTY,SPELL_EFFECT_APPLY_AREA_AURA_PET,
    SPELL_EFFECT_APPLY_AREA_AURA_FRIEND,SPELL_EFFECT_APPLY_AREA_AURA_ENEMY,SPELL_EFFECT_APPLY_AREA_AURA_OWNER};
-  check(!partycontrol::IsCrowdControlEffect(nullptr,0),"null prototype never fabricates control");
+  check(!partycontrol::IsLongControlEffect(nullptr,0),"null prototype never fabricates control");
   for(uint32 aura:hardAuras)for(uint32 effect:auraEffects)for(int slot=0;slot<MAX_EFFECT_INDEX;++slot){
    SpellEntry control;for(auto& e:control.Effect)e=SPELL_EFFECT_SCHOOL_DAMAGE;
    control.Effect[slot]=effect;control.EffectApplyAuraName[slot]=aura;
-   mode(0);check(admit(control),"unmarked native hard-control effect stays available");
-   mode(cc);check(partycontrol::IsCrowdControlEffect(&control,slot),"all native aura-apply kinds classify hard control");
+   mode(0);check(admit(control),"unmarked native long-control effect stays available");
+   mode(cc);check(partycontrol::IsLongControlEffect(&control,slot),"all native aura-apply kinds classify long control");
    for(uint8 mask=0;mask<=7;++mask)
     check(admit(control,&target,mask)==!(mask&(1<<slot)),"cc restriction follows only the actually resolved effect mask");
    check(admit(control,&friendUnit),"friendly rescue/control is not blocked by hostile cc policy");
    check(!admit(control,&target,7,true,&pet)&&!admit(control,&target,7,false,&pet,&friendUnit),"pet primary and native secondary obey cc policy");
    control.Effect[slot]=SPELL_EFFECT_SCHOOL_DAMAGE;
-   check(!partycontrol::IsCrowdControlEffect(&control,slot)&&admit(control),"stale aura name on a damage effect cannot ban damage");
+   check(!partycontrol::IsLongControlEffect(&control,slot)&&admit(control),"stale aura name on a damage effect cannot ban damage");
   }
   for(uint32 mechanic:{MECHANIC_POLYMORPH,MECHANIC_SAPPED,MECHANIC_SLEEP,MECHANIC_FREEZE,MECHANIC_BANISH,MECHANIC_SHACKLE}){
    for(int slot=0;slot<MAX_EFFECT_INDEX;++slot){
     SpellEntry control;control.Effect[slot]=SPELL_EFFECT_APPLY_AURA;control.Mechanic=mechanic;
-    mode(cc);check(partycontrol::IsCrowdControlEffect(&control,slot)&&!admit(control,&target,uint8(1<<slot)),"native main long-control mechanic rejects aura application");
+    mode(cc);check(partycontrol::IsLongControlEffect(&control,slot)&&!admit(control,&target,uint8(1<<slot)),"native main long-control mechanic rejects aura application");
     control.Mechanic=0;control.EffectMechanic[slot]=mechanic;
-    check(partycontrol::IsCrowdControlEffect(&control,slot)&&!admit(control,&target,uint8(1<<slot)),"native effect long-control mechanic rejects its own effect");
+    check(partycontrol::IsLongControlEffect(&control,slot)&&!admit(control,&target,uint8(1<<slot)),"native effect long-control mechanic rejects its own effect");
     int const other=(slot+1)%MAX_EFFECT_INDEX;
     control.Effect[other]=SPELL_EFFECT_APPLY_AURA;control.EffectApplyAuraName[other]=SPELL_AURA_MOD_DECREASE_SPEED;
-    check(!partycontrol::IsCrowdControlEffect(&control,other)&&admit(control,&target,uint8(1<<other)),"unselected other-slot mechanic cannot turn a slow into control");
+    check(!partycontrol::IsLongControlEffect(&control,other)&&admit(control,&target,uint8(1<<other)),"unselected other-slot mechanic cannot turn a slow into control");
     control.Effect[slot]=SPELL_EFFECT_SCHOOL_DAMAGE;
-    check(!partycontrol::IsCrowdControlEffect(&control,slot)&&admit(control,&target,uint8(1<<slot)),"mechanic metadata on non-aura damage does not manufacture cc");
+    check(!partycontrol::IsLongControlEffect(&control,slot)&&admit(control,&target,uint8(1<<slot)),"mechanic metadata on non-aura damage does not manufacture cc");
    }
   }
   mode(cc);
   for(uint32 aura:{SPELL_AURA_MOD_DECREASE_SPEED,SPELL_AURA_PERIODIC_DAMAGE,SPELL_AURA_MOD_TAUNT,
-   SPELL_AURA_MOD_SILENCE,SPELL_AURA_MOD_PACIFY_SILENCE}){
+   SPELL_AURA_MOD_SILENCE,SPELL_AURA_MOD_PACIFY_SILENCE,SPELL_AURA_MOD_ROOT,SPELL_AURA_MOD_STUN}){
    SpellEntry allowed;allowed.Effect[0]=SPELL_EFFECT_APPLY_AURA;allowed.EffectApplyAuraName[0]=aura;
-   check(!partycontrol::IsCrowdControlEffect(&allowed,0)&&admit(allowed),"cc alone permits slows, periodic damage, taunt and pure silence");
+   check(!partycontrol::IsLongControlEffect(&allowed,0)&&admit(allowed),"cc alone permits slows, periodic damage, taunt, pure silence, ordinary roots and stuns");
   }
   SpellEntry blizzard=damage;blizzard.area=true;blizzard.Effect[1]=SPELL_EFFECT_APPLY_AURA;
   blizzard.EffectApplyAuraName[1]=SPELL_AURA_MOD_DECREASE_SPEED;blizzard.EffectMechanic[1]=MECHANIC_SNARE;
@@ -345,8 +347,8 @@ int main(){
   SpellEntry taunt;taunt.Effect[0]=SPELL_EFFECT_ATTACK_ME;
   check(admit(damage)&&admit(kick)&&admit(dispel)&&admit(steal)&&admit(taunt),"cc alone preserves damage, pure interrupt, dispel, steal and taunt");
   check(targetadmission::AllowsAttack(&bot,&target)&&targetadmission::AllowsAttack(&pet,&target),"cc alone preserves native player and pet swings");
-  mode(320);check(admit(damage)&&admit(kick)&&!admit(root)&&!admit(dispel)&&!admit(steal),"320 composes decur64 and cc256 without blocking damage or pure interrupt");
-  mode(288);check(admit(damage)&&admit(dispel)&&!admit(root)&&!admit(kick),"interrupt32 and cc256 retain independent effects");
+  mode(320);check(admit(damage)&&admit(kick)&&admit(root)&&!admit(dispel)&&!admit(steal),"320 composes decur64 and cc256 without blocking damage or pure interrupt");
+  mode(288);check(admit(damage)&&admit(dispel)&&admit(root)&&!admit(kick),"interrupt32 and cc256 retain independent effects");
   mode(cc);check(targetpolicy::Allows(targetpolicy::IgnoreMode(cc),true)&&targetpolicy::Allows(targetpolicy::IgnoreMode(cc),false),"control flag leaves tank/DPS damage bits unchanged");
  }
  // Actual selection body examines real aura entries and the real canDispel helper.
@@ -382,9 +384,9 @@ int main(){
   for(SpellEntry* s:{&root,&stun,&polymorph}){
    ai.context.spell.value=s->Id;mode(0);
    check(targetadmission::IsManualOpening(&bot,&bot,s,&target)&&targetadmission::IsReservedOpening(&bot,&bot,s,&target)&&admit(*s),"hard-control manual opener is genuinely authorized before applying cc flag");
-   mode(256);check(!admit(*s),"manual hard-control opener cannot bypass cc");
+   mode(256);check(admit(*s)==(s!=&polymorph),"manual opener permits roots and ordinary stuns and rejects Polymorph");
    SpellEntry chain=*s;chain.EffectChainTarget[0]=3;chain.EffectImplicitTargetA[0]=TARGET_UNIT_ENEMY;
-   check(!admit(chain,&target,7,false,&bot,&target),"manual native chain secondary cannot bypass cc");
+   check(admit(chain,&target,7,false,&bot,&target)==(s!=&polymorph),"manual chain secondary follows the same long-control restriction");
   }
   PullStrategy::current=nullptr;bot.tank=false;
   PossibleAttackTargetsValue::allowControl=false;
@@ -396,7 +398,7 @@ int main(){
   }
   PossibleAttackTargetsValue::allowControl=true;
   maulgaropening::reserved=true;mode(0);check(admit(root),"reserved encounter opener genuinely passes before flag");
-  mode(256);check(!admit(root)&&!admit(root,&target,7,false,&bot,&friendUnit),"reserved encounter opener cannot bypass cc");maulgaropening::reserved=false;
+  mode(256);check(admit(root)&&admit(root,&target,7,false,&bot,&friendUnit),"reserved encounter root remains available");maulgaropening::reserved=false;
   mode(0);SpellEntry rescue=polymorph;rescue.Id=6789;rescue.Mechanic=0;rescue.EffectApplyAuraName[0]=SPELL_AURA_MOD_FEAR;
   check(admit(rescue),"engaged enemy rescue fear is admitted without cc");
   mode(256);check(!admit(rescue),"enemy rescue fear remains a forbidden control effect under cc");

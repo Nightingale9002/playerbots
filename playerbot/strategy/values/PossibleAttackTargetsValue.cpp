@@ -895,11 +895,15 @@ bool PossibleAttackTargetsValue::IsCcMarked(Unit* target, Player* bot)
 
 bool PossibleAttackTargetsValue::IsControlEligible(Unit* target, Player* bot, bool existingControl)
 {
+    (void)existingControl;
     if (!target || !bot || !target->IsAlive() || !target->IsInWorld()
         || !target->IsInMap(bot) || !bot->CanAttack(target)
         || target->GetCombatManager().IsInEvadeMode()) return false;
     auto const ignore = IgnoreModeOf(target);
-    return !targetpolicy::IgnoresAll(ignore) && (existingControl || !targetpolicy::IgnoresControl(ignore))
+    // [2026-12-12 站长口径] `cc` 位只禁**长控**，不再一刀切。
+    //   能否施放由 `TargetCastAdmission::AllowsUtility()` 按每一发的实际效果判断；
+    //   这里只保留"完全忽略/all"的总闸，避免把击晕、定身也一起从控制选人里剔掉。
+    return !targetpolicy::IgnoresAll(ignore)
         && (IsCcMarked(target, bot) || PriorityRankOf(target) == 4 || PriorityRankOf(target) == 3
             || (target->IsPlayer() && bot->IsInGroup(static_cast<Player*>(target)) && target->HasCharmer()));
 }
@@ -967,10 +971,9 @@ bool PossibleAttackTargetsValue::CanStartCrowdControl(Unit* target, Player* bot,
         || partycontrol::PendingLongControl(bot, caster ? caster : bot, target)) return false;
     Unit* kill = ControlKillTarget(bot, caster ? caster : bot);
     if (!kill || kill == target || IsSkullMarked(target, bot)) return false;
-    for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-        if (Player* member = ref->getSource())
-            if (member->IsAlive() && member->IsInWorld() && member->IsInMap(target)
-                && member->GetVictim() == target) return false;
+    // [2026-12-12 站长口径] 删除"队里任何人的 victim == 目标 ⇒ 拒绝"。
+    //   实战里星标正是要控住坦克/近战正在拉的那只；按 victim 否决会让星标永远不生效。
+    //   伤害保护仍由 ProtectStar()/ProtectBreakableCC() 在目标真正被控后接管。
     return true;
 }
 
@@ -1020,8 +1023,12 @@ namespace
     {
         if (!PossibleAttackTargetsValue::IsControlEligible(target, player) || !player->HasSpell(id)) return false;
         SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
-        return spell && Spell::CheckTargetCreatureType(target, spell)
-            && !target->IsImmuneToSpell(spell, false, EFFECT_MASK_ALL, player);
+        if (!spell || !Spell::CheckTargetCreatureType(target, spell)
+            || target->IsImmuneToSpell(spell, false, EFFECT_MASK_ALL, player)) return false;
+        // `cc` 位只禁长控：星标可以用击晕/定身补控，但变羊/闷棍类仍然不许新施加。
+        if (targetpolicy::IgnoresControl(PossibleAttackTargetsValue::IgnoreModeOf(target))
+            && partycontrol::IsLongControl(spell)) return false;
+        return true;
     }
 
     bool StarControlled(Unit* target)

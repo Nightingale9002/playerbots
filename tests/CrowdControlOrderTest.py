@@ -212,6 +212,7 @@ struct {
 struct {Player* GetPlayer(ObjectGuid){return nullptr;}}sObjectMgr;
 struct WorldTimer {static uint32 getMSTime(){return 10000;}static uint32 getMSTimeDiff(uint32 a,uint32 b){return b-a;}};
 namespace maulgartarget {bool Allows(uint32,uint32,bool,bool){return true;}}
+namespace maulgarcontrol {bool AssignedControl(Player*,Unit*,SpellEntry const*,Unit*){return false;}}
 struct RtiTargetValue {static int GetRtiIndex(std::string){return 0;}};
 struct AttackersValue {static bool IsValid(Unit* target,Player*){return target&&target->alive&&target->world;}};
 namespace encounteradds {struct Range {bool urgent=false;Unit* anchor=nullptr;};Range Inspect(Unit*){return {};}}
@@ -339,16 +340,19 @@ int main(){
         a.marked=false;
         check(PossibleAttackTargetsValue::IsControlEligible(&a,&bot)==(rank==3||rank==4),"removing star restores unmarked rank eligibility");
     }
-    // A separate control opt-out never changes rank or star and outranks both
-    // sources of authorization. In particular prio3/4 remain usable without it.
+    // [2026-12-12] The cc opt-out only forbids new long control: it no longer
+    // removes the target from control selection (stuns/roots stay usable) and
+    // the per-spell utility gate still rejects sheep.
     nearby={&kill,&a};
     for(int rank=0;rank<=5;++rank)for(bool marked:{false,true})for(unsigned mask:{256U,288U,320U,384U,511U}){
         a.rank=rank;a.marked=marked;a.ignore=int(mask);
         PossibleAttackTargetsValue::ignoreReads=0;
-        check(!PossibleAttackTargetsValue::IsControlEligible(&a,&bot),"cc opt-out beats every rank and explicit star");
+        bool const ignoresAll = (mask & 3u) == 3u;
+        check(PossibleAttackTargetsValue::IsControlEligible(&a,&bot)==(!ignoresAll&&(marked||rank==3||rank==4)),
+            "cc opt-out no longer removes eligible targets from control selection");
         check(PossibleAttackTargetsValue::ignoreReads==1,"eligible control selection resolves ignore once");
-        check(!PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot)
-            &&!NativeLongControlGate(&bot,&bot,&sheep,&a),"selection and final utility gate both reject configured control");
+        check(NativeLongControlGate(&bot,&bot,&stun,&a),"cc opt-out leaves ordinary stun available");
+        check(!NativeLongControlGate(&bot,&bot,&sheep,&a),"cc opt-out still rejects new long control");
         check(a.rank==rank&&a.marked==marked&&a.ignore==int(mask),"cc queries never rewrite priority, mark or another ignore bit");
     }
     a.marked=false;
@@ -380,8 +384,8 @@ int main(){
         check(PossibleAttackTargetsValue::ProtectStar(&a,&bot)&&PossibleAttackTargetsValue::IsCcTarget(&a,&bot)
             &&!PossibleAttackTargetsValue::AllowsDamageTarget(&a,&bot),"already rooted or stunned star retains its established protection under cc");
         check(!PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(&a,&bot),"ordinary root or stun does not gain long-control spacing from cc bit");
-        if(mask&256)check(!PossibleAttackTargetsValue::IsControlEligible(&a,&bot)
-            &&!NativeLongControlGate(&bot,&bot,rooted?&root:&stun,&a),"preserving an existing star does not authorize a fresh root or stun");
+        if(mask&256)check(PossibleAttackTargetsValue::IsControlEligible(&a,&bot)
+            &&NativeLongControlGate(&bot,&bot,rooted?&root:&stun,&a),"cc opt-out now permits fresh root or stun");
     }
     a.ignore=0;a.marked=false;a.cc=a.stunned=a.rooted=false;a.auras.clear();nearby.clear();
     // Actual selection remains 3/4-or-star. The final priority gate only adds
@@ -471,8 +475,8 @@ int main(){
     check(!PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot)&&!PossibleAttackTargetsValue::ProtectStar(&a,&bot)
         &&!NativeLongControlGate(&bot,&bot,&sheep,&a),"last remaining enemy cannot be newly controlled through star");nearby={&kill,&a};
     teammate.victim=&a;
-    check(!PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot)&&!PossibleAttackTargetsValue::ProtectStar(&a,&bot)
-        &&!NativeLongControlGate(&bot,&bot,&sheep,&a),"star cannot control a current group kill victim");teammate.victim=nullptr;
+    check(PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot)&&!PossibleAttackTargetsValue::ProtectStar(&a,&bot)
+        &&NativeLongControlGate(&bot,&bot,&sheep,&a),"star controls a marked group victim");teammate.victim=nullptr;
     a.rank=5;a.health=60;kill.health=90;
     check(ControlKillTarget(&bot,nullptr)==&a&&!PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot)
         &&!PossibleAttackTargetsValue::ProtectStar(&a,&bot)&&!NativeLongControlGate(&bot,&bot,&sheep,&a),"rank-five star does not override actual health-based kill ordering");
@@ -507,7 +511,7 @@ int main(){
     a.health=49.99f;check(!PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot),"below configured health threshold rejects new control");
     a.health=50;check(PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot),"exact threshold retains strict-less-than semantics");
     a.health=50.01f;check(PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot),"above threshold allows other legal control");a.health=100;
-    teammate.victim=&a;check(!PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot),"group member victim is never newly controlled");teammate.victim=nullptr;
+    teammate.victim=&a;check(PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot),"explicit mark may control a group member's victim");teammate.victim=nullptr;
     a.skull=true;check(!PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot),"skull target is not newly controlled");a.skull=false;
     teammate.hasCharmer=teammate.charmed=teammate.team=true;teammate.health=1;teammate.rank=0;
     check(PossibleAttackTargetsValue::CanStartCrowdControl(&teammate,&bot),"charmed group member bypasses creature health and kill queue");

@@ -76,14 +76,17 @@ namespace ai { namespace partycontrol {
         return false;
     }
 
-    // Per-effect admission keeps damage/slow effects separate from hard control.
-    inline bool IsCrowdControlEffect(SpellEntry const* spell, SpellEffectIndex effect)
+    // Per-effect admission keeps damage/slow effects separate from long control.
+    inline bool IsLongControlEffect(SpellEntry const* spell, SpellEffectIndex effect)
     {
         if (!spell || !IsAuraApplyEffect(spell, effect)) return false;
         switch (spell->EffectApplyAuraName[effect])
         {
+            case SPELL_AURA_MOD_ROOT: return false;
+            case SPELL_AURA_MOD_STUN:
+                if (spell->AuraInterruptFlags & AURA_INTERRUPT_FLAG_DAMAGE) return true;
+                break;
             case SPELL_AURA_MOD_CONFUSE: case SPELL_AURA_MOD_FEAR:
-            case SPELL_AURA_MOD_STUN: case SPELL_AURA_MOD_ROOT:
             case SPELL_AURA_MOD_CHARM: case SPELL_AURA_MOD_POSSESS: return true;
             default: break;
         }
@@ -103,14 +106,30 @@ namespace ai { namespace partycontrol {
         return false;
     }
 
+    // [2026-12-12 站长口径] 坦克只把**原地不动、伤害不会解除**的长控拉离怪群。
+    //   恐惧把怪赶走、击晕/迷乱（含被伤害打破的凿击类）会自己回到原位，都不该拖着整包怪换位。
     inline bool IsTankSeparationControl(SpellEntry const* spell)
     {
         if (!IsLongControl(spell)) return false;
         uint32 const mechanics = GetSpellMechanicMask(spell, EFFECT_MASK_ALL);
-        if (mechanics & ((1u << (MECHANIC_FEAR - 1)) | (1u << (MECHANIC_BANISH - 1)))) return false;
+        uint32 const excluded = 1u << (MECHANIC_FEAR - 1)
+            | 1u << (MECHANIC_BANISH - 1) | 1u << (MECHANIC_STUN - 1)
+            | 1u << (MECHANIC_KNOCKOUT - 1) | 1u << (MECHANIC_DISORIENTED - 1)
+            | 1u << (MECHANIC_HORROR - 1) | 1u << (MECHANIC_TURN - 1);
+        if (mechanics & excluded) return false;
         for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
-            if (IsAuraApplyEffect(spell, SpellEffectIndex(i))
-                && spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_FEAR) return false;
+            if (IsAuraApplyEffect(spell, SpellEffectIndex(i)))
+                switch (spell->EffectApplyAuraName[i])
+                {
+                    // Polymorph/Freeze/Shackle also use MOD_CONFUSE or MOD_STUN;
+                    // their mechanics above keep them separated. Only a
+                    // damage-breakable stun aura (Gouge shape) is excluded here.
+                    case SPELL_AURA_MOD_FEAR: return false;
+                    case SPELL_AURA_MOD_STUN:
+                        if (spell->AuraInterruptFlags & AURA_INTERRUPT_FLAG_DAMAGE) return false;
+                        break;
+                    default: break;
+                }
         return true;
     }
 
