@@ -12,6 +12,7 @@
 #include "playerbot/TargetCastAdmission.h"
 #include "playerbot/TankCarryPolicy.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
+#include "Entities/Totem.h"
 #include "Movement/MoveSpline.h"
 #include "playerbot/BotMovementPrimitives.h"
 #include "playerbot/BotHazardPath.h"
@@ -224,13 +225,17 @@ namespace ai { namespace pullback
     bool NeedsAggroClearance(Unit* unit)
     {
         if (!unit) return false;
-        if (unit->GetTypeId() != TYPEID_UNIT) return true;
-        if (!unit->IsInCombat() && targetpolicy::IgnoresAdd(PossibleAttackTargetsValue::IgnoreModeOf(unit)))
+        if (unit->GetTypeId() != TYPEID_UNIT || unit->IsInCombat()) return true;
+        if (targetpolicy::IgnoresAdd(PossibleAttackTargetsValue::IgnoreModeOf(unit)))
             return false;
         Creature* creature = static_cast<Creature*>(unit);
         UnitAI* ai = creature->AI();
-        return creature->IsInCombat() || !ai || ai->GetReactState() != REACT_PASSIVE
-            || ai->IsMeleeEnabled() || ai->IsCombatMovement();
+        if (!ai || ai->GetReactState() != REACT_PASSIVE)
+            return true;
+        // Passive totems can deal scripted area damage, which the hazard layer checks.
+        if (creature->IsTotem() && static_cast<Totem const*>(creature)->GetTotemType() == TOTEM_PASSIVE)
+            return false;
+        return ai->IsMeleeEnabled() || ai->IsCombatMovement();
     }
 
 
