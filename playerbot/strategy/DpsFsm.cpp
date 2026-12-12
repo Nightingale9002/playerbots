@@ -18372,13 +18372,13 @@ namespace ai
     }
 
     // [2026-12-10 站长口径] 目标的**属性**是否决定它不能移动：
-    //   定身 / 眩晕 / 被控制 / 移动速度 0 —— 这类目标永远不会自己走到坦克身边，
+    //   定身 / 眩晕 / 被控制 / 脚本禁用战斗移动 / 移动速度 0 —— 不会自己走到坦克身边，
     //   坦克必须用原生追击走上去（不用"等多久没缩短距离"这种时间判据）。
     static bool TargetCannotMove(Unit* target)
     {
         if (!target) return false;
         if (target->IsRooted() || target->IsStunned() || target->IsCrowdControlled()) return true;
-        if (target->hasUnitState(UNIT_STAT_ROOT | UNIT_STAT_STUNNED)) return true;
+        if (target->hasUnitState(UNIT_STAT_ROOT | UNIT_STAT_STUNNED | UNIT_STAT_NO_COMBAT_MOVEMENT)) return true;
         return target->GetSpeed(MOVE_RUN) <= 0.01f;
     }
 

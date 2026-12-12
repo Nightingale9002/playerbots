@@ -580,16 +580,18 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
     {
         float groundScanRange = 0.0f;
         for (groundhazard::Rule const& rule : groundRules)
-            groundScanRange = std::max(groundScanRange, rule.scanRange);
+            if (rule.sourceType == 0)
+                groundScanRange = std::max(groundScanRange, rule.scanRange);
 
         std::list<Unit*> groundSources;
         MaNGOS::AnyUnitInObjectRangeCheck groundCheck(summonBot, groundScanRange);
         MaNGOS::UnitListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> groundSearch(groundSources, groundCheck);
-        Cell::VisitAllObjects(summonBot, groundSearch, groundScanRange);
+        if (groundScanRange > 0.0f)
+            Cell::VisitAllObjects(summonBot, groundSearch, groundScanRange);
 
         for (groundhazard::Rule const& rule : groundRules)
         {
-            if (!rule.avoid) continue;
+            if (!rule.avoid || (rule.map && summonBot->GetMapId() != rule.map)) continue;
             float radius = rule.radius;
             if (radius <= 0.0f && rule.spell)
                 if (SpellEntry const* damage = sSpellTemplate.LookupEntry<SpellEntry>(rule.spell))
@@ -600,6 +602,29 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
                             radius = std::max(radius, GetSpellRadius(entry));
                     }
             if (radius <= 0.0f) continue;
+
+            // Some native ground damage is a trap GameObject rather than a
+            // creature or DynamicObject. Keep its real GUID so despawning the
+            // object also removes the hazard, and use the existing entry query.
+            if (rule.sourceType == 1)
+            {
+                auto* objects = ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>(
+                    "nearest game objects no los", std::to_string(rule.entry));
+                if (!objects) continue;
+                for (ObjectGuid const& guid : objects->Get())
+                {
+                    GameObject* source = ai->GetGameObject(guid);
+                    if (!source || !source->IsSpawned() || source->GetMap() != summonBot->GetMap()
+                        || source->GetDistance(summonBot) > rule.scanRange) continue;
+                    Hazard value(guid, 2, radius);
+                    value.SetKind(hazard::HazardKind::GroundAoe);
+                    value.SetDodgeRoles(rule.dodgeRoles);
+                    value.SetSpell(rule.spell);
+                    ::AiSetValue<Hazard>(ai->GetAiObjectContext(), "add hazard", value);
+                    ++registered;
+                }
+                continue;
+            }
 
             for (Unit* source : groundSources)
             {

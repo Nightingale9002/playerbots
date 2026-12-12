@@ -512,6 +512,13 @@ namespace simmechanic
     inline bool NativeEncounterHelper(Creature* creature, uint32 boss)
     {
         if (!creature) return false;
+        // Nazan starts only after the two original sentries die. Preserve them
+        // while clearing unrelated trash, then pull through native combat.
+        if (creature->GetMapId() == 543 && boss == 17307)
+        {
+            uint32 const guid = creature->GetDbGuid();
+            return creature->GetEntry() == 17517 && (guid == 5430099 || guid == 5430100);
+        }
         if (creature->GetMapId() == 568 && boss == 24549)
         {
             uint32 const guid = creature->GetDbGuid(), entry = creature->GetEntry();
@@ -699,6 +706,9 @@ namespace simmechanic
             for (Creature* creature : creatures)
             {
                 CreatureData const* data=sObjectMgr.GetCreatureData(creature->GetDbGuid());
+                if (data && !data->id && creature->IsAlive())
+                    sLog.outError("[BOSS-PREENTRY-RANDOM] leader=%u map=%u inst=%u dbguid=%u entry=%u",
+                        leader->GetGUIDLow(), map, instance->GetInstanceId(), creature->GetDbGuid(), creature->GetEntry());
                 if (creature->GetEntry()==onlyBoss && creature->IsAlive() && data && data->mapid==map)
                 { preserved=creature; ++kept; }
                 else if (creature->IsAlive() && NativeEncounterHelper(creature, onlyBoss)) ++helpers;

@@ -54,11 +54,13 @@ namespace BotState{enum{BOT_STATE_COMBAT,BOT_STATE_NON_COMBAT};}
 namespace env{bool damage=false,pullAttack=false,waitContact=true,nativeCast=false,route=true,moving=true,castMove=true;
 bool movementLock=false,hazard=false,owned=false,stay=false,los=true;int moves=0,attacks=0,castChecks=0,rangeQueries=0;
 float selectedMaximum=0,selectedMinimum=0;bool admitted=false;}
-struct Player;struct PlayerbotAI;
+struct Unit;struct Player;struct PlayerbotAI;
 struct MotionMaster{bool CanChangeMovement(){return !env::movementLock;}
 void StopOwnedBotMovement(MovementOwner){}void HoldBotPosition(MovementOwner){}
+void MoveChase(Unit*){++env::moves;}
 struct MovementScope{MovementScope(MotionMaster&,MovementOwner,bool){}};};
-struct Unit{Player* controller=nullptr;Player const* GetControllingPlayer(){return controller;}float x=80,y=0,z=0;bool friendly=false,world=true;int entry=24244;
+struct Unit{Player* controller=nullptr;Player const* GetControllingPlayer(){return controller;}float x=80,y=0,z=0;bool friendly=false,world=true,combat=false;int entry=24244;
+bool IsInCombat(){return combat;}
 bool IsUnit(){return true;}bool IsInWorld(){return world;}int GetTypeId(){return TYPEID_UNIT;}
 int GetEntry(){return entry;}uint32 GetMapId(){return 568;}
 float GetPositionX(){return x;}float GetPositionY(){return y;}float GetPositionZ(){return z;}
@@ -69,6 +71,7 @@ struct Player:Unit{bool tank=false,heal=false,casting=false;MotionMaster motion;
 PlayerbotAI* GetPlayerbotAI(){return ai;}bool IsFriend(Unit* u){return u->friendly;}bool IsInCombat(){return true;}
 MotionMaster* GetMotionMaster(){return &motion;}Unit* GetVictim(){return victim;}
 void AttackStop(){victim=nullptr;}void Attack(Unit*,bool){++env::attacks;}
+void SetTarget(Unit* t){victim=t;}bool CanReachWithMeleeAttack(Unit* t){return GetDistance(t)<=0;}
 float GetCombinedCombatReach(Unit*,bool){return 3.0f;}bool HasAura(int){return false;}
 int getClass(){return 9;}float GetDistance(float a,float b,float c){return std::sqrt((x-a)*(x-a)+(y-b)*(y-b)+(z-c)*(z-c));}
 float GetDistance(Unit* u,bool=false,int=0){return std::max(0.0f,std::fabs(x-u->x)-3.0f);}
@@ -96,6 +99,7 @@ struct PossibleAttackTargetsValue{
 static bool AllowsTarget(Unit*,Player*){return env::damage;}
 static bool AllowsDamageTarget(Unit*,Player*){return env::damage;}};
 namespace ai{
+namespace pullback{bool HoldDps(Player*,Unit*){return false;}}
 namespace tanksplit{bool AllowsPullAttack(Player*,Unit*){return env::pullAttack;}}
 namespace nalorakk{Creature* ActiveBoss(Player*){return nullptr;}bool SurgeReturning(Creature*){return false;}}
 namespace dpsfsm{bool ShouldWaitForTankContact(Player*,Unit*){return env::waitContact;}}
@@ -117,6 +121,7 @@ using namespace ai;
 namespace partypos{
 bool EngagedByParty(Player*,Unit*){return true;}bool TankWallAssigned(Player*){return false;}
 bool CastCoverActive(Player*){return false;}bool TcMayMoveTo(Player*,float,float,float){return !env::hazard;}
+bool SafeFromHazards(Player*,float,float){return !env::hazard;}
 float RangedRotationRange(Player*,float){++env::rangeQueries;return 35.0f;}
 float HunterMinimumShotCenterRange(Player*,Unit*){return 8;}
 bool AdmitApproachTarget(Player*,Unit*){return env::damage;}

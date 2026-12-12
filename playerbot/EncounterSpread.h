@@ -9,6 +9,7 @@
 #include "playerbot/CastAvoidance.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "MotionGenerators/PathFinder.h"
+#include "AI/ScriptDevAI/include/sc_grid_searchers.h"
 #include <cstdlib>
 #include <functional>
 #include <memory>
@@ -1315,15 +1316,27 @@ namespace ai { namespace spread {
     inline Creature* EngagedBoss(Player* bot,std::map<std::pair<uint32,uint32>,Profile> const& rules,
         Unit* preparedBoss,Profile& profile)
     {
-        Creature* boss=nullptr;
-        auto& store=bot->GetMap()->GetObjectsStore();
-        for(auto it=store.begin<Creature>();it!=store.end<Creature>();++it)
+        if(preparedBoss)
         {
-            Creature* c=it->second;
-            auto rule=rules.find({bot->GetMapId(),c->GetEntry()});
-            if(rule==rules.end() || (c!=preparedBoss && !partypos::EngagedByParty(bot,c)))continue;
-            if(preparedBoss && c!=preparedBoss)continue;
-            if(!boss || c->GetObjectGuid()<boss->GetObjectGuid()){boss=c;profile=rule->second;}
+            auto const rule=rules.find({bot->GetMapId(),preparedBoss->GetEntry()});
+            if(rule==rules.end() || !preparedBoss->IsAlive() || !preparedBoss->IsInMap(bot)
+                || preparedBoss->GetTypeId()!=TYPEID_UNIT)return nullptr;
+            profile=rule->second;
+            return static_cast<Creature*>(preparedBoss);
+        }
+        Creature* boss=nullptr;
+        for(auto const& rule:rules)
+        {
+            if(rule.first.first!=bot->GetMapId())continue;
+            // An engaged member is at most across the configured arena from its
+            // boss. Query that encounter's entries and extent, never the map store.
+            float const range=std::max(40.0f,2.0f*rule.second.geometry.radiusMax+rule.second.bossTolerance);
+            CreatureList nearby;
+            GetCreatureListWithEntryInGrid(nearby,bot,rule.first.second,range);
+            for(Creature* c:nearby)
+                if(partypos::EngagedByParty(bot,c)
+                    && (!boss || c->GetObjectGuid()<boss->GetObjectGuid()))
+                {boss=c;profile=rule.second;}
         }
         return boss;
     }

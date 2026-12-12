@@ -37,6 +37,7 @@ namespace ai { namespace spread {
         // Standing rules live in code. The fight point comes from the database;
         // radius, slot count and the anchor bearing do not.
         unsigned outerSlots=0;         // ranged points on the ring
+        unsigned maxOccupants=2;       // capacity per fixed seat
         float outerRadius=0;           // ring radius around the fight point
         float outerAnchorRad=0;        // bearing of the first point
         bool IsInner(unsigned role) const { return innerRoleMask&(1u<<role); }
@@ -46,7 +47,8 @@ namespace ai { namespace spread {
             return innerRoleMask==p.innerRoleMask && innerCapacity==p.innerCapacity
                 && controlledRoleMask==p.controlledRoleMask && magicProviderMask==p.magicProviderMask
                 && unified==p.unified && slotFirst==p.slotFirst && liveMelee==p.liveMelee
-                && outerSlots==p.outerSlots && outerRadius==p.outerRadius && outerAnchorRad==p.outerAnchorRad;
+                && outerSlots==p.outerSlots && maxOccupants==p.maxOccupants
+                && outerRadius==p.outerRadius && outerAnchorRad==p.outerAnchorRad;
         }
     };
     inline LayoutPolicy SplitMeleeRing(unsigned capacity, unsigned providers)
@@ -90,6 +92,14 @@ namespace ai { namespace spread {
     }
     inline LayoutPolicy EncounterLayout(unsigned map,unsigned entry)
     {
+        // Omor: melee keep attacking on the inner ring. Only the named aura
+        // holder temporarily leaves it through the shared aura separation rule.
+        if(map==543 && entry==17308)
+        {
+            LayoutPolicy p=SplitMeleeRing(5,0);
+            p.outerSlots=5;p.outerRadius=18.0f;p.maxOccupants=1;
+            return p;
+        }
         // Explicit binding is the only boss identity in the planning layer.
         // 16457 keeps the original tank+2 melee inner ring and all-healer healing
         // edges; 16u (healer) is the only magic provider today, and a future

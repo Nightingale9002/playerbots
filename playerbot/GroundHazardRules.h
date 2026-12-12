@@ -13,7 +13,8 @@
 // ============================================================================
 // [2026-12-04 危险源表] `tbccharacters.ai_playerbot_ground_hazard`
 //
-// 一张表同时表达"要躲"和"不躲"的召唤物技能：
+// 一张表同时表达"要躲"和"不躲"的召唤物/地面物件技能：
+//   · source_type：0=生物，1=GameObject（不带光环或光环到期预警）。
 //   · avoid=1：召唤物（或它带的 aura）落地的伤害区，登记成 `stored hazards`，
 //     由既有 `move away from hazard` 走位躲开；半径可写死，也可只给法术让代码
 //     从它的 SchoolDamage 效果推导。
@@ -37,6 +38,7 @@ namespace groundhazard
     {
         uint32 map = 0;            // 0 = 所有地图
         uint32 entry = 0;          // 召唤物/危险源 entry
+        uint32 sourceType = 0;     // 0 = creature, 1 = gameobject
         uint32 spell = 0;          // 伤害法术；0 = 不限定（自光环压制时表示任意法术）
         float radius = 0.0f;       // 0 = 从 spell 的 SchoolDamage 半径推导
         uint32 requiredAura = 0;   // 有值 = 只在召唤物带该光环时才算危险
@@ -65,8 +67,8 @@ namespace groundhazard
             // snapshot instead of clearing rules on a failed query.
             auto rows = CharacterDatabase.Query(
                 "SELECT `map`,`entry`,`spell`,`radius`,`required_aura`,`scan_range`,"
-                "`warning`,`avoid`,`dodge_roles`,1 AS `is_rule` FROM `ai_playerbot_ground_hazard` WHERE `enabled`=1 "
-                "UNION ALL SELECT 0,0,0,0,0,0,0,0,0,0");
+                "`warning`,`avoid`,`dodge_roles`,`source_type`,1 AS `is_rule` FROM `ai_playerbot_ground_hazard` WHERE `enabled`=1 "
+                "UNION ALL SELECT 0,0,0,0,0,0,0,0,0,0,0");
             bool valid = bool(rows);
             if (rows)
             {
@@ -75,7 +77,7 @@ namespace groundhazard
                     Field* f = rows->Fetch();
                     // Query returns null for both SQL failure and zero rows.
                     // The sentinel makes a successful empty snapshot explicit.
-                    if (!f[9].GetUInt32()) continue;
+                    if (!f[10].GetUInt32()) continue;
                     Rule rule;
                     rule.map = f[0].GetUInt32();
                     rule.entry = f[1].GetUInt32();
@@ -86,9 +88,11 @@ namespace groundhazard
                     rule.warningClock = uint8(f[6].GetUInt32());
                     rule.avoid = f[7].GetUInt32() != 0;
                     rule.dodgeRoles = uint8(f[8].GetUInt32());
+                    rule.sourceType = f[9].GetUInt32();
                     if (!rule.entry || !std::isfinite(rule.radius) || rule.radius < 0.0f || rule.radius > 60.0f
                         || !std::isfinite(rule.scanRange) || rule.scanRange < 5.0f || rule.scanRange > 100.0f
-                        || rule.warningClock > 1 || rule.dodgeRoles > 15)
+                        || rule.warningClock > 1 || rule.dodgeRoles > 15 || rule.sourceType > 1
+                        || (rule.sourceType == 1 && (rule.requiredAura || rule.warningClock)))
                     {
                         valid = false;
                         break;
@@ -110,7 +114,7 @@ namespace groundhazard
         Load(rules);
         for (Rule const& rule : rules)
         {
-            if (rule.avoid) continue;
+            if (rule.avoid || rule.sourceType != 0) continue;
             if (rule.map && rule.map != mapId) continue;
             if (rule.entry != entry) continue;
             if (rule.spell && rule.spell != spell) continue;

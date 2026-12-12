@@ -191,7 +191,7 @@ namespace ai { namespace spread {
                 else
                     g.separation=BossSlotSeparation;
             }
-            g.maxOccupants=p.layout.slotFirst?2u:1u;
+            g.maxOccupants=p.layout.slotFirst?p.layout.maxOccupants:1u;
             if(p.layout.liveMelee)
             {
                 g.distanceMode=true;
