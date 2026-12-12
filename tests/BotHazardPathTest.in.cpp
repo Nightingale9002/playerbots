@@ -36,6 +36,7 @@ struct Map {unsigned paths=0;bool route=true,complete=true,terrain=true,recovery
  bool IsInLineOfSight(float,float,float,float,float,float,bool)const{return true;}};
 struct Player;
 struct WorldObject {ObjectGuid guid;ObjectGuid GetObjectGuid()const{return guid;}};
+struct WorldTimer {inline static uint32 tick=100;static uint32 tickTime(){return tick;}};
 struct Unit : WorldObject {virtual bool IsPlayer()const{return true;}
  virtual float GetPositionX()const{return 0;}virtual float GetPositionY()const{return 0;}virtual float GetPositionZ()const{return 0;}};
 struct Spline {
@@ -63,7 +64,8 @@ struct Player : Unit {
  Unit* victim=nullptr;bool IsAlive()const{return true;}bool IsInWorld()const{return true;}Unit* GetVictim()const{return victim;}
  float GetPositionX()const{return at.x;}float GetPositionY()const{return at.y;}float GetPositionZ()const{return at.z;}
  Map* GetMap(){return &map;}AI* GetPlayerbotAI(){return &ai;}MotionMaster* GetMotionMaster(){return &motion;}
- unsigned GetMapId()const{return mapId;}unsigned GetInstanceId()const{return instance;}bool isRealPlayer()const{return real;}
+ unsigned GetMapId()const{return mapId;}unsigned GetInstanceId()const{return instance;}unsigned GetGUIDLow()const{return guid.value;}
+ bool isRealPlayer()const{return real;}
  float GetSpeed(unsigned)const{return 7.0f;}
  bool hasUnitState(unsigned bits)const{return (state&bits)!=0;}void InterruptNonMeleeSpells(bool){}
 };
@@ -122,6 +124,16 @@ Cache& StateOf(Player*){return cache;}
 }
 namespace ai::botmove {
 using Point=G3D::Vector3;
+struct WorldPosition {
+ Point at;float getX()const{return at.x;}float getY()const{return at.y;}float getZ()const{return at.z;}
+};
+bool testRaidJump=false;
+Point testLanding;
+bool JumpTo(Player* bot,float,float,float,bool,
+ std::function<bool(WorldPosition const&,std::vector<WorldPosition> const&)> const& admits) {
+ if(!testRaidJump||!admits({testLanding},{}))return false;
+ bot->at=testLanding;return true;
+}
 std::vector<hazard::Hazard> obstacles;
 std::vector<hazard::Hazard> RouteHazards(Player*){return obstacles;}
 struct PathOptions {
@@ -130,12 +142,13 @@ struct PathOptions {
 };
 unsigned launches=0;
 unsigned stops=0;
+bool completeLaunch=true;
 void Stop(Player* bot){++stops;bot->spline.finalized=true;}
 bool MoveAlongPath(Player* bot,Movement::PointsArray const& path,PathOptions const& options) {
  if(options.admits&&!options.admits(path))return false;
  Movement::MoveSplineInitArgs args;args.path=path;
  if(!PlanGroundRoute(*bot,args))return false;
- ++launches;bot->spline.path=args.path;bot->spline.position=bot->at;bot->spline.finalized=false;++bot->spline.id;
+ ++launches;completeLaunch=options.complete;bot->spline.path=args.path;bot->spline.position=bot->at;bot->spline.finalized=false;++bot->spline.id;
  bot->motion.owned=bot->motion.requested;return true;
 }
 @ROUTING@
@@ -180,6 +193,16 @@ int main(){
  obstacles={{0,0,0,3}};
  Check(RouteAroundHazards(&bot,obstacles,path),"obstacle participates in route selection");
  Check(path.size()>2&&HazardPathSafe(&bot,obstacles,path,false),"continuous hazard uses safe native detour");
+ {
+  Movement::MoveSplineInitArgs launch;
+  launch.path={{-10,0,0},{10,0,0}};
+  unsigned const queries=bot.map.paths;
+  {
+   HazardRouteValidationScope validation(&bot);
+   Check(!PlanGroundRoute(bot,launch)&&bot.map.paths==queries,"the core adds no probes to a checked route obstructed by a new hazard");
+  }
+  Check(PlanGroundRoute(bot,launch)&&bot.map.paths>queries,"ordinary launches may still calculate their own detour");
+ }
  Check((path.back()-Point(10,0,0)).length()<.01f,"native destination retained");
  Check(!HazardPathSafe(&bot,obstacles,{{-10,0,0},{0,0,0}},false),"unsafe endpoint rejected");
  Check(!HazardPathSafe(&bot,obstacles,{{-10,0,0},{0,0,0},{10,0,0}},false),"continuous hazard blocks unsafe intermediate vertex");
@@ -332,6 +355,53 @@ int main(){
     "safe issued escape continues between planning frames");
    Check(bot.map.paths==before&&bot.spline.id==running,"deferred frame preserves accepted escape spline");
   }
+ }
+ {
+  HazardEscapeBudget raid;
+  std::set<unsigned> served;
+  for(uint32 tick=100;tick<350;tick+=50)
+  {
+   unsigned grants=0;
+   for(unsigned guid=1;guid<=25;++guid)
+    if(raid.Take(guid,tick)){
+     ++grants;served.insert(guid);
+     Check(!raid.Take(guid,tick),"an actor uses at most one probe in a window");
+    }
+   Check(grants==6,"one raid spends at most six probes per 50 ms");
+  }
+  Check(served.size()==25,"fixed actor update order still serves the entire raid");
+  HazardEscapeBudget pending;
+  for(unsigned guid=1;guid<=6;++guid)Check(pending.Take(guid,100),"initial probes granted");
+  for(unsigned guid=7;guid<=12;++guid)Check(!pending.Take(guid,100),"remaining actors are queued");
+  Check(!pending.Take(13,150),"absent early actors keep their turn briefly");
+  Check(pending.Take(13,600),"absent actors release their turn after expiry");
+ }
+ {
+  Player runner;runner.guid.value=42;runner.map.complete=false;
+  HazardEscapeBudget raid;
+  obstacles.clear();
+  std::vector<hazard::Hazard> const fire{{0,0,0,2}};
+  auto& cached=ai::combatmovement::StateOf(&runner).escapeHazards;
+  cached.searchCursor=0;
+  WorldTimer::tick=100;
+  ai::movementplanning::Frame deferred(false);
+  Check(EscapeFromHazards(&runner,fire,raid)==HazardEscape::Moving,
+   "raid escape can run off the ordinary planning frame and use a safe native prefix");
+  Check(!completeLaunch && runner.map.paths==1,"native prefix keeps its incomplete spline flag");
+  runner.spline.finalized=true;runner.map.route=false;runner.at={0,0,0};
+  WorldTimer::tick+=50;
+  Check(EscapeFromHazards(&runner,fire,raid)==HazardEscape::Deferred && cached.searchCursor==1,
+   "failed raid probe advances one candidate and defers the rest");
+  Check(EscapeFromHazards(&runner,fire,raid)==HazardEscape::Deferred && runner.map.paths==2,
+   "a second request in the same frame does not recalculate");
+  WorldTimer::tick+=50;
+  Check(EscapeFromHazards(&runner,fire,raid)==HazardEscape::Deferred && cached.searchCursor==2,
+   "the next frame resumes at the next candidate");
+  testRaidJump=true;testLanding={0,0,0};WorldTimer::tick+=50;
+  Check(EscapeFromHazards(&runner,fire,raid)==HazardEscape::Deferred,"the jump must land outside the hazard");
+  cached.searchCursor=2;testLanding={5,0,0};WorldTimer::tick+=50;
+  Check(EscapeFromHazards(&runner,fire,raid)==HazardEscape::Moving,"native jump can escape after repeated ground failures");
+  testRaidJump=false;
  }
  {
   bot.mapId=568;hazard::Hazard bomb{0,0,0,3};bomb.spell=42630;obstacles={bomb};args.path={{-8,0,0},{8,0,0}};

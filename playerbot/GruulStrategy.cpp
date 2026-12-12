@@ -7,7 +7,7 @@
 #include "playerbot/EncounterPositioning.h"
 #include "playerbot/BotMovement.h"
 #include "playerbot/HazardModel.h"
-#include "playerbot/BotHazardPath.h"
+#include "playerbot/BotHazardEscape.h"
 #include "playerbot/PlayerbotAI.h"
 #include "playerbot/PullbackSafety.h"
 #include "playerbot/strategy/DpsFsm.h"
@@ -56,6 +56,7 @@ namespace ai::gruul
             uint32 meleeTryAt=0;
             uint32 jumpTryAt=0;
             bool navigationFailed=false,jumpFailed=false;
+            bool escapeActive=false;
             bool scatterMove=false;
             Point proposalPoint;
             bool proposalMade=false,proposalValid=false;
@@ -94,6 +95,7 @@ namespace ai::gruul
             std::vector<formation::LayoutMember> failedLayout;
             uint32 layoutGroundFailedAt=0;
             formation::RouteSearchBudget normalSearchBudget;
+            botmove::HazardEscapeBudget escapeBudget;
             unsigned cursor=0,repairsLeft=4,repairCandidates=0,normalCursor=0;
             unsigned mainTank=0,offTank=0;
             bool jointMade=false;
@@ -102,6 +104,7 @@ namespace ai::gruul
             std::map<unsigned,unsigned> charges;
             uint64 batches=0,geometry=0,paths=0,los=0,micros=0,maxMicros=0,denied=0;
             unsigned normalSearches=0,normalDeferred=0,layoutSearches=0,layoutCached=0;
+            unsigned escapeMoves=0,escapeBlocked=0;
         };
         std::recursive_mutex mutex;
         std::map<Key,State> states;
@@ -109,8 +112,8 @@ namespace ai::gruul
         unsigned pathCount=0,losCount=0;
         void ProbeFrame()
         {
-            uint32 frame=WorldTimer::getMSTime()/50;
-            if(frame!=pathFrame){pathFrame=frame;pathCount=losCount=0;}
+            uint32 const tick=WorldTimer::tickTime();
+            if(tick-pathFrame>=50){pathFrame=tick;pathCount=losCount=0;}
         }
         void TraceMemberRoute(State& state,Player* bot,char const* stage,char const* reason,
             Point const* goal=nullptr,float budget=-1.0f)
@@ -478,6 +481,7 @@ namespace ai::gruul
             botmove::PathOptions options;
             options.complete=false;
             options.admits=[bot,&state](Movement::PointsArray const& path){return Safe(bot,path,state.hazards) && TankMeleePath(bot,state,path);};
+            botmove::HazardRouteValidationScope validation(bot);
             if(!botmove::MoveAlongPath(bot,accepted,options))return false;
             TraceMemberRoute(state,bot,"continue-prefix","trim-before-new-hazard");return true;
         }
@@ -583,7 +587,7 @@ namespace ai::gruul
         }
         void Hazards(PlayerbotAI* ai,State& state)
         {
-            uint32 const now=WorldTimer::getMSTime();
+            uint32 const now=WorldTimer::tickTime();
             // 50ms 的 Solve 不需要每帧重扫危险；150ms 足够覆盖落石预警。
             if(state.hazardsAt && now-state.hazardsAt<150)return;
             state.hazardsAt=now?now:1;
@@ -623,11 +627,12 @@ namespace ai::gruul
         }
         void Report(State& s,Player* bot,char const* phase)
         {
-            sLog.outString("[GRUUL-PLAN] inst=%u raid=%u phase=%s generation=%llu batches=%llu geometry=%llu paths=%llu los=%llu denied=%llu cpu_us=%llu max_us=%llu normal_searches=%u normal_deferred=%u layout_searches=%u layout_cached=%u",
+            sLog.outString("[GRUUL-PLAN] inst=%u raid=%u phase=%s generation=%llu batches=%llu geometry=%llu paths=%llu los=%llu denied=%llu cpu_us=%llu max_us=%llu normal_searches=%u normal_deferred=%u layout_searches=%u layout_cached=%u escape_grants=%u escape_deferred=%u escape_moves=%u escape_blocked=%u",
                 bot->GetInstanceId(),bot->GetGroup()->GetId(),phase,(unsigned long long)s.generation,
                 (unsigned long long)s.batches,(unsigned long long)s.geometry,(unsigned long long)s.paths,
                 (unsigned long long)s.los,(unsigned long long)s.denied,(unsigned long long)s.micros,(unsigned long long)s.maxMicros,
-                s.normalSearches,s.normalDeferred,s.layoutSearches,s.layoutCached);
+                s.normalSearches,s.normalDeferred,s.layoutSearches,s.layoutCached,s.escapeBudget.Grants(),
+                s.escapeBudget.Deferrals(),s.escapeMoves,s.escapeBlocked);
         }
         Point NormalPoint(Player* p,Member const& member,Creature* boss,State const& s);
         bool NormalArrived(Player* bot,Member const& member,State const& s)
@@ -637,7 +642,9 @@ namespace ai::gruul
         bool NormalSectorAllowed(Point point,State const& s,Creature* boss,Member const& member)
         {
             Point const base=member.inner&&boss?Position(boss):s.center;
-            return formation::SectorAt(std::atan2(point.y-base.y,point.x-base.x))==member.sector;
+            float const angle=std::atan2(point.y-base.y,point.x-base.x);
+            return member.inner ? formation::SectorAt(angle)==member.sector
+                : formation::OwnBearing(angle,member.sector,member.seatRank,member.seatCount);
         }
         float HurtfulClearance(Player* p,Creature* boss)
         {
@@ -657,6 +664,56 @@ namespace ai::gruul
                 zones.push_back(zone);
             }
             return zones;
+        }
+        bool EscapeDanger(PlayerbotAI* ai,Creature* boss,State& s,Member& member)
+        {
+            Player* bot=ai->GetBot();
+            Point const at=Position(bot);
+            bool const moving=!bot->movespline->Finalized() && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Escape);
+            bool const avoidMelee=!s.scatter && !member.inner;
+            auto release=[&]()
+            {
+                if(!member.escapeActive)return;
+                s.escapeBudget.Release(bot->GetGUIDLow());
+                combatmovement::StateOf(bot).escapeHazards.searchCursor=0;
+                member.escapeActive=false;
+            };
+            if(!moving && (!avoidMelee || std::hypot(at.x-boss->GetPositionX(),at.y-boss->GetPositionY())>HurtfulClearance(bot,boss))
+                && !InHazard(bot,s) && partypos::SafeFromHazards(bot,at.x,at.y))
+            {
+                release();
+                return false;
+            }
+            auto zones=avoidMelee?NormalHazards(bot,boss,s,member):s.hazards;
+            for(auto const& local:hazard::CurrentHazards(bot))
+                if(std::none_of(zones.begin(),zones.end(),[&](hazard::Hazard const& seen)
+                    {
+                        return seen.kind==local.kind && seen.spell==local.spell && seen.source==local.source
+                            && seen.x==local.x && seen.y==local.y && seen.z==local.z && seen.radius==local.radius;
+                    }))zones.push_back(local);
+            if(!moving && botmove::OutsideHazards(bot,zones,{at.x,at.y,at.z}))
+            {
+                release();
+                return false;
+            }
+            tankcarry::Stop(bot,ai::combatmovement::StateOf(bot).bossCarry,MovementOwner::BossMechanic);
+            botmove::StopOwned(bot,MovementOwner::BossMechanic);
+            botmove::StopOwned(bot,MovementOwner::Seat);
+            if(member.goal.valid || member.normalGoal.valid)TraceMemberRoute(s,bot,"goal-invalid","hazard-escape");
+            member.scatterMove=member.goal.valid=member.normalGoal.valid=member.normalActive=member.normalArrived=false;
+            member.proposalMade=member.proposalValid=false;
+            member.scatterCandidate=0;
+            member.escapeActive=true;
+            botmove::HazardPathAdmission admits;
+            if(AssignedTank(bot,s))admits=[&](Movement::PointsArray const& path){return TankMeleePath(bot,s,path);};
+            uint32 const spline=bot->movespline->GetId();
+            auto const escape=botmove::EscapeFromHazards(bot,zones,s.escapeBudget,admits);
+            if(escape==botmove::HazardEscape::Blocked)++s.escapeBlocked;
+            if(escape==botmove::HazardEscape::Moving && bot->movespline->GetId()!=spline)
+            {++s.escapeMoves;member.navigationFailed=false;}
+            if(escape==botmove::HazardEscape::NotNeeded){release();return false;}
+            (void)dpsfsm::TickEmergencyInstants(ai);
+            return true;
         }
         bool NormalRangeAllowed(Player* p,Point const& point,Creature* boss,Member const& member,Point const* expectedBoss=nullptr)
         {
@@ -681,10 +738,12 @@ namespace ai::gruul
             std::vector<Point> living;
             for(auto const& m:s.members)if(Player* p=Resolve(scope,m.role.member.guid))
             {
-                sLog.outString("[GRUUL-STATE-MEMBER] inst=%u raid=%u now=%u wall_ms=%llu combat_ms=%u scatter=%u guid=%u pos=%.3f,%.3f,%.3f hp=%.2f moving=%u sector=%u inner=%u active=%u arrived=%u",
+                sLog.outString("[GRUUL-STATE-MEMBER] inst=%u raid=%u now=%u wall_ms=%llu combat_ms=%u scatter=%u guid=%u pos=%.3f,%.3f,%.3f hp=%.2f moving=%u sector=%u inner=%u active=%u arrived=%u party=%u rank=%u range=%.2f healer=%u",
                     scope->GetInstanceId(),scope->GetGroup()->GetId(),now,(unsigned long long)wall,now-s.combatAt,unsigned(s.scatter),p->GetGUIDLow(),
                     p->GetPositionX(),p->GetPositionY(),p->GetPositionZ(),p->GetHealthPercent(),unsigned(p->IsMoving()),
-                    m.sector,unsigned(m.inner),unsigned(m.normalActive),unsigned(m.normalArrived && NormalArrived(p,m,s)));
+                    m.sector,unsigned(m.inner),unsigned(m.normalActive),unsigned(m.normalArrived && NormalArrived(p,m,s)),
+                    unsigned(m.role.subgroup),m.seatRank,m.inner?0.0f:partypos::UsableCombatCenterRange(p,boss,partypos::RoleOf(p,boss)),
+                    unsigned(m.role.member.healer));
                 if(p->IsAlive())living.push_back(Position(p));
                 sLog.outString("[GRUUL-HURTFUL-RANGE] wall_ms=%llu scatter=%u guid=%u alive=%u inner=%u distance_2d=%.3f clearance=%.3f native_melee=%u off=%u threat=%.1f",
                     (unsigned long long)wall,unsigned(s.scatter),p->GetGUIDLow(),unsigned(p->IsAlive()),unsigned(m.inner),
@@ -719,7 +778,7 @@ namespace ai::gruul
                         for(auto const& other:s.members)if(other.role.member.guid==primary->GetGUIDLow() && !other.role.human)
                         {
                             if(other.normalGoal.valid)target=other.normalGoal.point;
-                            else if(other.normalPlanned)target=NormalPoint(primary,other,boss,s);
+                            else if(other.normalPlanned)target=other.inner?NormalPoint(primary,other,boss,s):other.normalPlanPoint;
                             break;
                         }
                         maximum=std::min(maximum,formation::PatientRadius(target.x-s.center.x,
@@ -729,37 +788,57 @@ namespace ai::gruul
             float const radius=formation::Radius(member.inner,member.role.member.healer,maximum);
             return radius;
         }
-        // 本组（近战内圈 / 远程外圈）全部槽位；近战槽位以 boss 位置为圆心。
-        std::vector<Point> NormalSlots(Player* p,Creature* boss,State const& s,Member const& member)
+        Point OuterPoint(Player* p,Member const& member,Creature* boss,State const& s,float angle)
         {
-            std::vector<Point> out;
-            bool const inner=member.inner;
-            if(p==Off(p,s,Main(p,s)))return {NormalPoint(p,member,boss,s)};
-            for(auto const& m:s.members)if(m.inner==inner && m.normalPlanned)
+            float radius=NormalRadius(p,member,boss,s,angle);
+            if(member.role.member.healer && s.normalLayoutReady && member.normalPlanned)
             {
-                Point point=m.normalPlanPoint;
-                if(inner && boss)
-                {point.x+=boss->GetPositionX()-s.center.x;point.y+=boss->GetPositionY()-s.center.y;point.z+=boss->GetPositionZ()-s.center.z;}
-                Point const* expectedBoss=!inner && !s.initialPositioned && !s.scatter?&s.center:nullptr;
-                if(NormalRangeAllowed(p,point,boss,member,expectedBoss))out.push_back(point);
+                float const planned=std::hypot(member.normalPlanPoint.x-s.center.x,member.normalPlanPoint.y-s.center.y);
+                if(planned>HurtfulClearance(p,boss)+formation::ArrivalTolerance)radius=std::min(radius,planned);
             }
-            return out;
+            else if(!member.role.member.healer && (s.initialPositioned || s.scatter))
+            {
+                Point const target=Position(boss);
+                radius=formation::PatientRadius(target.x-s.center.x,target.y-s.center.y,target.z-s.center.z,angle,radius);
+            }
+            return {s.center.x+radius*std::cos(angle),s.center.y+radius*std::sin(angle),s.center.z};
         }
         Point NormalPoint(Player* p,Member const& member,Creature* boss,State const& s)
         {
-            if(boss && p==Off(p,s,Main(p,s)))return {boss->GetPositionX()+7,boss->GetPositionY(),boss->GetPositionZ()};
-            // 近战阵型随 boss 实时位置平移；远程/治疗固定用开怪中心 s.center。
-            Point const center=member.inner&&boss?Position(boss):s.center;
+            float const angle=formation::Angle(member.sector,member.seatRank,member.seatCount);
+            if(!member.inner)return OuterPoint(p,member,boss,s,angle);
+            if(p==Off(p,s,Main(p,s)))return {boss->GetPositionX()+7,boss->GetPositionY(),boss->GetPositionZ()};
+            Point const center=Position(boss);
             if(member.normalPlanned)
-            {
-                if(!member.inner || !boss)return member.normalPlanPoint;
                 return {center.x+(member.normalPlanPoint.x-s.center.x),
                         center.y+(member.normalPlanPoint.y-s.center.y),
                         center.z+(member.normalPlanPoint.z-s.center.z)};
-            }
-            float angle=formation::Angle(member.sector,member.seatRank,member.seatCount);
             float const radius=NormalRadius(p,member,boss,s,angle);
             return {center.x+radius*std::cos(angle),center.y+radius*std::sin(angle),center.z};
+        }
+        std::vector<Point> NormalCandidates(Player* p,Creature* boss,State const& s,Member const& member)
+        {
+            if(!member.inner)
+            {
+                float const angle=formation::Angle(member.sector,member.seatRank,member.seatCount);
+                float const offset=0.35f*formation::SeatAngleStep(member.seatCount);
+                std::array<Point,3> outer{{OuterPoint(p,member,boss,s,angle),
+                    OuterPoint(p,member,boss,s,angle-offset),OuterPoint(p,member,boss,s,angle+offset)}};
+                std::vector<Point> out;
+                for(float fraction:{1.0f,0.9f,0.8f,0.7f,0.55f,0.4f})
+                    for(Point const& point:outer)
+                        out.push_back({s.center.x+fraction*(point.x-s.center.x),s.center.y+fraction*(point.y-s.center.y),s.center.z});
+                return out;
+            }
+            std::vector<Point> out{NormalPoint(p,member,boss,s)};
+            if(p!=Off(p,s,Main(p,s)))
+                for(auto const& polar:formation::Candidates(member.sector))
+                {
+                    float const radius=NormalRadius(p,member,boss,s,polar.angle)*polar.fraction;
+                    out.push_back({boss->GetPositionX()+radius*std::cos(polar.angle),
+                        boss->GetPositionY()+radius*std::sin(polar.angle),boss->GetPositionZ()});
+                }
+            return out;
         }
         bool NormalCovered(Player* scope,Player* healer,Point seat,State const& s,Creature* boss,Member const& member)
         {
@@ -785,8 +864,8 @@ namespace ai::gruul
             // opening destination need not already reach the travelling boss;
             // native spell admission still checks the actual target at cast time.
             Point const sight=boss && (member.inner || s.initialPositioned || s.scatter)?Position(boss):s.center;
-            if(boss && p==Off(p,s,Main(p,s))
-                && std::hypot(point.x-(sight.x+7),point.y-sight.y)>formation::ArrivalTolerance)return false;
+            bool const offTank=boss && p==Off(p,s,Main(p,s));
+            if(offTank && std::hypot(point.x-(sight.x+7),point.y-sight.y)>formation::ArrivalTolerance)return false;
             if(!partypos::TerrainOK(p->GetMap(),base.z,point.x,point.y,point.z)
                 || !partypos::SafeFromHazards(p,point.x,point.y))return false;
             if(!NormalRangeAllowed(p,point,boss,member,&sight))return false;
@@ -798,10 +877,16 @@ namespace ai::gruul
             for(auto const& other:s.members)if(other.role.member.healer)
                 if(Player* healer=Resolve(p,other.role.member.guid);healer && healer->IsAlive())
                 {
-                    Point const seat=other.normalGoal.valid?other.normalGoal.point:NormalPoint(healer,other,boss,s);
+                    Point const seat=other.role.human?Position(healer)
+                        :other.normalGoal.valid?other.normalGoal.point:NormalPoint(healer,other,boss,s);
                     float range=std::min(partypos::UsableCombatRange(healer,p,partypos::ROLE_HEALER),dpsfsm::HealingTargetRange(healer));
-                    if(scatter::Distance(point,seat)+0.75f<range
-                        && p->GetMap()->IsInLineOfSight(point.x,point.y,point.z+1.5f,seat.x,seat.y,seat.z+1.5f,false))return true;
+                    auto covers=[&](Point const& from)
+                    {
+                        return scatter::Distance(point,from)+0.75f<range
+                            && p->GetMap()->IsInLineOfSight(point.x,point.y,point.z+1.5f,from.x,from.y,from.z+1.5f,false);
+                    };
+                    // The live tank anchor can move before the healers reach their seats.
+                    if(covers(seat) || (offTank && !other.role.human && covers(Position(healer))))return true;
                 }
             return false;
         }
@@ -881,23 +966,20 @@ namespace ai::gruul
                     scope->GetInstanceId(),board[i].guid,board[i].sector,board[i].slot,ground[i].x,ground[i].y,ground[i].z);
             return true;
         }
-        // 碎裂结束后“全部就近”重排：内圈（近战，随 boss）与外圈（远程/治疗，
-        // 固定中心）分别按当前距离贪心分配最近槽，避免绕回已远离的原槽。
-        void ReassignNearestSlots(Player* scope,Creature* boss,State& s)
+        void ReassignNearestMeleeSlots(Player* scope,Creature* boss,State& s)
         {
             if(!s.normalLayoutReady||!boss)return;
-            struct Slot {Point point;Point planned;unsigned sector,rank,count;bool inner,healer;};
-            std::vector<Slot> innerSlots,outerSlots;
+            struct Slot {Point point;Point planned;unsigned sector,rank,count;bool healer;};
+            std::vector<Slot> innerSlots;
+            std::vector<Member*> inner;
             Player* main=Main(scope,s);Player* off=Off(scope,s,main);
             for(auto& m:s.members)
             {
                 Player* p=Resolve(scope,m.role.member.guid);
-                m.normalGoal.valid=false;m.normalActive=m.normalArrived=false;
-                // Keep both tank anchors fixed; copy every published outer seat,
-                // including the fifth seat in sectors without a melee member.
-                if(p==main || p==off)continue;
+                if(!m.inner || !p || p==main || p==off)continue;
                 Point const point=NormalPoint(p,m,boss,s);
-                (m.inner?innerSlots:outerSlots).push_back({point,m.normalPlanPoint,m.sector,m.seatRank,m.seatCount,m.inner,m.role.member.healer});
+                innerSlots.push_back({point,m.normalPlanPoint,m.sector,m.seatRank,m.seatCount,m.role.member.healer});
+                inner.push_back(&m);
             }
             auto assign=[&](std::vector<Slot>& slots,std::vector<Member*> members)
             {
@@ -911,9 +993,7 @@ namespace ai::gruul
                     order.push_back({best,i});
                 }
                 std::sort(order.begin(),order.end(),[](auto const& a,auto const& b){return a.first<b.first;});
-                // Match only usable slots. Augmenting an earlier assignment
-                // lets a short-range caster retain a seat even when a longer-
-                // range actor initially chose it as its nearest destination.
+                // Augment previous assignments to keep every viable melee slot unique.
                 std::vector<std::vector<size_t>> choices(members.size());
                 for(size_t i=0;i<members.size();++i)
                 {
@@ -948,16 +1028,9 @@ namespace ai::gruul
                     m.normalGoal.valid=false;m.normalActive=m.normalArrived=false;
                 }
             };
-            std::vector<Member*> inner,outer;
-            for(auto& m:s.members)
-            {
-                Player* p=Resolve(scope,m.role.member.guid);
-                if(p!=main && p!=off)(m.inner?inner:outer).push_back(&m);
-            }
             assign(innerSlots,inner);
-            assign(outerSlots,outer);
-            sLog.outString("[GRUUL-NEAREST] inst=%u raid=%u inner=%u outer=%u boss=%.3f,%.3f,%.3f",
-                scope->GetInstanceId(),scope->GetGroup()->GetId(),unsigned(inner.size()),unsigned(outer.size()),
+            sLog.outString("[GRUUL-NEAREST] inst=%u raid=%u inner=%u boss=%.3f,%.3f,%.3f",
+                scope->GetInstanceId(),scope->GetGroup()->GetId(),unsigned(inner.size()),
                 boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ());
         }
         bool NormalPositionAllowed(Player* bot,State const& s)
@@ -974,6 +1047,22 @@ namespace ai::gruul
             for(auto const& m:s.members)if(m.role.member.guid==bot->GetGUIDLow())return m.normalActive;
             return false;
         }
+        std::vector<Point> NormalOccupiedSeats(Player* bot,State const& s,GameObject const* gate)
+        {
+            // Ordinary positioning has narrower spacing than Shatter. Reserve
+            // reached and in-flight seats while leaving travelling bots room
+            // to cross the formation. A real player's feet are their seat.
+            std::vector<Point> occupied;
+            for(auto const& other:s.members)
+            {
+                if(other.role.member.guid==bot->GetGUIDLow() || (!other.role.human && !other.normalGoal.valid))continue;
+                Player* p=ResolveInRoom(bot,other.role.member.guid,gate);
+                if(!p || !p->IsAlive())continue;
+                occupied.push_back(other.role.human?Position(p):other.normalGoal.point);
+            }
+            return occupied;
+        }
+
         void DriveNormal(PlayerbotAI* ai,Creature* boss,State& s,Member& member,uint32 now)
         {
             Player* bot=ai->GetBot();auto& motion=*bot->GetMotionMaster();
@@ -981,68 +1070,47 @@ namespace ai::gruul
             {member.normalActive=member.normalArrived=false;member.normalGoal.valid=false;botmove::StopOwned(bot,MovementOwner::Seat);};
             if(!NormalPositionAllowed(bot,s))
             {release();return;}
-            auto const zones=NormalHazards(bot,boss,s,member);
-            if(!botmove::OutsideHazards(bot,zones,G3D::Vector3(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ())))
-            {
-                release();
-                if(botmove::EscapeFromHazards(bot,zones)==botmove::HazardEscape::Blocked)member.navigationFailed=true;
-                member.normalActive=true;
-                return;
-            }
-            // Normal combat needs an eligible sector and effective spell range,
-            // not eight yards between every pair. Slam/Shatter owns its own plan.
-            Point current=Position(bot);
-            if(NormalSectorAllowed(current,s,boss,member) && NormalEndpoint(bot,current,s,boss,member))
-            {
-                if(!botmove::Reserve(bot,MovementOwner::Seat))return;
-                botmove::Hold(bot,MovementOwner::Seat);
-                member.normalGoal={Position(bot),{},true};
-                member.navigationFailed=false;
-                member.normalActive=member.normalArrived=true;
-                return;
-            }
-            if(member.normalGoal.valid && member.normalGoal.path.empty())release();
-            // A complete board is a preference. Its capacity must not prevent
-            // finding a usable point inside this actor's assigned sector.
-            BuildNormalLayout(bot,boss,s,now);
             Goal& goal=member.normalGoal;
+            GameObject const* gate=nullptr;
+            std::vector<Point> occupied;
+            auto refreshSeats=[&]()
+            {gate=ClosedGate(bot);occupied=NormalOccupiedSeats(bot,s,gate);};
+            auto admitted=[&](Point& point)
+            {
+                if(bot!=Off(bot,s,Main(bot,s)) && (!NormalSectorAllowed(point,s,boss,member)
+                    || !formation::Separated(point,occupied,formation::MinimumSpacing*0.5f)))return false;
+                return NormalEndpoint(bot,point,s,boss,member);
+            };
+            auto const zones=NormalHazards(bot,boss,s,member);
             if(goal.valid && (!member.normalCheckAt || now-member.normalCheckAt>=1000))
             {
-                member.normalCheckAt=now?now:1;Point checked=goal.point;
-                if(!NormalEndpoint(bot,checked,s,boss,member) || !Safe(bot,goal.path,zones) || !TankMeleePath(bot,s,goal.path))release();
+                member.normalCheckAt=now?now:1;Point checked=goal.point;refreshSeats();
+                if(!admitted(checked) || (!goal.path.empty() && !NormalArrived(bot,member,s)
+                    && (!Safe(bot,goal.path,zones) || !TankMeleePath(bot,s,goal.path))))release();
             }
             MotionMaster::MovementScope owner(motion,MovementOwner::Seat);
             if(!motion.CanChangeMovement())return;
             if(!goal.valid)
             {
-                member.normalActive=false;
-                // Use the start of the world update so a slow path cannot reopen
-                // the budget while the rest of the raid is still being updated.
+                // Hold formation ownership while this member waits for a
+                // route. This avoids a second search in the generic planner.
+                member.normalActive=botmove::Reserve(bot,MovementOwner::Seat);
                 uint32 const worldTick=WorldTimer::tickTime();
                 if(!s.normalSearchBudget.Available(worldTick))
                 {
                     ++s.normalDeferred;
-                    // Keep the ordinary slot planner from searching a second
-                    // path while this member waits for the raid budget.
-                    member.normalActive=botmove::Reserve(bot,MovementOwner::Seat);
                     return;
                 }
-                GameObject const* gate=ClosedGate(bot);
-                // First routes share the search budget. They can proceed without
-                // waiting for a member at the head of the retry rotation.
+                if(!gate)refreshSeats();
                 if(member.normalRetryAt)
                 {
                     if(!movementplanning::Frame::Allowed())return;
-                    // Normal formation has its own raid-wide throttle. It never
-                    // spends the Ground Slam geometry/path/repair budgets.
                     if(!formation::RouteRetryDue(now,member.normalRetryAt) || (s.normalPathAt && now-s.normalPathAt<100))return;
-                    // Rotate failed admissions as well as successful ones: the first
-                    // few blocked GUIDs must not monopolize every throttle window.
                     for(unsigned n=0;n<s.members.size();++n)
                     {
                         Member const& next=s.members[s.normalCursor];Player* p=ResolveInRoom(bot,next.role.member.guid,gate);
                         if(p && p->IsAlive() && !next.role.human && p!=Main(bot,s) && !Controlled(p) && !InHazard(p,s)
-                            && partypos::SafeFromHazards(p,p->GetPositionX(),p->GetPositionY()) && !next.normalGoal.valid
+                            && !next.escapeActive && partypos::SafeFromHazards(p,p->GetPositionX(),p->GetPositionY()) && !next.normalGoal.valid
                             && formation::RouteRetryDue(now,next.normalRetryAt))break;
                         s.normalCursor=(s.normalCursor+1)%s.members.size();
                     }
@@ -1053,108 +1121,71 @@ namespace ai::gruul
                 ++s.normalSearches;
                 member.normalRetryAt=formation::RouteRetryDeadline(now,false);
                 s.normalPathAt=now?now:1;
-                auto blocked=[&](char const* reason)
+                BuildNormalLayout(bot,boss,s,now);
+                auto const candidates=NormalCandidates(bot,boss,s,member);
+                bool found=false;
+                Point point;
+                for(unsigned i=0;i<candidates.size();++i)
                 {
+                    unsigned const index=(member.normalCandidate+i)%candidates.size();
+                    point=candidates[index];
+                    if(!admitted(point))continue;
+                    member.normalCandidate=(index+1)%candidates.size();
+                    found=true;
+                    break;
+                }
+                char const* reason="endpoint-domain";
+                if(found)
+                {
+                    Point const start=Position(bot);
+                    if(scatter::Distance(start,point)<=formation::ArrivalTolerance)
+                        goal={point,{},true};
+                    else
+                    {
+                        unsigned queries=0;
+                        auto native=[&](G3D::Vector3 const& from,G3D::Vector3 const& to,Movement::PointsArray& path)
+                        {
+                            if(queries>=3)return false;
+                            ++queries;
+                            PathFinder finder(bot,true);
+                            if(!finder.calculate(from,to,false) || !finder.IsPathExecutable() || !finder.IsPathComplete())return false;
+                            path=finder.getPath();
+                            return true;
+                        };
+                        G3D::Vector3 const end(point.x,point.y,point.z);
+                        Movement::PointsArray path;
+                        reason="native-route";
+                        if(!native({start.x,start.y,start.z},end,path))member.navigationFailed=true;
+                        else if(path.size()>=2 && (path.back()-end).length()<=formation::ArrivalTolerance
+                            && botmove::RouteAroundHazards(bot,zones,path,false,native) && TankMeleePath(bot,s,path))
+                            goal={point,std::move(path),true};
+                        else reason="route-safety";
+                    }
+                }
+                if(!goal.valid)
+                {
+                    if(!found)member.normalRetryAt=formation::RouteRetryDeadline(now,true);
                     if(std::getenv("BOT_KARA_AUDIT"))sLog.outString("[GRUUL-SECTOR] inst=%u guid=%u phase=blocked sector=%u reason=%s",
                         bot->GetInstanceId(),bot->GetGUIDLow(),member.sector,reason);
-                };
-                std::vector<Point> candidates,references;
-                // 碎裂/回位后就近找本组槽位：按当前位置排序，最多试 2 个；
-                // 找到即用，避免绕回已经远离的原槽。
-                bool assigned=false;
-                auto slots=NormalSlots(bot,boss,s,member);
-                slots.erase(std::remove_if(slots.begin(),slots.end(),[&](Point const& point)
-                    {return !NormalSectorAllowed(point,s,boss,member);}),slots.end());
-                std::sort(slots.begin(),slots.end(),[&](Point const& a,Point const& b)
-                    {return scatter::Distance(a,Position(bot))<scatter::Distance(b,Position(bot));});
-                unsigned const slotLimit=std::min<unsigned>(2,unsigned(slots.size()));
-                for(unsigned i=0;i<slotLimit && !assigned;++i)
-                {
-                    Point point=slots[i];
-                    if(!NormalEndpoint(bot,point,s,boss,member))continue;
-                    PathFinder finder(bot,true);
-                    if(!finder.calculate(G3D::Vector3(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()),
-                        G3D::Vector3(point.x,point.y,point.z),false)
-                        || !finder.IsPathExecutable() || !finder.IsPathComplete())
-                    {member.navigationFailed=true;continue;}
-                    auto path=finder.getPath();
-                    if(path.size()<2 || (path.back()-G3D::Vector3(point.x,point.y,point.z)).length()>0.75f
-                        || !botmove::RouteAroundHazards(bot,zones,path) || !TankMeleePath(bot,s,path))continue;
-                    goal={point,path,true};assigned=true;member.navigationFailed=false;
-                    sLog.outString("[GRUUL-SECTOR] inst=%u guid=%u phase=near-slot sector=%u inner=%u point=%.3f,%.3f,%.3f distance=%.2f",
-                        bot->GetInstanceId(),bot->GetGUIDLow(),member.sector,unsigned(member.inner),
-                        point.x,point.y,point.z,scatter::Distance(Position(bot),point));
+                    return;
                 }
-                if(!assigned)
-                {
-                    Point planned=NormalPoint(bot,member,boss,s);
-                    bool const plannedAdmitted=NormalEndpoint(bot,planned,s,boss,member);
-                    bool const off=bot==Off(bot,s,Main(bot,s));
-                    if(plannedAdmitted && (off || member.normalCandidate%7==0))candidates.push_back(planned);
-                    else if(!off)
-                    for(auto const& polar:formation::Candidates(member.sector,bot==Off(bot,s,Main(bot,s)),0))
-                    {
-                        float const radius=NormalRadius(bot,member,boss,s,polar.angle)*polar.fraction;
-                        Point const base=member.inner?Position(boss):s.center;
-                        candidates.push_back({base.x+radius*std::cos(polar.angle),base.y+radius*std::sin(polar.angle),base.z});
-                    }
-                    for(auto const& other:s.members)if(other.role.member.guid!=bot->GetGUIDLow())
-                        if(Player* p=ResolveInRoom(bot,other.role.member.guid,gate);p && p->IsAlive())
-                        {
-                            Point reference=other.role.human?Position(p)
-                                :other.normalGoal.valid?other.normalGoal.point:NormalPoint(p,other,boss,s);
-                            // Use terrain Z for nominal references too; rejected
-                            // nominal terrain falls back to the actor's real point.
-                            if(!other.normalGoal.valid && !other.role.human && p!=Main(bot,s)
-                                && !partypos::TerrainOK(bot->GetMap(),s.center.z,reference.x,reference.y,reference.z))reference=Position(p);
-                            references.push_back(reference);
-                        }
-                    auto ranked=formation::RankCandidates(candidates,references,[&](Point& point){return NormalEndpoint(bot,point,s,boss,member);});
-                    if(ranked.empty())
-                    {
-                        member.normalRetryAt=formation::RouteRetryDeadline(now,true);
-                        blocked("endpoint-domain");
-                        return;
-                    }
-                    unsigned const limit=std::min(6u,unsigned(ranked.size()));
-                    unsigned const attempt=member.normalCandidate++%limit;
-                    char const* reason="native-route";
-                    int const chosen=formation::Choose(ranked,attempt,1,[&](Point point)
-                    {
-                        PathFinder finder(bot,true);
-                        if(!finder.calculate(G3D::Vector3(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()),
-                            G3D::Vector3(point.x,point.y,point.z),false) || !finder.IsPathExecutable() || !finder.IsPathComplete())
-                        {member.navigationFailed=true;return false;}
-                        auto path=finder.getPath();
-                        if(path.size()<2 || (path.back()-G3D::Vector3(point.x,point.y,point.z)).length()>0.75f
-                            || !botmove::RouteAroundHazards(bot,zones,path) || !TankMeleePath(bot,s,path)){reason="route-safety";return false;}
-                        goal={point,path,true};member.navigationFailed=false;return true;
-                    });
-                    if(chosen<0)
-                    {
-                        member.normalRetryAt=formation::RouteRetryDeadline(now,true);
-                        if(std::getenv("BOT_KARA_AUDIT"))sLog.outString("[GRUUL-SECTOR] inst=%u guid=%u phase=blocked sector=%u reason=%s attempt=%u ranked=%u cycle_complete=%u",
-                            bot->GetInstanceId(),bot->GetGUIDLow(),member.sector,reason,attempt+1,unsigned(ranked.size()),unsigned(attempt+1==limit));
-                        return;
-                    }
-                    member.normalActive=true;member.normalArrived=false;
-                    auto const& spacing=ranked[unsigned(chosen)].spacing;
-                    sLog.outString("[GRUUL-SECTOR] inst=%u guid=%u phase=assigned sector=%u inner=%u point=%.3f,%.3f,%.3f nearest=%.3f total=%.3f attempt=%u",
-                        bot->GetInstanceId(),bot->GetGUIDLow(),member.sector,unsigned(member.inner),goal.point.x,goal.point.y,goal.point.z,
-                        spacing.nearest.empty()?0:spacing.nearest.front(),spacing.total,attempt+1);
-                }
-                else member.normalActive=true,member.normalArrived=false;
+                member.normalCheckAt=now?now:1;
+                member.navigationFailed=false;
+                sLog.outString("[GRUUL-SECTOR] inst=%u guid=%u phase=assigned sector=%u inner=%u point=%.3f,%.3f,%.3f distance=%.2f",
+                    bot->GetInstanceId(),bot->GetGUIDLow(),member.sector,unsigned(member.inner),
+                    point.x,point.y,point.z,scatter::Distance(point,Position(boss)));
             }
             if(!botmove::Reserve(bot,MovementOwner::Seat))return;
-            float const distance=scatter::Distance(Position(bot),goal.point);
-            if(distance<=formation::ArrivalTolerance)
+            member.normalActive=true;
+            if(NormalArrived(bot,member,s))
             {
                 botmove::Hold(bot,MovementOwner::Seat);
-                bool const arrived=NormalArrived(bot,member,s);
-                if(arrived && !member.normalArrived)
+                if(!member.normalArrived)
                     sLog.outString("[GRUUL-SECTOR] inst=%u guid=%u phase=arrived sector=%u actual=%.3f,%.3f,%.3f",
                         bot->GetInstanceId(),bot->GetGUIDLow(),member.sector,bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
-                member.normalArrived=arrived;return;
+                member.normalArrived=true;
+                member.normalCandidate=0;
+                return;
             }
             member.normalArrived=false;
             bool const same=!bot->movespline->Finalized()
@@ -1162,14 +1193,13 @@ namespace ai::gruul
             bool const interruptCast=encounterposition::SlotMayInterruptCast(ai);
             if(same || (bot->IsNonMeleeSpellCasted(false,false,true) && !interruptCast))return;
             // A replaced route is re-admitted from the actor's actual position.
-            if(scatter::Distance(Position(bot),{goal.path.front().x,goal.path.front().y,goal.path.front().z})>1)
+            if(goal.path.empty() || scatter::Distance(Position(bot),{goal.path.front().x,goal.path.front().y,goal.path.front().z})>1)
             {release();return;}
             botmove::PathOptions options;
             options.admits=[bot,&zones,&s](Movement::PointsArray const& path){return Safe(bot,path,zones) && TankMeleePath(bot,s,path);};
-            if(botmove::MoveAlongPath(bot,goal.path,options))
-            {
-                if(interruptCast && !bot->movespline->Finalized())encounterposition::InterruptSlotCast(ai,bot);
-            }
+            botmove::HazardRouteValidationScope validation(bot);
+            if(!botmove::MoveAlongPath(bot,goal.path,options)){release();return;}
+            if(interruptCast && !bot->movespline->Finalized())encounterposition::InterruptSlotCast(ai,bot);
         }
         bool Cast(PlayerbotAI* ai,uint32 id,Unit* target)
         {
@@ -1783,12 +1813,12 @@ namespace ai::gruul
                 for(auto& m:s->members)
                 {
                     m.goal.valid=false;
+                    m.normalGoal.valid=m.normalActive=m.normalArrived=false;
                     // The knockback changed the route starts. Admit fresh searches
                     // under the raid-wide budget as soon as normal movement resumes.
-                    m.normalRetryAt=0;
+                    m.normalRetryAt=0;m.normalCandidate=0;
                 }
-                // 碎裂结束：全团按当前位置一次性重排最近槽位（近战随 boss、远程固定中心）。
-                ReassignNearestSlots(bot,boss,*s);
+                ReassignNearestMeleeSlots(bot,boss,*s);
                 Report(*s,bot,"shatter-settled");
             }
         }
@@ -1827,39 +1857,17 @@ namespace ai::gruul
             member->proposalMade=member->proposalValid=false;
             TraceMemberRoute(*s,bot,"proposal-retry","native-skill-ended");
         }
-        if(Controlled(bot))return s->scatter;
+        if(Controlled(bot))
+        {
+            s->escapeBudget.Release(bot->GetGUIDLow());
+            return s->scatter;
+        }
         auto& motion=*bot->GetMotionMaster();
-        if(BearReturnCharge(ai,boss,*s,*member))return true;
         Hazards(ai,*s);
+        if(EscapeDanger(ai,boss,*s,*member))return true;
+        if(BearReturnCharge(ai,boss,*s,*member))return true;
         if(RecoverNavigation(ai,boss,*s,*member,now))return true;
         if(RecoverTankMelee(ai,boss,*s,*member,now))return true;
-        if(AssignedTank(bot,*s) && (!partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY()) || InHazard(bot,*s)))
-        {
-            tankcarry::Stop(bot,ai::combatmovement::StateOf(bot).bossCarry,MovementOwner::BossMechanic);
-            botmove::StopOwned(bot,MovementOwner::BossMechanic);
-            botmove::StopOwned(bot,MovementOwner::Seat);
-            if(botmove::EscapeFromHazards(bot,s->hazards,[&](Movement::PointsArray const& path){return TankMeleePath(bot,*s,path);})==botmove::HazardEscape::Blocked)
-                member->navigationFailed=true;
-            member->goal.valid=member->normalGoal.valid=false;
-            member->normalActive=member->normalArrived=false;
-            return true;
-        }
-        if(!partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY()))
-        {
-            // Generic hazard escape owns this tick regardless of formation or
-            // shatter distances. Drop both reservations before its lower-priority
-            // controller runs; never keep the tank carry's stale spline state.
-            tankcarry::Stop(bot,ai::combatmovement::StateOf(bot).bossCarry,MovementOwner::BossMechanic);
-            botmove::StopOwned(bot,MovementOwner::BossMechanic);
-            botmove::StopOwned(bot,MovementOwner::Seat);
-            member->scatterMove=false;member->goal.valid=false;
-            member->normalGoal.valid=member->normalActive=member->normalArrived=false;
-            member->proposalMade=member->proposalValid=false;member->scatterCandidate=0;
-            TraceMemberRoute(*s,bot,"goal-invalid","generic-hazard-yield");
-            auto const escape=botmove::EscapeFromHazards(bot,s->hazards);
-            if(escape==botmove::HazardEscape::Blocked)member->navigationFailed=true;
-            return escape==botmove::HazardEscape::Moving || escape==botmove::HazardEscape::Deferred;
-        }
         if((!s->scatter || movementplanning::Frame::Allowed())
             && (!s->updated || now-s->updated>=(s->scatter?50u:200u)))
         {s->updated=now?now:1;if(s->scatter)Solve(ai,*s,boss,now);else Hazards(ai,*s);}
@@ -1924,6 +1932,7 @@ namespace ai::gruul
                 bool const continueOnReject=SafeNativePrefix(bot,*s);
                 botmove::PathOptions options;
                 options.admits=[bot,s](Movement::PointsArray const& path){return Safe(bot,path,s->hazards) && TankMeleePath(bot,*s,path);};
+                botmove::HazardRouteValidationScope validation(bot);
                 if(!botmove::MoveAlongPath(bot,goal.path,options))
                 {
                     // Launch can reject without replacing the old spline. Its

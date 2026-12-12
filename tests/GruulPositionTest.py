@@ -17,25 +17,24 @@ def main():
     source=(root/'playerbot/GruulStrategy.cpp').read_text(encoding='utf-8-sig')
     bodies='\n'.join(extract(source[source.index(marker,source.index(marker)+1):] if marker=='Point NormalPoint(' else source,marker) for marker in (
         'bool BindCenter(', 'float HurtfulClearance(', 'std::vector<hazard::Hazard> NormalHazards(', 'bool AcquiringMain(', 'void DriveMain(', 'bool NormalArrived(', 'bool NormalSectorAllowed(',
-        'bool NormalRangeAllowed(', 'float NormalRadius(', 'Point NormalPoint(', 'std::vector<Point> NormalSlots(', 'void ReassignNearestSlots(', 'bool NormalEndpoint(',
+        'bool NormalRangeAllowed(', 'float NormalRadius(', 'Point OuterPoint(', 'Point NormalPoint(', 'std::vector<Point> NormalCandidates(',
+        'void ReassignNearestMeleeSlots(', 'bool NormalEndpoint(', 'std::vector<Point> NormalOccupiedSeats(',
         'bool BuildNormalLayout(', 'bool NormalPositionAllowed(', 'bool NormalPositionActive(', 'bool OwnsFormation(', 'bool OwnsPosition('))
     drive_normal=extract(source,'void DriveNormal(')
     gate=extract(drive_normal,'if(!NormalPositionAllowed(bot,s))')
     assert ''.join(gate.split())=='if(!NormalPositionAllowed(bot,s)){release();return;}'
-    assert drive_normal.index('NormalSectorAllowed(current,s,boss,member) && NormalEndpoint(bot,current,s,boss,member)')<drive_normal.index('BuildNormalLayout(bot,boss,s,now);')<drive_normal.index('Goal& goal=')
     assert 'if(!BuildNormalLayout' not in drive_normal
-    assert 'NormalSeparated' not in source
-    assert drive_normal.index('slots.erase(')<drive_normal.index('unsigned const slotLimit=')
-    assert 'bool const arrived=NormalArrived(bot,member,s);' in drive_normal
-    assert 'member.normalArrived=arrived;return;' in drive_normal
-    assert 'EscapeFromHazards(bot,zones)' in drive_normal
-    assert drive_normal.count('RouteAroundHazards(bot,zones,path)')==2
+    assert 'formation::Separated(point,occupied,formation::MinimumSpacing*0.5f)' in drive_normal
+    assert 'if(NormalArrived(bot,member,s))' in drive_normal
+    assert 'botmove::EscapeFromHazards(bot,zones,s.escapeBudget,admits)' in extract(source,'bool EscapeDanger(')
+    assert source.index('if(EscapeDanger(ai,boss,*s,*member))') < source.index('if(RecoverNavigation(ai,boss,*s,*member,now))')
+    assert drive_normal.count('RouteAroundHazards(bot,zones,path,false,native)')==1
     retry_route=extract(drive_normal,'if(member.normalRetryAt)')
     assert 'movementplanning::Frame::Allowed()' in retry_route
     assert 's.members[s.normalCursor].role.member.guid!=bot->GetGUIDLow()' in retry_route
-    assert drive_normal.index('s.normalSearchBudget.Available(worldTick)') < drive_normal.index(retry_route) < drive_normal.index('s.normalSearchBudget.Record(worldTick)') < drive_normal.index('auto slots=NormalSlots(')
+    assert drive_normal.index('s.normalSearchBudget.Available(worldTick)') < drive_normal.index(retry_route) < drive_normal.index('s.normalSearchBudget.Record(worldTick)') < drive_normal.index('auto const candidates=NormalCandidates(')
     assert 'WorldTimer::tickTime()' in drive_normal
-    assert 'member.normalActive=botmove::Reserve(bot,MovementOwner::Seat);' in extract(drive_normal,'if(!s.normalSearchBudget.Available(worldTick))')
+    assert drive_normal.index('member.normalActive=botmove::Reserve(bot,MovementOwner::Seat);') < drive_normal.index('s.normalSearchBudget.Available(worldTick)')
     assert 'm.normalRetryAt=0;' in extract(source,'if(!pending)')
     assert 'Safe(bot,path,zones)' in drive_normal
     assert 'm.normalArrived && NormalArrived(p,m,s)' in extract(source,'void AuditState(')
@@ -62,7 +61,10 @@ def main():
         'negative_threat_range_lock':code.replace('&& !carry.spline);', '&& !carry.spline && !carry.needsThreat);'),
         'negative_fixed_owner':code.replace(' && (s->scatter || NormalPositionActive(bot,*s))',''),
         'negative_carry_blocks_movement':code.replace('if(!NormalPositionAllowed(bot,s))return false;', 'if(!NormalPositionAllowed(bot,s) || bot->GetMap()->boss->IsMoving() || scatter::Distance(Position(bot->GetMap()->boss),s.center)>0.5f)return false;'),
-        'negative_wrong_sector':code.replace('return formation::SectorAt(std::atan2(point.y-base.y,point.x-base.x))==member.sector;', 'return true;'),
+        'negative_wrong_sector':code.replace('formation::OwnBearing(angle,member.sector,member.seatRank,member.seatCount)', 'true'),
+        'negative_shared_party_angle':code.replace('formation::OwnBearing(angle,member.sector,member.seatRank,member.seatCount)', 'formation::SectorAt(angle)==member.sector'),
+        'negative_prefer_inner_range':code.replace('{1.0f,0.9f,0.8f,0.7f,0.55f,0.4f}', '{0.7f,0.4f,0.55f,0.8f,0.9f,1.0f}'),
+        'negative_ignore_occupied_seat':code.replace('occupied.push_back(other.role.human?Position(p):other.normalGoal.point);', ''),
         'negative_stale_arrival':code.replace('scatter::Distance(Position(bot),member.normalGoal.point)<=formation::ArrivalTolerance','true'),
         'negative_low_carry_priority':code.replace('MovementOwner::BossMechanic,member.carryAt','MovementOwner::Mechanic,member.carryAt'),
         'negative_missing_ground_projection':code.replace('if(partypos::TerrainOK(boss->GetMap(),center.z,center.x,center.y,center.z))return true;', 'return true;'),
@@ -90,7 +92,7 @@ def main():
         results[name]={'returncode':run.returncode,'output':run.stdout+run.stderr}
         assert (run.returncode==0)==(name=='production'),(name,results[name])
     receipt={'passed':True,'source_sha256':hashlib.sha256(source.encode()).hexdigest(),
-        'scope':'Production normal layout failure cache, role range, hazard and position functions, nearest reassignment, boss carry and movement ownership. Source checks cover shared movement admission and the raid route search budget. Map height, LOS, actors and movement executors are doubles.',
+        'scope':'Production role range, personal bearings, seat reservations, melee reassignment, layout cache, boss carry and movement ownership. Map height, LOS, actors and movement executors are doubles.',
         'results':results}
     (out/'REGRESSION.json').write_text(json.dumps(receipt,indent=2),encoding='utf8')
     print(json.dumps(receipt))

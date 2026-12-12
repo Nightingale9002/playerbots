@@ -150,6 +150,14 @@ namespace ai::gruul::formation
         float const width=2*Pi/Sectors;
         return BearingOffset+sector*width+((rank+1.0f)/(count+1.0f)-0.5f)*width*0.8f;
     }
+    inline float SeatAngleStep(unsigned count)
+    {
+        return 0.8f*2*Pi/(Sectors*(count+1.0f));
+    }
+    inline bool OwnBearing(float angle,unsigned sector,unsigned rank,unsigned count)
+    {
+        return std::fabs(std::remainder(angle-Angle(sector,rank,count),2*Pi))<0.5f*SeatAngleStep(count);
+    }
     inline unsigned SectorAt(float angle)
     {
         float relative=std::fmod(angle-BearingOffset+Pi/Sectors,2*Pi);

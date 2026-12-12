@@ -7,6 +7,7 @@
 #include "Entities/DynamicObject.h"
 #include "AI/BaseAI/CreatureAI.h"
 #include "Spells/SpellAuras.h"
+#include "Util/Timer.h"
 #include "playerbot/EnemyBuffGround.h"
 #include "playerbot/encounters/vexallus/vexallus.h"
 #include "playerbot/SharedDamagePolicy.h"
@@ -18,8 +19,8 @@
 //   放在 .cpp 才不会引出"头文件互相包含"的环。
 #include "playerbot/HazardModel.h"
 #include "playerbot/CleaveLearning.h"
-#include "playerbot/BotHazardPath.h"
-#include "playerbot/BotMovementPrimitives.h"
+#include "playerbot/BotHazardEscape.h"
+#include "playerbot/BotMovement.h"
 #include "playerbot/CombatMovementState.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/CastAvoidance.h"
@@ -836,10 +837,13 @@ namespace ai::botmove
     }
     namespace
     {
-        bool NativeHazardLeg(Player* bot,Point const& start,Point const& end,Movement::PointsArray& path)
+        bool NativeHazardLeg(Player* bot,Point const& start,Point const& end,Movement::PointsArray& path,
+            bool* complete=nullptr)
         {
             PathFinder finder(bot,true);
-            if(!finder.calculate(start,end,false) || !finder.IsPathExecutable() || !finder.IsPathComplete())return false;
+            if(!finder.calculate(start,end,false) || !finder.IsPathExecutable())return false;
+            if(complete)*complete=finder.IsPathComplete();
+            else if(!finder.IsPathComplete())return false;
             path=finder.getPath();return true;
         }
         Movement::PointsArray LocalHazardWaypoints(Player* bot,std::vector<hazard::Hazard> const& hazards)
@@ -1000,29 +1004,35 @@ namespace ai::botmove
         }
         return false;
     }
-    HazardEscape EscapeFromHazards(Player* bot,std::vector<hazard::Hazard> const& hazards,
-        HazardPathAdmission const& admits,HazardEscapeSearch const& search)
+    static HazardEscape EscapeFromHazardsImpl(Player* bot,std::vector<hazard::Hazard> const& hazards,
+        HazardPathAdmission const& admits,HazardEscapeSearch const& search,HazardEscapeBudget* budget)
     {
         if(!bot)return HazardEscape::NotNeeded;
         auto& cached=combatmovement::StateOf(bot).escapeHazards;
         auto& motion=*bot->GetMotionMaster();
         MotionMaster::MovementScope owner(motion,search.owner);
+        auto settled=[&](HazardEscape result)
+        {
+            if(budget){budget->Release(bot->GetGUIDLow());cached.searchCursor=0;}
+            return result;
+        };
         if(!bot->movespline->Finalized() && motion.OwnsBotMovement(search.owner))
         {
-            if(!admits && cached.Unchanged(bot,hazards))return HazardEscape::Moving;
+            if(!admits && cached.Unchanged(bot,hazards))return settled(HazardEscape::Moving);
             auto const& spline=bot->movespline->_Spline();
             Movement::PointsArray remaining{bot->movespline->ComputePosition()};
             for(int32 i=bot->movespline->GetRawPathIndex()+1;i<=spline.last();++i)remaining.push_back(spline.getPoint(i));
             // A valid escape finishes before the original request resumes. This
             // is validation of the issued suffix, with no new path query.
             if(HazardPathSafe(bot,hazards,remaining) && (!admits || admits(remaining)))
-            {cached.Remember(bot,hazards);return HazardEscape::Moving;}
+            {cached.Remember(bot,hazards);return settled(HazardEscape::Moving);}
             motion.StopOwnedBotMovement(search.owner);
         }
         Point const start(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
-        if(OutsideHazards(bot,hazards,start))return HazardEscape::NotNeeded;
-        if(!motion.CanChangeMovement() || !bot->GetPlayerbotAI()->CanMove())return HazardEscape::Blocked;
-        if(!movementplanning::Frame::Allowed())return HazardEscape::Deferred;
+        if(OutsideHazards(bot,hazards,start))return settled(HazardEscape::NotNeeded);
+        if(!motion.CanChangeMovement() || !bot->GetPlayerbotAI()->CanMove())return settled(HazardEscape::Blocked);
+        if(budget ? !budget->Take(bot->GetGUIDLow(),WorldTimer::tickTime()) : !movementplanning::Frame::Allowed())
+            return HazardEscape::Deferred;
         auto nodes=nightbane::MainTank(bot)?nightbane::NavigationPoints(bot)
             :search.localDirections?LocalHazardWaypoints(bot,hazards):HazardWaypoints(bot,hazards);
         hazard::Hazard const* current=nullptr;
@@ -1043,30 +1053,61 @@ namespace ai::botmove
                 if(preferred(a)!=preferred(b))return preferred(a);
                 return (a-start).squaredLength()<(b-start).squaredLength();
             });
-        if(nodes.empty())return HazardEscape::Blocked;
-        size_t const first=search.maxQueries?cached.searchCursor%nodes.size():0;
+        if(nodes.empty())return settled(HazardEscape::Blocked);
+        size_t const first=(budget || search.maxQueries)?cached.searchCursor%nodes.size():0;
         uint32 queries=0;
         for(size_t i=0;i<nodes.size() && (!search.maxQueries || queries<search.maxQueries);++i)
         {
             size_t const index=(first+i)%nodes.size();
             auto const& end=nodes[index];
-            if(search.maxQueries)cached.searchCursor=uint32((index+1)%nodes.size());
+            if(budget || search.maxQueries)cached.searchCursor=uint32((index+1)%nodes.size());
             if(!OutsideHazards(bot,hazards,end))
                 continue;
             ++queries;
             Movement::PointsArray path;
-            if(!NativeHazardLeg(bot,start,end,path) || path.size()<2 || (path.back()-end).length()>1.0f
-                || !HazardPathSafe(bot,hazards,path) || (admits && !admits(path)))
-                continue;
-            bot->InterruptNonMeleeSpells(false);
-            PathOptions options;
-            options.admits=[&](Movement::PointsArray const& points){return HazardPathSafe(bot,hazards,points) && (!admits || admits(points));};
-            if(MoveAlongPath(bot,path,options))
+            bool complete=true;
+            if(NativeHazardLeg(bot,start,end,path,budget?&complete:nullptr) && path.size()>=2
+                && (!complete || (path.back()-end).length()<=1.0f)
+                && HazardPathSafe(bot,hazards,path) && (!admits || admits(path)))
             {
-                cached.Remember(bot,hazards);return HazardEscape::Moving;
+                bot->InterruptNonMeleeSpells(false);
+                PathOptions options;
+                options.complete=complete;
+                options.admits=[&](Movement::PointsArray const& points){return HazardPathSafe(bot,hazards,points) && (!admits || admits(points));};
+                HazardRouteValidationScope validation(budget?bot:nullptr);
+                if(MoveAlongPath(bot,path,options))
+                {
+                    cached.Remember(bot,hazards);return settled(HazardEscape::Moving);
+                }
+            }
+            if(budget)
+            {
+                // Try the existing collision-checked jump after ground probes
+                // fail. Judge its actual landing, including short native jumps.
+                if((index+1)%3==0 && JumpTo(bot,end.x,end.y,end.z,false,
+                    [&](WorldPosition const& landing,std::vector<WorldPosition> const& arc)
+                    {
+                        auto jump=Movement::PointsArray{start};
+                        for(auto const& point:arc)jump.emplace_back(point.getX(),point.getY(),point.getZ());
+                        jump.emplace_back(landing.getX(),landing.getY(),landing.getZ());
+                        return HazardPathSafe(bot,hazards,jump) && (!admits || admits(jump));
+                    }))return settled(HazardEscape::Moving);
+                return cached.searchCursor?HazardEscape::Deferred:HazardEscape::Blocked;
             }
         }
         return HazardEscape::Blocked;
+    }
+
+    HazardEscape EscapeFromHazards(Player* bot,std::vector<hazard::Hazard> const& hazards,
+        HazardPathAdmission const& admits,HazardEscapeSearch const& search)
+    {
+        return EscapeFromHazardsImpl(bot,hazards,admits,search,nullptr);
+    }
+
+    HazardEscape EscapeFromHazards(Player* bot,std::vector<hazard::Hazard> const& hazards,
+        HazardEscapeBudget& budget,HazardPathAdmission const& admits)
+    {
+        return EscapeFromHazardsImpl(bot,hazards,admits,{},&budget);
     }
     std::vector<hazard::Hazard> RouteHazards(Player* bot)
     {
@@ -1099,6 +1140,7 @@ namespace ai::botmove
             if(!nightbane::SnapDestination(bot,args.path.back(),destination))return false;
             if((destination-args.path.back()).squaredLength()>0.01f)
             {
+                if(HazardRouteValidationScope::OnlyFor(bot))return false;
                 if(!NativeHazardLeg(bot,args.path.front(),destination,args.path))return false;
                 args.pathOrigin=Movement::PathOrigin::Navmesh;
                 args.pathPointIds.clear();args.pathCycleSize=0;args.cyclicPathStart=1;
@@ -1107,6 +1149,7 @@ namespace ai::botmove
         }
         auto const hazards=RouteHazards(bot);
         if(HazardPathSafe(bot,hazards,args.path))return true;
+        if(HazardRouteValidationScope::OnlyFor(bot))return false;
         if(!RouteAroundHazards(bot,hazards,args.path))return false;
         args.pathOrigin=Movement::PathOrigin::Navmesh;
         args.pathPointIds.clear();args.pathCycleSize=0;args.cyclicPathStart=1;

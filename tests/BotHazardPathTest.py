@@ -18,13 +18,17 @@ def production(root):
     functions = '\n'.join(extract(source, marker) for marker in [
         'bool HazardPathCache::Unchanged(', 'void HazardPathCache::Remember(',
         'bool RouteHazardBlocks(', 'bool OutsideHazards(', 'bool NativeHazardLeg(', 'Movement::PointsArray LocalHazardWaypoints(', 'Movement::PointsArray HazardWaypoints(',
-        'bool HazardChecksRoute(', 'bool HazardRouteSafe(', 'bool HazardPathSafe(', 'bool RouteAroundHazards(', 'HazardEscape EscapeFromHazards(',
+        'bool HazardChecksRoute(', 'bool HazardRouteSafe(', 'bool HazardPathSafe(', 'bool RouteAroundHazards(', 'HazardEscape EscapeFromHazardsImpl(',
         'bool PlanGroundRoute('])
+    overloads = 'HazardEscape EscapeFromHazards('
+    start = source.index(overloads)
+    functions += '\n' + extract(source, overloads) + '\n' + extract(source[source.index(overloads, start + 1):], overloads)
     movement = (root / 'playerbot/EncounterPositioning.h').read_text(encoding='utf-8-sig')
     point = extract(movement, 'inline bool UnstuckStep(') + '\n' + extract(movement, 'inline bool MoveToPoint(')
     header = (root / 'playerbot/BotHazardPath.h').read_text()
+    budget = (root / 'playerbot/BotHazardEscape.h').read_text()
     start = header.index('namespace ai::botmove')
-    return header[start:], functions, point
+    return header[start:] + budget[budget.index('namespace ai::botmove'):], functions, point
 
 
 def main():
@@ -48,7 +52,11 @@ def main():
         'negative_los_crossing': code.replace('if(crossCharred && zone.kind==', 'if(false && crossCharred && zone.kind=='),
         'negative_tank_side': code.replace('if(preferred(a)!=preferred(b))return preferred(a);', ''),
         'negative_origin': code.replace('if(!OutsideHazards(bot,hazards,path.front()))return OutsideHazards(bot,hazards,path.back());', '').replace('if(!OutsideHazards(bot,hazards,path.front()))return true;', ''),
-        'negative_escape_resume': code.replace('if(!admits && cached.Unchanged(bot,hazards))return HazardEscape::Moving;', ''),
+        'negative_escape_resume': code.replace('if(!admits && cached.Unchanged(bot,hazards))return settled(HazardEscape::Moving);', ''),
+        'negative_unlimited_raid_probe': code.replace('if (unsigned(request - waiting.begin()) < Limit - served.size())', 'if(true)'),
+        'negative_discard_safe_prefix': code.replace('if(complete)*complete=finder.IsPathComplete();', 'if(complete)*complete=true;'),
+        'negative_unchecked_jump_landing': code.replace('return HazardPathSafe(bot,hazards,jump) && (!admits || admits(jump));', 'return true;'),
+        'negative_replan_checked_spline': code.replace('if(HazardRouteValidationScope::OnlyFor(bot))return false;', ''),
         'negative_point_resume': code.replace('bool const continueRequest = ', 'bool const continueRequest = false && '),
         'negative_unchanged_work': code.replace('bool const unchanged = continueRequest && saved.pointHazards.Unchanged(bot, hazards);', 'bool const unchanged = false;'),
         'negative_invalid_route_stop': code.replace('botmove::Stop(bot);', ''),
