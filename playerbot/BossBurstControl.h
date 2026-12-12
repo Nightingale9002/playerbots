@@ -1,5 +1,6 @@
 #pragma once
 #include "playerbot/BossBurstPolicy.h"
+#include "playerbot/CombatCooldowns.h"
 #include "playerbot/DispelPolicy.h"
 #include "playerbot/TargetCastAdmission.h"
 #include "playerbot/SpellTargetAdmission.h"
@@ -103,6 +104,7 @@ namespace ai { namespace bossburst {
             && !targetadmission::AssignedControl(bot, caster, spell, target)) return false;
         if (!spelladmission::CanAffect(bot, spell, target)
             && !targetadmission::CanPrecastBanish(bot, caster, spell, target)) return false;
+        if (!combatcooldowns::AllowCast(bot, spell, itemCast, target)) return false;
         if (!OffensiveSpell(spell, itemCast)) return true;
         return Allows(ForEncounter(bot), true);
     }

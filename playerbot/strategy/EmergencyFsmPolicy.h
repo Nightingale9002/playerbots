@@ -10,7 +10,7 @@ namespace ai { namespace dpsfsm { namespace policy
     //   冰环不消仇恨，已从紧急规划里取消（只作为普通技能留在法师循环里）。
     enum class EmergencySkill { Disarm, IntimidatingShout, DesperatePrayer,
         PsychicScream, DeathCoil, HowlOfTerror, Evasion, Vanish, Blind, Fade, Soulshatter, FeignDeath,
-        IceBlock, Invisibility };
+        IceBlock, Invisibility, ColdSnap, Readiness, Preparation };
 
     struct EmergencyInput
     {
@@ -26,6 +26,10 @@ namespace ai { namespace dpsfsm { namespace policy
         bool threatRising = false;
         bool threatHigh = false;
         bool predictiveShatter = false;
+        bool plannedIceBlock = false;
+        bool plannedColdSnap = false;
+        bool plannedReadiness = false;
+        bool plannedPreparation = false;
         bool disarmTarget = false;
         bool fearSafe = false;
         bool coilTarget = false;
@@ -53,6 +57,8 @@ namespace ai { namespace dpsfsm { namespace policy
             case EmergencyClass::Mage:
                 // [2026-12-11 站长口径] 法师用冰箱保命、用隐身消仇恨；冰环不消仇恨。
                 if (in.lowHealth || in.criticalHealth) plan.Add(EmergencySkill::IceBlock);
+                if (in.plannedColdSnap) plan.Add(EmergencySkill::ColdSnap);
+                if (in.plannedIceBlock && !in.lowHealth && !in.criticalHealth) plan.Add(EmergencySkill::IceBlock);
                 if (in.threatHigh) plan.Add(EmergencySkill::Invisibility);
                 break;
             case EmergencyClass::Warrior:
@@ -78,6 +84,7 @@ namespace ai { namespace dpsfsm { namespace policy
                 break;
             case EmergencyClass::Hunter:
                 if (in.threatHigh) plan.Add(EmergencySkill::FeignDeath);
+                if (in.plannedReadiness) plan.Add(EmergencySkill::Readiness);
                 break;
             case EmergencyClass::Rogue:
             {
@@ -94,6 +101,7 @@ namespace ai { namespace dpsfsm { namespace policy
                 // [2026-12-11 站长口径] 盗贼只用消失消仇恨（佯攻不适用）；
                 //   已经为保命排过就不再重复排一次。
                 if (in.threatRising && in.vanishAllowed && !vanishPlanned) plan.Add(EmergencySkill::Vanish);
+                if (in.plannedPreparation) plan.Add(EmergencySkill::Preparation);
                 break;
             }
             default:

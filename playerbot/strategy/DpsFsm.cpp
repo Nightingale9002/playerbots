@@ -25,6 +25,7 @@
 #include "playerbot/TankPullPolicy.h"
 #include "playerbot/TankPullHealer.h"
 #include "playerbot/strategy/EmergencyFsmPolicy.h"
+#include "playerbot/CombatCooldowns.h"
 #include "playerbot/BehaviorAudit.h"
 #include "playerbot/CombatMovementState.h"
 #include "playerbot/TankCarryMovement.h"
@@ -6655,12 +6656,12 @@ namespace ai
         //   爆发窗口内（burst_window 秒）一直留在 Burst：一个 GCD 只放一个技能，
         //   "冰冷血脉 → 饰品 → 水元素 → 急冷"必须跨几个 tick 才放得完（否则只放得出第一手）。
         time_t const now = time(nullptr);
-        if (now < m->burstUntil)
+        if (now < m->burstUntil && ai::combatcooldowns::HasBurstCandidate(s.bot->GetPlayerbotAI(), s.target))
             return State::Burst;
         // [2026-10-31 站长口径] 爆发门换成三档里的 Open（原先是二元 ThreatLead）：
         //   只有"可以全力打"才开爆发；Throttle/Wait 一律不开（爆发牌本身全是高威胁）。
         if (EvalThreat(m, s) == ThreatLevel::Open
-            && now - m->lastBurst >= time_t(TP(m, "burst_interval", 120.0)))
+            && ai::combatcooldowns::HasBurstCandidate(s.bot->GetPlayerbotAI(), s.target))
             return State::Burst;
 
         if (RangedDistance(s) > MageCastRange(ai, m))                 return State::Approach;
@@ -7166,10 +7167,10 @@ namespace ai
         // 爆发：仇恨 Open 且间隔到了就开；进入后 `burst_window` 秒内保持 Burst，
         //   让"奥强 → 冰脉 → 奥冲"能跨几个 tick 依次放完（早用早 CD）。
         time_t const now = time(nullptr);
-        if (now < m->burstUntil)
+        if (now < m->burstUntil && ai::combatcooldowns::HasBurstCandidate(s.bot->GetPlayerbotAI(), s.target))
             return State::Burst;
         if (threat == ThreatLevel::Open
-            && now - m->lastBurst >= time_t(TP(m, "burst_interval", 120.0)))
+            && ai::combatcooldowns::HasBurstCandidate(s.bot->GetPlayerbotAI(), s.target))
             return State::Burst;
 
         if (RangedDistance(s) > MageCastRange(ai, m))
@@ -7862,10 +7863,10 @@ namespace ai
         // 爆发：仇恨 Open 且间隔到了就开；进入后 burst_window 秒内保持 Burst，
         //   让"急速射击 → 狂野怒火 → 杀戮命令 → 饰品"能跨几个 tick 依次放完。
         time_t const now = time(nullptr);
-        if (now < m->burstUntil)
+        if (now < m->burstUntil && ai::combatcooldowns::HasBurstCandidate(s.bot->GetPlayerbotAI(), s.target))
             return State::Burst;
         if (threat == ThreatLevel::Open
-            && now - m->lastBurst >= time_t(TP(m, "burst_interval", 120.0)))
+            && ai::combatcooldowns::HasBurstCandidate(s.bot->GetPlayerbotAI(), s.target))
             return State::Burst;
 
         if (RangedDistance(s) > partypos::RangedRotationRange(s.bot, float(TP(m, "hunter_range", 35.0))))
@@ -8266,10 +8267,10 @@ namespace ai
         // 爆发 = 仇恨放开 + 间隔到（早用早 CD）。窗口内保持 Burst，
         //   让"饰品 → 死亡之愿 → 鲁莽 → 核心"跨几个 tick 依次放完（一个 GCD 只能放一个）。
         time_t const now = time(nullptr);
-        if (now < m->burstUntil)
+        if (now < m->burstUntil && ai::combatcooldowns::HasBurstCandidate(s.bot->GetPlayerbotAI(), s.target))
             return State::Burst;
         if (threat == ThreatLevel::Open
-            && now - m->lastBurst >= time_t(TP(m, "burst_interval", 120.0)))
+            && ai::combatcooldowns::HasBurstCandidate(s.bot->GetPlayerbotAI(), s.target))
             return State::Burst;
 
         if (s.targetHp <= float(TP(m, "execute_hp", 20.0)))
@@ -8526,10 +8527,10 @@ namespace ai
             return State::Aoe;
 
         time_t const now = time(nullptr);
-        if (now < m->burstUntil)
+        if (now < m->burstUntil && ai::combatcooldowns::HasBurstCandidate(s.bot->GetPlayerbotAI(), s.target))
             return State::Burst;
         if (threat == ThreatLevel::Open
-            && now - m->lastBurst >= time_t(TP(m, "burst_interval", 120.0)))
+            && ai::combatcooldowns::HasBurstCandidate(s.bot->GetPlayerbotAI(), s.target))
             return State::Burst;
 
         if (s.dist > float(TP(m, "range_melee", 6.5)))
@@ -9199,10 +9200,10 @@ namespace ai
         //    EvalThreat 的 Wait（≥95% 坦克）是硬线；Throttle 档不拦爆发 —— 术士的收手线由
         //    threat_target_ratio 决定（这就是"贴着上限跑"的含义）。
         time_t const now = time(nullptr);
-        if (now < m->burstUntil)
+        if (now < m->burstUntil && ai::combatcooldowns::HasBurstCandidate(s.bot->GetPlayerbotAI(), s.target))
             return State::Burst;
         if (threat != ThreatLevel::Wait && WarlockThreatOk(m, s)
-            && now - m->lastBurst >= time_t(TP(m, "burst_interval", 120.0)))
+            && ai::combatcooldowns::HasBurstCandidate(s.bot->GetPlayerbotAI(), s.target))
             return State::Burst;
 
         return State::Maintain;
@@ -9503,10 +9504,10 @@ namespace ai
 
         // ④ 爆发：与毁灭同一份判据（仇恨贴着 0.95 上限跑 + burst_interval 到）
         time_t const now = time(nullptr);
-        if (now < m->burstUntil)
+        if (now < m->burstUntil && ai::combatcooldowns::HasBurstCandidate(s.bot->GetPlayerbotAI(), s.target))
             return State::Burst;
         if (threat != ThreatLevel::Wait && WarlockThreatOk(m, s)
-            && now - m->lastBurst >= time_t(TP(m, "burst_interval", 120.0)))
+            && ai::combatcooldowns::HasBurstCandidate(s.bot->GetPlayerbotAI(), s.target))
             return State::Burst;
 
         return State::Maintain;
@@ -10482,7 +10483,7 @@ namespace ai
             return State::Aoe;
 
         // ④ 爆发窗口（`TickFireFsm` 在调用本函数之前已经点好火）
-        if (time(nullptr) < m->burstUntil)
+        if (time(nullptr) < m->burstUntil && ai::combatcooldowns::HasBurstCandidate(s.bot->GetPlayerbotAI(), s.target))
             return State::Burst;
 
         return State::Burn;
@@ -10646,10 +10647,11 @@ namespace ai
             m->fireBurstDone = 0;
         }
 
-        double const fightLen = FireFightLength(m);
-        FirePlan const plan = FirePlanFor(fightLen);
         double const elapsedSec = m->engagedAt
             ? double(WorldTimer::getMSTimeDiff(m->engagedAt, safeNow)) / 1000.0 : 0.0;
+        double const remaining = ai::combatcooldowns::RemainingSeconds(ai, s.target);
+        double const fightLen = remaining >= 0 ? elapsedSec + remaining : FireFightLength(m);
+        FirePlan const plan = FirePlanFor(fightLen);
 
         int const scorchFull = int(TP(m, "scorch_stacks", 5.0));
         int const stacks = FireScorchStacks(ai, m, s);
@@ -10665,7 +10667,7 @@ namespace ai
             && RangedDistance(s) <= MageCastRange(ai, m))
         {
             int const round = FireBurstRound(ai, m, s, plan, elapsedSec, fightLen, scorchFull);
-            if (round)
+            if (round && ai::combatcooldowns::HasBurstCandidate(s.bot->GetPlayerbotAI(), s.target))
                 FireBurstOpen(m, plan, round);
         }
 
@@ -10893,23 +10895,8 @@ namespace ai
             m->retTwistCount, csReady ? 1 : 0, s.power, s.targetHp);
     }
 
-    // 爆发时间门（站长口径）：
-    //   fight_length_est ≤ 120 秒 ⇒ 稍等（等嗜血后半段）：开打后 `burst_delay`（默认 60）秒才开；
-    //   > 120 秒 ⇒ 开场就开。
-    bool RetBurstTimeOk(BotMem* m, uint32 nowMs)
-    {
-        if (!m->retEngagedAt)
-            return true;
-        double const fightLen = TP(m, "fight_length_est", 180.0);
-        double const elapsed = double(WorldTimer::getMSTimeDiff(m->retEngagedAt, nowMs)) / 1000.0;
-        double delay = 0.0;
-        if (fightLen <= 120.0)
-            delay = std::min(TP(m, "burst_delay", 60.0), fightLen * 0.5);
-        return elapsed >= delay;
-    }
-
     // 状态转移：Idle → Recover（蓝 < recover_mana）→ Aoe（≥aoe_targets）→ Approach（够不着）
-    //   → Execute（目标 < execute_hp，锤子）→ Burst（时间门 + 复仇之怒就绪 + 仇恨不是 Wait）→ Maintain。
+    //   → Execute（目标 < execute_hp，锤子）→ Burst（共享冷却规划准入）→ Maintain。
     State EvalRet(BotMem* m, Snapshot& s, ThreatLevel threat, RetSealIds const& ids)
     {
         if (!s.target)
@@ -10936,7 +10923,7 @@ namespace ai
             return State::Burst;
         if (threat != ThreatLevel::Wait
             && ids.avenging && Ready(s.bot, ids.avenging)
-            && RetBurstTimeOk(m, safeNow))
+            && ai::combatcooldowns::HasBurstCandidate(s.bot->GetPlayerbotAI(), s.target))
             return State::Burst;
 
         return State::Maintain;
@@ -12181,12 +12168,10 @@ namespace ai
                 st = State::Aoe;
             else
             {
-                // 元素爆发 = 元素掌握 + 饰品，**早用早 CD**（不是攒到最后）；
-                //   `burst_delay`（默认 0 秒）留给坦克拉仇恨；目标 < burst_hp 也进 Burst。
+                // 元素掌握和饰品沿用共享的完整爆发窗口与仇恨预算。
                 uint32 const emId = SpellId(ai, bot, m, "elemental mastery", false);
                 bool const emReady = emId && Ready(bot, emId);
-                double const elapsed = double(WorldTimer::getMSTimeDiff(m->shEngagedAt, safeNow)) / 1000.0;
-                bool const burstDoor = emReady && elapsed >= TP(m, "burst_delay", 0.0);
+                bool const burstDoor = emReady && ai::combatcooldowns::HasBurstCandidate(s.bot->GetPlayerbotAI(), s.target);
                 st = (s.targetHp <= BurstHp(m) || burstDoor) ? State::Burst : State::Maintain;
             }
         }
@@ -12826,7 +12811,8 @@ namespace ai
             return State::Approach;
         if (AoeCount30(s, m) >= AoEPack(m))
             return State::Aoe;
-        if (s.targetHp <= BurstHp(m) && threat != ThreatLevel::Wait)
+        if ((s.targetHp <= BurstHp(m) || ai::combatcooldowns::HasBurstCandidate(s.bot->GetPlayerbotAI(), s.target))
+            && threat != ThreatLevel::Wait)
             return State::Burst;
         return State::Maintain;
     }
@@ -21778,6 +21764,14 @@ namespace ai
                 return true;
             }
         }
+        if (ai::combatcooldowns::Recover(ai))
+        {
+            SuspendOffense(bot);
+            m->state = State::ThreatRelief;
+            m->holdThisTick = true;
+            HoldWait(m, "cooldown-plan-recovery");
+            return true;
+        }
         bool protectedRecovery = false;
         if (m->emergencyVanished)
         {
@@ -22015,7 +22009,8 @@ namespace ai
             || in.role == EmergencyClass::Warlock) ? SpellId(ai, bot, m, fearName, false) : 0;
         float reliefRatio = 0.0f;
         bool reliefHigh = false;
-        float reliefMine = 0.0f, reliefTank = 0.0f;
+        ai::combatcooldowns::Action plannedRelief = ai::combatcooldowns::Action::None;
+        Unit* plannedTarget = nullptr;
         auto observe = [&](Unit* enemy)
         {
             if (!enemy || !enemy->IsAlive() || !enemy->IsInWorld() || !enemy->IsInMap(bot) || !bot->CanAttack(enemy)) return;
@@ -22071,19 +22066,26 @@ namespace ai
                 && EmergencyControlAffects(bot, enemy, sServerFacade.LookupSpellInfo(disarm), SPELL_AURA_MOD_DISARM))
                 disarmTarget = enemy;
             if (!AttackAction::ShouldControlThreat(ai, bot, enemy)) return;
-            float tankThreat = 0.0f;
-            for (Player* tank : tanks) tankThreat = std::max(tankThreat, enemy->getThreatManager().getThreat(tank));
+            float const tankThreat = ThreatValue::GetTankThreat(ai, enemy,
+                AttackAction::UsesRankedTankCeiling(enemy, bot) ? 1u : 0u);
             float const mine = enemy->getThreatManager().getThreat(bot);
             // Do not dump an unopened pack onto the healer before a tank has threat.
             if (tankThreat <= 0.0f || mine <= 0.0f) return;
             float const ratio = mine / tankThreat;
+            auto const scheduled = ai::combatcooldowns::PlanRelief(ai, enemy);
+            if (scheduled != ai::combatcooldowns::Action::None
+                && (!plannedTarget || enemy->GetVictim() == bot))
+            {
+                plannedRelief = scheduled;
+                plannedTarget = enemy;
+            }
             // [2026-12-11 站长口径] 消仇恨的触发线与停手线同一条：≥100% 坦克仇恨。
             bool const high = AttackAction::WaitingForTankThreat(ai, bot, enemy)
                 || enemy->GetVictim() == bot || ratio >= float(TP(m, "threat_hold", 1.00));
             in.threatHigh = in.threatHigh || high;
             if (!reliefTarget || (high && !reliefHigh) || (high == reliefHigh && ratio > reliefRatio))
             {
-                reliefTarget = enemy; reliefRatio = ratio; reliefHigh = high; reliefMine = mine; reliefTank = tankThreat;
+                reliefTarget = enemy; reliefRatio = ratio; reliefHigh = high;
             }
         };
         for (Unit* enemy : EmergencyEnemies(bot)) observe(enemy);
@@ -22098,27 +22100,20 @@ namespace ai
         in.threatRising = in.threatHigh;
         if (in.role == EmergencyClass::Priest && TP(m, "fade_throttle", 1.0) < 1.0) in.threatRising = false;
 
-        if (in.role == EmergencyClass::Warlock)
+        // Large cards use the common kill-time/threat timeline. Small Fade and
+        // Feign Death retain their simple real-threat trigger above.
+        if (in.role == EmergencyClass::Mage || in.role == EmergencyClass::Warlock
+            || in.role == EmergencyClass::Rogue)
         {
-            uint32 const now = WorldTimer::getMSTime();
-            if (!m->engagedAt) m->engagedAt = now ? now : 1;
-            uint32 const elapsed = WorldTimer::getMSTimeDiff(m->engagedAt, now ? now : 1);
-            time_t const nowT = time(nullptr);
-            bool const burstDue = nowT < m->burstUntil || nowT - m->lastBurst >= time_t(TP(m, "burst_interval", 120.0));
-            in.predictiveShatter = !m->shatterUsed && burstDue
-                && elapsed >= uint32(TP(m, "shatter_min_engage_ms", 20000.0))
-                && ((reliefTarget && reliefMine + float(TP(m, "burst_threat_est", 3000.0)) > reliefTank)
-                    || TP(m, "shatter_force", 0.0) >= 1.0);
-            if (in.predictiveShatter)
-            {
-                Snapshot burst;
-                BuildSnapshot(ai, m, burst);
-                ThreatLevel const threat = EvalThreat(m, burst);
-                State const next = (m->spec == Spec::Destruction)
-                    ? EvalWarlock(ai, m, burst, threat) : EvalWarlockDots(ai, m, burst, threat);
-                in.predictiveShatter = next == State::Burst;
-            }
+            in.threatHigh = plannedRelief == ai::combatcooldowns::Action::Relief;
+            in.threatRising = in.threatHigh;
+            in.predictiveShatter = false;
+            in.plannedIceBlock = plannedRelief == ai::combatcooldowns::Action::IceBlock;
+            in.plannedColdSnap = plannedRelief == ai::combatcooldowns::Action::ColdSnap;
+            if (plannedTarget) reliefTarget = plannedTarget;
         }
+        in.plannedReadiness = plannedRelief == ai::combatcooldowns::Action::Readiness;
+        in.plannedPreparation = plannedRelief == ai::combatcooldowns::Action::Preparation;
         EmergencyPlan const plan = PlanEmergency(in);
         Snapshot s;
         s.bot = bot; s.target = reliefTarget ? reliefTarget : bot->GetVictim();
@@ -22143,6 +22138,9 @@ namespace ai
                 // [2026-12-11 站长口径] 法师：冰箱保命、隐身消仇恨（佯攻 Feint 已废）。
                 case EmergencySkill::IceBlock: name = "ice block"; break;
                 case EmergencySkill::Invisibility: name = "invisibility"; break;
+                case EmergencySkill::ColdSnap: name = "cold snap"; break;
+                case EmergencySkill::Readiness: name = "readiness"; break;
+                case EmergencySkill::Preparation: name = "preparation"; break;
                 case EmergencySkill::Blind:
                     name = "blind";
                     break;
@@ -22174,6 +22172,7 @@ namespace ai
                 || skill == EmergencySkill::FeignDeath || skill == EmergencySkill::Invisibility;
             if (relief && bot->IsNonMeleeSpellCasted(false, false, true)
                 && !(in.lowHealth && in.underAttack)) continue;
+            if (plannedTarget) ai::combatcooldowns::SelectReliefTarget(ai, plannedTarget);
             acted = target && EmergencyCast(ai, m, s, name, target, instantOnly, selfArea, action);
             if (!acted) continue;
             m->state = (skill == EmergencySkill::Fade || skill == EmergencySkill::Soulshatter
@@ -24034,6 +24033,35 @@ namespace ai
         if(CheckHealCast(ai))return true;
         (void)DispatchHealFsm(ai,m,bot);
         return true;
+    }
+
+    static bool TickPlannedBurst(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+        if (!s.target || ai->SkillIssuedThisTick() || s.bot->IsNonMeleeSpellCasted(false, false, true)
+            || !ai::combatcooldowns::HasBurstCandidate(s.bot->GetPlayerbotAI(), s.target)) return false;
+        // Keep fire's debuff setup before amplifying its normal output.
+        if (m->spec == Spec::Fire && FireWantScorch(ai, m, s, FireScorchStacks(ai, m, s), int(TP(m, "scorch_stacks", 5.0)))) return false;
+        if (UseTrinket(ai, m, s)) return true;
+        std::vector<char const*> names;
+        switch (s.bot->getClass())
+        {
+            case CLASS_MAGE: names = {"arcane power", "icy veins", "combustion", "presence of mind", "summon water elemental", "cold snap"}; break;
+            case CLASS_HUNTER: names = {"rapid fire", "bestial wrath", "readiness"}; break;
+            case CLASS_WARRIOR: names = {"death wish", "recklessness", "sweeping strikes"}; break;
+            case CLASS_ROGUE: names = {"adrenaline rush", "blade flurry", "cold blood", "preparation"}; break;
+            case CLASS_PALADIN: names = {"avenging wrath"}; break;
+            case CLASS_SHAMAN: names = {"elemental mastery"}; break;
+            case CLASS_DRUID: names = {"force of nature"}; break;
+            default: break;
+        }
+        names.push_back("blood fury");
+        names.push_back("berserking");
+        for (char const* name : names)
+        {
+            uint32 const id = SpellId(ai, s.bot, m, name, false);
+            if (id && !s.bot->HasAura(id) && CastChecked(ai, m, s, name, s.target)) return true;
+        }
+        return false;
     }
 
     static bool TickSurvivalInstants(PlayerbotAI* ai, BotMem* m, Player* bot)
@@ -26189,6 +26217,13 @@ namespace ai
                 }
             }
 
+            Snapshot cooldownSnapshot;
+            cooldownSnapshot.bot = bot;
+            cooldownSnapshot.target = bot->GetVictim();
+            cooldownSnapshot.selfHp = bot->GetHealthPercent();
+            cooldownSnapshot.targetHp = cooldownSnapshot.target ? cooldownSnapshot.target->GetHealthPercent() : 0.0f;
+            if (TickPlannedBurst(ai, m, cooldownSnapshot)) return true;
+
             // [2026-10-31 S2] mode=5：显式状态图。冰法（试点）+ 猎人三系（兽王/射击/生存）
             //   + [2026-10-31 站长口径] 奥法（蓝量驱动 + 3+3）
             //   + [2026-10-31 站长口径] 战士两系（武器/狂暴）+ 盗贼三系（刺杀/战斗/敏锐）。
@@ -26632,6 +26667,7 @@ namespace ai
 
     void BeginFrame(PlayerbotAI* ai)
     {
+        ai::combatcooldowns::BeginFrame(ai);
         akilzon::GauntletBeginFrame(ai->GetBot());
         BotMem* m = Mem(ai->GetBot()->GetGUIDLow());
         ResetJanalaiAoeEntries(ai->GetBot(), m);

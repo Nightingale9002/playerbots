@@ -1,5 +1,19 @@
 # PlayerBots 离线回归
 
+## 全专精爆发与消仇恨时间轴
+
+在本地 WSL 的 PlayerBots 模块根目录执行：
+
+```sh
+g++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-pie -no-pie -I. tests/CombatCooldownPolicyTest.cpp -o /tmp/combat-cooldown-policy
+/tmp/combat-cooldown-policy
+python3 tests/CombatCooldownRuntimeTest.py --output-dir /tmp/combat-cooldown-runtime
+```
+
+纯策略测试含独立小步数值参照，检查击杀时间、缺口/到线时间、短战保留大牌、完整 15–20 秒窗口而非仅起手余量、可用消仇恨衔接、暂停段 DoT、无坦克增长、威胁下降/HP 回升/时钟回绕和免疫提前结束。集成测试直接编译完整 `CombatCooldowns.cpp` 与抽取的实际 `TickPlannedBurst()`，按真实专精枚举和学会技能覆盖九职业 27 专精及熊坦职责，检查共同准入、输出执行、资源/保命保留、碎裂单场预算、跨目标隔离、隐身等待、冰箱不清仇恨/提前取消、低温限制和实际重置后的第二次冰箱。重置筛选与抽取的核心急冷/准备就绪/伺机待发谓词对照。
+
+两项均使用 ASan/UBSan。世界、原生施法结果与 DBC 数值是显式夹具；结果不证明游戏内 DPS、真实机制或全职业实战表现。完整本地构建仍须另外执行。
+
 ## 莫加尔误导分工与远程首领禁攻
 
 从模块根目录运行 `python3 tests/MaulgarCombatPolicyTest.py`。测试包含生产 `MaulgarTargetPolicy.h`，逐字抽取候选伤害目标、普通攻击准入、法术准入前缀、起手角色分配、原生进战观察与AI等待门，以 ASan/UBSan 检查近战及猎人宠物禁攻18835/18832（含次级命中）、其他目标和已有免疫/保护不变、三个实体坦仅接收误导、三猎人各自分工、双术士保留，以及实体坦无开怪步骤时的进战观察；真人主T由 bot 驱动读秒时，真人无起手 step、误导接收者仍是真人、原生进战才记录，真人猎人也不进 bot 起手调度。夹具包含232项断言。

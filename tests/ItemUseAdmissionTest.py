@@ -76,15 +76,17 @@ struct Player : Unit {
 };
 struct SpellCastTargets {Unit* target=nullptr;Unit* getUnitTarget(){return target;}};
 struct Aura {SpellEntry const* GetSpellProto(){return nullptr;}};
-bool eagleAllows=false,targetsAllow=true,dispelAllows=true,burstAllows=true,lastOffensiveItem=false,manualOpening=false;
+bool eagleAllows=false,targetsAllow=true,dispelAllows=true,burstAllows=true,lastOffensiveItem=false,manualOpening=false,cooldownAllows=true;
 bool IsPositiveSpell(SpellEntry const*,Player*,Unit*){return true;}
 struct PossibleAttackTargetsValue {static bool AllowsTarget(Unit*,Player*){return targetsAllow;}};
 namespace ai {
+namespace combatcooldowns {bool AllowCast(Player*,SpellEntry const*,bool,Unit*){return cooldownAllows;}}
 namespace maulgaropening {bool Reserved(Player*,Unit*,SpellEntry const*,Unit*){return false;}}
 namespace chaincc {bool Allows(Unit*,SpellEntry const*,Unit*){return true;}}
 namespace zuljin {bool AllowsEagleSpell(Player*,SpellEntry const*){return eagleAllows;}}
 namespace dispelpolicy {bool AllowsCast(Player*,SpellEntry const*,Unit*){return dispelAllows;}}
 namespace targetadmission {
+bool AllowsDispelTarget(Player*,SpellEntry const*,Unit*,uint8){return dispelAllows;}
 bool AllowsAoePrimary(Player*,SpellEntry const*,Unit*){return targetsAllow;}
 bool IsManualOpening(Player*,Unit*,SpellEntry const*,Unit*){return manualOpening;}
 bool AllowsVexallusSpell(Player*,Unit*,SpellEntry const*,Unit*,uint8){return true;}
@@ -94,6 +96,7 @@ bool CanPrecastBanish(Player*,Unit*,SpellEntry const*,Unit*){return false;}
 namespace vexallus {bool AllowsHealing(Player*,Unit*){return true;}}
 namespace spelladmission {bool CanAffect(Player*,SpellEntry const*,Unit*){return targetsAllow;}}
 namespace bossburst {
+bool LongBurstAllowed(Player*,SpellEntry const*,bool){return true;}
 bool OffensiveSpell(SpellEntry const* s,bool item){lastOffensiveItem=item;return s->offensive;}
 int ForEncounter(Player*){return 0;}bool Allows(int,bool){return burstAllows;}
 /* ADMISSION */
@@ -156,7 +159,14 @@ int main(){
         BotUseItemSpell spell(&bot,&resource);spell.m_botItemId=20520;
         expect(spell.ForceSpellStart(&targets)==SPELL_FAILED_NOT_READY);expect(bot.casting);
     }
-    targetsAllow=dispelAllows=true;burstAllows=false;manualOpening=true;
+    targetsAllow=dispelAllows=true;burstAllows=true;manualOpening=false;cooldownAllows=false;
+    for(bool offensiveCast:{false,true}){
+        bot.casting=true;BotUseItemSpell spell(&bot,offensiveCast?&offensive:&resource);
+        spell.m_botItemId=20520;
+        expect(spell.ForceSpellStart(&targets)==SPELL_FAILED_NOT_READY);
+        expect(bot.casting);expect(!spell.prepared);
+    }
+    cooldownAllows=true;burstAllows=false;manualOpening=true;
     for(bool realItem : {false,true}){
         bot.casting=true;BotUseItemSpell spell(&bot,&offensive);
         spell.m_botItemId=realItem?0:20520;spell.m_CastItem=realItem?&owned:nullptr;

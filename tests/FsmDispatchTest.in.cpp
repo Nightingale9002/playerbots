@@ -25,13 +25,15 @@ enum class DecisionMode { Fsm };
 struct Guid { bool empty = true; bool IsEmpty() const { return empty; } };
 struct BotMem {
     bool priorityControlsChecked = false, priorityProtectionChecked = false, mechanicPositionChecked = false;
-    bool aoeLayerChecked = false;
+    bool aoeLayerChecked = false, controlLayerRan = false;
     ai::encounterposition::Result mechanicPosition;
     Spec spec = Spec::Unknown;
     time_t specCheckedAt = 0;
     bool positionSlotAttempted = false, positionSlotOwned = false, positionSlotConsumed = false;
     bool castThisTick = false, holdThisTick = false, openingHoldThisTick = false, decisionThisTick = false;
-    void const* holdIntent = nullptr;
+    char const* holdIntent = nullptr;
+    char const* holdLoggedIntent = nullptr;
+    uint32 holdLoggedAt = 0;
     bool emergencyVanished = false;
     uint32 emergencyFeignSpell = 0, lastOwnDiag = 0;
     bool insideFsm = false;
@@ -74,7 +76,9 @@ struct WorldTimer {
     static uint32 getMSTimeDiff(uint32 from, uint32 to) { return to - from; }
 };
 struct World { uint32 GetAverageDiff() const { return 20; } } sWorld;
-struct Config { uint32 reactDelay = 50; bool simMode = false; } sPlayerbotAIConfig;
+struct Config { uint32 reactDelay = 50; bool simMode = false;
+    template<class... T> void logEvent(T...){}}
+    sPlayerbotAIConfig;
 struct Log { template<class... Args> void outError(char const*, Args...) {} } sLog;
 std::atomic<uint32> s_lastCombatMs{0};
 struct Map { bool IsDungeon() const { return true; } } dungeon;
@@ -204,10 +208,13 @@ bool TryPickup(PlayerbotAI*, instance_zulaman*, int) { note("pickup"); return en
 namespace bossarena { void Tick(PlayerbotAI*) { note("bossarena"); } }
 namespace nightbane { Creature* CollectorRecoveryBoss(Player*) { return nullptr; } }
 namespace akilzon {
+void GauntletBeginFrame(Player*){}
 Creature* ActiveBoss(Player*) { return env::akilzon ? &boss : nullptr; }
 bool RecoverBoss(PlayerbotAI*, Creature*) { note("recover-boss"); return env::recoverBoss; }
 }
+namespace combatcooldowns {void BeginFrame(PlayerbotAI*){}}
 namespace dpsfsm {
+bool TickGauntletTravel(PlayerbotAI*){return false;}
 void Update(PlayerbotAI*, uint32, bool);
 void ResetJanalaiAoeEntries(Player*, BotMem*) {}
 bool JanalaiHatcherDuty(Player*) { return false; }
@@ -319,7 +326,7 @@ int main() {
     memory.positionSlotAttempted = memory.positionSlotOwned = memory.positionSlotConsumed = true;
     memory.castThisTick = memory.holdThisTick = memory.openingHoldThisTick = memory.decisionThisTick = true;
     memory.aoeLayerChecked = true;
-    memory.holdIntent = &ai;
+    memory.holdIntent = "stale-test-hold";
     update(ai);
     check(env::cleanAtFirstFast, "BeginFrame clears prior receipts before first fast executor");
     check(count("survival") == 1 && !count("sleep-check"), "survival succeeds before sleep gate");

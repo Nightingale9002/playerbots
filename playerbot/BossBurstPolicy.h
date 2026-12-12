@@ -21,7 +21,8 @@ namespace ai { namespace bossburst {
             "summon water elemental", "cold blood", "adrenaline rush", "blade flurry",
             "bestial wrath", "rapid fire", "recklessness", "death wish", "sweeping strikes",
             "avenging wrath", "elemental mastery", "fire elemental totem", "bloodlust", "heroism",
-            "force of nature", "summon infernal", "inferno", "blood fury", "berserking"
+            "force of nature", "summon infernal", "inferno", "blood fury", "berserking",
+            "readiness", "preparation"
         };
         for (char const* candidate : names) if (name == candidate) return true;
         return false;

@@ -4,6 +4,7 @@
 #include "Entities/Item.h"
 #include "Entities/ItemPrototype.h"
 #include "Entities/Player.h"
+#include "playerbot/BossBurstControl.h"
 
 using namespace ai;
 
@@ -18,7 +19,15 @@ bool UseTrinketAction::Execute(Event& event)
 		{
 			if (bot->CanUseItem(item) == EQUIP_ERR_OK && !item->IsInTrade())
 			{
-				return UseItem(requester, item->GetEntry());
+				bool offensive = false;
+				for (auto const& effect : proto->Spells)
+					if (effect.SpellTrigger == ITEM_SPELLTRIGGER_ON_USE && effect.SpellId > 0)
+					{
+						SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(effect.SpellId);
+						if (bossburst::OffensiveSpell(spell, true)
+							&& bossburst::AllowCast(bot, spell, item, bot->GetVictim())) offensive = true;
+					}
+				if ((requester || offensive) && UseItem(requester, item->GetEntry())) return true;
 			}
 		}
 	}

@@ -46,6 +46,7 @@ struct Player : Unit {
     PlayerbotAI* GetPlayerbotAI() const { return ai; }
 };
 namespace ai {
+namespace combatcooldowns {bool AllowCast(Player*,SpellEntry const*,bool,Unit*){return true;}}
 namespace targetpolicy {
 @TARGET_POLICY@
 }
@@ -74,6 +75,7 @@ namespace dispelpolicy { bool AllowsCast(Player*, SpellEntry const*, Unit*) { re
 namespace chaincc { bool Allows(Unit*, SpellEntry const*, Unit*) { return true; } }
 namespace spelladmission { bool CanAffect(Player*, SpellEntry const*, Unit*) { return true; } }
 namespace bossburst {
+bool LongBurstAllowed(Player*,SpellEntry const*,bool){return true;}
 bool OffensiveSpell(SpellEntry const*, bool) { return false; }
 int ForEncounter(Player*) { return 0; }
 bool Allows(int, bool) { return true; }

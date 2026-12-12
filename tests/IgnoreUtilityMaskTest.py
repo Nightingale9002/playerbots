@@ -149,6 +149,7 @@ struct Facade {bool IsFriendlyTo(Player* p,Unit* u){return p->IsFriend(u);}
  bool IsHostileTo(Unit* u,Player* p){return !p->IsFriend(u);}}sServerFacade;
 struct Config {uint32 dispelAuraDuration=0;}sPlayerbotAIConfig;
 namespace ai {
+namespace combatcooldowns {bool AllowCast(Player*,SpellEntry const*,bool,Unit*){return true;}}
 using ::PossibleAttackTargetsValue;
 namespace dpsfsm {bool CanExecutePreparedPull(PlayerbotAI*,Unit*){return true;}bool WaitingForPreparation(PlayerbotAI*,Unit*){return false;}}
 namespace partycontrol {constexpr int StopsCast=1;bool Pending(Player*,Unit*,Unit*,int){return false;}
@@ -182,7 +183,8 @@ namespace wizardofoz {bool assigned=false;bool AssignedFear(Player*,Unit*,SpellE
 namespace operalovers {bool AllowsDamage(Player*,Unit*){return true;}}
 namespace creaturecombat {struct Rule{bool Enabled(){return false;}};Rule GetThreatRule(uint32,uint32){return {};}}
 namespace spelladmission {bool CanAffect(Player*,SpellEntry const*,Unit*){return true;}}
-namespace bossburst {bool OffensiveSpell(SpellEntry const*,bool){return false;}
+namespace bossburst {bool LongBurstAllowed(Player*,SpellEntry const*,bool){return true;}
+ bool OffensiveSpell(SpellEntry const*,bool){return false;}
  int ForEncounter(Player*){return 0;}bool Allows(int,bool){return true;}}
 namespace spread {struct Rule{uint32 mapId,entry,spell,remainingMs;};std::vector<Rule> timing;
  Rule const* InterruptTimingRules(size_t& count){count=timing.size();return timing.data();}}

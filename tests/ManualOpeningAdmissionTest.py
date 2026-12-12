@@ -168,6 +168,7 @@ struct PossibleAttackTargetsValue {static bool AllowsTarget(Unit* u,Player*){ret
  static bool CanStartCrowdControl(Unit*,Player*,Unit*){return true;}
  static ai::targetpolicy::IgnoreMode IgnoreModeOf(Unit*){return ai::targetpolicy::IgnoreMode::None;}};
 namespace ai {
+namespace combatcooldowns {bool AllowCast(Player*,SpellEntry const*,bool,Unit*){return true;}}
 namespace zuljin {bool AllowsEagleSpell(Player*,SpellEntry const*){return true;}}
 namespace dispelpolicy {bool AllowsCast(Player*,SpellEntry const*,Unit*){return true;}}
 namespace dpsfsm {bool prepared=true;int preparedCalls=0;bool CanExecutePreparedPull(PlayerbotAI*,Unit*){++preparedCalls;return prepared;}
@@ -204,7 +205,8 @@ namespace bosshealing {bool Allows(Player*,Unit*,Unit*,SpellEntry const*,uint8){
 namespace wizardofoz {bool AssignedFear(Player*,Unit*,SpellEntry const*,Unit*){return false;}bool ReservedLion(Player*,Unit*){return false;}}
 namespace operalovers {bool AllowsDamage(Player*,Unit*){return true;}}
 namespace spread {struct Rule {uint32 mapId,entry,spell;};Rule const* InterruptTimingRules(size_t& n){n=0;return nullptr;}}
-namespace bossburst {bool encounterAllows=false;bool OffensiveSpell(SpellEntry const* s,bool){return s->offensive;}
+namespace bossburst {bool LongBurstAllowed(Player*,SpellEntry const*,bool){return true;}
+ bool encounterAllows=false;bool OffensiveSpell(SpellEntry const* s,bool){return s->offensive;}
  int ForEncounter(Player*){return 0;}bool Allows(int,bool){return encounterAllows;}}
 }
 struct Log {template<class...T>void outError(char const*,T...){}}sLog;
