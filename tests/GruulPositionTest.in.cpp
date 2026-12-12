@@ -16,7 +16,7 @@ namespace tankcarry=ai::tankcarry;
 namespace formation=ai::gruul::formation;
 struct Point {float x=0,y=0,z=0;};
 struct Map;
-struct Unit {bool alive=true,combat=true,moving=false;Point at;Map* surface=nullptr;Map* GetMap(){return surface;}bool IsAlive(){return alive;}bool IsInCombat(){return combat;}bool IsMoving(){return moving;}float GetPositionX(){return at.x;}float GetPositionY(){return at.y;}float GetPositionZ(){return at.z;}};
+struct Unit {bool alive=true,combat=true,moving=false,sameMap=true;unsigned entry=19044,objectGuid=1;Point at;Map* surface=nullptr;Map* GetMap(){return surface;}bool IsInMap(Unit*){return sameMap;}unsigned GetEntry(){return entry;}unsigned GetObjectGuid(){return objectGuid;}bool IsAlive(){return alive;}bool IsInCombat(){return combat;}bool IsMoving(){return moving;}float GetPositionX(){return at.x;}float GetPositionY(){return at.y;}float GetPositionZ(){return at.z;}};
 Point Position(Unit* u){return u->at;}
 struct Player;
 struct Creature:Unit {float combinedReach=8;float GetCombinedCombatReach(Unit*,bool,float mod=0){return combinedReach+mod;}Player* victim=nullptr;Player* GetVictim(){return victim;}};
@@ -97,6 +97,7 @@ bool Controlled(Player* p){return p->controlled;}
 bool InHazard(Player* p,State const&){return p->hazard;}
 namespace scatter {float Distance(Point a,Point b){float x=a.x-b.x,y=a.y-b.y,z=a.z-b.z;return std::sqrt(x*x+y*y+z*z);}}
 State* bound=nullptr;std::recursive_mutex mutex;
+bool Eligible(Player* player){return player;}
 State* Find(Player*){return bound && !bound->invalid?bound:nullptr;}
 Player* Main(Player*,State const& s){return s.main;}
 Player* Off(Player*,State const& s,Player*){return s.off;}
@@ -113,6 +114,15 @@ void Check(bool result,char const* label=""){++checks;if(!result){std::fprintf(s
 int main(){
     Creature boss;Player main,off,dps;State state;state.main=&main;state.off=&off;state.center={237.403f,357.981f,-3.4f};
     bound=&state;main.map.boss=off.map.boss=dps.map.boss=&boss;PlayerbotAI ai{&main};Member member;
+    Check(OwnsFormation(&main,&boss));Check(OwnsFormation(&off,&boss));
+    off.hazard=true;off.controlled=true;
+    Check(OwnsFormation(&off,&boss));Check(!OwnsPosition(&off));
+    off.hazard=false;off.controlled=false;
+    Creature other;other.objectGuid=2;
+    Check(!OwnsFormation(&main,&other));Check(!OwnsFormation(nullptr,&boss));
+    boss.combat=false;Check(!OwnsFormation(&main,&boss));boss.combat=true;
+    boss.sameMap=false;Check(!OwnsFormation(&main,&boss));boss.sameMap=true;
+    bound=nullptr;Check(!OwnsFormation(&main,&boss));bound=&state;
     // Lost aggro and out-of-range pickup leave ordinary chase and threat recovery free.
     boss.victim=&off;main.melee=false;
     Check(AcquiringMain(&main,&boss,state));Check(!OwnsPosition(&main));Check(!OwnsPosition(&off));

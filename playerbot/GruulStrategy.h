@@ -16,6 +16,7 @@ namespace ai::gruul
     bool WaitAtClosedGate(PlayerbotAI*);
     bool Tick(PlayerbotAI*);
     bool FormationReady(Player*);
+    bool OwnsFormation(Player*,Unit*);
     bool OwnsPosition(Player*);
     bool OwnsMisdirection(Player*);
     bool ThreatHold(Player*,Unit*,bool&,bool* control=nullptr);

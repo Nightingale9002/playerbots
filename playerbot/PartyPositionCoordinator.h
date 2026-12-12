@@ -4,6 +4,7 @@
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/GroundPacking.h"
+#include "playerbot/GruulStrategy.h"
 #include "playerbot/EncounterSpreadPolicy.h"
 #include "playerbot/PartyEscort.h"
 #include <cstdlib>
@@ -1770,11 +1771,23 @@ namespace partypos
         return false;
     }
 
+    struct CombatPositionSweep
+    {
+        ObjectGuid target;
+        uint32 map = 0, instance = 0;
+        G3D::Vector3 origin, focus;
+        float minimum = 0, maximum = 0;
+        bool requireBehind = false, center3d = false, admittedPullTarget = false, ignoreIdleAdds = false;
+        unsigned ring = 0, direction = 0;
+        bool Pending() const { return ring || direction; }
+    };
+
     inline bool FindCombatPositionAroundTarget(Player* member, Unit* target, float minCenterRange,
         float maxCenterRange, float& x, float& y, float& z, bool admittedPullTarget = false,
         bool center3d = false, bool requireBehind = false, bool playerDirected = false, bool ignoreIdleAdds = false,
         CombatPositionDiagnostic* diagnostic = nullptr,
-        std::function<bool(float, float, float)> const& positionAllowed = {});
+        std::function<bool(float, float, float)> const& positionAllowed = {},
+        CombatPositionSweep* sweep = nullptr);
 
     // Generate a route once and retain its actual endpoint, including a safe
     // executable prefix. Candidate geometry must validate that endpoint too.
@@ -1804,10 +1817,27 @@ namespace partypos
     inline bool FindNearestCombatPosition(Player* member, Unit* target, float minCenterRange,
         float maxCenterRange, float& x, float& y, float& z, bool requireBehind = false, bool center3d = false,
         bool admittedPullTarget = false, bool playerDirected = false, bool ignoreIdleAdds = false,
-        std::function<bool(float, float, float)> const& positionAllowed = {})
+        std::function<bool(float, float, float)> const& positionAllowed = {},
+        CombatPositionSweep* sweep = nullptr)
     {
         if (!ai::movementplanning::Frame::Allowed()) return false;
         if (!member || !target || !member->IsInMap(target)) return false;
+        if (playerDirected) sweep = nullptr;
+        if (sweep)
+        {
+            G3D::Vector3 const origin(member->GetPositionX(), member->GetPositionY(), member->GetPositionZ());
+            G3D::Vector3 const focus(target->GetPositionX(), target->GetPositionY(), target->GetPositionZ());
+            if (sweep->Pending() && sweep->target == target->GetObjectGuid()
+                && sweep->map == member->GetMapId() && sweep->instance == member->GetInstanceId()
+                && sweep->minimum == minCenterRange && sweep->maximum == maxCenterRange
+                && sweep->requireBehind == requireBehind && sweep->center3d == center3d
+                && sweep->admittedPullTarget == admittedPullTarget && sweep->ignoreIdleAdds == ignoreIdleAdds
+                && (sweep->origin - origin).squaredLength() <= 1.0f && (sweep->focus - focus).squaredLength() <= 1.0f)
+                return FindCombatPositionAroundTarget(member, target, minCenterRange, maxCenterRange,
+                    x, y, z, admittedPullTarget, center3d, requireBehind, false, ignoreIdleAdds, nullptr, positionAllowed, sweep);
+            *sweep = {target->GetObjectGuid(), member->GetMapId(), member->GetInstanceId(), origin, focus,
+                minCenterRange, maxCenterRange, requireBehind, center3d, admittedPullTarget, ignoreIdleAdds};
+        }
         CombatPositionDiagnostic observations;
         CombatPositionDiagnostic* diagnostic = !playerDirected && PlayerbotAI::IsTank(member)
             && ai::pullback::CombatPositionDiagnosticDue(member) ? &observations : nullptr;
@@ -1911,7 +1941,7 @@ namespace partypos
         }
         // 第三顺位：还不行就绕目标四周换方向找（同一条安全链）。
         bool const found = FindCombatPositionAroundTarget(member, target, minCenterRange, maxCenterRange,
-            x, y, z, admittedPullTarget, center3d, requireBehind, playerDirected, ignoreIdleAdds, diagnostic, positionAllowed);
+            x, y, z, admittedPullTarget, center3d, requireBehind, playerDirected, ignoreIdleAdds, diagnostic, positionAllowed, sweep);
         if (!found && diagnostic && ai::pullback::CombatPositionDiagnosticDue(member, true))
         {
             if (diagnostic->idleObserved && !diagnostic->obstacle.reason)
@@ -1953,7 +1983,7 @@ namespace partypos
     inline bool FindCombatPositionAroundTarget(Player* member, Unit* target, float minCenterRange,
         float maxCenterRange, float& x, float& y, float& z, bool admittedPullTarget, bool center3d,
         bool requireBehind, bool playerDirected, bool ignoreIdleAdds, CombatPositionDiagnostic* diagnostic,
-        std::function<bool(float, float, float)> const& positionAllowed)
+        std::function<bool(float, float, float)> const& positionAllowed, CombatPositionSweep* sweep)
     {
         if (!ai::movementplanning::Frame::Allowed()) return false;
         if (!member || !target || !member->IsInMap(target)) return false;
@@ -2007,38 +2037,55 @@ namespace partypos
             }
             return true;
         };
-        struct Candidate { float x, y, z, distance; };
-        for (float radius = center3d ? 0.0f : minCenterRange; radius <= maxCenterRange; radius += 1.5f)
+        struct Candidate { float x, y, distance; };
+        unsigned pointsLeft = 48, routesLeft = 8;
+        unsigned ring = sweep ? sweep->ring : 0;
+        float const firstRadius = center3d ? 0.0f : minCenterRange;
+        for (float radius = firstRadius + float(ring) * 1.5f; radius <= maxCenterRange; radius += 1.5f, ++ring)
         {
             std::vector<Candidate> candidates;
             // Radius zero is one point, not 24 identical route queries.
             for (int direction = 0; direction < (radius == 0.0f ? 1 : 24); ++direction)
             {
                 float const angle = float(direction) * float(M_PI) / 12.0f;
-                float const px = tx + radius * cosf(angle), py = ty + radius * sinf(angle);
-                float pz = cz;
-                if (!pointAllowed(px, py, pz)) continue;
-                float const dx = px - cx, dy = py - cy;
-                candidates.push_back({px, py, pz, dx*dx + dy*dy});
+                float const ox = radius * cosf(angle), oy = radius * sinf(angle);
+                float const px = tx + ox, py = ty + oy;
+                // Keep the distance ordering stable across resumed frames.
+                float const dx = sweep ? sweep->focus.x + ox - sweep->origin.x : px - cx;
+                float const dy = sweep ? sweep->focus.y + oy - sweep->origin.y : py - cy;
+                candidates.push_back({px, py, dx*dx + dy*dy});
             }
             // Preserve nearest-in-the-first-usable-ring selection without
             // pathfinding every farther point after the best one succeeds.
             std::stable_sort(candidates.begin(), candidates.end(),
                 [](Candidate const& a, Candidate const& b) { return a.distance < b.distance; });
-            for (auto const& candidate : candidates)
+            for (unsigned i = sweep && ring == sweep->ring ? sweep->direction : 0; i < candidates.size(); ++i)
             {
+                if (sweep && (!pointsLeft || !routesLeft))
+                {
+                    sweep->ring = ring;
+                    sweep->direction = i;
+                    return false;
+                }
+                if (sweep) --pointsLeft;
+                auto const& candidate = candidates[i];
+                float ground = cz;
+                if (!pointAllowed(candidate.x, candidate.y, ground)) continue;
+                if (sweep) --routesLeft;
                 ai::pullback::Point endpoint;
-                if (!CheckedCombatPositionRoute(member, candidate.x, candidate.y, candidate.z,
+                if (!CheckedCombatPositionRoute(member, candidate.x, candidate.y, ground,
                     playerDirected, ignoreIdleAdds, hostiles, endpoint))
                 {
-                    if (diagnostic) diagnostic->Reject(CombatPositionDiagnostic::Move, candidate.x, candidate.y, candidate.z);
+                    if (diagnostic) diagnostic->Reject(CombatPositionDiagnostic::Move, candidate.x, candidate.y, ground);
                     continue;
                 }
                 if (!pointAllowed(endpoint.x, endpoint.y, endpoint.z, false)) continue;
                 x = endpoint.x; y = endpoint.y; z = endpoint.z;
+                if (sweep) *sweep = {};
                 return true;
             }
         }
+        if (sweep) *sweep = {};
         return false;
     }
 
@@ -3546,7 +3593,7 @@ namespace partypos
         }
 
         uint32 groupId = group->GetId();
-        if (!danger)
+        if (!danger || ai::gruul::OwnsFormation(leader, danger))
         {
             std::scoped_lock lock(PlanMutex());
             Plans().erase(groupId);

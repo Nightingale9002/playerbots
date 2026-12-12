@@ -57,6 +57,7 @@ def main():
 #include <string>
 #include <vector>
 using uint8=uint8_t; using uint32=uint32_t; using uint64=uint64_t;
+using ObjectGuid=uint64;
 constexpr float INVALID_HEIGHT=-100000;
 constexpr int DIST_CALC_NONE=0, PATHFIND_NORMAL=1, PATHFIND_NOPATH=8,
     PATHFIND_INCOMPLETE=4, PATHFIND_SHORTCUT=2,PATHFIND_NOT_USING_PATH=16,PATHFIND_SHORT=32;
@@ -94,9 +95,11 @@ Map world;
 namespace MaNGOS {bool IsValidMapCoord(float x,float y,float z){return std::isfinite(x)&&std::isfinite(y)&&std::isfinite(z);}}
 struct Unit {
     float x=10,y=0,z=0,height=2;bool protectedIdle=false;int instance=0;
+    ObjectGuid guid=1;
     float GetPositionX()const{return x;}float GetPositionY()const{return y;}float GetPositionZ()const{return z;}
     float GetCollisionHeight()const{return height;}float GetOrientation()const{return 0;}
     uint32 GetEntry()const{return 1;}uint32 GetGUIDLow()const{return 1;}
+    ObjectGuid GetObjectGuid()const{return guid;}
     float GetDistance(float a,float b,float c,int)const{return (x-a)*(x-a)+(y-b)*(y-b)+(z-c)*(z-c);}
 };
 struct Player:Unit {
@@ -185,7 +188,10 @@ bool IsBehindTarget(Unit*t,float x,float){return x<t->x;}
     parts.append(extract(party, '    inline bool FindNearbyCastPosition(Player* member, Unit* target, float minCenterRange,'))
     source = read(party)
     start = source.index('    inline bool FindCombatPositionAroundTarget(')
-    parts.append(source[start:source.index(';', start) + 1])
+    sweep = source.find('    struct CombatPositionSweep')
+    if sweep != -1:
+        parts.append('#define HAS_COMBAT_POSITION_SWEEP')
+    parts.append(source[sweep if sweep != -1 else start:source.index(';', start) + 1])
     if '    inline bool CheckedCombatPositionRoute(' in source:
         parts.append(extract(party, '    inline bool CheckedCombatPositionRoute('))
     parts.append(extract(party, '    inline bool FindNearestCombatPosition(Player* member, Unit* target, float minCenterRange,'))
@@ -325,6 +331,37 @@ int main(){
     reset();ownerActive=true;patrolKnown=false;
     check("player-directed route retains its native-only safety contract",
         FindNearestCombatPosition(&bot,&target,0,12,x,y,z,false,false,false,true)&&stats.navigation==1);
+#ifdef HAS_COMBAT_POSITION_SWEEP
+    reset();navigation=false;x=y=z=999;
+    CombatPositionSweep sweep;
+    auto budgeted=[&](){return FindNearestCombatPosition(&bot,&target,0,12,x,y,z,
+        false,true,false,false,false,{},&sweep);};
+    check("unreachable first frame yields after eight ring paths",
+        !budgeted()&&sweep.Pending()&&sweep.ring==1&&sweep.direction==7
+        &&stats.navigation==10&&x==999&&y==999&&z==999);
+    auto const cursor=sweep.direction;
+    auto const attempts=stats.navigation;
+    {
+        ai::movementplanning::Frame deferred(false);
+        check("deferred frame leaves cursor and route count intact",!budgeted()&&sweep.direction==cursor&&stats.navigation==attempts);
+    }
+    check("next frame continues the same ring without rerunning the initial search",
+        !budgeted()&&sweep.ring==1&&sweep.direction==15&&stats.navigation==attempts+8);
+    navigation=true;
+    check("a reachable resumed point clears the cursor",budgeted()&&!sweep.Pending()&&stats.navigation==attempts+9);
+    reset();navigation=false;
+    check("new blocked scan records continuation",!budgeted()&&sweep.Pending());
+    ++target.guid;
+    check("changed target identity starts at the first candidate again",
+        !budgeted()&&sweep.ring==1&&sweep.direction==7&&stats.navigation==20);
+    target.z=50;stats={};
+    check("unreachable floor yields on the cheap point budget",
+        !budgeted()&&sweep.Pending()&&stats.height<=52&&stats.navigation==1);
+    target.z=0;reset();
+    navigation=false;
+    check("caller without a continuation can still test all rings",
+        !FindNearestCombatPosition(&bot,&target,0,22,x,y,z,false,true)&&stats.navigation>300);
+#endif
     reset();x=y=z=999;
     {
         ai::movementplanning::Frame deferred(false);

@@ -18,7 +18,7 @@ def main():
     bodies='\n'.join(extract(source[source.index(marker,source.index(marker)+1):] if marker=='Point NormalPoint(' else source,marker) for marker in (
         'bool BindCenter(', 'float HurtfulClearance(', 'std::vector<hazard::Hazard> NormalHazards(', 'bool AcquiringMain(', 'void DriveMain(', 'bool NormalArrived(', 'bool NormalSectorAllowed(',
         'bool NormalRangeAllowed(', 'float NormalRadius(', 'Point NormalPoint(', 'std::vector<Point> NormalSlots(', 'void ReassignNearestSlots(', 'bool NormalEndpoint(',
-        'bool BuildNormalLayout(', 'bool NormalPositionAllowed(', 'bool NormalPositionActive(', 'bool OwnsPosition('))
+        'bool BuildNormalLayout(', 'bool NormalPositionAllowed(', 'bool NormalPositionActive(', 'bool OwnsFormation(', 'bool OwnsPosition('))
     drive_normal=extract(source,'void DriveNormal(')
     gate=extract(drive_normal,'if(!NormalPositionAllowed(bot,s))')
     assert ''.join(gate.split())=='if(!NormalPositionAllowed(bot,s)){release();return;}'
@@ -41,6 +41,9 @@ def main():
     assert 'm.normalArrived && NormalArrived(p,m,s)' in extract(source,'void AuditState(')
     template=Path(__file__).with_suffix('.in.cpp').read_text(encoding='utf8')
     terrain=(root/'playerbot/PartyPositionCoordinator.h').read_text(encoding='utf-8-sig')
+    compute=extract(terrain,'inline bool Compute(Player* leader)')
+    assert compute.index('if (!danger || ai::gruul::OwnsFormation(leader, danger))') < compute.index('ApplyTacticalSpread(')
+    assert 'Plans().erase(groupId);' in extract(compute,'if (!danger || ai::gruul::OwnsFormation(leader, danger))')
     code=template.replace('// INSERT_TERRAIN',extract(terrain,'inline bool TerrainOK(')).replace('// INSERT_PRODUCTION',bodies)
     primary_plan=extract(source,'for(auto const& other:s.members)if(other.role.member.guid==primary->GetGUIDLow() && !other.role.human)')
     out=args.output_dir or Path(tempfile.mkdtemp(prefix='gruul-position-'))

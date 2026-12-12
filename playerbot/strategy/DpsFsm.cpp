@@ -362,6 +362,7 @@ namespace
         // [2026-10-31] 猎人计时器窗口诊断（`hunter_diag=1` 才开，2 秒一条）：取证"为什么没读稳固"
         uint32 hunterDiagAt = 0;
         uint32 hunterRangeMoveAt = 0;
+        partypos::CombatPositionSweep workingPositionSweep;
         ObjectGuid tankApproachTarget;
         uint32 tankApproachAt = 0;
         uint32 tankSidestepAt = 0;
@@ -7559,6 +7560,7 @@ namespace ai
             && !partypos::MeleeFrontUnsafe(bot, target, bot->GetPositionX(), bot->GetPositionY())
             && bot->IsWithinLOSInMap(target, true))
         {
+            m->workingPositionSweep = {};
             if (!bot->movespline->Finalized()
                 && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Combat))
                 bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Combat);
@@ -7566,7 +7568,10 @@ namespace ai
         }
         if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
         uint32 const now = WorldTimer::getMSTime();
-        if (m->hunterRangeMoveAt && WorldTimer::getMSTimeDiff(m->hunterRangeMoveAt, now) < 750)
+        auto* sweep = gruul::EncounterInProgress(bot) ? &m->workingPositionSweep : nullptr;
+        uint32 const retry = sweep && sweep->Pending() ? 500 : 750;
+        if ((sweep && !movementplanning::Frame::Allowed())
+            || (m->hunterRangeMoveAt && WorldTimer::getMSTimeDiff(m->hunterRangeMoveAt, now) < retry))
             return !bot->movespline->Finalized()
                 && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Combat);
         m->hunterRangeMoveAt = now ? now : 1;
@@ -7582,9 +7587,10 @@ namespace ai
         char const* failure = nullptr;
         bool const nearby = !visible && partypos::FindNearbyCastPosition(bot, target, minimum,
             limit, goal.x, goal.y, goal.z, &failure);
+        if (nearby && sweep) *sweep = {};
         bool const found = nearby || partypos::FindNearestCombatPosition(bot, target, minimum,
             limit, goal.x, goal.y, goal.z, false, true,
-            partypos::AdmitApproachTarget(bot, target), false, false, castVisible);
+            partypos::AdmitApproachTarget(bot, target), false, false, castVisible, sweep);
         if (found && partypos::TcMayMoveTo(bot, goal.x, goal.y, goal.z))
         {
             G3D::Vector3 const end(goal.x, goal.y, goal.z);
@@ -7595,7 +7601,7 @@ namespace ai
             if (encounterposition::mechanics::MoveToPoint(bot, goal, nullptr, 0.5f, false, &failure))
                 return true;
         }
-        if (!visible)
+        if (!visible && !(sweep && sweep->Pending()))
         {
             struct Last { uint32 at = 0; ObjectGuid target; };
             static thread_local std::map<uint32, Last> logs;
@@ -23936,8 +23942,15 @@ namespace ai
         if (dx * dx + dy * dy + dz * dz <= range * range
             && holderCoveredHere
             && !partypos::MeleeFrontUnsafe(bot, tank->GetVictim(), bot->GetPositionX(), bot->GetPositionY())
-            && bot->IsWithinLOSInMap(tank, true)) return false;
-        if (m->hunterRangeMoveAt && WorldTimer::getMSTimeDiff(m->hunterRangeMoveAt, now) < 750)
+            && bot->IsWithinLOSInMap(tank, true))
+        {
+            m->workingPositionSweep = {};
+            return false;
+        }
+        auto* sweep = gruul::EncounterInProgress(bot) ? &m->workingPositionSweep : nullptr;
+        uint32 const retry = sweep && sweep->Pending() ? 500 : 750;
+        if ((sweep && !movementplanning::Frame::Allowed())
+            || (m->hunterRangeMoveAt && WorldTimer::getMSTimeDiff(m->hunterRangeMoveAt, now) < retry))
             return bot->IsMoving();
         m->hunterRangeMoveAt = now ? now : 1;
         std::vector<Unit*> meleeThreats;
@@ -23947,7 +23960,7 @@ namespace ai
         { return meleeescape::ClearAt(bot, meleeThreats, {px,py,pz}) && holderWorking(px, py, pz); };
         float x, y, z;
         if (!partypos::FindNearestCombatPosition(bot, tank, 0.0f, range, x, y, z,
-            false, true, false, false, false, allowed)) return false;
+            false, true, false, false, false, allowed, sweep)) return false;
         float const mx = x-bot->GetPositionX(), my = y-bot->GetPositionY(), mz = z-bot->GetPositionZ();
         if (mx*mx + my*my + mz*mz <= 0.0001f) return false;
         float const tx = x - tank->GetPositionX(), ty = y - tank->GetPositionY(), tz = z - tank->GetPositionZ();

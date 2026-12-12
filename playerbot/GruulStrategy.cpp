@@ -1605,6 +1605,14 @@ namespace ai::gruul
         return s && s->normalLayoutReady && std::all_of(s->members.begin(),s->members.end(),
             [](Member const& m){return m.normalPlanned;});
     }
+    bool OwnsFormation(Player* member,Unit* boss)
+    {
+        if(!Eligible(member) || !boss || boss->GetEntry()!=19044 || !boss->IsInMap(member)
+            || !boss->IsAlive() || !boss->IsInCombat())return false;
+        std::lock_guard<std::recursive_mutex> lock(mutex);
+        State const* state=Find(member);
+        return state && state->boss==boss->GetObjectGuid();
+    }
     bool OwnsPosition(Player* bot)
     {
         std::lock_guard<std::recursive_mutex> lock(mutex);State* s=Find(bot);
