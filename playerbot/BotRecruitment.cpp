@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <limits>
 #include <map>
 #include <sstream>
 #include <string_view>
@@ -53,6 +54,20 @@ struct Pending
 RecruitmentState state;
 std::map<uint32, Pending> pending;
 std::map<uint32, uint32> recruitedGroups;
+bool TemporaryRecruit(Player* bot)
+{
+    return bot && bot->GetSession() && bot->GetPlayerbotAI() && !bot->isRealPlayer()
+        && sPlayerbotAIConfig.IsInRandomAccountList(bot->GetSession()->GetAccountId())
+        && sRandomPlayerbotMgr.GetValue(bot, "always") != uint32(BotAlwaysOnline::ACTIVE);
+}
+void TrackRecruitedBot(Player* bot, uint32 groupId)
+{
+    if (!groupId || !TemporaryRecruit(bot)) return;
+    recruitedGroups[bot->GetGUIDLow()] = groupId;
+    // Keep the recruitment lifetime across server restarts, using the existing event store.
+    if (sRandomPlayerbotMgr.GetValue(bot, "recruitedGroup") != groupId)
+        sRandomPlayerbotMgr.SetValue(bot, "recruitedGroup", groupId, "", std::numeric_limits<int32>::max());
+}
 ObjectGuid Guid(uint32 guid) { return ObjectGuid(HIGHGUID_PLAYER, guid); }
 void Tell(Player* player, std::string const& text)
 { if (player && player->GetSession()) ChatHandler(player->GetSession()).PSendSysMessage("%s", text.c_str()); }
@@ -554,6 +569,9 @@ std::string ContinueFillRaid(Player* master, std::array<char const*, N> const& r
             if (!staged) { group->SendUpdate(); return "无法腾出小队调整位置，补位已停止。"; }
         }
         group->SendUpdate();
+        // Restored and already-online members participate in this fill, too.
+        for (auto const& member : members)
+            TrackRecruitedBot(member.player, group->GetId());
     }
     if (members.size() == N)
     {
@@ -704,7 +722,7 @@ int FinishBotRecruitment(Player* bot)
     bot->GetPlayerbotAI()->InitializeGroupBehavior(master);
     bot->GetPlayerbotAI()->DoSpecificAction("reset raids", Event("recruitment", "", master), true);
     // The atomic profile already verified equipment; do not rerandomize it here.
-    recruitedGroups[bot->GetGUIDLow()] = offeredId;
+    TrackRecruitedBot(bot, offeredId);
     state.Release(request); pending.erase(request->master);
     Tell(master, std::string("招募成功：") + bot->GetName() + "（" + spec->name + "）已入队。机器人位于原上线位置，可按正常召唤规则召唤。");
     if (task.fillSize) Tell(master, ContinueFill(master));
@@ -730,6 +748,13 @@ std::string RespecializeGroupBot(Player* master, std::string const& argument)
     sRandomPlayerbotMgr.SetValue(bot, "specWeight", 0);
     if (!ApplyBotSpecialization(bot, *spec, error)) return "切换失败：" + error;
     return std::string(bot->GetName()) + "已完整切换为" + spec->name + "（天赋、装备和策略已校验）。";
+}
+
+void RestoreBotRecruitment(Player* bot)
+{
+    if (!TemporaryRecruit(bot)) return;
+    if (uint32 const groupId = sRandomPlayerbotMgr.GetValue(bot, "recruitedGroup"))
+        recruitedGroups[bot->GetGUIDLow()] = groupId;
 }
 
 void UpdateBotRecruitment()
@@ -784,6 +809,11 @@ void UpdateBotRecruitment()
 
         uint32 const guid = it->first;
         it = recruitedGroups.erase(it);
+        sRandomPlayerbotMgr.SetValue(bot, "recruitedGroup", 0);
+        if (!TemporaryRecruit(bot)) continue;
+        // Restored members can have acquired a rotation slot while logging back in.
+        // Retire that slot as well so ProcessBot cannot log them straight back in.
+        sRandomPlayerbotMgr.RemoveFromRotation(guid);
         bot->GetPlayerbotAI()->SetMaster(nullptr);
         sRandomPlayerbotMgr.LogoutPlayerBot(guid);
     }

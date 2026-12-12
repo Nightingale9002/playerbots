@@ -12,6 +12,8 @@ std::string RespecializeGroupBot(Player* master, std::string const& argument);
 bool IsBotRecruitmentReserved(unsigned int guid);
 // 0: ordinary login; 1: completed recruitment; -1: reject and let callback clean up.
 int FinishBotRecruitment(Player* bot);
+// Reattach persisted recruitment lifetime after an ordinary bot login.
+void RestoreBotRecruitment(Player* bot);
 void UpdateBotRecruitment();
 void CancelBotRecruitmentForMaster(unsigned int masterGuid, Player* master = nullptr);
 }

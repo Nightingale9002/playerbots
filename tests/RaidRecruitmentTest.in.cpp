@@ -5,6 +5,8 @@
 #include <chrono>
 #include <cstdint>
 #include <iostream>
+#include <limits>
+#include <list>
 #include <map>
 #include <memory>
 #include <random>
@@ -17,11 +19,13 @@
 #include "playerbot/RecruitmentState.h"
 #include "playerbot/PendingBotLogins.h"
 using uint8 = std::uint8_t;
+using int32 = std::int32_t;
 using uint32 = std::uint32_t;
 using uint64 = std::uint64_t;
 // INSERT_CONSTANTS
 constexpr int HIGHGUID_PLAYER = 0;
 enum AccountTypes { SEC_PLAYER = 0, SEC_GAMEMASTER = 2 };
+enum class BotAlwaysOnline { ACTIVE = 1 };
 enum class PlayerbotSecurityLevel { PLAYERBOT_SECURITY_INVITE };
 struct ObjectGuid
 {
@@ -128,6 +132,7 @@ struct Player
     bool dungeonExit = false, manager = false;
     std::string key, name;
     Group* group = nullptr;
+    Group* originalGroup = nullptr;
     Group* invite = nullptr;
     AI ai;
     WorldSession session;
@@ -151,9 +156,10 @@ struct Player
     bool IsInWorld() const { return inWorld; }
     bool InBattleGround() const { return battleground; }
     bool InArena() const { return arena; }
+    bool isRealPlayer() const { return human; }
     bool HasPendingBotDungeonExit() const { return dungeonExit; }
     Group* GetGroup() const { return group; }
-    Group* GetOriginalGroup() const { return nullptr; }
+    Group* GetOriginalGroup() const { return originalGroup; }
     Group* GetGroupInvite() const { return invite; }
     WorldSession* GetSession() { return hasSession ? &session : nullptr; }
     AI* GetPlayerbotAI() { return human && !ai.real ? nullptr : &ai; }
@@ -318,7 +324,12 @@ struct RandomManager
     Player* GetPlayerBot(uint32 guid) const
     { auto found = bots.find(guid); return found == bots.end() ? nullptr : found->second; }
     std::set<uint32> lockedSpecs;
-    void SetValue(Player* player, char const* name, uint32 value)
+    std::map<uint32, std::map<std::string, uint32>> events;
+    std::list<uint32> currentBots;
+    void RemoveFromRotation(uint32 bot);
+    void SetEventValue(uint32 bot, char const* name, uint32 value, uint32)
+    { events[bot][name] = value; }
+    void SetValue(Player* player, char const* name, uint32 value, std::string = "", int32 = -1)
     {
         if (std::string_view(name) == "specQuarantine")
         {
@@ -326,15 +337,28 @@ struct RandomManager
             quarantine.erase(player->guid);
             return;
         }
-        assert(std::string_view(name) == "specWeight" && value == 0);
-        lockedSpecs.erase(player->guid);
+        if (std::string_view(name) == "specWeight")
+        {
+            assert(value == 0);
+            lockedSpecs.erase(player->guid);
+            return;
+        }
+        events[player->guid][name] = value;
     }
-    uint32 GetValue(Player* player, char const*) const { return quarantine.count(player->guid); }
-    uint32 GetValue(uint32 guid, char const*) const { return quarantine.count(guid); }
+    uint32 GetValue(Player* player, char const* name) const { return GetValue(player->guid, name); }
+    uint32 GetValue(uint32 guid, char const* name) const
+    {
+        if (std::string_view(name) == "specQuarantine") return quarantine.count(guid);
+        auto const bot = events.find(guid);
+        if (bot == events.end()) return 0;
+        auto const event = bot->second.find(name);
+        return event == bot->second.end() ? 0 : event->second;
+    }
     void LogoutPlayerBot(uint32 guid) { bots.erase(guid); world.erase(guid); }
     void AddPlayerBot(uint32 guid, uint32, uint64 owner);
     int FireOne();
 } sRandomPlayerbotMgr;
+// INSERT_ROTATION_REMOVAL
 struct Started { std::string spec; uint8 presetSize; uint8 fillSize; };
 static std::vector<Started> started;
 namespace playerbot
@@ -614,6 +638,116 @@ int main()
         assert(master->group->GetMemberGroup(master->GetObjectGuid()) < 5);
         assert(!teamMessages.empty() && teamMessages.front().find("25") != std::string::npos);
         for (auto const& login : started) assert(login.fillSize == 25 && !login.presetSize);
+    });
+    Case("repeat fill registers restored members and keeps always-online bots", []
+    {
+        auto* master = Master();
+        playerbot::HandleRaidFillCommand(master, "补位25"); Drain();
+        auto* group = master->group;
+        std::vector<Player*> bots;
+        for (auto const& slot : group->members)
+            if (auto* member = world.at(slot.guid.value); !member->human) bots.push_back(member);
+        // Older builds restored these members without retaining recruitment ownership.
+        playerbot::recruitedGroups.clear();
+        for (auto* bot : bots)
+        {
+            sRandomPlayerbotMgr.events[bot->guid].erase("recruitedGroup");
+            sRandomPlayerbotMgr.events[bot->guid]["add"] = 1;
+            sRandomPlayerbotMgr.currentBots.push_back(bot->guid);
+        }
+        auto* permanent = bots.front();
+        sRandomPlayerbotMgr.events[permanent->guid]["always"] = uint32(BotAlwaysOnline::ACTIVE);
+        auto const submitted = started.size();
+        playerbot::HandleRaidFillCommand(master, "补位25");
+        assert(started.size() == submitted && playerbot::recruitedGroups.size() == 23);
+        assert(!playerbot::recruitedGroups.count(permanent->guid));
+        for (auto* bot : bots) group->RemoveMember(bot->GetObjectGuid(), 0);
+        playerbot::UpdateBotRecruitment();
+        assert(sRandomPlayerbotMgr.GetPlayerBot(permanent->guid) == permanent);
+        assert(sRandomPlayerbotMgr.GetValue(permanent, "add") == 1);
+        assert(sRandomPlayerbotMgr.currentBots == std::list<uint32>{permanent->guid});
+        for (auto* bot : bots) if (bot != permanent)
+        {
+            assert(!sRandomPlayerbotMgr.GetPlayerBot(bot->guid));
+            assert(!sRandomPlayerbotMgr.GetValue(bot, "add"));
+            assert(!sRandomPlayerbotMgr.GetValue(bot, "recruitedGroup"));
+        }
+        assert(playerbot::recruitedGroups.empty() && world.at(master->guid) == master);
+    });
+    Case("restart restores successful recruitment and retires its acquired rotation slot", []
+    {
+        auto* master = Master(); playerbot::RecruitBot(master, "防战"); Drain();
+        auto* bot = sRandomPlayerbotMgr.bots.begin()->second;
+        auto* group = bot->group;
+        assert(sRandomPlayerbotMgr.GetValue(bot, "recruitedGroup") == group->id);
+        playerbot::recruitedGroups.clear();
+        sRandomPlayerbotMgr.events[bot->guid]["add"] = 1;
+        sRandomPlayerbotMgr.currentBots.push_back(bot->guid);
+        playerbot::RestoreBotRecruitment(bot);
+        playerbot::UpdateBotRecruitment();
+        assert(sRandomPlayerbotMgr.GetPlayerBot(bot->guid) == bot);
+        group->RemoveMember(bot->GetObjectGuid(), 0);
+        playerbot::UpdateBotRecruitment();
+        assert(!sRandomPlayerbotMgr.GetPlayerBot(bot->guid) && !bot->ai.master);
+        assert(!sRandomPlayerbotMgr.GetValue(bot, "add"));
+        assert(sRandomPlayerbotMgr.currentBots.empty());
+        assert(!sRandomPlayerbotMgr.GetValue(bot, "recruitedGroup"));
+        playerbot::RestoreBotRecruitment(bot);
+        assert(playerbot::recruitedGroups.empty());
+    });
+    Case("recruitment recovery waits for original group dungeon exit and teleport", []
+    {
+        auto* master = Master(); playerbot::RecruitBot(master, "防战"); Drain();
+        auto* bot = sRandomPlayerbotMgr.bots.begin()->second;
+        auto* original = bot->group;
+        bot->originalGroup = original; bot->group = nullptr;
+        playerbot::UpdateBotRecruitment();
+        assert(sRandomPlayerbotMgr.GetPlayerBot(bot->guid) == bot);
+        bot->originalGroup = nullptr; bot->dungeonExit = true;
+        playerbot::UpdateBotRecruitment();
+        assert(sRandomPlayerbotMgr.GetPlayerBot(bot->guid) == bot);
+        bot->dungeonExit = false; bot->teleport = true;
+        playerbot::UpdateBotRecruitment();
+        assert(sRandomPlayerbotMgr.GetPlayerBot(bot->guid) == bot);
+        bot->teleport = false; bot->session.loggingOut = true;
+        playerbot::UpdateBotRecruitment();
+        assert(sRandomPlayerbotMgr.GetPlayerBot(bot->guid) == bot);
+        bot->session.loggingOut = false;
+        playerbot::UpdateBotRecruitment();
+        assert(!sRandomPlayerbotMgr.GetPlayerBot(bot->guid));
+    });
+    Case("restoring unmarked bots real players or permanent bots never claims them", []
+    {
+        auto* master = Master(); auto* group = MakeGroup(master);
+        auto* ordinary = AddBot(group, "bear", 0);
+        auto* permanent = AddBot(group, "protpal", 0);
+        auto* accountBot = AddBot(group, "hpal", 0); accountBot->session.account = 1;
+        sRandomPlayerbotMgr.events[master->guid]["recruitedGroup"] = group->id;
+        sRandomPlayerbotMgr.events[permanent->guid]["recruitedGroup"] = group->id;
+        sRandomPlayerbotMgr.events[permanent->guid]["always"] = uint32(BotAlwaysOnline::ACTIVE);
+        sRandomPlayerbotMgr.events[accountBot->guid]["recruitedGroup"] = group->id;
+        for (auto* player : {master, ordinary, permanent, accountBot})
+            playerbot::RestoreBotRecruitment(player);
+        assert(playerbot::recruitedGroups.empty());
+    });
+    Case("offline recruitment keeps persistent ownership and later permanent promotion is honored", []
+    {
+        auto* master = Master(); playerbot::RecruitBot(master, "防战"); Drain();
+        auto* bot = sRandomPlayerbotMgr.bots.begin()->second;
+        auto* group = bot->group;
+        sRandomPlayerbotMgr.bots.erase(bot->guid);
+        playerbot::UpdateBotRecruitment();
+        assert(playerbot::recruitedGroups.empty());
+        assert(sRandomPlayerbotMgr.GetValue(bot, "recruitedGroup") == group->id);
+        sRandomPlayerbotMgr.bots[bot->guid] = bot;
+        playerbot::RestoreBotRecruitment(bot);
+        sRandomPlayerbotMgr.events[bot->guid]["always"] = uint32(BotAlwaysOnline::ACTIVE);
+        sRandomPlayerbotMgr.events[bot->guid]["add"] = 1;
+        group->RemoveMember(bot->GetObjectGuid(), 0);
+        playerbot::UpdateBotRecruitment();
+        assert(sRandomPlayerbotMgr.GetPlayerBot(bot->guid) == bot);
+        assert(sRandomPlayerbotMgr.GetValue(bot, "add") == 1);
+        assert(!sRandomPlayerbotMgr.GetValue(bot, "recruitedGroup"));
     });
     Case("five distributed humans remain members and require only 20 bots", []
     {

@@ -548,6 +548,8 @@ void PlayerbotHolder::OnBotLogin(Player * const bot)
         playerBots.erase(bot->GetGUIDLow());
         return;
     }
+    if (!recruitment && this == &sRandomPlayerbotMgr)
+        playerbot::RestoreBotRecruitment(bot);
     // A successful .添加 is now a normal logged-in public bot. Finish the
     // same activity, channel, friend and hearthstone setup as existing bots.
     master = ai->GetMaster();

@@ -40,6 +40,7 @@ def main():
     profile_types = (root / 'playerbot/BotSpecialization.h').read_text(encoding='utf-8-sig')
     group = (root.parents[1] / 'game/Groups/Group.h').read_text(encoding='utf-8-sig')
     role_types = (root / 'playerbot/ChatHelper.h').read_text(encoding='utf-8-sig')
+    random_manager = (root / 'playerbot/RandomPlayerbotMgr.cpp').read_text(encoding='utf-8-sig')
     manifest = []
 
     def take(text, marker, path=source_path):
@@ -50,6 +51,8 @@ def main():
 
     replacements = {
         'CONSTANTS': '\n'.join(re.findall(r'^#define MAX_(?:GROUP_SIZE|RAID_SIZE|RAID_SUBGROUPS) .+$', group, re.M)),
+        'ROTATION_REMOVAL': take(random_manager, 'void RandomPlayerbotMgr::RemoveFromRotation(',
+                                 root / 'playerbot/RandomPlayerbotMgr.cpp').replace('RandomPlayerbotMgr::', 'RandomManager::'),
         'PROFILE_TYPES': take(profile_types, 'enum BotRole', root / 'playerbot/BotSpecialization.h') + ';\n'
                          + take(profile_types, 'struct BotSpecialization', root / 'playerbot/BotSpecialization.h') + ';',
         'ROLE_TYPES': take(role_types, 'enum BotRoles', root / 'playerbot/ChatHelper.h') + ';',
@@ -62,8 +65,9 @@ def main():
             take(profiles, 'BotSpecialization const* FindBotSpecialization(', root / 'playerbot/BotSpecialization.cpp'),
             take(profiles, 'std::string BotSpecializationHelp(', root / 'playerbot/BotSpecialization.cpp'),
         ]),
-        'GLOBALS': source[source.index('using Clock ='):source.index('ObjectGuid Guid(')],
+        'GLOBALS': source[source.index('using Clock ='):source.index('bool TemporaryRecruit(')],
         'HELPERS': '\n'.join(take(source, marker) for marker in [
+            'bool TemporaryRecruit(', 'void TrackRecruitedBot(',
             'ObjectGuid Guid(', 'void Tell(', 'std::string Trim(', 'bool Ready(',
             'bool PartyReady(', 'Player* CurrentMaster(', 'void Drop(', 'bool RetryRecruitment(',
         ]),
@@ -76,7 +80,8 @@ def main():
             'std::string ContinueFill(',
         ]),
         'PUBLIC': '\n'.join(take(source, marker) for marker in [
-            'bool HandleRaidFillCommand(', 'std::string RecruitBot(', 'int FinishBotRecruitment(', 'void UpdateBotRecruitment(',
+            'bool HandleRaidFillCommand(', 'std::string RecruitBot(', 'int FinishBotRecruitment(',
+            'void RestoreBotRecruitment(', 'void UpdateBotRecruitment(',
             'void CancelBotRecruitmentForMaster(', 'bool IsBotRecruitmentReserved(',
         ]),
     }

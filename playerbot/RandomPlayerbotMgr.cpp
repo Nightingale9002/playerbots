@@ -5210,6 +5210,12 @@ void RandomPlayerbotMgr::RandomTeleportForRpg(Player* bot, bool activeOnly)
     }
 }
 
+void RandomPlayerbotMgr::RemoveFromRotation(uint32 bot)
+{
+    currentBots.remove(bot);
+    SetEventValue(bot, "add", 0, 0);
+}
+
 void RandomPlayerbotMgr::Remove(Player* bot)
 {
     uint32 owner = bot->GetGUIDLow();
