@@ -8,6 +8,24 @@
 int main()
 {
     using namespace ai::gruul::formation;
+    RouteSearchBudget searchBudget;
+    for(unsigned attempt=0;attempt<3;++attempt)
+    {
+        assert(searchBudget.Available(100));
+        searchBudget.Record(100);
+    }
+    assert(!searchBudget.Available(100) && !searchBudget.Available(149));
+    assert(searchBudget.Available(150));
+    searchBudget.Record(150);
+    assert(searchBudget.Available(150));
+
+    auto const retry=RouteRetryDeadline(100,false);
+    auto const blocked=RouteRetryDeadline(100,true);
+    assert(!RouteRetryDue(1099,retry) && RouteRetryDue(1100,retry));
+    assert(!RouteRetryDue(1100,blocked) && !RouteRetryDue(3099,blocked) && RouteRetryDue(3100,blocked));
+    auto const wrapping=RouteRetryDeadline(std::numeric_limits<std::uint32_t>::max()-100,true);
+    assert(!RouteRetryDue(5,wrapping) && RouteRetryDue(wrapping,wrapping));
+
     std::array<unsigned,Sectors> population{};
     for(unsigned ordinal=0;ordinal<25;++ordinal)++population[Sector(ordinal)];
     for(unsigned count:population)assert(count==5);

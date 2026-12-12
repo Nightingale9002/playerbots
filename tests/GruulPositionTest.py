@@ -18,7 +18,7 @@ def main():
     bodies='\n'.join(extract(source[source.index(marker,source.index(marker)+1):] if marker=='Point NormalPoint(' else source,marker) for marker in (
         'bool BindCenter(', 'float HurtfulClearance(', 'std::vector<hazard::Hazard> NormalHazards(', 'bool AcquiringMain(', 'void DriveMain(', 'bool NormalArrived(', 'bool NormalSectorAllowed(',
         'bool NormalRangeAllowed(', 'float NormalRadius(', 'Point NormalPoint(', 'std::vector<Point> NormalSlots(', 'void ReassignNearestSlots(', 'bool NormalEndpoint(',
-        'bool NormalPositionAllowed(', 'bool NormalPositionActive(', 'bool OwnsPosition('))
+        'bool BuildNormalLayout(', 'bool NormalPositionAllowed(', 'bool NormalPositionActive(', 'bool OwnsPosition('))
     drive_normal=extract(source,'void DriveNormal(')
     gate=extract(drive_normal,'if(!NormalPositionAllowed(bot,s))')
     assert ''.join(gate.split())=='if(!NormalPositionAllowed(bot,s)){release();return;}'
@@ -30,10 +30,13 @@ def main():
     assert 'member.normalArrived=arrived;return;' in drive_normal
     assert 'EscapeFromHazards(bot,zones)' in drive_normal
     assert drive_normal.count('RouteAroundHazards(bot,zones,path)')==2
-    first_route=extract(drive_normal,'if(member.normalTryAt)')
-    assert 'movementplanning::Frame::Allowed()' in first_route
-    assert 's.members[s.normalCursor].role.member.guid!=bot->GetGUIDLow()' in first_route
-    assert drive_normal.index(first_route)<drive_normal.index('member.normalTryAt=s.normalPathAt=now?now:1;')
+    retry_route=extract(drive_normal,'if(member.normalRetryAt)')
+    assert 'movementplanning::Frame::Allowed()' in retry_route
+    assert 's.members[s.normalCursor].role.member.guid!=bot->GetGUIDLow()' in retry_route
+    assert drive_normal.index('s.normalSearchBudget.Available(worldTick)') < drive_normal.index(retry_route) < drive_normal.index('s.normalSearchBudget.Record(worldTick)') < drive_normal.index('auto slots=NormalSlots(')
+    assert 'WorldTimer::tickTime()' in drive_normal
+    assert 'member.normalActive=botmove::Reserve(bot,MovementOwner::Seat);' in extract(drive_normal,'if(!s.normalSearchBudget.Available(worldTick))')
+    assert 'm.normalRetryAt=0;' in extract(source,'if(!pending)')
     assert 'Safe(bot,path,zones)' in drive_normal
     assert 'm.normalArrived && NormalArrived(p,m,s)' in extract(source,'void AuditState(')
     template=Path(__file__).with_suffix('.in.cpp').read_text(encoding='utf8')
@@ -66,6 +69,8 @@ def main():
         'negative_ignore_live_los':code.replace('sight.x,sight.y,sight.z+1.5f,false))return false;', 's.center.x,s.center.y,s.center.z+1.5f,false))return false;'),
         'negative_opening_waits_for_boss':code.replace('boss && (member.inner || s.initialPositioned || s.scatter)?Position(boss):s.center', 'boss?Position(boss):s.center'),
         'negative_live_primary_radius':code.replace(primary_plan,''),
+        'negative_recompute_failed_layout':code.replace('if(roster==s.failedLayout && (!s.layoutGroundFailedAt || now-s.layoutGroundFailedAt<10000))', 'if(false)'),
+        'negative_never_retry_terrain':code.replace(' && (!s.layoutGroundFailedAt || now-s.layoutGroundFailedAt<10000)', ''),
     }
     results={}
     for name,body in cases.items():
@@ -82,7 +87,7 @@ def main():
         results[name]={'returncode':run.returncode,'output':run.stdout+run.stderr}
         assert (run.returncode==0)==(name=='production'),(name,results[name])
     receipt={'passed':True,'source_sha256':hashlib.sha256(source.encode()).hexdigest(),
-        'scope':'Actual HurtfulClearance, NormalHazards, NormalSlots, ReassignNearestSlots plus BindCenter, TerrainOK, AcquiringMain, DriveMain, NormalArrived, NormalSectorAllowed, NormalRadius, NormalPoint, NormalEndpoint, NormalPositionAllowed, NormalPositionActive, OwnsPosition bodies; endpoint/arrival/audit/shared movement-gate source checks; native MovementOwnership, sector membership without pairwise normal spacing and 3D carry distance. Map height/LOS returns, native role ranges, NormalCovered, boss driver/executors, common hazard cache and game objects are doubles; not a live map or encounter validation.',
+        'scope':'Production normal layout failure cache, role range, hazard and position functions, nearest reassignment, boss carry and movement ownership. Source checks cover shared movement admission and the raid route search budget. Map height, LOS, actors and movement executors are doubles.',
         'results':results}
     (out/'REGRESSION.json').write_text(json.dumps(receipt,indent=2),encoding='utf8')
     print(json.dumps(receipt))

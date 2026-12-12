@@ -70,7 +70,7 @@ namespace ai::gruul
             bool normalPlanned=false;
             unsigned requestedSector=5,sector=0,seatRank=0,seatCount=0,normalCandidate=0;
             bool inner=false,normalActive=false,normalArrived=false;
-            uint32 normalTryAt=0,normalCheckAt=0;
+            uint32 normalRetryAt=0,normalCheckAt=0;
         };
         struct HumanSample { Point point;unsigned healthBand; };
         struct State
@@ -91,6 +91,9 @@ namespace ai::gruul
             bool coeffValid=false;
             uint32 normalPathAt=0,auditAt=0,normalLayoutTryAt=0;
             bool normalLayoutReady=false;
+            std::vector<formation::LayoutMember> failedLayout;
+            uint32 layoutGroundFailedAt=0;
+            formation::RouteSearchBudget normalSearchBudget;
             unsigned cursor=0,repairsLeft=4,repairCandidates=0,normalCursor=0;
             unsigned mainTank=0,offTank=0;
             bool jointMade=false;
@@ -98,6 +101,7 @@ namespace ai::gruul
             bool scatter=false,resolved=false,started=false,invalid=false,initialPositioned=false;
             std::map<unsigned,unsigned> charges;
             uint64 batches=0,geometry=0,paths=0,los=0,micros=0,maxMicros=0,denied=0;
+            unsigned normalSearches=0,normalDeferred=0,layoutSearches=0,layoutCached=0;
         };
         std::recursive_mutex mutex;
         std::map<Key,State> states;
@@ -305,7 +309,7 @@ namespace ai::gruul
                     {
                         s.normalLayoutReady=false;s.normalLayoutTryAt=0;
                         for(auto& other:s.members)other.normalPlanned=false;
-                        m.normalGoal.valid=m.normalActive=m.normalArrived=false;m.normalTryAt=0;m.normalCandidate=0;
+                        m.normalGoal.valid=m.normalActive=m.normalArrived=false;m.normalRetryAt=0;m.normalCandidate=0;
                         if(Player* p=Resolve(scope,seat.guid))botmove::StopOwned(p,MovementOwner::Seat);
                     }
                     m.sector=seat.sector;m.seatRank=seat.rank;m.seatCount=seat.count;break;
@@ -619,10 +623,11 @@ namespace ai::gruul
         }
         void Report(State& s,Player* bot,char const* phase)
         {
-            sLog.outString("[GRUUL-PLAN] inst=%u raid=%u phase=%s generation=%llu batches=%llu geometry=%llu paths=%llu los=%llu denied=%llu cpu_us=%llu max_us=%llu",
+            sLog.outString("[GRUUL-PLAN] inst=%u raid=%u phase=%s generation=%llu batches=%llu geometry=%llu paths=%llu los=%llu denied=%llu cpu_us=%llu max_us=%llu normal_searches=%u normal_deferred=%u layout_searches=%u layout_cached=%u",
                 bot->GetInstanceId(),bot->GetGroup()->GetId(),phase,(unsigned long long)s.generation,
                 (unsigned long long)s.batches,(unsigned long long)s.geometry,(unsigned long long)s.paths,
-                (unsigned long long)s.los,(unsigned long long)s.denied,(unsigned long long)s.micros,(unsigned long long)s.maxMicros);
+                (unsigned long long)s.los,(unsigned long long)s.denied,(unsigned long long)s.micros,(unsigned long long)s.maxMicros,
+                s.normalSearches,s.normalDeferred,s.layoutSearches,s.layoutCached);
         }
         Point NormalPoint(Player* p,Member const& member,Creature* boss,State const& s);
         bool NormalArrived(Player* bot,Member const& member,State const& s)
@@ -829,9 +834,19 @@ namespace ai::gruul
                 if(usable)return true;
                 s.normalLayoutReady=false;
             }
+            // A range-capacity failure is deterministic for this roster. Ground
+            // can change with dynamic collision, so retry it at a lower cadence.
+            if(roster==s.failedLayout && (!s.layoutGroundFailedAt || now-s.layoutGroundFailedAt<10000))
+            {
+                ++s.layoutCached;
+                return false;
+            }
+            ++s.layoutSearches;
             auto const board=formation::Layout(roster);
             if(board.size()!=s.members.size())
             {
+                s.failedLayout=std::move(roster);
+                s.layoutGroundFailedAt=0;
                 sLog.outString("[GRUUL-LAYOUT] inst=%u raid=%u phase=blocked reason=role-range-capacity members=%u planned=%u",
                     scope->GetInstanceId(),scope->GetGroup()->GetId(),unsigned(s.members.size()),unsigned(board.size()));
                 return false;
@@ -842,6 +857,8 @@ namespace ai::gruul
                 Point point{s.center.x+seat.x,s.center.y+seat.y,s.center.z};
                 if(!partypos::TerrainOK(scope->GetMap(),s.center.z,point.x,point.y,point.z))
                 {
+                    s.failedLayout=std::move(roster);
+                    s.layoutGroundFailedAt=now?now:1;
                     sLog.outString("[GRUUL-LAYOUT] inst=%u raid=%u phase=blocked reason=terrain guid=%u point=%.3f,%.3f,%.3f",
                         scope->GetInstanceId(),scope->GetGroup()->GetId(),seat.guid,point.x,point.y,point.z);
                     return false;
@@ -851,6 +868,8 @@ namespace ai::gruul
             for(unsigned i=0;i<board.size();++i)for(auto& m:s.members)if(m.role.member.guid==board[i].guid)
             {m.normalPlanPoint=ground[i];m.normalPlanned=true;}
             s.normalLayoutReady=true;
+            s.failedLayout.clear();
+            s.layoutGroundFailedAt=0;
             float nearest=std::numeric_limits<float>::max();
             for(unsigned i=0;i<board.size();++i)for(unsigned j=i+1;j<board.size();++j)
                 nearest=std::min(nearest,std::hypot(board[i].x-board[j].x,board[i].y-board[j].y));
@@ -996,16 +1015,27 @@ namespace ai::gruul
             if(!motion.CanChangeMovement())return;
             if(!goal.valid)
             {
+                member.normalActive=false;
+                // Use the start of the world update so a slow path cannot reopen
+                // the budget while the rest of the raid is still being updated.
+                uint32 const worldTick=WorldTimer::tickTime();
+                if(!s.normalSearchBudget.Available(worldTick))
+                {
+                    ++s.normalDeferred;
+                    // Keep the ordinary slot planner from searching a second
+                    // path while this member waits for the raid budget.
+                    member.normalActive=botmove::Reserve(bot,MovementOwner::Seat);
+                    return;
+                }
                 GameObject const* gate=ClosedGate(bot);
-                // Every member gets its first route on its first combat update.
-                // A healer/caster not reaching the retry cursor must not delay
-                // the rest of the raid's initial movement.
-                if(member.normalTryAt)
+                // First routes share the search budget. They can proceed without
+                // waiting for a member at the head of the retry rotation.
+                if(member.normalRetryAt)
                 {
                     if(!movementplanning::Frame::Allowed())return;
                     // Normal formation has its own raid-wide throttle. It never
                     // spends the Ground Slam geometry/path/repair budgets.
-                    if(now-member.normalTryAt<1000 || (s.normalPathAt && now-s.normalPathAt<100))return;
+                    if(!formation::RouteRetryDue(now,member.normalRetryAt) || (s.normalPathAt && now-s.normalPathAt<100))return;
                     // Rotate failed admissions as well as successful ones: the first
                     // few blocked GUIDs must not monopolize every throttle window.
                     for(unsigned n=0;n<s.members.size();++n)
@@ -1013,13 +1043,16 @@ namespace ai::gruul
                         Member const& next=s.members[s.normalCursor];Player* p=ResolveInRoom(bot,next.role.member.guid,gate);
                         if(p && p->IsAlive() && !next.role.human && p!=Main(bot,s) && !Controlled(p) && !InHazard(p,s)
                             && partypos::SafeFromHazards(p,p->GetPositionX(),p->GetPositionY()) && !next.normalGoal.valid
-                            && (!next.normalTryAt || now-next.normalTryAt>=1000))break;
+                            && formation::RouteRetryDue(now,next.normalRetryAt))break;
                         s.normalCursor=(s.normalCursor+1)%s.members.size();
                     }
                     if(s.members[s.normalCursor].role.member.guid!=bot->GetGUIDLow())return;
                     s.normalCursor=(s.normalCursor+1)%s.members.size();
                 }
-                member.normalTryAt=s.normalPathAt=now?now:1;
+                s.normalSearchBudget.Record(worldTick);
+                ++s.normalSearches;
+                member.normalRetryAt=formation::RouteRetryDeadline(now,false);
+                s.normalPathAt=now?now:1;
                 auto blocked=[&](char const* reason)
                 {
                     if(std::getenv("BOT_KARA_AUDIT"))sLog.outString("[GRUUL-SECTOR] inst=%u guid=%u phase=blocked sector=%u reason=%s",
@@ -1077,7 +1110,12 @@ namespace ai::gruul
                             references.push_back(reference);
                         }
                     auto ranked=formation::RankCandidates(candidates,references,[&](Point& point){return NormalEndpoint(bot,point,s,boss,member);});
-                    if(ranked.empty()){member.normalTryAt=now+2000;blocked("endpoint-domain");return;}
+                    if(ranked.empty())
+                    {
+                        member.normalRetryAt=formation::RouteRetryDeadline(now,true);
+                        blocked("endpoint-domain");
+                        return;
+                    }
                     unsigned const limit=std::min(6u,unsigned(ranked.size()));
                     unsigned const attempt=member.normalCandidate++%limit;
                     char const* reason="native-route";
@@ -1094,7 +1132,7 @@ namespace ai::gruul
                     });
                     if(chosen<0)
                     {
-                        member.normalTryAt=now+2000;
+                        member.normalRetryAt=formation::RouteRetryDeadline(now,true);
                         if(std::getenv("BOT_KARA_AUDIT"))sLog.outString("[GRUUL-SECTOR] inst=%u guid=%u phase=blocked sector=%u reason=%s attempt=%u ranked=%u cycle_complete=%u",
                             bot->GetInstanceId(),bot->GetGUIDLow(),member.sector,reason,attempt+1,unsigned(ranked.size()),unsigned(attempt+1==limit));
                         return;
@@ -1733,7 +1771,14 @@ namespace ai::gruul
                 pending|=p->HasAura(33652) || p->HasAura(33572);
             if(!pending)
             {
-                s->scatter=false;s->updated=0;for(auto& m:s->members)m.goal.valid=false;
+                s->scatter=false;s->updated=0;
+                for(auto& m:s->members)
+                {
+                    m.goal.valid=false;
+                    // The knockback changed the route starts. Admit fresh searches
+                    // under the raid-wide budget as soon as normal movement resumes.
+                    m.normalRetryAt=0;
+                }
                 // 碎裂结束：全团按当前位置一次性重排最近槽位（近战随 boss、远程固定中心）。
                 ReassignNearestSlots(bot,boss,*s);
                 Report(*s,bot,"shatter-settled");

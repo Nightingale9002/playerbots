@@ -84,7 +84,15 @@ namespace hazard {
  bool HazardBlocks(Player*,Hazard const& h,float x,float y,float){return std::hypot(x-h.x,y-h.y)<=h.radius+HAZARD_MARGIN;}
 }
 
-struct State {Player* main=nullptr;Player* off=nullptr;bool normalLayoutReady=true;unsigned boss=1;Point center;bool scatter=false,invalid=false,initialPositioned=false;std::vector<Member> members;std::vector<hazard::Hazard> hazards;struct {std::map<unsigned,unsigned> gruulHealers;}duties;};
+struct State {
+    Player* main=nullptr;Player* off=nullptr;bool normalLayoutReady=true;unsigned boss=1;Point center;
+    bool scatter=false,invalid=false,initialPositioned=false;
+    std::vector<Member> members;
+    std::vector<formation::LayoutMember> failedLayout;
+    unsigned normalLayoutTryAt=0,layoutGroundFailedAt=0,layoutSearches=0,layoutCached=0;
+    std::vector<hazard::Hazard> hazards;
+    struct {std::map<unsigned,unsigned> gruulHealers;}duties;
+};
 bool Controlled(Player* p){return p->controlled;}
 bool InHazard(Player* p,State const&){return p->hazard;}
 namespace scatter {float Distance(Point a,Point b){float x=a.x-b.x,y=a.y-b.y,z=a.z-b.z;return std::sqrt(x*x+y*y+z*z);}}
@@ -272,5 +280,25 @@ int main(){
     Check(!usableSlots.empty() && usableSlots.size()<22,"short caster filters out unusable slots before the two-route limit");
     for(auto const& point:usableSlots)Check(NormalRangeAllowed(&raid[2],point,&boss,board.members[2]));
     auto offSlots=NormalSlots(board.off,&boss,board,board.members[0]);Check(offSlots.size()==1 && offSlots[0].x==boss.at.x+7,"off tank pursues its single fixed anchor");
+
+    State blocked=board;
+    blocked.normalLayoutReady=false;
+    raid[2].range=10;
+    Check(!BuildNormalLayout(&raid[1],&boss,blocked,1000),"short range makes the full board infeasible");
+    unsigned const initialQueries=raid[1].map.heightQueries;
+    for(unsigned now=2000;now<=30000;now+=1000)
+        Check(!BuildNormalLayout(&raid[1],&boss,blocked,now),"identical infeasible ranges remain cached");
+    Check(blocked.layoutSearches==1 && blocked.layoutCached==29,"unchanged ranges run the solver once across 30 layout checks");
+    Check(raid[1].map.heightQueries==initialQueries,"range failure requires no ground queries");
+
+    raid[2].range=40;
+    raid[1].map.ground=INVALID_HEIGHT;
+    Check(!BuildNormalLayout(&raid[1],&boss,blocked,31000),"changed usable range retries and finds a ground failure");
+    Check(raid[1].map.heightQueries==initialQueries+1);
+    raid[1].map.ground=0;
+    Check(!BuildNormalLayout(&raid[1],&boss,blocked,32000),"ground failure is cached briefly");
+    Check(raid[1].map.heightQueries==initialQueries+1);
+    Check(BuildNormalLayout(&raid[1],&boss,blocked,41000),"retry can recover when dynamic ground becomes available");
+    Check(blocked.normalLayoutReady && blocked.failedLayout.empty());
     std::printf("%u checks passed\n",checks);
 }

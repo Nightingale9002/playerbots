@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <vector>
 
 namespace ai::gruul::formation
@@ -21,7 +22,47 @@ namespace ai::gruul::formation
         unsigned guid=0,sector=0;
         bool inner=false,healer=false;
         float minimum=0,maximum=0;
+
+        bool operator==(LayoutMember const& other) const
+        {
+            return guid==other.guid && sector==other.sector && inner==other.inner
+                && healer==other.healer && minimum==other.minimum && maximum==other.maximum;
+        }
     };
+
+    class RouteSearchBudget
+    {
+        static constexpr unsigned Limit=3;
+        std::uint32_t windowStart=0;
+        unsigned searches=0;
+    public:
+        bool Available(std::uint32_t worldTick) const
+        {
+            return searches<Limit || worldTick-windowStart>=50;
+        }
+
+        void Record(std::uint32_t worldTick)
+        {
+            if (!searches || worldTick-windowStart>=50)
+            {
+                windowStart=worldTick;
+                searches=0;
+            }
+            ++searches;
+        }
+    };
+
+    inline std::uint32_t RouteRetryDeadline(std::uint32_t now, bool blocked)
+    {
+        std::uint32_t deadline=now+(blocked?3000u:1000u);
+        return deadline?deadline:1;
+    }
+
+    inline bool RouteRetryDue(std::uint32_t now, std::uint32_t deadline)
+    {
+        return !deadline || now-deadline<0x80000000u;
+    }
+
     struct LayoutPoint {unsigned guid=0,sector=0,slot=0;float x=0,y=0;};
     inline LayoutPoint InnerPoint(unsigned sector)
     {
