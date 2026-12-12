@@ -151,8 +151,8 @@ def main():
     change('struct Config {float contactDistance=5;}', 'struct Config {float contactDistance=5,aoeRadius=5;}')
     change('namespace bossburst {bool AllowCast(Player*,SpellEntry const*,void*,Unit*){return true;}}',
            'namespace bossburst {bool AllowCast(Player*,SpellEntry const*,void*,Unit*);}')
-    change('namespace curator {bool BurnPhase(Player*,Unit*){return burnPhase;}}',
-           'namespace ai::curator {bool BurnPhase(Player*,Unit*){return burnPhase;} Unit* FocusTarget(Player*){return nullptr;}}')
+    change('namespace curator {Unit* FocusTarget(Player* bot){return bot->GetVictim();}bool BurnPhase(Player*,Unit*){return burnPhase;}}',
+           'namespace ai::curator {Unit* FocusTarget(Player* bot){return bot->GetVictim();}bool BurnPhase(Player*,Unit*){return burnPhase;}}')
     change('struct AttackAction {static bool WaitingForTankThreat',
            'struct AttackAction {static bool IsDamageArea(SpellEntry const* spell){return spell->area;}'
            'static bool WaitingForTankThreat')
@@ -162,11 +162,11 @@ def main():
                       for marker in ['enum SpellTarget\n', 'enum SpellCastTargetFlags'])
     change('struct Unit;struct Player;', enums + '\nconstexpr int CONTACT_DISTANCE=0;\nstruct Unit;struct Player;')
     fsm = 'playerbot/strategy/DpsFsm.cpp'
+    change('// ACTUAL_DOT_PROFILES', read_take('playerbot/strategy/DpsProfiles.h',
+           '            inline DotProfile const* DotProfileOf('))
     casts = '\n'.join(take(source, fsm, marker) for marker in [
         '    bool CastChecked(', '    bool TryCast(', '    bool TryCastAt(', '    bool CastIdAt(',
         '    int AoeCount10(', '    int AoeCount30(', '    size_t GauntletAoeCount(',
-        '    static double DotTickDamage(', '    static int DotAmplitude(', '    static int DotTicks(',
-        '    static float PartyDamageRate(', '    static bool HasAnyCurseOn(',
         '    static bool MultiDotSpread(', '    bool WarlockMultiCorruption(', '    bool ShadowMultiDot('])
     primary = take((args.admission_source or root / 'playerbot/TargetCastAdmission.h').read_text(encoding='utf-8-sig'),
                    'playerbot/TargetCastAdmission.h', '    inline bool AllowsAoePrimary(')

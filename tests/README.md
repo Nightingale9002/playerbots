@@ -1,5 +1,13 @@
 # PlayerBots 离线回归
 
+## 多目标单种 DoT 与毁灭术团队方向
+
+从模块根目录运行 `python3 tests/CombatDecisionLayersTest.py`、`python3 tests/ShadowDotTimingTest.py --negative-controls` 和 `python3 tests/WarlockTeamPolicyTest.py --negative-controls`。
+
+输出层夹具直接抽取专精 DoT 档案和共享预铺执行器，覆盖五种专精、当前目标参与、前五目标上限、逐怪仇恨、已有自己 DoT 跳过与原生施法拒绝后继续下一只。暗牧夹具同时执行实际单目标时间轮，检查多目标预铺不被当前目标触的期限阻塞，并以恢复旧阻塞条件作负对照。术士夹具执行实际团队配置判据、填充法术、宠物选择与两处准备入口：同套毁灭天赋按织影/灼烧/其他强化暗影箭术士选择方向，填充与牺牲宠物一致，错误增益仅脱战替换并重新等待宠物成熟；恢复“已有牺牲决定填充”的旧实现会失败。
+
+三项使用 ASan/UBSan；团队成员、天赋、光环、威胁与施法结果是显式输入，不代表游戏内 DPS、易伤覆盖率或副本实测。群攻夹具 `IllhoofAoeTest.py`、`IgnoreAoeAdmissionTest.py` 复用真实单种 DoT 档案。
+
 ## 全专精爆发与消仇恨时间轴
 
 在本地 WSL 的 PlayerBots 模块根目录执行：

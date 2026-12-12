@@ -12,6 +12,7 @@
 #include "playerbot/SharedDamagePositioning.h"
 #include "playerbot/BotMovementPrimitives.h"
 #include "playerbot/BotHazardPath.h"
+#include "playerbot/BotHazardEscape.h"
 #include "playerbot/EncounterCreatureSearch.h"
 // ---------------------------------------------------------------------------
 // [2026-11-19] 遭遇位置（encounter positioning）通用执行层。

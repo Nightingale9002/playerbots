@@ -12,6 +12,9 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import sys
+
+sys.dont_write_bytecode = True
 
 
 def block(source, marker):
@@ -72,7 +75,9 @@ def main():
         'CLOCK': take('    void ShadowAdvanceBeat('),
         'MB_CD': take('    int ShadowMindBlastCdMs('),
         'PLAN': take('    void ShadowPlanBeat('),
-        'TICKS': take('    int ShadowDotTicksLeft('),
+        'PROFILE': block((module / 'playerbot/strategy/DpsProfiles.h').read_text(encoding='utf-8-sig'),
+                         '            inline DotProfile const* DotProfileOf('),
+        'SPREAD': take('    static bool MultiDotSpread('),
         'MULTI': take('    bool ShadowMultiDot('),
         'BEAT': take('    ai::dpsfsm::TickResult TickShadowBeat('),
         'CHANNEL_DUE': take('    bool ShadowChannelDotDue('),
@@ -148,12 +153,13 @@ def main():
             raise RuntimeError('Cannot construct missing-VT collision negative control')
         controls.append(('unlearned_collision', {**sections, 'PLAN': old_plan}))
         multi = sections['MULTI']
-        old_multi, replaced = re.subn(
-            r'if\s*\(\s*(\w+)\.swpDue\s*\|\|\s*\1\.vtDue\s*\)\s*return false;',
-            'if (false) return false;', multi)
-        if replaced != 1:
-            raise RuntimeError('Cannot construct multidot-first negative control')
-        controls.append(('multidot_first', {**sections, 'MULTI': old_multi}))
+        old_multi = multi.replace('        int multi = 1;', '''        ShadowWheel due;
+        ShadowPlanBeat(ai, m, s, due);
+        if (due.swpDue || due.vtDue) return false;
+        int multi = 1;''')
+        if old_multi == multi:
+            raise RuntimeError('Cannot construct current-target deadline blocking negative control')
+        controls.append(('focus_deadline_blocks_spread', {**sections, 'MULTI': old_multi}))
         controls.append(('no_channel_yield', {**sections, 'CHANNEL_DUE':
             sections['CHANNEL_DUE'][:sections['CHANNEL_DUE'].index('{')] + '{ return false; }'}))
         old_beat, replaced = re.subn(r'm->spFlayTicks\s*=\s*0\s*;', '', sections['BEAT'])

@@ -472,10 +472,6 @@ namespace
         //                宠物不在场就归零（重召后从头计时，不会把召唤的 GCD 白扔）。
         int wlDots = 0;
         int wlMulti = 1;
-        // [2026-12-10 站长口径] DoT 价值模型的数据源：团队真实伤害速率（`botDamageDealt` 累计量差分）。
-        uint32 dmgRateAt = 0;        // 上次采样时刻（毫秒）
-        uint64 dmgRateTotal = 0;     // 上次采样到的团队累计伤害
-        float  partyDps = 0.0f;      // 最近一次算出的团队伤害速率
         uint32 demoPetAt = 0;
         // [2026-11-08] 恶魔牺牲：增益在身上时不补宠（见 `SummonPetIfNeeded()`），只打一次诊断。
         uint32 demoSacSummonLogAt = 0;
@@ -1786,21 +1782,21 @@ namespace
     // ==========================================================================
     // [2026-11-01 站长口径] **B. NearbyEnemy 列表**（多目标 DoT / AoE 选牌的底层数据）
     // --------------------------------------------------------------------------
-    // 只给"真的需要多目标"的专精算：暗牧 / 痛苦术 / 鸟德 / 元素萨 / 火法。
+    // 只给档案表中需要预铺 DoT 的专精算：暗牧 / 三系术士 / 鸟德。
     //   其它专精 `BuildNearbyEnemies()` 第一行就 return ⇒ 空表、**零每 tick 开销**。
     // 过滤口径**复用**现成的 `possible targets`（`CountHostilesNear`：敌对 + 存活 + 射程内 +
-    //   假人场景只数自己这一轮声明的目标），不新造一套扫描。
+    //   已接战 + 假人场景只数自己这一轮声明的目标），不新造一套扫描。
     // 排序 = **绝对血量降序**（血最多的死得最慢 ⇒ 铺上去的 DoT 跳得最多），取前 `nearby_max`(8)。
     // ==========================================================================
     // [2026-12-10 站长口径] 多目标(铺 DoT)专精清单改为**专精档案表**（DpsProfiles.h）：
-    //   暗牧、痛苦术、鸟德（月火/虫群）。元素萨"烈焰震击"与火法不加入。
+    //   每个专精只预铺一种；元素萨"烈焰震击"与火法不加入。
     bool IsNearbySpec(Spec sp)
     {
         ai::dpsfsm::profiles::DotProfile const* p = ai::dpsfsm::profiles::DotProfileOf(sp);
         return p && p->count > 0;
     }
 
-    // 这个专精的"关键 DoT"（最多 3 个）；`dots` / `dotRemain` / `dotFull` 都按这份表算。
+    // 快照与执行共用各专精的一种预铺 DoT。
     int NearbyDotNames(Spec sp, char const* out[Snapshot::kNearbyDotMax])
     {
         for (int i = 0; i < Snapshot::kNearbyDotMax; ++i)
@@ -1860,7 +1856,7 @@ namespace
         if (cap <= 0)
             return;
         std::vector<Unit*> list;
-        CountHostilesNear(ai, s.bot, float(TP(m, "nearby_range", 30.0)), &list);
+        CountHostilesNear(ai, s.bot, float(TP(m, "nearby_range", 30.0)), &list, true);
         if (list.empty())
             return;
         std::sort(list.begin(), list.end(), [](Unit* a, Unit* b)
@@ -3633,12 +3629,11 @@ namespace
         if (PetPresent(s))
             return false;                    // 宠物已经在场，不用召
 
-        // [2026-11-08 站长口径] **恶魔牺牲的 buff 还在时绝不补宠**。
+        // [2026-11-08 站长口径] 恶魔牺牲的 buff 还在时不因“缺宠”补宠。
         //   本服/TBC 语义：重新召唤任何一只恶魔都会**驱散 18788 的 Demonic Sacrifice 增益**
         //   （增益本来就是把那只宠物吃了换来的）⇒ Prep 一看到"宠物不在"就 Call/Summon，
         //   等于每 8 秒白扔一次爆发 buff（0/21/40 毁灭的核心增益之一）。
-        //   这里放在**唯一召唤入口**：warlock 的 Prep / TickWarlockFsmCore / 猎人的 call-revive
-        //   都走它，一处拦住就够（buff 不在时行为一个字节不变）。
+        //   普通缺宠准备走此入口；毁灭术脱战后更换团队输出方向由 PrepareWarlockPet 显式重召。
         // [2026-12-10 站长口径] 恶魔术例外：它不交恶魔牺牲（`WarlockCanSacrifice()` 已按 spec 拒），
         //   身上残留的增益只能来自换天赋前的旧状态 ⇒ 补宠驱散掉、把恶魔守卫拿回来才是对的。
         if (s.bot->getClass() == CLASS_WARLOCK
@@ -9176,6 +9171,46 @@ namespace ai
     }
     } // namespace (WarlockSacrificeActive)
 
+    bool WarlockDestructionUsesFire(PlayerbotAI* ai, BotMem* m, Snapshot const& s)
+    {
+        // 同一套毁灭天赋按团队配置选择填充，准备宠物也使用同一方向。
+        return m->spec == Spec::Destruction && warlockaura::TeamPrefersFire(s.bot)
+            && SpellId(ai, s.bot, m, "incinerate", false);
+    }
+
+    char const* WarlockPetForTeam(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+        if (m->spec == Spec::Demonology) return "summon felguard";
+        if (m->spec == Spec::Destruction && SpellId(ai, s.bot, m, "demonic sacrifice", false)
+            && !WarlockDestructionUsesFire(ai, m, s)) return "summon succubus";
+        return "summon imp";
+    }
+
+    bool PrepareWarlockPet(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+        // 队伍方向变化只在脱战准备时更换牺牲增益；战斗中不重召打断输出。
+        bool const destruction = m->spec == Spec::Destruction
+            && SpellId(ai, s.bot, m, "demonic sacrifice", false);
+        char const* const name = WarlockPetForTeam(ai, m, s);
+        if (destruction && !s.bot->IsInCombat())
+        {
+            bool const fire = WarlockDestructionUsesFire(ai, m, s);
+            uint32 const wanted = fire ? warlockaura::BurningWish : warlockaura::TouchOfShadow;
+            if (s.bot->HasAura(wanted)) return false;
+            Pet* pet = s.bot->GetPet();
+            if ((pet && pet->GetEntry() != (fire ? 416u : 1863u))
+                || WarlockSacrificeAuraActive(s.bot))
+            {
+                if (!TryCastSelf(ai, m, s, name)) return false;
+                m->demoPetAt = 0;
+                return true;
+            }
+        }
+        if (PetPresent(s) || !WarlockKeepsPet(ai, m, s)) return false;
+        if (SummonPetIfNeeded(ai, m, s, name)) return true;
+        return m->spec == Spec::Demonology && SummonPetIfNeeded(ai, m, s, "summon imp");
+    }
+
     State EvalWarlock(PlayerbotAI* ai, BotMem* m, Snapshot& s, ThreatLevel threat)
     {
         if (!s.target)
@@ -9262,173 +9297,36 @@ namespace ai
         return n;
     }
 
-    // [2026-11-01 站长口径] 痛苦·多目标：**按 `Snapshot::NearbyEnemy` 列表执行**，
-    //   取**血量最高的前 multidot_max(5) 个**才铺（超过 5 个不扩）。列表来自快照侧现成的
-    //   `possible targets`（与 CountHostilesNear 同一份过滤：敌对 + 存活 + 射程内 + 假人场景
-    //   只数自己这一轮声明的目标），所以副本里也用同一套"看得见的敌人"。
-    //   排序用**当前绝对血量**降序：血最多的死得最慢 ⇒ 铺上去的腐蚀跳得最多。
-    //   跳过：① 当前目标交给单体表；② 腐蚀剩余 > `refresh_dot` 的（重复铺会顶掉上一颗）；
-    //         ③ **仇恨档位不是 Open** 的（给马上要 OT 的怪补 DoT = 把仇恨再顶高一截）。
-    //   返回 true = 本 tick 真的铺出一颗（占掉 GCD）；outCount = 参与铺场的敌人数（日志 multi=）。
-    // [2026-12-10 站长口径] **DoT 投放按价值算**：预计跳数 × 每跳实际伤害 − 施法时间占用的团队输出。
-    //   存活时间 = 怪物剩余血量 / 团队真实伤害速率（`botDamageDealt` 累计量差分）；
-    //   数据不足（刚进战/读条中）时用保守速率，避免把 DoT 铺到马上要死的怪身上。
-    static double DotTickDamage(SpellEntry const* sp)
-    {
-        if (!sp) return 0.0;
-        double best = 0.0;
-        for (uint8 e = 0; e < MAX_EFFECT_INDEX; ++e)
-        {
-            if (sp->EffectApplyAuraName[e] != SPELL_AURA_PERIODIC_DAMAGE) continue;
-            double const base = double(sp->EffectBasePoints[e] + 1);
-            double const dice = sp->EffectDieSides[e] > 1 ? double(sp->EffectDieSides[e]) / 2.0 : 0.0;
-            best = std::max(best, base + dice);
-        }
-        return best;
-    }
-
-    static int DotAmplitude(SpellEntry const* sp)
-    {
-        if (!sp) return 0;
-        for (uint8 e = 0; e < MAX_EFFECT_INDEX; ++e)
-            if (sp->EffectApplyAuraName[e] == SPELL_AURA_PERIODIC_DAMAGE && sp->EffectAmplitude[e] > 0)
-                return int(sp->EffectAmplitude[e]);
-        return 0;
-    }
-
-    static int DotTicks(SpellEntry const* sp)
-    {
-        int32 const duration = GetSpellDuration(sp);
-        int const amp = DotAmplitude(sp);
-        return (duration > 0 && amp > 0) ? int(duration / amp) : 0;
-    }
-
-    // 团队真实伤害速率（伤害/秒）：`Player::botDamageDealt` 是核心给的累计真值，取差分。
-    static float PartyDamageRate(PlayerbotAI* ai, Player* bot, BotMem* m)
-    {
-        if (!bot || !m) return 0.0f;
-        // [2026-12-11 修复] 以前嵌套 if/for 没有括号，`else` 绑到最内层 `IsAlive() && IsInMap()`：
-        //   无组时 total 恒 0；有成员死亡/离图时 total 被**赋值**成本 bot 的累计（覆盖团队值），
-        //   随后 `uint64 total - m->dmgRateTotal` 下溢成 1.8e19 级正数当团队 DPS 用。
-        uint64 total = 0;
-        if (Group* group = bot->GetGroup())
-        {
-            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-            {
-                if (Player* member = ref->getSource())
-                    if (member->IsAlive() && member->IsInMap(bot))
-                        total += member->botDamageDealt;
-            }
-        }
-        else
-            total = bot->botDamageDealt;
-        uint32 const now = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
-        if (!m->dmgRateAt || !m->dmgRateTotal)
-        {
-            m->dmgRateAt = now;
-            m->dmgRateTotal = total;
-            return 0.0f;
-        }
-        // 采样集合变了（成员死亡/离图/换图）⇒ 累计真值会变**小**，先重设基线，
-        //   本拍沿上一份速率，下一拍起才是可比较的差分。绝不能让它下溢。
-        if (total < m->dmgRateTotal)
-        {
-            m->dmgRateAt = now;
-            m->dmgRateTotal = total;
-            return m->partyDps;
-        }
-        uint32 const dt = WorldTimer::getMSTimeDiff(m->dmgRateAt, now);
-        if (dt < 1500) return m->partyDps;
-        float const rate = float(double(total - m->dmgRateTotal) / (dt / 1000.0));
-        m->dmgRateAt = now;
-        m->dmgRateTotal = total;
-        m->partyDps = std::max(0.0f, rate);
-        return m->partyDps;
-    }
-
-    // [2026-12-10 站长口径] **通用多目标铺场执行器**（痛苦/毁灭/暗牧共用规则，列表来自 DotProfile）：
-    //   逐目标、逐 DoT 补齐；`casterExclusive`（每个施法者一份，不能叠）、`curseSlot`（诅咒槽全团唯一）、
-    //   没学会的技能由 `SpellId + HasSpell` 跳过 ⇒ 同一套代码服务多个专精，毁灭术不复用痛苦术的专用函数。
-    static bool HasAnyCurseOn(PlayerbotAI* ai, Player* bot, BotMem* m, Unit* u)
-    {
-        static char const* const curses[] = {"curse of agony", "curse of doom", "curse of elements",
-            "curse of shadow", "curse of recklessness", "curse of tongues", "curse of weakness"};
-        for (char const* name : curses)
-            if (TargetAuraRemain(ai, bot, m, name, u, false) > 0) return true;
-        return false;
-    }
-
+    // [2026-12-13 站长口径] AoE 未获准时，前 multidot_max(5) 只已接战目标各预铺一种 DoT。
+    //   按快照的绝对血量降序检查，当前目标也参与；仇恨不足/已有自己 DoT 的目标跳过。
+    //   每拍最多发一颗，下拍从控制/AoE 重新判断；不能施放继续试下一目标，最后回落单点。
     static bool MultiDotSpread(PlayerbotAI* ai, BotMem* m, Snapshot& s, int& outCount)
     {
         outCount = 1;
         ai::dpsfsm::profiles::DotProfile const* prof = ai::dpsfsm::profiles::DotProfileOf(m->spec);
-        if (!prof || prof->count <= 0) return false;
+        if (!prof || prof->count <= 0 || !prof->dots[0]) return false;
         int const cap = prof->maxTargets > 0 ? prof->maxTargets : int(TP(m, "multidot_max", 5.0));
         int const minTargets = prof->minEngaged > 0 ? prof->minEngaged : int(TP(m, "multidot_min_targets", 2.0));
         if (cap <= 1 || minTargets <= 1 || s.engaged30 < minTargets || KargathSingleTarget(s.bot))
             return false;
-        if (s.nearby.empty()) return false;
+        char const* const name = prof->dots[0];
+        uint32 const id = SpellId(ai, s.bot, m, name, false);
+        if (!id || !s.bot->HasSpell(id)) return false;
 
-        int const refreshMs = int(TP(m, "refresh_dot", 3000.0));
-        int const needTicks = std::max(1, int(TP(m, "dot_min_ticks", 2.0)));
-        float rate = PartyDamageRate(ai, s.bot, m);
-        if (!(rate > 0.0f)) rate = float(TP(m, "dot_fallback_dps", 150.0));
-
-        struct Pick { Unit* u; char const* name; double value; };
-        std::vector<Pick> picks;
+        int checked = 0;
         for (Snapshot::NearbyEnemy const& e : s.nearby)
         {
-            if (s.target && e.guid == s.target->GetObjectGuid()) continue;   // 当前目标交给单体 DoT 表
-            if (!e.threatOpen) continue;                                     // 仇恨档位不是 Open
-            if (e.dotFull) continue;                                         // 已经满 DoT
+            if (checked++ >= cap) break;
+            if (!e.threatOpen) continue;
             Unit* u = s.bot->GetMap() ? s.bot->GetMap()->GetUnit(e.guid) : nullptr;
-            if (!u || !u->IsAlive() || !u->IsInMap(s.bot)) continue;
-            float const hp = float(u->GetHealth());
-            if (hp <= 0.0f) continue;
-            float const ttlMs = hp / rate * 1000.0f;
-            for (int d = 0; d < prof->count; ++d)
+            if (!u || !u->IsAlive() || !u->IsInWorld() || !u->IsInMap(s.bot)) continue;
+            if (TargetAuraRemain(ai, s.bot, m, name, u, prof->casterExclusive[0]) > 0) continue;
+            if (TryCast(ai, m, s, name, u))
             {
-                char const* name = prof->dots[d];
-                if (!name) continue;
-                uint32 const id = SpellId(ai, s.bot, m, name, false);
-                if (!id || !s.bot->HasSpell(id)) continue;                   // 没学会 ⇒ 跳过
-                if (prof->curseSlot[d] && HasAnyCurseOn(ai, s.bot, m, u)) continue;  // 诅咒槽唯一
-                bool const ownOnly = prof->casterExclusive[d];
-                if (TargetAuraRemain(ai, s.bot, m, name, u, ownOnly) > refreshMs) continue;
-                SpellEntry const* sp = sServerFacade.LookupSpellInfo(id);
-                if (!sp) continue;
-                double const tick = DotTickDamage(sp);
-                int const amp = DotAmplitude(sp), ticks = DotTicks(sp);
-                if (tick <= 0.0 || amp <= 0 || ticks <= 0) continue;
-                // 预计存活时间内真正能跳的跳数（剩余血量 / 团队伤害速率）。
-                int const land = std::min(ticks, int(ttlMs / float(amp)));
-                if (land < needTicks) continue;
-                double const expected = double(land) * tick;
-                int const castMs = GetSpellCastTime(sp, s.bot);
-                // 施法成本：读条时间按团队速率折算；瞬发按一次 GCD 折算。
-                double const occupied = (castMs > 0 ? double(castMs) : 1500.0) / 1000.0;
-                double const value = expected - occupied * double(rate);
-                if (value <= 0.0) continue;                                  // 这一发不赚 ⇒ 不铺
-                picks.push_back({u, name, value});
-            }
-        }
-        if (picks.empty()) return false;
-        std::stable_sort(picks.begin(), picks.end(), [](Pick const& a, Pick const& b)
-        { return a.value > b.value; });
-        int placed = 0;
-        for (Pick const& pick : picks)
-        {
-            if (placed >= cap) break;                                        // 配额按"真正铺出去的目标数"
-            ++placed;
-            if (TryCast(ai, m, s, pick.name, pick.u))
-            {
-                outCount = placed;
+                outCount = std::min(cap, int(s.nearby.size()));
                 return true;
             }
-            // 这一发被拒（距离/读条/免疫）⇒ 按价值顺序试下一发。
-            --placed;
         }
-        outCount = 1;
         return false;
     }
 
@@ -9452,6 +9350,12 @@ namespace ai
     {
         if (m->spec == Spec::Demonology)
             return false;
+        if (m->spec == Spec::Destruction && !s.bot->IsInCombat())
+        {
+            Pet* pet = s.bot->GetPet();
+            uint32 const entry = WarlockDestructionUsesFire(ai, m, s) ? 416u : 1863u;
+            if (pet && pet->GetEntry() != entry) return false;
+        }
         if (TP(m, "demo_sacrifice", 1.0) < 1.0)
             return false;
         if (!SpellId(ai, s.bot, m, "demonic sacrifice", false))
@@ -9805,14 +9709,6 @@ namespace ai
         return FsmResult(CastFirst(ai, m, s, { "shadow bolt" }));
     }
 
-    bool WarlockDestructionUsesFire(PlayerbotAI* ai, BotMem* m, Snapshot const& s)
-    {
-        // Imp sacrifice grants Burning Wish (fire); succubus grants Touch of
-        // Shadow. Follow the buff actually present, rather than a fixed filler.
-        return warlockaura::PrefersFire(s.bot)
-            && SpellId(ai, s.bot, m, "incinerate", false);
-    }
-
     bool CastWarlockDestructionFiller(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         if (WarlockDestructionUsesFire(ai, m, s))
@@ -9989,16 +9885,7 @@ namespace ai
                 bool acted = false;
                 if (AuraRemain(ai, m, s, "fel armor") == 0 && TryCastSelf(ai, m, s, "fel armor"))
                     acted = true;
-                // 召唤走统一入口：没有宠物才召，失败只留一条可区分的 [DPSFSM-PET] 诊断。
-                // 主召恶魔守卫（毁灭天赋通常点不到 ⇒ 取不到 id），落回小鬼：末日守卫/地狱犬/魅魔
-                // 都不是"点一下就常驻"的输出宠物，而小鬼是术士唯一"永远学会"的远程输出宠。
-                if (!acted && !PetPresent(s))
-                {
-                    if (SummonPetIfNeeded(ai, m, s, "summon felguard"))
-                        acted = true;
-                    else if (SummonPetIfNeeded(ai, m, s, "summon imp"))
-                        acted = true;
-                }
+                if (!acted) acted = PrepareWarlockPet(ai, m, s);
                 result = acted ? TickResult::Acted
                     : (dotSpec ? TickWarlockDotsMaintain(ai, m, s) : TickWarlockMaintain(ai, m, s));
                 break;
@@ -12335,7 +12222,7 @@ namespace ai
     //     · 拍里没排到东西 ⇒ 填充：先 **灭**（带反伤守卫），再 **精神鞭笞**（引导 3s，占 2 拍）。
     //     · 仇恨到 Throttle/Wait ⇒ **渐隐（fade）**占这一拍：暗牧是仇恨大户，用一个空 GCD
     //       换后面能多打的 GCD，比硬打一下更值（`fade_throttle=1` 可关）。
-    //     · 多目标：上限 `multidot_max`(5)、**优先血量最多的**；铺不铺看"每 GCD 收益"
+    //     · 多目标：上限 `multidot_max`(5)、优先血量最多的，逐目标检查仇恨并预铺痛。
     //       （见 ShadowMultiDot 的判据与它记录的取舍）。
     // ==========================================================================
 
@@ -12525,107 +12412,12 @@ namespace ai
         return n;
     }
 
-    // 一个 DoT 在目标身上"还能跳几下"：有 aura 用**实测剩余 / 实测跳间隔**，
-    //   没 aura 按"满时长 / TP(dot_tick_ms)"（默认 3000ms 一跳，读不到就按这个）。
-    int ShadowDotTicksLeft(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* name, Unit* u)
-    {
-        int const fallbackTick = int(TP(m, "dot_tick_ms", 3000.0));
-        uint32 const id = SpellId(ai, s.bot, m, name, false);
-        int period = fallbackTick ? fallbackTick : 3000;
-        if (id && u)
-        {
-            uint32 const first = sSpellMgr.GetFirstSpellInChain(id);
-            for (uint32 cur = first ? first : id; cur; cur = sSpellMgr.GetNextSpellInChain(cur))
-            {
-                SpellAuraHolder* holder = u->GetSpellAuraHolder(cur, s.bot->GetObjectGuid());
-                if (!holder)
-                    continue;
-                for (int i = 0; i < MAX_EFFECT_INDEX; ++i)
-                {
-                    Aura* aura = holder->GetAuraByEffectIndex(SpellEffectIndex(i));
-                    if (!aura || !aura->GetModifier() || !aura->GetModifier()->periodictime)
-                        continue;
-                    period = int(aura->GetModifier()->periodictime);
-                    break;
-                }
-                break;
-            }
-        }
-        int remain = TargetAuraRemain(ai, s.bot, m, name, u, true);
-        if (remain <= 0)
-        {
-            SpellEntry const* e = id ? sServerFacade.LookupSpellInfo(id) : nullptr;
-            int const full = e ? int(GetSpellDuration(e)) : 0;
-            remain = full > 0 ? full : 15000;
-        }
-        if (period <= 0)
-            period = 3000;
-        return remain / period;
-    }
-
-    // [2026-11-01 站长口径] 暗牧·多目标：**按 `Snapshot::NearbyEnemy` 列表执行**（不再是"临时扫一遍
-    //   再排序"）：列表已经在快照里按**绝对血量降序**取好（`nearby_max` 上限），这里只取前
-    //   `multidot_max`(5) 个。三个跳过条件：
-    //     ① 当前目标 ——— 交给 GCD 时间轮（那里有撞车/到期判据），这里只照顾别人；
-    //     ② 关键 DoT 已满（`dotFull`）—— 再铺一个 GCD 只会顶掉上一颗；
-    //     ③ 仇恨档位不是 Open（`threatOpen`）—— 给一只马上要 OT 的怪铺 DoT = 把仇恨再顶高一截。
-    //   铺不铺仍走**每 GCD 收益**判据（站长原话：剩余跳数 × 单跳 ÷ 占用 GCD > 填充技收益）。
-    //   ⚠️ 记录这里的取舍（不编数字）：DoT 的单跳伤害能从目标身上的 aura 读到（`Modifier::m_amount`，
-    //      含法伤），但**填充技**（心爆/鞭/灭）的"每 GCD 实际伤害"本模块读不到 ——
-    //      没有伤害事件接口，只有施法次数（`botCasts`）。拿模板基础值去比含法伤的 DoT 每跳会
-    //      系统性低估填充 ⇒ 反而错误地多铺。所以把"填充技一个 GCD"折算成 **DoT 跳数**：
-    //      `multidot_fill_ticks`(默认 4)：**剩余跳数 > 它才铺**。这是这条判据唯一的自由参数，
-    //      conf 里可调（`shadow:multidot_fill_ticks=N`），不是从真实伤害模型推出来的。
+    // 暗牧同样只预铺痛，复用逐目标仇恨/已有光环与五目标上限。
+    // 当前目标的触不阻塞多目标层；其它 DoT 由后续单目标时间轮维护。
     bool ShadowMultiDot(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
-        int const cap = int(TP(m, "multidot_max", 5.0));
-        float const fillTicks = float(TP(m, "multidot_fill_ticks", 4.0));
-        if (cap <= 1 || !s.target || KargathSingleTarget(s.bot))
-            return false;
-        if (s.pack30 < 2)               // 单目标不谈多目标：那条路归时间轮
-            return false;
-        if (s.nearby.empty())           // 没有列表（非多目标专精/视野里没敌人）⇒ 不做
-            return false;
-
-        // AOE probes use temporary centers. Keep the real current target's DoT
-        // deadlines ahead of off-target spreading on every entry path.
-        Snapshot current = s;
-        if (Unit* victim = s.bot->GetVictim(); victim && victim->IsAlive()
-            && victim->IsInWorld() && victim->IsInMap(s.bot)) current.target = victim;
-        ShadowWheel due;
-        ShadowPlanBeat(ai, m, current, due);
-        if (due.swpDue || due.vtDue) return false;
-
-        int placed = 0;
-        for (Snapshot::NearbyEnemy const& e : s.nearby)
-        {
-            if (placed >= cap)          // 只看血量最高的前 cap 个
-                break;
-            ++placed;
-            if (e.guid == s.target->GetObjectGuid())
-                continue;               // 当前目标交给轮
-            if (!e.threatOpen)
-                continue;               // 仇恨档位不是 Open ⇒ 不给新 DoT
-            if (e.dotFull)
-                continue;               // 已经满 DoT ⇒ 跳过（重复铺会顶掉，白读一个 GCD）
-            Unit* u = s.bot->GetMap() ? s.bot->GetMap()->GetUnit(e.guid) : nullptr;
-            if (!u || !u->IsAlive())
-                continue;               // 列表是快照，目标可能已经死了/走了
-            for (int kind = 0; kind < 2; ++kind)
-            {
-                char const* name = kind ? "vampiric touch" : "shadow word: pain";
-                if (!SpellId(ai, s.bot, m, name, false))
-                    continue;           // 没学会（天赋没点）：跳过，不刷"没有可用技能"
-                if (TargetAuraRemain(ai, s.bot, m, name, u, true) > 0)
-                    continue;           // 已经挂着 ⇒ 不重铺（重复铺会顶掉，白读一个 GCD）
-                int const ticks = ShadowDotTicksLeft(ai, m, s, name, u);
-                if (float(ticks) <= fillTicks)
-                    continue;           // 跳不满 ⇒ 这个 GCD 不如拿去打填充
-                if (TryCast(ai, m, s, name, u))
-                    return true;
-            }
-        }
-        return false;
+        int multi = 1;
+        return MultiDotSpread(ai, m, s, multi);
     }
 
     // 灭的反伤守卫（站长口径）：灭对**没死**的目标会反弹伤害给自己 ⇒
@@ -12699,7 +12491,7 @@ namespace ai
             return TickResult::Acted;
         }
 
-        // ⑥ 多目标铺 DoT（每 GCD 收益判据；见 ShadowMultiDot 的取舍说明）
+        // ⑥ 多目标预铺痛；其它 DoT 由当前目标时间轮处理。
         if (ShadowMultiDot(ai, m, s))
         {
             m->spBeatAct = "multi";
@@ -12919,7 +12711,7 @@ namespace ai
                 break;
 
             case State::Aoe:
-                // 群架：先把**血量最多的前 multidot_max 个**铺上 DoT（每 GCD 收益达标才铺），
+                // 群架：先给血量最多的前 multidot_max 个仇恨安全目标预铺痛，
                 //   铺完的拍回到与单体完全相同的轮（心爆/触/痛/灭/鞭）。
                 if (ShadowMultiDot(ai, m, s))
                 {
@@ -20758,27 +20550,12 @@ namespace ai
                         && prepBuff("demon skin"))
                         return TickResult::Acted;
                 }
-                // [2026-11-08] 恶魔牺牲在身 ⇒ 跳过"补宠"整段（补宠会驱散增益，见 SummonPetIfNeeded）。
-                //   [2026-12-10] 恶魔术不交牺牲 ⇒ 它的"增益在身"只能是残留，仍要补宠（见 WarlockKeepsPet）。
-                if (!PetPresent(s) && WarlockKeepsPet(ai, m, s))
+                // 正确的牺牲增益在身不补宠；毁灭脱战准备按团队方向替换错误增益。
+                // 恶魔术不交牺牲，残留增益仍通过补宠驱散（见 WarlockKeepsPet）。
+                if (PrepareWarlockPet(ai, m, s))
                 {
-                    char const* const petName = (m->spec == Spec::Demonology)
-                        ? "summon felguard" : "summon imp";
-                    if (SummonPetIfNeeded(ai, m, s, petName))
-                    {
-                        prepLog(petName, nullptr);
-                        return TickResult::Acted;
-                    }
-                    if (m->spec == Spec::Demonology && SummonPetIfNeeded(ai, m, s, "summon imp"))
-                    {
-                        prepLog("summon imp", nullptr);
-                        return TickResult::Acted;
-                    }
-                    prepLog(petName, "noitem");
-                }
-                else
-                {
-                    prepLog("pet", "aura");
+                    prepLog(WarlockPetForTeam(ai, m, s), nullptr);
+                    return TickResult::Acted;
                 }
                 // [2026-11-08] **准备阶段就交牺牲**：0/21/40 的恶魔牺牲是开怪前
                 //   把宠物换成 30 分钟增益；等进战斗再由 TickWarlockFsmCore 交会
@@ -25291,8 +25068,7 @@ namespace ai
     enum class DamageLayerResult { Deferred, Acted, Single, NoTarget };
 
     // [2026-12-10 站长口径] 输出链：**AoE → 多目标(铺 DoT) → 单目标**，按当前已进战目标回落，
-    //   目标永远是"这一 tick 能打到的最大输出"。多目标只给真正做了消费者的专精：
-    //   痛苦术（腐蚀/虹吸/无常）与暗牧（痛/吸血鬼之触）；鸟德"还没来得及做"，先回落单目标。
+    //   每个专精预先指定一种 DoT：暗牧痛、痛苦/恶魔腐蚀、毁灭献祭、鸟德月火。
     static bool SpecHasMultiDot(BotMem* m)
     {
         // 档案表里有可铺 DoT 的专精都算（痛苦/毁灭/暗牧/鸟德）。
@@ -25313,7 +25089,7 @@ namespace ai
         s.aoeLayer = true;
         if (m->spec == Spec::Shadow)
             return ShadowMultiDot(ai, m, s);
-        // 术士（痛苦/毁灭）：同一套铺场执行器，DoT 列表与"能否叠/诅咒槽"来自 DotProfileOf()。
+        // 术士与鸟德复用同一套铺场执行器；技能选择由专精档案固定。
         int multi = 1;
         bool const cast = MultiDotSpread(ai, m, s, multi);
         m->wlMulti = multi;

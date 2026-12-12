@@ -90,7 +90,7 @@ struct SpellEntry {uint32 Id=0;int castTime=0;bool channel=false;
  uint32 duration=0;};
 std::map<uint32,SpellEntry> spellBook;
 std::map<std::string,uint32> spellIds={{"control",100},{"chain lightning",200},{"ground",201},
- {"corruption",300},{"shadow word: pain",301},{"vampiric touch",302},{"seed of corruption",600}};
+ {"corruption",300},{"shadow word: pain",301},{"vampiric touch",302},{"immolate",303},{"moonfire",304},{"seed of corruption",600}};
 static int32 GetSpellDuration(SpellEntry const* sp){return sp?int32(sp->duration):0;}
 static int32 GetSpellCastTime(SpellEntry const* sp,void*){return sp?sp->castTime:0;}
 struct GroupReference {Player* member=nullptr;GroupReference* following=nullptr;
@@ -149,16 +149,7 @@ inline AoeProfile const* AoeProfileOf(uint8 cls,Spec spec)
  static AoeProfile const other{"blizzard","frost nova",AoeCenter::Target,0,"blizzard",true};
  return cls==CLASS_MAGE?&mage:&other;
 }
-inline DotProfile const* DotProfileOf(Spec spec)
-{
- static DotProfile const affliction{{"corruption","siphon life","unstable affliction"},{true,true,true},{false,false,false},3,0,0};
- static DotProfile const destruction{{"corruption","curse of agony","immolate"},{true,true,true},{false,true,false},3,0,0};
- static DotProfile const shadow{{"shadow word: pain","vampiric touch",nullptr},{true,true,true},{false,false,false},2,0,0};
- if(spec==Spec::Affliction)return &affliction;
- if(spec==Spec::Destruction||spec==Spec::Demonology)return &destruction;
- if(spec==Spec::Shadow)return &shadow;
- return nullptr;
-}
+// ACTUAL_DOT_PROFILES
 }}}
 struct PlayerbotAI {
  Player* bot;Context context;bool issued=false,aoe=true;PlayerbotAI(Player* b):bot(b){}
@@ -276,8 +267,8 @@ void BuildSnapshot(PlayerbotAI* ai,BotMem*,Snapshot& s,Unit* selectedTarget){
  s.dist=s.target?s.target->distance:0;s.aoe10=s.aoe30=s.pack30=s.target?s.target->areaCount:0;s.engaged30=s.pack30;
  for(Unit* u:world)s.nearby.push_back({u->guid,true,false});event("snapshot",s.target);}
 bool TryEncounterAddAoe(PlayerbotAI*,BotMem*,Snapshot& s){event("encounter-aoe",s.target);return encounterAoe;}
-int TargetAuraRemain(PlayerbotAI*,Player*,BotMem*,char const*,Unit*,bool=false){return 0;}
-int ShadowDotTicksLeft(PlayerbotAI*,BotMem*,Snapshot&,char const*,Unit*){return 10;}
+std::map<std::pair<ObjectGuid,std::string>,int> ownDotRemain;
+int TargetAuraRemain(PlayerbotAI*,Player*,BotMem*,char const* name,Unit* target,bool=false){return ownDotRemain[{target->guid,name}];}
 // This fixture supplies healthy maintenance deadlines to isolate layer admission.
 // ShadowDotTimingTest compiles the real planner and its ownership/deadline logic.
 struct ShadowWheel {bool swpDue=false,vtDue=false;};
@@ -312,7 +303,7 @@ struct Fixture {
   ai.context.GetValue<std::list<ObjectGuid>>("attackers")->value={c.guid,a.guid,b.guid,s.guid};
   CcTargetValue::target=nullptr;CcTargetValue::additional.clear();starSuccess=false;singleMechanic=scenario=encounterAoe=burnPhase=false;
   janalai::active=akilzon::active=nightbane::active=false;partypos::owns=spread::owns=false;positionSucceeds=true;
-  akilzon::enemies.clear();nativeAreaSafe=nativeTargetAdmission=true;cooldowns.clear();events.clear();nowMs+=2000;}
+  akilzon::enemies.clear();nativeAreaSafe=nativeTargetAdmission=true;cooldowns.clear();ownDotRemain.clear();events.clear();nowMs+=2000;}
  DamageLayerResult run(){return TryDamageLayers(&ai,&mem,false);}
  void next(){events.clear();ai.issued=false;mem.castThisTick=false;mem.aoeLayerChecked=false;mem.controlLayerRan=false;nowMs+=2000;}
 };
@@ -484,6 +475,27 @@ int main(){
   snap.pack30=snap.engaged30=2;snap.nearby={{20,true,false},{21,true,false}};int out=0;
   f.a.health=f.b.health=100000;   // 肥血包：按价值模型能跳满 >=2 跳
   check(WarlockMultiCorruption(&f.ai,&f.mem,snap,out)&&count("native",300)==1,"Affliction multi-dot layer spreads at the two-target threshold");}
+ for(auto spec:{Spec::Affliction,Spec::Demonology,Spec::Destruction,Spec::Shadow,Spec::Balance}){
+  Fixture f;f.mem.spec=spec;Snapshot snap;snap.bot=&f.bot;snap.target=&f.a;snap.engaged30=snap.pack30=6;
+  Creature extra[3];extra[0].guid=40;extra[1].guid=41;extra[2].guid=42;
+  for(auto& u:extra)worldMap.units[u.guid]=&u;
+  snap.nearby={{20,true,false},{21,true,false},{30,true,false},{40,true,false},{41,true,false},{42,true,false}};
+  auto prof=ai::dpsfsm::profiles::DotProfileOf(spec);uint32 id=spellIds[prof->dots[0]];int multi=0;
+  std::vector<ObjectGuid> covered;
+  for(int i=0;i<5;++i){f.next();bool cast=MultiDotSpread(&f.ai,&f.mem,snap,multi);
+   check(cast&&count("emit",id)==1,"each specialization pre-spreads exactly its chosen one DoT per opportunity");
+   if(cast){auto target=events.back().target;covered.push_back(target);ownDotRemain[{target,prof->dots[0]}]=15000;}}
+  check(covered==std::vector<ObjectGuid>({20,21,30,40,41}),"pre-spread includes current target and reaches every one of the first five");
+  f.next();check(!MultiDotSpread(&f.ai,&f.mem,snap,multi)&&!count("emit"),"covered first five do not extend pre-spread to sixth target or a second DoT");
+  ownDotRemain[{20,prof->dots[0]}]=0;snap.nearby[0].threatOpen=false;
+  check(!MultiDotSpread(&f.ai,&f.mem,snap,multi),"an unsafe first target is not refreshed");
+  snap.nearby[0].threatOpen=true;snap.engaged30=1;
+  check(!MultiDotSpread(&f.ai,&f.mem,snap,multi),"one engaged target falls through to single-target rotation");
+ }
+ {Fixture f;f.mem.spec=Spec::Affliction;Snapshot snap;snap.bot=&f.bot;snap.target=&f.a;
+  snap.engaged30=2;snap.nearby={{20,true,false},{21,true,false}};f.a.nativeResult=SPELL_FAILED_IMMUNE;int multi=0;
+  check(MultiDotSpread(&f.ai,&f.mem,snap,multi)&&nativeTargets(300)==std::vector<ObjectGuid>({20,21}),
+   "a refused target does not block the next threat-safe target in the same opportunity");}
  {Fixture f;burnPhase=true;check(f.run()==DamageLayerResult::Single&&!count("native",200),"Curator burn phase retains single-target restriction");}
  {Fixture f;f.bot.map=f.s.map=f.a.map=f.b.map=532;f.s.entry=15688;
   check(f.run()==DamageLayerResult::Acted&&count("native",200)==1,"Illhoof permits ordinary AOE at eligible three-target center");}
@@ -517,8 +529,6 @@ def main():
     casts = '\n'.join(take(fsm_path, marker) for marker in [
         '    bool CastChecked(', '    bool TryCast(', '    bool TryCastAt(', '    bool CastIdAt(',
         '    int AoeCount10(', '    int AoeCount30(', '    size_t GauntletAoeCount(',
-        '    static double DotTickDamage(', '    static int DotAmplitude(', '    static int DotTicks(',
-        '    static float PartyDamageRate(', '    static bool HasAnyCurseOn(',
         '    static bool MultiDotSpread(', '    bool WarlockMultiCorruption(', '    bool ShadowMultiDot('])
     layer_geometry_stub = ('float AoeRadiusForSpec(Player*,BotMem*,bool,float f){return f;}\n'
         'bool AoeUsesTargetCenter(PlayerbotAI*,Player*,BotMem*,bool){return false;}\n')
@@ -567,7 +577,9 @@ def main():
     # [2026-12-11 站长口径] 控制优先于 add 集火：add 焦点落地前必须给控制层一次机会 ——
     #   `m->encounterFocus` 一置位，`TryDamageLayers(true)` 就整支跳过控制层（埃兰水元素放逐靠这条才生效）。
     assert tick.index('TickControlLayer(ai, m)) return true;') < tick.index('(void)TryEncounterAddFocus(ai, m);')
-    generated = FIXTURE.replace('// ACTUAL_RANKING', ranking).replace('// ACTUAL_CASTS_AND_GUARDS', casts).replace('// ACTUAL_LAYERS', layers)
+    fixture = FIXTURE.replace('// ACTUAL_DOT_PROFILES', take('playerbot/strategy/DpsProfiles.h',
+                            '            inline DotProfile const* DotProfileOf('))
+    generated = fixture.replace('// ACTUAL_RANKING', ranking).replace('// ACTUAL_CASTS_AND_GUARDS', casts).replace('// ACTUAL_LAYERS', layers)
     source, binary = output / 'combat_decision_layers_fixture.cpp', output / 'combat_decision_layers_fixture'
     source.write_text(generated, encoding='utf-8')
     (output / 'source_manifest.json').write_text(json.dumps(manifest, indent=2), encoding='utf-8')

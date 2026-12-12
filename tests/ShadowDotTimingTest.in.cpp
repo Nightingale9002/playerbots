@@ -18,7 +18,7 @@ constexpr int SPELL_AURA_PERIODIC_DAMAGE = 6, CURRENT_CHANNELED_SPELL = 1, SPELL
 constexpr uint32 SWP_LOW = 101, SWP_HIGH = 102, VT = 201, MB = 301;
 // Mind Flay's real root is selected by the production helper; rank IDs remain fixtures.
 constexpr uint32 FLAY = 15407, FLAY_RANK = 401;
-enum class Spec { Unknown, Shadow };
+enum class Spec { Unknown, Shadow, Affliction, Demonology, Destruction, Balance };
 enum class ThreatLevel { Open };
 enum class SpellCastResult { SPELL_FAILED_DONT_REPORT };
 constexpr SpellCastResult SPELL_FAILED_DONT_REPORT = SpellCastResult::SPELL_FAILED_DONT_REPORT;
@@ -121,7 +121,7 @@ struct Snapshot {
     Player* bot = nullptr;
     Unit* target = nullptr;
     bool singleTargetOnly = false;
-    int pack30 = 3;
+    int pack30 = 3, engaged30 = 3;
     float dist = 20;
     bool casting = false;
     struct NearbyEnemy {
@@ -200,7 +200,14 @@ bool GcdActive(Player*, uint32) { return false; }
 @CLOCK@
 @MB_CD@
 @PLAN@
-@TICKS@
+namespace ai::dpsfsm::profiles {
+struct DotProfile {
+    char const* dots[3]; bool casterExclusive[3]; bool curseSlot[3];
+    int count, maxTargets, minEngaged;
+};
+@PROFILE@
+}
+@SPREAD@
 @MULTI@
 @BEAT@
 @CHANNEL_DUE@
@@ -311,22 +318,25 @@ int main() {
         Fixture f;
         f.focus.aura(VT, f.bot.guid, 12000);
         f.snapshot.target = &f.probe;
-        check(!ShadowMultiDot(&f.ai, &f.mem, f.snapshot) && casts.empty(),
-              "missing victim SWP preempts AOE probe centered on another target");
+        check(ShadowMultiDot(&f.ai, &f.mem, f.snapshot) && casts.size() == 1
+                  && casts[0].target == f.focus.guid && casts[0].name == "shadow word: pain",
+              "multi-dot includes victim SWP even when the snapshot uses another AOE center");
     }
     {
         Fixture f;
         f.focus.aura(SWP_HIGH, f.bot.guid, 12000);
         f.focus.aura(VT, f.second.guid, 12000);
-        check(!ShadowMultiDot(&f.ai, &f.mem, f.snapshot) && casts.empty(),
-              "another caster's VT cannot let multidot starve the victim's missing VT");
+        check(ShadowMultiDot(&f.ai, &f.mem, f.snapshot) && casts.size() == 1
+                  && casts[0].target == f.other.guid && casts[0].name == "shadow word: pain",
+              "missing victim VT does not block the specialization's SWP pre-spread");
     }
     {
         Fixture f;
         f.focus.aura(SWP_HIGH, f.bot.guid, 12000);
         f.focus.aura(VT, f.bot.guid, 1500);
-        check(!ShadowMultiDot(&f.ai, &f.mem, f.snapshot) && casts.empty(),
-              "victim's due VT startup wins over spreading another DoT");
+        check(ShadowMultiDot(&f.ai, &f.mem, f.snapshot) && casts.size() == 1
+                  && casts[0].target == f.other.guid && casts[0].name == "shadow word: pain",
+              "victim VT deadline belongs to the following single-target layer");
     }
     {
         Fixture f;
@@ -346,18 +356,19 @@ int main() {
     {
         Fixture f;
         f.bot.victim = nullptr; f.snapshot.target = &f.focus;
-        check(!ShadowMultiDot(&f.ai, &f.mem, f.snapshot) && casts.empty(),
-              "snapshot target supplies maintenance focus when victim is absent");
+        check(ShadowMultiDot(&f.ai, &f.mem, f.snapshot) && casts.size() == 1
+                  && casts[0].target == f.focus.guid,
+              "engaged target list remains usable without an autoattack victim");
     }
     {
         Fixture f;
-        f.healthyFocus(); f.snapshot.singleTargetOnly = true;
+        f.healthyFocus(); f.snapshot.engaged30 = 1;
         check(!ShadowMultiDot(&f.ai, &f.mem, f.snapshot) && casts.empty(),
-              "single-target layer never starts secondary-target spreading");
+              "one engaged target never starts multi-target pre-spread");
     }
     {
         Fixture f;
-        f.healthyFocus(); f.snapshot.singleTargetOnly = true;
+        f.healthyFocus(); f.snapshot.engaged30 = 1;
         f.bot.learned["mind flay"] = FLAY_RANK; f.mem.spFlayTicks = 3;
         ShadowWheel wheel;
         ShadowPlanBeat(&f.ai, &f.mem, f.snapshot, wheel);

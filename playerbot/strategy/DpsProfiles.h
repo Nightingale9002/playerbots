@@ -2,7 +2,6 @@
 
 // [2026-12-10 站长口径·方案第 1 步] 专精档案表：只放"用哪个法术 / 几张牌 / DoT 列表"这类
 //   专精差异数据；判定与执行骨架仍留在 `DpsFsm.cpp`（TryThreatAllowedAoe / TryMultiDotLayer）。
-//   本步为**纯搬运**：表内容与搬走前的 switch 分支逐项等价，行为不变。
 //   同职业不同专精因此可以复用同一套 AoE / 多目标判定，只在表里加行。
 //
 // 注意：`AoeProfile::center` 只是说明性字段（Self/Target），真实圆心仍由 DBC
@@ -77,24 +76,24 @@ namespace ai
                 }
             }
 
-            // 专精 → 可铺 DoT 列表；没有可铺 DoT 的专精返回 nullptr。
+            // 专精 → 一种预铺 DoT；单目标循环继续维护自身完整 DoT 表。
             //   元素萨（烈焰震击）与火法按站长口径不加入。
-            //   [2026-12-10 站长口径] 毁灭术与痛苦术技能相同 ⇒ 同一套多目标覆盖，只是列表按
-            //     "瞬发优先"排：腐蚀 → 痛苦诅咒（诅咒槽唯一）→ 献祭（读条，最后）。
+            //   [2026-12-13] 本服等级模板/系数与实际天赋离线比较后固定选择：
+            //     痛苦有增效腐蚀/传染，恶魔有强化腐蚀，预铺腐蚀；
+            //     标准毁灭同一套火暗天赋有灾祸/强化献祭/琥珀风暴，预铺献祭（含直伤）。
+            //     烧尽/暗影箭由团队配置决定；厄运 60 秒才首次伤害，留给诅咒策略。
             inline DotProfile const* DotProfileOf(Spec spec)
             {
-                static DotProfile const shadow{{"shadow word: pain", "vampiric touch", nullptr},
-                    {true, true, true}, {false, false, false}, 2, 0, 0};
-                static DotProfile const affliction{{"corruption", "siphon life", "unstable affliction"},
-                    {true, true, true}, {false, false, false}, 3, 0, 0};
-                static DotProfile const destruction{{"corruption", "curse of doom", "immolate"},
-                    {true, true, true}, {false, true, false}, 3, 0, 0};
-                // [2026-12-10 站长口径] 恶魔术同样共用这套多目标覆盖（技能与毁灭一致，瞬发优先）；
-                //   诅咒位与毁灭术一致改用厄运诅咒（CoD），不再铺痛苦诅咒。
-                static DotProfile const demonology{{"corruption", "curse of doom", "immolate"},
-                    {true, true, true}, {false, true, false}, 3, 0, 0};
-                static DotProfile const balance{{"moonfire", "insect swarm", nullptr},
-                    {true, true, true}, {false, false, false}, 2, 0, 0};
+                static DotProfile const shadow{{"shadow word: pain", nullptr, nullptr},
+                    {true, true, true}, {false, false, false}, 1, 0, 0};
+                static DotProfile const affliction{{"corruption", nullptr, nullptr},
+                    {true, true, true}, {false, false, false}, 1, 0, 0};
+                static DotProfile const destruction{{"immolate", nullptr, nullptr},
+                    {true, true, true}, {false, false, false}, 1, 0, 0};
+                static DotProfile const demonology{{"corruption", nullptr, nullptr},
+                    {true, true, true}, {false, false, false}, 1, 0, 0};
+                static DotProfile const balance{{"moonfire", nullptr, nullptr},
+                    {true, true, true}, {false, false, false}, 1, 0, 0};
                 switch (spec)
                 {
                     case Spec::Shadow: return &shadow;

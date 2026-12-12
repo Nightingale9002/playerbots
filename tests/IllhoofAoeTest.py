@@ -124,6 +124,8 @@ def generate(module, source, policy):
         fixture = fixture.replace(before, after, 1)
 
     fsm = 'playerbot/strategy/DpsFsm.cpp'
+    change('// ACTUAL_DOT_PROFILES', take((module / 'playerbot/strategy/DpsProfiles.h').read_text(encoding='utf-8-sig'),
+           'playerbot/strategy/DpsProfiles.h', '            inline DotProfile const* DotProfileOf('))
     change('int AoEPack(BotMem*){return 3;}', take(source, fsm, '    int   AoEPack(BotMem* m)'))
     change('struct BotMem {Spec', 'struct BotMem {ObjectGuid wlSeedTarget=0;Spec')
     change('bool aoeLayer=false,singleTargetOnly=false,moving=false,multiReady=false;',
@@ -151,8 +153,6 @@ def generate(module, source, policy):
     casts = '\n'.join(take(source, fsm, marker) for marker in [
         '    bool CastChecked(', '    bool TryCast(', '    bool TryCastAt(', '    bool CastIdAt(',
         '    int AoeCount10(', '    int AoeCount30(', '    size_t GauntletAoeCount(',
-        '    static double DotTickDamage(', '    static int DotAmplitude(', '    static int DotTicks(',
-        '    static float PartyDamageRate(', '    static bool HasAnyCurseOn(',
         '    static bool MultiDotSpread(', '    bool WarlockMultiCorruption(', '    bool ShadowMultiDot('])
     layer_geometry_stub = ('float AoeRadiusForSpec(Player*,BotMem*,bool,float f){return f;}\n'
         'bool AoeUsesTargetCenter(PlayerbotAI*,Player*,BotMem*,bool){return false;}\n')
