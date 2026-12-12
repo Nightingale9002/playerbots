@@ -35,6 +35,7 @@ struct PlayerbotAI {static bool IsTank(Player* p){return p->tank;}};
 namespace vexallus {constexpr unsigned MapId=585,PureEnergy=24745;}
 namespace nightbane {bool active=true;bool Active(Player*){return active;}}
 namespace ai {struct PossibleAttackTargetsValue {static bool IsMeleeAttacker(Unit* u,bool){return u->melee;}};}
+namespace ai::cleave {bool Apply(Player*,Unit*,Hazard&){return false;}}
 '''+public_front+r'''
 void CheckPolicy(){
  Player bot;Unit boss;Hazard h;

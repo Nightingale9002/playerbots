@@ -4,6 +4,7 @@
 #include "RandomPlayerbotFactory.h"
 #include "Accounts/AccountMgr.h"
 #include "playerbot/PlayerbotFactory.h"
+#include "playerbot/CleaveLearning.h"
 #include "RandomItemMgr.h"
 #include "World/WorldState.h"
 #include "playerbot/PlayerbotHelpMgr.h"
@@ -1001,6 +1002,7 @@ bool PlayerbotAIConfig::Initialize()
     sTravelMgr.LoadAreaLevels();
     sLog.outString("Loading spellIds.");
     ChatHelper::PopulateSpellNameList();
+    ai::cleave::Load();
     ItemUsageValue::PopulateProfessionReagentIds();
     ItemUsageValue::PopulateSoldByVendorItemIds();
     ItemUsageValue::PopulateReagentItemIdsForCraftableItemIds();

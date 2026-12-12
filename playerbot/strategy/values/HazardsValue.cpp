@@ -17,6 +17,7 @@
 //   收集器需要 PartyPositionCoordinator / CastAvoidance / AuraHazardRules 的既有实现，
 //   放在 .cpp 才不会引出"头文件互相包含"的环。
 #include "playerbot/HazardModel.h"
+#include "playerbot/CleaveLearning.h"
 #include "playerbot/BotHazardPath.h"
 #include "playerbot/BotMovementPrimitives.h"
 #include "playerbot/CombatMovementState.h"
@@ -254,6 +255,24 @@ std::list<HazardPosition> HazardsValue::Calculate()
         SET_AI_VALUE(std::list<Hazard>, "stored hazards", storedHazards);
     }
 
+    // Death-learned fronts enter the same live snapshot as ground hazards, so
+    // standing ranged/healers also escape before their ordinary cast gate.
+    // Rebuild from current sources instead of persisting a stale combat GUID.
+    if (ai::cleave::HasSources(bot->GetMapId()))
+    {
+        std::list<hazard::Hazard> fronts;
+        hazard::BuildHazards(bot, fronts, hazard::KindBit(hazard::HazardKind::FrontCone));
+        for (hazard::Hazard const& front : fronts)
+        {
+            if (!front.spell) continue;
+            HazardPosition entry;
+            entry.first = WorldPosition(bot->GetMapId(), front.x, front.y, front.z);
+            entry.second = front.radius;
+            entry.info = front;
+            hazards.push_back(entry);
+        }
+    }
+
     return hazards;
 }
 
@@ -287,10 +306,13 @@ namespace hazard
 
         bool FrontConeBlocks(Player* bot, Hazard const& value, Unit* source, float x, float y)
         {
-            (void)bot;
-            float const dx = x - value.x;
-            float const dy = y - value.y;
-            float const reach = Reach(value);
+            // Stored snapshots can outlive a source's facing/position or combat.
+            // Learned fronts always use its live state when admitting a point.
+            Hazard live = value;
+            if (value.spell && (!FrontConeHazard(bot, source, live) || !live.spell)) return false;
+            float const dx = x - live.x;
+            float const dy = y - live.y;
+            float const reach = Reach(live);
             float const distanceSq = dx * dx + dy * dy;
             if (distanceSq > reach * reach)
                 return false;
@@ -511,13 +533,7 @@ namespace hazard
     {
         if (!bot || !enemy || PlayerbotAI::IsTank(bot) || !enemy->IsInMap(bot)
             || !enemy->IsAlive() || !bot->CanAttackSpell(enemy)
-            || !enemy->IsInCombat() || enemy->GetVictim() == bot
-            // Nightbane's main tank sets the radial head direction. Other
-            // members follow terrain-selected seats instead of chasing its head.
-            || (enemy->GetMapId() == 532 && enemy->GetEntry() == 17225 && nightbane::Active(bot))
-            // Pure Energy's native AI disables melee; it has no front to avoid.
-            || (enemy->GetMapId() == vexallus::MapId && enemy->GetEntry() == vexallus::PureEnergy)
-            || !ai::PossibleAttackTargetsValue::IsMeleeAttacker(enemy, /*ignoreCurrentCast=*/true))
+            || !enemy->IsInCombat() || enemy->GetVictim() == bot)
             return false;
         out = Hazard();
         out.kind = HazardKind::FrontCone;
@@ -528,6 +544,12 @@ namespace hazard
         out.radius = bot->GetCombinedCombatReach(enemy, true) + 1.0f;
         // 只有非坦克角色受这条约束（原实现里坦克根本不进 MeleeFrontUnsafe）。
         out.dodgeRoles = uint8(DODGE_MELEE | DODGE_RANGED | DODGE_HEALER);
+        if (ai::cleave::Apply(bot, enemy, out)) return true;
+        // Unlearned sources retain the existing default/encounter exemptions.
+        // An observed lethal cleave is explicit evidence of a dangerous front.
+        if ((enemy->GetMapId() == 532 && enemy->GetEntry() == 17225 && nightbane::Active(bot))
+            || (enemy->GetMapId() == vexallus::MapId && enemy->GetEntry() == vexallus::PureEnergy)
+            || !ai::PossibleAttackTargetsValue::IsMeleeAttacker(enemy, /*ignoreCurrentCast=*/true)) return false;
         return true;
     }
 
@@ -598,6 +620,8 @@ namespace hazard
                 Hazard h;
                 if (!FrontConeHazard(bot, enemy, h))
                     continue;
+                if (std::any_of(out.begin(), out.end(), [&](Hazard const& stored)
+                    { return stored.kind == HazardKind::FrontCone && stored.source == h.source; })) continue;
                 out.push_back(h);
                 ++count;
             }
