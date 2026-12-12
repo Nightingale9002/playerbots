@@ -3,12 +3,14 @@
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <vector>
 #include <algorithm>
 using uint32=unsigned;using Point=ai::gruul::scatter::Point;namespace scatter=ai::gruul::scatter;
 namespace G3D {struct Vector3 {float x=0,y=0,z=0;Vector3()=default;Vector3(float a,float b,float c):x(a),y(b),z(c){}
  Vector3 operator-(Vector3 b)const{return {x-b.x,y-b.y,z-b.z};}Vector3 operator+(Vector3 b)const{return {x+b.x,y+b.y,z+b.z};}
- Vector3 operator*(float f)const{return {x*f,y*f,z*f};}float length()const{return std::sqrt(x*x+y*y+z*z);}};}
+ Vector3 operator*(float f)const{return {x*f,y*f,z*f};}float dot(Vector3 b)const{return x*b.x+y*b.y+z*b.z;}
+ float squaredLength()const{return dot(*this);}float length()const{return std::sqrt(squaredLength());}};}
 namespace Movement {using PointsArray=std::vector<G3D::Vector3>;}
 float ground=0;constexpr float INVALID_HEIGHT=-100000;
 struct Creature{Point at;};
@@ -19,10 +21,13 @@ namespace MaNGOS {bool IsValidMapCoord(float x,float y,float z){return std::isfi
 unsigned clockAt=1000;namespace WorldTimer {unsigned getMSTime(){return clockAt;}}
 namespace hazard {
 enum class HazardKind {GroundAoe,SelfAuraAoe,CastAoe,PlayerAura,FrontCone,ScriptPoint,IdleMobCircle,EnemyBuffGround};
-struct Hazard {float x,y,z,radius;HazardKind kind=HazardKind::GroundAoe;unsigned spell=0;};
+enum class WarningClock {None};
+struct Hazard {float x,y,z,radius;HazardKind kind=HazardKind::GroundAoe;unsigned spell=0;
+ unsigned expiresAt=0;struct {WarningClock clock=WarningClock::None;} warning;};
 float Reach(Hazard const& h){return h.radius;}
-bool HazardBlocks(Player* bot,Hazard const& h,float x,float y,float z)
-{return std::hypot(x-h.x,y-h.y)<h.radius+bot->GetCombatReach();}
+bool Dodges(Player*,Hazard const&){return true;}
+bool HazardBlocks(Player*,Hazard const& h,float x,float y,float)
+{return std::hypot(x-h.x,y-h.y)<=Reach(h);}
 }
 Point Position(Creature* u){return u->at;}Point Position(Player* u){return u->at;}
 struct RouteMember {struct{struct{unsigned guid=1;}member;}role;bool navigationFailed=false;};
@@ -32,14 +37,25 @@ void TraceMemberRoute(State&,Player*,char const*,char const*,Point const* =nullp
 unsigned pathCount=0;void ProbeFrame(){}
 bool calculated=true,executable=true,complete=true;
 Movement::PointsArray nativePath;
-struct PathFinder {PathFinder(Player*,bool){}bool calculate(G3D::Vector3,G3D::Vector3,bool){return calculated;}
- bool IsPathExecutable(){return executable;}bool IsPathComplete(){return complete;}auto const& getPath(){return nativePath;}};
+Movement::PointsArray obstaclePath;
+unsigned obstacleQueries=0;
+struct PathFinder {
+ struct Obstacle {G3D::Vector3 center;float radius;};
+ PathFinder(Player*,bool){}
+ bool calculate(G3D::Vector3,G3D::Vector3,bool){return calculated;}
+ bool CalculateAvoiding(G3D::Vector3,G3D::Vector3,std::vector<Obstacle> const& obstacles){
+  ++obstacleQueries;avoiding=true;return !obstacles.empty()&&!obstaclePath.empty();}
+ bool IsPathExecutable(){return executable;}bool IsPathComplete(){return complete;}
+ auto const& getPath(){return avoiding?obstaclePath:nativePath;}
+ bool avoiding=false;
+};
 struct Logger {template<class... Args>void outString(char const*,Args...){}}sLog;
 void TraceMemberRoute(State&,Player*,char const*,char const*,Point const*,float){}
 // INSERT_PRODUCTION
 unsigned checks=0;
 void Check(bool ok){++checks;if(!ok){std::fprintf(stderr,"failed check %u\n",checks);std::abort();}}
-void Reset(){pathCount=0;clockAt+=1000;ground=0;calculated=executable=complete=true;nativePath={{0,0,0},{20,0,0}};}
+void Reset(){pathCount=obstacleQueries=0;clockAt+=1000;ground=0;calculated=executable=complete=true;
+ nativePath={{0,0,0},{20,0,0}};obstaclePath.clear();}
 int main(){Player bot;State state;Goal goal;Point p;
  {Reset();p={20,0,0};state.members[0].navigationFailed=false;unsigned before=state.paths;
   ai::movementplanning::Frame deferred(false);
@@ -48,9 +64,14 @@ int main(){Player bot;State state;Goal goal;Point p;
  Reset();complete=false;p={20,0,0};Check(!Route(&bot,p,state,30,goal));
  Reset();executable=false;p={20,0,0};Check(!Route(&bot,p,state,30,goal,true));Check(state.members[0].navigationFailed);
  Reset();calculated=false;p={20,0,0};Check(!Route(&bot,p,state,30,goal,true));Check(state.members[0].navigationFailed);
- Reset();p={20,0,0};state.hazards={{16,0,0,3}};Check(Route(&bot,p,state,10,goal,true));Check(std::fabs(p.x-10)<.001f);
- Reset();p={20,0,0};state.hazards={{5,0,0,2}};Check(!Route(&bot,p,state,10,goal,true));
- Reset();p={20,0,0};state.hazards={{10,0,0,2}};Check(!Route(&bot,p,state,10,goal,true));state.hazards.clear();
+ using Kind=hazard::HazardKind;
+ Reset();p={20,0,0};state.hazards={{16,0,0,3,Kind::ScriptPoint}};Check(Route(&bot,p,state,10,goal,true));Check(std::fabs(p.x-10)<.001f);
+ Reset();p={20,0,0};state.hazards={{5,0,0,2,Kind::ScriptPoint}};Check(!Route(&bot,p,state,10,goal,true));
+ Reset();p={20,0,0};state.hazards={{10,0,0,2,Kind::ScriptPoint}};Check(!Route(&bot,p,state,10,goal,true));
+ Reset();p={20,0,0};state.hazards={{10,0,0,2}};obstaclePath={{0,0,0},{8,4,0},{12,4,0},{20,0,0}};
+ Check(Route(&bot,p,state,30,goal));Check(obstacleQueries==1 && pathCount==1 && goal.path[1].y==4);
+ Reset();p={20,0,0};Check(!Route(&bot,p,state,30,goal));Check(obstacleQueries==1 && pathCount==1);
+ state.hazards.clear();
  Reset();ground=10;nativePath.back()={10,0,10};p={10,0,0};Check(Route(&bot,p,state,30,goal,true));Check(std::fabs(p.z-10)<.001f);
  Reset();ground=10;p={10,0,0};Check(!Route(&bot,p,state,30,goal));
  Reset();nativePath.back()={40,0,0};p={20,0,0};Check(!Route(&bot,p,state,50,goal));

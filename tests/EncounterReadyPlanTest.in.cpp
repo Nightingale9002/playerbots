@@ -240,12 +240,29 @@ namespace ai::gruul
     bool formationReady=true;
     unsigned binds=0;
     std::uint64_t boundGeneration=0;
+    bool EncounterInProgress(Player const* scope)
+    {
+        for (auto const& entry : scope->map->store.creatures)
+            if (Unit const* actor=entry.second; actor->entry==19044 && actor->IsInCombat()) return true;
+        return false;
+    }
+    bool EntranceReady(Player*,Unit*){return true;}
     bool FormationReady(Player*){return formationReady;}
     void Bind(Player*,Unit*,ai::encountergroup::ReadyDuties const&,
-        std::vector<ai::encountergroup::ReadyMember> const&,std::uint64_t);
+        std::vector<ai::encountergroup::ReadyMember> const&,std::uint64_t,bool);
 }
 struct {bool simMode=false;} sPlayerbotAIConfig;
 namespace ai::nightbane {bool FormationReady(Player*){return true;}}
+namespace ai::magtheridon
+{
+    constexpr unsigned MapId=544;
+    unsigned rosterSize=0;
+    bool ready=false;
+    void ReadyCheck(Player*,std::vector<encountergroup::ReadyMember> const& roster){rosterSize=roster.size();}
+    bool ReadyForCheck(Player*){return ready;}
+    bool Handles(Unit const* target){return target->map->id==MapId && target->GetEntry()==17256;}
+    bool ReadyToPull(Player*,Unit*){return ready;}
+}
 namespace ai::encountergroup
 {
     using Key=std::tuple<uint32,uint32,uint32>;
@@ -259,7 +276,7 @@ namespace ai::encountergroup
 namespace ai::gruul
 {
     void Bind(Player* scope,Unit*,ai::encountergroup::ReadyDuties const&,
-        std::vector<ai::encountergroup::ReadyMember> const&,std::uint64_t generation)
+        std::vector<ai::encountergroup::ReadyMember> const&,std::uint64_t generation,bool)
     {
         if(!ai::encountergroup::mutex.try_lock())throw std::runtime_error("Bind holds ready mutex");
         ai::encountergroup::mutex.unlock();
@@ -471,6 +488,14 @@ int main()
             other.map=&w.map;other.guid=999;other.entry=16152;Need(ReadyPullAllowed(w.Leader(),&other),"next unbound Boss auto path");});
         Run("scope does not leak to another instance",[]{World w(true);w.Request();w.map.instance=2;
             Need(!w.Locked()&&ReadyPullAllowed(w.Leader(),w.Boss()),"instance isolation");});
+        Run("Magtheridon receives the native ready roster and owns pull admission",[]{World w;
+            w.map.id=ai::magtheridon::MapId;w.Boss()->entry=17256;
+            ai::magtheridon::rosterSize=0;ai::magtheridon::ready=false;w.Request();
+            Need(ai::magtheridon::rosterSize==25&&!w.Locked(),"map dispatch supplies the raid roster");
+            Need(!ReadyForCheck(w.players[0].get())&&!ReadyPullAllowed(w.Leader(),w.Boss()),"encounter blocks premature pull");
+            ai::magtheridon::ready=true;
+            Need(ReadyForCheck(w.players[0].get())&&ReadyPullAllowed(w.Leader(),w.Boss()),"encounter admits ready raid");
+        });
         Run("25 Gruul uses independent duties and binds native actor",[]{World w;
             for(auto& p:w.players)if(!(p->roles&(BOT_ROLE_TANK|BOT_ROLE_HEALER)))p->klass=8;
             w.Boss()->entry=19044;w.Leader()->selected=w.Boss()->GetObjectGuid();w.Request();

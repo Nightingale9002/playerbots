@@ -7,10 +7,14 @@ def main():
     ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--output-dir',type=Path);args=ap.parse_args()
     root=Path(__file__).resolve().parents[1];source=(root/'playerbot/GruulStrategy.cpp').read_text(encoding='utf-8-sig')
     shared=(root/'playerbot/strategy/values/HazardsValue.cpp').read_text(encoding='utf-8-sig')
-    shared_safe=extract(shared,'bool HazardPathSafe(').replace('bool allowExit)','bool allowExit=true)')
+    shared_route='\n'.join(extract(shared, marker) for marker in (
+        'bool OutsideHazards(', 'bool HazardChecksRoute(', 'static bool IsGroundObstacle(',
+        'static bool ClearsGroundObstacle(', 'bool HazardRouteSafe(', 'bool HazardPathSafe(',
+        'bool UsesGroundObstacles(', 'bool FindGroundRoute('))
+    shared_route=shared_route.replace('bool allowExit)', 'bool allowExit=true)')
     functions='namespace nightbane {bool MayCrossCharredEarth(Player*){return false;}bool RouteAllowed(Player*,Movement::PointsArray const&){return true;}}\nnamespace botmove {\nusing Point=G3D::Vector3;\n'+'''
 bool RouteHazardBlocks(Player* p,hazard::Hazard const& h,float x,float y,float z){return hazard::HazardBlocks(p,h,x,y,z);}
-'''+extract(shared,'bool OutsideHazards(')+extract(shared,'bool HazardChecksRoute(')+extract(shared,'bool HazardRouteSafe(')+shared_safe+'''
+'''+shared_route+'''
 template<class Query>bool RouteAroundHazards(Player* bot,std::vector<hazard::Hazard> const& hazards,
     Movement::PointsArray& path,bool,Query const&){return HazardPathSafe(bot,hazards,path,false);}
 }\n'''+ '\n'.join(extract(source,m) for m in ['bool Safe(','bool AssignedTank(','bool TankMeleePath(','bool Route('])
@@ -18,8 +22,10 @@ template<class Query>bool RouteAroundHazards(Player* bot,std::vector<hazard::Haz
     code='#include "'+str(root/'playerbot/MovementPlanningTick.h')+'"\n'+code
     out=args.output_dir or Path(tempfile.mkdtemp(prefix='gruul-route-'));out.mkdir(parents=True,exist_ok=True)
     cases={'production':code,'negative_native':code.replace(' || !finder.IsPathExecutable()',''),
-        'negative_hazard':code.replace('if(!botmove::RouteAroundHazards(bot,state.hazards,path,false,query))','if(false)'),
-        'negative_full_route':code.replace('if(!shortStep && !finder.IsPathComplete())','if(!finder.IsPathComplete())'),
+        'negative_hazard':code.replace(': !botmove::RouteAroundHazards(bot,state.hazards,path,false,query)', ': false'),
+        'negative_full_route':code.replace('if(!shortStep && !complete)','if(!complete)'),
+        'negative_native_obstacles':code.replace('bool const nativeObstacles=botmove::UsesGroundObstacles(bot,state.hazards)',
+            'bool const nativeObstacles=false && botmove::UsesGroundObstacles(bot,state.hazards)'),
         'negative_repair_rejection':code.replace('++pathCount;++state.paths;',
             'if(repair)--state.repairsLeft;++pathCount;++state.paths;')}
     results={}

@@ -135,6 +135,12 @@ int main(){
  check(patients.size()==1&&patients[0].u==&main,"primary always watches its assigned tank");
  encounter.tank=nullptr;encounter.raidHealing=true;encounter.healthGoal=100;encounter.focus=&off;
  for(Player* healer:{&priest,&shaman,&druid})check(duty(*healer).role==2&&!duty(*healer).tank,"air strategy releases fixed tank assignments");
+ encounter.fixedDuty=true;encounter.raidHealing=false;encounter.tank=&off;
+ priest.mana=10;
+ check(primary(priest,off),"explicit encounter assignment survives normal mana handoff");
+ encounter.raidHealing=true;encounter.tank=nullptr;
+ check(duty(druid).role==2&&!duty(druid).tank,"explicit encounter raid healer stays on raid");
+ priest.mana=100;
  encounter={};
  check(primary(druid,off)&&duty(shaman).role==2,"ordinary allocation restored after encounter");
  Mem(57)->role=3;priest.mana=10;
