@@ -18,6 +18,7 @@
 #include "playerbot/strategy/TankSplit.h"
 #include "playerbot/EncounterPullCountdown.h"
 #include "playerbot/CombatMovementState.h"
+#include "playerbot/GruulStrategy.h"
 
 using namespace ai;
 
@@ -392,6 +393,12 @@ bool PullRequestAction::Execute(Event& event)
     {
         if (manual) reply("未执行：没有可用目标，请先选中敌人或设置团队标记。");
         else ai->TellPlayerNoFacing(requester, "没有可用目标，请先选中敌人或设置团队标记。");
+        return false;
+    }
+
+    if (!gruul::EntranceReady(bot,target))
+    {
+        reply("未执行：等全团存活并进到格鲁尔闸门内侧后再起手。");
         return false;
     }
 

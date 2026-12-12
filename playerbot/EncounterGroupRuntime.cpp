@@ -136,6 +136,8 @@ namespace ai::encountergroup
                 +"版。真人和bot共"+std::to_string(plan.membership.size())+"人；换人、切天赋或调整小队后请重新就位确认。");
             if(state.gruul)
             {
+                if(!state.temporary)
+                    RaidSay(scope,"全团先到格鲁尔闸门内侧集合。真人请过门后停在入口空地，全团进门后由团长指挥起手。");
                 for(unsigned sector=0;sector<5;++sector)
                 {
                     std::string line="站位战斗小队"+std::to_string(sector+1)+"（中心角"
@@ -210,6 +212,9 @@ namespace ai::encountergroup
         void RefreshReady(Player* scope,ReadyState& state)
         {
             if(!state.duties.plan.valid || state.stale)return;
+            // The raid can lose all threat briefly between tank deaths and
+            // reacquisition. Keep the locked Gruul duties until the native encounter ends.
+            if(state.gruul && state.started && gruul::EncounterInProgress(scope))return;
             uint32 const now=WorldTimer::getMSTime();
             if(!state.started && (!state.checked || WorldTimer::getMSTimeDiff(state.checked,now)>=250))
             {
@@ -331,7 +336,7 @@ namespace ai::encountergroup
             }
             // Bind outside the ready mutex: Gruul's role lookup reads ReadyPlan.
             spread::ResetPlan(scope);
-            if(next.gruul)gruul::Bind(scope,boss,next.duties,next.roster,next.generation);
+            if(next.gruul)gruul::Bind(scope,boss,next.duties,next.roster,next.generation,false);
             sLog.outString("[ENCOUNTER-COMBAT-PLAN] map=%u instance=%u raid=%u encounter=%u phase=temporary generation=%llu members=%u",
                 scope->GetMapId(),scope->GetInstanceId(),scope->GetGroup()->GetId(),
                 boss->GetEntry(),static_cast<unsigned long long>(next.generation),unsigned(next.roster.size()));
@@ -493,7 +498,7 @@ namespace ai::encountergroup
         if(!next.duties.error.empty())RaidSay(requester,"职责未锁定："+next.duties.error);
         else
         {
-            if(next.gruul)gruul::Bind(requester,selected,next.duties,next.roster,next.generation);
+            if(next.gruul)gruul::Bind(requester,selected,next.duties,next.roster,next.generation,true);
             PublishReady(requester,next);
         }
     }
@@ -550,7 +555,7 @@ namespace ai::encountergroup
         if(scope->GetMapId()==565 && boss->GetEntry()==19044)
         {
             Plan plan;return ReadyPlan(scope,plan,nullptr,nullptr,nullptr,true) && plan.owners.count(19044)
-                && gruul::FormationReady(scope);
+                && gruul::EntranceReady(scope,boss) && gruul::FormationReady(scope);
         }
         {
             std::lock_guard<std::mutex> lock(mutex);

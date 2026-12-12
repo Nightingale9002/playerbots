@@ -30,7 +30,8 @@ bool SkillGoal(Player*,void*,State&,float,Goal&){return false;}
 void SolveBatch(Plan& plan,State& s){
  std::array<Player,25> storage{};std::array<Player*,25> players{};std::array<Member*,25> members{};
  std::array<Goal,25> skillGoals{},pending{};std::array<float,25> seconds{};Player* main=nullptr;Player* off=nullptr;void* boss=nullptr;
- for(unsigned i=0;i<plan.count;++i){storage[i].id=i;storage[i].point=plan.actors[i].point;players[i]=&storage[i];members[i]=&s.members[i];}
+ for(unsigned i=0;i<plan.count;++i){storage[i].id=i;storage[i].point=plan.actors[i].point;players[i]=&storage[i];
+  for(auto& member:s.members)if(member.role.member.guid==i){members[i]=&member;break;}}
  uint64 const pathsBefore=s.paths;pathCount=s.frame;s.repairCandidates=0;
  plan.Snapshot();
  // INSERT_PRODUCTION
@@ -66,6 +67,13 @@ int main(){
  s.frame=s.calls=s.localJobs=0;p=initial;p.actors[0].movable=false;SolveBatch(p,s);
  assert(!s.members[0].proposalMade && s.frame<=4);
  for(unsigned i=0;i<25;++i)assert(s.members[i].proposalMade==s.members[i].goal.valid);
+ // A real player can appear after the ready roster is frozen. They have no
+ // movement state but must influence proposals and native endpoint scoring.
+ p=OneMovable();s=Members(1);Point const human=p.actors[1].point;
+ float const startingGap=Distance(p.actors[0].point,human);
+ SolveBatch(p,s);
+ assert(s.members[0].goal.valid && Distance(p.actors[0].point,human)>startingGap);
+ assert(!p.moved[1] && Distance(p.actors[1].point,human)==0);
  // A second landing wave only refines the new actor; no global expansion.
  auto late=initial;late.actors[0].movable=false;late.Snapshot();auto only=late;
  for(unsigned i=0;i<25;++i)only.actors[i].movable=i==1;

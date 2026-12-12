@@ -23,6 +23,8 @@ struct Player:Unit {
     Aura* GetSpellAuraHolder(uint32){return active?&aura:nullptr;}
     Player& getHostileRefManager(){return *this;}Unit* GetThreatRedirectionTarget(){return receiver;}
     Map* GetMap(){return &map;}
+    float GetPositionX()const{return 0;}
+    float GetPositionY()const{return 0;}
 };
 struct Value {uint32 value;uint32 Get(){return value;}};
 struct Context {Value arcane{3044},steady{34120};template<class T> Value* GetValue(char const*,char const* name){return std::string(name)=="arcane shot"?&arcane:&steady;}};
@@ -34,12 +36,19 @@ struct PlayerbotAI {
     bool CastSpell(uint32 id,Unit* target){if(!castOK)return false;casts.emplace_back(id,target);return true;}
 };
 struct Logger {template<class... T>void outString(char const*,T...){}} sLog;
-struct Facade {void SetFacingTo(Player*,Unit*){}} sServerFacade;
+namespace botmove {void Face(Player*,Unit*){}}
+namespace partypos {bool SafeFromHazards(Player*,float,float){return true;}}
 struct Duties {std::map<unsigned,unsigned> misdirection;};
-struct State {unsigned boss=1;Duties duties;std::map<unsigned,unsigned> charges;bool started=false,invalid=false,scatter=false;};
+struct State {unsigned boss=1;Duties duties;std::map<unsigned,unsigned> charges;bool started=false,invalid=false,scatter=false,stageEntrance=false;};
 std::recursive_mutex mutex;State* bound=nullptr;std::map<unsigned,Player*> players;
+bool nativeEncounterInProgress=false;
+unsigned stagingUpdates=0;
 State* Find(Player*){return bound;}
-bool AcquiringMain(Player*,Creature*,State const&){return false;}
+bool EncounterInProgress(Player*){return nativeEncounterInProgress;}
+void StageEntrance(PlayerbotAI*,State&,Creature*){++stagingUpdates;}
+void FinishOpening(PlayerbotAI*,Creature*){}
+void RefreshTankRoles(Player*,State&){}
+bool NormalPositionActive(Player*,State const&){return false;}
 Player* Resolve(Player*,unsigned guid){auto i=players.find(guid);return i==players.end()?nullptr:i->second;}
 void Report(State&,Player*,char const*){}
 // INSERT_CAST
@@ -51,6 +60,7 @@ bool GenericMisdirection(Player* bot){
     return true;
 }
 bool EntersMovement(State* s,Creature* boss,Player* bot) {
+    PlayerbotAI* ai=nullptr;
     // INSERT_GUARD
     return true;
 }
@@ -60,9 +70,12 @@ int main(){
     State state;Creature boss;Player tank;tank.guid=2;PlayerbotAI ai;
     state.duties.misdirection[1]=2;players[2]=&tank;bound=&state;ai.bot.map.boss=&boss;
     Check(!OwnsPosition(&ai.bot));Check(!EntersMovement(&state,&boss,&ai.bot));
+    state.stageEntrance=true;
+    Check(!EntersMovement(&state,&boss,&ai.bot));Check(stagingUpdates==1);
     Check(OwnsMisdirection(&ai.bot));Check(!GenericMisdirection(&ai.bot));
     Check(!SupportThreat(&ai,state,&boss));Check(ai.casts.empty());
     boss.combat=true;Check(!OwnsPosition(&ai.bot));Check(EntersMovement(&state,&boss,&ai.bot));
+    Check(stagingUpdates==1);state.stageEntrance=false;
     state.scatter=true;Check(OwnsPosition(&ai.bot));state.scatter=false;
     ai.bot.moving=true;Check(!SupportThreat(&ai,state,&boss));Check(ai.casts.empty());ai.bot.moving=false;
     ai.bot.casting=true;Check(!SupportThreat(&ai,state,&boss));Check(ai.casts.empty());ai.bot.casting=false;
@@ -85,7 +98,10 @@ int main(){
     ai.bot.active=false;ai.bot.mdReady=false;Check(!SupportThreat(&ai,state,&boss));Check(ai.casts.size()==count);
     ai.bot.active=true;ai.bot.receiver=nullptr;Check(!SupportThreat(&ai,state,&boss));Check(ai.casts.size()==count);
     state.duties.misdirection.clear();Check(!SupportThreat(&ai,state,&boss));Check(ai.casts.size()==count);
-    boss.combat=false;state.started=true;Check(!EntersMovement(&state,&boss,&ai.bot));Check(state.invalid);
+    boss.combat=false;state.started=true;nativeEncounterInProgress=true;
+    Check(!EntersMovement(&state,&boss,&ai.bot));Check(!state.invalid);
+    nativeEncounterInProgress=false;
+    Check(!EntersMovement(&state,&boss,&ai.bot));Check(state.invalid);
     bound=nullptr;Check(!OwnsPosition(&ai.bot));Check(!OwnsMisdirection(&ai.bot));Check(GenericMisdirection(&ai.bot));
     std::printf("%u checks passed\n",checks);
 }

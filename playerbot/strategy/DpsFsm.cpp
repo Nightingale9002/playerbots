@@ -21517,6 +21517,8 @@ namespace ai
         Player* bot = ai ? ai->GetBot() : nullptr;
         if (!bot || !target || !bot->IsInWorld() || !bot->GetMap())
             return TraceAdmissionDecision(ai, target, "execute-invalid-input", false);
+        if (!gruul::EntranceReady(bot, target))
+            return TraceAdmissionDecision(ai, target, "execute-gruul-entrance", false);
         BotMem* m = Mem(bot->GetGUIDLow());
         if(maulgarmovement::PreparationTarget(target))
         {

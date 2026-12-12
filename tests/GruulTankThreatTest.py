@@ -28,6 +28,10 @@ def main():
     source='playerbot/GruulStrategy.cpp'
     pieces={name:take(source,marker) for name,marker in {
         'ELIGIBLE':'bool Eligible(', 'SCOPE':'Key Scope(', 'RESOLVE':'Player* Resolve(',
+        'IN_PROGRESS':'bool InProgress(', 'ENTRANCE_GATE':'GameObject const* EntranceGate(',
+        'GATE':'GameObject const* ClosedGate(', 'OUTSIDE':'bool OutsideGate(',
+        'CLEAR_GATE':'bool ClearOfGate(', 'RAID_INSIDE':'bool RaidInside(', 'ENTRANCE_READY':'bool EntranceReady(',
+        'IN_ROOM':'Player* ResolveInRoom(', 'WAIT_AT_GATE':'bool WaitAtClosedGate(', 'MANUAL_OPENING':'bool ManualOpening(',
         'FIND':'State* Find(', 'MAIN':'Player* Main(', 'OFF':'Player* Off(', 'THREAT':'bool ThreatHold(',
         'REFRESH':'void RefreshTankRoles(', 'ACQUIRING':'bool AcquiringMain(', 'DRIVE':'void DriveMain(',
         'PATIENT':'Player* FullHealthPatient('
@@ -44,14 +48,20 @@ def main():
     generated=Path(__file__).with_suffix('.in.cpp').read_text(encoding='utf-8')
     for name,body in pieces.items():
         generated=generated.replace('@'+name+'@',body)
+    update=take('playerbot/PlayerbotAI.cpp','void ai::dpsfsm::Update(')
+    assert update.index('if (ai::gruul::WaitAtClosedGate(ai))')<update.index('BeginFrame(ai);')
     damage_gate='spread::BossDamagePending({target->GetPositionX(),target->GetPositionY(),target->GetPositionZ()},\n                {s->center.x,s->center.y,s->center.z})'
     assert damage_gate in generated
     candidates={
         'production':generated,
-        'negative_ignore_manual_mt':generated.replace('if(Player* tank=Resolve(scope,state.duties.manualMainTank);tank && tank->IsAlive())return tank;', ''),
+        'negative_ignore_manual_mt':generated.replace('if(Player* tank=ResolveInRoom(scope,state.duties.manualMainTank,gate);tank && tank->IsAlive())return tank;', ''),
+        'negative_ignore_gate':generated.replace('return gate && player->GetPositionX()<gate->GetPositionX();', 'return false;'),
+        'negative_wait_at_open_gate':generated.replace('gate && gate->GetGoState()==GO_STATE_READY?gate:nullptr', 'gate'),
+        'negative_allow_pull_with_member_outside':generated.replace(' || !ClearOfGate(player,gate)', ''),
+        'negative_allow_attack_while_staging':generated.replace('if(s->stageEntrance && !target->IsInCombat() && !ManualOpening(bot,target))','if(false)'),
         'negative_auto_attack_bypass':generated.replace('if(bot && gruul::ThreatHold(bot,target,gruulHold) && gruulHold)return false;', ''),
         'negative_md_exemption':generated.replace('if(actor==main && main)return true;', 'if(actor!=bot || (actor==main && main))return true;'),
-        'negative_fixed_main':generated.replace(pieces['MAIN'], 'Player* Main(Player* scope,State const& state) {\n'+pieces['MAIN'][pieces['MAIN'].index('for(unsigned slot:'):]),
+        'negative_fixed_main':generated.replace(pieces['MAIN'], 'Player* Main(Player* scope,State const& state) {\nGameObject const* gate=ClosedGate(scope);\n'+pieces['MAIN'][pieces['MAIN'].index('for(unsigned slot:'):]),
         'negative_wrong_second_tank':generated.replace(pieces['OFF'],pieces['OFF'].replace('{0u,1u,2u}','{1u,2u,0u}')),
         'negative_stale_carry':generated.replace('bot!=main || AcquiringMain(bot,boss,s)','AcquiringMain(bot,boss,s)'),
         'negative_old_carry_owner':generated.replace('tankcarry::Stop(previous,ai::combatmovement::StateOf(previous).bossCarry,MovementOwner::BossMechanic);',''),

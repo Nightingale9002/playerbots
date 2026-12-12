@@ -9,8 +9,11 @@ namespace ai::encountergroup { struct ReadyDuties;struct ReadyMember; }
 namespace ai::gruul
 {
     void Bind(Player*,Unit*,encountergroup::ReadyDuties const&,
-        std::vector<encountergroup::ReadyMember> const&,std::uint64_t);
+        std::vector<encountergroup::ReadyMember> const&,std::uint64_t,bool stageEntrance);
     void NativeSpellLaunched(Unit*,SpellEntry const*,Unit*);
+    bool EncounterInProgress(Player const*);
+    bool EntranceReady(Player*,Unit*);
+    bool WaitAtClosedGate(PlayerbotAI*);
     bool Tick(PlayerbotAI*);
     bool FormationReady(Player*);
     bool OwnsPosition(Player*);

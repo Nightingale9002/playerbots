@@ -9,14 +9,19 @@
 #include "playerbot/HazardModel.h"
 #include "playerbot/BotHazardPath.h"
 #include "playerbot/PlayerbotAI.h"
+#include "playerbot/PullbackSafety.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/strategy/actions/PullActions.h"
+#include "playerbot/strategy/generic/PullStrategy.h"
 #include "playerbot/ServerFacade.h"
 #include "Combat/HostileRefManager.h"
 #include "Combat/ThreatManager.h"
 #include "Entities/DynamicObject.h"
+#include "Entities/GameObject.h"
 #include "Groups/Group.h"
 #include "Maps/Map.h"
+#include "AI/ScriptDevAI/include/sc_instance.h"
+#include "AI/ScriptDevAI/scripts/outland/gruuls_lair/gruuls_lair.h"
 #include "MotionGenerators/PathFinder.h"
 #include "Movement/MoveSpline.h"
 #include "Movement/MoveSplineInit.h"
@@ -60,7 +65,6 @@ namespace ai::gruul
             uint64 routeRejects=0,proposalRetries=0,goalInvalids=0,prefixContinues=0;
             char const* routeRejectReason=nullptr;char const* proposalRetryReason=nullptr;char const* goalReason=nullptr;
             unsigned healthBand=0;
-            Point observed;
             Goal normalGoal;
             Point normalPlanPoint;
             bool normalPlanned=false;
@@ -68,12 +72,15 @@ namespace ai::gruul
             bool inner=false,normalActive=false,normalArrived=false;
             uint32 normalTryAt=0,normalCheckAt=0;
         };
+        struct HumanSample { Point point;unsigned healthBand; };
         struct State
         {
             ObjectGuid boss;
             encountergroup::ReadyDuties duties;
             std::vector<Member> members;
+            std::map<unsigned,HumanSample> humans;
             Point center;
+            bool stageEntrance=false;
             // [统一危险模型] 与莫加尔一致：来源/半径/判定都走 hazard::，不再自建 Circle。
             std::vector<hazard::Hazard> hazards;
             std::uint64_t generation=0;
@@ -144,6 +151,43 @@ namespace ai::gruul
             Player* member=p->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,guid));
             return Eligible(member) && member->IsInMap(p) && member->GetGroup()==p->GetGroup()?member:nullptr;
         }
+        bool InProgress(InstanceData const* instance)
+        {return instance && instance->GetData(TYPE_GRUUL_EVENT)==IN_PROGRESS;}
+        GameObject const* EntranceGate(Player* scope)
+        {
+            auto const* instance=dynamic_cast<instance_gruuls_lair const*>(scope->GetMap()->GetInstanceData());
+            return instance?instance->GetSingleGameObjectFromStorage(GO_PORT_GRONN_2,true):nullptr;
+        }
+        GameObject const* ClosedGate(Player* scope)
+        {
+            if(!InProgress(scope->GetMap()->GetInstanceData()))return nullptr;
+            GameObject const* gate=EntranceGate(scope);
+            return gate && gate->GetGoState()==GO_STATE_READY?gate:nullptr;
+        }
+        bool OutsideGate(Player const* player,GameObject const* gate)
+        {
+            // Portcullis 184662 spans the Y axis. Gruul's room is on its higher-X side.
+            return gate && player->GetPositionX()<gate->GetPositionX();
+        }
+        bool ClearOfGate(Player const* player,GameObject const* gate)
+        {
+            return player->GetPositionX()>=gate->GetPositionX()+5.0f;
+        }
+        bool RaidInside(Player* scope,GameObject const* gate)
+        {
+            if(!gate || gate->GetGoState()!=GO_STATE_ACTIVE)return false;
+            for(auto const& slot:scope->GetGroup()->GetMemberSlots())
+            {
+                Player* player=Resolve(scope,slot.guid.GetCounter());
+                if(!player || (!player->IsGameMaster() && (!player->IsAlive() || !ClearOfGate(player,gate))))return false;
+            }
+            return true;
+        }
+        Player* ResolveInRoom(Player* scope,unsigned guid,GameObject const* gate)
+        {
+            Player* member=Resolve(scope,guid);
+            return member && !OutsideGate(member,gate)?member:nullptr;
+        }
         Point Position(Unit* u){return {u->GetPositionX(),u->GetPositionY(),u->GetPositionZ()};}
         State* Find(Player* p)
         {
@@ -161,23 +205,68 @@ namespace ai::gruul
         }
         Player* Main(Player* scope,State const& state)
         {
+            GameObject const* gate=ClosedGate(scope);
             // An explicit raid MT keeps the agreed duty across temporary aggro
             // changes. A dead/absent MT releases it to the existing live tank pool.
-            if(Player* tank=Resolve(scope,state.duties.manualMainTank);tank && tank->IsAlive())return tank;
+            if(Player* tank=ResolveInRoom(scope,state.duties.manualMainTank,gate);tank && tank->IsAlive())return tank;
             // Without an explicit MT, preserve the native holder preference.
             if(Creature* boss=scope->GetMap()->GetCreature(state.boss);boss && boss->IsAlive())
                 if(Unit* victim=boss->GetVictim();victim && victim->IsAlive())
                     for(unsigned guid:state.duties.gruulTanks)
-                        if(Player* tank=Resolve(scope,guid);tank==victim)return tank;
+                        if(Player* tank=ResolveInRoom(scope,guid,gate);tank==victim)return tank;
             for(unsigned slot:{0u,1u,2u})
-                if(Player* p=Resolve(scope,state.duties.gruulTanks[slot]);p && p->IsAlive())return p;
+                if(Player* p=ResolveInRoom(scope,state.duties.gruulTanks[slot],gate);p && p->IsAlive())return p;
             return nullptr;
         }
         Player* Off(Player* scope,State const& state,Player* main)
         {
+            GameObject const* gate=ClosedGate(scope);
             for(unsigned slot:{0u,1u,2u})
-                if(Player* p=Resolve(scope,state.duties.gruulTanks[slot]);p && p!=main && p->IsAlive())return p;
+                if(Player* p=ResolveInRoom(scope,state.duties.gruulTanks[slot],gate);p && p!=main && p->IsAlive())return p;
             return nullptr;
+        }
+        bool ManualOpening(Player* bot,Unit* boss)
+        {
+            PullStrategy* pull=bot && bot->GetPlayerbotAI()?PullStrategy::Get(bot->GetPlayerbotAI()):nullptr;
+            return pull && pull->GetTarget()==boss && pull->HasPendingManualPull();
+        }
+        bool EntrancePathSafe(Player* bot,Creature* boss,Movement::PointsArray const& path)
+        {
+            pullback::Point const center{boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ()};
+            float const radius=boss->GetAttackDistance(bot)+2.0f;
+            for(size_t i=1;i<path.size();++i)
+            {
+                auto const& a=path[i-1];
+                auto const& b=path[i];
+                if(pullback::SegmentDistance(center,{a.x,a.y,a.z},{b.x,b.y,b.z})<=radius)return false;
+            }
+            return true;
+        }
+        void StageEntrance(PlayerbotAI* ai,State& state,Creature* boss)
+        {
+            Player* bot=ai->GetBot();
+            if(bot->IsInCombat())return;
+            GameObject const* gate=EntranceGate(bot);
+            if(ManualOpening(Main(bot,state),boss) && RaidInside(bot,gate))
+            {
+                state.stageEntrance=false;
+                botmove::StopOwned(bot,MovementOwner::BossMechanic);
+                return;
+            }
+            if(!gate || gate->GetGoState()!=GO_STATE_ACTIVE || ClearOfGate(bot,gate))
+            {
+                botmove::Hold(bot,MovementOwner::BossMechanic);
+                return;
+            }
+            MotionMaster& motion=*bot->GetMotionMaster();
+            MotionMaster::MovementScope owner(motion,MovementOwner::BossMechanic);
+            if(!motion.ReserveBotMovement(MovementOwner::BossMechanic) || !ai->CanMove())return;
+            // Walk to the entry terrace using the native route, staying beyond
+            // Gruul's detection radius on every leg of that route.
+            spread::Point const entrance{178.031f,373.566f,0.628656f};
+            if(!encounterposition::MoveToPoint(bot,entrance,
+                [bot,boss](Movement::PointsArray const& path){return EntrancePathSafe(bot,boss,path);}))
+                botmove::Hold(bot,MovementOwner::BossMechanic);
         }
         void FinishOpening(PlayerbotAI* ai,Unit* boss)
         {
@@ -907,6 +996,7 @@ namespace ai::gruul
             if(!motion.CanChangeMovement())return;
             if(!goal.valid)
             {
+                GameObject const* gate=ClosedGate(bot);
                 // Every member gets its first route on its first combat update.
                 // A healer/caster not reaching the retry cursor must not delay
                 // the rest of the raid's initial movement.
@@ -920,7 +1010,7 @@ namespace ai::gruul
                     // few blocked GUIDs must not monopolize every throttle window.
                     for(unsigned n=0;n<s.members.size();++n)
                     {
-                        Member const& next=s.members[s.normalCursor];Player* p=Resolve(bot,next.role.member.guid);
+                        Member const& next=s.members[s.normalCursor];Player* p=ResolveInRoom(bot,next.role.member.guid,gate);
                         if(p && p->IsAlive() && !next.role.human && p!=Main(bot,s) && !Controlled(p) && !InHazard(p,s)
                             && partypos::SafeFromHazards(p,p->GetPositionX(),p->GetPositionY()) && !next.normalGoal.valid
                             && (!next.normalTryAt || now-next.normalTryAt>=1000))break;
@@ -976,7 +1066,7 @@ namespace ai::gruul
                         candidates.push_back({base.x+radius*std::cos(polar.angle),base.y+radius*std::sin(polar.angle),base.z});
                     }
                     for(auto const& other:s.members)if(other.role.member.guid!=bot->GetGUIDLow())
-                        if(Player* p=Resolve(bot,other.role.member.guid);p && p->IsAlive())
+                        if(Player* p=ResolveInRoom(bot,other.role.member.guid,gate);p && p->IsAlive())
                         {
                             Point reference=other.role.human?Position(p)
                                 :other.normalGoal.valid?other.normalGoal.point:NormalPoint(p,other,boss,s);
@@ -1162,31 +1252,60 @@ namespace ai::gruul
             std::array<Player*,25> players{};std::array<Goal,25> skillGoals{},pending{};scatter::Plan plan;
             std::array<Member*,25> members{};
             std::array<float,25> seconds{};
+            GameObject const* gate=ClosedGate(scope);
+            auto addActor=[&](Player* p)
+            {
+                unsigned const i=plan.count++;
+                players[i]=p;
+                auto& actor=plan.actors[i];
+                actor.point=Position(p);actor.health=float(p->GetHealth());actor.reach=p->GetCombatReach();
+                // All living players on this side of the gate can acquire Stoned before the cast.
+                for(Aura* aura:p->GetAurasByType(SPELL_AURA_SCHOOL_ABSORB))
+                    if(aura->GetModifier()->m_miscvalue&SPELL_SCHOOL_MASK_NORMAL)
+                        actor.absorb+=std::max(0,aura->GetModifier()->m_amount);
+                if(p==main || p==off)
+                    actor.reserve=Unit::CalcArmorReducedDamage(boss,p,boss->GetFloatValue(UNIT_FIELD_MAXDAMAGE));
+                return i;
+            };
+            // Read the live raid, including humans who joined after the duties were locked.
+            // A human contributes both incoming and outgoing damage at their real position.
+            std::map<unsigned,HumanSample> humans;
+            for(GroupReference* ref=scope->GetGroup()->GetFirstMember();ref;ref=ref->next())
+            {
+                Player* p=ref->getSource();
+                if(!Eligible(p) || !p->IsInMap(scope) || !p->IsAlive() || !p->isRealPlayer() || p->IsGameMaster() || OutsideGate(p,gate))continue;
+                if(plan.count>=scatter::Limit)break;
+                unsigned const i=addActor(p);
+                unsigned const band=1+unsigned(p->GetHealthPercent()/10);
+                Point const point=plan.actors[i].point;
+                auto previous=s.humans.find(p->GetGUIDLow());
+                bool const moved=previous==s.humans.end() || scatter::Distance(point,previous->second.point)>1.0f;
+                if(moved || previous->second.healthBand!=band)s.repairPending=true;
+                humans.emplace(p->GetGUIDLow(),HumanSample{moved?point:previous->second.point,band});
+            }
+            if(humans.size()!=s.humans.size())s.repairPending=true;
+            s.humans=std::move(humans);
             for(auto& member:s.members)
             {
-                Player* p=Resolve(scope,member.role.member.guid);
+                if(member.role.human)continue;
+                Player* p=ResolveInRoom(scope,member.role.member.guid,gate);
                 if(!p || !p->IsAlive())
                 {if(member.healthBand)s.repairPending=true;member.healthBand=0;member.goal.valid=false;continue;}
+                if(p->isRealPlayer() || p->IsGameMaster())continue;
                 // The core advances this native spline before the bot AI, but
                 // ordinary monster-move positions may otherwise be cached for
                 // 400 ms. Plan and pathfind from its already-advanced position.
                 if(s.scatter && !Controlled(p) && !p->movespline->Finalized()
                     && p->GetMotionMaster()->OwnsBotMovement(MovementOwner::BossMechanic))p->UpdateSplinePosition();
                 unsigned band=1+unsigned(p->GetHealthPercent()/10);
-                if(band!=member.healthBand || (member.role.human && scatter::Distance(Position(p),member.observed)>1))
-                {s.repairPending=true;member.healthBand=band;member.observed=Position(p);}
-                if(plan.count>=25)break;
-                unsigned i=plan.count++;players[i]=p;members[i]=&member;
-                auto& actor=plan.actors[i];actor.point=Position(p);actor.health=float(p->GetHealth());actor.reach=p->GetCombatReach();
+                if(band!=member.healthBand){s.repairPending=true;member.healthBand=band;}
+                if(plan.count>=scatter::Limit)break;
+                unsigned const i=addActor(p);
+                members[i]=&member;
+                auto& actor=plan.actors[i];
                 actor.preferred=s.duties.plan.healers.count(p->GetGUIDLow())?3.0f:0.0f;
-                actor.movable=!member.role.human && !Controlled(p)
+                actor.movable=!Controlled(p)
                     && partypos::SafeFromHazards(p,p->GetPositionX(),p->GetPositionY());
-                // All living players may acquire Stoned before the cast. A missing
-                // current stone aura is not permission to ignore their future blast.
-                actor.emitter=true;
-                for(Aura* aura:p->GetAurasByType(SPELL_AURA_SCHOOL_ABSORB))
-                    if(aura->GetModifier()->m_miscvalue&SPELL_SCHOOL_MASK_NORMAL)
-                        actor.absorb+=std::max(0,aura->GetModifier()->m_amount);
                 if(s.scatter)
                 {
                     auto* aura=p->GetSpellAuraHolder(33572);unsigned stack=aura?aura->GetStackAmount():0;
@@ -1233,10 +1352,6 @@ namespace ai::gruul
                             }
                             member.goal.valid=false;member.proposalMade=false;member.proposalValid=false;
                         }
-                    }
-                    if(p==main || p==off)
-                    {
-                        actor.reserve=Unit::CalcArmorReducedDamage(boss,p,boss->GetFloatValue(UNIT_FIELD_MAXDAMAGE));
                     }
                 }
 
@@ -1383,8 +1498,8 @@ namespace ai::gruul
                 if(!s.logAt || now-s.logAt>=1000)
                 {
                     s.logAt=now;auto risk=plan.Risk(plan.damage);
-                    sLog.outString("[GRUUL-SCATTER] inst=%u raid=%u actors=%u pairs=%u candidates=%u accepted=%u deaths=%u worst=%.3f damage=%.1f",
-                        scope->GetInstanceId(),scope->GetGroup()->GetId(),plan.count,plan.pairs,plan.candidates,plan.accepted,risk.deaths,risk.worst,risk.total);
+                    sLog.outString("[GRUUL-SCATTER] inst=%u raid=%u actors=%u humans=%u pairs=%u candidates=%u accepted=%u deaths=%u worst=%.3f damage=%.1f",
+                        scope->GetInstanceId(),scope->GetGroup()->GetId(),plan.count,unsigned(s.humans.size()),plan.pairs,plan.candidates,plan.accepted,risk.deaths,risk.worst,risk.total);
                 }
             }
             uint64 us=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count();
@@ -1392,11 +1507,11 @@ namespace ai::gruul
         }
     }
     void Bind(Player* scope,Unit* boss,encountergroup::ReadyDuties const& duties,
-        std::vector<encountergroup::ReadyMember> const& roster,std::uint64_t generation)
+        std::vector<encountergroup::ReadyMember> const& roster,std::uint64_t generation,bool stageEntrance)
     {
         if(!Eligible(scope) || !boss || boss->GetEntry()!=19044)return;
         std::lock_guard<std::recursive_mutex> lock(mutex);
-        State s;s.boss=boss->GetObjectGuid();s.duties=duties;s.generation=generation;
+        State s;s.boss=boss->GetObjectGuid();s.duties=duties;s.generation=generation;s.stageEntrance=stageEntrance;
         auto previous=states.find(Scope(scope));
         if(!BindCenter(boss,s.center,previous!=states.end()?&previous->second:nullptr))
         {
@@ -1435,7 +1550,7 @@ namespace ai::gruul
             if(spell->Id==33525)
             {
                 s.scatter=true;s.resolved=false;s.phaseAt=WorldTimer::getMSTime();s.updated=0;
-                s.jointMade=false;s.repairsLeft=4;s.repairPending=true;
+                s.jointMade=false;s.repairsLeft=4;s.repairPending=true;s.humans.clear();
                 for(auto& member:s.members)
                 {member.goal.valid=false;member.normalGoal.valid=false;member.normalActive=member.normalArrived=false;
                     member.returnChargePending=std::find(s.duties.gruulTanks.begin(),s.duties.gruulTanks.end(),member.role.member.guid)!=s.duties.gruulTanks.end();
@@ -1481,7 +1596,8 @@ namespace ai::gruul
     {
         if(!Eligible(bot) || !target || target->GetEntry()!=19044)return true;
         std::lock_guard<std::recursive_mutex> lock(mutex);State* s=Find(bot);
-        return !s || target->GetObjectGuid()!=s->boss || Main(bot,*s)==bot;
+        return !s || target->GetObjectGuid()!=s->boss || (Main(bot,*s)==bot
+            && (!s->stageEntrance || target->IsInCombat() || ManualOpening(bot,target)));
     }
     bool ThreatHold(Player* bot,Unit* target,bool& hold,bool* control)
     {
@@ -1489,6 +1605,8 @@ namespace ai::gruul
         std::lock_guard<std::recursive_mutex> lock(mutex);State* s=Find(bot);
         if(!s || target->GetObjectGuid()!=s->boss)return false;
         hold=false;if(control)*control=false;
+        if(s->stageEntrance && !target->IsInCombat() && !ManualOpening(bot,target))
+        {hold=true;return true;}
         if(PlayerbotAI::IsHeal(bot))return true;
         Player* main=Main(bot,*s);Player* off=Off(bot,*s,main);
         Player* actor=bot;
@@ -1558,6 +1676,23 @@ namespace ai::gruul
         if(patient==Off(healer,*s,Main(healer,*s)))return 100.0f;
         return PreparingShatter(healer)?100.0f:90.0f;
     }
+    bool EncounterInProgress(Player const* scope)
+    {
+        return scope && scope->IsInWorld() && scope->GetMapId()==565 && InProgress(scope->GetMap()->GetInstanceData());
+    }
+    bool EntranceReady(Player* scope,Unit* boss)
+    {
+        return !boss || boss->GetEntry()!=19044 || boss->IsInCombat() || !Eligible(scope)
+            || RaidInside(scope,EntranceGate(scope));
+    }
+    bool WaitAtClosedGate(PlayerbotAI* ai)
+    {
+        Player* bot=ai->GetBot();
+        if(!Eligible(bot) || bot->isRealPlayer() || !bot->IsAlive() || !OutsideGate(bot,ClosedGate(bot)))return false;
+        dpsfsm::SuspendOffense(bot);
+        botmove::Hold(bot,MovementOwner::BossMechanic);
+        return true;
+    }
     bool Tick(PlayerbotAI* ai)
     {
         Player* bot=ai?ai->GetBot():nullptr;
@@ -1575,10 +1710,11 @@ namespace ai::gruul
         if(!s || s->generation!=generation){if(s)s->invalid=true;return false;}
         Creature* boss=bot->GetMap()->GetCreature(s->boss);
         if(!boss || !boss->IsAlive())return false;
-        if(s->started && !boss->IsInCombat())
+        if(s->started && !boss->IsInCombat() && !EncounterInProgress(bot))
         {Report(*s,bot,"ended");s->invalid=true;return false;}
         // Ready check freezes combat duties, not pre-pull positions. Leave the
         // native tank pull and out-of-combat preparation free to run.
+        if(!boss->IsInCombat() && s->stageEntrance)StageEntrance(ai,*s,boss);
         if(!boss->IsInCombat())return false;
         FinishOpening(ai,boss);
         RefreshTankRoles(bot,*s);
@@ -1592,7 +1728,8 @@ namespace ai::gruul
         if(s->scatter && s->resolved)
         {
             bool pending=false;
-            for(auto const& m:s->members)if(Player* p=Resolve(bot,m.role.member.guid))
+            GameObject const* gate=ClosedGate(bot);
+            for(auto const& m:s->members)if(Player* p=ResolveInRoom(bot,m.role.member.guid,gate))
                 pending|=p->HasAura(33652) || p->HasAura(33572);
             if(!pending)
             {

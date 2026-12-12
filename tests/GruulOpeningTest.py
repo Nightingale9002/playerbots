@@ -20,10 +20,10 @@ def main():
     start=tick.index('if(!boss || !boss->IsAlive())')
     end=tick.index('if(boss->IsInCombat() && !s->started)')
     guard=tick[start:end]
-    assert tick.index('if(!boss->IsInCombat())return false;')<tick.index('Solve(')<tick.index('ReserveBotMovement(')
+    assert tick.index('if(!boss->IsInCombat())return false;')<tick.index('Solve(')<tick.index('botmove::Reserve(')
     # The scatter branch returns before the normal MD support path. Ordinary
     # positioning now also returns through SupportThreat before that branch.
-    assert 'if(s->scatter)\n        {\n            bot->AttackStop();' in tick
+    assert 'if(s->scatter)\n        {\n            dpsfsm::SuspendOffense(bot);' in tick
     template=Path(__file__).with_suffix('.in.cpp').read_text(encoding='utf-8')
     dps=(root/'playerbot/strategy/DpsFsm.cpp').read_text(encoding='utf-8-sig')
     generic=extract(dps,'static bool TryOpeningMisdirection(')
@@ -39,6 +39,7 @@ def main():
     candidates={
         'production':generated,
         'negative_precombat_movement':generated.replace('if(!boss->IsInCombat())return false;',''),
+        'negative_reset_during_native_encounter':generated.replace(' && !EncounterInProgress(bot)', ''),
         'negative_precombat_md':generated.replace('!boss->IsInCombat() || duty==','duty=='),
         'negative_md_before_movement':generated.replace('bot->IsMoving() || bot->IsNonMeleeSpellCasted(false) || !bot->HasSpell(34477)','!bot->HasSpell(34477)'),
         'negative_md_before_range':generated.replace('if(!ai->CanCastSpell(shot,boss,EFFECT_MASK_ALL,true,nullptr,false,false,false,&result))return false;',''),
