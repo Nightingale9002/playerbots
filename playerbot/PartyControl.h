@@ -103,6 +103,27 @@ namespace ai { namespace partycontrol {
         return false;
     }
 
+    inline bool IsTankSeparationControl(SpellEntry const* spell)
+    {
+        if (!IsLongControl(spell)) return false;
+        uint32 const mechanics = GetSpellMechanicMask(spell, EFFECT_MASK_ALL);
+        if (mechanics & ((1u << (MECHANIC_FEAR - 1)) | (1u << (MECHANIC_BANISH - 1)))) return false;
+        for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+            if (IsAuraApplyEffect(spell, SpellEffectIndex(i))
+                && spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_FEAR) return false;
+        return true;
+    }
+
+    inline bool HasTankSeparationControl(Unit* target)
+    {
+        if (!target) return false;
+        for (auto const& application : target->GetSpellAuraHolderMap())
+            if (auto const* holder = application.second)
+                if (!holder->IsDeleted() && holder->GetAuraDuration() != 0
+                    && IsTankSeparationControl(holder->GetSpellProto())) return true;
+        return false;
+    }
+
     struct ControlExecution
     {
         ObjectGuid owner;

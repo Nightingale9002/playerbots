@@ -319,7 +319,7 @@ namespace ai
                 //   之前把"队友正在读 CC"也算受控（`ObserveLongControl` 的 executing 分支），
                 //   实测法师刚开始读变形术、还没生效，坦克就把整包怪拖走十几码。
                 if (PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(c, bot)
-                    && ai::partycontrol::HasLongControl(c))
+                    && ai::partycontrol::HasTankSeparationControl(c))
                 {
                     if (ours) controlled.push_back(c);
                 }

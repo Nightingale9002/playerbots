@@ -52,6 +52,7 @@ public:
 
     static ObjectGuid GetRandomBot();
     static void Init();
+    static void InitPortalSpells(Player* bot);
     // [gems 2026-10-17 站长口径] 把 InitGems() 的"补插宝石"抽成可复用的静态函数（不依赖建造链）：
     //   onlyEmpty = true  ⇒ 幂等补插：只补空槽，已插满的物品整件跳过、绝不拆掉已有宝石
     //                       （老 bot 一次性补插 / 每次换装后补插都用这个）

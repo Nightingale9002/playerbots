@@ -71,7 +71,7 @@ struct Unit {
  void UpdateGroundPositionZ(float,float,float& zz){zz=0;}
 };
 struct Creature:Unit {Unit* victim=nullptr; bool engaged=true,controlled=false,reserved=false,protect=true,friendly=false;
- bool banished=false,executingControl=false;
+ bool banished=false,feared=false,executingControl=false;
  std::vector<std::pair<int,Aura*>> auras;auto const& GetSpellAuraHolderMap(){return auras;}
  Unit* GetVictim(){return victim;}};
 struct Player:Unit {bool tank=true,group=true;Unit* victim=nullptr;Unit* pet=nullptr;
@@ -144,9 +144,14 @@ enum class RouteEnd {Exact,Advance};
 }
 namespace ai::partycontrol {
 bool HasLongControl(Unit* c){return static_cast<Creature*>(c)->controlled;}
+bool HasTankSeparationControl(Unit* u){auto* c=static_cast<Creature*>(u);return c->controlled&&!c->banished&&!c->feared;}
 bool IsLongControl(int p){return p==1;}
 bool HasBanish(Unit* c){return static_cast<Creature*>(c)->banished;}
-bool ObserveLongControl(Player*,Unit* c){return static_cast<Creature*>(c)->executingControl;}}
+struct ControlExecution {uint32 spell=0;explicit operator bool()const{return spell!=0;}};
+ControlExecution ObserveLongControl(Player*,Unit* u){auto* c=static_cast<Creature*>(u);
+ return {c->executingControl?(c->banished?3u:c->feared?2u:1u):0u};}
+bool IsTankSeparationControl(uint32 spell){return spell==1;}}
+struct ServerFacade {uint32 LookupSpellInfo(uint32 spell){return spell;}}sServerFacade;
 namespace ai::delrissa {bool Reserved(Player*,Unit*){return false;}}
 namespace ai::malacrass {bool Reserved(Player*,Unit* c){return static_cast<Creature*>(c)->reserved;}}
 using namespace ai;
@@ -169,10 +174,18 @@ int main(){
  FixedBossPoint point;
  cc.banished=true;
  check(!TankCrowdControlPoint(&tank,point),"active banish never owns a CC separation movement");
- cc.banished=false;cc.controlled=false;cc.reserved=true;
+ cc.banished=false;cc.feared=true;
+ check(!TankCrowdControlPoint(&tank,point),"active fear never owns a CC separation movement");
+ cc.feared=false;cc.controlled=false;cc.reserved=true;
  check(!TankCrowdControlPoint(&tank,point),"assignment without a real cast never owns CC separation");
  cc.executingControl=true;
- check(TankCrowdControlPoint(&tank,point),"real cast or brief recovery owns CC separation");
+ check(PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(&cc,&tank),"breakable control cast protects approach");
+ check(!TankCrowdControlPoint(&tank,point),"a cast without an applied aura does not move the held pack");
+ cc.feared=true;
+ check(!PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(&cc,&tank),"fear cast or recovery does not protect distance");
+ cc.feared=false;cc.banished=true;
+ check(!PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(&cc,&tank),"banish cast or recovery does not protect distance");
+ cc.banished=false;
  cc.executingControl=false;cc.reserved=false;
  cc.rooted=true;
  check(!TankCrowdControlPoint(&tank,point),"incidental root cannot acquire a global control pull");
@@ -213,11 +226,14 @@ int main(){
  cc.controlled=false;cc.reserved=true;cc.executingControl=true;cc.victim=&tank;
  for(int approach=0;approach<8;++approach){
    cc.x=boss.x+2;cc.y=boss.y;
-   check(TankCrowdControlPoint(&tank,point),"assigned target walking back after broken control triggers another retreat");
+   check(!TankCrowdControlPoint(&tank,point),"broken control walking back does not move the held pack");
+   cc.controlled=true;
+   check(TankCrowdControlPoint(&tank,point),"reapplied breakable control moves the held pack");
    check(std::hypot(point.center.x-cc.x,point.center.y-cc.y)-boss.reach-cc.reach>=10.0f,
      "each renewed destination restores ten yards from the approaching control target");
    boss.x=point.center.x;boss.y=point.center.y;tank.x=point.seat.x;tank.y=point.seat.y;
    check(TankCrowdControlPoint(&tank,point),"repeated actual arrival keeps continuous clearance ownership");
+   cc.controlled=false;
  }
  cc.reserved=false;cc.executingControl=false;cc.victim=nullptr;
  cc.controlled=false;TankCrowdControlPoint(&tank,point);cc.controlled=true;

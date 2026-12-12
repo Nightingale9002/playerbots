@@ -988,12 +988,12 @@ bool PossibleAttackTargetsValue::ShouldProtectCrowdControl(Unit* target, Player*
 bool PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(Unit* target, Player* bot)
 {
     if (!target || !bot) return false;
-    bool const executing = bool(partycontrol::ObserveLongControl(bot, target));
-    if (partycontrol::HasBanish(target)
-        || !ShouldProtectCrowdControl(target, bot)) return false;
-    // Separate long control, including its cast and brief recovery window.
-    // Incidental AoE roots/short stuns keep the enemy in the damage pack.
-    return partycontrol::HasLongControl(target) || executing;
+    auto const executing = partycontrol::ObserveLongControl(bot, target);
+    if (!ShouldProtectCrowdControl(target, bot)) return false;
+    // Fear and banish still protect the damage queue, but never move the tank's
+    // pack. Apply the same distinction during casts and their recovery window.
+    return partycontrol::HasTankSeparationControl(target)
+        || (executing && partycontrol::IsTankSeparationControl(sServerFacade.LookupSpellInfo(executing.spell)));
 }
 namespace
 {
