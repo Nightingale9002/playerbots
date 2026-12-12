@@ -324,6 +324,15 @@ void OpeningRolesAndNativeEdges()
     members.at(101)->real = false;
     members.at(101)->combat = false;
     prep.coordinator.reset();
+    // [2026-12-12] 玩家是其他职责（这里取误导猎人）：真人猎人不进 bot 的起手调度
+    //   （没有 step、也不进误导表），其余 bot 猎人照常读数并保留自己的目标。
+    members.at(201)->real = true;
+    Check(Start(members.at(104)), "opening with a human hunter starts");
+    state = Current(members.at(104));
+    Check(!state->steps.count(201) && !state->misdirection.count(201), "human hunter is not scheduled");
+    Check(state->steps.count(202) && state->steps.count(203), "the other hunters keep their steps");
+    members.at(201)->real = false;
+    prep.coordinator.reset();
     Check(Start(driver), "bot mage event fixture starts");
     state = Current(driver); state->scheduled = true; state->steps.at(102).spell = 123;
     state->steps.at(105).begin = 777;

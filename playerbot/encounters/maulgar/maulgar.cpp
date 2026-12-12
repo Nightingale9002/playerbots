@@ -256,9 +256,8 @@ bool Prepare(Player* driver, Unit* target) {
         if(!driver->GetGroup() || target->IsInCombat() || driver->IsInCombat())return false;
         encountergroup::Plan plan;
         std::map<unsigned,unsigned> misdirection;
-        bool automatic=false;
         std::uint64_t dutyGeneration=0;
-        if(!encountergroup::ReadyPlan(driver,plan,&misdirection,&automatic,&dutyGeneration,true))return false;
+        if(!encountergroup::ReadyPlan(driver,plan,&misdirection,nullptr,&dutyGeneration,true))return false;
         auto access=Preparations().Get(PreparationScope(driver),WorldTimer::getMSTime());
         Preparation& state=*access;
         auto const specs=plan.specs;
@@ -301,10 +300,14 @@ bool Prepare(Player* driver, Unit* target) {
                 struct Redirect
                 {Player* hunter;Player* receiver;Creature* target;RangedStaging ranges;};
                 std::vector<Redirect> redirects;
-                if(automatic)for(auto const& md:misdirection)
+                // [2026-12-12] bot 猎人的射击位必须同时满足对 Boss 和对误导接收者的双端几何。
+                //   方案里有真人起手时（automatic=false，公告为手动起手）也照样为 bot 猎人预站位，
+                //   所以按"猎人是否为 bot"逐条过滤，而不是整体跳过；真人猎人由玩家自己完成。
+                for(auto const& md:misdirection)
                 {
                     if(state.plan.membership.at(md.second)!=g)continue;
                     Player* hunter=driver->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,md.first));
+                    if(!hunter || hunter->isRealPlayer() || !hunter->GetPlayerbotAI())continue;
                     Player* receiver=driver->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,md.second));
                     uint32 entry=0;
                     for(auto const& owner:state.plan.owners)if(owner.second==md.second)entry=owner.first;
@@ -455,11 +458,9 @@ bool Prepare(Player* driver, Unit* target) {
                     (best-state.raidAnchor).length(),patients.size(),static_cast<unsigned long long>(state.generation));
             }
             state.solved=true;
-            // [2026-12-12] 真人玩家不预站位，但要知道自己该站在哪：把方案点播给真人
-            //   （AnnouncePreparationPoint() 只对真人发言）。bot 的到位仍由 TickPreparation 执行。
             for(auto const& goal:state.goals)
                 if(Player* member=driver->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,goal.first));
-                    member && member->isRealPlayer())
+                    member && !member->isRealPlayer())
                     encountergroup::AnnouncePreparationPoint(driver,member,goal.second.x,goal.second.y,goal.second.z);
             sLog.outString("[MAULGAR-PREP] raid=%u phase=planned members=%zu instance=%u plan=%llu",
                 driver->GetGroup()->GetId(),state.goals.size(),driver->GetInstanceId(),

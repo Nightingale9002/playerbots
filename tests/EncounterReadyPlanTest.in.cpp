@@ -167,6 +167,7 @@ struct TestLog
 {
     template<class... T> void outString(char const*,T... ){}
     template<class... T> void outError(char const*,T... ){}
+    template<class... T> void outDetail(char const*,T... ){}
 } sLog;
 unsigned Player::GetMapId()const{return map->id;}
 unsigned Player::GetInstanceId()const{return map->instance;}
@@ -372,6 +373,19 @@ int main()
             r[14].member.classId=8;Need(BuildReadyDuties(MaulgarSpecs(),r).plan.valid,"melee replaced by mage accepted");});
         Run("extra hunter",[]{auto r=Roster();r[14].member.classId=3;r[14].abilities=ReadyMisdirection;
             auto d=BuildReadyDuties(MaulgarSpecs(),r);Need(d.plan.valid&&d.misdirection.size()==3,"extra hunter does not reject");});
+        Run("bot hunters take misdirection before a human",[]{auto r=Roster();
+            r[14].member.classId=3;r[14].abilities=ReadyMisdirection; // fourth hunter, bot
+            r[6].human=true;                                          // guid 7 hunter is human
+            auto d=BuildReadyDuties(MaulgarSpecs(),r);
+            Need(d.plan.valid&&d.misdirection.size()==3,"human hunter still opens the encounter");
+            Need(!d.misdirection.count(7),"bot hunters cover all three misdirections");
+            Need(d.automatic,"three bot misdirections keep the automatic opening");});
+        Run("human hunter is the last misdirection seat",[]{auto r=Roster();
+            r[6].human=true;                                          // only three hunters, one human
+            auto d=BuildReadyDuties(MaulgarSpecs(),r);
+            Need(d.plan.valid&&d.misdirection.size()==3,"human hunter fills the last seat");
+            Need(d.misdirection.at(7)==d.plan.owners.at(18836),"human hunter takes the last target");
+            Need(!d.automatic,"a human misdirection seat switches to manual opening");});
         Run("actual capability shortages",[]{for(unsigned ability:{unsigned(ReadyMisdirection),unsigned(ReadySpellsteal)}){
             auto r=Roster();for(auto& m:r)m.abilities&=~ability;auto d=BuildReadyDuties(MaulgarSpecs(),r);
             Need(!d.plan.valid&&!d.error.empty(),"missing native ability rejected");}

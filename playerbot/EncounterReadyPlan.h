@@ -1,5 +1,6 @@
 #pragma once
 #include "playerbot/EncounterGroupPlan.h"
+#include <algorithm>
 #include <array>
 #include <tuple>
 
@@ -326,6 +327,11 @@ namespace ai::encountergroup
         for(auto const& m:roster)
             if(m.member.classId==3 && !m.member.healer && (m.abilities&ReadyMisdirection))hunters.push_back(&m);
         if(hunters.size()<3){out.plan.valid=false;return fail("缺少三名会误导的猎人。");}
+        // [2026-12-12 站长口径] 玩家是猎人时：误导岗位优先给 bot 猎人，bot 不够才轮到真人。
+        //   机器人按原目标顺序 18831→18834→18836 占前三个名额，真人排在最后；
+        //   真人确实被排进误导岗时 automatic 才转手动起手公告。
+        std::stable_partition(hunters.begin(),hunters.end(),
+            [](ReadyMember const* m){return !m->human;});
         unsigned i=0;
         for(uint32 target:{18831u,18834u,18836u})
         {
