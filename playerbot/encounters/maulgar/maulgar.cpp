@@ -455,9 +455,11 @@ bool Prepare(Player* driver, Unit* target) {
                     (best-state.raidAnchor).length(),patients.size(),static_cast<unsigned long long>(state.generation));
             }
             state.solved=true;
+            // [2026-12-12] 真人玩家不预站位，但要知道自己该站在哪：把方案点播给真人
+            //   （AnnouncePreparationPoint() 只对真人发言）。bot 的到位仍由 TickPreparation 执行。
             for(auto const& goal:state.goals)
                 if(Player* member=driver->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,goal.first));
-                    member && !member->isRealPlayer())
+                    member && member->isRealPlayer())
                     encountergroup::AnnouncePreparationPoint(driver,member,goal.second.x,goal.second.y,goal.second.z);
             sLog.outString("[MAULGAR-PREP] raid=%u phase=planned members=%zu instance=%u plan=%llu",
                 driver->GetGroup()->GetId(),state.goals.size(),driver->GetInstanceId(),

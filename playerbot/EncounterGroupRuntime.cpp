@@ -798,6 +798,19 @@ namespace ai::encountergroup
         if(bot->GetMapId()==568 && entry==NPC_JANALAI)return janalai::AssignTanks(bot).main;
         return nullptr;
     }
+    // [2026-12-12 站长口径] 玩家主T：议会 18831 的职责坦克锁定为真人。真人不能执行 bot 的
+    //   pull 队列（会撞死在上面的真人过滤里），但开怪也不能因此停住。这里只给"议会首领、
+    //   战斗未开始"这一种情况开口：最近的 bot 坦克代持这条 pull，进入 MaulgarOpening 的
+    //   统一读秒 —— 法师坦先手、猎人把误导交给真人；真人仍按锁定职责接怪，不接受自动移动/
+    //   施法。其它目标、其它遭遇保持"只认职责坦克"的原有语义。
+    bool HumanMainTankCouncilPull(Player* bot, Unit* target)
+    {
+        if (!Eligible(bot) || !target || bot->GetMapId() != 565 || target->GetEntry() != 18831
+            || target->IsInCombat())
+            return false;
+        Player* owner = PlannedOwner(bot, 18831);
+        return owner && owner->isRealPlayer() && owner->GetGroup() == bot->GetGroup();
+    }
 
     bool PlannedTank(Player* bot, Player* patient)
     {

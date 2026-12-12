@@ -309,6 +309,21 @@ void OpeningRolesAndNativeEdges()
         "human native combat edge also releases without fabricated combat");
 
     prep.coordinator.reset(); members.at(102)->real = false;
+    // [2026-12-12] 玩家主T：由一只 bot 坦克驱动议会读秒；真人不是 opener，只作为接怪者/
+    //   误导接收者，靠原生进战沿记录，不被自动移动或施法。
+    members.at(101)->real = true;
+    Check(Start(members.at(104)), "bot-driven opening with a human main tank starts");
+    state = Current(members.at(104));
+    Check(state->tanks.count(101) && !state->steps.count(101), "human main tank has no opener step");
+    Check(state->misdirection.at(201) == 101, "hunter misdirects the human main tank");
+    NativeCombatStart(members.at(102), &krosh);
+    Check(state->mageEntered != 0, "bot mage still opens the council countdown");
+    members.at(101)->combat = true;
+    NativeCombatStart(members.at(101), &maulgar);
+    Check(state->entered.count(101) == 1, "human main tank native combat edge recorded");
+    members.at(101)->real = false;
+    members.at(101)->combat = false;
+    prep.coordinator.reset();
     Check(Start(driver), "bot mage event fixture starts");
     state = Current(driver); state->scheduled = true; state->steps.at(102).spell = 123;
     state->steps.at(105).begin = 777;

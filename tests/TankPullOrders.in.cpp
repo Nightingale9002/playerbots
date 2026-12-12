@@ -448,6 +448,25 @@ int main()
     check(request(palAI)&&warAI.kickCount==1&&palAI.kickCount==1,"new ready duties supersede an old off tank order");
     reset();encountergroup::target=&mobs[0];encountergroup::planned=&war;war.alive=false;
     check(!request(palAI)&&!kicks,"unavailable ready main tank does not silently delegate to off tank");
+    // [2026-12-12 站长口径] 玩家主T：议会 18831 的职责坦克是真人时，pull 命令由最近的 bot 坦克
+    //   代持，MaulgarOpening 用统一读秒把法师坦先手、猎人误导（接收者=真人）跑起来。真人不进
+    //   bot 的拉怪队列，也不接收自动移动/施法；其它遭遇保持"只认职责坦克"的原有语义。
+    for(bool reverse:{false,true})
+    {
+        reset();war.x=0;pal.x=20;war.mapId=pal.mapId=requester.mapId=565;
+        mobs[0].entryId=18831;mobs[0].unitMapId=565;encountergroup::planned=&requester;
+        Event humanPull("pull","",&requester);humanPull.SetPullTarget(mobs[0].guid);
+        humanPull.SetCommandIdentity(Event::NextCommandId());Event humanCopy=humanPull;
+        check(request(reverse?palAI:warAI,humanPull)&&request(reverse?warAI:palAI,humanCopy)
+            &&palAI.kickCount==1&&!warAI.kickCount&&tankorders::Owner(&war,&mobs[0])==&pal,
+            "human main tank council pull is taken by the nearest bot tank");
+    }
+    reset();war.x=0;pal.x=20;war.mapId=pal.mapId=requester.mapId=565;
+    mobs[0].entryId=19044;mobs[0].unitMapId=565;encountergroup::planned=&requester;
+    check(!assign().tank&&!countOrders(),"human owner outside the council keeps the no-delegation rule");
+    reset();war.x=0;pal.x=20;war.mapId=pal.mapId=requester.mapId=565;
+    mobs[0].entryId=18831;mobs[0].unitMapId=565;mobs[0].combat=true;encountergroup::planned=&requester;
+    check(!assign().tank,"engaged council target never delegates a fresh opening");
     for(bool reverse:{false,true})
     {
         reset();war.x=0;pal.x=20;encountergroup::planned=&war;

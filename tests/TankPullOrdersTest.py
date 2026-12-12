@@ -83,7 +83,9 @@ def main():
     # Keep every production helper definition verbatim; engine includes are replaced by fixture interfaces.
     orders = re.sub(r'^\s*#(?:include|pragma)[^\n]*\n', '', sources['orders'], flags=re.MULTILINE)
     generated = generated.replace('// INSERT_ORDERS', orders)
-    generated = generated.replace('// INSERT_PLANNED_OWNER', extract(sources['runtime'], 'Player* PlannedOwner('))
+    generated = generated.replace('// INSERT_PLANNED_OWNER',
+        extract(sources['runtime'], 'Player* PlannedOwner(') + '\n'
+        + extract(sources['runtime'], 'bool HumanMainTankCouncilPull('))
     generated = generated.replace('// INSERT_JANALAI_TANKS', extract(sources['janalai'], 'Tanks AssignTanks('))
     plans = '\n\n'.join(extract(sources['split'], marker) for marker in [
         'struct PullPlan', 'inline std::mutex& PullPlanMutex(', 'inline std::map<uint32, PullPlan>& PullPlans(',
