@@ -4,6 +4,7 @@
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/encounters/curator/curator.h"
+#include "playerbot/encounters/magtheridon/magtheridon.h"
 #include "playerbot/encounters/malacrass/malacrass.h"
 #include "Grids/CellImpl.h"
 #include "Grids/GridNotifiers.h"
@@ -118,6 +119,7 @@ namespace encountertactics
             {ai::curator::UpdateFocus, false}, {WizardOfOzFireFocus, false},
             {RomuloJulianneFocus, false}, {ai::delrissa::UpdateFocus, false},
             {ai::malacrass::UpdateFocus, true}, {ai::vexallus::UpdateFocus, false},
+            {ai::magtheridon::UpdateFocus, false},
         };
         FocusDecision result;
         for (auto const& provider : providers)

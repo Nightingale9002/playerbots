@@ -19,6 +19,7 @@
 #include "playerbot/EncounterPullCountdown.h"
 #include "playerbot/CombatMovementState.h"
 #include "playerbot/GruulStrategy.h"
+#include "playerbot/encounters/magtheridon/magtheridon.h"
 
 using namespace ai;
 
@@ -751,6 +752,7 @@ bool PullAction::Execute(Event& event)
         Unit* target = strategy->GetTarget();
         if (!target || !strategy->IsPullPendingToStart() || !ai::dpsfsm::CanExecutePreparedPull(ai, target))
             return false;
+        if (!ai::magtheridon::ReadyToPull(bot, target)) return false;
         bool const meleeFallback = strategy->UsesMeleeFallback(target);
         bool const melee = strategy->GetOpeningMode() == PullStrategy::OpeningMode::Push || meleeFallback;
         if (NeedsPullPosition(ai, strategy, target))

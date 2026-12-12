@@ -10,6 +10,7 @@
 #include "Util/Timer.h"
 #include "playerbot/EnemyBuffGround.h"
 #include "playerbot/encounters/vexallus/vexallus.h"
+#include "playerbot/encounters/magtheridon/magtheridon.h"
 #include "playerbot/SharedDamagePolicy.h"
 #include "playerbot/encounters/zuljin/zuljin.h"
 #include "MotionGenerators/TargetedMovementGenerator.h"
@@ -591,6 +592,8 @@ namespace hazard
         if (kinds & (KindBit(HazardKind::GroundAoe) | KindBit(HazardKind::SelfAuraAoe)
             | KindBit(HazardKind::ScriptPoint) | KindBit(HazardKind::EnemyBuffGround)))
             count += BuildStoredHazards(bot, out);
+        if (kinds & (KindBit(HazardKind::GroundAoe) | KindBit(HazardKind::ScriptPoint)))
+            count += ai::magtheridon::AppendHazards(bot, out, kinds);
 
         // ---- 2：点名光环（只有光环持有者自己把队友当危险源）----
         if (kinds & KindBit(HazardKind::PlayerAura))
@@ -898,18 +901,56 @@ namespace ai::botmove
         return zone.kind==Kind::GroundAoe || zone.kind==Kind::SelfAuraAoe
             || zone.kind==Kind::ScriptPoint || zone.kind==Kind::IdleMobCircle;
     }
+
+    static bool IsGroundObstacle(Player* bot, hazard::Hazard const& zone)
+    {
+        return (zone.kind == hazard::HazardKind::GroundAoe || zone.kind == hazard::HazardKind::IdleMobCircle)
+            && zone.warning.clock == hazard::WarningClock::None && HazardChecksRoute(zone)
+            && (zone.spell != 30129 || !nightbane::MayCrossCharredEarth(bot));
+    }
+
+    static bool ClearsGroundObstacle(hazard::Hazard const& zone, Movement::PointsArray const& path)
+    {
+        float const radius = hazard::Reach(zone);
+        float const squared = radius * radius;
+        Point const center(zone.x, zone.y, 0.f);
+        for (size_t i = 1; i < path.size(); ++i)
+        {
+            Point from = path[i - 1] - center;
+            Point delta = path[i] - path[i - 1];
+            from.z = delta.z = 0.f;
+            float const length = delta.squaredLength();
+            if (length <= 1e-8f) continue;
+            float const heading = from.dot(delta);
+            if (from.squaredLength() <= squared)
+            {
+                if (heading < 0.f) return false;
+            }
+            else if (heading < 0.f && (from + delta * std::min(1.f, -heading / length)).squaredLength() <= squared)
+                return false;
+        }
+        return true;
+    }
+
     bool HazardRouteSafe(Player* bot,std::vector<hazard::Hazard> const& hazards,Movement::PointsArray const& path)
     {
         if(path.empty())return false;
-        // Escape is endpoint admission: a native route starting in danger may
-        // remain in it, bend back or cross another zone on its way out.
+        // Keep native exit paths when a hazard appeared under the actor. The
+        // obstacle-aware search can also choose a new route if this exit fails.
         if(!OutsideHazards(bot,hazards,path.front()))return OutsideHazards(bot,hazards,path.back());
+        auto const now = time(nullptr);
         bool const crossCharred=std::any_of(hazards.begin(),hazards.end(),[](hazard::Hazard const& zone)
             {return zone.kind==hazard::HazardKind::GroundAoe && zone.spell==30129;})
             && nightbane::MayCrossCharredEarth(bot);
         for(auto const& zone:hazards)
         {
             if(!HazardChecksRoute(zone))continue;
+            if (IsGroundObstacle(bot, zone))
+            {
+                if (hazard::Dodges(bot, zone) && (!zone.expiresAt || now <= time_t(zone.expiresAt))
+                    && !ClearsGroundObstacle(zone, path)) return false;
+                continue;
+            }
             // Every Nightbane route may cross Charred Earth. The final
             // destination is still checked against every hazard by the caller.
             if(crossCharred && zone.kind==hazard::HazardKind::GroundAoe && zone.spell==30129)
@@ -940,13 +981,54 @@ namespace ai::botmove
     {
         (void)allowExit;
         if (path.empty() || !nightbane::RouteAllowed(bot,path)) return false;
-        // [2026-12-10 站长口径] **起点本身就不安全时不要求整条路安全**：人站在火里，
-        //   否则"路径必须全程安全"会让它永远离不开原地。此时只要求终点安全，
-        //   允许沿原生路径穿出当前位置所在的那片危险区。
         if (!OutsideHazards(bot,hazards,path.front()))
             return OutsideHazards(bot,hazards,path.back());
         return OutsideHazards(bot,hazards,path.back()) && HazardRouteSafe(bot,hazards,path);
     }
+
+    bool UsesGroundObstacles(Player* bot, std::vector<hazard::Hazard> const& hazards)
+    {
+        auto const now = time(nullptr);
+        return std::any_of(hazards.begin(), hazards.end(), [&](hazard::Hazard const& zone)
+        {
+            return hazard::Dodges(bot, zone) && (!zone.expiresAt || now <= time_t(zone.expiresAt))
+                && IsGroundObstacle(bot, zone);
+        });
+    }
+
+    bool FindGroundRoute(Player* bot, std::vector<hazard::Hazard> const& hazards,
+        Point const& start, Point const& end, Movement::PointsArray& path, bool* complete)
+    {
+        path.clear();
+        if (complete) *complete = false;
+        std::vector<PathFinder::Obstacle> obstacles;
+        bool needsOtherChecks = false;
+        auto const now = time(nullptr);
+        for (auto const& zone : hazards)
+        {
+            if (!hazard::Dodges(bot, zone) || (zone.expiresAt && now > time_t(zone.expiresAt))) continue;
+            if (!IsGroundObstacle(bot, zone))
+            {
+                needsOtherChecks |= HazardChecksRoute(zone);
+                continue;
+            }
+            float const radius = hazard::Reach(zone);
+            obstacles.push_back({Point(zone.x, zone.y, zone.z), radius + 0.05f});
+        }
+        if (!OutsideHazards(bot, hazards, end)) return false;
+
+        PathFinder finder(bot, true);
+        if (!finder.CalculateAvoiding(start, end, obstacles) || !finder.IsPathExecutable()
+            || (!complete && !finder.IsPathComplete())) return false;
+        auto const& route = finder.getPath();
+        if ((!complete && (route.back() - end).length() > 1.f) || !nightbane::RouteAllowed(bot, route)
+            || !OutsideHazards(bot, hazards, route.back())
+            || (needsOtherChecks && !HazardRouteSafe(bot, hazards, route))) return false;
+        if (complete) *complete = finder.IsPathComplete();
+        path = route;
+        return true;
+    }
+
     bool RouteAroundHazards(Player* bot,std::vector<hazard::Hazard> const& hazards,Movement::PointsArray& path,bool escape,HazardRouteQuery const& query)
     {
         if(path.size()<2)return false;
@@ -957,6 +1039,18 @@ namespace ai::botmove
         std::vector<hazard::Hazard> routeHazards;
         for(auto const& zone:hazards)if(HazardChecksRoute(zone))routeHazards.push_back(zone);
         if(HazardRouteSafe(bot,routeHazards,path))return true;
+        if (!query && UsesGroundObstacles(bot, routeHazards))
+        {
+            Point const start = path.front(), end = path.back();
+            Movement::PointsArray alternate;
+            if (FindGroundRoute(bot, hazards, start, end, alternate))
+            {
+                path.swap(alternate);
+                return true;
+            }
+            if (std::all_of(routeHazards.begin(), routeHazards.end(), [&](hazard::Hazard const& zone)
+                { return IsGroundObstacle(bot, zone); })) return false;
+        }
         for(hazard::Hazard const& zone:hazards)
             if(RouteHazardBlocks(bot,zone,path.back().x,path.back().y,path.back().z))return false;
         // A visibility graph supplies detour waypoints; every selected edge is
@@ -1055,6 +1149,7 @@ namespace ai::botmove
             });
         if(nodes.empty())return settled(HazardEscape::Blocked);
         size_t const first=(budget || search.maxQueries)?cached.searchCursor%nodes.size():0;
+        bool const nativeObstacles = UsesGroundObstacles(bot, hazards);
         uint32 queries=0;
         for(size_t i=0;i<nodes.size() && (!search.maxQueries || queries<search.maxQueries);++i)
         {
@@ -1066,7 +1161,10 @@ namespace ai::botmove
             ++queries;
             Movement::PointsArray path;
             bool complete=true;
-            if(NativeHazardLeg(bot,start,end,path,budget?&complete:nullptr) && path.size()>=2
+            bool const found = nativeObstacles && !nightbane::MainTank(bot)
+                ? FindGroundRoute(bot, hazards, start, end, path, budget ? &complete : nullptr)
+                : NativeHazardLeg(bot, start, end, path, budget ? &complete : nullptr);
+            if(found && path.size()>=2
                 && (!complete || (path.back()-end).length()<=1.0f)
                 && HazardPathSafe(bot,hazards,path) && (!admits || admits(path)))
             {

@@ -20,6 +20,7 @@ TEMPLATE=r'''
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <list>
 #include <limits>
 #include <map>
@@ -39,7 +40,9 @@ struct Player;
 namespace hazard {
  struct Guid {unsigned long long GetRawValue()const{return 0;}};
  enum class HazardKind {GroundAoe,SelfAuraAoe,ScriptPoint,IdleMobCircle,CastAoe,PlayerAura,FrontCone,EnemyBuffGround};
- struct Hazard {float x=0,y=0,z=0,radius=10.5f;Guid source;HazardKind kind=HazardKind::GroundAoe;uint32 spell=0;};
+ enum class WarningClock {None};
+ struct Hazard {float x=0,y=0,z=0,radius=10.5f;Guid source;HazardKind kind=HazardKind::GroundAoe;uint32 spell=0,expiresAt=0;
+  struct {WarningClock clock=WarningClock::None;} warning;};
  float Reach(Hazard const& h){return h.radius;}
  bool Dodges(Player*,Hazard const&){return true;}
  bool HazardBlocks(Player*,Hazard const& h,float x,float y,float){return std::hypot(x-h.x,y-h.y)<=h.radius;}
@@ -70,6 +73,7 @@ namespace partypos {
 }
 namespace ai::nightbane {bool MayCrossCharredEarth(Player*){return false;}}
 namespace ai::botmove {
+ using Point=G3D::Vector3;
  bool OutsideHazards(Player* bot,std::vector<hazard::Hazard> const& zones,G3D::Vector3 const& p){for(auto const& h:zones)if(hazard::HazardBlocks(bot,h,p.x,p.y,p.z))return false;return true;}
  bool RouteHazardBlocks(Player* bot,hazard::Hazard const& h,float x,float y,float z){return hazard::HazardBlocks(bot,h,x,y,z);}
  @HAZARD@
@@ -143,7 +147,8 @@ def main():
  call=driver[start:stop].strip().replace('candidate, path', 'probe, path')
  code=TEMPLATE
  for marker,body in {
-  '@HAZARD@':'\n'.join(extract(sources['strategy/values/HazardsValue.cpp'],'bool '+name+'(') for name in ('HazardChecksRoute','HazardRouteSafe')),
+  '@HAZARD@':'\n'.join(extract(sources['strategy/values/HazardsValue.cpp'],name) for name in
+      ('bool HazardChecksRoute(', 'static bool IsGroundObstacle(', 'static bool ClearsGroundObstacle(', 'bool HazardRouteSafe(')),
   '@LIVE@':extract(sources['PullbackSafety.cpp'],'bool LiveHazardRouteSafe('),
   '@PLAYER@':extract(sources['PullbackSafety.cpp'],'bool PlayerPullbackPathAllowed('),
   '@SEGMENT@':extract(sources['CastAvoidance.h'],'inline bool SegmentSafe('),

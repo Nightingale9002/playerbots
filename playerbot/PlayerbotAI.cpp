@@ -2,6 +2,7 @@
 #include "playerbot/GruulStrategy.h"
 #include "playerbot/EncounterMovementLock.h"
 #include "playerbot/EncounterGroupRuntime.h"
+#include "playerbot/encounters/magtheridon/magtheridon.h"
 #include "playerbot/encounters/maulgar/maulgar.h"
 #include "playerbot/encounters/maulgar/maulgar.h"
 #include "playerbot/BossBurstControl.h"
@@ -213,12 +214,26 @@ PlayerbotAI::PlayerbotAI(Player* bot) :
         ai::botmove::ExtraRouteHazards() = &ai::maulgarmovement::Hazards;
         Movement::MoveSplineInit::BotGroundRoutePlannerProvider() = &ai::botmove::PlanGroundRoute;
         Spell::BotCastGateProvider() = &ai::bossburst::AllowCast;
-        Spell::BotTargetGateProvider() = &ai::targetadmission::Allows;
+        Spell::BotTargetGateProvider() = [](Unit* caster, SpellEntry const* spell, Unit* target,
+            uint8 mask, bool direct, Unit* primary) {
+            if (caster && caster->GetMapId() == ai::magtheridon::MapId)
+            {
+                Player* bot = ai::targetadmission::Controller(caster);
+                if (!ai::magtheridon::AllowsSpell(bot, caster, target, spell, mask)) return false;
+                if (ai::magtheridon::AssignedBanish(bot, caster, target, spell))
+                    return ai::targetadmission::AllowsUtility(bot, spell, target, mask);
+            }
+            return ai::targetadmission::Allows(caster, spell, target, mask, direct, primary);
+        };
         Spell::BotSpellLaunchObserverProvider() = [](Unit* caster,SpellEntry const* spell,Unit* target) {
             ai::maulgaropening::NativeSpellLaunched(caster,spell,target);
             ai::gruul::NativeSpellLaunched(caster,spell,target);
         };
-        Unit::BotAttackGateProvider() = &ai::targetadmission::AllowsAttack;
+        Unit::BotAttackGateProvider() = [](Unit* caster, Unit* target) {
+            if (ai::magtheridon::Handles(target)
+                && !ai::magtheridon::AllowsAttack(ai::targetadmission::Controller(caster), target)) return false;
+            return ai::targetadmission::AllowsAttack(caster, target);
+        };
         Unit::BotCombatStartObserverProvider() = &ai::maulgaropening::NativeCombatStart;
         PetAI::AutonomousAttackGateProvider() = &ai::targetadmission::AllowsPetAutonomousAttack;
         return true;
@@ -2807,6 +2822,7 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
         return;
     }
     ai::encountergroup::Update(bot);
+    if(ai::magtheridon::Tick(ai)){ai->ResetAIInternalUpdateDelay();return;}
     if(ai::gruul::Tick(ai)){ai->ResetAIInternalUpdateDelay();return;}
     updateperf::Scope::Mark(updateperf::Stage::Mechanics);
     if (ai::combatmovement::StateOf(bot).bossCarryUntil

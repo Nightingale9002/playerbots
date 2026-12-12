@@ -6,6 +6,9 @@
 // Migrated from playerbot/Maulgar*.h (file-architecture move only).
 #include "playerbot/encounters/maulgar/maulgar.h"
 #include "playerbot/PartyControl.h"
+#include "Grids/CellImpl.h"
+#include "Grids/GridNotifiers.h"
+#include "Grids/GridNotifiersImpl.h"
 
 namespace ai::maulgarmovement {
 
@@ -47,13 +50,15 @@ Hazard SpellHazard(WorldObject* source, hazard::HazardKind kind, uint32 spell, f
 
 std::vector<Hazard> IdleHazards(Player* bot) {
         std::vector<Hazard> hazards;
-        auto& objects=bot->GetMap()->GetObjectsStore();
-        for(auto it=objects.begin<Creature>();it!=objects.end<Creature>();++it)
+        std::list<Unit*> nearby;
+        MaNGOS::AnyUnitInObjectRangeCheck check(bot,120.0f);
+        MaNGOS::UnitListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(nearby,check);
+        Cell::VisitAllObjects(bot,searcher,120.0f);
+        for(Unit* unit:nearby)
         {
-            Creature* actor=it->second;
-            if(!actor || !actor->IsInWorld() || !actor->IsAlive() || !actor->IsInMap(bot)
-                || !bot->CanAttack(actor) || !actor->CanInitiateAttack() || actor->IsNoAggroOnSight()
-                || !bot->IsWithinDistInMap(actor,120.0f))continue;
+            if(!unit->IsCreature() || !unit->IsInWorld())continue;
+            Creature* actor=static_cast<Creature*>(unit);
+            if(!bot->CanAttack(actor) || !actor->CanInitiateAttack() || actor->IsNoAggroOnSight())continue;
             // 半径/参战过滤统一由 hazard::IdleMobHazard() 决定（combat reach + 8 码），
             // 不再用 attack distance + 两身位 + 2 的私有口径。
             Hazard value;
@@ -76,9 +81,9 @@ std::vector<Hazard> CombatHazards(Player* bot) {
         if(Creature* boss=Boss(bot,18831); boss && boss->HasAura(33238))
             hazards.push_back(SpellHazard(boss,hazard::HazardKind::SelfAuraAoe,33238,
                 std::max(0.0f,Radius(bot,33239)-hazard::HAZARD_MARGIN)));
-        // Krosh Firehand 的 Blast Wave 是普通地面圈。
+        // Blast Wave follows Krosh between updates; this position is a live snapshot.
         if(Creature* boss=Boss(bot,18832))
-            hazards.push_back(SpellHazard(boss,hazard::HazardKind::GroundAoe,33061,
+            hazards.push_back(SpellHazard(boss,hazard::HazardKind::ScriptPoint,33061,
                 std::max(0.0f,Radius(bot,33061)-hazard::HAZARD_MARGIN)));
         return hazards;
     }
@@ -116,6 +121,8 @@ bool PreparationRoute(Player* bot, Point const& goal, std::vector<Hazard> const&
         Point const current(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
         if((current-goal).length()<=1.0f)
         {route={current};return Safe(bot,hazards,route);}
+        if(botmove::UsesGroundObstacles(bot,hazards))
+            return botmove::FindGroundRoute(bot,hazards,current,goal,route);
         PathFinder finder(bot,true);
         if(!finder.calculate(current,goal,false) || !finder.IsPathExecutable() || !finder.IsPathComplete())return false;
         route=finder.getPath();

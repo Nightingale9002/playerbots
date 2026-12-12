@@ -21,6 +21,7 @@ struct Vector3 {
  Vector3 operator+(Vector3 b)const{return {x+b.x,y+b.y,z+b.z};}
  Vector3 operator-(Vector3 b)const{return {x-b.x,y-b.y,z-b.z};}
  Vector3 operator*(float f)const{return {x*f,y*f,z*f};}
+ float dot(Vector3 other)const{return x*other.x+y*other.y+z*other.z;}
  float squaredLength()const{return x*x+y*y+z*z;}float length()const{return std::sqrt(squaredLength());}
 }; }
 using Point=G3D::Vector3;
@@ -71,7 +72,9 @@ struct Player : Unit {
 };
 namespace hazard {
 enum class HazardKind {GroundAoe,CastAoe,FrontCone,SelfAuraAoe,ScriptPoint,IdleMobCircle,PlayerAura,EnemyBuffGround};
-struct Hazard {float x=0,y=0,z=0,radius=0;bool dodge=true;HazardKind kind=HazardKind::GroundAoe;unsigned spell=0;ObjectGuid source;unsigned expiresAt=0;};
+enum class WarningClock {None, ScriptForecast};
+struct Hazard {float x=0,y=0,z=0,radius=0;bool dodge=true;HazardKind kind=HazardKind::GroundAoe;unsigned spell=0;ObjectGuid source;unsigned expiresAt=0;
+ struct {WarningClock clock=WarningClock::None;} warning;};
 unsigned geometryChecks=0;
 bool Dodges(Player*,Hazard const& h){return h.dodge;}
 float Reach(Hazard const& h){return h.radius;}
@@ -96,10 +99,24 @@ namespace castavoid {
 struct Rule {unsigned spell;bool cover;};struct Threat {Unit* source;Rule rule;};
 std::vector<Rule> Rules(unsigned){return {{42,true},{43,false}};}
 bool SpellCovered(Player*,Threat const&,float,float y,float){return y>0;}
+bool RemainingPathSafe(Player*,Movement::PointsArray const&,char const**){return true;}
 }
 struct PathFinder {
+ struct Obstacle {Point center;float radius;};
  Player* bot;Movement::PointsArray path;PathFinder(Player* b,bool):bot(b){}
  bool calculate(Point start,Point end,bool){++bot->map.paths;end.x+=bot->map.snap;path={start,end};return bot->map.route;}
+ bool CalculateAvoiding(Point start,Point end,std::vector<Obstacle> const& obstacles) {
+  if(!calculate(start,end,false))return false;
+  for(auto const& obstacle:obstacles){
+   Point offset=start-obstacle.center,delta=end-start;offset.z=delta.z=0;
+   float const len=delta.squaredLength(),heading=offset.dot(delta);
+   if(len>0&&heading<0&&(offset+delta*std::clamp(-heading/len,0.f,1.f)).length()<obstacle.radius){
+    float const y=obstacle.center.y+obstacle.radius+0.5f;
+    path.insert(path.begin()+1,{{start.x,y,start.z},{end.x,y,end.z}});break;
+   }
+  }
+  return true;
+ }
  bool IsPathExecutable()const{return bot->map.route;}bool IsPathComplete()const{return bot->map.complete;}
  Movement::PointsArray const& getPath()const{return path;}
 };
@@ -192,6 +209,7 @@ int main(){
  Check(RouteAroundHazards(&bot,{},path),"clear route");Check(bot.map.paths==0,"no native query for accepted path");
  obstacles={{0,0,0,3}};
  Check(RouteAroundHazards(&bot,obstacles,path),"obstacle participates in route selection");
+ Check(bot.map.paths==1,"a static obstacle takes one native query");
  Check(path.size()>2&&HazardPathSafe(&bot,obstacles,path,false),"continuous hazard uses safe native detour");
  {
   Movement::MoveSplineInitArgs launch;

@@ -2,6 +2,7 @@
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/playerbot.h"
 #include "playerbot/EncounterGroupRuntime.h"
+#include "playerbot/encounters/magtheridon/magtheridon.h"
 #include "playerbot/EncounterPullCountdown.h"
 #include "playerbot/EncounterGroupPlan.h"
 #include "playerbot/EncounterReadyPlan.h"
@@ -411,6 +412,12 @@ namespace ai::encountergroup
                     if(!error.empty())RaidSay(requester,MemberName(requester,member->GetGUIDLow())+"换装未完成："+error);
                 }
         };
+        if(requester->GetMapId()==magtheridon::MapId)
+        {
+            refreshGear();
+            magtheridon::ReadyCheck(requester,ReadyRoster(requester));
+            return;
+        }
         if(!ten && requester->GetMapId()!=565){refreshGear();return;}
         (void)spread::Profiles();
         ReadyState next;
@@ -551,6 +558,7 @@ namespace ai::encountergroup
     bool ReadyPullAllowed(Player* scope,Unit* boss)
     {
         if(!Eligible(scope) || !boss)return true;
+        if(magtheridon::Handles(boss))return magtheridon::ReadyToPull(scope,boss);
         if(scope->GetMapId()==532 && boss->GetEntry()==17225 && !nightbane::FormationReady(scope))return false;
         if(scope->GetMapId()==565 && boss->GetEntry()==19044)
         {
@@ -571,6 +579,7 @@ namespace ai::encountergroup
     bool ReadyForCheck(Player* member)
     {
         if(!Eligible(member))return true;
+        if(member->GetMapId()==magtheridon::MapId)return magtheridon::ReadyForCheck(member);
         {
             std::lock_guard<std::mutex> lock(mutex);
             if(readyStates.find(Scope(member))==readyStates.end())return true;
@@ -730,6 +739,7 @@ namespace ai::encountergroup
     }
     bool HasAssignedOwner(Player* bot,Unit* target)
     {
+        if(magtheridon::AssignedTank(bot,target))return true;
         if(nightbane::Handles(bot,target))return true;
         std::lock_guard<std::mutex> lock(mutex);Runtime const* state=Current(bot);
         if(target && GruulReady(bot,target))return true;
@@ -738,6 +748,7 @@ namespace ai::encountergroup
     }
     Player* Owner(Player* bot,Unit* target)
     {
+        if(Player* assigned=magtheridon::AssignedTank(bot,target))return assigned;
         if(nightbane::Handles(bot,target))return nightbane::Owner(bot,target);
         std::lock_guard<std::mutex> lock(mutex);Runtime const* state=Current(bot);
         if(target)if(ReadyState const* ready=GruulReady(bot,target))
@@ -752,6 +763,7 @@ namespace ai::encountergroup
     }
     bool IsOwner(Player* bot,Unit* target)
     {
+        if(Player* assigned=magtheridon::AssignedTank(bot,target))return assigned==bot;
         if(nightbane::Handles(bot,target))return nightbane::Owner(bot,target)==bot;
         std::lock_guard<std::mutex> lock(mutex);Runtime const* state=Current(bot);
         if(target)if(ReadyState const* ready=GruulReady(bot,target))

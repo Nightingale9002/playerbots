@@ -4,6 +4,7 @@
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "playerbot/strategy/values/LastMovementValue.h"
 #include "playerbot/encounters/janalai/janalai.h"
+#include "playerbot/encounters/magtheridon/magtheridon.h"
 #include "MotionGenerators/MotionMaster.h"
 #include "Movement/MoveSpline.h"
 #include "Entities/DynamicObject.h"
@@ -17,7 +18,7 @@ namespace ai::fleerules
     inline bool Ignored(Player* bot, Unit* enemy)
     {
         if (!enemy) return false;
-        if (targetpolicy::IgnoresFlee(PossibleAttackTargetsValue::IgnoreModeOf(enemy))) return true;
+        if (magtheridon::IgnoresFlee(enemy) || targetpolicy::IgnoresFlee(PossibleAttackTargetsValue::IgnoreModeOf(enemy))) return true;
         // Ordinary creatures never drive automatic flight. Low-level elites use
         // the core's player-relative trivial test, including native boss levels.
         // This is flee-only: target admission, threat and mechanic escapes stay

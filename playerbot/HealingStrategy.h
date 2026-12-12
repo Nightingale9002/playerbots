@@ -15,6 +15,7 @@ namespace ai::healing
         Player* focus = nullptr;
         bool raidHealing = false;
         float healthGoal = 0.0f;
+        bool fixedDuty = false;
     };
 
     Strategy For(Player* bot);

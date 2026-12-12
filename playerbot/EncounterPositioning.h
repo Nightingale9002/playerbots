@@ -533,7 +533,15 @@ namespace ai
                 auto const hostiles = partypos::ScanHostiles(bot, 80.0f);
                 if (!ai::shareddamage::Route(bot, source, goal, path, cost, hostiles)) return reject("shared-route");
             }
-            else if (!ai::spread::Route(bot, goal, path, cost, routeTolerance, failure, end, &complete))
+            bool const nativeObstacles = !sharing && botmove::UsesGroundObstacles(bot, hazards);
+            if (nativeObstacles)
+            {
+                G3D::Vector3 const start(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+                if (!botmove::FindGroundRoute(bot, hazards, start, {goal.x, goal.y, goal.z}, path,
+                    end == ai::spread::RouteEnd::Advance ? &complete : nullptr)) return reject("hazard-route");
+                if (!castavoid::RemainingPathSafe(bot, path, failure)) return false;
+            }
+            else if (!sharing && !ai::spread::Route(bot, goal, path, cost, routeTolerance, failure, end, &complete))
             {
                 // 击飞落点卡墙/无路径：先做短距脱困步，不要原地不动。
                 if (bot->movespline->Finalized() && UnstuckStep(bot, goal, toward, pathAdmit))
@@ -543,7 +551,7 @@ namespace ai
                 }
                 return false;
             }
-            if (!botmove::RouteAroundHazards(bot, hazards, path)) return reject("hazard-route");
+            if (!nativeObstacles && !botmove::RouteAroundHazards(bot, hazards, path)) return reject("hazard-route");
             G3D::Vector3 const destination = path.back();
             botmove::PathOptions options;
             options.admits = pathAdmit;
@@ -556,7 +564,12 @@ namespace ai
             // strafe/backpedal instead of a forward slide; ExecutePath keeps bent
             // routes on the monster spline.
             options.playerMovement = true;
-            if (!botmove::MoveAlongPath(bot, path, options)) return false;
+            if (nativeObstacles)
+            {
+                botmove::HazardRouteValidationScope validate(bot);
+                if (!botmove::MoveAlongPath(bot, path, options)) return false;
+            }
+            else if (!botmove::MoveAlongPath(bot, path, options)) return false;
             saved.pointRouteSpline = bot->movespline->GetId();
             saved.pointRouteMap = bot->GetMapId(); saved.pointRouteInstance = bot->GetInstanceId();
             saved.pointRouteX = goal.x; saved.pointRouteY = goal.y; saved.pointRouteZ = goal.z;

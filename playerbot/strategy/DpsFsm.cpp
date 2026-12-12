@@ -14011,6 +14011,7 @@ namespace ai
 
     static HealDuty HealDutyFor(Player* bot, BotMem* m, healing::Strategy const& strategy)
     {
+        if (strategy.fixedDuty) return {strategy.raidHealing ? 2 : 1, strategy.tank};
         HealDuty const duty = HealAssignedDutyFor(bot, m, strategy);
         if (!PlayerbotAI::IsHeal(bot) || !bot->GetGroup()) return duty;
         std::map<uint32, std::pair<Player*, HealDuty>> assignments;

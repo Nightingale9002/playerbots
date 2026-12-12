@@ -503,11 +503,25 @@ namespace ai::gruul
             if(!MaNGOS::IsValidMapCoord(point.x,point.y,point.z))return reject("coordinate");
             float z=bot->GetMap()->GetHeight(point.x,point.y,point.z,true);
             if(!std::isfinite(z) || z<=INVALID_HEIGHT || (!shortStep && std::fabs(z-point.z)>5))return reject("height");
-            point.z=z;PathFinder finder(bot,true);
-            if(!finder.calculate(G3D::Vector3(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()),
-                G3D::Vector3(point.x,point.y,point.z),false) || !finder.IsPathExecutable())return reject("no-path");
-            if(!shortStep && !finder.IsPathComplete())return reject("incomplete");
-            auto path=finder.getPath();
+            point.z=z;
+            G3D::Vector3 const start(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
+            G3D::Vector3 const end(point.x,point.y,point.z);
+            Movement::PointsArray path;
+            bool complete=true;
+            bool const nativeObstacles=botmove::UsesGroundObstacles(bot,state.hazards)
+                && (!shortStep || botmove::OutsideHazards(bot,state.hazards,end));
+            if(nativeObstacles)
+            {
+                if(!botmove::FindGroundRoute(bot,state.hazards,start,end,path,&complete))return reject("hazard-route");
+            }
+            else
+            {
+                PathFinder finder(bot,true);
+                if(!finder.calculate(start,end,false) || !finder.IsPathExecutable())return reject("no-path");
+                complete=finder.IsPathComplete();
+                path=finder.getPath();
+            }
+            if(!shortStep && !complete)return reject("incomplete");
             if(path.size()<2 || (!shortStep && (path.back()-G3D::Vector3(point.x,point.y,point.z)).length()>0.75f))return reject("endpoint");
             float length=0;for(size_t i=1;i<path.size();++i)length+=(path[i]-path[i-1]).length();
             if(shortStep)
@@ -535,7 +549,8 @@ namespace ai::gruul
                 if(!detour.calculate(start,end,false) || !detour.IsPathExecutable() || !detour.IsPathComplete())return false;
                 leg=detour.getPath();return true;
             };
-            if(!botmove::RouteAroundHazards(bot,state.hazards,path,false,query))return reject("hazard");
+            if(nativeObstacles ? !Safe(bot,path,state.hazards)
+                : !botmove::RouteAroundHazards(bot,state.hazards,path,false,query))return reject("hazard");
             if(!TankMeleePath(bot,state,path))return reject("tank-melee-range");
             length=0;for(size_t i=1;i<path.size();++i)length+=(path[i]-path[i-1]).length();
             if(length>maxLength+0.001f)return reject("detour-distance-budget");
@@ -1155,9 +1170,13 @@ namespace ai::gruul
                         G3D::Vector3 const end(point.x,point.y,point.z);
                         Movement::PointsArray path;
                         reason="native-route";
-                        if(!native({start.x,start.y,start.z},end,path))member.navigationFailed=true;
-                        else if(path.size()>=2 && (path.back()-end).length()<=formation::ArrivalTolerance
-                            && botmove::RouteAroundHazards(bot,zones,path,false,native) && TankMeleePath(bot,s,path))
+                        G3D::Vector3 const from(start.x,start.y,start.z);
+                        bool const nativeObstacles=botmove::UsesGroundObstacles(bot,zones);
+                        bool const routed=nativeObstacles ? botmove::FindGroundRoute(bot,zones,from,end,path)
+                            : native(from,end,path);
+                        if(!routed && !nativeObstacles)member.navigationFailed=true;
+                        else if(routed && path.size()>=2 && (path.back()-end).length()<=formation::ArrivalTolerance
+                            && (nativeObstacles || botmove::RouteAroundHazards(bot,zones,path,false,native)) && TankMeleePath(bot,s,path))
                             goal={point,std::move(path),true};
                         else reason="route-safety";
                     }
