@@ -102,7 +102,7 @@ uint32 GetSpellCastTime(SpellEntry const*,Player*){return 1500;}
 @MATCH@
 namespace ai {namespace partycontrol{
 struct ControlExecution{ObjectGuid owner;uint32 spell=0;explicit operator bool()const{return spell!=0;}};
-ControlExecution ObserveLongControl(Player* observer,Unit* target){
+ControlExecution ObserveLongControl(Player* observer,Unit* target,bool=false){
  Player* owner=target->map->GetPlayer(target->controlOwner);
  if(target->controlSpell && owner && owner->group==observer->group
    &&(target->controlAura||(owner->alive&&owner->world&&owner->map==observer->map)))

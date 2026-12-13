@@ -88,10 +88,13 @@ struct AuraHolder {SpellEntry const* info=nullptr;SpellEntry const* GetSpellProt
 using SpellAuraHolder=AuraHolder;
 struct Unit {int guid=1,map=1,instance=1,entry=1,rank=0,ignore=0;float x=0;
  bool alive=true,world=true,hostile=true,los=true,interruptible=true,controlled=false,rooted=false,breakable=false,engaged=true,healing=false;
+ Unit* victim=nullptr;
  uint8 immuneMask=0;Spell* casts[2]={};virtual ~Unit()=default;
  bool power=true,auras=true,items=true,stance=true,facing=true,gcd=false,mechanic=false;
  std::set<uint32> known,cooldowns,categoryCooldowns,immuneSpells;Player* modOwner=nullptr;
  Player* GetSpellModOwner(){return modOwner;}virtual uint32 GetTypeId(){return 0;}
+ bool IsPlayer(){return GetTypeId()==TYPEID_PLAYER;}bool IsInCombat(){return engaged;}
+ bool IsFriend(Unit* unit){return !unit->hostile;}Unit* GetVictim(){return victim;}
  Player const* GetControllingPlayer() const;
  Unit* GetOwner(){return nullptr;}
  bool HasAura(uint32 id){return auraHolders.count(id);}
@@ -139,6 +142,7 @@ struct Context {std::map<std::string,std::unique_ptr<Untyped>> values;
   return dynamic_cast<Value<T>*>(values.at(key).get());}
 };
 struct PlayerbotAI {Player* bot;Context context;bool issued=false;
+ static bool IsTank(Player*){return false;}
  static int recorded;static void RecordSpellCast(ObjectGuid,uint32){++recorded;}
  explicit PlayerbotAI(Player* p):bot(p){p->ai=this;context.values["enemy casting interruptible target"]=std::make_unique<EnemyCastingTargetValue>();}
  Player* GetBot(){return bot;}Context* GetAiObjectContext(){return &context;}bool SkillIssuedThisTick(){return issued;}

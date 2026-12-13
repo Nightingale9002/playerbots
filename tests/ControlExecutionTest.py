@@ -32,6 +32,7 @@ def main():
     core = root.parents[2]
     header = (root / 'playerbot/PartyControl.h').read_text(encoding='utf-8')
     spell_source = (core / 'src/game/Spells/Spell.cpp').read_text(encoding='utf-8')
+    unit_source = (core / 'src/game/Entities/Unit.cpp').read_text(encoding='utf-8')
     ai_source = (root / 'playerbot/PlayerbotAI.cpp').read_text(encoding='utf-8')
     target_source = (root / 'playerbot/strategy/values/PossibleAttackTargetsValue.cpp').read_text(encoding='utf-8')
     protections = []
@@ -44,6 +45,9 @@ def main():
     body, _ = function_body(target_source, signature)
     if args.negative_control == 'frozen':
         body = body.replace('{', '{\n    if (sServerFacade.IsFrozen(target)) return true;', 1)
+    protections.append(signature + '\n' + body)
+    signature = 'bool PossibleAttackTargetsValue::AllowsTarget(Unit* target, Player* bot, bool manualPull)'
+    body, _ = function_body(target_source, signature)
     protections.append(signature + '\n' + body)
 
     # Verify the real start owns the write, and both overloads of the planning
@@ -62,6 +66,13 @@ def main():
         body, _ = function_body(ai_source, 'bool PlayerbotAI::CanCastSpell(', probe.start())
         assert 'RecordLongControlStart' not in body
 
+    remove_aura, _ = function_body(unit_source, 'void Unit::RemoveSpellAuraHolder(')
+    assert remove_aura.count('partycontrol::RecordLongControlBreak(') == 1
+    start = remove_aura.index('#ifdef ENABLE_PLAYERBOTS')
+    end = remove_aura.index('#endif', start)
+    remove_hook = remove_aura[start:end].split('\n', 1)[1]
+    assert 'RecordLongControlBreak' in remove_hook
+
     production = re.sub(r'^\s*#(?:include|pragma)\b[^\n]*\n', '', header, flags=re.MULTILINE)
     if args.negative_control == 'incapacitation':
         marker = 'if (IsBreakableIncapacitation(spell)) return true;'
@@ -76,7 +87,8 @@ def main():
     native_enums = []
     for filename, marker in [('Globals/SharedDefines.h', 'enum Mechanics'),
                              ('Spells/SpellAuraDefines.h', 'enum AuraType'),
-                             ('Spells/SpellEffectDefines.h', 'enum SpellEffects')]:
+                             ('Spells/SpellEffectDefines.h', 'enum SpellEffects'),
+                             ('Entities/Unit.h', 'enum AuraRemoveMode')]:
         enum_source = (core / 'src/game' / filename).read_text(encoding='utf-8')
         body, _ = function_body(enum_source, marker)
         native_enums.append(marker + '\n' + body + ';')
@@ -152,6 +164,8 @@ struct Unit {
     ObjectGuid guid;
     uint32 map=568, instance=7, type=TYPEID_UNIT;
     bool alive=true, world=true, rooted=false, stunned=false, frozen=false, polymorphed=false;
+    bool combat=true, targetAllowed=true, friendly=true;
+    Unit* victim=nullptr;
     Unit* owner=nullptr;
     Spell* casts[2]{};
     std::map<uint32, SpellAuraHolder*> auras;
@@ -163,6 +177,10 @@ struct Unit {
     uint32 GetInstanceId() const { return instance; }
     uint32 GetTypeId() const { return type; }
     bool IsPlayer() const { return type==TYPEID_PLAYER; }
+    bool IsInCombat() const { return combat; }
+    bool IsFriend(Unit* unit) const { return unit->friendly; }
+    Unit* GetVictim() const { return victim; }
+    void RemoveControl(AuraRemoveMode mode, SpellAuraHolder* holder, Unit* caster);
     bool HasCharmer() const { return false; }
     Unit* GetOwner() const { return owner; }
     Spell* GetCurrentSpell(CurrentSpellTypes slot) const { return casts[slot]; }
@@ -174,7 +192,10 @@ struct Unit {
 struct Facade {bool IsFrozen(Unit* unit) const {return unit->frozen;}};
 [[maybe_unused]] Facade sServerFacade;
 struct Player;
-struct PlayerbotAI {bool HasAura(char const*,Unit*) const {return false;}};
+struct PlayerbotAI {
+    static bool IsTank(Player* player);
+    bool HasAura(char const*,Unit*) const {return false;}
+};
 struct Pet : Unit {};
 struct GroupReference {
     Player* player=nullptr;
@@ -195,7 +216,7 @@ struct Group {
 struct Player : Unit {
     Group* group=nullptr;
     Pet* pet=nullptr;
-    bool teleport=false;
+    bool teleport=false, tank=false;
     Player() { type=TYPEID_PLAYER; }
     Group* GetGroup() const { return group; }
     Pet* GetPet() const { return pet; }
@@ -203,14 +224,23 @@ struct Player : Unit {
     bool IsInGroup(Player* member) const { return group==member->group; }
     PlayerbotAI* GetPlayerbotAI() const { return nullptr; }
 };
+bool PlayerbotAI::IsTank(Player* player) { return player->tank; }
 namespace WorldTimer {
     uint32 now=1000;
     uint32 getMSTime() { return now; }
     uint32 getMSTimeDiff(uint32 before, uint32 after) { return after-before; }
 }
 // PRODUCTION
+void Unit::RemoveControl(AuraRemoveMode mode, SpellAuraHolder* holder, Unit* caster)
+{
+    SpellEntry const* aurSpellInfo = holder->GetSpellProto();
+    // REMOVE_HOOK
+    auras.erase(holder->GetId());
+}
 namespace ai {
 struct PossibleAttackTargetsValue {
+    static bool AllowsTarget(Unit*,Player*,bool=false);
+    static bool AllowsTargetWithoutControl(Unit* target,Player*,bool) { return target->targetAllowed; }
     static bool ShouldProtectCrowdControl(Unit*,Player*);
     static bool ProtectBreakableCC(Unit*,Player*);
     static bool ProtectStar(Unit*,Player*);
@@ -427,12 +457,71 @@ int main() {
     assert(!ai::PossibleAttackTargetsValue::ShouldProtectCrowdControl(&target,&observer));
     assert(!ai::PossibleAttackTargetsValue::ProtectStar(&target,&observer));
     assert(!ai::PossibleAttackTargetsValue::ProtectBreakableCC(&target,&observer));
+
+    // A failed cast never ended an applied aura, so its usual grace holds.
+    using Targets = ai::PossibleAttackTargetsValue;
+    WorldTimer::now=230000;
+    observer.tank=true;
+    target.victim=&human;
+    RecordLongControlStart(&observer,&sheep,&target);
+    assert(!Targets::AllowsTarget(&target,&observer));
+
+    // An actual early loss releases the damage-target gate while the enemy
+    // attacks a non-tank. Other encounter observers still see their record.
+    executiondetail::Records().clear();
+    target.auras[118]=&aura;
+    assert(!Targets::AllowsTarget(&target,&observer));
+    target.RemoveControl(AURA_REMOVE_BY_DEFAULT,&aura,&human);
+    assert(Targets::AllowsTarget(&target,&observer));
+    assert(!Targets::ProtectStar(&target,&human));
+    assert(!Targets::ProtectBreakableCC(&target,&human));
+    assert(ObserveLongControl(&observer,&target));
+    target.targetAllowed=false;
+    assert(!Targets::AllowsTarget(&target,&observer));
+    target.targetAllowed=true;
+
+    // The existing grace remains for a tank victim, an outsider, or no victim.
+    for (Unit* victim : {static_cast<Unit*>(&observer),static_cast<Unit*>(&other),static_cast<Unit*>(nullptr)})
+    {
+        target.victim=victim;
+        assert(!Targets::AllowsTarget(&target,&observer));
+    }
+    WorldTimer::now=232999;
+    assert(!Targets::AllowsTarget(&target,&observer));
+    WorldTimer::now=233000;
+    assert(Targets::AllowsTarget(&target,&observer));
+
+    // A natural expiration or a stack replacement retains the usual grace.
+    target.victim=&human;
+    for (auto mode : {AURA_REMOVE_BY_EXPIRE,AURA_REMOVE_BY_STACK})
+    {
+        target.auras[118]=&aura;
+        assert(!Targets::AllowsTarget(&target,&observer));
+        target.RemoveControl(mode,&aura,&human);
+        assert(!Targets::AllowsTarget(&target,&observer));
+    }
+
+    // A live replacement protects the target from ordinary rescue. Once it
+    // is cancelled, the actual earlier dispel makes the target available.
+    target.auras[118]=&aura;
+    target.RemoveControl(AURA_REMOVE_BY_DISPEL,&aura,&human);
+    cast.state=SPELL_STATE_CASTING;
+    observer.casts[CURRENT_GENERIC_SPELL]=&cast;
+    RecordLongControlStart(&observer,&sheep,&target);
+    assert(!Targets::AllowsTarget(&target,&observer));
+    observer.casts[CURRENT_GENERIC_SPELL]=nullptr;
+    assert(Targets::AllowsTarget(&target,&observer));
+    target.auras[118]=&aura;
+    assert(!Targets::AllowsTarget(&target,&observer));
+    target.RemoveControl(AURA_REMOVE_BY_EXPIRE,&aura,&human);
+    assert(!Targets::AllowsTarget(&target,&observer));
     std::cout << checks << " control execution/classification checks, 0 failures; production tracker and admission, not gameplay\n";
 }
 '''
     fixture = fixture.replace('// PRODUCTION', production)
     fixture = fixture.replace('// NATIVE_ENUMS', '\n'.join(native_enums))
     fixture = fixture.replace('// PROTECTIONS', '\n'.join(protections))
+    fixture = fixture.replace('// REMOVE_HOOK', remove_hook)
     output = args.output_dir or Path(tempfile.mkdtemp(prefix='control-execution-'))
     output.mkdir(parents=True, exist_ok=True)
     source = output / 'test.cpp'

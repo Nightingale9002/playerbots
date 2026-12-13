@@ -149,6 +149,7 @@ struct Unit {
         breakable=false,skull=false,charmed=false,team=false,hasCharmer=false,scripted=false,
         stunned=false,feared=false,rooted=false,marked=false,spellImmune=false,creatureTypeAllowed=true,friendly=false;
     float health=100;uint32 immune=0;Spell* casts[2]={};CombatManager combat;
+    Unit* victim=nullptr;
     std::map<uint32,SpellAuraHolder*> auras;
     bool IsAlive(){return alive;}bool IsInWorld(){return world;}
     bool IsInMap(Unit* other){return map==other->map&&instance==other->instance;}
@@ -159,6 +160,7 @@ struct Unit {
     uint32 GetInstanceId(){return instance;}Unit* GetOwner(){return nullptr;}
     ObjectGuid GetGuidValue(int){return {};}
     bool IsInCombat(){return engaged;}bool IsStunned(){return stunned;}
+    Unit* GetVictim(){return victim;}
     bool IsNonMeleeSpellCasted(bool,bool=false,bool=false){return casts[0]||casts[1];}
     bool IsFriend(Unit* target){return target==this||target->friendly;}
     float GetHealthPercent(){return health;}bool IsCrowdControlled(){return cc;}
@@ -185,17 +187,18 @@ struct Group {
     MemberSlotList const& GetMemberSlots(){return slots;}uint64 GetTargetIcon(int){return 0;}
 };
 struct Player:Unit {
-    Group* group=nullptr;Pet* pet=nullptr;Unit* victim=nullptr;PlayerbotAI* ai=nullptr;
+    Group* group=nullptr;Pet* pet=nullptr;PlayerbotAI* ai=nullptr;
     Player(){type=TYPEID_PLAYER;}
     bool IsBeingTeleported(){return false;}
     Group* GetGroup(){return group;}Pet* GetPet(){return pet;}
-    Unit* GetVictim(){return victim;}PlayerbotAI* GetPlayerbotAI(){return ai;}
+    PlayerbotAI* GetPlayerbotAI(){return ai;}
     bool CanAttack(Unit* target){return target->attackable;}
     bool IsInGroup(Player* member){return group&&group==member->group;}
     bool IsWithinDistInMap(Unit* target,float){return IsInMap(target);}
     std::set<uint32> known;bool HasSpell(uint32 id){return known.count(id)!=0;}
 };
 struct PlayerbotAI {
+    static bool IsTank(Player*){return false;}
     Player* bot=nullptr;
     std::map<ObjectGuid,Unit*> units;
     Unit* GetUnit(ObjectGuid guid){return units.count(guid)?units[guid]:nullptr;}

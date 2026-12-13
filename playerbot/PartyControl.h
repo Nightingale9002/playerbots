@@ -153,7 +153,16 @@ namespace ai { namespace partycontrol {
     namespace executiondetail
     {
         using Key = std::tuple<uint32, uint32, uint32, ObjectGuid>;
-        struct State { ControlExecution execution; uint32 observed = 0; };
+        struct State
+        {
+            ControlExecution execution;
+            uint32 observed = 0;
+            bool broken = false;
+        };
+        inline bool InGrace(State const& state, uint32 now)
+        {
+            return WorldTimer::getMSTimeDiff(state.observed, now) < 3000;
+        }
         inline std::map<Key, State>& Records()
         {
             static std::map<Key, State> records;
@@ -173,6 +182,15 @@ namespace ai { namespace partycontrol {
             return member && member->GetGroup() == observer->GetGroup() && member->IsInWorld()
                 && member->IsInMap(target) && !member->IsBeingTeleported();
         }
+        inline bool NeedsRescue(Player* observer, Unit* target)
+        {
+            if (!target->IsInCombat() || target->IsCrowdControlled()) return false;
+            Unit* victim = target->GetVictim();
+            if (!victim || !victim->IsPlayer() || !victim->IsAlive()) return false;
+            Player* player = static_cast<Player*>(victim);
+            return Member(player, observer, target) && observer->IsFriend(player)
+                && !PlayerbotAI::IsTank(player);
+        }
         inline void Prune(uint32 now)
         {
             static uint32 lastPrune = 0;
@@ -182,24 +200,37 @@ namespace ai { namespace partycontrol {
                 if (WorldTimer::getMSTimeDiff(it->second.observed, now) > 120000) it = Records().erase(it);
                 else ++it;
         }
+
+        inline void Record(Unit* caster, SpellEntry const* spell, Unit* target, bool broken)
+        {
+            if (!caster || !target || !IsLongControl(spell) || !caster->IsAlive()
+                || !caster->IsInWorld() || !target->IsAlive() || !target->IsInWorld()
+                || !caster->IsInMap(target)) return;
+            Unit* ownerUnit = caster->GetTypeId() == TYPEID_PLAYER ? caster : caster->GetOwner();
+            Player* owner = ownerUnit && ownerUnit->GetTypeId() == TYPEID_PLAYER ? static_cast<Player*>(ownerUnit) : nullptr;
+            if (!owner || !owner->GetGroup() || !owner->IsAlive() || !Member(owner, owner, target)) return;
+            uint32 const now = WorldTimer::getMSTime();
+            std::lock_guard<std::mutex> lock(Mutex());
+            Prune(now);
+            auto& record = Records()[Scope(owner, target)];
+            record = {{owner->GetObjectGuid(), spell->Id}, now,
+                broken || (record.broken && InGrace(record, now))};
+        }
     }
 
     // Called only after the native spell start passed its strict cast check.
     // Planning and CanCastSpell probes never create an execution record.
     inline void RecordLongControlStart(Unit* caster, SpellEntry const* spell, Unit* target)
     {
-        if (!caster || !spell || !target || !IsLongControl(spell) || !caster->IsAlive()
-            || !caster->IsInWorld() || !target->IsAlive() || !target->IsInWorld() || !caster->IsInMap(target)) return;
-        Unit* ownerUnit = caster->GetTypeId() == TYPEID_PLAYER ? caster : caster->GetOwner();
-        Player* owner = ownerUnit && ownerUnit->GetTypeId() == TYPEID_PLAYER ? static_cast<Player*>(ownerUnit) : nullptr;
-        if (!owner || !owner->GetGroup() || !owner->IsAlive() || !executiondetail::Member(owner, owner, target)) return;
-        uint32 const now = WorldTimer::getMSTime();
-        std::lock_guard<std::mutex> lock(executiondetail::Mutex());
-        executiondetail::Prune(now);
-        executiondetail::Records()[executiondetail::Scope(owner, target)] = {{owner->GetObjectGuid(), spell->Id}, now};
+        executiondetail::Record(caster, spell, target, false);
     }
 
-    inline ControlExecution ObserveLongControl(Player* observer, Unit* target)
+    inline void RecordLongControlBreak(Unit* caster, SpellEntry const* spell, Unit* target)
+    {
+        executiondetail::Record(caster, spell, target, true);
+    }
+
+    inline ControlExecution ObserveLongControl(Player* observer, Unit* target, bool allowRescue = false)
     {
         if (!observer || !target || !observer->GetGroup() || !observer->IsInWorld()
             || !target->IsAlive() || !target->IsInWorld() || !observer->IsInMap(target)) return {};
@@ -217,7 +248,8 @@ namespace ai { namespace partycontrol {
         }
         // An applied aura stays effective when its controller dies. Prefer a
         // real replacement cast above so its living owner can take over.
-        if (!live)
+        bool const casting = bool(live);
+        if (!casting)
             for (auto const& application : target->GetSpellAuraHolderMap())
             {
                 SpellAuraHolder const* holder = application.second;
@@ -240,16 +272,24 @@ namespace ai { namespace partycontrol {
         auto const key = executiondetail::Scope(observer, target);
         if (live)
         {
-            executiondetail::Records()[key] = {live, now};
+            auto& record = executiondetail::Records()[key];
+            record = {live, now, casting && record.broken && executiondetail::InGrace(record, now)};
             return live;
         }
         auto const found = executiondetail::Records().find(key);
         if (found == executiondetail::Records().end()) return {};
-        if (WorldTimer::getMSTimeDiff(found->second.observed, now) < 3000)
+        // An early aura loss can send the enemy after a non-tank. Once there
+        // is no live cast or aura, release it to the normal tank rescue.
+        auto const& record = found->second;
+        if (executiondetail::InGrace(record, now))
+        {
+            if (allowRescue && record.broken && executiondetail::NeedsRescue(observer, target))
+                return {};
             for (GroupReference* ref = observer->GetGroup()->GetFirstMember(); ref; ref = ref->next())
                 if (Player* member = ref->getSource(); executiondetail::Member(member, observer, target)
-                    && member->IsAlive() && member->GetObjectGuid() == found->second.execution.owner)
-                    return found->second.execution;
+                    && member->IsAlive() && member->GetObjectGuid() == record.execution.owner)
+                    return record.execution;
+        }
         executiondetail::Records().erase(found);
         return {};
     }
