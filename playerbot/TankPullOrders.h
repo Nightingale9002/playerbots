@@ -33,6 +33,20 @@ namespace ai::tankorders
         bool returnToRally = false;
         Rally seed;
         bool returnStarted = false;
+        uint64 commandId = 0;
+        uint32 commandPart = 0;
+        std::vector<ObjectGuid> gathering;
+        Rally party, gatherPoint;
+        bool gatherAccepted = false;
+    };
+
+    struct GatherOrder
+    {
+        ObjectGuid owner, target;
+        uint64 commandId = 0;
+        uint32 commandPart = 0;
+        Rally party, point;
+        bool push = false;
     };
 
     struct RallyState
@@ -90,12 +104,12 @@ namespace ai::tankorders
 
     // Called only while Mutex is held. GUIDs keep the registry independent of
     // player object lifetime, including groups whose members change maps.
-    inline void Prune(uint32 /*now*/)
+    inline void Prune(uint32 now)
     {
         for (auto group = Orders().begin(); group != Orders().end();)
         {
             auto& orders = group->second;
-            orders.erase(std::remove_if(orders.begin(), orders.end(), [&](Order const& order)
+            orders.erase(std::remove_if(orders.begin(), orders.end(), [&](Order& order)
             {
                 Player* owner = ObjectAccessor::FindPlayer(order.owner);
                 Player* requester = ObjectAccessor::FindPlayer(order.requester);
@@ -103,6 +117,8 @@ namespace ai::tankorders
                     || !InContext(requester, group->first, order.map, order.instance)
                     || owner->isRealPlayer() || !owner->GetPlayerbotAI() || !PlayerbotAI::IsTank(owner)) return true;
                 if (!order.target) return false;
+                if (!order.gathering.empty() && order.gatherPoint.set
+                    && WorldTimer::getMSTimeDiff(order.at, now) < 45000) return false;
                 Unit* target = owner->GetMap()->GetUnit(order.target);
                 return !target || !target->IsAlive() || !target->IsInWorld() || !target->IsInMap(owner);
             }), orders.end());
@@ -189,36 +205,60 @@ namespace ai::tankorders
         auto& orders = Orders()[groupId];
         ObjectGuid previousOwner;
         if (planned && !humanCouncilPull) previousOwner = planned->GetObjectGuid();
-        if (target)
+        bool const groupOpening = mob && (kind == "pull" || kind == "push") && !planned && !humanCouncilPull;
+        if (target && !groupOpening)
             for (Order const& order : orders)
                 if (!previousOwner && SameMap(order, bot) && order.target == target) { previousOwner = order.owner; break; }
-        if (!previousOwner && mob && (kind == "pullback" || kind == "pullback go"))
+        if (!previousOwner && mob && (groupOpening || kind == "pullback" || kind == "pullback go"))
             if (Unit* victim = mob->GetVictim())
                 if (victim->GetTypeId() == TYPEID_PLAYER)
                 {
                     Player* holder = static_cast<Player*>(victim);
                     if (InContext(holder, groupId, bot->GetMapId(), bot->GetInstanceId())
-                        && !holder->isRealPlayer() && PlayerbotAI::IsTank(holder))
+                        && !holder->isRealPlayer() && PlayerbotAI::IsTank(holder)
+                        && (!groupOpening || (Authorized(holder, requester)
+                            && holder->IsWithinDistInMap(requester, 60.0f) && !holder->hasUnitState(UNIT_STAT_STUNNED))))
                         previousOwner = holder->GetObjectGuid();
                 }
         Player* selected = nullptr;
         float nearest = 0;
+        std::vector<ObjectGuid> gathering;
+        Rally party = Seed(requester);
+        float partyX = 0.0f, partyY = 0.0f;
+        uint32 partyMembers = 0;
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
         {
             Player* tank = ref->getSource();
-            if (!InContext(tank, groupId, bot->GetMapId(), bot->GetInstanceId()) || tank->isRealPlayer()
-                || !PlayerbotAI::IsTank(tank) || !Authorized(tank, requester)
-                || !tank->IsWithinDistInMap(requester, 60.0f) || tank->hasUnitState(UNIT_STAT_STUNNED)) continue;
+            if (!InContext(tank, groupId, bot->GetMapId(), bot->GetInstanceId())
+                || !tank->IsWithinDistInMap(requester, 60.0f)) continue;
+            if (!PlayerbotAI::IsTank(tank))
+            {
+                if (groupOpening)
+                {
+                    partyX += tank->GetPositionX();
+                    partyY += tank->GetPositionY();
+                    ++partyMembers;
+                }
+                continue;
+            }
+            if (tank->isRealPlayer() || !Authorized(tank, requester) || tank->hasUnitState(UNIT_STAT_STUNNED)) continue;
             if (kind == "pullback go" && !tank->IsInCombat()) continue;
-            if (previousOwner && tank->GetObjectGuid() == previousOwner) { selected = tank; break; }
+            if (groupOpening) gathering.push_back(tank->GetObjectGuid());
+            if (previousOwner)
+            {
+                if (tank->GetObjectGuid() == previousOwner) selected = tank;
+                continue;
+            }
             float const distance = tank->GetDistance(mob ? mob : requester);
-            if (!selected || distance < nearest || (distance == nearest && tank->GetGUIDLow() < selected->GetGUIDLow()))
+            bool const preferIdle = groupOpening && !mob->IsInCombat() && selected
+                && tank->IsInCombat() != selected->IsInCombat();
+            if (!selected || (preferIdle ? !tank->IsInCombat()
+                : distance < nearest || (distance == nearest && tank->GetGUIDLow() < selected->GetGUIDLow())))
             {
                 selected = tank;
                 nearest = distance;
             }
         }
-        if (previousOwner && selected && selected->GetObjectGuid() != previousOwner) selected = nullptr;
         claim = {commandId, commandPart, selected ? selected->GetObjectGuid() : ObjectGuid()};
         if (!selected) return {nullptr, true, {}};
 
@@ -229,7 +269,7 @@ namespace ai::tankorders
         //   仍在回位路上的坦克在下次 Sync 时读到新点。显式配置的 rally（SetRally 写 configured=true）优先。
         //   自动集结点用 configured=false 存进 Rallies()，最后一个回位订单清掉时由 Prune() 一并删除。
         // [2026-12-09 站长口径 v4]
-        //   * pull / push 只是开怪，**不回原位**（pull 保持原地，push 冲进怪堆），都不产生回位订单/集结点。
+        //   * pull / push 在目标附近接怪和合怪，只有 pullback 创建回位订单。
         // [2026-12-10 站长口径 v5] pullback 的集结点 = **下令者当时站的位置**（发送命令的位置），
         //   与 pull 是两回事：pull 开新怪就地接，不需要"回到坦克开怪点"。
         bool const pushOrder = (kind == "push");
@@ -251,13 +291,92 @@ namespace ai::tankorders
                 Rallies()[groupId] = {gather, bot->GetMapId(), bot->GetInstanceId(), false,
                     requester->GetObjectGuid()};
         }
+        if (partyMembers)
+        {
+            party.x = partyX / partyMembers;
+            party.y = partyY / partyMembers;
+        }
         orders.push_back({selected->GetObjectGuid(), requester->GetObjectGuid(), target, kind,
-            bot->GetMapId(), bot->GetInstanceId(), now, returnOrder, gather});
+            bot->GetMapId(), bot->GetInstanceId(), now, returnOrder, gather, false,
+            commandId, commandPart, std::move(gathering), party});
         auto const configured = Rallies().find(groupId);
         Rally const rally = configured != Rallies().end() && configured->second.configured
             && configured->second.map == bot->GetMapId() && configured->second.instance == bot->GetInstanceId()
             ? configured->second.point : orders.back().seed;
         return {selected, true, returnOrder ? rally : Rally{}};
+    }
+
+    inline void AcceptGather(Player* tank, ObjectGuid target, uint64 commandId, uint32 commandPart)
+    {
+        if (!tank->GetGroup()) return;
+        std::lock_guard<std::mutex> lock(Mutex());
+        auto group = Orders().find(tank->GetGroup()->GetId());
+        if (group == Orders().end()) return;
+        auto& orders = group->second;
+        auto const accepted = std::find_if(orders.begin(), orders.end(), [&](Order const& order)
+        {
+            return SameMap(order, tank) && order.owner == tank->GetObjectGuid() && order.target == target
+                && order.commandId == commandId && order.commandPart == commandPart && !order.gathering.empty();
+        });
+        if (accepted == orders.end()) return;
+        if (std::any_of(orders.begin(), orders.end(), [&](Order const& order)
+            { return SameMap(order, tank) && order.gatherAccepted
+                && std::make_pair(order.commandId, order.commandPart) > std::make_pair(commandId, commandPart); })) return;
+        auto const gathering = accepted->gathering;
+        accepted->gatherAccepted = true;
+        for (Order& order : orders)
+            if (&order != &*accepted && SameMap(order, tank)
+                && std::make_pair(order.commandId, order.commandPart) < std::make_pair(commandId, commandPart))
+                order.gathering.clear();
+        orders.erase(std::remove_if(orders.begin(), orders.end(), [&](Order const& order)
+        {
+            return SameMap(order, tank) && order.returnToRally
+                && std::make_pair(order.commandId, order.commandPart) < std::make_pair(commandId, commandPart)
+                && std::find(gathering.begin(), gathering.end(), order.owner) != gathering.end();
+        }), orders.end());
+    }
+
+    inline GatherOrder GatherFor(Player* tank)
+    {
+        if (!tank->GetGroup()) return {};
+        uint32 const groupId = tank->GetGroup()->GetId();
+        std::lock_guard<std::mutex> lock(Mutex());
+        auto group = Orders().find(groupId);
+        if (group == Orders().end() || ActiveReturn(group->second, tank)) return {};
+        for (Order const& order : group->second)
+        {
+            if (!order.gatherAccepted || !SameMap(order, tank)
+                || std::find(order.gathering.begin(), order.gathering.end(), tank->GetObjectGuid()) == order.gathering.end()
+                || WorldTimer::getMSTimeDiff(order.at, WorldTimer::getMSTime()) >= 45000) continue;
+            Player* owner = ObjectAccessor::FindPlayer(order.owner);
+            Player* requester = ObjectAccessor::FindPlayer(order.requester);
+            if (!InContext(owner, groupId, order.map, order.instance)
+                || !InContext(requester, groupId, order.map, order.instance) || !Authorized(tank, requester)) return {};
+            return {order.owner, order.target, order.commandId, order.commandPart, order.party, order.gatherPoint,
+                order.kind == "push"};
+        }
+        return {};
+    }
+
+    inline void UpdateGather(Player* tank, GatherOrder const& gather, Rally const& point = {})
+    {
+        if (!tank->GetGroup()) return;
+        std::lock_guard<std::mutex> lock(Mutex());
+        auto group = Orders().find(tank->GetGroup()->GetId());
+        if (group == Orders().end()) return;
+        for (Order& order : group->second)
+            if (SameMap(order, tank) && order.owner == gather.owner && order.target == gather.target
+                && order.commandId == gather.commandId && order.commandPart == gather.commandPart)
+            {
+                if (point.set)
+                {
+                    if (!order.gatherPoint.set) order.gatherPoint = point;
+                }
+                else
+                    order.gathering.erase(std::remove(order.gathering.begin(), order.gathering.end(),
+                        tank->GetObjectGuid()), order.gathering.end());
+                return;
+            }
     }
 
     // [2026-12-10 站长口径 v5] 开怪点只做记录（诊断/以后可能用），**不再改写 pullback 集结点**：
@@ -352,6 +471,9 @@ namespace ai::tankorders
         if (group != Orders().end())
         {
             auto& orders = group->second;
+            for (Order& order : orders)
+                order.gathering.erase(std::remove(order.gathering.begin(), order.gathering.end(),
+                    bot->GetObjectGuid()), order.gathering.end());
             orders.erase(std::remove_if(orders.begin(), orders.end(), [&](Order const& order)
                 { return order.owner == bot->GetObjectGuid(); }), orders.end());
         }

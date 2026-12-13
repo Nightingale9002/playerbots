@@ -849,6 +849,7 @@ bool PossibleAttackTargetsValue::ProtectBreakableCC(Unit* target, Player* bot)
     if (HasIgnoreCCRti(target, bot) || delrissa::ReleasedFocus(bot, target)
         || (!HasBreakableCC(target, bot) && !executing)
         || !ShouldProtectCrowdControl(target, bot)) return false;
+    if (executing) return true;
     PullStrategy* pull = PullStrategy::Get(bot->GetPlayerbotAI());
     return !(pull && pull->IsManualPullTarget(target));
 }
@@ -973,7 +974,7 @@ bool PossibleAttackTargetsValue::CanStartCrowdControl(Unit* target, Player* bot,
     if (!kill || kill == target || IsSkullMarked(target, bot)) return false;
     // [2026-12-12 站长口径] 删除"队里任何人的 victim == 目标 ⇒ 拒绝"。
     //   实战里星标正是要控住坦克/近战正在拉的那只；按 victim 否决会让星标永远不生效。
-    //   伤害保护仍由 ProtectStar()/ProtectBreakableCC() 在目标真正被控后接管。
+    //   伤害保护由 ProtectStar()/ProtectBreakableCC() 从开始施法时接管。
     return true;
 }
 
@@ -990,13 +991,10 @@ bool PossibleAttackTargetsValue::ShouldProtectCrowdControl(Unit* target, Player*
 
 bool PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(Unit* target, Player* bot)
 {
-    if (!target || !bot) return false;
-    auto const executing = partycontrol::ObserveLongControl(bot, target);
-    if (!ShouldProtectCrowdControl(target, bot)) return false;
-    // Fear and banish still protect the damage queue, but never move the tank's
-    // pack. Apply the same distinction during casts and their recovery window.
-    return partycontrol::HasTankSeparationControl(target)
-        || (executing && partycontrol::IsTankSeparationControl(sServerFacade.LookupSpellInfo(executing.spell)));
+    // Pending casts protect the damage queue. Only an applied aura changes
+    // which enemies the tank can carry with the pack.
+    return bot && partycontrol::HasTankSeparationControl(target)
+        && ShouldProtectCrowdControl(target, bot);
 }
 namespace
 {
@@ -1101,7 +1099,7 @@ bool PossibleAttackTargetsValue::MaintainStar(PlayerbotAI* ai, bool allowMovemen
     if (!markedTarget) return false;
     std::vector<uint32> spells = StarControlSpells(bot);
     // Let this bot finish a control already selected on an earlier tick.
-    if (Spell* current = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL))
+    if (Spell* current = partycontrol::ActiveCast(bot))
         if (std::find(spells.begin(), spells.end(), current->m_spellInfo->Id) != spells.end()
             && CanControlStarWith(bot, current->m_targets.getUnitTarget(), current->m_spellInfo->Id))
             return true;
@@ -1117,10 +1115,9 @@ bool PossibleAttackTargetsValue::MaintainStar(PlayerbotAI* ai, bool allowMovemen
     {
         Player* member = ref->getSource();
         if (!member || !member->IsInWorld() || !member->IsInMap(bot)) continue;
-        if (Spell* spell = member->GetCurrentSpell(CURRENT_GENERIC_SPELL))
+        if (Spell* spell = partycontrol::ActiveCast(member))
             if (spell->m_targets.getUnitTarget() == target
-                && CanControlStarWith(member, target, spell->m_spellInfo->Id)
-                && (member == bot || spell->getState() == SPELL_STATE_CASTING))
+                && CanControlStarWith(member, target, spell->m_spellInfo->Id))
                 return member == bot;
     }
 

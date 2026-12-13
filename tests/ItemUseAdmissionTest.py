@@ -63,6 +63,7 @@ def main():
 #include <iostream>
 using uint32=uint32_t;using uint8=uint8_t;
 constexpr int TYPEID_PLAYER=4, MAX_EFFECT_INDEX=3, SPELL_STATE_TARGETING=1;
+constexpr uint8 EFFECT_MASK_ALL=7;
 enum SpellCastResult {SPELL_CAST_OK,SPELL_FAILED_NOT_READY,SPELL_FAILED_BAD_TARGETS,SPELL_FAILED_REAGENTS,SPELL_FAILED_OUT_OF_RANGE};
 struct SpellEntry {bool offensive=false;};
 struct Item {};
@@ -78,8 +79,12 @@ struct SpellCastTargets {Unit* target=nullptr;Unit* getUnitTarget(){return targe
 struct Aura {SpellEntry const* GetSpellProto(){return nullptr;}};
 bool eagleAllows=false,targetsAllow=true,dispelAllows=true,burstAllows=true,lastOffensiveItem=false,manualOpening=false,cooldownAllows=true;
 bool IsPositiveSpell(SpellEntry const*,Player*,Unit*){return true;}
-struct PossibleAttackTargetsValue {static bool AllowsTarget(Unit*,Player*){return targetsAllow;}};
+struct PossibleAttackTargetsValue {
+    static bool AllowsTarget(Unit*,Player*){return targetsAllow;}
+    static bool AllowsTargetWithoutControl(Unit*,Player*){return targetsAllow;}
+};
 namespace ai {
+namespace partycontrol {bool IsLongControl(SpellEntry const*){return false;}}
 namespace combatcooldowns {bool AllowCast(Player*,SpellEntry const*,bool,Unit*){return cooldownAllows;}}
 namespace maulgaropening {bool Reserved(Player*,Unit*,SpellEntry const*,Unit*){return false;}}
 namespace chaincc {bool Allows(Unit*,SpellEntry const*,Unit*){return true;}}
@@ -91,6 +96,9 @@ bool AllowsAoePrimary(Player*,SpellEntry const*,Unit*){return targetsAllow;}
 bool IsManualOpening(Player*,Unit*,SpellEntry const*,Unit*){return manualOpening;}
 bool AllowsVexallusSpell(Player*,Unit*,SpellEntry const*,Unit*,uint8){return true;}
 bool AssignedControl(Player*,Unit*,SpellEntry const*,Unit*){return false;}
+bool AllowsUtility(Player*,SpellEntry const*,Unit*,uint8){return true;}
+bool AllowsPriorityControl(Player*,Unit*,SpellEntry const*,Unit*,uint8){return true;}
+bool AllowsLongControl(Player*,Unit*,SpellEntry const*,Unit*,bool,bool){return true;}
 bool CanPrecastBanish(Player*,Unit*,SpellEntry const*,Unit*){return false;}
 }
 namespace vexallus {bool AllowsHealing(Player*,Unit*){return true;}}

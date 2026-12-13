@@ -100,8 +100,20 @@ namespace ai { namespace bossburst {
         if (!targetadmission::AllowsVexallusSpell(bot, caster, spell, target,
             uint8((1u << MAX_EFFECT_INDEX) - 1))) return false;
         if (target && !IsPositiveSpell(spell, bot, target)
-            && !PossibleAttackTargetsValue::AllowsTarget(target, bot)
-            && !targetadmission::AssignedControl(bot, caster, spell, target)) return false;
+            && !targetadmission::AssignedControl(bot, caster, spell, target))
+        {
+            // Check the long-control slot at startup. The damage target gate
+            // also protects casts in progress, including this spell's target.
+            if (partycontrol::IsLongControl(spell))
+            {
+                if (!targetadmission::AllowsUtility(bot, spell, target, EFFECT_MASK_ALL)
+                    || !targetadmission::AllowsPriorityControl(bot, caster, spell, target, EFFECT_MASK_ALL)
+                    || !PossibleAttackTargetsValue::AllowsTargetWithoutControl(target, bot)
+                    || !targetadmission::AllowsLongControl(bot, caster, spell, target, true, false))
+                    return false;
+            }
+            else if (!PossibleAttackTargetsValue::AllowsTarget(target, bot)) return false;
+        }
         if (!spelladmission::CanAffect(bot, spell, target)
             && !targetadmission::CanPrecastBanish(bot, caster, spell, target)) return false;
         if (!combatcooldowns::AllowCast(bot, spell, itemCast, target)) return false;

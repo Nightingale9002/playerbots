@@ -606,9 +606,6 @@ namespace
         bool priorityProtectionChecked = false;
         bool mechanicPositionChecked = false;
         bool aoeLayerChecked = false;
-        // [2026-12-11] 控制层每个 tick 只跑一次：`TickInner()` 在 add 焦点之前会先给它一次机会，
-        //   下面 `TryDamageLayers()` 的非焦点分支不能在同一 tick 再跑第二遍（重复扫描 = 白烧 CPU）。
-        bool controlLayerRan = false;
         ai::encounterposition::Result mechanicPosition;
         bool positionSlotAttempted = false;
         bool positionSlotOwned = false;
@@ -666,6 +663,7 @@ namespace
         bool prepWasReady = false;
         bool prepResourcesReady = false;
         bool prepRecovering = false;
+        bool prepDrinking = false;
         // Prep soft-barrier bookkeeping (driver side): first time a member blocked the
         // current prep window, the throttle for the timeout line, and the re-arm throttle
         // used when the 30 s window has lapsed.
@@ -1747,7 +1745,7 @@ namespace
         return ai::dpsfsm::CanStartDamageArea(bot, cast->m_spellInfo, target);
     }
 
-    static bool SuspendUnitOffense(Unit* u, bool threatOnly = false)
+    static bool SuspendUnitOffense(Unit* u, bool threatOnly = false, bool preserveMelee = false)
     {
         if (!u || !u->IsAlive())
             return false;
@@ -1755,7 +1753,7 @@ namespace
         bool did = false;
 
         // ① 挥砍：停 swing，但不清 victim（见上面的取舍）
-        if (u->hasUnitState(UNIT_STAT_MELEE_ATTACKING))
+        if (!preserveMelee && u->hasUnitState(UNIT_STAT_MELEE_ATTACKING))
         {
             u->MeleeAttackStop(u->GetVictim());
             did = true;
@@ -6374,7 +6372,7 @@ namespace ai
 
     // [2026-11-08 仇恨门] 停掉"已经有"的本体挥砍 + 宠物攻击 + 输出读条，保留目标与纯控制。
     //   实现在本文件前半段（匿名 namespace）的 `SuspendUnitOffense()`；这里只负责"本体 + 宠物"。
-    bool SuspendOffense(Player* bot, bool threatOnly)
+    bool SuspendOffense(Player* bot, bool threatOnly, bool preserveMelee)
     {
         if (!bot || !bot->IsInWorld() || !bot->IsAlive())
             return false;
@@ -6402,7 +6400,7 @@ namespace ai
             }
         }
 
-        bool did = SuspendUnitOffense(bot, threatOnly);
+        bool did = SuspendUnitOffense(bot, threatOnly, preserveMelee);
         if (pet)
             did = SuspendUnitOffense(pet) || did;
         return did;
@@ -20639,15 +20637,30 @@ namespace ai
     {
         if (!bot || !m || !bot->GetMaxPower(POWER_MANA))
         {
-            if (m) m->prepRecovering = false;
+            if (m) m->prepDrinking = m->prepRecovering = false;
             return false;
         }
         float const mana = bot->GetPowerPercent(POWER_MANA);
         float const enterMana = 80.0f;
         float const exitMana = 100.0f;
-        m->prepRecovering = mana < enterMana
-            || (!bot->IsStandState() && refreshment::Drinking(bot) && mana < exitMana);
+        // A fixed drink can expire above 80% before a large mana pool is full.
+        m->prepDrinking = mana < exitMana && !bot->IsStandState()
+            && (m->prepDrinking || refreshment::Drinking(bot));
+        m->prepRecovering = mana < enterMana || m->prepDrinking;
         return m->prepRecovering;
+    }
+
+    bool NeedsManaRecovery(PlayerbotAI* ai)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || !bot->IsInWorld()) return false;
+        BotMem* m = Mem(bot->GetGUIDLow());
+        if (bot->IsInCombat())
+        {
+            m->prepDrinking = m->prepRecovering = false;
+            return false;
+        }
+        return ManaNeedsRecovery(bot, m);
     }
 
     // Preparation and post-combat recovery share the same mana thresholds.
@@ -20661,12 +20674,12 @@ namespace ai
         //   这里改用 `GetPowerPercent(POWER_MANA)` 重载（德鲁伊任何形态都有真实法力池）。
         if (!bot->GetMaxPower(POWER_MANA))
         {
-            m->prepRecovering = false;
+            m->prepDrinking = m->prepRecovering = false;
             return false;
         }
         if (PullBlocksRecovery(bot))
         {
-            m->prepRecovering = false;
+            m->prepDrinking = m->prepRecovering = false;
             return false;
         }
         m->prepRecovering = ManaNeedsRecovery(bot, m);
@@ -20979,7 +20992,7 @@ namespace ai
             bot->RemoveSpellsCausingAura(SPELL_AURA_MOD_SHAPESHIFT);
             return true;
         }
-        bool const mana = bot->GetMaxPower(POWER_MANA) && bot->GetPowerPercent(POWER_MANA) < 80.0f;
+        bool const mana = ManaNeedsRecovery(bot, m);
         bool const health = bot->GetHealth() < bot->GetMaxHealth();
         bool const sitting = !bot->IsStandState();
         Event recovery("post-combat refreshment");
@@ -24027,6 +24040,152 @@ namespace ai
         return TickTankMovingInstants(ai, m, bot);
     }
 
+    bool TickTankGather(PlayerbotAI* ai)
+    {
+        Player* bot = ai->GetBot();
+        if (!tankcarry::Available(bot) || !PlayerbotAI::IsTank(bot) || !bot->FindMap()) return false;
+        auto const order = tankorders::GatherFor(bot);
+        auto& movement = combatmovement::StateOf(bot);
+        auto& carry = movement.tankGatherCarry;
+        constexpr auto owner = MovementOwner::Pullback;
+        if (movement.tankGatherCommandId != order.commandId || movement.tankGatherCommandPart != order.commandPart)
+        {
+            tankcarry::Stop(bot, carry, owner);
+            movement.tankGatherCommandId = order.commandId;
+            movement.tankGatherCommandPart = order.commandPart;
+            if (order.commandId) carry.threatBaseline = tankcarry::CollectThreat(bot);
+            // The opener already cleared its previous command in PullRequestAction.
+            if (order.commandId && order.owner != bot->GetObjectGuid())
+                if (PullStrategy* pull = PullStrategy::Get(ai))
+                {
+                    if (pull->HasTarget())
+                    {
+                        PullEndAction end(ai);
+                        Event event;
+                        end.Execute(event);
+                    }
+                    pull->ClearManualPull();
+                }
+        }
+        if (!order.commandId || PlayerPullMovement(ai) || !ai->CanMove()
+            || bot->IsNonMeleeSpellCasted(false, false, true) || partypos::MechanicOwnsPosition(bot)
+            || partypos::TankWallAssigned(bot) || partypos::TacticalSpreadAssigned(bot) || aurahazard::Active(bot)) return false;
+
+        Unit* target = ai->GetUnit(order.target);
+        bool const liveTarget = target && target->IsAlive() && target->IsInWorld() && target->IsInMap(bot);
+        if (!liveTarget && !order.point.set)
+        {
+            tankorders::UpdateGather(bot, order);
+            return false;
+        }
+        if (liveTarget && (target->GetCombatManager().IsInEvadeMode()
+            || PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(target, bot)))
+        {
+            tankcarry::Stop(bot, carry, owner);
+            return false;
+        }
+
+        auto& motion = *bot->GetMotionMaster();
+        MotionMaster::MovementScope scope(motion, owner);
+        uint32 const threatSequence = TankThreatSequence(bot);
+        auto const progress = tankcarry::Poll(bot, carry, owner, threatSequence, nullptr, false, true);
+        if (progress == tankcarry::Progress::Moving)
+        {
+            if (bot->IsInCombat()) (void)TickTankMovingInstants(ai, Mem(bot->GetGUIDLow()), bot);
+            return true;
+        }
+        if (progress != tankcarry::Progress::Ready || !motion.CanChangeMovement()) return false;
+
+        auto point = order.point;
+        if (!point.set)
+        {
+            if (!partypos::EngagedByParty(bot, target))
+            {
+                if (bot->GetObjectGuid() == order.owner || target->IsInCombat()) return false;
+                // Other tanks start moving with the opener and wait just outside
+                // detection range for the opener's ranged cast or melee entry.
+                // Push tanks close to the aggro line while pull tanks shadow
+                // the selected tank's ranged opener from outside that line.
+                Player* opener = bot->GetMap()->GetPlayer(order.owner);
+                PullStrategy* pull = opener ? PullStrategy::Get(opener->GetPlayerbotAI()) : nullptr;
+                float const outsideAggro = target->GetAttackDistance(bot)
+                    + std::max(0.0f, sPlayerbotAIConfig.combatMoveSafetyMargin) + CONTACT_DISTANCE;
+                float const minimum = order.push || !pull ? outsideAggro : std::max(outsideAggro, pull->GetRange());
+                float const maximum = minimum + tankcarry::MaxStep;
+                float const distance = std::sqrt(bot->GetDistance(target, true, DIST_CALC_NONE));
+                if (distance >= minimum && distance <= maximum && bot->IsWithinLOSInMap(target, true))
+                {
+                    motion.HoldBotPosition(owner);
+                    return false;
+                }
+                if (!partypos::FindNearestCombatPosition(bot, target, minimum, maximum,
+                    point.x, point.y, point.z, false, true)) return false;
+            }
+            else
+            {
+                float const reach = bot->GetCombinedCombatReach(target, true);
+                bool const inMelee = bot->CanReachWithMeleeAttack(target) && bot->IsWithinLOSInMap(target, true);
+                if (!inMelee)
+                {
+                    if (!partypos::FindNearestCombatPosition(bot, target, reach * 0.5f, reach * 0.9f,
+                        point.x, point.y, point.z, false, true)) return false;
+                }
+                else
+                {
+                    Unit* victim = target->GetVictim();
+                    if (bot->GetObjectGuid() != order.owner || !victim || !victim->IsAlive()
+                        || victim->GetTypeId() != TYPEID_PLAYER
+                        || !bot->GetGroup()->IsMember(victim->GetObjectGuid())
+                        || !PlayerbotAI::IsTank(static_cast<Player*>(victim))) return false;
+                    float const tx = target->GetPositionX(), ty = target->GetPositionY();
+                    float const away = partypos::Dist2d(tx, ty, order.party.x, order.party.y) < CONTACT_DISTANCE
+                        ? target->GetOrientation() : std::atan2(ty - order.party.y, tx - order.party.x);
+                    auto const onFarSide = [&](float x, float y, float)
+                    {
+                        return tankcarry::Turn(std::atan2(y - ty, x - tx), away) <= tankcarry::Pi / 4.0f;
+                    };
+                    if (onFarSide(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ())
+                        && partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY()))
+                        point = tankorders::Seed(bot);
+                    else if (!partypos::FindNearestCombatPosition(bot, target, reach * 0.5f, reach * 0.9f,
+                        point.x, point.y, point.z, false, true, false, false, false, onFarSide)) return false;
+                    point.set = true;
+                    tankorders::UpdateGather(bot, order, point);
+                }
+            }
+        }
+
+        if (tankcarry::Distance(tankcarry::Point{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()},
+            tankcarry::Point{point.x, point.y, point.z}) <= CONTACT_DISTANCE)
+        {
+            if (point.set)
+            {
+                auto const held = tankcarry::CollectThreat(bot);
+                bool const gathered = std::all_of(held.begin(), held.end(), [&](tankcarry::ThreatSample const& sample)
+                {
+                    Unit* enemy = tankcarry::ThreatEnemy(bot, sample);
+                    return !enemy || (bot->CanReachWithMeleeAttack(enemy) && bot->IsWithinLOSInMap(enemy, true));
+                });
+                if (gathered)
+                {
+                    tankorders::UpdateGather(bot, order);
+                    tankcarry::Stop(bot, carry, owner);
+                    return false;
+                }
+            }
+            motion.HoldBotPosition(owner);
+            return false;
+        }
+        std::vector<pullback::Point> path;
+        if (!pullback::MoveAllowed(bot, point.x, point.y, point.z, &path)) return false;
+        ai->Unmount();
+        StopFoodDrink(bot);
+        if (!tankcarry::Launch(bot, tankcarry::ShortPrefix(path), bot->GetVictim(), owner, carry,
+            threatSequence, nullptr, false, Movement::PathOrigin::Navmesh, false, true)) return false;
+        if (bot->IsInCombat()) (void)TickTankMovingInstants(ai, Mem(bot->GetGUIDLow()), bot);
+        return true;
+    }
+
     bool TickEmergencyInstants(PlayerbotAI* ai)
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
@@ -24418,8 +24577,6 @@ namespace ai
         return true;
     }
 
-    static bool TickControlLayer(PlayerbotAI* ai, BotMem* m);
-
     bool TickSurvival(PlayerbotAI* ai)
     {
         if (ai && ai->GetBot())
@@ -24720,7 +24877,7 @@ namespace ai
         }
     }
 
-    // ① 打断：团队按 prio 分配，普通读条最后 500ms 出手，富余能力才处理低档目标。
+    // 打断：团队按 prio 分配，普通读条最后 500ms 出手，富余能力才处理低档目标。
     static bool TickInterrupt(PlayerbotAI* ai, BotMem* m)
     {
         Player* bot = ai->GetBot();
@@ -24770,14 +24927,11 @@ namespace ai
         return TickInterrupt(ai, Mem(bot->GetGUIDLow()));
     }
 
-    // ② 控制：传入已学的真实控制技能，复用共享选择器分配 prio4/3。
+    // 控制：传入已学的真实控制技能，复用共享选择器分配 prio4/3。
     //   只做"还没被控就补一手"，已在控制状态的目标不再重复交（递减/免疫）。
     static bool TickCrowdControl(PlayerbotAI* ai, BotMem* m)
     {
         Player* bot = ai->GetBot();
-        if (PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot)
-            || bot->IsNonMeleeSpellCasted(false, false, true) || bot->HasGCD(nullptr)
-            || ai->SkillIssuedThisTick()) return false;
         uint32 const now = WorldTimer::getMSTime();
         uint32 const safeNow = now ? now : 1;
         if (m->ccCastAt && WorldTimer::getMSTimeDiff(m->ccCastAt, safeNow) < 500) return false;
@@ -24857,15 +25011,18 @@ namespace ai
     static bool TickControlLayer(PlayerbotAI* ai, BotMem* m)
     {
         Player* bot = ai->GetBot();
-        if (PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot)
+        if (PlayerbotAI::IsTank(bot)
             || bot->IsNonMeleeSpellCasted(false, false, true) || bot->HasGCD(nullptr)
             || ai->SkillIssuedThisTick()) return false;
-        m->controlLayerRan = true;
+        if (PlayerbotAI::IsHeal(bot) && (healingpause::Active(ai) || HasPendingEmergencyHeal(ai)))
+            return false;
         // Cast only from the current route position. This scope permits stopping
         // an owned pullback spline to cast, never a MoveNear/chase detour.
         MotionMaster::MovementScope control(*bot->GetMotionMaster(), MovementOwner::Pullback);
+        if (TickMaulgarBanish(ai, m)) return true;
         if (PossibleAttackTargetsValue::MaintainStar(ai, false))
         {
+            m->scanCacheValid = false;
             m->castThisTick = true;
             return true;
         }
@@ -24876,6 +25033,7 @@ namespace ai
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
         return bot && bot->IsAlive() && bot->IsInWorld()
+            && !bot->IsBeingTeleported() && PartyInCombat(bot, false)
             && TickControlLayer(ai, Mem(bot->GetGUIDLow()));
     }
 
@@ -25176,11 +25334,6 @@ namespace ai
             return SelectSingleDamageLayer(ai, m, true)
                 ? DamageLayerResult::Single : DamageLayerResult::NoTarget;
         }
-        // This is a new cast opportunity, not a persistent mode. Always begin
-        // again at control, and let every refused layer fall through.
-        // 本 tick 控制层若已在 `TickInner()` 的 add 焦点之前跑过就不再跑第二遍。
-        if (!m->controlLayerRan && TickControlLayer(ai, m))
-            return DamageLayerResult::Acted;
         // [2026-12-10 站长口径] 骷髅 / prio5 单目标 > AoE：点名目标在场时先单点，不铺 AoE。
         if (Unit* priority = PrioritySingleTarget(ai, m))
             return SelectSingleDamageLayer(ai, m, false, priority)
@@ -25283,34 +25436,47 @@ namespace ai
                         && (!cast->m_spellInfo || !IsNonDamagingControl(cast->m_spellInfo)))
                         bot->InterruptSpell(slot, false);
             if (Unit* victim = bot->GetVictim())
-                if (!PossibleAttackTargetsValue::AllowsDamageTarget(victim, bot)
-                    || !kaelthas::MayFocusPhoenix(bot, victim) || wizardofoz::ReservedLion(bot, victim))
+            {
+                bool const phoenixReserved = !kaelthas::MayFocusPhoenix(bot, victim);
+                bool const lionReserved = wizardofoz::ReservedLion(bot, victim);
+                if (!PossibleAttackTargetsValue::AllowsDamageTarget(victim, bot) || phoenixReserved || lionReserved)
                 {
-                    bool const deferringKaelTarget = !kaelthas::AllowsTarget(bot, victim)
-                        || !kaelthas::MayFocusPhoenix(bot, victim);
-                    if (victim->GetTypeId() == TYPEID_UNIT && victim->GetCombatManager().IsInEvadeMode())
-                        if (Spell* channel = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
-                            if (channel->m_targets.getUnitTargetGuid() == victim->GetObjectGuid())
-                                bot->InterruptSpell(CURRENT_CHANNELED_SPELL, false);
-                    bot->AttackStop();
-                    bot->SetSelectionGuid(ObjectGuid());
-                    ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Set(ObjectGuid());
-                    // Revoking the damage target must not cancel an admitted
-                    // sheep/fear on the protected mark before MaintainStar runs.
-                    if (Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL))
-                        if ((!deferringKaelTarget || cast->m_targets.getUnitTargetGuid() == victim->GetObjectGuid())
-                            && (!cast->m_spellInfo || !IsNonDamagingControl(cast->m_spellInfo)))
-                            bot->InterruptSpell(CURRENT_GENERIC_SPELL, false);
-                    bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
-                    auto& motion = *bot->GetMotionMaster();
-                    motion.StopOwnedBotMovement(MovementOwner::Combat);
-                    if (motion.GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE && motion.CanChangeMovement())
+                    bool const deferringKaelTarget = phoenixReserved || !kaelthas::AllowsTarget(bot, victim);
+                    bool const evading = victim->GetTypeId() == TYPEID_UNIT && victim->GetCombatManager().IsInEvadeMode();
+                    bool preserveTarget = false;
+                    if (!deferringKaelTarget && !lionReserved && !evading)
+                        (void)targetadmission::AllowsAttack(bot, victim, &preserveTarget);
+                    if (preserveTarget)
                     {
-                        bot->InterruptMoving(true);
-                        motion.Clear(false, true);
-                        motion.MoveIdle();
+                        // The native swing gate pauses melee on the control target.
+                        dpsfsm::SuspendOffense(bot, false, true);
+                    }
+                    else
+                    {
+                        if (evading)
+                            if (Spell* channel = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
+                                if (channel->m_targets.getUnitTargetGuid() == victim->GetObjectGuid())
+                                    bot->InterruptSpell(CURRENT_CHANNELED_SPELL, false);
+                        bot->AttackStop();
+                        bot->SetSelectionGuid(ObjectGuid());
+                        ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Set(ObjectGuid());
+                        // Preserve an admitted control when revoking a damage target.
+                        if (Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL))
+                            if ((!deferringKaelTarget || cast->m_targets.getUnitTargetGuid() == victim->GetObjectGuid())
+                                && (!cast->m_spellInfo || !IsNonDamagingControl(cast->m_spellInfo)))
+                                bot->InterruptSpell(CURRENT_GENERIC_SPELL, false);
+                        bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+                        auto& motion = *bot->GetMotionMaster();
+                        motion.StopOwnedBotMovement(MovementOwner::Combat);
+                        if (motion.GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE && motion.CanChangeMovement())
+                        {
+                            bot->InterruptMoving(true);
+                            motion.Clear(false, true);
+                            motion.MoveIdle();
+                        }
                     }
                 }
+            }
             if (Pet* pet = bot->GetPet())
                 if (Unit* victim = pet->GetVictim())
                     if (!PossibleAttackTargetsValue::AllowsDamageTarget(victim, bot)
@@ -25368,14 +25534,7 @@ namespace ai
             // Initialize ownership before any early return (also on the first DPS tick).
             m->mode = int(DecisionMode::Fsm);
             if (TickMaulgarShield(ai, m)) return true;
-            if (TickMaulgarBanish(ai, m)) return true;
-            if (bot->GetVictim() && !PossibleAttackTargetsValue::AllowsDamageTarget(bot->GetVictim(), bot))
-            {
-                dpsfsm::SuspendOffense(bot);
-                bot->AttackStop();
-            }
-            // [2026-11-23 站长口径] 打断 / 控制 / 引导重判：三个切片排在所有专精派发之前。
-            //   顺序：先按"这一发还有没有意义"掐引导，再抢打断（读条窗口短），最后补控制。
+            // 控制与打断在 Update 的读条睡眠前派发。这里复核正在进行的引导。
             if (TickChannelReeval(ai, m))
                 return true;
             bool const interruptHold = interrupts::ShouldHoldForInterrupt(ai);
@@ -25456,14 +25615,6 @@ namespace ai
             // Update runs survival before reaction and cast-time sleeps.
             if (emergencyRecovering) return true;
             if (TryOpeningMisdirection(ai, m, bot)) return true;
-            // [2026-12-11 站长口径] **控制优先于 add 集火**：Aran 的 `AB_ADD_FOCUS` 行
-            //   （`EncounterSpreadPolicy.h → CombatRules()`，`priorityAdd = 17167`）会在下一行把
-            //   水元素直接点成集火焦点，而 `TryDamageLayers(encounterFocus = true)` 分支
-            //   **跳过整个控制层**（`TickControlLayer()`），`CanStartCrowdControl()` 又会因为
-            //   "有队员正以它为目标"否决开控 ⇒ add 焦点的遭遇里 prio4（优先级 4 + 可开控标识）
-            //   永远不会变成一次控制施法。这里在 add 焦点落地前先给控制层一次机会；
-            //   控上了由通用 CC 保护把它移出伤害列表，控不上才落到下面的 add 集火。
-            if (!healSpec && !PlayerbotAI::IsTank(bot) && TickControlLayer(ai, m)) return true;
             if (!encounterFocus.ownsFocus && !healSpec && !PlayerbotAI::IsTank(bot))
                 (void)TryEncounterAddFocus(ai, m);
             bool const healingThreatHold = healSpec && healingpause::Active(ai);
@@ -25518,8 +25669,8 @@ namespace ai
             bool damageTargetReady = true;
             bool const forcedFocus = groupFight || encounterFocus.ownsFocus || bool(m->encounterFocus)
                 || akilzon::IsEagle(bot->GetVictim());
-            // Boss decisions above own their controls and focus. Every ordinary
-            // offensive cast goes through control -> AOE -> single below.
+            // The update has already offered control and interrupts. The ordinary
+            // damage layers now consider AoE, multi-target DoT and single-target spells.
             // This precedes ordinary range/threat holds, which must inspect the
             // newly selected single target rather than the previous layer's target.
             if (!healSpec && !PlayerbotAI::IsTank(bot) && !interruptHold
@@ -25805,7 +25956,7 @@ namespace ai
             if (PartyInCombat(bot, false) || (bot->GetVictim() && !nativeReservation))
             {
                 ClearCombatPrep(m);
-                m->prepRecovering = false;
+                m->prepDrinking = m->prepRecovering = false;
             }
             else
             {
@@ -25841,6 +25992,7 @@ namespace ai
                         }
                         // Deliberately leave the engine available when no drink can be used.
                         // DrinkAction owns item selection and its normal action duration.
+                        if (refreshment::Drinking(bot)) return true;
                         if (ai->CanDoSpecificAction("drink", true, true))
                         {
                             Event recovery("preparation");
@@ -26543,7 +26695,6 @@ namespace ai
         m->priorityProtectionChecked = false;
         m->mechanicPositionChecked = false;
         m->aoeLayerChecked = false;
-        m->controlLayerRan = false;
         m->mechanicPosition = {};
         m->positionSlotAttempted = false;
         m->positionSlotOwned = false;

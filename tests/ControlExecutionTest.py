@@ -258,6 +258,7 @@ int main() {
     repentance.AuraInterruptFlags=AURA_INTERRUPT_FLAG_DAMAGE;
     repentance.Effect[0]=SPELL_EFFECT_APPLY_AURA;repentance.EffectApplyAuraName[0]=SPELL_AURA_MOD_STUN;
     freeze=repentance;freeze.Id=3355;freeze.Mechanic=MECHANIC_FREEZE;
+    freeze.EffectApplyAuraName[0]=SPELL_AURA_MOD_CONFUSE;
     hoj=repentance;hoj.Id=10308;hoj.Mechanic=MECHANIC_STUN;hoj.AuraInterruptFlags=0;
     nova.Id=122;nova.Effect[0]=SPELL_EFFECT_SCHOOL_DAMAGE;nova.Effect[1]=SPELL_EFFECT_APPLY_AURA;
     nova.EffectMechanic[1]=MECHANIC_ROOT;nova.EffectApplyAuraName[1]=SPELL_AURA_MOD_ROOT;
@@ -272,10 +273,10 @@ int main() {
         executiondetail::Records().clear();WorldTimer::now=6000;
         Unit sample;sample.guid=sampleGuid++;sample.stunned=true;sample.frozen=info==&freeze;
         SpellAuraHolder applied{info,human.guid,20000,false};sample.auras[info->Id]=&applied;
-        assert(IsBreakableIncapacitation(info));
+        assert(IsBreakableIncapacitation(info)==(info!=&freeze));
         assert(IsLongControl(info) && HasLongControl(&sample));
-        assert(ai::PossibleAttackTargetsValue::HasBreakableCC(&sample,&observer));
-        assert(ai::PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(&sample,&observer));
+        assert(ai::PossibleAttackTargetsValue::HasBreakableCC(&sample,&observer)==(info!=&freeze));
+        assert(ai::PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(&sample,&observer)==(info==&freeze));
         auto observed=ObserveLongControl(&observer,&sample);
         assert(observed && observed.owner==human.guid && observed.spell==info->Id);
         sample.auras.clear();
@@ -283,7 +284,7 @@ int main() {
         WorldTimer::now=9000;assert(!ObserveLongControl(&observer,&sample));
         RecordLongControlStart(&human,info,&sample);
         assert(ObserveLongControl(&observer,&sample));
-        WorldTimer::now=11999;assert(ai::PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(&sample,&observer));
+        WorldTimer::now=11999;assert(!ai::PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(&sample,&observer));
         WorldTimer::now=12000;assert(!ai::PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(&sample,&observer));
     }
     for (SpellEntry const* info : {&hoj,&nova,&frostbite,&slow,&taunt}) {

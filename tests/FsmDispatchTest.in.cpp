@@ -25,7 +25,7 @@ enum class DecisionMode { Fsm };
 struct Guid { bool empty = true; bool IsEmpty() const { return empty; } };
 struct BotMem {
     bool priorityControlsChecked = false, priorityProtectionChecked = false, mechanicPositionChecked = false;
-    bool aoeLayerChecked = false, controlLayerRan = false;
+    bool aoeLayerChecked = false;
     ai::encounterposition::Result mechanicPosition;
     Spec spec = Spec::Unknown;
     time_t specCheckedAt = 0;
@@ -55,7 +55,7 @@ namespace env {
     bool directPull = false, wolf = false, healCancel = false, recovery = false, reflection = false;
     bool shadowChannelCancel = false;
     bool kargathProtection = false, emergencyProtection = false, urgent = false, instant = false;
-    bool survival = false, survivalHold = false, interrupt = false, escape = false;
+    bool survival = false, survivalHold = false, control = false, interrupt = false, escape = false;
     bool maintenance = false, pullback = false, pickup = false, janalai = false, combatFollow = false;
     bool reaction = false, enterArena = false, allow = true, allowReaction = true;
     bool autonomousReaction = false, finishOwned = false;
@@ -163,6 +163,8 @@ struct PlayerbotAI {
 bool BotSpellReflectionRisk(Player*, Unit*, SpellEntry const*) { return env::reflection; }
 bool PartyInCombat(Player*, bool) { note("party-check"); return env::partyCombat; }
 namespace ai::combatmovement {struct State {uint32 bossCarryUntil=0;};State& StateOf(Player*){static State s;return s;}}
+namespace ai::targetadmission {bool MaintainingControlCast(Player*){return false;}}
+namespace ai::magtheridon {bool Tick(PlayerbotAI*){return false;}}
 namespace ai {
 namespace encountergroup {void Update(Player*){}}
 namespace gruul {bool Tick(PlayerbotAI*){return false;}bool WaitAtClosedGate(PlayerbotAI*){return false;}}
@@ -222,7 +224,10 @@ bool TickEncounterAddPriority(PlayerbotAI*) { return false; }
 bool TickTankMovingInstants(PlayerbotAI*) {
     note("tank-instants"); if (env::instant) memory.castThisTick = true; return env::instant;
 }
-bool TickControl(PlayerbotAI*){return false;}
+bool TickControl(PlayerbotAI*) {
+    note("control"); if (env::control) memory.castThisTick = true; return env::control;
+}
+bool TickTankGather(PlayerbotAI*) { return false; }
 bool CheckHealCast(PlayerbotAI*) { note("check-heal"); return env::healCancel; }
 bool CheckChannelCast(PlayerbotAI*) { note("check-shadow-channel"); return env::shadowChannelCancel; }
 bool NeedsNonCombatRecovery(PlayerbotAI*) { return env::recovery; }
@@ -303,7 +308,7 @@ void reset(PlayerbotAI& ai, char const* title) {
     env::directPull = env::wolf = env::healCancel = env::recovery = env::reflection = false;
     env::shadowChannelCancel = false;
     env::kargathProtection = env::emergencyProtection = env::urgent = env::instant = false;
-    env::survival = env::survivalHold = env::interrupt = env::escape = false;
+    env::survival = env::survivalHold = env::control = env::interrupt = env::escape = false;
     env::maintenance = env::pullback = env::pickup = env::janalai = env::combatFollow = false;
     env::reaction = env::enterArena = env::preparationCast = env::autoAttack = false;
     env::autonomousReaction = env::finishOwned = false;
@@ -334,6 +339,8 @@ int main() {
 
     reset(ai, "sleeping no success"); ai.delay = 5000; update(ai);
     check(count("survival") == 1 && index("survival") < index("sleep-check"), "survival attempted before sleeping");
+    check(count("control") == 1 && index("survival") < index("control") && index("control") < index("interrupt"),
+        "control gets its opportunity before interrupt and damage");
     check(count("interrupt") == 1 && index("interrupt") < index("sleep-check"), "interrupt readiness attempted before sleeping");
     check(ai.delay == 5000, "unsuccessful fast executors do not cancel sleep"); noNormalDecision();
 
@@ -370,6 +377,9 @@ int main() {
 
     reset(ai, "interrupt successful cast"); ai.delay = 5000; env::interrupt = true; update(ai);
     check(memory.castThisTick && ai.delay == 0 && count("interrupt") == 1, "successful interrupt owns update before sleep"); noNormalDecision();
+    reset(ai, "control before interrupt"); ai.delay = 5000; env::control = env::interrupt = true; update(ai);
+    check(memory.castThisTick && ai.delay == 0 && count("control") == 1 && !count("interrupt"),
+        "successful control leaves this update to its cast"); noNormalDecision();
     reset(ai, "escape instant successful cast"); env::escape = env::instant = true; update(ai);
     check(count("instants") == 1 && memory.castThisTick, "escape performs successful instant before return"); noNormalDecision();
 

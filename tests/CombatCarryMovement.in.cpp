@@ -21,8 +21,10 @@ struct ObjectGuid
 };
 class Player; class Unit; class PlayerbotAI;
 using WorldObject=Unit;
-enum class MovementOwner { Native,Combat,Opening,ManualPullback,Follow,Hazard,ManualPull };
+enum class MovementOwner { Native,Combat,Opening,ManualPullback,Follow,Hazard,ManualPull,Pullback };
 constexpr unsigned IDLE_MOTION_TYPE=1;
+constexpr float CONTACT_DISTANCE=0.5f;
+enum {TYPEID_UNIT,TYPEID_PLAYER,DIST_CALC_NONE};
 namespace G3D {struct Vector3{float x=0,y=0,z=0;Vector3()=default;Vector3(float a,float b,float c):x(a),y(b),z(c){}
  Vector3 operator-(Vector3 b)const{return {x-b.x,y-b.y,z-b.z};}float squaredLength()const{return x*x+y*y+z*z;}};}
 struct Spline
@@ -43,11 +45,13 @@ struct MotionMaster
     unsigned GetCurrentMovementGeneratorType()const{return IDLE_MOTION_TYPE;}
     void StopOwnedBotMovement(MovementOwner owner){++stopRequests;if(owned==owner){++stopped;owned=MovementOwner::Native;}}
     void ReserveBotMovement(MovementOwner){++reserved;}
+    void HoldBotPosition(MovementOwner owner){owned=owner;++reserved;}
     void Clear(bool,bool){} void MoveIdle(){} void AdoptBotSpline(){owned=scope;}
     struct MovementScope
     { MotionMaster& motion; MovementOwner previous; MovementScope(MotionMaster& m,MovementOwner owner):motion(m),previous(m.scope){m.scope=owner;} ~MovementScope(){motion.scope=previous;} };
 };
-struct Group { uint32 id=1;ObjectGuid leader{2};uint32 GetId()const{return id;}ObjectGuid GetLeaderGuid()const{return leader;} };
+struct Group { uint32 id=1;ObjectGuid leader{2};uint32 GetId()const{return id;}ObjectGuid GetLeaderGuid()const{return leader;}
+    bool IsMember(ObjectGuid guid)const{return guid.v>=1&&guid.v<=3;} };
 struct Map { uint32 id=1,instance=1; std::map<ObjectGuid,Player*> players; std::map<ObjectGuid,Unit*> units; Player* GetPlayer(ObjectGuid guid); Unit* GetUnit(ObjectGuid guid); };
 enum class TankKind { WarriorProt,Bear,Paladin };
 enum { CLASS_WARRIOR=1,CLASS_PALADIN=2,CLASS_WARLOCK=9,CLASS_DRUID=11 };
@@ -60,6 +64,7 @@ struct ThreatManager
 class Unit
 {
 public:
+    virtual ~Unit()=default;
     ObjectGuid guid; Map* map=nullptr; Unit* victim=nullptr;
     ThreatManager threat;
     float x=0,y=0,z=0; bool alive=true,world=true,attackable=true,admitted=true,attackAdmitted=true,engaged=false,melee=true,protectedControl=false;
@@ -70,6 +75,14 @@ public:
     uint32 GetGUIDLow()const{return guid.v;}uint32 GetEntry()const{return 100;}
     char const* GetName()const{return "target";}
     float GetDistance(Unit* b)const{return std::hypot(x-b->x,y-b->y);}
+    float GetDistance(Unit* b,bool,int)const{return std::pow(GetDistance(b),2.0f);}
+    float GetAttackDistance(Unit*)const{return 10;}
+    float GetCombinedCombatReach(Unit*,bool)const{return 3;}
+    float GetOrientation()const{return 0;}
+    virtual int GetTypeId()const{return TYPEID_UNIT;}
+    bool IsInCombat()const{return engaged;}
+    Unit const& GetCombatManager()const{return *this;}
+    bool IsInEvadeMode()const{return false;}
     bool CanReachWithMeleeAttack(Unit* b)const{return b&&std::hypot(x-b->x,y-b->y)<=3;}
 };
 class Player : public Unit
@@ -80,6 +93,7 @@ public:
     std::set<Unit*> attackers;MotionMaster motion;Spline spline;Spline* movespline=&spline;
     bool isRealPlayer()const{return real;}Group* GetGroup()const{return group;}bool IsBeingTeleported()const{return teleport;}
     bool CanAttack(Unit* unit)const{return unit&&unit->attackable;}bool IsInCombat()const{return combat;}
+    int GetTypeId()const override{return TYPEID_PLAYER;}
     bool IsNonMeleeSpellCasted(bool,bool,bool)const{return casting;}bool IsWithinLOSInMap(Unit*,bool)const{return los;}
     std::set<Unit*>const& getAttackers()const{return attackers;}Map*GetMap()const{return map;}Map*FindMap()const{return map;}
     bool IsFriend(Unit*unit)const{return unit&&unit->guid.v<=3;}
@@ -102,6 +116,7 @@ public:
     Player*GetBot()const{return bot;}Player*GetMaster()const{return master;}bool CanMove()const{return movable;}
     static bool IsTank(Player* p){return p&&p->tank;}
     static bool PullAdmissionTraceEnabled(){return false;}
+    void Unmount(){}
     bool HasStrategy(char const*,int)const{return stay;}int GetState()const{return 0;}
     Unit*GetUnit(ObjectGuid guid){auto i=units.find(guid);return i==units.end()?nullptr:i->second;}
 };
@@ -135,7 +150,25 @@ struct PossibleAttackTargetsValue
 { static bool AllowsTarget(Unit*u,Player*){return u&&u->admitted;}static bool IsMeleeAttacker(Unit*u){return u->melee;}
   static bool ShouldKeepCrowdControlDistance(Unit*u,Player*){return u&&u->protectedControl;} };
 namespace targetadmission{bool AllowsAttack(Unit*,Unit*u){return u&&u->admitted&&u->attackAdmitted;}}
-namespace partypos{bool EngagedByParty(Player*,Unit*u){return u->engaged;}}
+namespace partypos {
+bool EngagedByParty(Player*,Unit*u){return u->engaged;}
+float Dist2d(float x,float y,float ax,float ay){return std::hypot(x-ax,y-ay);}
+bool mechanicOwns=false;
+bool MechanicOwnsPosition(Player*){return mechanicOwns;}
+bool TankWallAssigned(Player*){return false;}
+bool TacticalSpreadAssigned(Player*){return false;}
+bool SafeFromHazards(Player*,float,float){return true;}
+bool FindNearestCombatPosition(Player* bot,Unit* target,float min,float max,float& x,float& y,float& z,
+    bool,bool,bool=false,bool=false,bool=false,
+    std::function<bool(float,float,float)> const& allowed={})
+{
+    float const distance=(min+max)*0.5f;
+    x=target->x+(bot->x<target->x?-distance:distance);y=target->y;z=target->z;
+    if(allowed&&!allowed(x,y,z)) x=2*target->x-x;
+    return !allowed||allowed(x,y,z);
+}
+}
+namespace aurahazard{bool Active(Player*){return false;}}
 namespace tanksplit {
 constexpr float kMinimumThreatLead=1000.0f;
 static Player* assignedOwner=nullptr;
@@ -147,7 +180,7 @@ namespace pullback {
 struct Point{float x=0,y=0,z=0;};
 // INSERT_MOVE_FACING
 static bool allowed=true;static int calls=0;static bool broad=false;static Unit* permitted=nullptr;
-bool MoveAllowed(Player*b,float x,float y,float z,std::vector<Point>*out,bool ignore,Unit*t=nullptr)
+bool MoveAllowed(Player*b,float x,float y,float z,std::vector<Point>*out,bool ignore=false,Unit*t=nullptr)
 {++calls;broad=ignore;permitted=t;*out={{b->x,b->y,b->z},{x,y,z}};return allowed;}
 }
 namespace tankcarry {
@@ -159,6 +192,7 @@ struct State
     ObjectGuid combatPushTarget,combatPushRequester;std::vector<ObjectGuid>combatPushHeld;
     uint32 combatPushAt=0,combatPushMap=0,combatPushInstance=0,combatPushGroup=0,combatPushLogAt=0,manualPullbackUntil=0;
     tankcarry::State combatPushCarry;std::vector<ObjectGuid>manualPullbackHeld;
+    uint64 tankGatherCommandId=0;uint32 tankGatherCommandPart=0;tankcarry::State tankGatherCarry;
 };
 static State state;State&StateOf(Player*){return state;}
 }
@@ -223,11 +257,32 @@ public:
     std::string openingSpell;ObjectGuid openingSpellTarget;
     bool playerPullbackReturning=false;struct Trail{void Clear(){}}playerPullbackTrail;
     void ClearManualPull();
+    static PullStrategy* Get(PlayerbotAI*){return nullptr;}
+    bool HasTarget()const{return false;}
+    float GetRange()const{return 15;}
 };
 // INSERT_CLEAR
 }
 static int endCalls=0;struct Event{};
 struct PullEndAction{explicit PullEndAction(PlayerbotAI*){}bool Execute(Event&){++endCalls;return true;}};
+namespace ai::tankorders {
+struct Rally {bool set=false;float x=0,y=0,z=0;};
+struct GatherOrder {ObjectGuid owner,target;uint64 commandId=0;uint32 commandPart=0;Rally party,point;bool push=false;};
+GatherOrder order;
+Rally Seed(Player* tank){return {true,tank->x,tank->y,tank->z};}
+GatherOrder GatherFor(Player*){return order;}
+void UpdateGather(Player*,GatherOrder const&,Rally const& point={})
+{
+    if(point.set)order.point=point;else order.commandId=0;
+}
+}
+struct {float combatMoveSafetyMargin=1;} sPlayerbotAIConfig;
+namespace ai::dpsfsm {
+bool PlayerPullMovement(PlayerbotAI*){return false;}
+void StopFoodDrink(Player*){}
+bool TickTankMovingInstants(PlayerbotAI*,BotMem*,Player*){return false;}
+// INSERT_GATHER
+}
 using namespace ai;
 bool StartCoordinatedPull(PlayerbotAI*,Unit*,Player*,std::string&){return false;}
 static Map world,other;static Group group;static Player bot,requester,friendPlayer;static Unit target,old;
@@ -250,6 +305,7 @@ void reset()
     ai::pullback::allowed=true;ai::pullback::calls=0;ai::pullback::broad=false;ai::pullback::permitted=nullptr;Movement::launches=0;endCalls=0;
     spellAffects=spellAreaAllowed=true;spellPositive=spellChanneled=spellNextMelee=false;spellCastTime=0;castResult=SPELL_CAST_OK;
     ai::tanksplit::assignedOwner=nullptr;
+    ai::tankorders::order={};ai::partypos::mechanicOwns=false;
     Movement::playerMovement=false;Movement::facingSet=false;Movement::facingTarget=nullptr;Movement::walking=true;Movement::facing=Movement::velocity=0;
 }
 bool start(){return ai::dpsfsm::StartCombatPush(&botAi,&target,&requester);}
@@ -264,8 +320,47 @@ return ai::dpsfsm::TickCombatPush(&botAi,&ai::dpsfsm::memory,snapshot,urgent,pre
 bool active(){return bool(ai::combatmovement::state.combatPushTarget);}
 void finish(){bot.x=Movement::route.back().x;bot.y=Movement::route.back().y;bot.spline.finalized=true;bot.spline.elapsed=1;}
 void validCase(char const*label){check(ai::dpsfsm::CombatPushTarget(&botAi)==&target,label);}
+#ifdef HAS_TANK_GATHER
+void CheckGather()
+{
+    using namespace ai;
+    auto gather=[](){return dpsfsm::TickTankGather(&botAi);};
+    auto order=[](Player& opener,bool push=false)
+    {
+        tankorders::order={opener.guid,target.guid,1,0,{true,0,0,0},{},push};
+    };
+    for(bool push:{false,true})
+    {
+        reset();bot.combat=false;bot.victim=nullptr;bot.attackers.clear();order(friendPlayer,push);
+        check(gather()&&Movement::launches==1,"idle peer moves with either opening command");
+        finish();
+        check(!gather()&&bot.motion.reserved&&bot.GetDistance(&target)>target.GetAttackDistance(&bot)
+            &&!tankorders::order.point.set,"idle peer holds outside detection before the opener engages");
+    }
+    reset();order(bot);bot.x=18;target.engaged=true;target.victim=&bot;target.threat.own=1;
+    bot.attackers.insert(&target);
+    check(gather()&&tankorders::order.point.set&&tankorders::order.point.x>target.x
+        &&bot.victim==&old,"opener plans the far side on actual aggro while keeping its existing victim");
+    check(ai::combatmovement::state.tankGatherCarry.threatBaseline.size()==2,"shared carry retains both held enemies");
+    old.victim=&friendPlayer;bot.attackers.erase(&old);
+    check(!gather()&&bot.motion.stopped==1,"aggro loss pauses the shared carry without forgetting the old target");
+    finish();old.x=bot.x;old.victim=&bot;bot.attackers.insert(&old);
+    check(!gather()&&!tankorders::order.commandId,"arrival consumes the order when the held targets catch up");
+
+    reset();order(friendPlayer,true);tankorders::order.point={true,20,0,0};
+    check(gather()&&bot.victim==&old,"engaged peer carries its own target to the published point");
+    partypos::mechanicOwns=true;finish();
+    check(!gather()&&Movement::launches==1,"encounter positioning retains movement priority");
+    partypos::mechanicOwns=false;
+    tankorders::order.commandId=2;tankorders::order.point.x=-10;
+    check(gather()&&Movement::route.back().x<bot.x,"a newer accepted command replaces the old destination");
+}
+#endif
 int main()
 {
+#ifdef HAS_TANK_GATHER
+    CheckGather();
+#endif
     {
         reset();old.threat.rival=10000.0f;
         old.threat.own=1.0f;

@@ -106,7 +106,7 @@ namespace ai { namespace partycontrol {
         return false;
     }
 
-    // [2026-12-12 站长口径] 坦克只把**原地不动、伤害不会解除**的长控拉离怪群。
+    // [2026-12-12 站长口径] 坦克只与适合原地隔离的长控保持距离。
     //   恐惧把怪赶走、击晕/迷乱（含被伤害打破的凿击类）会自己回到原位，都不该拖着整包怪换位。
     inline bool IsTankSeparationControl(SpellEntry const* spell)
     {

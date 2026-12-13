@@ -179,7 +179,7 @@ int main(){
  cc.feared=false;cc.controlled=false;cc.reserved=true;
  check(!TankCrowdControlPoint(&tank,point),"assignment without a real cast never owns CC separation");
  cc.executingControl=true;
- check(PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(&cc,&tank),"breakable control cast protects approach");
+ check(!PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(&cc,&tank),"control windup never triggers tank separation");
  check(!TankCrowdControlPoint(&tank,point),"a cast without an applied aura does not move the held pack");
  cc.feared=true;
  check(!PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(&cc,&tank),"fear cast or recovery does not protect distance");
@@ -349,7 +349,7 @@ int main(){
  }
  controlQueries=factionQueries=spatialReturned=0;
  check(TankCrowdControlPoint(&tank,point),"unrelated map residents preserve the party's CC destination");
- check(controlQueries==2,"only the two party encounter mobs enter control planning on an 8002-creature map");
+ check(controlQueries==1,"only the controlled party mob enters control planning on an 8002-creature map");
  check(factionQueries==2,"unrelated map residents also skip faction planning");
  check(spatialReturned==2,"the bounded grid returns two candidates, excluding all eight thousand remote residents");
  std::cout<<"large_map_returned="<<spatialReturned<<" control_queries="<<controlQueries<<" faction_queries="<<factionQueries<<" creatures="<<map.store.objects.size()<<"\n";
@@ -357,12 +357,12 @@ int main(){
    "large-map filtering keeps the ten-yard body clearance");
  cc.controlled=false;controlQueries=factionQueries=spatialReturned=0;
  check(!TankCrowdControlPoint(&tank,point),"other parties' control never creates our pull task");
- check(controlQueries==2 && factionQueries==2,"no own CC still avoids planning for all 8000 unrelated residents");
+ check(controlQueries==0 && factionQueries==2,"no applied CC still avoids planning for all 8000 unrelated residents");
  check(spatialReturned==2,"no own control still uses the bounded candidate set");
  cc.controlled=true;cc.engaged=false;aura.caster=pet.guid;cc.auras={{1,&aura}};tank.pet=&pet;
  controlQueries=0;
  check(TankCrowdControlPoint(&tank,point),"large-map filter retains our pet's pre-pull control");
- check(controlQueries==2,"pre-pull ownership includes just our controlled creature and held boss");
+ check(controlQueries==1,"pre-pull control planning checks just our controlled creature");
  cc.auras.clear();cc.engaged=true;tank.pet=nullptr;cc.x=0;boss.x=60;tank.x=62;
  spatialReturned=0;
  check(TankCrowdControlPoint(&tank,point),"party control at sixty-two yards remains inside configured sight");
@@ -373,7 +373,7 @@ int main(){
  check(TankCrowdControlPoint(&tank,point),"a held mob remains eligible even without party engagement metadata");
  cc.x=tank.x+sPlayerbotAIConfig.sightDistance+0.5f;spatialReturned=controlQueries=0;
  check(!TankCrowdControlPoint(&tank,point),"control outside configured sight releases this local pull");
- check(spatialReturned==1 && controlQueries==1,"out-of-range control never enters the production planner");
+ check(spatialReturned==1 && controlQueries==0,"out-of-range control never enters the production planner");
  cc.x=tank.x+sPlayerbotAIConfig.sightDistance;spatialReturned=0;
  TankCrowdControlPoint(&tank,point);
  check(spatialReturned==2,"the exact configured radius remains included by the spatial query");

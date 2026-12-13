@@ -1,5 +1,6 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/SimScenario.h"
+#include "playerbot/Refreshment.h"
 #include "playerbot/SimMechanicProbe.h"
 #include "playerbot/AiFactory.h"
 #include "playerbot/PlayerbotFactory.h"
@@ -3616,7 +3617,7 @@ namespace simscenario
                 if (p->GetItemByPos(INVENTORY_SLOT_BAG_0, slot)) ++slots;
             sLog.outError("[VERIFYBOT] guid=%u equipped=%u mana=%u/%u stand=%u drinking=%u",
                 p->GetGUIDLow(), slots, p->GetPower(POWER_MANA), p->GetMaxPower(POWER_MANA),
-                uint32(p->getStandState()), uint32(p->HasAura(24355)));
+                uint32(p->getStandState()), uint32(ai::refreshment::Drinking(p)));
             return messages;
         }
 

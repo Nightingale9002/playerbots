@@ -47,6 +47,7 @@ stub = r'''
 using uint8=uint8_t;using uint32=uint32_t;using uint64=uint64_t;using int32=int32_t;
 enum {EFFECT_MASK_ALL=7,MAX_EFFECT_INDEX=3,EFFECT_INDEX_0=0,EFFECT_INDEX_2=2,AURA_INTERRUPT_FLAG_DAMAGE=0x2,MECHANIC_BANISH=1,
  MECHANIC_POLYMORPH=2,MECHANIC_SAPPED=3,MECHANIC_SLEEP=4,MECHANIC_FREEZE=5,MECHANIC_SHACKLE=6,
+ MECHANIC_FEAR=7,MECHANIC_STUN=8,MECHANIC_KNOCKOUT=9,MECHANIC_DISORIENTED=10,MECHANIC_HORROR=11,MECHANIC_TURN=12,
  SPELL_EFFECT_NONE=0,SPELL_EFFECT_APPLY_AURA=1,SPELL_EFFECT_INTERRUPT_CAST=2,SPELL_EFFECT_DAMAGE=3,SPELL_EFFECT_CHARGE=4,
  SPELL_EFFECT_HEALTH_LEECH=5,SPELL_EFFECT_HEAL=6,SPELL_EFFECT_ATTACK_ME=7,SPELL_AURA_PERIODIC_LEECH=20,SPELL_AURA_MOD_TAUNT=21,
  SPELL_AURA_MOD_CONFUSE=1,SPELL_AURA_MOD_FEAR,SPELL_AURA_MOD_STUN,SPELL_AURA_MOD_CHARM,
@@ -198,6 +199,7 @@ struct Cell {template<class Search>static void VisitAllObjects(WorldObject const
 namespace WorldTimer {uint32 getMSTime(){return 1000;}uint32 getMSTimeDiff(uint32 a,uint32 b){return b-a;}}
 bool Group::IsMember(ObjectGuid guid){for(auto p=first;p;p=p->next())if(p->getSource()->GetObjectGuid()==guid)return true;return false;}
 namespace ai {namespace gruul {bool AllowsTaunt(Player*,Unit*){return true;}}}
+namespace ai::pullback {bool HoldDps(Player*,Unit*){return false;}}
 struct Log {int assignments=0;template<class... T>void outError(char const* text,T...) {
  if(std::string(text).find("[DPSFSM-KICK-ASSIGN]")!=std::string::npos)++assignments;}}sLog;
 struct BotMem {int castCount=0,shEarthShocks=0;bool castThisTick=false;uint32 lastCastId=0,kickAt=0;std::map<uint32,time_t>lastOk;};

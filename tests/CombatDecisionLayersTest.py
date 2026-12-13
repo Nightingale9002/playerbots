@@ -170,7 +170,7 @@ struct Snapshot {
  float dist=20,power=100;int aoe10=0,aoe30=0,pack30=0,engaged30=0;
  struct NearbyEnemy {ObjectGuid guid;bool threatOpen=true,dotFull=false;};std::vector<NearbyEnemy> nearby;
 };
-struct BotMem {Spec spec=Spec::Other;bool tankMovingInstants=false,castThisTick=false,scanCacheValid=true,aoeLayerChecked=false,controlLayerRan=false;uint32 ccCastAt=0,curatorBurstLogAt=0;ObjectGuid priorityFocus=0;
+struct BotMem {Spec spec=Spec::Other;bool tankMovingInstants=false,castThisTick=false,scanCacheValid=true,aoeLayerChecked=false;uint32 ccCastAt=0,curatorBurstLogAt=0;ObjectGuid priorityFocus=0;
  uint32 dmgRateAt=0;uint64 dmgRateTotal=0;float partyDps=0;
  std::set<ObjectGuid> ccTargets;
  int castCount=0,lastCastId=0,tankThreatSequence=0,wlMulti=0;std::map<uint32,time_t>failUntil,lastOk;};
@@ -182,6 +182,8 @@ struct SpellMgr {uint32 GetFirstSpellInChain(uint32 id){return id;}}sSpellMgr;
 struct Config {float contactDistance=5;}sPlayerbotAIConfig;
 double TP(BotMem*,char const*,double fallback){return fallback;}int AoEPack(BotMem*){return 3;}
 bool singleMechanic=false,scenario=false,encounterAoe=false,burnPhase=false;
+bool emergencyHeal=false;
+bool HasPendingEmergencyHeal(PlayerbotAI*){return emergencyHeal;}
 bool KargathSingleTarget(Player*){return singleMechanic;}bool SkipEngine(uint32){return scenario;}
 bool IsMeleeSpec(Spec){return false;}bool EncounterBurstHeld(BotMem*,Snapshot&,char const*){return false;}
 uint32 SpellId(PlayerbotAI*,Player*,BotMem*,char const* name,bool=true){return spellIds.count(name)?spellIds.at(name):0;}
@@ -194,6 +196,7 @@ bool TankMovingSpellAllowed(Player*,SpellEntry const*){return true;}
 bool IsNextMeleeSwingSpell(SpellEntry const*){return false;}int GetSpellCastTime(SpellEntry const* s,Player*){return s->castTime;}
 SpellCastResult FsmCast(Player* bot,char const*,Unit* target,uint32 id,uint32){event("emit",target,id);
  if(target->requiresFacing&&!bot->facing)return SPELL_FAILED_BAD_TARGETS;return target->emissionResult;}
+namespace healingpause {bool hold=false;bool Active(PlayerbotAI*){return hold;}}
 namespace ai {
 namespace partycontrol {bool IsLongControl(SpellEntry const* spell){return spell&&spell->Id==100;}}
 namespace dpsfsm {using ::TickResult;bool IsForbiddenRankOneHeal(uint32){return false;}void FaceForCombat(Player* bot,Unit*){if(!bot->moving)bot->facing=true;}}
@@ -302,10 +305,11 @@ struct Fixture {
   AiSetValue<ObjectGuid>(&ai.context,"current target",s.guid);AiSetValue<ObjectGuid>(&ai.context,"attack target",s.guid);
   ai.context.GetValue<std::list<ObjectGuid>>("attackers")->value={c.guid,a.guid,b.guid,s.guid};
   CcTargetValue::target=nullptr;CcTargetValue::additional.clear();starSuccess=false;singleMechanic=scenario=encounterAoe=burnPhase=false;
+  emergencyHeal=healingpause::hold=false;
   janalai::active=akilzon::active=nightbane::active=false;partypos::owns=spread::owns=false;positionSucceeds=true;
   akilzon::enemies.clear();nativeAreaSafe=nativeTargetAdmission=true;cooldowns.clear();ownDotRemain.clear();events.clear();nowMs+=2000;}
- DamageLayerResult run(){return TryDamageLayers(&ai,&mem,false);}
- void next(){events.clear();ai.issued=false;mem.castThisTick=false;mem.aoeLayerChecked=false;mem.controlLayerRan=false;nowMs+=2000;}
+ DamageLayerResult run(){return TickControlLayer(&ai,&mem)?DamageLayerResult::Acted:TryDamageLayers(&ai,&mem,false);}
+ void next(){events.clear();ai.issued=false;mem.castThisTick=false;mem.aoeLayerChecked=false;nowMs+=2000;}
 };
 int main(){
  spellIds["blizzard"]=701;
@@ -313,6 +317,12 @@ int main(){
  // fixture 事实：腐蚀是 3 秒一跳、持续 18 秒的 DoT（价值模型需要 duration/amplitude/每跳伤害）。
  spellBook[300].duration=18000;spellBook[300].EffectApplyAuraName[0]=SPELL_AURA_PERIODIC_DAMAGE;
  spellBook[300].EffectBasePoints[0]=60;spellBook[300].EffectAmplitude[0]=3000;
+ {Fixture f;f.bot.heal=true;CcTargetValue::target=&f.c;
+  check(TickControlLayer(&f.ai,&f.mem)&&count("emit",100)==1,"healer can use learned control");
+  f.next();emergencyHeal=true;
+  check(!TickControlLayer(&f.ai,&f.mem)&&!count("native",100),"emergency healing keeps priority over ordinary control");
+  f.next();emergencyHeal=false;healingpause::hold=true;
+  check(!TickControlLayer(&f.ai,&f.mem)&&!count("native",100),"encounter healing pause keeps its action hold");}
  for(int cls:{CLASS_MAGE,CLASS_WARLOCK}){Fixture f;f.bot.cls=cls;
   f.mem.spec=cls==CLASS_MAGE?Spec::Frost:Spec::Affliction;
   f.a.distance=f.b.distance=f.s.distance=5;
@@ -544,6 +554,7 @@ def main():
     frost = take(fsm_path, '    ai::dpsfsm::TickResult TickFrostFsm(')
     frost_aoe = block(frost, '            case State::Aoe:')
     layers += '\nTickResult TickFrostAoeCase(PlayerbotAI* ai,BotMem* m,Snapshot& s,ThreatLevel threat)\n' + frost_aoe[frost_aoe.index('{'):]
+    layers = 'bool TickMaulgarBanish(PlayerbotAI*, BotMem*) { return false; }\n' + layers
     begin_frame = take(fsm_path, '    void BeginFrame(')
     assert 'm->aoeLayerChecked = false;' in begin_frame
     ranking = take('playerbot/strategy/values/LeastHpTargetValue.h', '    class FindDpsThreatTargetStrategy') + ';'
@@ -551,10 +562,12 @@ def main():
     snapshot = take(fsm_path, '    void BuildSnapshot(')
     assert 's.target = selectedTarget ? selectedTarget' in snapshot
     assert 'm->scanCacheTarget == snapTargetGuid' in snapshot
-    _control = fsm.index('if (!m->controlLayerRan && TickControlLayer(ai, m))')
-    _aoe = fsm.index('if (TryThreatAllowedAoe(ai, m)) return DamageLayerResult::Acted;', _control)
-    _multi = fsm.index('if (TryMultiDotLayer(ai, m)) return DamageLayerResult::Acted;', _aoe)
-    assert _aoe < _multi, 'AoE -> multi-dot -> single fallback order'
+    update = take('playerbot/PlayerbotAI.cpp', 'void ai::dpsfsm::Update(')
+    assert update.index('dpsfsm::TickControl(ai) || dpsfsm::TickInterrupt(ai)') < update.index('Tick(ai);')
+    layers_body = take(fsm_path, '    static DamageLayerResult TryDamageLayers(')
+    aoe = layers_body.index('if (TryThreatAllowedAoe(ai, m)) return DamageLayerResult::Acted;')
+    multi = layers_body.index('if (TryMultiDotLayer(ai, m)) return DamageLayerResult::Acted;', aoe)
+    assert aoe < multi < layers_body.rindex('SelectSingleDamageLayer('), 'AoE -> multi-dot -> single fallback order'
     tick = take(fsm_path, '    static bool TickInner(')
     assert 'DamageLayerResult const layer = TryDamageLayers(ai, m, forcedFocus);' in tick
     # [2026-12-11 站长口径] 不许再用全局开关压 AoE：共享阈值由真实拍照计数决定。
@@ -576,15 +589,14 @@ def main():
     assert 'if (!damageTargetReady && !forcedFocus && PossibleAttackTargetsValue::MaintainStar(ai))' in tick and 'TryDelrissaControls(' not in tick
     # [2026-12-11 站长口径] 控制优先于 add 集火：add 焦点落地前必须给控制层一次机会 ——
     #   `m->encounterFocus` 一置位，`TryDamageLayers(true)` 就整支跳过控制层（埃兰水元素放逐靠这条才生效）。
-    assert tick.index('TickControlLayer(ai, m)) return true;') < tick.index('(void)TryEncounterAddFocus(ai, m);')
+    assert update.index('dpsfsm::TickControl(ai)') < update.index('Tick(ai);')
     # [2026-12-12 站长口径] 群战/遭遇焦点也要先点杀骷髅/prio5；转火不得掐断控制读条。
     priority = take(fsm_path, '    static Unit* PrioritySingleTarget(')
     assert 'm->priorityFocus' in priority and '"attackers"' in priority
-    layers_body = take(fsm_path, '    static DamageLayerResult TryDamageLayers(')
     encounter = block(layers_body, '        if (encounterFocus)')
     assert 'PrioritySingleTarget(ai, m, true)' in encounter
     assert layers_body.index('PrioritySingleTarget(ai, m, true)') < layers_body.index('TryThreatAllowedAoe(ai, m)')
-    assert layers_body.index('TickControlLayer(ai, m)') < layers_body.rindex('PrioritySingleTarget(ai, m))')
+    assert layers_body.rindex('PrioritySingleTarget(ai, m))') < aoe
     assert 'SelectSingleDamageLayer(ai, m, false, priority)' in layers_body
     retarget = take(fsm_path, '    static void InterruptForRetarget(')
     assert 'IsNonDamagingControl' in retarget and 'InterruptNonMeleeSpells' not in retarget

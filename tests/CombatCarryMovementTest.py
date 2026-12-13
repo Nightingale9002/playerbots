@@ -46,6 +46,9 @@ def main():
     assert 'StartCombatPush' not in request and 'combatCarry' not in request
     fixture = Path(__file__).with_name('CombatCarryMovement.in.cpp').read_text(encoding='utf-8')
     generated = fixture.replace('// INSERT_MOVEMENT', moves).replace('// INSERT_DPS', functions)
+    gather = '    bool TickTankGather(PlayerbotAI* ai)'
+    has_gather = gather in dps
+    generated = generated.replace('// INSERT_GATHER', extract(dps, gather) if has_gather else '')
     executor=read('playerbot/BotMovementPrimitives.h')
     generated=generated.replace('// INSERT_BOT_EXECUTOR',extract(executor,'struct PathOptions')+';\n'+extract(executor,'inline bool ExecutePath('))
     generated = generated.replace('// INSERT_CLEAR', extract(pull, 'void PullStrategy::ClearManualPull('))
@@ -53,6 +56,8 @@ def main():
     cpp = output / 'generated.cpp'
     cpp.write_text(generated, encoding='utf-8')
     command = [args.compiler, '-std=c++17', '-Wall', '-Wextra', '-Werror', '-O0', '-I', str(root)]
+    if has_gather:
+        command += ['-DHAS_TANK_GATHER']
     if 'bool urgent, bool needPrep, bool heldThreatStable)' in functions:
         command += ['-DOLD_CARRY']
     command += [str(cpp), '-o', str(output / 'test')]

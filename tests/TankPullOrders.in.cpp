@@ -514,23 +514,29 @@ int main()
         Event first(verb,"",&requester);first.SetPullTarget(mobs[0].guid);first.SetCommandIdentity(Event::NextCommandId());Event second=first;
         check(request(reverse?palAI:warAI,first)&&request(reverse?warAI:palAI,second),"same chat broadcast is acknowledged in either delivery order");
         check(manualPullSeen,"manual pull admission carries the ignore-threat exemption");
-        check(kicks==1&&warAI.kickCount==1&&!palAI.kickCount&&warAI.updateResets==1&&!starts&&!pickups,
-            "each new command immediately kicks one tank regardless of combat load and old orders");
-        check(PullStrategy::Get(&warAI)->target==&mobs[0]&&PullStrategy::Get(&warAI)->mode==(std::string(verb)=="push"?Mode::Push:Mode::Ranged)
-            &&PullStrategy::Get(&warAI)->pending,"new command replaces selected tank target and preserves requested opening mode");
-        check(PullStrategy::Get(&palAI)->target==&mobs[7]&&PullStrategy::Get(&palAI)->pending
-            &&ai::combatmovement::StateOf(&pal).manualPullbackUntil==900&&ai::combatmovement::StateOf(&pal).combatPushTarget==mobs[6].guid,
-            "other tank keeps its existing command and movement state");
-        // [2026-12-09 站长口径 v4] pull 与 pullback 区分：普通 pull 只开怪、**不回原位**（也不建集结点）；
-        //   push 同样不回位。回位只由独立的 pullback 命令产生（见下方 v3/v4 用例）。
-        check(countOrders()==1&&tankorders::Owner(&pal,&mobs[0])==&war
+        auto* opener=ownHeld&&!peerHeld?&palAI:&warAI;
+        auto* peer=opener==&warAI?&palAI:&warAI;
+        check(kicks==1&&opener->kickCount==1&&!peer->kickCount&&opener->updateResets==1&&!starts&&!pickups,
+            "one tank opens, preferring an idle tank while peers hold enemies");
+        check(PullStrategy::Get(opener)->target==&mobs[0]&&PullStrategy::Get(opener)->mode==(std::string(verb)=="push"?Mode::Push:Mode::Ranged)
+            &&PullStrategy::Get(opener)->pending,"opener receives the requested native mode");
+        auto const gather=tankorders::GatherFor(peer->bot);
+        check(gather.owner==opener->bot->guid&&gather.target==mobs[0].guid&&gather.commandId==first.getCommandId()
+            &&gather.push==(std::string(verb)=="push")&&tankorders::GatherFor(opener->bot).commandId==gather.commandId,
+            "both idle and engaged tanks get the same accepted gathering order");
+        tankorders::UpdateGather(opener->bot,gather,{true,34,2,0,4});
+        check(tankorders::GatherFor(peer->bot).point.x==34,"peer uses the opener's checked common point");
+        tankorders::UpdateGather(opener->bot,gather);
+        check(!tankorders::GatherFor(opener->bot).commandId&&tankorders::GatherFor(peer->bot).commandId==gather.commandId,
+            "arrival releases one tank while peers finish bringing their packs");
+        check(countOrders()==1&&tankorders::Owner(&pal,&mobs[0])==opener->bot
             &&!tankorders::HasActiveReturn(&war)&&!tankorders::HasActiveReturn(&pal)
             &&!tankorders::GetRally(&war).set,
-            "ordinary pull only opens the fight: no return order and no gather point, same as push");
+            "pull and push gathering share a target without creating a pullback return");
     }
     reset();war.x=0;pal.x=20;held(mobs[4],pal);held(mobs[5],pal);held(mobs[6],pal);partyCombat=true;
     check(request(warAI)&&palAI.kickCount==1&&!warAI.kickCount,"nearest tank is selected without held mob load balancing");
-    war.x=29;pal.x=0;check(request(warAI)&&palAI.kickCount==2&&!warAI.kickCount,"new same target command keeps its exact valid owner");
+    war.x=29;pal.x=0;check(request(warAI)&&palAI.kickCount==1&&warAI.kickCount==1,"new idle target command selects the nearest idle opener");
     check(kicks==2,"different chat identities for same target both execute immediately");
     // [2026-12-09 站长口径 v4] 普通 pull 不再产生回位订单，所以不再移动共享集结点；
     //   集结点只由 pullback 建立，取该坦最近一次"到达开怪距离开始施法"的位置。

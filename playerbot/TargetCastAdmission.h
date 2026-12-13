@@ -21,6 +21,7 @@
 #include "playerbot/PartyControl.h"
 #include "playerbot/InterruptControl.h"
 #include "playerbot/encounters/malacrass/malacrass.h"
+#include "playerbot/encounters/magtheridon/magtheridon.h"
 #include "playerbot/ChainCrowdControl.h"
 
 namespace ai { namespace targetadmission {
@@ -33,16 +34,16 @@ namespace ai { namespace targetadmission {
     {
         return delrissa::AssignedControl(bot, caster, spell, target)
             || malacrass::AssignedControl(bot, caster, spell, target)
-            || maulgarcontrol::AssignedControl(bot, caster, spell, target);
+            || maulgarcontrol::AssignedControl(bot, caster, spell, target)
+            || magtheridon::AssignedBanish(bot, caster, target, spell);
     }
     inline bool MaintainingControlCast(Player* bot)
     {
         Spell* cast = partycontrol::ActiveCast(bot);
-        Unit* target = cast ? cast->m_targets.getUnitTarget() : nullptr;
+        if (!cast || !bot->IsInWorld() || !partycontrol::IsLongControl(cast->m_spellInfo)) return false;
+        Unit* target = bot->GetMap()->GetUnit(cast->m_targets.getUnitTargetGuid());
         return target && target->IsAlive() && target->IsInWorld() && target->IsInMap(bot)
-            && !target->GetCombatManager().IsInEvadeMode()
-            && partycontrol::IsLongControl(cast->m_spellInfo)
-            && AssignedControl(bot, bot, cast->m_spellInfo, target);
+            && !target->GetCombatManager().IsInEvadeMode();
     }
     inline bool RefreshesAssignedControl(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target)
     {
@@ -76,8 +77,9 @@ namespace ai { namespace targetadmission {
         Player* player = const_cast<Player*>(owner);
         return player && player->GetPlayerbotAI() ? player : nullptr;
     }
-    inline bool AllowsAttack(Unit* caster, Unit* target)
+    inline bool AllowsAttack(Unit* caster, Unit* target, bool* preserveTarget = nullptr)
     {
+        if (preserveTarget) *preserveTarget = false;
         Player* bot = Controller(caster);
         if (bot && pullback::HoldDps(bot, caster)) return false;
         if (!AllowsMaulgarTarget(bot, caster, target)) return false;
@@ -86,12 +88,15 @@ namespace ai { namespace targetadmission {
         // A held off-tank must not rebuild threat through automatic melee.
         bool gruulHold=false;
         if(bot && gruul::ThreatHold(bot,target,gruulHold) && gruulHold)return false;
-        // [2026-12-11 站长口径] **已经进战斗的怪一律放行**：
-        //   它已经在打队伍了，就不能再被"选目标/遭遇目标挑选"这一类判据挡住
-        //   （线上表现就是坦克收到 pull 却"不满足可攻击条件"、然后站着不动）。
-        //   注意：上面三道"归属类"闸保持不动 —— 带位 hold、Maulgar 分包、猛犸 hold，
-        //   它们管的是"这一只现在该谁打"，不是"能不能攻击"。
-        if (target && target->IsInCombat()) return true;
+        // Engaged pickups bypass idle-target selection. Native swings still
+        // have to yield to a live control or an admitted control cast.
+        if (target && target->IsInCombat())
+        {
+            bool const protectedTarget = bot && (PossibleAttackTargetsValue::ProtectStar(target, bot)
+                || PossibleAttackTargetsValue::ProtectBreakableCC(target, bot));
+            if (preserveTarget) *preserveTarget = protectedTarget;
+            return !protectedTarget;
+        }
         return !bot || (PossibleAttackTargetsValue::AllowsDamageTarget(target, bot)
             && kaelthas::MayFocusPhoenix(bot, target)
             && !wizardofoz::ReservedLion(bot, target) && operalovers::AllowsDamage(bot, target)
@@ -227,12 +232,27 @@ namespace ai { namespace targetadmission {
             default: return false;
         }
     }
+    inline bool AllowsLongControl(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target,
+        bool direct, bool assigned)
+    {
+        if (assigned || IsEmergencyFear(spell) || wizardofoz::AssignedFear(bot, caster, spell, target))
+            return true;
+
+        // A cast that passed startup keeps its control slot when the damage
+        // queue changes during the cast. Only its own resolved target qualifies.
+        if (direct)
+            if (Spell* cast = partycontrol::ActiveCast(caster))
+                if (cast->IsExecutedCurrently() && cast->GetCastTime() > 0 && cast->m_spellInfo == spell
+                    && cast->m_targets.getUnitTargetGuid() == target->GetObjectGuid())
+                    return true;
+        return PossibleAttackTargetsValue::CanStartCrowdControl(target, bot, caster);
+    }
+
     inline bool Allows(Unit* caster, SpellEntry const* spell, Unit* target, uint8 mask, bool direct, Unit* primary = nullptr)
     {
         Player* bot = Controller(caster);
         if (!bot || !spell || !target) return true;
         if (caster == bot && !nightbane::AllowsSpell(bot, spell)) return false;
-        if (!bot->IsFriend(target) && pullback::HoldDps(bot, caster)) return false;
         // Before opener shortcuts and for native secondary targets as well.
         if (!AllowsMaulgarTarget(bot, caster, target)) return false;
         if (!AllowsUtility(bot, spell, target, mask)) return false;
@@ -327,6 +347,7 @@ namespace ai { namespace targetadmission {
                     || spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_TAUNT;
             }
         if (!hostile) return true;
+        if ((damage || taunt) && pullback::HoldDps(bot, caster)) return false;
         if(taunt && !gruul::AllowsTaunt(bot,target))return false;
         // Interrupt-bearing attacks (including Earth Shock) are not fillers.
         if (interrupt && (!target->IsInterruptible() || !encountertactics::InterruptWindowOpen(target)
@@ -371,9 +392,7 @@ namespace ai { namespace targetadmission {
         bool const emergencyFear = IsEmergencyFear(spell);
         if (emergencyFear && (target->HasBreakableByDamageCrowdControlAura()
             || !partypos::EngagedByParty(bot, target))) return false;
-        if (longControl && !emergencyFear && !assignedControl
-            && !wizardofoz::AssignedFear(bot, caster, spell, target)
-            && !PossibleAttackTargetsValue::CanStartCrowdControl(target, bot, caster)) return false;
+        if (longControl && !AllowsLongControl(bot, caster, spell, target, direct, assignedControl)) return false;
         if ((delrissa::Reserved(bot, target) || malacrass::Reserved(bot, target)) && !assignedControl) return false;
         if (damage && (!delrissa::AllowsDamage(bot, target) || !malacrass::AllowsDamage(bot, target))) return false;
         if (!nalorakk::AllowsDamage(bot, target))

@@ -231,8 +231,12 @@ PlayerbotAI::PlayerbotAI(Player* bot) :
         };
         Unit::BotAttackGateProvider() = [](Unit* caster, Unit* target) {
             if (ai::magtheridon::Handles(target)
-                && !ai::magtheridon::AllowsAttack(ai::targetadmission::Controller(caster), target)) return false;
-            return ai::targetadmission::AllowsAttack(caster, target);
+                && !ai::magtheridon::AllowsAttack(ai::targetadmission::Controller(caster), target))
+                return Unit::BotAttackResult::Block;
+            bool preserveTarget;
+            if (ai::targetadmission::AllowsAttack(caster, target, &preserveTarget))
+                return Unit::BotAttackResult::Allow;
+            return preserveTarget ? Unit::BotAttackResult::Hold : Unit::BotAttackResult::Block;
         };
         Unit::BotCombatStartObserverProvider() = &ai::maulgaropening::NativeCombatStart;
         PetAI::AutonomousAttackGateProvider() = &ai::targetadmission::AllowsPetAutonomousAttack;
@@ -2940,14 +2944,19 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
         ai->ResetAIInternalUpdateDelay();
         return;
     }
-    // Final-500ms cast windows cannot wait for an ordinary rotation's sleep.
-    // Survival/movement still run first; native readiness decides who can act.
-    if (dpsfsm::TickInterrupt(ai))
+    // Offer control and interrupt before damage decisions and cast-time sleeps.
+    // Survival stays first, and unused control leaves the final-500ms window open.
+    if (dpsfsm::TickControl(ai) || dpsfsm::TickInterrupt(ai))
     {
         ai->ResetAIInternalUpdateDelay();
         return;
     }
 
+    if (dpsfsm::TickTankGather(ai))
+    {
+        ai->ResetAIInternalUpdateDelay();
+        return;
+    }
 
     // Add collection must not wait behind a permanent pickup/standing slot.
     // A real taunt or shield cast owns this turn; bomb escape already ran above.
@@ -2960,10 +2969,11 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
 
     // One-time combat arrival owns movement only. Healing, target discovery and FSM
     // preparation must continue; their combat casts may stop this lower intent.
-    if (ai->UpdateCombatFollow()) ai->ResetAIInternalUpdateDelay();
-
-    // Update facing
-    ai->UpdateFaceTarget(elapsed, minimal);
+    if (!ai::targetadmission::MaintainingControlCast(bot))
+    {
+        if (ai->UpdateCombatFollow()) ai->ResetAIInternalUpdateDelay();
+        ai->UpdateFaceTarget(elapsed, minimal);
+    }
     if (TickAutonomousReactions(ai))
     {
         ai->ResetAIInternalUpdateDelay();

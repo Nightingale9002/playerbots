@@ -54,6 +54,10 @@ def main():
     fsm = block('playerbot/strategy/DpsFsm.cpp', '    static bool TickCrowdControl(')
     assert fsm.index('CanStartCrowdControl(target, bot)') < fsm.index('if (!CastChecked(')
     assert 'if (!ShouldProtectCrowdControl(target, bot)) return false;' in block(possible, 'bool PossibleAttackTargetsValue::ProtectStar(')
+    native_melee = block(core + 'Entities/Unit.cpp', 'bool Unit::UpdateMeleeAttackingState()')
+    assert native_melee.index('if (result == BotAttackResult::Hold) return false;') < native_melee.index('AttackStop();')
+    fsm_tick = block('playerbot/strategy/DpsFsm.cpp', '    static bool TickInner(')
+    assert fsm_tick.index('if (preserveTarget)') < fsm_tick.index('bot->AttackStop();')
     admission = read('playerbot/TargetCastAdmission.h')
     native_gate = admission[admission.index('        bool const assignedControl ='):
                             admission.index('        if ((delrissa::Reserved(')]
@@ -124,8 +128,10 @@ struct {uint32 GetFirstSpellInChain(uint32 id){
 struct Unit;
 struct Spell {
     SpellEntry const* m_spellInfo=nullptr;int state=SPELL_STATE_CASTING;uint32 remaining=1000;
+    bool executing=false;uint32 castTime=1500;
     struct Targets {ObjectGuid guid=0;ObjectGuid getUnitTargetGuid(){return guid;}} m_targets;
     int getState(){return state;}uint32 GetCastedTime(){return remaining;}
+    bool IsExecutedCurrently()const{return executing;}uint32 GetCastTime()const{return castTime;}
     static bool CheckTargetCreatureType(Unit*,SpellEntry const*);
 };
 struct SpellAuraHolder {SpellEntry const* info;bool positive=false,deleted=false;
@@ -233,6 +239,7 @@ namespace delrissa {bool assigned=false;
     bool AssignedControl(Player*,Unit*,SpellEntry const*,Unit*){return assigned;}}
 namespace malacrass {bool AssignedControl(Player*,Unit*,SpellEntry const*,Unit*){return false;}
     bool IsActor(Unit*){return false;}bool Reserved(Player*,Unit*){return false;}}
+namespace magtheridon {bool AssignedBanish(Player*,Unit*,Unit*,SpellEntry const*){return false;}}
 namespace wizardofoz {bool assigned=false;
     bool AssignedFear(Player*,Unit*,SpellEntry const*,Unit*){return assigned;}
     bool ReleaseLion(Player*,Unit*){return false;}bool ReservedLion(Player*,Unit*){return false;}}
@@ -303,7 +310,12 @@ struct PossibleAttackTargetsValue {
     parts.append(block('playerbot/TargetCastAdmission.h', '    inline bool IsEmergencyFear('))
     parts.append(block('playerbot/TargetCastAdmission.h', '    inline bool AllowsUtility('))
     parts.append(block('playerbot/TargetCastAdmission.h', '    inline bool AllowsPriorityControl('))
-    parts.append('bool NativeLongControlGate(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target){\n'
+    parts.append(block('playerbot/TargetCastAdmission.h', '    inline bool AllowsLongControl('))
+    startup_gate = block('playerbot/BossBurstControl.h', '        if (target && !IsPositiveSpell(spell, bot, target)')
+    parts.append('bool IsPositiveSpell(SpellEntry const*, Player*, Unit*){return false;}\n'
+                 'bool StartupTargetGate(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target){\n'
+                 + startup_gate.replace('targetadmission::', '') + '\nreturn true;\n}')
+    parts.append('bool NativeLongControlGate(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target, bool direct=true){\n'
                  + 'if (!AllowsUtility(bot,spell,target,EFFECT_MASK_ALL)) return false;\n'
                  + 'if (!AllowsPriorityControl(bot,caster,spell,target,EFFECT_MASK_ALL)) return false;\n'
                  + native_gate + '\nreturn true;\n}')
@@ -528,6 +540,17 @@ int main(){
     nearby={&a,&b};
     check(!PossibleAttackTargetsValue::CanStartCrowdControl(&b,&mage),"pending first control preserves final free enemy for damage");
     check(!partycontrol::PendingLongControl(&bot,&bot,&a),"actor's own cast is excluded from reservation");
+    a.health=1;
+    check(!NativeLongControlGate(&bot,&bot,&sheep,&a),"a cast probe cannot resume a now-ineligible control");
+    pending.executing=true;
+    check(NativeLongControlGate(&bot,&bot,&sheep,&a),"an admitted cast finishes on its original target after its health changes");
+    check(StartupTargetGate(&bot,&bot,&sheep,&a),"CheckCast also allows this same cast to finish");
+    check(!StartupTargetGate(&mage,&mage,&sheep,&a),"CheckCast rejects a duplicate control");
+    check(!NativeLongControlGate(&bot,&bot,&sheep,&a,false),"secondary target checks never reuse the cast reservation");
+    check(!NativeLongControlGate(&mage,&mage,&sheep,&a),"another caster cannot reuse a pending reservation");
+    pending.castTime=0;
+    check(!NativeLongControlGate(&bot,&bot,&sheep,&a),"an instant cast still performs startup admission");
+    pending.castTime=1500;pending.executing=false;a.health=100;
     pending.state=SPELL_STATE_FINISHED;
     check(!partycontrol::PendingLongControl(&mage,&mage,&a),"finished native cast releases reservation immediately");
     pending.state=SPELL_STATE_CASTING;pending.m_spellInfo=&stun;
@@ -537,6 +560,7 @@ int main(){
     pending.m_spellInfo=&sheep;Pet pet;bot.casts[0]=nullptr;bot.pet=&pet;pet.casts[0]=&pending;
     check(partycontrol::PendingLongControl(&mage,&mage,&a),"pet's native long control also reserves target");
     pet.instance=2;check(!partycontrol::PendingLongControl(&mage,&mage,&a),"pet in another instance does not reserve");bot.pet=nullptr;
+    partycontrol::executiondetail::Records().clear();
     nearby={&a};a.cc=a.breakable=true;
     check(!PossibleAttackTargetsValue::ShouldProtectCrowdControl(&a,&bot),"last breakable target is released from protection");
     check(!PossibleAttackTargetsValue::CanStartCrowdControl(&a,&bot),"last released target cannot receive new long control");

@@ -22,6 +22,9 @@ namespace ai::combatmovement
         uint32 combatPushAt = 0, combatPushMap = 0, combatPushInstance = 0, combatPushGroup = 0;
         uint32 combatPushLogAt = 0;
         ai::tankcarry::State combatPushCarry, bossCarry;
+        uint64 tankGatherCommandId = 0;
+        uint32 tankGatherCommandPart = 0;
+        ai::tankcarry::State tankGatherCarry;
         bool bossCarryWasMoving = false;
         ObjectGuid bossCarryTarget;
         ai::spread::Point bossCarryCenter;

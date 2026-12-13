@@ -338,10 +338,8 @@ bool PullRequestAction::Execute(Event& event)
     Unit* target = GetTarget(event);
     if (manualTank && target && !event.getPullAssignee())
     {
-        // [2026-12-09 站长口径 v4] `pull` 与 `pullback` 区分：`pull` 只负责开怪、**不回原位**
-        //   （坦克留在开怪位置，队伍向它靠拢）；`push` 同理不回位。只有独立的 `pullback` 命令才回位，
-        //   回位点取该坦"到达开怪距离开始施法"的位置（TankPullOrders::MarkPullOrigin 记录）。
-        auto const assignment = tankorders::Assign(bot, requester, target->GetObjectGuid(), push ? "push" : "pull",
+        // pull/push share the tank roster and still have one opener for the selected target.
+        auto const assignment = tankorders::Assign(bot, requester, target->GetObjectGuid(), push ? "push" : ranged ? "pull" : source,
             event.getCommandId(), event.getCommandPart(), false);
         if (!assignment.fresh) return true;
         if (!assignment.tank)
@@ -365,6 +363,8 @@ bool PullRequestAction::Execute(Event& event)
         Player* requester;
         bool push;
         ObjectGuid target;
+        uint64 commandId;
+        uint32 commandPart;
         PullStrategy* strategy = nullptr;
         bool keepManualTarget = false;
         std::string text;
@@ -374,6 +374,8 @@ bool PullRequestAction::Execute(Event& event)
             std::string const reason = strategy ? strategy->TakeFeedback() : "";
             if (strategy && !keepManualTarget) strategy->ClearManualPull();
             if (!keepManualTarget && ai) tankorders::Release(ai->GetBot(), target);
+            if (keepManualTarget && commandId)
+                tankorders::AcceptGather(ai->GetBot(), target, commandId, commandPart);
             if (!reason.empty())
                 text += (text.empty() ? "" : " ") + reason;
             if (text.empty()) text = "本次拉怪未执行，请检查自身和目标状态。";
@@ -384,7 +386,8 @@ bool PullRequestAction::Execute(Event& event)
             ai->TellPlayerNoFacing(requester, text,
                 PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, true, false);
         }
-    } response{ai, manualTank ? requester : nullptr, push, target ? target->GetObjectGuid() : ObjectGuid()};
+    } response{ai, manualTank ? requester : nullptr, push, target ? target->GetObjectGuid() : ObjectGuid(),
+        manualTank && (ranged || push) ? event.getCommandId() : 0, event.getCommandPart()};
     auto reply = [&](std::string const& text)
     {
         response.text = text;

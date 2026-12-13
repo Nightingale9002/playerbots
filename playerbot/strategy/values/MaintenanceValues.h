@@ -1,5 +1,9 @@
 #pragma once
 #include "playerbot/strategy/Value.h"
+#include "playerbot/Refreshment.h"
+#include "playerbot/ServerFacade.h"
+#include "playerbot/strategy/DpsFsm.h"
+#include "Spells/SpellMgr.h"
 #include "ItemUsageValue.h"
 #include "BudgetValues.h"
 
@@ -164,7 +168,7 @@ namespace ai
             //   蓝低于 80%（包括被空闲动作花掉的）就继续喝；一旦进战斗或准备开怪，
             //   由 `PullStrategy`/FSM 立刻打断（不是靠这里不触发）。
             //   熊坦同口径 —— 熊的"喝水阈值"不再单独收紧，靠"不抢拉怪"来兜。
-            return bot->HasMana() && bot->GetPowerPercent(POWER_MANA) < 80.0f;
+            return dpsfsm::NeedsManaRecovery(ai);
         }
     };
 
@@ -186,9 +190,13 @@ namespace ai
         {
             Player* master = ai->GetMaster();
 
-            float mpMissingPct = 100.0f - bot->GetPowerPercent(POWER_MANA);
-            float multiplier = bot->InBattleGround() ? 20000.0f : 27000.0f;
-            float drinkDuration = multiplier * (mpMissingPct / 100.0f);
+            SpellEntry const* drink = sServerFacade.LookupSpellInfo(refreshment::DrinkAura);
+            if (!drink) return 0.0f;
+            // The drink script copies effect 1 into its flat mana-per-five aura.
+            int32 const manaPerFiveSeconds = drink->CalculateSimpleValue(EFFECT_INDEX_1);
+            if (manaPerFiveSeconds <= 0) return 0.0f;
+            uint32 const missing = bot->GetMaxPower(POWER_MANA) - bot->GetPower(POWER_MANA);
+            float drinkDuration = std::min(float(GetSpellDuration(drink)), missing * 5000.0f / manaPerFiveSeconds);
 
             if (!master)
                 return drinkDuration;

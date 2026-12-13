@@ -350,6 +350,7 @@ bool ai::TickCombatPlayerPullback(PlayerbotAI* ai)
     Player* bot = ai ? ai->GetBot() : nullptr;
     if (!bot || !bot->IsInCombat() || !PlayerbotAI::IsTank(bot)
         || !ai::combatmovement::StateOf(bot).manualPullbackUntil) return false;
+    if (tankorders::GatherFor(bot).commandId) return false;
     PullStrategy* pull = PullStrategy::Get(ai);
     if (pull && pull->IsPlayerPullback()) return false;
     (void)TickPlayerPullback(ai);
@@ -363,7 +364,7 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
     if (!bot || !bot->IsInWorld() || bot->IsBeingTeleported()) return false;
     MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::ManualPullback);
     auto& st = ai::combatmovement::StateOf(bot);
-    if (!st.manualPullbackUntil) return false;
+    if (!st.manualPullbackUntil || tankorders::GatherFor(bot).commandId) return false;
     PullStrategy* pull = PullStrategy::Get(ai);
     bool const afterPull = pull && pull->IsPlayerPullback();
     uint32 const now = WorldTimer::getMSTime();

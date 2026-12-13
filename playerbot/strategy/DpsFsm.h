@@ -356,6 +356,7 @@ namespace ai
         bool TickSurvival(PlayerbotAI* ai);
         // Ordinary tank instants while a manual movement command owns the update.
         bool TickTankMovingInstants(PlayerbotAI* ai);
+        bool TickTankGather(PlayerbotAI* ai);
         // Instant self/party rescue while an encounter retains movement ownership.
         bool TickEmergencyInstants(PlayerbotAI* ai);
         // Heal-only dispatch while an encounter keeps a stationary position.
@@ -372,7 +373,7 @@ namespace ai
         //   AttackStop(targetSwitch, true) 是**无差别**打断读条 —— 治疗/增益也会被砍。
         //   保留victim停挥砍；宠物按身份暂停并恢复自动动作限制。
         //   同时处理自动射击和敌对地面AoE；友方治疗/增益保持。返回 true = 停掉了什么。
-        bool SuspendOffense(Player* bot, bool threatOnly = false);
+        bool SuspendOffense(Player* bot, bool threatOnly = false, bool preserveMelee = false);
         // Recover owned pet action restrictions, including when the FSM is disabled.
         void RefreshOffenseSuspension(Player* bot);
 
@@ -486,6 +487,7 @@ namespace ai
     float HealingTargetRange(Player* bot);
     bool HasPendingEmergencyHeal(PlayerbotAI* ai);
     bool IsNonCombatRecovery(PlayerbotAI* ai);
+    bool NeedsManaRecovery(PlayerbotAI* ai);
     bool NeedsNonCombatRecovery(PlayerbotAI* ai);
     bool TickNonCombatRecovery(PlayerbotAI* ai);
     bool RecentCombatBot();

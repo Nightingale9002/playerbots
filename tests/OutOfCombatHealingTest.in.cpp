@@ -46,7 +46,7 @@ struct Group {
 struct Player : Unit {
     PlayerbotAI* ai=nullptr; Group* group=nullptr; Unit* victim=nullptr;
     bool real=false, combat=false, teleport=false, taxi=false, flying=false,
-         heal=true, casting=false, standing=true;
+         heal=true, casting=false, standing=true, drinking=false, eating=false;
     uint32 mana=10000,maxMana=10000;
     int cls=CLASS_PRIEST,form=0;
     bool isRealPlayer(){return real;} bool IsInCombat(){return combat;}
@@ -82,6 +82,7 @@ enum class Spec {Unknown,Restoration,Holy};
 struct BotMem {
     struct Pending {bool active=false,opening=false;} healPending;
     bool insideFsm=false,modeLogged=true,holdThisTick=false,castThisTick=false;
+    bool prepDrinking=false,prepRecovering=false;
     uint8 prepOrigForm=0;
     uint32 lastDecisionMs=0,tickCount=0;
     int mode=0;
@@ -92,7 +93,7 @@ enum class DecisionMode {Fsm,Legacy};
 struct HealCfg {char const* tag="fixture";};
 namespace env {
 uint32 now=1000;
-bool safe=true, pull=false, manaRecovery=false, rezKnown=false, rezReady=true,
+bool safe=true, pull=false, rezKnown=false, rezReady=true,
      resurrecting=false, issued=false, actionResult=true, actionPossible=true,
      opening=false,healMarksCast=true,healSetsIssued=false,healStartsCasting=false;
 int flushes=0,healCalls=0,specDetections=0;
@@ -122,6 +123,10 @@ BotMem* Mem(uint32){return &env::memory;}
 struct Facade {SpellEntry entry;SpellEntry const* LookupSpellInfo(uint32 id){return id?&entry:nullptr;}} sServerFacade;
 struct Log {template<class... T> void outError(char const*,T...){}} sLog;
 namespace partypos {bool SafeFromHazards(Player*,float,float){return env::safe;}}
+namespace refreshment {
+bool Drinking(Player* player){return player->drinking;}
+bool Eating(Player* player){return player->eating;}
+}
 namespace ai {
 bool IsPartyEscort(Player*,Unit* unit){return unit&&unit->escort;}
 struct PullStrategy {
@@ -141,7 +146,6 @@ bool HealInWorkingRange(Player*,Unit* patient,HealPullContext const&,float range
 double TP(BotMem*,char const*,double fallback){return fallback;}
 bool PullAdmissionGate(Player*,BotMem*){return false;}
 bool PullBlocksRecovery(Player*){return env::pull;}
-bool ManaNeedsRecovery(Player*,BotMem*){return env::manaRecovery;}
 uint32 HealSafeNow(){return env::now;}
 void HealFlushPending(PlayerbotAI*,BotMem*,Snapshot&,uint32){++env::flushes;}
 uint32 SpellId(PlayerbotAI*,Player*,BotMem*,char const*,bool){return env::rezKnown?1:0;}
@@ -175,7 +179,7 @@ struct Fixture {
     Group group;
     PlayerbotAI ai{&healer,{}};
     Fixture(){
-        env::now=1000;env::safe=true;env::pull=false;env::manaRecovery=false;
+        env::now=1000;env::safe=true;env::pull=false;
         env::rezKnown=false;env::rezReady=true;env::resurrecting=false;
         env::issued=false;env::actionResult=true;env::actionPossible=true;
         env::opening=false;env::healMarksCast=true;env::healSetsIssued=env::healStartsCasting=false;
@@ -194,7 +198,7 @@ struct Fixture {
 int main(){
     for(auto cls:{CLASS_PRIEST,CLASS_PALADIN,CLASS_SHAMAN,CLASS_DRUID}){
         Fixture f;f.healer.cls=cls;f.patient.hp=6000;
-        f.healer.mana=4000;env::manaRecovery=true;
+        f.healer.mana=4000;
         if(cls==CLASS_DRUID)f.healer.form=FORM_TREE;
         check(TickNonCombatRecovery(&f.ai),"injured ally gets a real HealCore attempt before recovery");
         check(env::actions.empty(),"no drink/food/form action steals the treatment tick");
@@ -205,13 +209,23 @@ int main(){
     }
     {Fixture f;f.healer.hp=5000;check(TickNonCombatRecovery(&f.ai)&&env::healCalls==1,"injured healer gets treatment before food");
      check(HealNeedsDispatch(&f.ai,f.memory(),&f.healer),"self injury requests healing");}
-    {Fixture f;f.healer.mana=4000;env::manaRecovery=true;
+    {Fixture f;f.healer.mana=4000;
      check(TickNonCombatRecovery(&f.ai)&&env::actions==std::vector<std::string>{"drink"},
            "healthy party retains ordinary drinking");
      check(!HealNeedsDispatch(&f.ai,f.memory(),&f.healer),"healthy idle party has no healing work");}
-    {Fixture f;f.healer.heal=false;f.healer.mana=4000;env::manaRecovery=true;f.patient.hp=5000;
+    {Fixture f;f.healer.heal=false;f.healer.mana=4000;f.patient.hp=5000;
      check(TickNonCombatRecovery(&f.ai)&&env::actions==std::vector<std::string>{"drink"},
            "nonhealer retains recovery despite an injured ally");}
+    {Fixture f;f.healer.mana=7500;f.healer.standing=false;f.healer.drinking=true;
+     check(NeedsNonCombatRecovery(&f.ai)&&TickNonCombatRecovery(&f.ai)&&env::actions.empty(),
+           "active fixed-rate drink can finish without refreshing");
+     f.healer.drinking=false;f.healer.mana=9000;
+     check(NeedsNonCombatRecovery(&f.ai)&&TickNonCombatRecovery(&f.ai)
+           &&env::actions==std::vector<std::string>{"drink"},"seated recovery continues above the drinking entry threshold");
+     f.healer.mana=f.healer.maxMana;
+     check(!NeedsNonCombatRecovery(&f.ai),"full mana ends the drinking session");
+     f.healer.mana=9000;f.healer.standing=true;
+     check(!NeedsNonCombatRecovery(&f.ai),"standing above the entry threshold does not start a drink");}
     {Fixture f;f.patient.hp=5000;env::rezKnown=true;f.ai.context.resurrection.value=ObjectGuid(3);
      check(TickNonCombatRecovery(&f.ai)&&env::actions==std::vector<std::string>{"resurrection"},
            "available resurrection retains priority over living-patient healing");}
@@ -225,19 +239,19 @@ int main(){
     {Fixture f;f.patient.hp=5000;env::rezKnown=true;env::rezReady=false;f.ai.context.resurrection.value=ObjectGuid(3);
      check(TickNonCombatRecovery(&f.ai)&&env::healCalls==1&&env::actions.empty(),"unready resurrection does not starve living patients");}
     for(auto result:{ai::dpsfsm::TickResult::Decline,ai::dpsfsm::TickResult::Hold}){
-        Fixture f;f.patient.hp=5000;f.healer.mana=0;env::manaRecovery=true;env::healResult=result;
+        Fixture f;f.patient.hp=5000;f.healer.mana=0;env::healResult=result;
         check(TickNonCombatRecovery(&f.ai)&&env::healCalls==1&&env::actions==std::vector<std::string>{"drink"},
               "unaffordable or held healing does not starve zero-mana recovery");
         check(!f.memory()->insideFsm,"failed treatment restores recovery FSM scope");
     }
-    {Fixture f;f.patient.hp=5000;f.healer.mana=0;env::manaRecovery=true;env::mode=DecisionMode::Legacy;
+    {Fixture f;f.patient.hp=5000;f.healer.mana=0;env::mode=DecisionMode::Legacy;
      check(TickNonCombatRecovery(&f.ai)&&!env::healCalls&&env::actions==std::vector<std::string>{"drink"},
            "non-FSM mode preserves recovery without borrowing HealCore");}
-    {Fixture f;f.patient.hp=5000;f.healer.mana=0;env::manaRecovery=true;f.memory()->lastDecisionMs=950;
+    {Fixture f;f.patient.hp=5000;f.healer.mana=0;f.memory()->lastDecisionMs=950;
      check(TickNonCombatRecovery(&f.ai)&&!env::healCalls&&env::actions==std::vector<std::string>{"drink"},
            "throttled treatment still permits mana recovery");}
     for(int nativeSignal:{0,1}){
-        Fixture f;f.patient.hp=5000;f.healer.mana=0;env::manaRecovery=true;
+        Fixture f;f.patient.hp=5000;f.healer.mana=0;
         env::healResult=ai::dpsfsm::TickResult::Hold;env::healMarksCast=false;
         env::healSetsIssued=nativeSignal==0;env::healStartsCasting=nativeSignal==1;
         check(TickNonCombatRecovery(&f.ai)&&env::healCalls==1&&env::actions.empty(),
@@ -246,7 +260,7 @@ int main(){
     {Fixture f;f.patient.hp=5000;f.memory()->spec=Spec::Unknown;
      check(TickNonCombatRecovery(&f.ai)&&env::specDetections==1&&f.memory()->spec==Spec::Restoration,
            "first out-of-combat treatment detects missing specialization");}
-    {Fixture f;f.patient.hp=5000;f.patient.distance=35.01f;f.healer.mana=4000;env::manaRecovery=true;
+    {Fixture f;f.patient.hp=5000;f.patient.distance=35.01f;f.healer.mana=4000;
      check(!HealAnyPatientHurt(&f.ai,f.memory(),&f.healer),"out-of-range injury excluded");
      check(TickNonCombatRecovery(&f.ai),"unreachable ally does not starve drinking");
      f.patient.distance=35;check(HealAnyPatientHurt(&f.ai,f.memory(),&f.healer),"working range boundary accepted");

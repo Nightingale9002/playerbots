@@ -595,7 +595,7 @@ namespace ai
             //   （移动/站起/受击）被打断。
             if (ai->HasCheat(BotCheatMask::item))
             {
-                if (bot->IsNonMeleeSpellCasted(true))
+                if (bot->IsNonMeleeSpellCasted(true) || refreshment::Drinking(bot))
                     return false;
 
                 bot->GetMotionMaster()->Clear(false);
@@ -708,7 +708,7 @@ namespace ai
                 bot->RemoveSpellCooldown(*pSpellInfo);
 
                 // Eat and drink at the same time
-                if (AI_VALUE(bool, "should drink") && !bot->HasAura(refreshment::DrinkAura))
+                if (AI_VALUE(bool, "should drink") && !refreshment::Drinking(bot))
                 {
                     const SpellEntry* pSpellInfo2 = sServerFacade.LookupSpellInfo(refreshment::DrinkAura);
                     if (pSpellInfo2)

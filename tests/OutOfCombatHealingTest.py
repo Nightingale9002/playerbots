@@ -41,6 +41,7 @@ def run_fixture(source, out):
         '    bool PartyInCombat(Player* bot, bool includeVictim)\n',
         '    static bool HealAnyPatientHurt(PlayerbotAI* ai, BotMem* m, Player* bot)\n',
         '    bool IsNonCombatRecovery(PlayerbotAI* ai)\n',
+        '    static bool ManaNeedsRecovery(Player* bot, BotMem* m)\n',
         '    bool NeedsNonCombatRecovery(PlayerbotAI* ai)\n',
         '    static bool HealNeedsDispatch(PlayerbotAI* ai, BotMem* m, Player* bot)\n',
         '    static bool DispatchHealFsm(PlayerbotAI* ai, BotMem* m, Player* bot)\n',
