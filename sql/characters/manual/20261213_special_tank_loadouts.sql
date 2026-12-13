@@ -15,28 +15,6 @@ CREATE TABLE IF NOT EXISTS ai_playerbot_special_tank_gear (
   PRIMARY KEY (phase, class, role, slot)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- phase 0, class 8, mage_tank | resistance 0, crit reduction 0.000%, stamina 582, spell hit 150
-INSERT IGNORE INTO ai_playerbot_special_tank_gear (phase,class,role,slot,item_entry,item_name,permanent_enchant,gem_enchant_1,gem_enchant_2,gem_enchant_3) VALUES
-(0,8,'mage_tank',0,27781,'Demonfang Ritual Helm',3002,0,0,0),
-(0,8,'mage_tank',1,34680,'Shattered Sun Pendant of Resolve',0,0,0,0),
-(0,8,'mage_tank',2,28726,'Mantle of the Mind Flayer',2978,0,0,0),
-(0,8,'mage_tank',3,0,'',0,0,0,0),
-(0,8,'mage_tank',4,21855,'Netherweave Tunic',2661,0,0,0),
-(0,8,'mage_tank',5,27795,'Sash of Serpentra',0,0,0,0),
-(0,8,'mage_tank',6,27948,'Trousers of Oblivion',2747,0,0,0),
-(0,8,'mage_tank',7,27821,'Extravagant Boots of Malice',2649,0,0,0),
-(0,8,'mage_tank',8,21849,'Netherweave Bracers',2649,0,0,0),
-(0,8,'mage_tank',9,27537,'Gloves of Oblivion',2937,0,0,0),
-(0,8,'mage_tank',10,28555,'Seal of the Exorcist',0,0,0,0),
-(0,8,'mage_tank',11,29172,'Ashyen''s Gift',0,0,0,0),
-(0,8,'mage_tank',12,34473,'Commendation of Kael''thas',0,0,0,0),
-(0,8,'mage_tank',13,31859,'Darkmoon Card: Madness',0,0,0,0),
-(0,8,'mage_tank',14,27981,'Sethekk Oracle Cloak',2664,0,0,0),
-(0,8,'mage_tank',15,28633,'Staff of Infinite Mysteries',2669,0,0,0),
-(0,8,'mage_tank',16,0,'',0,0,0,0),
-(0,8,'mage_tank',17,27890,'Wand of the Netherwing',0,0,0,0),
-(0,8,'mage_tank',18,0,'',0,0,0,0);
-
 -- phase 2, class 8, mage_tank | resistance 0, crit reduction 1.395%, stamina 727, spell hit 165
 INSERT IGNORE INTO ai_playerbot_special_tank_gear (phase,class,role,slot,item_entry,item_name,permanent_enchant,gem_enchant_1,gem_enchant_2,gem_enchant_3) VALUES
 (2,8,'mage_tank',0,27781,'Demonfang Ritual Helm',3002,0,0,0),
