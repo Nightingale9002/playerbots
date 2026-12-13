@@ -172,8 +172,11 @@ bool MoveToPartySlotAction::Execute(Event& event)
         bool const movementOnly = akilzon::GauntletAdvanceSlot(bot, advance)
             && std::abs(slot.x - advance.x) < 0.01f && std::abs(slot.y - advance.y) < 0.01f
             && std::abs(slot.z - advance.z) < 0.01f;
+        bool const rallying = akilzon::GauntletWantsMount(bot);
+        bool const rallyingOnFoot = rallying && !bot->IsMounted();
         partypos::MechanicInterruptFn mayCast = partypos::MechanicInterruptProvider();
-        bool const interruptCast = storm || (mayCast && mayCast(bot)) || encounterposition::SlotMayInterruptCast(ai);
+        bool const interruptCast = storm || (!rallyingOnFoot
+            && ((mayCast && mayCast(bot)) || encounterposition::SlotMayInterruptCast(ai)));
         if (!interruptCast && bot->IsNonMeleeSpellCasted(false, false, true)) return false;
         ai::shareddamage::Choice shared;
         float const tolerance = storm ? AkilzonStormArrival : ai::shareddamage::GetChoice(bot, shared)
@@ -187,8 +190,7 @@ bool MoveToPartySlotAction::Execute(Event& event)
             trace("controlled");
             return false;
         }
-        bool const mountedRide = akilzon::GauntletWantsMount(bot);
-        if (movementOnly && !mountedRide)
+        if (movementOnly && !rallying)
         {
             // Reuse manual pullback: an admitted short path, native facing
             // while carrying melee enemies, and no consumption of the cast tick.
@@ -202,23 +204,24 @@ bool MoveToPartySlotAction::Execute(Event& event)
             pullback::MoveFacingEnemy(bot, path, bot->GetVictim(), true, Movement::PathOrigin::Navmesh, false);
             return false;
         }
-        if (mountedRide || akilzon::GauntletRangedPosition(bot))
+        if (rallying || akilzon::GauntletRangedPosition(bot))
         {
             auto const enemies = akilzon::GauntletEnemies(bot);
             bool const pursued = std::any_of(enemies.begin(), enemies.end(),
                 [&](Unit* enemy) { return enemy->GetVictim() == bot; });
-            if (mountedRide || !pursued)
+            if (rallying || !pursued)
             {
                 std::vector<pullback::Point> checked;
                 if (!akilzon::GauntletRouteAllowed(bot, slot, &checked)) return false;
                 G3D::Vector3 const destination(slot.x, slot.y, slot.z);
                 if (!bot->movespline->Finalized()
-                    && (bot->movespline->FinalDestination() - destination).squaredLength() <= tolerance * tolerance) return true;
+                    && (bot->movespline->FinalDestination() - destination).squaredLength() <= tolerance * tolerance)
+                    return !rallyingOnFoot;
                 Movement::PointsArray path;
                 for (auto const& point : checked) path.emplace_back(point.x, point.y, point.z);
                 bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
                 if (!bot->movespline->Finalized() && interruptCast) encounterposition::InterruptSlotCast(ai, bot);
-                return !bot->movespline->Finalized();
+                return !rallyingOnFoot && !bot->movespline->Finalized();
             }
         }
         G3D::Vector3 const destination(slot.x,slot.y,slot.z);

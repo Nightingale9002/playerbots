@@ -10,14 +10,19 @@ from IllhoofAoeTest import extract
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--output-dir',type=Path,required=True)
+    p.add_argument('--negative',choices=['skip-los-rescore'])
     a=p.parse_args();a.output_dir.mkdir(parents=True,exist_ok=True)
     module=Path(__file__).resolve().parents[1]
     path=module/'playerbot/strategy/DpsFsm.cpp';source=path.read_text()
     markers=['    static bool TryEncounterAddFocus(', '    static bool JanalaiHatcherDuty(',
              '    static bool TryJanalaiHatcherControl(', '    bool TickEncounterAddPriority(']
-    code='\n\n'.join(extract(source,m) for m in markers)
-    tactics=(module/'playerbot/JanalaiTactics.h').read_text()
-    shared='\n'.join(extract(tactics,m) for m in ['    inline bool IsHatcher(', '    inline bool IsPackCaster('])
+    code='\n\n'.join(extract(source,m) for m in ['    static void InterruptForRetarget(', *markers])
+    if a.negative=='skip-los-rescore':
+        old='if (rescoreAdds || dragonhawks || !oldReachable)'
+        assert code.count(old)==1, 'expected exactly one Janalai rescore gate'
+        code=code.replace(old,'if (rescoreAdds || !oldReachable)')
+    tactics=(module/'playerbot/encounters/janalai/janalai.cpp').read_text()
+    shared='\n'.join(extract(tactics,m) for m in ['bool IsHatcher(Unit const* unit)', 'bool IsPackCaster(Player const* bot)'])
     generated=Path(__file__).with_suffix('.in.cpp').read_text().replace('// @SHARED@',shared).replace('// @PRODUCTION@',code)
     cpp=a.output_dir/'actual.cpp';cpp.write_text(generated)
     binary=a.output_dir/'JanalaiHatcherPriorityTest'
@@ -39,7 +44,8 @@ def main():
         'native_control_admission_retained':'CastChecked(ai, m, s, name, target, nullptr, true)' in extract(source,markers[2]),
     }
     receipt={'returncode':run.returncode,'result':run.stdout.strip(),'integration_checks':checks,
-             'source_sha256':hashlib.sha256(source.encode()).hexdigest(),'source_unchanged':source==path.read_text()}
+             'source_sha256':hashlib.sha256(source.encode()).hexdigest(),'source_unchanged':source==path.read_text(),
+             'negative':a.negative}
     (a.output_dir/'results.json').write_text(json.dumps(receipt,indent=2));print(json.dumps(receipt))
     if run.stderr:print(run.stderr)
     return run.returncode or (0 if all(checks.values()) and receipt['source_unchanged'] else 1)

@@ -62,6 +62,7 @@ struct SpellMgr
     std::map<uint32, uint32> roots;
     uint32 GetFirstSpellInChain(uint32 id) const
     { auto const it = roots.find(id); return it == roots.end() ? id : it->second; }
+    uint32 GetNextSpellInChain(uint32 id) const { return id == 26573 ? 27173 : 0; }
 } sSpellMgr;
 namespace WorldTimer { uint32 getMSTime() { return 10000; } uint32 getMSTimeDiff(uint32 a,uint32 b) { return b-a; } }
 enum class MovementOwner { Mechanic };
@@ -208,7 +209,9 @@ struct Creature : Unit
 struct DynamicObject : Unit
 {
     float radius = 8;
+    uint32 duration = 8000;
     float GetRadius() const { return radius; }
+    uint32 GetDuration() const { return duration; }
     float GetDistance(Unit const* other, bool, int) const
     { return (x-other->x)*(x-other->x)+(y-other->y)*(y-other->y)+(z-other->z)*(z-other->z); }
 };
@@ -222,7 +225,8 @@ struct GroupReference
 struct Group
 {
     uint32 id = 0;
-    ObjectGuid leaderGuid, skull;
+    ObjectGuid leaderGuid, mainTankGuid, skull;
+    ObjectGuid GetMainTankGuid() const { return mainTankGuid; }
     ObjectGuid GetTargetIcon(int) { return skull; }
     ObjectGuid const& GetLeaderGuid() const { return leaderGuid; }
     std::array<GroupReference, 4> refs;
@@ -251,6 +255,12 @@ struct Player : Unit
     Group* group = nullptr;
     PlayerbotAI ai;
     Pet* pet = nullptr;
+    std::map<uint32, DynamicObject*> dynamicObjects;
+    DynamicObject* GetDynObject(uint32 rank)
+    {
+        auto const found = dynamicObjects.find(rank);
+        return found == dynamicObjects.end() ? nullptr : found->second;
+    }
     Spline spline;
     Spline* movespline = &spline;
     MotionMaster motion;
@@ -369,8 +379,7 @@ namespace akilzon
     bool GauntletSpawnDead(Player*,uint32);
     bool GauntletFinished(Player*);
     inline std::set<Unit*> GauntletEnemies(Player* bot);
-    DynamicObject* testGround = nullptr;
-    inline DynamicObject* GauntletConsecration(Player*, Player* = nullptr) { return testGround; }
+    DynamicObject* GauntletConsecration(Player*, Player* = nullptr);
     inline bool GauntletTankAdvance(Player*);
     bool GauntletWantsMount(Player*);
     inline bool GauntletRangedPosition(Player*);
@@ -573,7 +582,7 @@ struct World
     DynamicObject ground;
     World()
     {
-        akilzon::testGround = nullptr; partypos::patrols.clear(); partypos::patrolQueries = 0;
+        partypos::patrols.clear(); partypos::patrolQueries = 0;
         partypos::terrainSafe = partypos::lineOfSight = partypos::hazardSafe = true;
         partypos::terrainAt = {}; partypos::losAt = {}; partypos::usableRange = 30.0f;
         pullback::checkedRoute.clear(); pullback::emptyPath = false; pullback::navFlags = PATHFIND_NORMAL;
@@ -610,7 +619,6 @@ struct World
         // These cases start after the mounted arrival. RideLifecycle below
         // resets this shared state and tests the actual event-to-camp transition.
         auto& progress = akilzon::GauntletMemory(&collector);
-        progress.rideStarted = true;
         for (Player* member : members) progress.rideArrived.insert(member->guid);
         Setup(tempest, akilzon::GauntletTempest, NPC_TEMPEST);
         sObjectMgr.data[tempest.guid] = {568, 50, 0, 0};
@@ -624,8 +632,8 @@ struct World
     void ThirdDead() { FirstTwoDead(); walkers[2].alive = protectors[2].alive = false; }
     void DeliverFourth()
     {
-        ground.map = &map; ground.x = collector.x;
-        akilzon::testGround = &ground;
+        ground.map = &map; ground.x = collector.x; ground.y = collector.y; ground.z = collector.z;
+        collector.dynamicObjects[27173] = &ground;
         for (Creature* enemy : {&walkers[3], &protectors[3]})
         {
             enemy->x = collector.x; enemy->combat = true; enemy->victim = &collector;
@@ -650,16 +658,10 @@ static void RideLifecycle()
     w.map.instance.phase=NOT_STARTED;
     Expect(GauntletRideOf(&w.collector)==GauntletRide::None,"no ride before native event trigger");
     w.map.instance.phase=IN_PROGRESS;GauntletBeginFrame(&w.collector);
-    Expect(GauntletRideOf(&w.collector)==GauntletRide::Mounting,"native event requests mounting");
-    Expect(w.Slot(&w.collector,225,1400,42),"carrier waits at trigger point before all mounted");
-    w.collector.mounted=w.puller.mounted=w.ranged.mounted=true;
-    Expect(GauntletRideOf(&w.collector)==GauntletRide::Mounting,"one unmounted healer prevents dispatch");
-    w.healer.mounted=true;w.healer.y=1420;
-    Expect(GauntletRideOf(&w.collector)==GauntletRide::Mounting,"mounted laggard must gather before dispatch");
-    w.healer.y=1400;w.healer.teleport=true;
-    Expect(GauntletRideOf(&w.collector)==GauntletRide::Mounting,"teleporting member is not ready");
-    w.healer.teleport=false;
-    Expect(GauntletRideOf(&w.collector)==GauntletRide::Riding,"all mounted and gathered dispatch ride");
+    Expect(GauntletWantsMount(&w.collector),"native event requests mounting");
+    w.collector.mounted=true;
+    w.healer.y=1600;
+    Expect(GauntletRideOf(&w.collector)==GauntletRide::Riding,"carrier starts without waiting for an unmounted laggard");
     GauntletBeginFrame(&w.collector);w.map.creatureReads=0;
     for(unsigned i=0;i<2000;++i) GauntletWantsMount(&w.collector);
     Expect(w.map.creatureReads<=5,"2000 same-frame ride admissions reuse opening spawn snapshot");
@@ -673,10 +675,7 @@ static void RideLifecycle()
     w.walkers[1].cc=true;
     Expect(!pullback::AdmittedEncounterApproach(&w.healer,&w.walkers[1]),"controlled scheduled pack is not admitted");
     w.walkers[1].cc=false;
-    w.healer.y=1420;
-    Expect(w.Slot(&w.collector,225,1400,42),"carrier waits when rider drops behind");
-    w.healer.y=1400;w.collector.combat=true;
-    Expect(GauntletRideOf(&w.collector)==GauntletRide::Riding,"entering combat does not cancel mounted route");
+    Expect(w.Slot(&w.collector,219,1382,44.62169f),"carrier route is independent of lagging riders");
     partypos::Slot rideSlot;
     Expect(GauntletRideSlot(&w.collector,rideSlot),"mounted carrier has a route goal");
     unsigned const oldFacing=pullback::facingCalls;
@@ -687,8 +686,18 @@ static void RideLifecycle()
     Expect(!ExecuteMechanic(&w.collector,&w.collector.ai,rideSlot)
         && w.collector.motion.pathMoves==1,"mounted ride cannot bypass failed navigation");
     pullback::navFlags=PATHFIND_NORMAL;
-    w.collector.mounted=false;
-    Expect(GauntletRideOf(&w.collector)==GauntletRide::Riding,"forced dismount does not reset dispatch latch");
+    w.collector.combat=true;w.collector.mounted=false;w.walkers[0].engaged=true;
+    Expect(GauntletRideSlot(&w.collector,rideSlot),"unmounted carrier keeps its route goal");
+    Expect(!ExecuteMechanic(&w.collector,&w.collector.ai,rideSlot) && w.collector.motion.pathMoves==2,
+        "on-foot carrier advances while allowing its normal combat decision");
+    w.collector.movespline->finalized=true;w.collector.casting=true;
+    Expect(!ExecuteMechanic(&w.collector,&w.collector.ai,rideSlot) && w.collector.motion.pathMoves==2,
+        "on-foot rally movement lets the active cast finish");
+    w.collector.casting=false;
+    w.healer.combat=true;
+    Expect(!GauntletDamageHeld(&w.healer,&w.walkers[0]) && GauntletDamageHeld(&w.healer,&w.walkers[1]),
+        "unmounted combat bot may help with already engaged enemies");
+    Expect(!GauntletBurstTarget(&w.healer,&w.walkers[0]),"on-foot defense retains ordinary threat checks");
     w.collector.x=CampX+1.01f;w.collector.y=CampY;w.collector.z=CampZ;
     Expect(GauntletRideOf(&w.collector)==GauntletRide::Riding,"outside public tolerance is still travelling");
     w.collector.x=CampX;
@@ -696,18 +705,59 @@ static void RideLifecycle()
     Expect(GauntletCampOpening(&w.collector),"camp arrival requires first Consecration");
     Expect(!GauntletCampOpening(&w.puller),"bear never owns paladin camp opener");
     Expect(!GauntletWantsMount(&w.collector),"camp arrival cannot remount");
+    Expect(!GauntletTravelHeld(&w.collector),"arrival releases this bot without waiting for the roster");
     GauntletCampConsecrated(&w.collector);
     Expect(!GauntletCampOpening(&w.collector),"successful native cast acknowledges opener once");
-    Expect(GauntletTravelHeld(&w.collector),"paladin's Consecration does not release a travelling raid");
-    for(Player* m:members){m->x=CampX;m->y=CampY;m->z=CampZ;GauntletRideOf(m);}
-    Expect(!GauntletTravelHeld(&w.collector),"all arrivals and successful camp opener release actions");
+    w.healer.x=CampX;w.healer.y=CampY;w.healer.z=CampZ;
+    Expect(GauntletRideOf(&w.healer)==GauntletRide::Arrived && !GauntletTravelHeld(&w.healer),
+        "healer begins ordinary combat as soon as it reaches camp");
     p.campConsecrated=false;
-    Expect(GauntletTravelHeld(&w.ranged),"arrived raid cannot cast before camp Consecration");
+    Expect(!GauntletTravelHeld(&w.healer),"camp Consecration does not hold other bots at the rally point");
     p.campConsecrated=true;
     w.collector.x+=5;
     Expect(GauntletRideOf(&w.collector)==GauntletRide::Arrived,"rescue excursion cannot restart mounting");
+
+    World humanCarrier;
+    auto& humanProgress=GauntletMemory(&humanCarrier.collector);humanProgress={};
+    humanCarrier.map.instance.phase=IN_PROGRESS;
+    humanCarrier.ranged.botControlled=false;
+    humanCarrier.ranged.classId=CLASS_PALADIN;
+    humanCarrier.ranged.tank=true;
+    humanCarrier.group.mainTankGuid=humanCarrier.ranged.GetObjectGuid();
+    humanCarrier.ranged.x=225;humanCarrier.ranged.y=1400;humanCarrier.ranged.z=42;
+    humanCarrier.collector.x=225;humanCarrier.collector.y=1400;humanCarrier.collector.z=42;
+    humanCarrier.outsider.world=false;
+    Expect(GauntletTank(&humanCarrier.collector)==&humanCarrier.ranged,"human protection paladin leads the ride and collects the pack");
+    Expect(GauntletRideOf(&humanCarrier.collector)==GauntletRide::Riding,"ride starts without the human leader or mount status");
+    partypos::Slot humanSlot;
+    Expect(GauntletRideSlot(&humanCarrier.collector,humanSlot)
+        && humanSlot.x==humanCarrier.ranged.x && humanSlot.y==humanCarrier.ranged.y+2.0f,
+        "bot follows the human carrier's live position");
+    humanCarrier.ranged.x=CampX;humanCarrier.ranged.y=CampY;humanCarrier.ranged.z=CampZ;
+    GauntletBeginFrame(&humanCarrier.collector);
+    Expect(GauntletRideOf(&humanCarrier.collector)==GauntletRide::Riding,"carrier reaching the rally is observed");
+    humanCarrier.ranged.y=1300;
+    humanCarrier.collector.x=219;humanCarrier.collector.y=1382;humanCarrier.collector.z=44.62169f;
+    Expect(GauntletRideSlot(&humanCarrier.collector,humanSlot)
+        && humanSlot.x==CampX && humanSlot.y==CampY,
+        "bots converge on camp after the human carrier passes it");
+    humanCarrier.collector.x=CampX;humanCarrier.collector.y=CampY;humanCarrier.collector.z=CampZ;
+    humanCarrier.walkers[0].engaged=true;
+    humanCarrier.healer.x=CampX;humanCarrier.healer.y=CampY;humanCarrier.healer.z=CampZ;
+    humanCarrier.healer.classId=CLASS_MAGE;
+    Expect(!GauntletTravelHeld(&humanCarrier.healer) && !GauntletDamageHeld(&humanCarrier.healer,&humanCarrier.walkers[0]),
+        "bot at camp can attack a held pack during the human carrier's rescue excursion");
+    Expect(GauntletAoeTargetAllowed(&humanCarrier.healer,&humanCarrier.walkers[0])
+        && !GauntletAoeTargetAllowed(&humanCarrier.healer,&humanCarrier.walkers[1]),
+        "without Consecration a caster may use the normal damage gate on the engaged pack");
+    humanCarrier.ranged.y=CampY;
+    humanCarrier.ground.map=&humanCarrier.map;
+    humanCarrier.ground.x=CampX;humanCarrier.ground.y=CampY;humanCarrier.ground.z=CampZ;
+    humanCarrier.ranged.dynamicObjects[27173]=&humanCarrier.ground;
+    Expect(GauntletConsecration(&humanCarrier.healer)==&humanCarrier.ground,
+        "recognize the actual Consecration from a human tank");
     w.map.instance.phase=NOT_STARTED;GauntletBeginFrame(&w.collector);
-    Expect(GauntletRideOf(&w.collector)==GauntletRide::None&&!p.rideStarted&&p.rideArrived.empty(),"evade clears ride generation");
+    Expect(GauntletRideOf(&w.collector)==GauntletRide::None&&!p.carrierReachedCamp&&p.rideArrived.empty(),"evade clears ride generation");
     Expect(!GauntletTravelHeld(&w.collector),"inactive event releases ordinary actions");
 }
 static void CampAndDuties()
@@ -715,7 +765,7 @@ static void CampAndDuties()
     using namespace akilzon;
     World w;
     Expect(GauntletStage(&w.collector)==1 && GauntletTankAdvance(&w.collector), "walk begins with both full packs alive");
-    Expect(GauntletDamageHeld(&w.ranged,&w.walkers[0]),"damage waits until both opening packs reach camp");
+    Expect(!GauntletTravelHeld(&w.ranged),"an arrived bot can start the normal rotation before both opening packs are pulled");
     Expect(!GauntletDamageHeld(&w.collector,&w.walkers[0]),"tank threat remains available during carry");
     Expect(!GauntletPermitsPull(&w.collector,&w.walkers[2]),"third remains closed during opening carry");
     Expect(GauntletPermitsApproach(&w.collector,&w.walkers[1]),"opening carrier route may cross both scheduled idle packs");
@@ -740,9 +790,9 @@ static void CampAndDuties()
     w.ranged.victim=&w.walkers[0];
     Expect(GauntletAssignedTank(&w.collector,&w.walkers[0])==&w.puller,"bear receives currently focused walker");
     w.collector.x=225;w.collector.y=1390;w.collector.z=43;
-    Expect(GauntletDamageHeld(&w.ranged,&w.walkers[0]),"damage does not stop on the opening travel leg");
+    Expect(!GauntletDamageHeld(&w.ranged,&w.walkers[0]),"an arrived bot remains free to fight when the tank leaves to rescue");
     Expect(w.Slot(&w.puller,CampX,CampY,CampZ),"arrived bear keeps camp while paladin rescues");
-    partypos::Slot follow;Expect(GauntletSlot(&w.healer,follow)&&follow.y==1392,"pre-camp healer still follows live carrier");
+    partypos::Slot follow;Expect(GauntletSlot(&w.healer,follow)&&follow.y<1352,"an arrived healer uses the ordinary side camp slot");
     w.collector.x=CampX;w.collector.y=CampY;w.collector.z=CampZ;
     w.FirstTwoDead();w.protectors[1].alive=true;GauntletBeginFrame(&w.collector);
     Expect(GauntletStage(&w.collector)==1,"living protector blocks release");w.protectors[1].alive=false;
@@ -750,6 +800,7 @@ static void CampAndDuties()
     w.collector.attackers.insert(&add);GauntletBeginFrame(&w.collector);
     Expect(!GauntletDamageHeld(&w.ranged,&add),"engaged reinforcements are never held by opening carry gate");
     Expect(GauntletStage(&w.collector)==3,"engaged reinforcement blocks third pull");add.alive=false;GauntletBeginFrame(&w.collector);
+    w.ranged.botControlled=false;w.ranged.x=500;
     Expect(GauntletStage(&w.collector)==4,"full cleanup releases third alone");
     Expect(GauntletPermitsPull(&w.puller,&w.walkers[2])&&!GauntletPermitsPull(&w.collector,&w.walkers[2]),"bear alone opens third");
     Expect(!GauntletPermitsPull(&w.collector,&w.walkers[3])&&!GauntletPermitsPull(&w.puller,&w.tempest),"fourth and Tempest wait for third death");
@@ -757,11 +808,13 @@ static void CampAndDuties()
     Expect(w.Slot(&w.puller,CampX,CampY,CampZ),"bear brings third back to camp");
     w.ThirdDead();GauntletBeginFrame(&w.collector);
     Expect(GauntletStage(&w.collector)==5,"third dead releases joint staging");
-    w.collector.x=264;w.collector.y=1355;w.collector.z=50.87458f;
     w.puller.x=273;w.puller.y=1351;w.puller.z=49.405f;
     w.healer.x=w.ranged.x=LateRaidX;w.healer.y=w.ranged.y=LateRaidY;
-    GauntletBeginFrame(&w.collector);
-    Expect(GauntletStage(&w.collector)==6,"both tanks and raid staged before joint dispatch");
+    GauntletBeginFrame(&w.puller);
+    Expect(GauntletStage(&w.puller)==5,"bot tanks stage before joint dispatch");
+    w.collector.botControlled=false;
+    GauntletBeginFrame(&w.puller);
+    Expect(GauntletStage(&w.puller)==6,"a human tank outside the fixed slot does not delay bot dispatch");
     Expect(GauntletPermitsPull(&w.collector,&w.walkers[3])&&GauntletPermitsPull(&w.puller,&w.tempest),"fourth and Tempest open in same dispatch");
     Expect(!GauntletPermitsPull(&w.puller,&w.walkers[3])&&!GauntletPermitsPull(&w.collector,&w.tempest),"final openers cannot swap roles");
     Expect(GauntletPermitsApproach(&w.puller,&w.walkers[3]),"bear may approach Tempest through its natively linked fourth pack");

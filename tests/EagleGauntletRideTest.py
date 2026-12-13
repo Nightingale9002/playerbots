@@ -49,7 +49,7 @@ elif args.negative == 'skip-camp-cast':
     ride = ride.replace('if (PalConsecrate(ai, m, opening)) return true;',
                         'if (false && PalConsecrate(ai, m, opening)) return true;')
 elif args.negative == 'cast-enroute':
-    pal = pal.replace(' || akilzon::GauntletWantsMount(s.bot)', '')
+    pal = pal.replace('\n            || (s.bot->IsMounted() && akilzon::GauntletWantsMount(s.bot))', '')
 elif args.negative == 'skip-travel-stop':
     update_start = update_start.replace('if (TickGauntletTravel(ai))', 'if (false && TickGauntletTravel(ai))')
 elif args.negative == 'cancel-mount':
@@ -90,7 +90,8 @@ struct BotMem {bool insideFsm=false,positionSlotAttempted=false,positionSlotOwne
 struct Snapshot {Player* bot=nullptr;Unit* target=nullptr;bool casting=false;float power=100;};
 bool nativeCast=true,nearby=true,safe=true,cover=false,aura=false,cone=false;
 bool pending=true; unsigned checks=0,mounts=0,unmounts=0,moves=0,instants=0,casts=0;
-bool held=true;unsigned suspended=0,urgentMoves=0,otherActions=0;
+bool mountAvailable=true;unsigned suspended=0,urgentMoves=0,otherActions=0;
+bool partyCombat=false;
 BotMem memory;BotMem* Mem(unsigned){return &memory;}
 std::vector<std::string> trace;
 struct PlayerbotAI {
@@ -98,15 +99,15 @@ struct PlayerbotAI {
  Player* GetBot(){return bot;}void ResetAIInternalUpdateDelay(){}
  static bool IsTank(Player* p){return p->tank;}
  void Unmount(){++unmounts;bot->mounted=false;trace.push_back("unmount");}
- bool DoSpecificAction(char const*,Event,bool){++mounts;return true;}
+ bool DoSpecificAction(char const*,Event,bool){++mounts;return mountAvailable;}
 };
 namespace akilzon {
- enum class GauntletRide {None,Mounting,Riding,Arrived};
+ enum class GauntletRide {None,Riding,Arrived};
  GauntletRide phase=GauntletRide::None;
  GauntletRide GauntletRideOf(Player*){return phase;}
- bool GauntletWantsMount(Player*){return phase==GauntletRide::Mounting||phase==GauntletRide::Riding;}
+ bool GauntletWantsMount(Player*){return phase==GauntletRide::Riding;}
  bool GauntletActive(Player*){return phase!=GauntletRide::None;}
- bool GauntletTravelHeld(Player*){return held&&phase!=GauntletRide::None;}
+ bool GauntletTravelHeld(Player* p){return phase==GauntletRide::Riding||(phase==GauntletRide::Arrived&&p->mounted);}
  bool GauntletCampOpening(Player* p){return p->tank&&phase==GauntletRide::Arrived&&pending;}
  void GauntletCampConsecrated(Player*){pending=false;}
 }
@@ -116,6 +117,7 @@ namespace partypos {
  bool TrackedConeEnemy(Player*){return cone;}
 }
 namespace aurahazard {bool Active(Player*){return aura;}}
+namespace ai::encounterposition::mechanics {void EnsureProviders(){}}
 namespace nightbane {bool CollectorRecoveryBoss(Player*){return false;}}
 namespace janalai {
  bool CollectingHatchlings(Player*){return false;}
@@ -130,6 +132,7 @@ struct MoveToPartySlotAction {
 void BuildSnapshot(PlayerbotAI* ai,BotMem*,Snapshot& s){s.bot=ai->bot;s.casting=ai->bot->casting;}
 bool TickTankMovingInstants(PlayerbotAI*,BotMem*,Player*){++instants;return false;}
 bool SuspendOffense(Player*){++suspended;return true;}
+bool PartyInCombat(Player* player,bool){return player->IsInCombat()||partyCombat;}
 bool TickUrgentPosition(PlayerbotAI*){++urgentMoves;return true;}
 void BeginFrame(PlayerbotAI*){memory={};}
 bool JanalaiAoeReady(Player*){return true;}
@@ -153,29 +156,38 @@ struct MountAction {
  // INSERT_MOUNT
  return false;}
 };
-void Reset(BotMem& m){m={};mounts=unmounts=moves=instants=casts=0;trace.clear();safe=true;cover=aura=cone=false;nativeCast=nearby=pending=true;}
-void Expect(bool value){++checks;assert(value);}
+void Reset(BotMem& m){m={};mounts=unmounts=moves=instants=casts=0;trace.clear();safe=true;cover=aura=cone=partyCombat=false;nativeCast=nearby=pending=true;}
+void Expect(bool value){++checks;if(!value)std::cerr<<"failed check "<<checks<<std::endl;assert(value);}
 int main(){
  Player p;PlayerbotAI ai(&p);BotMem m;
  using akilzon::GauntletRide;
  akilzon::phase=GauntletRide::None;
  Expect(!TickGauntletRide(&ai,&m,&p)&&!mounts&&!moves&&!casts);
- akilzon::phase=GauntletRide::Mounting;
+ akilzon::phase=GauntletRide::Riding;
  Expect(TickGauntletRide(&ai,&m,&p)&&mounts==1&&!moves&&!m.insideFsm);
  Reset(m);p.casting=true;
  Expect(TickGauntletRide(&ai,&m,&p)&&!mounts&&!moves);
  p.casting=false;
- Reset(m);akilzon::phase=GauntletRide::Riding;p.mounted=p.combat=true;
- Expect(TickGauntletRide(&ai,&m,&p)&&moves==1&&!casts&&!unmounts&&!mounts&&p.mounted);
- Expect(!m.insideFsm&&m.positionSlotConsumed);
- Expect(TickGauntletRide(&ai,&m,&p)&&moves==1);
- Reset(m);p.mounted=false;
- Expect(TickGauntletRide(&ai,&m,&p)&&!instants&&!mounts&&!casts);
- Reset(m);safe=false;
+ mountAvailable=false;
+ Expect(TickGauntletRide(&ai,&m,&p)&&mounts==1&&moves==1&&!p.mounted);
+ mountAvailable=true;
+ Reset(m);p.mounted=true;
+ Expect(TickGauntletRide(&ai,&m,&p)&&moves==1&&!mounts&&!casts&&!m.insideFsm);
+ Expect(m.positionSlotOwned&&m.positionSlotConsumed);
+ Reset(m);p.combat=true;
+ Expect(!TickGauntletRide(&ai,&m,&p)&&!moves&&!casts&&!unmounts&&!mounts&&p.mounted);
+ Expect(!m.insideFsm&&!m.positionSlotConsumed);
+ Reset(m);p.combat=false;p.mounted=true;partyCombat=true;
+ // The rider itself is out of combat, but a teammate needs the normal rotation.
+ Expect(!TickGauntletTravel(&ai)&&!suspended&&!moves&&unmounts==1&&!p.mounted);
+ Expect(!TickGauntletRide(&ai,&m,&p)&&!mounts&&!moves);
+ Reset(m);p.combat=true;p.mounted=false;
+ Expect(!TickGauntletRide(&ai,&m,&p)&&!instants&&!mounts&&!casts);
+ Reset(m);p.combat=false;p.mounted=true;safe=false;
  Expect(!TickGauntletRide(&ai,&m,&p)&&!moves&&!casts&&!mounts);
  Reset(m);cover=true;
  Expect(!TickGauntletRide(&ai,&m,&p)&&!moves);
- Reset(m);p.mounted=true;akilzon::phase=GauntletRide::Arrived;nearby=false;
+ Reset(m);p.combat=false;p.mounted=true;akilzon::phase=GauntletRide::Arrived;nearby=false;
  Expect(TickGauntletRide(&ai,&m,&p)&&!p.mounted&&!pending&&casts==1&&!moves);
  Expect(trace==std::vector<std::string>({"unmount","consecration"})&&!m.insideFsm);
  Expect(!TickGauntletRide(&ai,&m,&p)&&casts==1);
@@ -183,32 +195,41 @@ int main(){
  Expect(!TickGauntletRide(&ai,&m,&p)&&pending&&casts==1&&!p.mounted);
  Reset(m);p.tank=false;p.mounted=true;
  Expect(!TickGauntletRide(&ai,&m,&p)&&!p.mounted&&!casts);
- Reset(m);p.tank=true;akilzon::phase=GauntletRide::Riding;Snapshot s;s.bot=&p;
+ Reset(m);p.tank=true;p.mounted=true;akilzon::phase=GauntletRide::Riding;Snapshot s;s.bot=&p;
  Expect(!PalConsecrate(&ai,&m,s)&&!casts);
+ p.mounted=false;p.combat=true;
+ Expect(PalConsecrate(&ai,&m,s)&&casts==1);
  MountAction action{&p};p.mounted=true;p.combat=true;
  Expect(!action.Execute()&&p.mounted&&!unmounts&&!mounts);
  p.mounted=false;Expect(!action.Execute()&&!mounts);
  p.combat=false;Expect(action.Execute()&&mounts==1);
  akilzon::phase=GauntletRide::Arrived;p.mounted=true;
  Expect(action.Execute()&&!p.mounted&&unmounts==1);
- Reset(m);akilzon::phase=GauntletRide::Riding;p.combat=true;p.mounted=false;
+ Reset(m);akilzon::phase=GauntletRide::Riding;p.combat=true;p.mounted=true;
  SpellEntry ordinary,mountSpell;mountSpell.EffectApplyAuraName[0]=SPELL_AURA_MOUNTED;
  Spell heal{&ordinary},control{&ordinary},repeat{&ordinary},mountCast{&mountSpell};
  Unit pet;p.pet=&pet;
  p.current[CURRENT_GENERIC_SPELL]=&heal;p.current[CURRENT_CHANNELED_SPELL]=&control;
  p.current[CURRENT_AUTOREPEAT_SPELL]=&repeat;pet.current[CURRENT_GENERIC_SPELL]=&control;
  UpdateTravel(&ai);
- Expect(!otherActions&&suspended==1&&p.interrupted==3&&pet.interrupted==1&&moves==1&&!instants);
- p.current[CURRENT_GENERIC_SPELL]=&mountCast;p.combat=false;unsigned stopped=p.interrupted;
+ Expect(otherActions==1&&!p.mounted&&unmounts==1&&!suspended&&!p.interrupted&&!pet.interrupted&&!moves);
+ p.combat=false;p.mounted=true;partyCombat=true;
  UpdateTravel(&ai);
- Expect(p.current[CURRENT_GENERIC_SPELL]==&mountCast&&p.interrupted==stopped&&!otherActions);
+ Expect(otherActions==2&&!p.mounted&&unmounts==2&&!suspended&&p.current[CURRENT_GENERIC_SPELL]==&heal);
+ Expect(!TickGauntletRide(&ai,&m,&p)&&!mounts&&!moves);
+ partyCombat=false;p.mounted=true;
+ UpdateTravel(&ai);
+ Expect(otherActions==2&&suspended==1&&moves==1&&p.interrupted==3&&pet.interrupted==1);
+ p.current[CURRENT_GENERIC_SPELL]=&mountCast;
+ unsigned const stopped=p.interrupted;
+ UpdateTravel(&ai);
+ Expect(p.current[CURRENT_GENERIC_SPELL]==&mountCast&&p.interrupted==stopped&&otherActions==2);
  p.current[CURRENT_GENERIC_SPELL]=nullptr;safe=false;UpdateTravel(&ai);
- Expect(urgentMoves==1&&!otherActions&&!casts&&!instants);
- safe=true;p.mounted=true;akilzon::phase=GauntletRide::Arrived;nativeCast=false;
- UpdateTravel(&ai);Expect(!otherActions&&pending&&!p.mounted);
- nativeCast=true;UpdateTravel(&ai);Expect(!otherActions&&!pending);
- held=false;UpdateTravel(&ai);Expect(otherActions==1);
- akilzon::phase=GauntletRide::None;held=true;UpdateTravel(&ai);Expect(otherActions==2);
+ Expect(urgentMoves==1&&otherActions==2&&!casts&&!instants);
+ safe=true;p.mounted=true;akilzon::phase=GauntletRide::Arrived;
+ UpdateTravel(&ai);Expect(otherActions==3&&pending&&!casts&&!p.mounted&&unmounts==3);
+ UpdateTravel(&ai);Expect(otherActions==4&&pending&&!casts);
+ akilzon::phase=GauntletRide::None;UpdateTravel(&ai);Expect(otherActions==5);
  std::cout<<checks<<" scheduling/native-boundary checks passed\n";
 }
 '''

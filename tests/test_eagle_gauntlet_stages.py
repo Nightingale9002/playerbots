@@ -80,6 +80,7 @@ def main():
         'bool GauntletPatrolClear(', 'Creature* GauntletFocusedWalker(',
         'Player* GauntletAssignedTank(', 'bool GauntletPermitsPull(', 'bool GauntletPermitsApproach(',
         'bool GauntletAdvanceSlot(', 'Player* GauntletReturnTank(',
+        'DynamicObject* GauntletConsecration(', 'bool GauntletAoeTargetAllowed(',
         'bool GauntletRangedPosition(', 'bool GauntletPositionActive(',
         'bool GauntletRouteAllowed(',
         'bool GauntletCasterSlot(', 'bool GauntletSlot('])

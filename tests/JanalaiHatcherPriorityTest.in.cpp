@@ -2,6 +2,7 @@
 #include <cmath>
 #include <cstdint>
 #include <iostream>
+#include <list>
 #include <map>
 #include <mutex>
 #include <set>
@@ -16,8 +17,9 @@ enum CurrentSpellTypes {CURRENT_AUTOREPEAT_SPELL,CURRENT_GENERIC_SPELL,CURRENT_C
 enum {CHASE_MOTION_TYPE=1,FOLLOW_MOTION_TYPE=2};
 struct ObjectGuid {uint32 id=0;void Clear(){id=0;} explicit operator bool()const{return id!=0;}
  bool operator<(ObjectGuid b)const{return id<b.id;} bool operator==(ObjectGuid b)const{return id==b.id;} bool operator!=(ObjectGuid b)const{return id!=b.id;}};
-struct SpellInfo{bool positive=false;};struct Spell{SpellInfo* m_spellInfo=nullptr;};
+struct SpellInfo{bool positive=false,control=false;};struct Spell{SpellInfo* m_spellInfo=nullptr;};
 bool IsPositiveSpell(SpellInfo* s){return s->positive;}
+bool IsNonDamagingControl(SpellInfo* s){return s->control;}
 struct Group{uint32 GetId(){return 17;}};
 struct Motion{int type=0,clears=0;int GetCurrentMovementGeneratorType(){return type;}void Clear(bool){++clears;type=0;}};
 struct Map;struct Player;
@@ -31,18 +33,18 @@ struct Unit {
  bool IsInCombat(){return true;}Unit*GetVictim(){return victim;}char const*GetName(){return "fixture";}
  bool IsCrowdControlled(){return controlled;}bool HasAuraType(int){return !unslowed;}
  Spell*GetCurrentSpell(CurrentSpellTypes t){return (t==CURRENT_GENERIC_SPELL&&casting)||(t==CURRENT_CHANNELED_SPELL&&channeling)?&spell:nullptr;}
+ void InterruptSpell(CurrentSpellTypes t,bool=true){if(t==CURRENT_GENERIC_SPELL)casting=false;if(t==CURRENT_CHANNELED_SPELL)channeling=false;}
 };
 struct Creature:Unit{};
 struct Store{std::vector<std::pair<uint32,Creature*>>items;template<class T>auto begin(){return items.begin();}template<class T>auto end(){return items.end();}};
 struct Map{Store store;Store&GetObjectsStore(){return store;}Unit*GetUnit(ObjectGuid g){for(auto p:store.items)if(p.first==g.id)return p.second;return nullptr;}};
 struct Player:Unit {
  int cls=CLASS_ROGUE;bool tank=false,heal=false,active=true,los=true,gcd=false,pull=false;float range=30,minimum=8;
- int interrupts=0,attacks=0;Group group;Motion motion;ObjectGuid selection;
+ int attacks=0;Group group;Motion motion;ObjectGuid selection;std::set<Unit const*> blockedLos;
  int getClass()const{return cls;}Group*GetGroup(){return &group;}uint32 GetInstanceId(){return 8086;}
  bool CanAttack(Unit*u){return u&&u->attackable;}bool CanReachWithMeleeAttack(Unit*u){return GetDistance(u)<=5;}
- bool IsWithinLOSInMap(Unit*,bool){return los;}bool IsNonMeleeSpellCasted(bool,bool,bool){return casting||channeling;}
+ bool IsWithinLOSInMap(Unit* u,bool){return los&&!blockedLos.count(u);}bool IsNonMeleeSpellCasted(bool,bool,bool){return casting||channeling;}
  bool HasGCD(void*){return gcd;}Motion*GetMotionMaster(){return &motion;}
- void InterruptSpell(CurrentSpellTypes t,bool=true){++interrupts;if(t==CURRENT_GENERIC_SPELL)casting=false;if(t==CURRENT_CHANNELED_SPELL)channeling=false;}
  bool Attack(Unit*u,bool){++attacks;victim=u;return true;}void AttackStop(){victim=nullptr;}
  void SetSelectionGuid(ObjectGuid g){selection=g;}
 };
@@ -75,8 +77,15 @@ std::vector<Creature*>ArenaCreatures(Player*b)
 bool LooseHatchling(Player*,Unit*u){return u->loose;}bool UnslowedHatchling(Unit*u){return u->unslowed;}
 bool AtPickupPoint(Player*,Unit*u,float){return u->pickup;}bool AllowsTarget(Player*,Unit*u){return u->allowed;}
 }
-namespace encounteradds {struct Match{bool configured=false,urgent=false;Unit*anchor=nullptr;float distance=0;};Match Inspect(Unit*){return {};}Unit*PolicyBoss(Player*){return nullptr;}}
-namespace encountertactics {Unit*ManualFocus(Player*){return nullptr;}}
+namespace encounteradds {struct Match{bool configured=false,urgent=false;Unit*anchor=nullptr;float distance=0;};Match Inspect(Unit*){return {};}Unit*PolicyBoss(Player*){return nullptr;}float SearchRadius(uint32,uint32){return 0;}}
+namespace encountertactics {Unit*ManualFocus(Player*){return nullptr;}bool UsesDirectRangeRecovery(Player*,Unit*){return false;}}
+namespace illhoof {bool IsBoss(Unit*){return false;}}
+// The shared fallback spatial query is used by other encounters.
+namespace MaNGOS {
+struct AnyUnitInObjectRangeCheck {AnyUnitInObjectRangeCheck(Unit*,float){}};
+template<class Check>struct CreatureListSearcher {CreatureListSearcher(std::list<Creature*>&,Check&){}};
+}
+namespace Cell {template<class Searcher>void VisitAllObjects(Unit*,Searcher&,float,bool){}}
 namespace ai {namespace spread {struct Combat{uint32 mapId=0,entry=0,priorityAdd=0;bool rangedAddsInRange=false;};Combat const*CombatRules(size_t&n){n=0;return nullptr;}}}
 namespace partypos {bool EngagedByParty(Player*,Creature*){return true;}float RangedRotationRange(Player*b,float){return b->range;}float HunterMinimumShotCenterRange(Player*b,Unit*){return b->minimum;}}
 struct PossibleAttackTargetsValue{static bool AllowsTarget(Unit*u,Player*){return u->allowed;}static bool IsImmuneToDamage(Unit*u,Player*){return u->immune;}};
@@ -132,7 +141,10 @@ int main(){
   if(mode==3)f.bot.pull=true;
   if(mode==4)f.bot.alive=false;
   check(!f.tick());check(attempts.empty());check(f.bot.victim==&f.boss);}
- {Fixture f;f.hatcher.entry=24504;f.hatcher.x=5;ready={"kidney shot"};check(f.tick());check(f.bot.victim==&f.hatcher);}
+ {Fixture f;f.hatcher.entry=24504;f.bot.blockedLos.insert(&f.hatcher);ready={"kidney shot"};
+  check(!f.tick());check(f.bot.victim==&f.hawk);check(attempts.empty());
+  f.hatcher.x=5;f.bot.blockedLos.erase(&f.hatcher);
+  check(f.tick());check(f.bot.victim==&f.hatcher);check(attempts==std::vector<std::string>{"kidney shot"});}
  check(!TickEncounterAddPriority(nullptr));
  std::cout<<"checks="<<checks<<" failures=0 scope=production focus/control/early entry; explicit world and native cast seams\n";
 }

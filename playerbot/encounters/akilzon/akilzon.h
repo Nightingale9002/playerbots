@@ -44,7 +44,7 @@ namespace ai::akilzon {
 struct GauntletProgress
     {
         bool released = false, finalReleased = false, firstPairsEngaged = false;
-        bool rideStarted = false, campConsecrated = false;
+        bool campConsecrated = false, carrierReachedCamp = false;
         std::set<uint32> rideArrived;
         std::set<uint32> wallPassed, entered;
     };
@@ -64,7 +64,7 @@ struct GauntletProgress
     GauntletProgress& GauntletMemory(Player* bot);
     Player* GauntletFollowLeader(Player* bot);
     void GauntletBeginFrame(Player* bot);
-    enum class GauntletRide { None, Mounting, Riding, Arrived };
+    enum class GauntletRide { None, Riding, Arrived };
     GauntletRide GauntletRideOf(Player* bot);
     bool GauntletWantsMount(Player* bot);
     bool GauntletTravelHeld(Player* bot);

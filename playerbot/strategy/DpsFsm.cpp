@@ -17788,7 +17788,8 @@ namespace ai
         (void)JanalaiAoeReady(s.bot);
         // The outer survival hook reaches this before the collector recovery
         // tick. Apply the same ground/add-tank gate at the shared spell entry.
-        if (nightbane::CollectorRecoveryBoss(s.bot) || akilzon::GauntletWantsMount(s.bot)) return false;
+        if (nightbane::CollectorRecoveryBoss(s.bot)
+            || (s.bot->IsMounted() && akilzon::GauntletWantsMount(s.bot))) return false;
         if (s.casting) return false;
         bool const campOpening = akilzon::GauntletCampOpening(s.bot);
         bool const collecting = janalai::CollectingHatchlings(s.bot);
@@ -26503,7 +26504,7 @@ namespace ai
     static bool TickGauntletRide(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
         auto const ride = akilzon::GauntletRideOf(bot);
-        if (ride == akilzon::GauntletRide::None) return false;
+        if (ride == akilzon::GauntletRide::None || PartyInCombat(bot, false)) return false;
         bool const previous = m->insideFsm;
         m->insideFsm = true;
         struct Restore { BotMem* m; bool previous; ~Restore() { m->insideFsm = previous; } } restore{m, previous};
@@ -26520,18 +26521,15 @@ namespace ai
             if (PalConsecrate(ai, m, opening)) return true;
             return false;
         }
-        if (!bot->IsMounted() && !bot->IsInCombat())
-        {
-            if (!bot->IsNonMeleeSpellCasted(false, false, true))
-                (void)ai->DoSpecificAction("check mount state", Event("eagle road mount"), true);
+        if (bot->IsNonMeleeSpellCasted(false, false, true)) return true;
+        if (!bot->IsMounted() && ai->DoSpecificAction("check mount state", Event("eagle road mount"), true))
             return true;
-        }
-        if (!bot->IsNonMeleeSpellCasted(false, false, true) && !m->positionSlotAttempted)
+        if (!m->positionSlotAttempted)
         {
             m->positionSlotAttempted = true;
             MoveToPartySlotAction move(ai);
             Event event;
-            // Execute even at the waiting point so an old travel spline is held.
+            // The same slot handles movement when the native mount action is unavailable.
             auto const receipt = move.ExecuteForFsm(event, true);
             m->positionSlotOwned = receipt != PartySlotMoveResult::NotOwned;
             m->positionSlotConsumed = receipt == PartySlotMoveResult::HoldRotation;
@@ -26682,7 +26680,17 @@ namespace ai
         Player* bot = ai->GetBot();
         if (!bot || !bot->IsInWorld() || !bot->IsAlive() || bot->IsBeingTeleported()
             || !akilzon::GauntletTravelHeld(bot)) return false;
+        if (PartyInCombat(bot, false))
+        {
+            if (bot->IsMounted()) ai->Unmount();
+            return false;
+        }
         BotMem* m = Mem(bot->GetGUIDLow());
+        if (!akilzon::GauntletWantsMount(bot))
+        {
+            ai->Unmount();
+            return false;
+        }
         // Reuse the shared swing/pet suspension; also stop friendly spells and
         // control casts here. Only an actual mount cast may finish en route.
         (void)SuspendOffense(bot);
@@ -26707,7 +26715,10 @@ namespace ai
             || partypos::CastCoverActive(bot) || aurahazard::Active(bot) || partypos::TrackedConeEnemy(bot))
             (void)TickUrgentPosition(ai);
         else
+        {
+            ai::encounterposition::mechanics::EnsureProviders();
             (void)TickGauntletRide(ai, m, bot);
+        }
         return true;
     }
 
