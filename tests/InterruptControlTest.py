@@ -50,6 +50,9 @@ enum {EFFECT_MASK_ALL=7,MAX_EFFECT_INDEX=3,EFFECT_INDEX_0=0,EFFECT_INDEX_2=2,AUR
  MECHANIC_FEAR=7,MECHANIC_STUN=8,MECHANIC_KNOCKOUT=9,MECHANIC_DISORIENTED=10,MECHANIC_HORROR=11,MECHANIC_TURN=12,
  SPELL_EFFECT_NONE=0,SPELL_EFFECT_APPLY_AURA=1,SPELL_EFFECT_INTERRUPT_CAST=2,SPELL_EFFECT_DAMAGE=3,SPELL_EFFECT_CHARGE=4,
  SPELL_EFFECT_HEALTH_LEECH=5,SPELL_EFFECT_HEAL=6,SPELL_EFFECT_ATTACK_ME=7,SPELL_AURA_PERIODIC_LEECH=20,SPELL_AURA_MOD_TAUNT=21,
+ SPELL_EFFECT_HEAL_MAX_HEALTH=8,SPELL_EFFECT_HEAL_MECHANICAL=9,SPELL_EFFECT_HEAL_PCT=10,
+ SPELL_EFFECT_APPLY_AREA_AURA_PARTY=11,SPELL_EFFECT_APPLY_AREA_AURA_FRIEND=12,
+ SPELL_AURA_PERIODIC_HEAL=22,SPELL_AURA_MOD_HEALING_PCT=23,SPELL_AURA_MOD_HEALING_DONE=24,
  SPELL_AURA_MOD_CONFUSE=1,SPELL_AURA_MOD_FEAR,SPELL_AURA_MOD_STUN,SPELL_AURA_MOD_CHARM,
  SPELL_AURA_MOD_POSSESS,SPELL_AURA_MOD_SILENCE,SPELL_AURA_MOD_PACIFY_SILENCE,SPELL_AURA_MOD_ROOT,
  SPELL_STATE_CASTING=1,SPELL_STATE_CHANNELING=2,SPELL_STATE_FINISHED=3,SPELL_STATE_TRAVELING=4,TRIGGERED_NONE=0,
@@ -90,6 +93,7 @@ struct Unit {int guid=1,map=1,instance=1,entry=1,rank=0,ignore=0;float x=0;
  bool alive=true,world=true,hostile=true,los=true,interruptible=true,controlled=false,rooted=false,breakable=false,engaged=true,healing=false;
  Unit* victim=nullptr;
  uint8 immuneMask=0;Spell* casts[2]={};virtual ~Unit()=default;
+ SpellEntry healingInfo{};Spell healingSpell{&healingInfo,500};
  bool power=true,auras=true,items=true,stance=true,facing=true,gcd=false,mechanic=false;
  std::set<uint32> known,cooldowns,categoryCooldowns,immuneSpells;Player* modOwner=nullptr;
  Player* GetSpellModOwner(){return modOwner;}virtual uint32 GetTypeId(){return 0;}
@@ -104,7 +108,15 @@ struct Unit {int guid=1,map=1,instance=1,entry=1,rank=0,ignore=0;float x=0;
  uint32 GetGUIDLow(){return guid;}
  char const* GetName(){return "fixture unit";}
  Map* GetMap(){return &worldMap;}float GetDistance(Unit* u){return std::abs(x-u->x);}
- Spell* GetCurrentSpell(CurrentSpellTypes type){return casts[type];}
+ Spell* GetCurrentSpell(CurrentSpellTypes type){
+  Spell* cast=casts[type];
+  if(type!=CURRENT_GENERIC_SPELL||!healing||!cast)return cast;
+  healingInfo=*cast->m_spellInfo;
+  healingInfo.Effect[0]=SPELL_EFFECT_HEAL;
+  healingSpell=*cast;
+  healingSpell.m_spellInfo=&healingInfo;
+  return &healingSpell;
+ }
  int interruptions=0;void InterruptSpell(CurrentSpellTypes type,bool){if(casts[type]){++interruptions;casts[type]->state=SPELL_STATE_FINISHED;casts[type]=nullptr;}}
  std::map<int,AuraHolder*> auraHolders;auto const& GetSpellAuraHolderMap(){return auraHolders;}
  bool IsCrowdControlled(){return controlled;}bool HasAuraType(int aura){return aura==SPELL_AURA_MOD_ROOT&&rooted;}
@@ -181,7 +193,7 @@ SpellCastResult Spell::CheckCast(bool){
 }
 struct PossibleAttackTargetsValue {static int PriorityRankOf(Unit* u){return u?u->rank:0;}
  static ai::targetpolicy::IgnoreMode IgnoreModeOf(Unit* u){return ai::targetpolicy::IgnoreMode(u->ignore);}
- static bool IsHealerCaster(Unit* u){return u&&u->healing&&u->IsNonMeleeSpellCasted(true);}};
+ static bool IsHealerCaster(Unit*);};
 namespace ai {using ::PossibleAttackTargetsValue;namespace spread {
  struct TimingRule {uint32 mapId,entry,spell,remainingMs;};std::vector<TimingRule> rules;
  TimingRule const* InterruptTimingRules(size_t& count){count=rules.size();return rules.data();}
@@ -244,6 +256,8 @@ bool Allows(Unit* caster,SpellEntry const* spell,Unit* target,uint8 mask,bool di
 production += '\n' + block(read('playerbot/PlayerbotAI.cpp'),
     'bool PlayerbotAI::IsInterruptableSpellCasting(Unit* target, uint32 spellId, uint8 effectMask)')
 target = read('playerbot/strategy/values/TargetValue.cpp')
+production += '\n' + block(read('playerbot/strategy/values/PossibleAttackTargetsValue.cpp'),
+    'bool PossibleAttackTargetsValue::IsHealerCaster(Unit* target)')
 start = target.index('namespace ai { namespace interrupts {')
 if args.stale_target_negative_control:
     lookup = 'Unit* target = caster->GetMap()->GetUnit(cast->m_targets.getUnitTargetGuid());'
@@ -308,7 +322,7 @@ int main(){
   pa.context.GetValue<uint32>("spell id","hammer of justice")->v=1009;
   pet=Pet{};pet.guid=10;pet.modOwner=&mage;pet.known={1007};
   for(Unit* u:{&low,&second,&third,&high,&healer,&otherHealer}){
-   u->map=u->instance=1;u->alive=u->world=u->hostile=u->los=u->interruptible=u->engaged=true;
+   u->map=u->instance=u->entry=1;u->alive=u->world=u->hostile=u->los=u->interruptible=u->engaged=true;
    u->controlled=u->rooted=u->breakable=u->healing=false;u->ignore=0;u->immuneMask=0;u->immuneSpells.clear();
    u->casts[0]=&current;u->casts[1]=nullptr;
   }
@@ -340,6 +354,16 @@ int main(){
  check(count({md,wd,rd})==3,"ordinary high cast does not additionally consume a synthetic reserve");
  reset();nearby={&low,&healer};healer.casts[0]=nullptr;healer.healing=true;
  check(Select(&ma).target==&low,"healer flag without a real observed healing cast does not reserve");
+ reset();mage.map=low.map=healer.map=544;
+ low.entry=healer.entry=17256;low.rank=5;
+ SpellEntry darkMending=cast;darkMending.Id=30528;darkMending.Effect[0]=SPELL_EFFECT_HEAL;
+ Spell darkMendingCast{&darkMending,500};healer.casts[0]=&darkMendingCast;
+ nearby={&low,&healer};
+ Decision const mendingInterrupt=Select(&ma);
+ check(mendingInterrupt.target==&healer&&mendingInterrupt.healing,
+  "Dark Mending from an engaged off-target channeler outranks ordinary rank-5 casts");
+ healer.casts[0]=nullptr;
+ check(!Select(&ma).spell,"observed channeler retains an interrupt for its next heal");
  reset();team({&one,&three,&four});nearby={&low,&second,&third,&healer};observe(ma,healer);
  md=Select(&ma);rd=Select(&ra);pd=Select(&pa);
  check(count({md,rd,pd})==2&&!pd.spell&&md.spell==1001&&rd.spell==1003,

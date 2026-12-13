@@ -27,6 +27,8 @@ namespace ai::magtheridon
         constexpr uint32 Fire = 30757, DebrisWarning = 30632, DebrisDamage = 30631;
         constexpr uint32 Misdirection = 34477, QuakeKnockback = 30571;
         constexpr MovementOwner PositionOwner = MovementOwner::BossMechanic;
+        constexpr unsigned CubeRouteFailureLimit = 2;
+        constexpr uint32 HumanCubeGraceMs = 700;
 
         struct Duty
         {
@@ -54,6 +56,8 @@ namespace ai::magtheridon
             Point station;
             std::array<uint32, 2> users{};
             uint32 selected = 0, lastClick = 0;
+
+            uint32 Partner(uint32 user) const { return users[users[0] == user ? 1 : 0]; }
         };
 
         struct Raid
@@ -84,6 +88,7 @@ namespace ai::magtheridon
         constexpr std::array<unsigned, 2> HunterAdd{2, 4};
         constexpr float CenterX = -16.683f, CenterY = 2.34519f;
         constexpr float TriangleRadius = 24.5f;
+        enum class CubeAction { None, Waiting, Busy };
 
         bool Eligible(Player const* player)
         {
@@ -376,14 +381,15 @@ namespace ai::magtheridon
             raid.hazards = std::move(next);
         }
 
-        bool CanClick(Player* scope, Raid& raid, uint32 guid)
+        Player* AvailableCubeUser(Player* scope, Raid const& raid, uint32 guid)
         {
             Player* player = Member(scope, guid);
-            if (!player || player->HasAura(Exhaustion) || player->HasAura(Grasp)
+            if (!player || !Inside(player, scope->GetMap()->GetGameObject(raid.door))
+                || player->HasAura(Exhaustion) || player->HasAura(Grasp)
                 || player->hasUnitState(UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL | UNIT_STAT_PROPELLED))
-                return false;
+                return nullptr;
             Duty const* duty = Role(raid, guid);
-            return duty && (duty->tank < 0 || !raid.tankHasAdds[unsigned(duty->tank)]);
+            return duty && (duty->tank < 0 || !raid.tankHasAdds[unsigned(duty->tank)]) ? player : nullptr;
         }
 
         void Refresh(Player* scope, Raid& raid)
@@ -450,17 +456,18 @@ namespace ai::magtheridon
                 }
                 if (Player* user = scope->GetMap()->GetPlayer(instance->GetGuid(cube.guid.GetCounter()));
                     user && user->HasAura(Grasp)) continue;
-                if (raid.window && cube.selected && CanClick(scope, raid, cube.selected))
+                if (Player* selected = raid.window ? AvailableCubeUser(scope, raid, cube.selected) : nullptr)
                 {
-                    Player* selected = Member(scope, cube.selected);
-                    if (!raid.nova || !selected->isRealPlayer() || now - raid.novaAt < 700) continue;
-                    uint32 const partner = cube.users[cube.users[0] == cube.selected ? 1 : 0];
-                    if (CanClick(scope, raid, partner) && !Member(scope, partner)->isRealPlayer()) cube.selected = partner;
+                    if (!raid.nova || !selected->isRealPlayer() || now - raid.novaAt < HumanCubeGraceMs) continue;
+                    uint32 const partner = cube.Partner(cube.selected);
+                    if (Player* backup = AvailableCubeUser(scope, raid, partner); backup && !backup->isRealPlayer()
+                        && Role(raid, partner)->failedApproaches < CubeRouteFailureLimit)
+                        cube.selected = partner;
                     continue;
                 }
                 unsigned const preferred = raid.round % 2;
-                cube.selected = CanClick(scope, raid, cube.users[preferred]) ? cube.users[preferred]
-                    : CanClick(scope, raid, cube.users[1 - preferred]) ? cube.users[1 - preferred] : 0;
+                cube.selected = AvailableCubeUser(scope, raid, cube.users[preferred]) ? cube.users[preferred]
+                    : AvailableCubeUser(scope, raid, cube.users[1 - preferred]) ? cube.users[1 - preferred] : 0;
             }
             raid.window = window;
         }
@@ -636,36 +643,38 @@ namespace ai::magtheridon
             return from;
         }
 
-        bool CubeTurn(PlayerbotAI* ai, Raid& raid, Duty& duty, Creature* boss)
+        CubeAction CubeTurn(PlayerbotAI* ai, Raid& raid, Duty& duty, Creature* boss)
         {
-            if (duty.cube < 0 || !raid.window) return false;
+            if (duty.cube < 0 || !raid.window) return CubeAction::None;
             Player* bot = ai->GetBot();
+            if (!AvailableCubeUser(bot, raid, duty.guid)) return CubeAction::None;
             Cube& cube = raid.cubes[unsigned(duty.cube)];
             GameObject* go = bot->GetMap()->GetGameObject(cube.guid);
-            if (!go) return false;
+            if (!go) return CubeAction::None;
             if (Player* user = bot->GetMap()->GetPlayer(Instance(bot)->GetGuid(go->GetGUIDLow())); user && user->HasAura(Grasp))
-                return false;
+                return CubeAction::None;
             uint32 const now = WorldTimer::tickTime();
             Point const here = Position(bot);
             if (cube.selected != duty.guid)
             {
                 Player* primary = Member(bot, cube.selected);
-                if (!primary || !primary->isRealPlayer() || !CanClick(bot, raid, duty.guid)) return false;
+                if (!primary || !primary->isRealPlayer()) return CubeAction::None;
             }
             float const eta = (cube.station - here).length() / std::max(1.f, bot->GetSpeed(MOVE_RUN));
-            if (!raid.nova && raid.novaRemaining > std::max(3500.f, eta * 1000.f + 4000.f)) return false;
+            if (!raid.nova && raid.novaRemaining > std::max(3500.f, eta * 1000.f + 4000.f)) return CubeAction::None;
             if (go->IsAtInteractDistance(bot) && SafeAt(bot, raid, here) && KnockbackSafe(bot, raid, boss, here))
             {
+                duty.failedApproaches = 0;
                 Hold(bot);
-                if (!raid.nova) return false;
-                if (cube.selected != duty.guid || (cube.lastClick && now - cube.lastClick < 350)) return true;
+                if (!raid.nova) return CubeAction::Waiting;
+                if (cube.selected != duty.guid || (cube.lastClick && now - cube.lastClick < 350)) return CubeAction::Busy;
                 dpsfsm::SuspendOffense(bot);
                 bot->InterruptNonMeleeSpells(false);
                 WorldPacket use(CMSG_GAMEOBJ_USE, 8);
                 use << go->GetObjectGuid();
                 bot->GetSession()->HandleGameObjectUseOpcode(use);
                 cube.lastClick = now;
-                return true;
+                return CubeAction::Busy;
             }
 
             float const angle = std::atan2(CenterY - cube.station.y, CenterX - cube.station.x);
@@ -688,23 +697,19 @@ namespace ai::magtheridon
                 {
                     duty.approach = (candidate + 1) % Turns.size();
                     ++duty.failedApproaches;
-                    if (raid.nova && cube.selected == duty.guid && duty.failedApproaches >= 2) break;
+                    if (duty.failedApproaches >= CubeRouteFailureLimit) break;
                 }
                 if (raid.nova) dpsfsm::SuspendOffense(bot);
-                return true;
+                return CubeAction::Busy;
             }
-            if (cube.selected == duty.guid && raid.nova && now - raid.novaAt > 250)
+            duty.failedApproaches = CubeRouteFailureLimit;
+            if (cube.selected == duty.guid)
             {
-                uint32 const partner = cube.users[cube.users[0] == duty.guid ? 1 : 0];
-                if (CanClick(bot, raid, partner))
-                {
-                    Duty* next = Role(raid, partner);
-                    ++duty.failedApproaches;
-                    if (next->failedApproaches < duty.failedApproaches)
-                        cube.selected = partner;
-                }
+                uint32 const partner = cube.Partner(duty.guid);
+                if (AvailableCubeUser(bot, raid, partner) && Role(raid, partner)->failedApproaches < CubeRouteFailureLimit)
+                    cube.selected = partner;
             }
-            return false;
+            return CubeAction::None;
         }
 
         bool Redirecting(Player* hunter, Player* tank)
@@ -1042,8 +1047,11 @@ namespace ai::magtheridon
         if (bot->movespline->IsFalling() || bot->hasUnitState(UNIT_STAT_PROPELLED)) return false;
 
         Creature* boss = raid->released ? AliveCreature(bot, raid->boss) : nullptr;
-        if (boss && CubeTurn(ai, *raid, *duty, boss)) return true;
-        if (Redirect(ai, *raid, *duty) || ControlAbyssal(ai, *raid, *duty)) return true;
+        CubeAction const cube = boss ? CubeTurn(ai, *raid, *duty, boss) : CubeAction::None;
+        if (cube == CubeAction::Busy) return true;
+        if (cube != CubeAction::Waiting && Redirect(ai, *raid, *duty)) return true;
+        if (ControlAbyssal(ai, *raid, *duty)) return true;
+        if (cube == CubeAction::Waiting) return false;
         if (boss && !KnockbackSafe(bot, *raid, boss, here))
         {
             Point const safe = Sidestep(bot, *raid, boss, here);
