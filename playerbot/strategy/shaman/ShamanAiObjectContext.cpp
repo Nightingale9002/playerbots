@@ -152,7 +152,7 @@ namespace ai
                 creators["totembar spirits"] = [](PlayerbotAI* ai) { return new ShamanTotemBarSpiritsStrategy(ai); };
                 creators["totem fire nova"] = [](PlayerbotAI* ai) { return new ShamanManualTotemStrategy(ai, "totem fire nova", "fire totem", "fire nova"); };
                 creators["totem fire flametongue"] = [](PlayerbotAI* ai) { return new ShamanManualTotemStrategy(ai, "totem fire flametongue", "fire totem", "flametongue totem"); };
-                creators["totem fire resistance"] = [](PlayerbotAI* ai) { return new ShamanManualTotemStrategy(ai, "totem fire resistance", "fire totem", "frost resistance totem"); };
+                creators["totem frost resistance"] = [](PlayerbotAI* ai) { return new ShamanManualTotemStrategy(ai, "totem frost resistance", "fire totem", "frost resistance totem"); };
                 creators["totem fire magma"] = [](PlayerbotAI* ai) { return new ShamanManualTotemStrategy(ai, "totem fire magma", "fire totem", "magma totem"); };
                 creators["totem fire searing"] = [](PlayerbotAI* ai) { return new ShamanManualTotemStrategy(ai, "totem fire searing", "fire totem", "searing totem"); };
                 creators["totem fire wrath"] = [](PlayerbotAI* ai) { return new ShamanManualTotemStrategy(ai, "totem fire wrath", "fire totem", "totem of wrath"); };
@@ -169,7 +169,8 @@ namespace ai
                 creators["totembar ancestors"] = [](PlayerbotAI* ai) { return new ShamanTotemBarAncestorsStrategy(ai); };
                 creators["totembar spirits"] = [](PlayerbotAI* ai) { return new ShamanTotemBarSpiritsStrategy(ai); };
                 creators["totem water cleansing"] = [](PlayerbotAI* ai) { return new ShamanManualTotemStrategy(ai, "totem water cleansing", "water totem", "disease cleansing totem"); };
-                creators["totem water resistance"] = [](PlayerbotAI* ai) { return new ShamanManualTotemStrategy(ai, "totem water resistance", "water totem", "fire resistance totem"); };
+                creators["totem fire resistance"] = [](PlayerbotAI* ai) { return new ShamanManualTotemStrategy(ai, "totem fire resistance", "water totem", "fire resistance totem"); };
+                creators["totem water resistance"] = [](PlayerbotAI* ai) { return new ShamanManualTotemStrategy(ai, "totem fire resistance", "water totem", "fire resistance totem"); };
                 creators["totem water healing"] = [](PlayerbotAI* ai) { return new ShamanManualTotemStrategy(ai, "totem water healing", "water totem", "healing stream totem"); };
                 creators["totem water mana"] = [](PlayerbotAI* ai) { return new ShamanManualTotemStrategy(ai, "totem water mana", "water totem", "mana spring totem"); };
                 creators["totem water poison"] = [](PlayerbotAI* ai) { return new ShamanManualTotemStrategy(ai, "totem water poison", "water totem", "poison cleansing totem"); };
@@ -187,7 +188,8 @@ namespace ai
                 creators["totembar spirits"] = [](PlayerbotAI* ai) { return new ShamanTotemBarSpiritsStrategy(ai); };
                 creators["totem air grace"] = [](PlayerbotAI* ai) { return new ShamanManualTotemStrategy(ai, "totem air grace", "air totem", "grace of air totem"); };
                 creators["totem air grounding"] = [](PlayerbotAI* ai) { return new ShamanManualTotemStrategy(ai, "totem air grounding", "air totem", "grounding totem"); };
-                creators["totem air resistance"] = [](PlayerbotAI* ai) { return new ShamanManualTotemStrategy(ai, "totem air resistance", "air totem", "nature resistance totem"); };
+                creators["totem nature resistance"] = [](PlayerbotAI* ai) { return new ShamanManualTotemStrategy(ai, "totem nature resistance", "air totem", "nature resistance totem"); };
+                creators["totem air resistance"] = [](PlayerbotAI* ai) { return new ShamanManualTotemStrategy(ai, "totem nature resistance", "air totem", "nature resistance totem"); };
                 creators["totem air tranquil"] = [](PlayerbotAI* ai) { return new ShamanManualTotemStrategy(ai, "totem air tranquil", "air totem", "tranquil air totem"); };
                 creators["totem air windfury"] = [](PlayerbotAI* ai) { return new ShamanManualTotemStrategy(ai, "totem air windfury", "air totem", "windfury totem"); };
                 creators["totem air windwall"] = [](PlayerbotAI* ai) { return new ShamanManualTotemStrategy(ai, "totem air windwall", "air totem", "windwall totem"); };

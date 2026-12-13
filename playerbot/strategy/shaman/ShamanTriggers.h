@@ -97,7 +97,7 @@ namespace ai
             {
                 return !AI_VALUE2(bool, "has totem", "flametongue totem");
             }
-            else if (ai->HasStrategy("totem fire resistance", BotState::BOT_STATE_COMBAT))
+            else if (ai->HasStrategy("totem frost resistance", BotState::BOT_STATE_COMBAT))
             {
                 return !AI_VALUE2(bool, "has totem", "fire resistance totem");
             }
@@ -207,7 +207,7 @@ namespace ai
             {
                 return !AI_VALUE2(bool, "has totem", "grounding totem");
             }
-            else if (ai->HasStrategy("totem air resistance", BotState::BOT_STATE_COMBAT))
+            else if (ai->HasStrategy("totem nature resistance", BotState::BOT_STATE_COMBAT))
             {
                 return !AI_VALUE2(bool, "has totem", "nature resistance totem");
             }
@@ -260,7 +260,7 @@ namespace ai
             {
                 return !AI_VALUE2(bool, "has totem", "disease cleansing totem");
             }
-            else if (ai->HasStrategy("totem water resistance", BotState::BOT_STATE_COMBAT))
+            else if (ai->HasStrategy("totem fire resistance", BotState::BOT_STATE_COMBAT))
             {
                 return !AI_VALUE2(bool, "has totem", "fire resistance totem");
             }

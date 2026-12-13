@@ -11384,11 +11384,87 @@ namespace ai
         return lowCount >= need;
     }
 
+    static bool FireResistanceTankTarget(Unit const* target)
+    {
+        if (!target || !target->IsAlive() || !target->IsCreature()) return false;
+        switch (target->GetEntry())
+        {
+            case 17225: // Nightbane
+            case 19514: // Al'ar
+            case 20062: // Capernian
+            case 21215: // Leotheras
+            case 22997: // Flame of Azzinoth
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    static Player* FireResistanceTank(Player* bot, float range)
+    {
+        Group* group = bot->GetGroup();
+        if (!group) return nullptr;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (!member || !member->IsAlive() || !member->IsInWorld()
+                || member->GetSubGroup() != bot->GetSubGroup()
+                || !bot->IsWithinDistInMap(member, range)) continue;
+            Unit* enemy = member->GetVictim();
+            if (FireResistanceTankTarget(enemy) && enemy->GetVictim() == member)
+                return member;
+            if (PlayerbotAI* memberAI = member->GetPlayerbotAI())
+                if (PullStrategy* pull = PullStrategy::Get(memberAI))
+                    if (PlayerbotAI::IsTank(member) && pull->IsPullPendingToStart()
+                        && FireResistanceTankTarget(pull->GetTarget()))
+                        return member;
+        }
+        return nullptr;
+    }
+
+    static Player* ResistanceProvider(Player* member, uint8 playerClass,
+        uint32 firstRank, float range)
+    {
+        Group* group = member->GetGroup();
+        if (!group) return nullptr;
+        Player* provider = nullptr;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* candidate = ref->getSource();
+            if (!candidate || !candidate->IsAlive() || !candidate->IsInWorld()
+                || candidate->getClass() != playerClass
+                || candidate->GetSubGroup() != member->GetSubGroup()
+                || !member->IsWithinDistInMap(candidate, range)) continue;
+            bool eligible = false;
+            for (auto const& learned : candidate->GetSpellMap())
+            {
+                uint32 const id = learned.first;
+                if ((id == firstRank || sSpellMgr.GetFirstSpellInChain(id) == firstRank
+                    || (firstRank == 19891 && (id == 19899 || id == 19900 || id == 27153)))
+                    && (candidate->HasAura(id)
+                        || (!candidate->isRealPlayer() && candidate->HasSpell(id))))
+                {
+                    eligible = true;
+                    break;
+                }
+            }
+            if (!eligible) continue;
+            if (!provider || candidate->GetGUIDLow() < provider->GetGUIDLow())
+                provider = candidate;
+        }
+        return provider;
+    }
+
     char const* ShDesiredTotem(PlayerbotAI* ai, BotMem* m, Snapshot& s, ShTotemCtx const& c, int slot)
     {
         if (slot == TOTEM_SLOT_WATER && partypos::EncounterPoisonTotem(s.bot)
             && ShHasTotem(ai, m, s, "poison cleansing totem"))
             return "poison cleansing totem";
+        if (slot == TOTEM_SLOT_WATER)
+            if (Player* tank = FireResistanceTank(s.bot, 30.0f))
+                if (!ResistanceProvider(tank, CLASS_PALADIN, 19891, 30.0f)
+                    && ResistanceProvider(tank, CLASS_SHAMAN, 8184, 30.0f) == s.bot)
+                    return "fire resistance totem";
         // [2026-11-17 站长口径] 法力之潮：旧策略图里有、FSM 表里漏了 ⇒ 线上萨满从来不放。
         //   放在水槽最前面（清毒优先），放下去就保持到它自己消失，别被泉图腾顶掉。
         if (slot == TOTEM_SLOT_WATER && ShHasTotem(ai, m, s, "mana tide totem"))
@@ -22384,6 +22460,29 @@ namespace ai
         return hurt >= 2 && castSupport("tranquility", tranq);
     }
 
+    static bool TryEncounterPaladinAura(PlayerbotAI* ai, BotMem* m)
+    {
+        Player* bot = ai->GetBot();
+        if (bot->getClass() != CLASS_PALADIN || ai->SkillIssuedThisTick()
+            || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+
+        char const* aura = nullptr;
+        if (Player* tank = FireResistanceTank(bot, 30.0f))
+        {
+            if (ResistanceProvider(tank, CLASS_PALADIN, 19891, 30.0f) == bot)
+                aura = "fire resistance aura";
+        }
+        else if (malacrass::Current(bot).active
+            && (!bot->GetGroup() || ResistanceProvider(bot, CLASS_PALADIN, 19746, 30.0f) == bot))
+            aura = "concentration aura";
+
+        if (!aura || PalBuffUp(ai, bot, m, aura)) return false;
+        Snapshot support;
+        support.bot = bot;
+        support.target = bot->GetVictim();
+        return TryCastSelf(ai, m, support, aura);
+    }
+
     static bool TryMalacrassPreparation(PlayerbotAI* ai, BotMem* m)
     {
         Player* bot = ai->GetBot();
@@ -24719,6 +24818,7 @@ namespace ai
         // Real hazards retain priority. The final damage race's support and
         // current Tranquility channel precede ordinary formation and tank moves.
         if (TryMalacrassDefense(ai, m, true) || TryVexallusOverloadSupport(ai, m)) return true;
+        if (TryEncounterPaladinAura(ai, m)) return true;
 
         if (!bot->IsInCombat() && !PartyInCombat(bot, false) && malacrass::Current(bot).active)
         {

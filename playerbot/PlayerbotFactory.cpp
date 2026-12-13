@@ -1391,24 +1391,25 @@ void PlayerbotFactory::InitPetSpells()
             pet->learnSpell(greatStaminaSpellId);
         }
 
-        // Resistances
-        if (pet->GetLevel() >= 20)
+        // Teach the highest level-appropriate rank in each passive resistance chain.
+        static constexpr uint32 resistanceRanks[][5] = {
+            {24493, 24497, 24500, 24501, 27052}, // Arcane
+            {23992, 24439, 24444, 24445, 27053}, // Fire
+            {24446, 24447, 24448, 24449, 27054}, // Frost
+            {24492, 24502, 24503, 24504, 27055}, // Nature
+            {24488, 24505, 24506, 24507, 27056}  // Shadow
+        };
+        uint32 const level = pet->GetLevel();
+        if (level >= 20)
         {
-            struct ResistanceSpell
+            uint32 const rank = std::min<uint32>(level / 10 - 2, 4);
+            for (auto const& ranks : resistanceRanks)
             {
-                uint32 spellId;
-            };
-            static const ResistanceSpell resistances[] = {
-                {24493}, // Arcane
-                {23992}, // Fire
-                {24446}, // Frost
-                {24492}, // Nature
-                {24488}  // Shadow
-            };
-            for (const auto& res : resistances)
-            {
-                if (!pet->HasSpell(res.spellId))
-                    pet->learnSpell(res.spellId);
+                if (!pet->HasSpell(ranks[rank]))
+                    pet->learnSpell(ranks[rank]);
+                if (pet->HasSpell(ranks[rank]))
+                    for (uint32 previous = 0; previous < rank; ++previous)
+                        pet->removeSpell(ranks[previous], false);
             }
         }
     }
@@ -2218,24 +2219,25 @@ void PlayerbotFactory::InitPetSpells()
             pet->learnSpell(greatStaminaSpellId);
         }
 
-        // Resistances
-        if (pet->GetLevel() >= 20)
+        // Teach the highest level-appropriate rank in each passive resistance chain.
+        static constexpr uint32 resistanceRanks[][5] = {
+            {24493, 24497, 24500, 24501, 27052}, // Arcane
+            {23992, 24439, 24444, 24445, 27053}, // Fire
+            {24446, 24447, 24448, 24449, 27054}, // Frost
+            {24492, 24502, 24503, 24504, 27055}, // Nature
+            {24488, 24505, 24506, 24507, 27056}  // Shadow
+        };
+        uint32 const level = pet->GetLevel();
+        if (level >= 20)
         {
-            struct ResistanceSpell
+            uint32 const rank = std::min<uint32>(level / 10 - 2, 4);
+            for (auto const& ranks : resistanceRanks)
             {
-                uint32 spellId;
-            };
-            static const ResistanceSpell resistances[] = {
-                {24493}, // Arcane
-                {23992}, // Fire
-                {24446}, // Frost
-                {24492}, // Nature
-                {24488}  // Shadow
-            };
-            for (const auto& res : resistances)
-            {
-                if (!pet->HasSpell(res.spellId))
-                    pet->learnSpell(res.spellId);
+                if (!pet->HasSpell(ranks[rank]))
+                    pet->learnSpell(ranks[rank]);
+                if (pet->HasSpell(ranks[rank]))
+                    for (uint32 previous = 0; previous < rank; ++previous)
+                        pet->removeSpell(ranks[previous], false);
             }
         }
     }
