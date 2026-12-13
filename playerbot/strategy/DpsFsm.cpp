@@ -23390,7 +23390,7 @@ namespace ai
         };
         // An explicit skull/prio5 focus owns this cast even when the encounter
         // planner holds its own focus target.
-        if (required && admitted(required)) return required;
+        if (required) return admitted(required) ? required : nullptr;
         if (encountergroup::Active(bot))
         {
             Unit* target = encountergroup::Focus(bot);
