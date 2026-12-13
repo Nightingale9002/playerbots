@@ -85,7 +85,7 @@ struct PlayerbotAI {
     static bool IsTank(Player* player){return player->tank;}
     static void RecordSpellCast(uint32,uint32){}
 };
-struct Snapshot {Player* bot; Unit* target; bool aoeLayer=false;};
+struct Snapshot {Player* bot; Unit* target; bool aoeLayer=false; void* damageSpellFailures=nullptr;};
 struct BotMem {
     uint32 curatorBurstLogAt=0, lastCastId=0;
     int castCount=0, tankThreatSequence=0;
@@ -131,6 +131,7 @@ namespace bossburst {bool AllowCast(Player*,SpellEntry const*,void*,Unit*){retur
 }
 namespace dpsfsm=ai::dpsfsm;
 namespace kaelthas {bool MovingForCast(Player*){return false;}}
+void RecordDamageSpellFailure(Snapshot&, Unit*, SpellEntry const*, SpellCastResult) {}
 // INSERT_PRODUCTION
 
 int checks=0, failures=0;

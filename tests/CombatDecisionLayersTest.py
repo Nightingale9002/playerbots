@@ -73,7 +73,7 @@ enum SpellCastResult {SPELL_CAST_OK,SPELL_FAILED_DONT_REPORT,SPELL_FAILED_TARGET
  SPELL_FAILED_LINE_OF_SIGHT,SPELL_FAILED_NOT_READY,SPELL_FAILED_IMMUNE,SPELL_FAILED_BAD_TARGETS,
  SPELL_FAILED_CASTER_AURASTATE};
 enum class Spec {Other,Fire,Frost,Affliction,Demonology,Destruction,Shadow,Feral,Balance};
-enum class TickResult {Decline,Acted};
+enum class TickResult {Decline,Acted,Hold};
 namespace BotState {constexpr int BOT_STATE_COMBAT=1;}
 struct Unit;struct Player;struct PlayerbotAI;struct BotMem;struct Snapshot;
 struct Event {std::string kind;ObjectGuid target;uint32 spell;};
@@ -87,7 +87,9 @@ struct SpellEntry {uint32 Id=0;int castTime=0;bool channel=false;
  int32 EffectBasePoints[MAX_EFFECT_INDEX]={0,0,0};
  uint32 EffectDieSides[MAX_EFFECT_INDEX]={1,1,1};
  uint32 EffectAmplitude[MAX_EFFECT_INDEX]={0,0,0};
- uint32 duration=0;};
+ uint32 duration=0;bool damage=true;};
+using SpellEffectIndex=int;
+bool IsSpellEffectDamage(SpellEntry const& spell,SpellEffectIndex index){return spell.damage && index==0;}
 std::map<uint32,SpellEntry> spellBook;
 std::map<std::string,uint32> spellIds={{"control",100},{"chain lightning",200},{"ground",201},
  {"corruption",300},{"shadow word: pain",301},{"vampiric touch",302},{"immolate",303},{"moonfire",304},{"seed of corruption",600}};
@@ -97,8 +99,8 @@ struct GroupReference {Player* member=nullptr;GroupReference* following=nullptr;
  Player* getSource(){return member;}GroupReference* next(){return following;}};
 struct Group {GroupReference* first=nullptr;GroupReference* GetFirstMember(){return first;}};
 struct ThreatManager {float threat=1;float getThreat(Player*){return threat;}};
-enum class MovementOwner {Pullback};
-struct Motion {void Clear(bool){}};
+enum class MovementOwner {Pullback,Combat};
+struct Motion {void Clear(bool){}void StopOwnedBotMovement(MovementOwner){event("stop-combat-movement");}};
 struct MotionMaster {struct MovementScope {MovementScope(Motion&,MovementOwner){}};};
 struct Unit {
  ObjectGuid guid=0;uint32 map=1,entry=1;unsigned ignore=0;
@@ -107,6 +109,8 @@ struct Unit {
  int rank=0,areaCount=3;float health=100,distance=20,x=0;ThreatManager threat;
  SpellCastResult nativeResult=SPELL_CAST_OK,emissionResult=SPELL_CAST_OK;
  std::map<uint32,SpellCastResult> nativeBySpell;
+ std::set<uint32> immuneSpells;
+ bool IsImmuneToDamage(uint32){return false;}
  virtual ~Unit()=default;ObjectGuid GetObjectGuid(){return guid;}uint32 GetGUIDLow(){return guid;}
  bool IsAlive(){return alive;}bool IsInWorld(){return world;}bool IsInMap(Unit* u){return map==u->map;}
  bool IsPlayer(){return false;}uint32 GetMapId(){return map;}uint32 GetEntry(){return entry;}
@@ -131,6 +135,8 @@ struct Player:Unit {
  Map* GetMap(){return &worldMap;}bool HasSpell(uint32 id){return spellBook.count(id);}
  Motion* GetMotionMaster(){return &motion;}void clearUnitState(uint32){}
  bool hasUnitState(uint32){return true;}bool IsStandState(){return true;}void SetStandState(int){}bool IsFalling(){return false;}
+ bool hasOffhandWeaponForAttack(){return false;}bool hasRangedWeaponForAttack(){return false;}
+ uint32 GetMeleeDamageSchoolMask(bool,bool){return 1;}uint32 GetRangedDamageSchoolMask(bool){return 1;}
 };
 template<class T>struct Value {T value{};T Get(){return value;}void Reset(){event("reset-threat");}};
 struct Context {std::map<std::string,std::any> values;
@@ -165,12 +171,15 @@ struct PlayerbotAI {
  bool CastSpell(uint32 id,Unit* target){event("emit",target,id);return target->emissionResult==SPELL_CAST_OK;}
  bool CastSpell(uint32 id,float x,float,float){return CastSpell(id,groundTarget(x));}
 };
+// ACTUAL_DAMAGE_FAILURES
 struct Snapshot {
  Player* bot=nullptr;Unit* target=nullptr;bool aoeLayer=false,singleTargetOnly=false,moving=false,multiReady=false;
+ DamageSpellFailures* damageSpellFailures=nullptr;
  float dist=20,power=100;int aoe10=0,aoe30=0,pack30=0,engaged30=0;
  struct NearbyEnemy {ObjectGuid guid;bool threatOpen=true,dotFull=false;};std::vector<NearbyEnemy> nearby;
 };
 struct BotMem {Spec spec=Spec::Other;bool tankMovingInstants=false,castThisTick=false,scanCacheValid=true,aoeLayerChecked=false;uint32 ccCastAt=0,curatorBurstLogAt=0;ObjectGuid priorityFocus=0;
+ std::map<ObjectGuid,uint32> immuneDamageTargets;
  uint32 dmgRateAt=0;uint64 dmgRateTotal=0;float partyDps=0;
  std::set<ObjectGuid> ccTargets;
  int castCount=0,lastCastId=0,tankThreatSequence=0,wlMulti=0;std::map<uint32,time_t>failUntil,lastOk;};
@@ -186,18 +195,22 @@ bool emergencyHeal=false;
 bool HasPendingEmergencyHeal(PlayerbotAI*){return emergencyHeal;}
 bool KargathSingleTarget(Player*){return singleMechanic;}bool SkipEngine(uint32){return scenario;}
 bool IsMeleeSpec(Spec){return false;}bool EncounterBurstHeld(BotMem*,Snapshot&,char const*){return false;}
+bool IsHunterSpec(Spec){return false;}bool GcdLocked(Snapshot& s){return s.bot->HasGCD(nullptr);}
+void SuspendOffense(Player*){event("suspend-offense");}
 uint32 SpellId(PlayerbotAI*,Player*,BotMem*,char const* name,bool=true){return spellIds.count(name)?spellIds.at(name):0;}
 std::set<uint32> cooldowns;
 bool Ready(Player*,uint32 id){return id&&spellBook.count(id)&&!cooldowns.count(id);}bool NoGcd(char const*){return false;}
 bool nativeAreaSafe=true,nativeTargetAdmission=true;
 bool MageAreaSafe(PlayerbotAI*,Player*,uint32,float,float,float){return nativeAreaSafe;}
 bool IsPositiveSpell(uint32){return false;}bool IsChanneledSpell(SpellEntry const* s){return s->channel;}
+bool IsPositiveSpell(SpellEntry const*,Player*,Unit*){return false;}
 bool TankMovingSpellAllowed(Player*,SpellEntry const*){return true;}
 bool IsNextMeleeSwingSpell(SpellEntry const*){return false;}int GetSpellCastTime(SpellEntry const* s,Player*){return s->castTime;}
 SpellCastResult FsmCast(Player* bot,char const*,Unit* target,uint32 id,uint32){event("emit",target,id);
  if(target->requiresFacing&&!bot->facing)return SPELL_FAILED_BAD_TARGETS;return target->emissionResult;}
 namespace healingpause {bool hold=false;bool Active(PlayerbotAI*){return hold;}}
 namespace ai {
+namespace spelladmission {bool CanAffect(Player*,SpellEntry const* spell,Unit* target){return !target->immuneSpells.count(spell->Id);}}
 namespace partycontrol {bool IsLongControl(SpellEntry const* spell){return spell&&spell->Id==100;}}
 namespace dpsfsm {using ::TickResult;bool IsForbiddenRankOneHeal(uint32){return false;}void FaceForCombat(Player* bot,Unit*){if(!bot->moving)bot->facing=true;}}
 namespace nalorakk {bool AllowsPainSuppression(Player*,Unit*){return true;}}
@@ -317,6 +330,52 @@ int main(){
  // fixture 事实：腐蚀是 3 秒一跳、持续 18 秒的 DoT（价值模型需要 duration/amplitude/每跳伤害）。
  spellBook[300].duration=18000;spellBook[300].EffectApplyAuraName[0]=SPELL_AURA_PERIODIC_DAMAGE;
  spellBook[300].EffectBasePoints[0]=60;spellBook[300].EffectAmplitude[0]=3000;
+ spellBook[100].damage=false;
+ for (bool hasAlternative : {false,true}) {
+  Fixture f;f.s.rank=4;f.mem.priorityFocus=f.s.guid;f.ai.aoe=false;
+  if (!hasAlternative) world={&f.s};
+  Snapshot s;BuildSnapshot(&f.ai,&f.mem,s);
+  DamageSpellFailures failures{s.target};s.damageSpellFailures=&failures;
+  f.s.immuneSpells.insert(200);f.s.nativeBySpell[200]=SPELL_FAILED_IMMUNE;
+  check(!CastChecked(&f.ai,&f.mem,s,"chain lightning",s.target) && failures.immuneSpell==200,
+   "an actual immune damage spell records the current target");
+  check(RetargetAfterDamageImmunity(&f.ai,&f.mem,s,failures,TickResult::Hold,false)
+    && f.bot.victim==(hasAlternative?&f.b:nullptr),"immunity releases the current target and uses existing priority for the next target");
+  check(!f.mem.priorityFocus && SelectSingleDamageTarget(&f.ai,&f.mem,false)==(hasAlternative?&f.b:nullptr),
+   "a later selection does not reacquire the still-immune target");
+  f.s.immuneSpells.clear();
+  check(SelectSingleDamageTarget(&f.ai,&f.mem,false)==&f.s && f.mem.immuneDamageTargets.empty(),
+   "the target can be selected again when immunity ends");
+ }
+ {Fixture f;Snapshot s;BuildSnapshot(&f.ai,&f.mem,s);
+  DamageSpellFailures failures{s.target};s.damageSpellFailures=&failures;
+  f.s.immuneSpells.insert(200);f.s.nativeBySpell[200]=SPELL_FAILED_IMMUNE;
+  f.s.nativeBySpell[300]=SPELL_FAILED_NO_POWER;
+  CastChecked(&f.ai,&f.mem,s,"chain lightning",s.target);
+  CastChecked(&f.ai,&f.mem,s,"corruption",s.target);
+  check(failures.immuneSpell && failures.hasNonImmuneSpell
+    && !RetargetAfterDamageImmunity(&f.ai,&f.mem,s,failures,TickResult::Decline,false),
+   "a damage spell the target can take prevents a false immunity skip when mana is missing");}
+ {Fixture f;Snapshot s;BuildSnapshot(&f.ai,&f.mem,s);
+  DamageSpellFailures failures{s.target};s.damageSpellFailures=&failures;
+  cooldowns.insert(300);
+  f.s.immuneSpells.insert(200);f.s.nativeBySpell[200]=SPELL_FAILED_IMMUNE;
+  CastChecked(&f.ai,&f.mem,s,"corruption",s.target);
+  CastChecked(&f.ai,&f.mem,s,"chain lightning",s.target);
+  check(failures.immuneSpell && failures.hasNonImmuneSpell
+    && !RetargetAfterDamageImmunity(&f.ai,&f.mem,s,failures,TickResult::Decline,false),
+   "a cooldown on a different damage spell does not make the current target immune");}
+ {Fixture f;Snapshot s;BuildSnapshot(&f.ai,&f.mem,s);
+  DamageSpellFailures failures{s.target};s.damageSpellFailures=&failures;
+  f.s.immuneSpells={100,200};f.s.nativeBySpell[100]=f.s.nativeBySpell[200]=SPELL_FAILED_IMMUNE;
+  CastChecked(&f.ai,&f.mem,s,"control",s.target);
+  check(!failures.immuneSpell,"control immunity is not a damage failure");
+  s.aoeLayer=true;CastChecked(&f.ai,&f.mem,s,"chain lightning",s.target);
+  check(!failures.immuneSpell,"an AoE probe does not reject the current single target");
+  s.aoeLayer=false;CastChecked(&f.ai,&f.mem,s,"chain lightning",s.target);
+  f.s.orderedFocus=true;
+  check(failures.immuneSpell && !RetargetAfterDamageImmunity(&f.ai,&f.mem,s,failures,TickResult::Decline,false),
+   "a commanded focus retains its separate policy");}
  {Fixture f;f.bot.heal=true;CcTargetValue::target=&f.c;
   check(TickControlLayer(&f.ai,&f.mem)&&count("emit",100)==1,"healer can use learned control");
   f.next();emergencyHeal=true;
@@ -537,7 +596,7 @@ def main():
 
     fsm = read(fsm_path)
     casts = '\n'.join(take(fsm_path, marker) for marker in [
-        '    bool CastChecked(', '    bool TryCast(', '    bool TryCastAt(', '    bool CastIdAt(',
+        '    static void RecordDamageSpellFailure(', '    bool CastChecked(', '    bool TryCast(', '    bool TryCastAt(', '    bool CastIdAt(',
         '    int AoeCount10(', '    int AoeCount30(', '    size_t GauntletAoeCount(',
         '    static bool MultiDotSpread(', '    bool WarlockMultiCorruption(', '    bool ShadowMultiDot('])
     layer_geometry_stub = ('float AoeRadiusForSpec(Player*,BotMem*,bool,float f){return f;}\n'
@@ -549,7 +608,8 @@ def main():
         '    static int SlowCoverage(', '    static uint32 RankOneSpellId(',
         '    static bool TryUtilitySlow(',
         '    static bool TryThreatAllowedAoe(',
-        '    static Unit* SelectSingleDamageTarget(', '    static bool SelectSingleDamageLayer(',
+        '    static bool SkipImmuneDamageTarget(', '    static Unit* SelectSingleDamageTarget(', '    static bool SelectSingleDamageLayer(',
+        '    static bool RetargetAfterDamageImmunity(',
         '    static bool TickCrowdControl(', '    static bool TickControlLayer(PlayerbotAI* ai, BotMem* m)\n    {', '    enum class DamageLayerResult', '    static DamageLayerResult TryDamageLayers('])
     frost = take(fsm_path, '    ai::dpsfsm::TickResult TickFrostFsm(')
     frost_aoe = block(frost, '            case State::Aoe:')
@@ -602,8 +662,12 @@ def main():
     assert 'IsNonDamagingControl' in retarget and 'InterruptNonMeleeSpells' not in retarget
     preempt = take(fsm_path, '    static bool TryPriorityPreempt(')
     assert 'InterruptForRetarget(bot);' in preempt and 'InterruptNonMeleeSpells(false)' not in preempt
+    assert 'SkipImmuneDamageTarget(bot, m, u)' in preempt and 'SkipImmuneDamageTarget(bot, m, focus)' in preempt
+    assert 'RetargetAfterDamageImmunity(ai, m, s, damageSpellFailures, fsmResult, forcedFocus)' in tick
+    assert 'preserveTarget && !PossibleAttackTargetsValue::IsImmuneToDamage(victim, bot)' in tick
     fixture = FIXTURE.replace('// ACTUAL_DOT_PROFILES', take('playerbot/strategy/DpsProfiles.h',
                             '            inline DotProfile const* DotProfileOf('))
+    fixture = fixture.replace('// ACTUAL_DAMAGE_FAILURES', take('playerbot/strategy/DpsFsm.h', '        struct DamageSpellFailures') + ';')
     generated = fixture.replace('// ACTUAL_RANKING', ranking).replace('// ACTUAL_CASTS_AND_GUARDS', casts).replace('// ACTUAL_LAYERS', layers)
     source, binary = output / 'combat_decision_layers_fixture.cpp', output / 'combat_decision_layers_fixture'
     source.write_text(generated, encoding='utf-8')
@@ -618,7 +682,7 @@ def main():
     (output / 'result.log').write_text(result.stdout + result.stderr, encoding='utf-8')
     print(result.stdout + result.stderr, end='')
     result.check_returncode()
-    print('PASS 20 source-wiring checks: snapshot/dispatch/NoTarget boundaries, boss control/priority, forced-focus fallback exclusion, control before add focus, group-fight prio5 single, control-safe retarget')
+    print('PASS source-wiring checks: snapshot/dispatch/NoTarget boundaries, boss control/priority, forced-focus fallback exclusion, control before add focus, group-fight prio5 single, control-safe retarget, immunity fallback')
 
 
 if __name__ == '__main__':

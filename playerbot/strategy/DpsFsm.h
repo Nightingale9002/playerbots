@@ -110,6 +110,13 @@ namespace ai
             Decline
         };
 
+        struct DamageSpellFailures
+        {
+            Unit* target = nullptr;
+            uint32 immuneSpell = 0;
+            bool hasNonImmuneSpell = false;
+        };
+
         // 一次 tick 的局面快照。
         //   selfHp / power   —— 自己血量百分比、主资源百分比（法力按 %；怒气/能量按占满值 %）
         //   rage/energy      —— 原始数值（判断"够不够放这一手"用）
@@ -124,6 +131,7 @@ namespace ai
             ai::healing::Strategy healing;
             Unit* target = nullptr;
             bool aoeLayer = false;
+            DamageSpellFailures* damageSpellFailures = nullptr;
             float selfHp = 100.0f;
             float power = 100.0f;
             int32 rage = 0;
@@ -321,6 +329,7 @@ namespace ai
         //   副本里返回 false（引擎照常跑），保证走位/打断/救人不受影响。
         Unit* ActiveEncounterFocusTarget(Player* bot);
         Unit* ActivePriorityTarget(Player* bot);
+        bool IsSkippedDamageTarget(Player* bot, Unit* target);
         bool ShouldWaitForTankContact(Player* bot, Unit* target);
         bool SkipEngine(uint32 guid);
 

@@ -4283,7 +4283,8 @@ bool PlayerbotAI::TryAutoAttack()
             static_cast<Creature*>(target)->IsCivilian() || !bot->CanAttackOnSight(target) ||
             !PossibleTargetsValue::IsValid(target, bot, false, true) ||
             !target->IsVisibleForOrDetect(bot, bot->GetCamera().GetBody(), true) ||
-            target->IsCrowdControlled() || !PossibleAttackTargetsValue::AllowsTarget(target, bot))
+            target->IsCrowdControlled() || !PossibleAttackTargetsValue::AllowsDamageTarget(target, bot)
+            || dpsfsm::IsSkippedDamageTarget(bot, target))
             continue;
         float const distance = bot->GetDistance(target);
         if (distance >= closestDistance || distance > bot->GetAttackDistance(target) ||

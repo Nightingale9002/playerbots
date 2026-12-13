@@ -107,7 +107,7 @@ struct PlayerbotAI {
     static bool IsTank(Player* player){return player->tank;}
     static void RecordSpellCast(uint32,uint32){++recordedCasts;}
 };
-struct Snapshot {Player* bot; Unit* target; bool aoeLayer=false; int rage=1000, aoe10=1, aoe30=1;};
+struct Snapshot {Player* bot; Unit* target; bool aoeLayer=false; int rage=1000, aoe10=1, aoe30=1; void* damageSpellFailures=nullptr;};
 struct BotMem {
     uint32 curatorBurstLogAt=0, lastCastId=0;
     int castCount=0, tankThreatSequence=0;
@@ -183,6 +183,7 @@ int AuraStacks(PlayerbotAI*,Player*,BotMem*,char const*,Unit* target){return tar
 void TankFocusTarget(PlayerbotAI*,BotMem*,Snapshot& s,Unit* target){s.target=target;}
 bool PalMaintain(PlayerbotAI*,BotMem*,Snapshot&,bool){return false;}
 static bool MaintainFaerieFire(PlayerbotAI*,BotMem*,Snapshot&,Unit*);
+void RecordDamageSpellFailure(Snapshot&, Unit*, SpellEntry const*, SpellCastResult) {}
 // INSERT_PRODUCTION
 
 // World/aura upkeep is doubled; any admitted cast still uses the extracted

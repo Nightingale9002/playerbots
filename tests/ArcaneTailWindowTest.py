@@ -85,7 +85,7 @@ struct BotMem {
  std::map<uint32,time_t> failUntil, lastOk; uint32 curatorBurstLogAt=0;
  uint32 castCount=0,lastCastId=0,tankThreatSequence=0; bool castThisTick=false;
 };
-struct Snapshot { bool casting=false; Unit* target=nullptr; Player* bot=nullptr; float power=40; };
+struct Snapshot { bool casting=false; Unit* target=nullptr; Player* bot=nullptr; float power=40; void* damageSpellFailures=nullptr; };
 struct PlayerbotAI {
  bool SkillIssuedThisTick() { return skillIssued; }
  bool CanCastSpell(uint32,Unit*,int,bool,void*,bool,bool,bool,SpellCastResult* result) {
@@ -100,6 +100,7 @@ bool EncounterBurstHeld(BotMem*,Snapshot&,char const*) { return false; }
 bool NoGcd(char const*) { return false; }
 bool Ready(Player*,uint32) { return ready; }
 bool MageAreaSafe(PlayerbotAI*,Player*,uint32,float,float,float) { return true; }
+void RecordDamageSpellFailure(Snapshot&, Unit*, SpellEntry const*, SpellCastResult) {}
 namespace ai { namespace bossburst { bool AllowCast(Player*,SpellEntry const*,void*,Unit*) { return true; } } }
 namespace kaelthas { bool MovingForCast(Player*) { return false; } }
 int GetSpellCastTime(SpellEntry const*,Player*) { return 2500; }

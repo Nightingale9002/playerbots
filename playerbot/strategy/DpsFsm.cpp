@@ -294,6 +294,7 @@ namespace
         time_t lastTrinketTry = 0;
         time_t sealAt = 0;       // 上一次成功挂圣印的时间（圣印 30 秒，不用每 tick 重挂）
         std::map<uint32, time_t> failUntil;   // 技能 id → 这个时间点之前别再试（施法被拒的退避）
+        std::map<ObjectGuid, uint32> immuneDamageTargets; // Target GUID and the damage spell it rejected.
         std::map<uint32, time_t> lastOk;       // 技能 id → 上次成功时间
         uint32 hbLast = 0;                     // 这只 bot 上次打心跳的时间
         time_t zuljinMassDispelAt = 0;
@@ -971,6 +972,18 @@ namespace
             slot->guid = guid;
         }
         return slot.get();
+    }
+
+    static bool SkipImmuneDamageTarget(Player* bot, BotMem* m, Unit* target)
+    {
+        if (!target || m->immuneDamageTargets.empty()) return false;
+        auto const found = m->immuneDamageTargets.find(target->GetObjectGuid());
+        if (found == m->immuneDamageTargets.end()) return false;
+        SpellEntry const* spell = sServerFacade.LookupSpellInfo(found->second);
+        if (spell && !ai::spelladmission::CanAffect(bot, spell, target))
+            return !PossibleAttackTargetsValue::IsOrderedFocus(target, bot);
+        m->immuneDamageTargets.erase(found);
+        return false;
     }
 
     void PalClearBossRecovery(BotMem* m)
@@ -3049,6 +3062,25 @@ namespace
 
     static bool PrepareHealingChannel(PlayerbotAI* ai, BotMem* m, Snapshot& s, uint32 id, bool& acted);
 
+    static void RecordDamageSpellFailure(Snapshot& s, Unit* target, SpellEntry const* spell, SpellCastResult result)
+    {
+        if (!s.damageSpellFailures || s.aoeLayer || !spell || !target || target != s.damageSpellFailures->target
+            || !s.bot->CanAttack(target) || IsPositiveSpell(spell, s.bot, target))
+            return;
+        for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+        {
+            if (!IsSpellEffectDamage(*spell, SpellEffectIndex(i))) continue;
+            if (ai::spelladmission::CanAffect(s.bot, spell, target))
+                s.damageSpellFailures->hasNonImmuneSpell = true;
+            else if (result == SPELL_FAILED_IMMUNE)
+            {
+                if (!s.damageSpellFailures->immuneSpell)
+                    s.damageSpellFailures->immuneSpell = spell->Id;
+            }
+            return;
+        }
+    }
+
     bool CastChecked(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* name, Unit* target,
         Unit* selfTarget = nullptr, bool retryNextDecision = false, uint32 knownSpell = 0)
     {
@@ -3059,15 +3091,23 @@ namespace
         uint32 const id = knownSpell ? knownSpell : SpellId(ai, s.bot, m, name);
         if (knownSpell && !s.bot->HasSpell(knownSpell)) return false;
         if (dpsfsm::IsForbiddenRankOneHeal(id)) return false;
+        Unit* tgt = selfTarget ? selfTarget : (target ? target : s.target);
         if (!Ready(s.bot, id))
+        {
+            if (s.damageSpellFailures && id && s.bot->HasSpell(id))
+                RecordDamageSpellFailure(s, tgt, sServerFacade.LookupSpellInfo(id), SPELL_FAILED_NOT_READY);
             return false;
+        }
 
         time_t const now = time(nullptr);
         auto it = m->failUntil.find(id);
         if (!retryNextDecision && it != m->failUntil.end() && now < it->second)
+        {
+            if (s.damageSpellFailures)
+                RecordDamageSpellFailure(s, tgt, sServerFacade.LookupSpellInfo(id), SPELL_FAILED_NOT_READY);
             return false;
+        }
 
-        Unit* tgt = selfTarget ? selfTarget : (target ? target : s.target);
         if (id == 33206 && !ai::nalorakk::AllowsPainSuppression(s.bot, tgt)) return false;
         SpellEntry const* info = sServerFacade.LookupSpellInfo(id);
         if (!info || s.bot->HasGCD(info) || !TankMovingSpellAllowed(s.bot, info)
@@ -3117,6 +3157,7 @@ namespace
                 }
                 res = res2;
             }
+            if (!selfFix) RecordDamageSpellFailure(s, tgt, info, res);
             // [2026-10-29 实测] 一律退 2 秒会把怒气/能量职业的 DPS 砍半：
             //   "蓝/怒/能量不够"是**等一下就够**，只退 0.4 秒；射程/视线/其它条件才退 2 秒。
             // A reserved Arcane Blast tail cannot survive a whole-second retry cache.
@@ -3164,6 +3205,7 @@ namespace
             SpellCastResult const r2 = FsmCast(s.bot, __func__, tgt, id, uint32(TRIGGERED_NONE));
             if (r2 != SPELL_CAST_OK)
             {
+                RecordDamageSpellFailure(s, tgt, info, r2);
                 m->failUntil[id] = now;      // 不退避，下一 tick 立刻重试
                 return false;
             }
@@ -5561,6 +5603,7 @@ namespace ai
                 || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot)
                 || !PossibleAttackTargetsValue::IsFocusEligible(target, bot)
                 || !PossibleAttackTargetsValue::AllowsDamageTarget(target, bot)
+                || SkipImmuneDamageTarget(bot, m, target)
                 || (PossibleAttackTargetsValue::ThreatTier(target, bot) <= 0
                     && !PossibleAttackTargetsValue::IsSkullMarked(target, bot))
                 || AttackAction::WaitingForTankThreat(bot->GetPlayerbotAI(), bot, target))
@@ -5569,6 +5612,11 @@ namespace ai
                 return nullptr;
             }
             return target;
+        }
+
+        bool IsSkippedDamageTarget(Player* bot, Unit* target)
+        {
+            return bot && target && SkipImmuneDamageTarget(bot, Mem(bot->GetGUIDLow()), target);
         }
 
         bool ShouldWaitForTankContact(Player* bot, Unit* target)
@@ -5834,6 +5882,7 @@ namespace ai
             m->state = State::Idle;
             m->holdThisTick = false;
             m->priorityFocus.Clear();
+            m->immuneDamageTargets.clear();
             // 诊断窗口计数一并归零：这样每一轮的 [DPSFSM-ARC] 只报**本轮**的 holds/casts
             //   （只影响日志，不影响任何决策；上一轮的窗口计数留着反而会把验收数字算串）。
             m->arcHolds = 0;
@@ -6954,7 +7003,13 @@ namespace ai
         if (!entry || !s.bot->HasSpell(e.id)) return reject("unlearned");
         if (s.target && (s.target->IsImmuneToSpell(entry, false, EFFECT_MASK_ALL, s.bot)
             || s.target->IsImmuneToDamage(GetSpellSchoolMask(entry))))
+        {
+            RecordDamageSpellFailure(s, s.target, entry, SPELL_FAILED_IMMUNE);
             return reject("target-immune");
+        }
+        // This is an alternate damage school even while its cast is on cooldown.
+        if (s.damageSpellFailures && s.target == s.damageSpellFailures->target)
+            s.damageSpellFailures->hasNonImmuneSpell = true;
         e.rawRange = GetSpellMaxRange(sSpellRangeStore.LookupEntry(entry->rangeIndex));
         e.range = e.rawRange;
         s.bot->ApplySpellMod(e.id, SPELLMOD_RANGE, e.range, false);
@@ -7337,6 +7392,7 @@ namespace ai
             m->planStep = 0;
             m->state = State::Maintain;
             if (threat == ThreatLevel::Wait) return TickResult::Hold;
+            RecordDamageSpellFailure(s, s.target, blast, SPELL_FAILED_IMMUNE);
             FillCand cands[6];
             int const count = ArcaneFillCands(m, cands);
             FillGateCtx gate;
@@ -8022,6 +8078,8 @@ namespace ai
             return false;
 
         SpellCastResult res = FsmCast(bot, __func__, s.target, id, uint32(TRIGGERED_NONE));
+        if (res != SPELL_CAST_OK)
+            RecordDamageSpellFailure(s, s.target, sServerFacade.LookupSpellInfo(id), res);
         bool on = bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL) != nullptr;
 
         if (!on)
@@ -23404,7 +23462,7 @@ namespace ai
         FindDpsThreatTargetStrategy strategy(ai);
         for (Unit* target : candidates)
         {
-            if (!admitted(target)) continue;
+            if (!admitted(target) || SkipImmuneDamageTarget(bot, m, target)) continue;
             if (!partypos::EngagedByParty(bot, target)
                 && !PossibleAttackTargetsValue::AllowsIdleTarget(target, bot)
                 && !PossibleAttackTargetsValue::IsOrderedFocus(target, bot)) continue;
@@ -23523,7 +23581,7 @@ namespace ai
 
             bool const engaged = IsEngagedHostile(u)
                 || PossibleAttackTargetsValue::IsEngagedFocusSummon(u, bot);
-            if (!bot->CanAttack(u)) continue;
+            if (!bot->CanAttack(u) || SkipImmuneDamageTarget(bot, m, u)) continue;
 
             int const tier = PossibleAttackTargetsValue::ThreatTier(u, bot);
             bool const skull = PossibleAttackTargetsValue::IsSkullMarked(u, bot);
@@ -23559,6 +23617,7 @@ namespace ai
                 && focus->IsAlive() && focus->IsInWorld() && bot->CanAttack(focus)
                 && PossibleAttackTargetsValue::IsFocusEligible(focus, bot)
                 && focus != bot->GetVictim()
+                && !SkipImmuneDamageTarget(bot, m, focus)
                 && PossibleAttackTargetsValue::ThreatTier(focus, bot) > 0
                 && (!victim || PossibleAttackTargetsValue::CompareFocusPriority(focus, victim, bot) > 0)
                 && bot->GetDistance(focus) <= kScanRange
@@ -25406,6 +25465,36 @@ namespace ai
         return best;
     }
 
+    static bool RetargetAfterDamageImmunity(PlayerbotAI* ai, BotMem* m, Snapshot& s,
+        DamageSpellFailures const& failures, TickResult result, bool forcedFocus)
+    {
+        Player* bot = s.bot;
+        Unit* target = s.target;
+        if (result == TickResult::Acted || !failures.immuneSpell || failures.hasNonImmuneSpell
+            || m->castThisTick || GcdLocked(s) || !target
+            || target != failures.target || target != bot->GetVictim()
+            || forcedFocus || SkipEngine(bot->GetGUIDLow())
+            || PossibleAttackTargetsValue::IsOrderedFocus(target, bot))
+            return false;
+        if ((IsMeleeSpec(m->spec) && (!target->IsImmuneToDamage(bot->GetMeleeDamageSchoolMask(true, true))
+                || (bot->hasOffhandWeaponForAttack()
+                    && !target->IsImmuneToDamage(bot->GetMeleeDamageSchoolMask(false, true)))))
+            || (IsHunterSpec(m->spec) && bot->hasRangedWeaponForAttack()
+                && !target->IsImmuneToDamage(bot->GetRangedDamageSchoolMask(true))))
+            return false;
+
+        m->immuneDamageTargets[target->GetObjectGuid()] = failures.immuneSpell;
+        if (m->priorityFocus == target->GetObjectGuid()) m->priorityFocus = ObjectGuid();
+        if (SelectSingleDamageLayer(ai, m, false)) return true;
+        SuspendOffense(bot);
+        bot->AttackStop();
+        bot->SetSelectionGuid(ObjectGuid());
+        ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(), "current target", ObjectGuid());
+        ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(), "attack target", ObjectGuid());
+        bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Combat);
+        return true;
+    }
+
     static DamageLayerResult TryDamageLayers(PlayerbotAI* ai, BotMem* m, bool encounterFocus)
     {
         Player* bot = ai->GetBot();
@@ -25552,7 +25641,7 @@ namespace ai
                     bool preserveTarget = false;
                     if (!deferringKaelTarget && !lionReserved && !evading)
                         (void)targetadmission::AllowsAttack(bot, victim, &preserveTarget);
-                    if (preserveTarget)
+                    if (preserveTarget && !PossibleAttackTargetsValue::IsImmuneToDamage(victim, bot))
                     {
                         // The native swing gate pauses melee on the control target.
                         dpsfsm::SuspendOffense(bot, false, true);
@@ -26427,6 +26516,8 @@ namespace ai
                 //   Decline=我不处理，交回引擎（走位/追击/开怪/喝水）。
                 //   改成 if/else 链而不是嵌套三元：专精越加越多，三元的括号已经很难数
                 //   （行为与原来的三元完全一致，逐个专精对应不变）。
+                DamageSpellFailures damageSpellFailures{s.target};
+                s.damageSpellFailures = &damageSpellFailures;
                 ai::dpsfsm::TickResult fsmResult = ai::dpsfsm::TickResult::Decline;
                 if (m->spec == Spec::Frost)
                     fsmResult = TickFrostFsm(ai, m, s);
@@ -26458,6 +26549,8 @@ namespace ai
                     fsmResult = ai::dpsfsm::TickResult::Acted;
                 // [2026-10-31 站长口径] 状态机本 tick 结束时结一次耗蓝账（10 秒节流，不每 tick 刷屏）
                 ManaLogTick(m, bot);
+                // Let the rotation try its own alternatives before skipping a target.
+                if (RetargetAfterDamageImmunity(ai, m, s, damageSpellFailures, fsmResult, forcedFocus)) return true;
                 // [2026-11-01 站长口径] **Hold 的通用兜底（在派发层统一做，不再指望每个专精自己判）**：
                 //   只有 GCD 真被锁（`s.casting` 或 GCD 未转好）或专精**显式登记**了"有意等"
                 //   （`HoldWait()`）时 Hold 才成立；其余一律降级 Decline —— 让引擎继续走位/喝水/魔杖。
@@ -26806,6 +26899,8 @@ namespace ai
         ai::combatcooldowns::BeginFrame(ai);
         akilzon::GauntletBeginFrame(ai->GetBot());
         BotMem* m = Mem(ai->GetBot()->GetGUIDLow());
+        if (!m->immuneDamageTargets.empty() && !ai->GetBot()->IsInCombat() && !ai->GetBot()->GetVictim())
+            m->immuneDamageTargets.clear();
         ResetJanalaiAoeEntries(ai->GetBot(), m);
         m->priorityControlsChecked = false;
         m->priorityProtectionChecked = false;

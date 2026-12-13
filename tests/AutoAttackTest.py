@@ -51,7 +51,7 @@ struct Unit {
     bool alive = true, world = true, safe = true, civilian = false;
     bool attackable = true, hostile = true, controlled = false, allowed = true;
     bool baseValid = true, formationAdmitted = true, visible = true, los = true;
-    bool reachable = true, threatHold = false;
+    bool reachable = true, threatHold = false, immune = false, skipped = false;
     float distance = 5.f;
     int GetTypeId() const { return type; }
     bool IsAlive() const { return alive; }
@@ -126,8 +126,12 @@ struct PossibleTargetsValue {
 };
 struct PossibleAttackTargetsValue {
     static bool AllowsTarget(Unit* target, Player*) { return target->allowed; }
+    static bool AllowsDamageTarget(Unit* target, Player* bot) { return AllowsTarget(target, bot) && !target->immune; }
     static bool CanReachTarget(Unit* target, Player*) { return target->reachable; }
 };
+namespace dpsfsm {
+    bool IsSkippedDamageTarget(Player*, Unit* target) { return target->skipped; }
+}
 struct AttackAction {
     AttackAction(PlayerbotAI*, const char*) {}
     static bool WaitingForTankThreat(PlayerbotAI*, Player*, Unit* target) { return target->threatHold; }
@@ -211,6 +215,10 @@ int main() {
     check("combat scan still requires detection", ai.TryAutoAttack() && attacked == &far);
     reset(); near.controlled = true;
     check("controlled enemy is skipped", ai.TryAutoAttack() && attacked == &far);
+    reset(); near.immune = true;
+    check("immune enemy is skipped", ai.TryAutoAttack() && attacked == &far);
+    reset(); near.skipped = true;
+    check("previously rejected damage target is skipped", ai.TryAutoAttack() && attacked == &far);
     reset(); near.allowed = false;
     check("forbidden enemy is skipped", ai.TryAutoAttack() && attacked == &far);
     reset(); near.civilian = true;

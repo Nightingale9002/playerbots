@@ -135,8 +135,11 @@ def main():
             raise ValueError('Shared fixture boundary changed: ' + before)
         fixture = fixture.replace(before, after, 1)
 
-    change('struct SpellEntry {uint32 Id=0;int castTime=0;bool channel=false;\n uint32 EffectApplyAuraName[MAX_EFFECT_INDEX]={0,0,0};\n int32 EffectBasePoints[MAX_EFFECT_INDEX]={0,0,0};\n uint32 EffectDieSides[MAX_EFFECT_INDEX]={1,1,1};\n uint32 EffectAmplitude[MAX_EFFECT_INDEX]={0,0,0};\n uint32 duration=0;};', 'struct SpellEntry {uint32 Id=0;int castTime=0;bool channel=false,area=false,requireTarget=true,positive=false;\n uint32 Targets=0,EffectChainTarget[3]{},EffectImplicitTargetA[3]{};\n uint32 EffectApplyAuraName[3]={0,0,0};int32 EffectBasePoints[3]={0,0,0};\n uint32 EffectDieSides[3]={1,1,1};uint32 EffectAmplitude[3]={0,0,0};uint32 duration=0;};')
-    change('enum class TickResult {Decline,Acted};', 'enum class TickResult {Decline,Acted};\n'
+    change('bool channel=false;', 'bool channel=false,area=false,requireTarget=true,positive=false;\n'
+           ' uint32 Targets=0,EffectChainTarget[3]{},EffectImplicitTargetA[3]{};')
+    change('bool IsPositiveSpell(SpellEntry const*,Player*,Unit*){return false;}',
+           'bool IsPositiveSpell(SpellEntry const* s,Player*,Unit*){return s->positive;}')
+    change('enum class TickResult {Decline,Acted,Hold};', 'enum class TickResult {Decline,Acted,Hold};\n'
            'struct WorldLocation {bool valid=false;float coord_x=0,coord_y=0,coord_z=0;WorldLocation()=default;'
            'WorldLocation(uint32,float x,float y,float z,float):valid(true),coord_x(x),coord_y(y),coord_z(z){}};')
     change('virtual ~Unit()=default;', 'bool friendly=false;bool IsFriend(Unit* u){return u==this||u->friendly;}virtual ~Unit()=default;')
@@ -186,9 +189,13 @@ def main():
         '    static bool TickCrowdControl(', '    static bool TickControlLayer(PlayerbotAI* ai, BotMem* m)\n    {',
         '    enum class DamageLayerResult', '    static DamageLayerResult TryDamageLayers('])
     ranking = read_take('playerbot/strategy/values/LeastHpTargetValue.h', '    class FindDpsThreatTargetStrategy') + ';'
+    fixture = fixture.replace('// ACTUAL_DAMAGE_FAILURES', 'struct DamageSpellFailures {};')
+    fixture = fixture.replace('// ACTUAL_CASTS_AND_GUARDS',
+        'void RecordDamageSpellFailure(Snapshot&, Unit*, SpellEntry const*, SpellCastResult) {}\n// ACTUAL_CASTS_AND_GUARDS')
+    fixture = fixture.replace('// ACTUAL_LAYERS',
+        'bool SkipImmuneDamageTarget(Player*, BotMem*, Unit*) { return false; }\n// ACTUAL_LAYERS')
     fixture = fixture.replace('// ACTUAL_RANKING', ranking).replace('// ACTUAL_CASTS_AND_GUARDS', admission + casts).replace('// ACTUAL_LAYERS', layers)
     extra = r'''
-bool IsPositiveSpell(SpellEntry const* s,Player*,Unit*){return s->positive;}
 bool DungeonFrostNovaAllowed(Player*,SpellEntry const*){return true;}
 struct WaitForAttackStrategy {static bool ShouldWait(PlayerbotAI*,SpellEntry const*,Unit*,bool){return false;}};
 bool EmergencyNovaPressure(Player*,SpellEntry const*){return false;}

@@ -135,7 +135,7 @@ struct BotMem {
     time_t lastConsLog=0;std::map<uint32,time_t> failUntil,lastOk;
 } memory;
 struct Snapshot {Player* bot=nullptr;Unit* target=nullptr;bool casting=false,aoeLayer=false;
-    int rage=100,engaged10=0,engaged30=0;float power=100,selfHp=100,targetHp=100,dist=3;};
+    int rage=100,engaged10=0,engaged30=0;float power=100,selfHp=100,targetHp=100,dist=3;void* damageSpellFailures=nullptr;};
 BotMem* Mem(uint32){return &memory;}
 bool IsForbiddenRankOneHeal(uint32){return false;}
 bool CanStartDamageArea(Player*,SpellEntry const*,Unit*){return env::area;}
@@ -152,6 +152,7 @@ int TargetAuraRemain(PlayerbotAI*,Player*,BotMem*,char const*,Unit*){return 0;}
 int AuraStacks(PlayerbotAI*,Player*,BotMem*,char const*,Unit*){return 0;}
 // INSERT_MOVING_GATE
 // INSERT_FSM_CAST
+void RecordDamageSpellFailure(Snapshot&, Unit*, SpellEntry const*, SpellCastResult) {}
 // INSERT_CAST_CHECKED
 // INSERT_TRY_CAST
 // INSERT_TRY_SELF

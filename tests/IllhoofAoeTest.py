@@ -172,6 +172,11 @@ def generate(module, source, policy):
     policy_path = 'playerbot/EncounterSpreadPolicy.h'
     rule = take(policy, policy_path, '    struct CombatRule') + ';'
     rules = take(policy, policy_path, '    inline CombatRule const* CombatRules(')
+    fixture = fixture.replace('// ACTUAL_DAMAGE_FAILURES', 'struct DamageSpellFailures {};')
+    fixture = fixture.replace('// ACTUAL_CASTS_AND_GUARDS',
+        'void RecordDamageSpellFailure(Snapshot&, Unit*, SpellEntry const*, SpellCastResult) {}\n// ACTUAL_CASTS_AND_GUARDS')
+    fixture = fixture.replace('// ACTUAL_LAYERS',
+        'bool SkipImmuneDamageTarget(Player*, BotMem*, Unit*) { return false; }\n// ACTUAL_LAYERS')
     fixture = fixture.replace('// ACTUAL_RANKING', ranking).replace('// ACTUAL_CASTS_AND_GUARDS', casts).replace('// ACTUAL_LAYERS', layers)
     fixture += '\n#include <optional>\nnamespace spread {struct Point{float x,y,z;};\n' + rule + '\n' + rules + '\n}\n'
     return fixture + CASES, manifest

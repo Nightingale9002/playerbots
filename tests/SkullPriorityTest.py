@@ -221,6 +221,7 @@ bool SkipEngine(uint32){return false;}Unit* GetGroupFocus(Map*,uint32,uint32){re
 bool IsMeleeSpec(int){return true;}
 namespace behavoraudit {enum class Kind {Target};void Note(Player*,Kind,char const*,char const*,char const*){}}
 void BuildSnapshot(PlayerbotAI*,BotMem*,Snapshot&){}void CommandPetAttack(Snapshot&){}
+bool SkipImmuneDamageTarget(Player*, BotMem*, Unit*){return false;}
 // ACTUAL_PREEMPT
 int checks=0,failures=0;
 void check(bool result,char const* name){++checks;if(!result){++failures;std::cout<<"FAIL "<<name<<'\n';}}
