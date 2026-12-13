@@ -17,6 +17,37 @@ namespace ai { namespace bossburst {
 
     Decision ForEncounter(Player* bot);
     bool Held(Player* bot, char const* action);
+
+    // Scope the override to the commanded cast, including its spell checks.
+    class ManualPartyHasteCast
+    {
+    public:
+        ManualPartyHasteCast(Player* bot, uint32 spellId)
+            : previousBot(activeBot), previousSpell(activeSpell)
+        {
+            activeBot = bot;
+            activeSpell = spellId;
+        }
+        ~ManualPartyHasteCast()
+        {
+            activeBot = previousBot;
+            activeSpell = previousSpell;
+        }
+        ManualPartyHasteCast(ManualPartyHasteCast const&) = delete;
+        ManualPartyHasteCast& operator=(ManualPartyHasteCast const&) = delete;
+
+        static bool Applies(Player* bot, SpellEntry const* spell, Unit* target, bool itemCast)
+        {
+            return !itemCast && bot == activeBot && target == bot && spell
+                && spell->Id == activeSpell && (activeSpell == 32182u || activeSpell == 2825u);
+        }
+
+    private:
+        inline static thread_local Player* activeBot = nullptr;
+        inline static thread_local uint32 activeSpell = 0;
+        Player* const previousBot;
+        uint32 const previousSpell;
+    };
     inline bool OffensiveSpell(SpellEntry const* spell, bool item, unsigned depth = 0)
     {
         if (!spell || depth > 2) return false;
@@ -93,7 +124,8 @@ namespace ai { namespace bossburst {
         // this gate. Explicit pull commands do not inherit rotation restrictions.
         if (!itemCast && (targetadmission::IsManualOpening(bot, caster, spell, target)
             || maulgaropening::Reserved(bot, caster, spell, target))) return true;
-        if (!LongBurstAllowed(bot, spell, itemCast)) return false;
+        bool const manualHaste = ManualPartyHasteCast::Applies(bot, spell, target, itemCast);
+        if (!manualHaste && !LongBurstAllowed(bot, spell, itemCast)) return false;
         if (!chaincc::Allows(caster, spell, target)) return false;
         if (target && bot->IsFriend(target) && !vexallus::AllowsHealing(bot, target)) return false;
         // This gate also runs before cast-time startup, unlike resolved-target admission.
@@ -116,6 +148,7 @@ namespace ai { namespace bossburst {
         }
         if (!spelladmission::CanAffect(bot, spell, target)
             && !targetadmission::CanPrecastBanish(bot, caster, spell, target)) return false;
+        if (manualHaste) return true;
         if (!combatcooldowns::AllowCast(bot, spell, itemCast, target)) return false;
         if (!OffensiveSpell(spell, itemCast)) return true;
         return Allows(ForEncounter(bot), true);

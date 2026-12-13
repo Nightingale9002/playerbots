@@ -2770,6 +2770,7 @@ bool PlayerbotAI::PrepareDecision(uint32 elapsed, bool minimal)
         {
             for (uint32 spellId : { 32182u, 2825u })
             {
+                bossburst::ManualPartyHasteCast manualHaste(bot, spellId);
                 if (bot->HasSpell(spellId) && CanCastSpell(spellId, bot, EFFECT_MASK_ALL) && CastSpell(spellId, bot))
                 {
                     m_manualPartyHasteUntil = 0;
