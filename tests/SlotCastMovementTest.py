@@ -42,7 +42,7 @@ window_start = update.index(window)
 assert update.index('if (zulaman.boss && zulaman.boss->GetEntry() == NPC_JANALAI)') < window_start
 assert update.index('if (dpsfsm::TickSurvival(ai))') < window_start
 assert window_start < update.index('if (!survivalChecked && dpsfsm::TickSurvival(ai))')
-assert window_start < update.index('if (dpsfsm::TickInterrupt(ai))')
+assert window_start < update.index('dpsfsm::TickInterrupt(ai)')
 assert window_start < update.index('SetAIInternalUpdateDelay(currentSpell->GetCastedTime()')
 native_update = extract(outer, 'void PlayerbotAI::UpdateAI(')
 assert native_update.count('dpsfsm::Update(this, elapsed, minimal)') == 1
@@ -129,6 +129,7 @@ struct Player:Unit {
     Player(){motion.spline=&spline;}
     Group* GetGroup()const{return group;}uint32 GetGUIDLow()const{return guid;}uint32 GetObjectGuid()const{return guid;}uint32 GetInstanceId()const{return 1;}
     MotionMaster* GetMotionMaster(){return &motion;}bool HasAura(int)const{return false;}
+    bool IsMounted()const{return false;}
     bool IsNonMeleeSpellCasted(bool,bool=false,bool=false)const{return casts[0]||casts[1];}
     Spell* GetCurrentSpell(int type)const{return casts[type];}
     void InterruptSpell(int type){events.push_back("interrupt");casts[type]=nullptr;}
