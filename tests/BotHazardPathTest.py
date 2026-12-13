@@ -19,7 +19,7 @@ def production(root):
         'bool HazardPathCache::Unchanged(', 'void HazardPathCache::Remember(',
         'bool RouteHazardBlocks(', 'bool OutsideHazards(', 'bool NativeHazardLeg(', 'Movement::PointsArray LocalHazardWaypoints(', 'Movement::PointsArray HazardWaypoints(',
         'bool HazardChecksRoute(', 'bool IsGroundObstacle(', 'static bool ClearsGroundObstacle(',
-        'bool HazardRouteSafe(', 'bool HazardPathSafe(', 'bool UsesGroundObstacles(', 'bool FindGroundRoute(',
+        'bool HazardRouteSafe(', 'bool HazardPathSafe(', 'bool UsesGroundObstacles(', 'static bool FindGroundRouteImpl(', 'bool FindGroundRoute(',
         'bool RouteAroundHazards(', 'HazardEscape EscapeFromHazardsImpl(',
         'bool PlanGroundRoute('])
     overloads = 'HazardEscape EscapeFromHazards('

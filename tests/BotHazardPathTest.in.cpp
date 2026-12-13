@@ -307,6 +307,15 @@ int main(){
  obstacles={{0,0,0,3}};path={{-10,0,0},{10,0,0}};bot.map.complete=false;
  Check(!RouteAroundHazards(&bot,obstacles,path),"incomplete native detour is rejected");bot.map.complete=true;bot.map.snap=5;
  Check(!RouteAroundHazards(&bot,obstacles,path),"detour with wrong actual endpoint is rejected");bot.map.snap=0;
+ hazard::Hazard warning{0,0,0,2};warning.kind=hazard::HazardKind::ScriptPoint;
+ hazard::Hazard sideFire{0,7,0,2};
+ bot.map.route=false;count=bot.map.paths;
+ Check(!RouteAroundHazards(&bot,{sideFire,warning},path),"sealed native route stays blocked with a script hazard present");
+ Check(bot.map.paths==count+1,"sealed native route does not restart the waypoint search");bot.map.route=true;
+ auto mixedPath=path;count=bot.map.paths;
+ Check(RouteAroundHazards(&bot,{sideFire,warning},mixedPath)&&HazardPathSafe(&bot,{sideFire,warning},mixedPath),
+   "waypoints still avoid a script hazard when the ground connection is open");
+ Check(bot.map.paths>count+1,"mixed-hazard detour checks its native legs");
  unsigned budget=0;
  Check(!RouteAroundHazards(&bot,obstacles,path,false,[&](Point const&,Point const&,Movement::PointsArray&){++budget;return false;}),"failed native detour query rejects crossing");
  Check(budget>0,"continuous hazard uses existing native detour query");

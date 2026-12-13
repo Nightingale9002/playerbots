@@ -996,11 +996,12 @@ namespace ai::botmove
         });
     }
 
-    bool FindGroundRoute(Player* bot, std::vector<hazard::Hazard> const& hazards,
-        Point const& start, Point const& end, Movement::PointsArray& path, bool* complete)
+    static bool FindGroundRouteImpl(Player* bot, std::vector<hazard::Hazard> const& hazards,
+        Point const& start, Point const& end, Movement::PointsArray& path, bool* complete, bool* needsWaypointDetour)
     {
         path.clear();
         if (complete) *complete = false;
+        if (needsWaypointDetour) *needsWaypointDetour = false;
         std::vector<PathFinder::Obstacle> obstacles;
         bool needsOtherChecks = false;
         auto const now = time(nullptr);
@@ -1022,11 +1023,21 @@ namespace ai::botmove
             || (!complete && !finder.IsPathComplete())) return false;
         auto const& route = finder.getPath();
         if ((!complete && (route.back() - end).length() > 1.f) || !nightbane::RouteAllowed(bot, route)
-            || !OutsideHazards(bot, hazards, route.back())
-            || (needsOtherChecks && !HazardRouteSafe(bot, hazards, route))) return false;
+            || !OutsideHazards(bot, hazards, route.back())) return false;
+        if (needsOtherChecks && !HazardRouteSafe(bot, hazards, route))
+        {
+            if (needsWaypointDetour) *needsWaypointDetour = true;
+            return false;
+        }
         if (complete) *complete = finder.IsPathComplete();
         path = route;
         return true;
+    }
+
+    bool FindGroundRoute(Player* bot, std::vector<hazard::Hazard> const& hazards,
+        Point const& start, Point const& end, Movement::PointsArray& path, bool* complete)
+    {
+        return FindGroundRouteImpl(bot, hazards, start, end, path, complete, nullptr);
     }
 
     bool RouteAroundHazards(Player* bot,std::vector<hazard::Hazard> const& hazards,Movement::PointsArray& path,bool escape,HazardRouteQuery const& query)
@@ -1039,17 +1050,20 @@ namespace ai::botmove
         std::vector<hazard::Hazard> routeHazards;
         for(auto const& zone:hazards)if(HazardChecksRoute(zone))routeHazards.push_back(zone);
         if(HazardRouteSafe(bot,routeHazards,path))return true;
-        if (!query && UsesGroundObstacles(bot, routeHazards))
+        bool const nativeObstacles = !query && UsesGroundObstacles(bot, routeHazards);
+        if (nativeObstacles)
         {
             Point const start = path.front(), end = path.back();
             Movement::PointsArray alternate;
-            if (FindGroundRoute(bot, hazards, start, end, alternate))
+            bool needsWaypointDetour;
+            if (FindGroundRouteImpl(bot, hazards, start, end, alternate, nullptr, &needsWaypointDetour))
             {
                 path.swap(alternate);
                 return true;
             }
-            if (std::all_of(routeHazards.begin(), routeHazards.end(), [&](hazard::Hazard const& zone)
-                { return IsGroundObstacle(bot, zone); })) return false;
+            // Only try waypoints if a native route exists but it crosses a
+            // hazard that the native obstacle query cannot represent.
+            if (!needsWaypointDetour) return false;
         }
         for(hazard::Hazard const& zone:hazards)
             if(RouteHazardBlocks(bot,zone,path.back().x,path.back().y,path.back().z))return false;
@@ -1085,8 +1099,9 @@ namespace ai::botmove
             for(size_t i=1;i<order.size();++i)
             {
                 Movement::PointsArray leg;
-                bool const calculated=query?query(route.back(),nodes[order[i]],leg)
-                    :NativeHazardLeg(bot,route.back(),nodes[order[i]],leg);
+                auto const& next = nodes[order[i]];
+                bool const calculated = nativeObstacles ? FindGroundRoute(bot, hazards, route.back(), next, leg)
+                    : (query ? query(route.back(), next, leg) : NativeHazardLeg(bot, route.back(), next, leg));
                 if(!calculated || leg.size()<2 || (leg.front()-route.back()).length()>1.0f
                     || (leg.back()-nodes[order[i]]).length()>1.0f
                     || !HazardRouteSafe(bot,routeHazards,leg))

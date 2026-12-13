@@ -10,7 +10,7 @@ def main():
     shared_route='\n'.join(extract(shared, marker) for marker in (
         'bool OutsideHazards(', 'bool HazardChecksRoute(', 'bool IsGroundObstacle(',
         'static bool ClearsGroundObstacle(', 'bool HazardRouteSafe(', 'bool HazardPathSafe(',
-        'bool UsesGroundObstacles(', 'bool FindGroundRoute('))
+        'bool UsesGroundObstacles(', 'static bool FindGroundRouteImpl(', 'bool FindGroundRoute('))
     shared_route=shared_route.replace('bool allowExit)', 'bool allowExit=true)')
     functions='namespace nightbane {bool MayCrossCharredEarth(Player*){return false;}bool RouteAllowed(Player*,Movement::PointsArray const&){return true;}}\nnamespace botmove {\nusing Point=G3D::Vector3;\n'+'''
 bool RouteHazardBlocks(Player* p,hazard::Hazard const& h,float x,float y,float z){return hazard::HazardBlocks(p,h,x,y,z);}
