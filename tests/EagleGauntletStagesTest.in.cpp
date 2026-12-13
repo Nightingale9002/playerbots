@@ -20,7 +20,7 @@ using uint8 = std::uint8_t;
 using uint32 = std::uint32_t;
 using uint64 = std::uint64_t;
 using int32 = std::int32_t;
-constexpr uint32 CLASS_PALADIN = 2;
+constexpr uint32 CLASS_WARRIOR = 1, CLASS_PALADIN = 2, CLASS_DRUID = 11;
 constexpr uint32 CLASS_MAGE = 8, CLASS_WARLOCK = 9;
 constexpr uint32 TYPEID_UNIT = 3;
 constexpr uint32 TYPEID_PLAYER = 4;
@@ -202,6 +202,8 @@ struct Pet : Unit {};
 using WorldObject = Unit;
 struct Creature : Unit
 {
+    struct CombatManager { bool IsInEvadeMode() const { return evading; } bool evading = false; } combatManager;
+    CombatManager const& GetCombatManager() const { return combatManager; }
     bool elite = true;
     uint32 GetDbGuid() const { return guid; }
     bool IsElite() const { return elite; }
@@ -276,6 +278,7 @@ struct Player : Unit
     }
     Group* GetGroup() { return group; }
     PlayerbotAI* GetPlayerbotAI() { return botControlled ? &ai : nullptr; }
+    bool isRealPlayer() const { return !botControlled; }
     Map* GetMap() { return map; }
     uint32 GetMapId() const;
     uint32 GetInstanceId() const { return instanceId; }
@@ -381,7 +384,8 @@ namespace akilzon
     inline std::set<Unit*> GauntletEnemies(Player* bot);
     DynamicObject* GauntletConsecration(Player*, Player* = nullptr);
     inline bool GauntletTankAdvance(Player*);
-    bool GauntletWantsMount(Player*);
+    // INSERT_GAUNTLET_RIDE_TYPE
+    GauntletRide GauntletRideOf(Player*);
     inline bool GauntletRangedPosition(Player*);
     inline bool GauntletPermitsPull(Player*, Unit*);
     inline bool GauntletPermitsApproach(Player*, Unit*);
@@ -605,6 +609,7 @@ struct World
         outsider.botControlled = false; outsider.gm = true; outsider.group = &group;
         group.leaderGuid = outsider.GetObjectGuid();
         collector.classId = CLASS_PALADIN;
+        puller.classId = CLASS_DRUID;
         outsider.map = &map; outsider.guid = 200;
         group.leaderGuid = outsider.GetObjectGuid(); map.players[200] = &outsider;
         for (Player* member : members) { member->x = 225; member->y = 1351; member->z = 49.72111f; }
@@ -668,16 +673,23 @@ static void RideLifecycle()
     Expect(w.Slot(&w.collector,219,1382,44.62169f),"ride uses checked side corner instead of pull goal");
     Expect(!GauntletPermitsPull(&w.collector,&w.walkers[0]),"mounted carrier never requests an opening attack");
     Expect(GauntletDamageHeld(&w.collector,&w.walkers[0]),"tank damage cannot dismount carrier en route");
-    Expect(GauntletPermitsApproach(&w.healer,&w.walkers[1]),"mounted followers may cross scheduled first two packs");
-    Expect(!GauntletPermitsApproach(&w.healer,&w.walkers[2]),"mounted followers cannot cross idle third pack");
-    Expect(pullback::AdmittedEncounterApproach(&w.healer,&w.walkers[1]),"scheduled opening pack is not an idle hazard");
+    Expect(!GauntletWantsMount(&w.puller) && !GauntletWantsMount(&w.healer),"bear and backline head to camp on foot");
+    Expect(!GauntletPermitsApproach(&w.healer,&w.walkers[1]),"idle second pack blocks followers until the tank engages");
+    Expect(!GauntletPermitsApproach(&w.healer,&w.walkers[2]),"idle third pack blocks followers");
+    Expect(pullback::AdmittedEncounterApproach(&w.collector,&w.walkers[1]),"lead can body-pull both opening packs");
     Expect(!pullback::AdmittedEncounterApproach(&w.healer,&w.walkers[2]),"idle third pack stays an idle hazard");
     w.walkers[1].cc=true;
-    Expect(!pullback::AdmittedEncounterApproach(&w.healer,&w.walkers[1]),"controlled scheduled pack is not admitted");
+    Expect(!pullback::AdmittedEncounterApproach(&w.collector,&w.walkers[1]),"controlled scheduled pack is not admitted");
     w.walkers[1].cc=false;
     Expect(w.Slot(&w.collector,219,1382,44.62169f),"carrier route is independent of lagging riders");
     partypos::Slot rideSlot;
     Expect(GauntletRideSlot(&w.collector,rideSlot),"mounted carrier has a route goal");
+    Expect(w.Slot(&w.puller,225,1402,42) && w.Slot(&w.healer,225,1402,42),"bear and backline follow behind the lead");
+    partypos::terrainSafe = false;
+    Expect(GauntletSlot(&w.puller, rideSlot) && rideSlot.y == w.puller.y,
+        "an invalid follow route holds the bear's current position");
+    partypos::terrainSafe = true;
+    Expect(GauntletRideSlot(&w.collector,rideSlot),"carrier keeps its own route goal");
     unsigned const oldFacing=pullback::facingCalls;
     Expect(ExecuteMechanic(&w.collector,&w.collector.ai,rideSlot)
         && w.collector.motion.pathMoves==1 && pullback::facingCalls==oldFacing
@@ -723,32 +735,44 @@ static void RideLifecycle()
     humanCarrier.ranged.botControlled=false;
     humanCarrier.ranged.classId=CLASS_PALADIN;
     humanCarrier.ranged.tank=true;
-    humanCarrier.group.mainTankGuid=humanCarrier.ranged.GetObjectGuid();
+    humanCarrier.group.mainTankGuid=humanCarrier.collector.GetObjectGuid();
     humanCarrier.ranged.x=225;humanCarrier.ranged.y=1400;humanCarrier.ranged.z=42;
     humanCarrier.collector.x=225;humanCarrier.collector.y=1400;humanCarrier.collector.z=42;
     humanCarrier.outsider.world=false;
-    Expect(GauntletTank(&humanCarrier.collector)==&humanCarrier.ranged,"human protection paladin leads the ride and collects the pack");
+    Expect(GauntletTank(&humanCarrier.collector)==&humanCarrier.ranged && !GauntletWantsMount(&humanCarrier.ranged),
+        "human protection paladin leads even with a different marked main tank and party leader");
     Expect(GauntletRideOf(&humanCarrier.collector)==GauntletRide::Riding,"ride starts without the human leader or mount status");
     partypos::Slot humanSlot;
     Expect(GauntletRideSlot(&humanCarrier.collector,humanSlot)
         && humanSlot.x==humanCarrier.ranged.x && humanSlot.y==humanCarrier.ranged.y+2.0f,
         "bot follows the human carrier's live position");
     humanCarrier.ranged.x=CampX;humanCarrier.ranged.y=CampY+6.0f;humanCarrier.ranged.z=CampZ;
+    humanCarrier.healer.x=CampX;humanCarrier.healer.y=CampY;humanCarrier.healer.z=CampZ;
     GauntletBeginFrame(&humanCarrier.collector);
-    Expect(GauntletRideOf(&humanCarrier.collector)==GauntletRide::Riding,"carrier reaching the rally is observed");
-    humanCarrier.ranged.y=1300;
+    Expect(GauntletRideOf(&humanCarrier.healer)==GauntletRide::Riding && !humanProgress.firstPairsEngaged,
+        "a human reaching camp does not release the bots before the two packs");
+    humanCarrier.ranged.y=1410;
     humanCarrier.collector.x=219;humanCarrier.collector.y=1382;humanCarrier.collector.z=44.62169f;
+    humanCarrier.walkers[0].engaged=humanCarrier.walkers[0].combat=true;
+    humanCarrier.protectors[0].alive=false;
+    humanCarrier.walkers[1].engaged=humanCarrier.walkers[1].combat=true;
+    humanCarrier.protectors[1].combat=true;
+    GauntletBeginFrame(&humanCarrier.collector);
+    Expect(GauntletRideSlot(&humanCarrier.collector,humanSlot) && humanSlot.y==1412,
+        "the remaining protector fighting outsiders does not release the camp route");
+    humanCarrier.protectors[1].engaged=true;
+    GauntletBeginFrame(&humanCarrier.collector);
     Expect(GauntletRideSlot(&humanCarrier.collector,humanSlot)
         && humanSlot.x==CampX && humanSlot.y==CampY,
-        "bots converge on camp after the human carrier passes it");
+        "the two opening packs release the camp route while the human is outside camp");
+    Expect(humanProgress.firstPairsEngaged && !humanProgress.carrierReachedCamp,
+        "opening engagement is the human-led release condition");
     humanCarrier.collector.x=CampX;humanCarrier.collector.y=CampY;humanCarrier.collector.z=CampZ;
-    humanCarrier.walkers[0].engaged=true;
-    humanCarrier.healer.x=CampX;humanCarrier.healer.y=CampY;humanCarrier.healer.z=CampZ;
     humanCarrier.healer.classId=CLASS_MAGE;
     Expect(!GauntletTravelHeld(&humanCarrier.healer) && !GauntletDamageHeld(&humanCarrier.healer,&humanCarrier.walkers[0]),
         "bot at camp can attack a held pack during the human carrier's rescue excursion");
     Expect(GauntletAoeTargetAllowed(&humanCarrier.healer,&humanCarrier.walkers[0])
-        && !GauntletAoeTargetAllowed(&humanCarrier.healer,&humanCarrier.walkers[1]),
+        && !GauntletAoeTargetAllowed(&humanCarrier.healer,&humanCarrier.walkers[2]),
         "without Consecration a caster may use the normal damage gate on the engaged pack");
     humanCarrier.ranged.y=CampY;
     humanCarrier.ground.map=&humanCarrier.map;
@@ -756,6 +780,13 @@ static void RideLifecycle()
     humanCarrier.ranged.dynamicObjects[27173]=&humanCarrier.ground;
     Expect(GauntletConsecration(&humanCarrier.healer)==&humanCarrier.ground,
         "recognize the actual Consecration from a human tank");
+    humanCarrier.healer.y=1400;
+    humanCarrier.puller.x=219;humanCarrier.puller.y=1382;humanCarrier.puller.z=44.62169f;
+    humanCarrier.FirstTwoDead();
+    Expect(GauntletStage(&humanCarrier.healer)==3 && GauntletRideOf(&humanCarrier.healer)==GauntletRide::Arrived,
+        "the arrived bot keeps its completed approach through opening cleanup");
+    Expect(GauntletRideSlot(&humanCarrier.puller,humanSlot) && humanSlot.x==CampX && humanSlot.y==CampY,
+        "the last opening group being dead still lets an en-route follower finish at camp");
     w.map.instance.phase=NOT_STARTED;GauntletBeginFrame(&w.collector);
     Expect(GauntletRideOf(&w.collector)==GauntletRide::None&&!p.carrierReachedCamp&&p.rideArrived.empty(),"evade clears ride generation");
     Expect(!GauntletTravelHeld(&w.collector),"inactive event releases ordinary actions");
@@ -803,30 +834,99 @@ static void CampAndDuties()
     w.ranged.botControlled=false;w.ranged.x=500;
     Expect(GauntletStage(&w.collector)==4,"full cleanup releases third alone");
     Expect(GauntletPermitsPull(&w.puller,&w.walkers[2])&&!GauntletPermitsPull(&w.collector,&w.walkers[2]),"bear alone opens third");
+    std::vector<Unit*> pulls;
+    for (Creature* mob : {&w.walkers[2],&w.protectors[2]}) { mob->x=CampX+15; mob->y=CampY; mob->z=CampZ; }
+    GauntletAppendPullTargets(&w.collector,30,pulls);
+    Expect(pulls.empty(),"only the assigned tank can put idle third-pack creatures in its pickup list");
+    GauntletAppendPullTargets(&w.puller,30,pulls);
+    Expect(pulls==std::vector<Unit*>({&w.walkers[2],&w.protectors[2]}),"both native third-pack units can be opened before either has entered combat");
     Expect(!GauntletPermitsPull(&w.collector,&w.walkers[3])&&!GauntletPermitsPull(&w.puller,&w.tempest),"fourth and Tempest wait for third death");
     for(Creature* mob:{&w.walkers[2],&w.protectors[2]}) mob->engaged=mob->combat=true;
     Expect(w.Slot(&w.puller,CampX,CampY,CampZ),"bear brings third back to camp");
     w.ThirdDead();GauntletBeginFrame(&w.collector);
     Expect(GauntletStage(&w.collector)==5,"third dead releases joint staging");
-    w.puller.x=273;w.puller.y=1351;w.puller.z=49.405f;
+    w.puller.x=FourthStageX;w.puller.y=FourthStageY;w.puller.z=FourthStageZ;
     w.healer.x=w.ranged.x=LateRaidX;w.healer.y=w.ranged.y=LateRaidY;
     GauntletBeginFrame(&w.puller);
     Expect(GauntletStage(&w.puller)==5,"bot tanks stage before joint dispatch");
     w.collector.botControlled=false;
     GauntletBeginFrame(&w.puller);
     Expect(GauntletStage(&w.puller)==6,"a human tank outside the fixed slot does not delay bot dispatch");
-    Expect(GauntletPermitsPull(&w.collector,&w.walkers[3])&&GauntletPermitsPull(&w.puller,&w.tempest),"fourth and Tempest open in same dispatch");
-    Expect(!GauntletPermitsPull(&w.puller,&w.walkers[3])&&!GauntletPermitsPull(&w.collector,&w.tempest),"final openers cannot swap roles");
-    Expect(GauntletPermitsApproach(&w.puller,&w.walkers[3]),"bear may approach Tempest through its natively linked fourth pack");
-    w.ranged.victim=&w.walkers[3];w.walkers[3].engaged=true;w.walkers[3].victim=&w.puller;
-    Expect(GauntletAssignedTank(&w.puller,&w.walkers[3])==&w.collector,"final fourth remains paladin even when focused or wrongly held");
-    Expect(GauntletAssignedTank(&w.collector,&w.tempest)==&w.puller,"bear exclusively owns Tempest");
-    w.tempest.victim=&w.puller;w.protectors[3].engaged=true;
-    Expect(w.Slot(&w.collector,w.puller.x,w.puller.y,w.puller.z),"after bear receives Tempest paladin brings fourth to bear");
-    Expect(w.Slot(&w.puller,BearX,BearY,BearZ),"bear pulls Tempest away from raid to checked side point");
+    Expect(GauntletPermitsPull(&w.puller,&w.walkers[3])&&GauntletPermitsPull(&w.collector,&w.tempest),"fourth and Tempest open in same dispatch");
+    Expect(!GauntletPermitsPull(&w.collector,&w.walkers[3])&&!GauntletPermitsPull(&w.puller,&w.tempest),"final openers keep their planned roles");
+    Expect(GauntletPermitsApproach(&w.collector,&w.walkers[3]),"paladin may approach Tempest through its natively linked fourth pack");
+    w.ranged.victim=&w.walkers[3];w.walkers[3].engaged=true;w.walkers[3].victim=&w.collector;
+    Expect(GauntletAssignedTank(&w.puller,&w.walkers[3])==&w.puller,"bear handles fourth even when focused or wrongly held");
+    Expect(GauntletAssignedTank(&w.collector,&w.tempest)==&w.collector,"human protection paladin is preferred for Tempest");
+    w.tempest.victim=&w.healer;
+    Expect(GauntletAssignedTank(&w.puller,&w.tempest)==&w.puller,"bot can rescue the backline from a loose Tempest assigned to a human");
+    w.tempest.victim=&w.puller;
+    Expect(GauntletAssignedTank(&w.puller,&w.tempest)==&w.collector,"an off-tank holding Tempest can hand it to the paladin");
+    w.tempest.victim=&w.collector;w.protectors[3].engaged=true;
+    Expect(w.Slot(&w.puller,w.collector.x,w.collector.y,w.collector.z),"bear carries fourth to the actual Tempest tank");
+    Expect(w.Slot(&w.collector,TempestHoldX,TempestHoldY,TempestHoldZ),"Tempest is assigned the checked side point");
     add.alive=true;GauntletBeginFrame(&w.collector);Expect(GauntletStage(&w.collector)==6,"late add does not recall dispatched tanks");
     w.map.instance.phase=NOT_STARTED;GauntletBeginFrame(&w.collector);
     Expect(!GauntletStage(&w.collector)&&!GauntletMemory(&w.collector).released,"evade clears progress");
+}
+static void TankCombinations()
+{
+    using namespace akilzon;
+    for (auto const& combination : std::array<std::array<uint32, 2>, 3>{{
+        {{CLASS_PALADIN, CLASS_WARRIOR}}, {{CLASS_PALADIN, CLASS_DRUID}}, {{CLASS_WARRIOR, CLASS_DRUID}}}})
+    {
+        World w;
+        // The lower-GUID member is deliberately the less preferred class.
+        Player* lead = &w.puller;
+        Player* second = &w.collector;
+        lead->classId = combination[0];
+        second->classId = combination[1];
+        GauntletMemory(lead) = {};
+        for (Player* tank : {lead, second}) { tank->x = 225; tank->y = 1400; tank->z = 42; }
+        Expect(GauntletTank(lead) == lead && GauntletPullTank(lead) == second, "tank priority follows class order");
+        Expect(GauntletWantsMount(lead), "paladin or warrior lead may mount");
+        Expect(GauntletWantsMount(second) == (second->classId == CLASS_WARRIOR), "only a warrior second tank may mount for these pairs");
+        Expect(w.Slot(lead,219,1382,44.62169f) && w.Slot(second,225,1402,42), "both tanks get their proper opening path");
+        Expect(!GauntletPermitsApproach(second,&w.protectors[0]), "second tank may not body-pull the idle opening pack");
+        w.ThirdDead();
+        GauntletMemory(lead).released = true;
+        Player* tempest = lead->classId == CLASS_PALADIN ? lead : second;
+        Player* fourth = tempest == lead ? second : lead;
+        for (Player* back : {&w.ranged, &w.healer}) { back->x = LateRaidX; back->y = LateRaidY; }
+        tempest->x = TempestStageX; tempest->y = TempestStageY; tempest->z = TempestStageZ;
+        fourth->x = FourthStageX; fourth->y = FourthStageY; fourth->z = FourthStageZ;
+        GauntletBeginFrame(lead);
+        Expect(GauntletStage(lead) == 6, "each pair can dispatch from its final positions");
+        Expect(GauntletAssignedTank(lead, &w.tempest) == tempest
+            && GauntletAssignedTank(lead, &w.walkers[3]) == fourth, "each pair has one assigned tank for each final target");
+        Expect(GauntletPermitsPull(tempest,&w.tempest) && GauntletPermitsPull(fourth,&w.walkers[3]), "pull permissions match the assignments");
+        std::vector<Unit*> idle;
+        w.tempest.x = TempestStageX; w.tempest.y = TempestStageY; w.tempest.z = TempestStageZ;
+        for (Creature* mob : {&w.walkers[3], &w.protectors[3]})
+        { mob->x = FourthStageX; mob->y = FourthStageY; mob->z = FourthStageZ; }
+        GauntletAppendPullTargets(tempest, 30, idle);
+        Expect(idle == std::vector<Unit*>({&w.tempest}), "idle pickup candidates include the assigned Tempest only");
+        idle.clear();
+        w.protectors[3].combatManager.evading = true;
+        GauntletAppendPullTargets(fourth, 30, idle);
+        Expect(idle == std::vector<Unit*>({&w.walkers[3]}), "the other tank can open its scheduled fourth pack while evading units are skipped");
+    }
+    World bearOnly;
+    bearOnly.collector.tank = false;
+    Player* bear = &bearOnly.puller;
+    GauntletMemory(bear) = {};
+    bear->x = 225; bear->y = 1400; bear->z = 42;
+    Expect(GauntletTank(bear) == bear && !GauntletWantsMount(bear) && bearOnly.Slot(bear,219,1382,44.62169f),
+        "a lone bear leads the climb on foot");
+    bear->y = CampY; bear->z = CampZ;
+    Expect(GauntletRideOf(bear) == GauntletRide::Arrived && !GauntletCampOpening(bear), "bear arrives without trying Consecration");
+    bearOnly.ThirdDead();
+    GauntletMemory(bear).released = true;
+    bear->x = TempestStageX; bear->y = TempestStageY; bear->z = TempestStageZ;
+    for (Player* back : {&bearOnly.collector, &bearOnly.ranged, &bearOnly.healer}) { back->x = LateRaidX; back->y = LateRaidY; }
+    GauntletBeginFrame(bear);
+    Expect(GauntletStage(bear) == 6 && GauntletPermitsPull(bear, &bearOnly.tempest)
+        && GauntletPermitsPull(bear, &bearOnly.walkers[3]), "one tank can dispatch without occupying two different slots");
 }
 static void PatrolWindow()
 {
@@ -997,7 +1097,7 @@ static void RealRouteSafety()
 }
 int main()
 {
-    RideLifecycle(); CampAndDuties(); PatrolWindow(); RoutesAndFrame(); MovementDoesNotConsumeThreatTick(); RealRouteSafety();
+    RideLifecycle(); CampAndDuties(); TankCombinations(); PatrolWindow(); RoutesAndFrame(); MovementDoesNotConsumeThreatTick(); RealRouteSafety();
     std::cout<<checks<<" checks, "<<failures<<" failures\n";
     return failures?1:0;
 }

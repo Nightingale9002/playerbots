@@ -52,19 +52,19 @@ def main():
         for name in ['GauntletEagle', 'GauntletWarrior', 'GauntletWalkers',
                      'GauntletProtectors', 'GauntletTempest'])
     functions = extract(tactics, 'struct GauntletProgress') + ';\n'
-    functions += extract(tactics, 'enum class GauntletRide') + ';\n'
     implementation = sources['playerbot/encounters/akilzon/akilzon.cpp'].decode('utf-8-sig').replace('\r\n', '\n')
     functions += extract(implementation, 'namespace {') + '\n'
     functions += extract(implementation, 'void GauntletBeginFrame(') + '\n'
     functions += 'bool GauntletRaidReady(Player*,float,float,float,float,bool = true);\n'
     functions += 'bool GauntletPatrolClear(Player*,std::vector<pullback::Point> const&);\n'
+    functions += 'bool GauntletPairPulled(Player*,size_t);\n'
     functions += 'uint32 GauntletStage(Player*);\n'
     functions += '\n\n'.join(extract(implementation, marker) for marker in [
-        'bool GauntletActive(', 'bool GauntletFinished(', 'Player* GauntletHumanLeader(',
+        'bool GauntletActive(', 'bool GauntletFinished(',
         'Player* GauntletTank(',
         'std::set<Unit*> GauntletEnemies(Player* bot)',
         'Player* GauntletPullTank(', 'bool GauntletSpawnDead(',
-        'GauntletProgress& GauntletMemory(', 'Player* GauntletFollowLeader(',
+        'GauntletProgress& GauntletMemory(',
         'GauntletRide GauntletRideOf(', 'bool GauntletWantsMount(', 'bool GauntletCampOpening(',
         'bool GauntletTravelHeld(',
         'void GauntletCampConsecrated(', 'bool GauntletRideSlot(',
@@ -78,7 +78,7 @@ def main():
         'bool InsideConsecration(Unit* unit, DynamicObject* ground)',
         'bool GauntletRaidReady(', 'bool GauntletPairPulled(',
         'bool GauntletPatrolClear(', 'Creature* GauntletFocusedWalker(',
-        'Player* GauntletAssignedTank(', 'bool GauntletPermitsPull(', 'bool GauntletPermitsApproach(',
+        'Player* GauntletAssignedTank(', 'bool GauntletPermitsPull(', 'void GauntletAppendPullTargets(', 'bool GauntletPermitsApproach(',
         'bool GauntletAdvanceSlot(', 'Player* GauntletReturnTank(',
         'DynamicObject* GauntletConsecration(', 'bool GauntletAoeTargetAllowed(',
         'bool GauntletRangedPosition(', 'bool GauntletPositionActive(',
@@ -95,7 +95,8 @@ def main():
     idle_hazard = extract(hazards_text, 'bool IdleMobHazard(')
     assert 'AdmittedEncounterApproach(bot, unit)' in idle_hazard, 'idle hazards must reuse the shared admission'
     template = Path(__file__).with_name('EagleGauntletStagesTest.in.cpp').read_text(encoding='utf-8')
-    generated = template.replace('// INSERT_GAUNTLET', constants + '\n' + functions)
+    generated = template.replace('// INSERT_GAUNTLET_RIDE_TYPE', extract(tactics, 'enum class GauntletRide') + ';')
+    generated = generated.replace('// INSERT_GAUNTLET', constants + '\n' + functions)
     generated = generated.replace('std::vector<pullback::Point>* checkedPath, pullback::FailureDetails* failure)',
         'std::vector<pullback::Point>* checkedPath = nullptr, pullback::FailureDetails* failure = nullptr)')
     generated = generated.replace('// INSERT_OBSTACLES', obstacle_functions)

@@ -172,7 +172,7 @@ bool MoveToPartySlotAction::Execute(Event& event)
         bool const movementOnly = akilzon::GauntletAdvanceSlot(bot, advance)
             && std::abs(slot.x - advance.x) < 0.01f && std::abs(slot.y - advance.y) < 0.01f
             && std::abs(slot.z - advance.z) < 0.01f;
-        bool const rallying = akilzon::GauntletWantsMount(bot);
+        bool const rallying = akilzon::GauntletRideOf(bot) == akilzon::GauntletRide::Riding;
         bool const rallyingOnFoot = rallying && !bot->IsMounted();
         partypos::MechanicInterruptFn mayCast = partypos::MechanicInterruptProvider();
         bool const interruptCast = storm || (!rallyingOnFoot

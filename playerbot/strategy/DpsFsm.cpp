@@ -19229,7 +19229,10 @@ namespace ai
         // 敌人列表与 pack 统计/场景目标同一份过滤：假人场景只有"声明过的假人"，
         //   副本里退回"附近可攻击目标"（不改变原行为）。
         std::vector<Unit*> adds;
-        CountHostilesNear(ai, bot, float(TP(m, "tank_scan_range", 30.0)), &adds, true);
+        float const pickupRange = float(TP(m, "tank_scan_range", 30.0));
+        CountHostilesNear(ai, bot, pickupRange, &adds, true);
+        // Scheduled road pulls can be idle when the tank reaches its approach point.
+        akilzon::GauntletAppendPullTargets(bot, pickupRange, adds);
         Unit* sharedBoss = curator::FocusTarget(bot);
         if (curator::IsBoss(sharedBoss)
             && AttackAction::UsesRankedTankCeiling(sharedBoss, bot))
@@ -19647,9 +19650,9 @@ namespace ai
                     st = State::Maintain;
                     break;
                 }
-                // [2026-11-12 站长口径] 真人队长在队 ⇒ 机器人不主动开怪：`fresh`（还没人打、
-                //   只是站着的怪）一律不拉，起手交给人类队长；`rescue`（怪已经在打队友）照常救场。
-                if (ai->GroupLedByHuman() && !rescue && !partypos::EngagedByParty(bot, pick))
+                // 真人队长负责普通开怪，鹰道按当前阶段分工拉怪。已交战的怪照常救场。
+                if (ai->GroupLedByHuman() && !rescue && !partypos::EngagedByParty(bot, pick)
+                    && !akilzon::GauntletPermitsPull(bot, pick))
                 {
                     st = State::Maintain;
                     break;
@@ -26614,8 +26617,10 @@ namespace ai
             if (PalConsecrate(ai, m, opening)) return true;
             return false;
         }
+        bool const mount = akilzon::GauntletWantsMount(bot);
+        if (bot->IsMounted() && !mount) ai->Unmount();
         if (bot->IsNonMeleeSpellCasted(false, false, true)) return true;
-        if (!bot->IsMounted() && ai->DoSpecificAction("check mount state", Event("eagle road mount"), true))
+        if (mount && !bot->IsMounted() && ai->DoSpecificAction("check mount state", Event("eagle road mount"), true))
             return true;
         if (!m->positionSlotAttempted)
         {
@@ -26779,7 +26784,7 @@ namespace ai
             return false;
         }
         BotMem* m = Mem(bot->GetGUIDLow());
-        if (!akilzon::GauntletWantsMount(bot))
+        if (akilzon::GauntletRideOf(bot) == akilzon::GauntletRide::Arrived)
         {
             ai->Unmount();
             return false;

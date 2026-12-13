@@ -105,7 +105,8 @@ namespace akilzon {
  enum class GauntletRide {None,Riding,Arrived};
  GauntletRide phase=GauntletRide::None;
  GauntletRide GauntletRideOf(Player*){return phase;}
- bool GauntletWantsMount(Player*){return phase==GauntletRide::Riding;}
+ bool mountEligible=true;
+ bool GauntletWantsMount(Player*){return mountEligible&&phase==GauntletRide::Riding;}
  bool GauntletActive(Player*){return phase!=GauntletRide::None;}
  bool GauntletTravelHeld(Player* p){return phase==GauntletRide::Riding||(phase==GauntletRide::Arrived&&p->mounted);}
  bool GauntletCampOpening(Player* p){return p->tank&&phase==GauntletRide::Arrived&&pending;}
@@ -237,6 +238,11 @@ int main(){
  UpdateTravel(&ai);Expect(otherActions==3&&pending&&!casts&&!p.mounted&&unmounts==3);
  UpdateTravel(&ai);Expect(otherActions==4&&pending&&!casts);
  akilzon::phase=GauntletRide::None;UpdateTravel(&ai);Expect(otherActions==5);
+ Reset(m);akilzon::phase=GauntletRide::Riding;akilzon::mountEligible=false;p.mounted=true;
+ Expect(TickGauntletTravel(&ai)&&!p.mounted&&unmounts==1&&!mounts&&moves==1);
+ Reset(m);p.mounted=true;
+ Expect(action.Execute()&&!p.mounted&&unmounts==1&&!mounts);
+ Expect(!action.Execute()&&!mounts);
  std::cout<<checks<<" scheduling/native-boundary checks passed\n";
 }
 '''

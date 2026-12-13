@@ -237,7 +237,8 @@ bool GauntletRouteAllowed(Player*,partypos::Slot const&,std::vector<pullback::Po
 // Eagle-road travel stays outside this seat/cast fixture; the extracted Update
 // window only needs the symbols to exist, and they are never active here.
 template<class...A> bool GauntletPositionActive(A...){return false;}
-template<class...A> bool GauntletWantsMount(A...){return false;}
+enum class GauntletRide { None, Riding, Arrived };
+GauntletRide GauntletRideOf(Player*){return GauntletRide::None;}
 template<class...A> void GauntletBeginFrame(A...){}
 }
 namespace ai::botmove { struct MoveOptions{float tolerance=1.0f;}; }

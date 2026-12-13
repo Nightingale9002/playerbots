@@ -53,7 +53,6 @@ struct GauntletProgress
     bool GauntletSpawnDead(Player* bot, uint32 guid);
     bool GauntletFinished(Player* bot);
     bool GauntletActive(Player* bot);
-    Player* GauntletHumanLeader(Player* bot);
     Player* GauntletTank(Player* bot);
     std::set<Unit*> GauntletEnemies(Player* bot);
     Player* GauntletPullTank(Player* bot);
@@ -62,7 +61,6 @@ struct GauntletProgress
     // combat targets from then on, not a reason to keep walking road seats.
     bool GauntletFinished(Player* bot);
     GauntletProgress& GauntletMemory(Player* bot);
-    Player* GauntletFollowLeader(Player* bot);
     void GauntletBeginFrame(Player* bot);
     enum class GauntletRide { None, Riding, Arrived };
     GauntletRide GauntletRideOf(Player* bot);
@@ -84,6 +82,7 @@ struct GauntletProgress
     bool InsideConsecration(Unit* unit, DynamicObject* ground);
     Player* GauntletAssignedTank(Player* bot, Unit* enemy);
     bool GauntletPermitsPull(Player* bot, Unit* enemy);
+    void GauntletAppendPullTargets(Player* bot, float range, std::vector<Unit*>& targets);
     bool GauntletPermitsApproach(Player* bot, Unit* enemy);
     bool GauntletAdvanceSlot(Player* bot, partypos::Slot& out);
     Player* GauntletReturnTank(Player* bot, std::set<Unit*> const& enemies);

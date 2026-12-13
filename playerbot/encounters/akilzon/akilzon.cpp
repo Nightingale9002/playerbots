@@ -19,7 +19,33 @@ namespace {
     constexpr float CampReadyRange = 10.0f;
     constexpr float RaidX = 224.0f, RaidY = 1349.0f, RaidZ = 47.56617f;
     constexpr float LateRaidX = 230.0f, LateRaidY = 1350.0f;
-    constexpr float BearX = 246.36396f, BearY = 1374.46392f, BearZ = 49.32013f;
+    constexpr float TempestHoldX = 246.36396f, TempestHoldY = 1374.46392f, TempestHoldZ = 49.32013f;
+    constexpr float FourthStageX = 264.0f, FourthStageY = 1355.0f, FourthStageZ = 50.87458f;
+    constexpr float TempestStageX = 273.0f, TempestStageY = 1351.0f, TempestStageZ = 49.405f;
+
+    bool EligibleGauntletTank(Player* member, Player* bot)
+    {
+        return member && !member->IsGameMaster() && member->IsAlive() && member->IsInWorld()
+            && member->IsInMap(bot) && !member->IsBeingTeleported() && PlayerbotAI::IsTank(member);
+    }
+
+    bool HumanProtectionPaladin(Player* tank)
+    {
+        return tank && tank->getClass() == CLASS_PALADIN && tank->isRealPlayer();
+    }
+
+    bool CampRouteOpen(Player* lead, GauntletProgress const& progress)
+    {
+        return HumanProtectionPaladin(lead) ? progress.firstPairsEngaged : progress.carrierReachedCamp;
+    }
+
+    struct GauntletFinalTanks { Player* tempest; Player* fourth; };
+
+    GauntletFinalTanks FinalTanks(Player* lead, Player* puller)
+    {
+        if (lead && lead->getClass() == CLASS_PALADIN) return {lead, puller};
+        return {puller, lead};
+    }
 }
 void GauntletBeginFrame(Player*) { gauntletFrame = {}; }
 
@@ -47,31 +73,29 @@ bool GauntletActive(Player* bot) {
         });
     }
 
-Player* GauntletHumanLeader(Player* bot) {
-        if (!bot || !bot->GetGroup() || !bot->IsInWorld()) return nullptr;
-        Player* leader = bot->GetMap()->GetPlayer(bot->GetGroup()->GetLeaderGuid());
-        return leader && leader->IsAlive() && leader->IsInMap(bot)
-            && !leader->IsBeingTeleported() ? leader : nullptr;
-    }
-
 Player* GauntletTank(Player* bot) {
         Player* best = nullptr;
         if (!bot || !bot->GetGroup()) return best;
         ObjectGuid const mainTank = bot->GetGroup()->GetMainTankGuid();
         auto priority = [](Player* tank)
         {
-            if (tank->getClass() != CLASS_PALADIN) return 2;
-            return tank->GetPlayerbotAI() ? 1 : 0;
+            switch (tank->getClass())
+            {
+                case CLASS_PALADIN: return HumanProtectionPaladin(tank) ? 0 : 1;
+                case CLASS_WARRIOR: return 2;
+                case CLASS_DRUID: return 3;
+                default: return 4;
+            }
         };
+        auto isMarkedPaladin = [&](Player* tank)
+        { return tank->getClass() == CLASS_PALADIN && mainTank == tank->GetObjectGuid(); };
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->getSource();
-            if (!member || member->IsGameMaster() || !member->IsAlive() || !member->IsInWorld()
-                || !member->IsInMap(bot) || member->IsBeingTeleported()
-                || !PlayerbotAI::IsTank(member)) continue;
-            if (member->getClass() == CLASS_PALADIN && mainTank == member->GetObjectGuid()) return member;
+            if (!EligibleGauntletTank(member, bot)) continue;
             if (!best || priority(member) < priority(best)
-                || (priority(member) == priority(best) && member->GetGUIDLow() < best->GetGUIDLow()))
+                || (priority(member) == priority(best) && (isMarkedPaladin(member)
+                    || (!isMarkedPaladin(best) && member->GetGUIDLow() < best->GetGUIDLow()))))
                 best = member;
         }
         return best;
@@ -108,8 +132,7 @@ Player* GauntletPullTank(Player* bot) {
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->getSource();
-            if (member && member != collector && member->IsAlive() && member->IsInWorld()
-                && member->IsInMap(bot) && !member->IsBeingTeleported() && PlayerbotAI::IsTank(member)
+            if (member != collector && EligibleGauntletTank(member, bot)
                 && (!puller || member->GetGUIDLow() < puller->GetGUIDLow())) puller = member;
         }
         return puller ? puller : collector;
@@ -130,42 +153,27 @@ GauntletProgress& GauntletMemory(Player* bot) {
         return progress[(uint64(bot->GetInstanceId()) << 32) | bot->GetGroup()->GetId()];
     }
 
-Player* GauntletFollowLeader(Player* bot) {
-        Player* leader = GauntletHumanLeader(bot);
-        if (!leader || !GauntletActive(bot)) return nullptr;
-        Player* tank = GauntletTank(bot);
-        if (tank && tank->GetPlayerbotAI() && tank->getClass() == CLASS_PALADIN) return nullptr;
-        auto& progress = GauntletMemory(bot);
-        if (progress.firstPairsEngaged) return nullptr;
-        for (size_t i = 0; i < 2; ++i)
-            for (uint32 guid : {GauntletWalkers[i], GauntletProtectors[i]})
-            {
-                if (GauntletSpawnDead(bot, guid)) continue;
-                Creature* enemy = bot->GetMap()->GetCreature(guid);
-                if (!enemy || !enemy->IsInCombat()) return leader;
-            }
-        progress.firstPairsEngaged = true;
-        return nullptr;
-    }
-
 GauntletRide GauntletRideOf(Player* bot) {
         if (!bot || !bot->IsInWorld() || bot->GetMapId() != 568 || !bot->GetGroup()) return GauntletRide::None;
         auto& progress = GauntletMemory(bot);
         // Target admission asks this repeatedly; reuse the decision's stage
         // snapshot rather than reread all four opening spawns for each target.
-        if (GauntletStage(bot) != 1) return GauntletRide::None;
+        uint32 const stage = GauntletStage(bot);
+        if (stage != 1 && stage != 3) return GauntletRide::None;
         float const tolerance = botmove::MoveOptions{}.tolerance;
         if (bot->GetDistance(CampX, CampY, CampZ, DIST_CALC_NONE) <= tolerance * tolerance)
-            progress.rideArrived.insert(bot->GetGUIDLow());
+            if (Player* lead = GauntletTank(bot); bot == lead || CampRouteOpen(lead, progress))
+                progress.rideArrived.insert(bot->GetGUIDLow());
         return progress.rideArrived.count(bot->GetGUIDLow()) ? GauntletRide::Arrived : GauntletRide::Riding;
     }
 
 bool GauntletWantsMount(Player* bot) {
-        return GauntletRideOf(bot) == GauntletRide::Riding;
+        return bot && !bot->isRealPlayer() && (bot->getClass() == CLASS_PALADIN || bot->getClass() == CLASS_WARRIOR)
+            && PlayerbotAI::IsTank(bot) && GauntletRideOf(bot) == GauntletRide::Riding;
     }
 
 bool GauntletCampOpening(Player* bot) {
-        return GauntletRideOf(bot) == GauntletRide::Arrived && bot == GauntletTank(bot)
+        return bot && bot->getClass() == CLASS_PALADIN && GauntletRideOf(bot) == GauntletRide::Arrived && bot == GauntletTank(bot)
             && !GauntletMemory(bot).campConsecrated;
     }
 
@@ -179,13 +187,13 @@ void GauntletCampConsecrated(Player* bot) {
     }
 
 bool GauntletRideSlot(Player* bot, partypos::Slot& out) {
-        if (!GauntletWantsMount(bot)) return false;
+        if (GauntletRideOf(bot) != GauntletRide::Riding) return false;
         Player* lead = GauntletTank(bot);
         if (!lead) return false;
         auto& progress = GauntletMemory(bot);
         out.guid = bot->GetGUIDLow(); out.role = partypos::RoleOf(bot, lead);
         out.x = lead->GetPositionX(); out.y = lead->GetPositionY() + 2.0f; out.z = lead->GetPositionZ();
-        if (bot == lead || progress.carrierReachedCamp)
+        if (bot == lead || CampRouteOpen(lead, progress))
         {
             if (bot->GetPositionY() <= 1379.0f
                 || bot->GetDistance(219.0f,1382.0f,44.62169f,DIST_CALC_NONE) <= 1.0f)
@@ -199,8 +207,8 @@ bool GauntletRideSlot(Player* bot, partypos::Slot& out) {
 uint32 ComputeGauntletStage(Player* bot) {
         if (!bot || !bot->IsInWorld() || bot->GetMapId() != 568 || !bot->GetGroup()) return 0;
         auto& progress = GauntletMemory(bot);
-        Player* carrier = GauntletActive(bot) ? GauntletTank(bot) : nullptr;
-        if (!carrier)
+        Player* lead = GauntletActive(bot) ? GauntletTank(bot) : nullptr;
+        if (!lead)
         { progress = {}; return 0; }
         bool openingDead = true;
         for (size_t i = 0; i < 2; ++i)
@@ -209,26 +217,32 @@ uint32 ComputeGauntletStage(Player* bot) {
         if (!openingDead)
         {
             progress.released = progress.finalReleased = false;
-            if (carrier->GetDistance(CampX, CampY, CampZ, DIST_CALC_NONE) <= CampReadyRange * CampReadyRange)
+            if (HumanProtectionPaladin(lead) && !progress.firstPairsEngaged)
+                progress.firstPairsEngaged = GauntletPairPulled(bot, 0) && GauntletPairPulled(bot, 1);
+            if (!HumanProtectionPaladin(lead)
+                && lead->GetDistance(CampX, CampY, CampZ, DIST_CALC_NONE) <= CampReadyRange * CampReadyRange)
                 progress.carrierReachedCamp = true;
             return 1;
         }
+        progress.firstPairsEngaged = progress.carrierReachedCamp = true;
         if (!progress.released)
         {
             if (!GauntletEnemies(bot).empty() || !GauntletRaidReady(bot, CampX, CampY, CampZ, CampReadyRange)) return 3;
             progress.released = true;
         }
-        // Third pair is pulled alone by the bear and killed back at camp.
+        // The second tank pulls the third pair back to camp.
         if (!GauntletSpawnDead(bot, GauntletWalkers[2]) || !GauntletSpawnDead(bot, GauntletProtectors[2])) return 4;
         if (progress.finalReleased) return 6;
         if (!GauntletEnemies(bot).empty()) return 4;
         // Dispatch both tanks together; later reinforcements cannot recall them.
-        Player* bear = GauntletPullTank(bot);
-        if ((!carrier->GetPlayerbotAI() || carrier->GetDistance(264.0f, 1355.0f, 50.87458f, DIST_CALC_NONE) <= 9.0f)
-            && (!bear->GetPlayerbotAI() || bear->GetDistance(273.0f, 1351.0f, 49.405f, DIST_CALC_NONE) <= 9.0f)
+        auto const final = FinalTanks(lead, GauntletPullTank(bot));
+        if ((final.fourth == final.tempest || final.fourth->isRealPlayer()
+                || final.fourth->GetDistance(FourthStageX, FourthStageY, FourthStageZ, DIST_CALC_NONE) <= 9.0f)
+            && (final.tempest->isRealPlayer()
+                || final.tempest->GetDistance(TempestStageX, TempestStageY, TempestStageZ, DIST_CALC_NONE) <= 9.0f)
             && GauntletRaidReady(bot, LateRaidX, LateRaidY, 49.4f, 10.0f, false)
-            && GauntletPatrolClear(bot, {{264.0f, 1355.0f, 50.87458f}, {284.044f, 1372.32f, 49.405f}})
-            && GauntletPatrolClear(bot, {{273.0f, 1351.0f, 49.405f}, {301.1223f, 1385.5999f, 57.75306f}}))
+            && GauntletPatrolClear(bot, {{FourthStageX, FourthStageY, FourthStageZ}, {284.044f, 1372.32f, 49.405f}})
+            && GauntletPatrolClear(bot, {{TempestStageX, TempestStageY, TempestStageZ}, {301.1223f, 1385.5999f, 57.75306f}}))
         { progress.finalReleased = true; return 6; }
         return 5;
     }
@@ -270,7 +284,7 @@ int GauntletDamageOrder(Player* bot, Unit* enemy) {
 
 bool GauntletDamageHeld(Player* bot, Unit* enemy) {
         if (!enemy || !enemy->IsCreature() || !bot) return false;
-        if (GauntletWantsMount(bot) && (bot->IsMounted() || !partypos::EngagedByParty(bot, enemy))) return true;
+        if (GauntletRideOf(bot) == GauntletRide::Riding && (bot->IsMounted() || !partypos::EngagedByParty(bot, enemy))) return true;
         if (PlayerbotAI::IsTank(bot)) return false;
         if (static_cast<Creature*>(enemy)->GetDbGuid() != GauntletTempest || !GauntletStage(bot)) return false;
         for (Unit* other : GauntletEnemies(bot))
@@ -309,7 +323,7 @@ bool GauntletRaidReady(Player* bot, float x, float y, float z, float range, bool
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->getSource();
-            if (!member || member->IsGameMaster() || !member->GetPlayerbotAI()
+            if (!member || member->IsGameMaster() || member->isRealPlayer() || !member->GetPlayerbotAI()
                 || (!tanks && PlayerbotAI::IsTank(member))) continue;
             if (!member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot) || member->IsBeingTeleported()
                 || member->GetDistance(x, y, z, DIST_CALC_NONE) > range * range) return false;
@@ -379,13 +393,21 @@ Player* GauntletAssignedTank(Player* bot, Unit* enemy) {
         uint32 const stage = GauntletStage(bot);
         if (!enemy || !stage || !enemy->IsCreature()) return nullptr;
         uint32 const guid = static_cast<Creature*>(enemy)->GetDbGuid();
-        Player* paladin = GauntletTank(bot);
-        Player* bear = GauntletPullTank(bot);
-        if (guid == GauntletTempest) return bear;
-        // During the joint final pull the bear is exclusively receiving Tempest.
-        if (stage >= 6 && (guid == GauntletWalkers[3] || guid == GauntletProtectors[3])) return paladin;
-        if (stage == 4 && (guid == GauntletWalkers[2] || guid == GauntletProtectors[2])) return bear;
-        if (enemy == GauntletFocusedWalker(bot)) return bear;
+        Player* lead = GauntletTank(bot);
+        Player* puller = GauntletPullTank(bot);
+        auto const final = FinalTanks(lead, puller);
+        if (guid == GauntletTempest)
+        {
+            Unit* victim = enemy->GetVictim();
+            // Let the regular pickup rotation rescue a teammate from a loose Tempest.
+            if (final.tempest && final.tempest->isRealPlayer() && victim && victim->IsPlayer()
+                && bot->GetGroup()->IsMember(victim->GetObjectGuid()) && !PlayerbotAI::IsTank(static_cast<Player*>(victim)))
+                return final.fourth && !final.fourth->isRealPlayer() ? final.fourth : nullptr;
+            return final.tempest;
+        }
+        if (stage >= 6 && (guid == GauntletWalkers[3] || guid == GauntletProtectors[3])) return final.fourth;
+        if (stage == 4 && (guid == GauntletWalkers[2] || guid == GauntletProtectors[2])) return puller;
+        if (enemy == GauntletFocusedWalker(bot)) return puller;
         bool road = enemy->GetEntry() == GauntletEagle || enemy->GetEntry() == GauntletWarrior;
         for (size_t i = 0; i < GauntletWalkers.size(); ++i)
             road |= guid == GauntletWalkers[i] || guid == GauntletProtectors[i];
@@ -397,11 +419,12 @@ Player* GauntletAssignedTank(Player* bot, Unit* enemy) {
             if (holder->IsAlive() && holder->IsInWorld() && holder->IsInMap(bot) && PlayerbotAI::IsTank(holder)) return holder;
             return nullptr; // Existing nearest-tank rescue handles non-tank victims.
         }
-        return paladin;
+        return lead;
     }
 
 bool GauntletPermitsPull(Player* bot, Unit* enemy) {
-        if (!GauntletTankAdvance(bot) || GauntletWantsMount(bot) || !enemy || !enemy->IsCreature() || !enemy->IsInMap(bot)) return false;
+        if (!GauntletTankAdvance(bot) || GauntletRideOf(bot) == GauntletRide::Riding
+            || !enemy || !enemy->IsCreature() || !enemy->IsInMap(bot)) return false;
         uint32 const stage = GauntletStage(bot);
         uint32 const guid = static_cast<Creature*>(enemy)->GetDbGuid();
         bool allowed = false;
@@ -414,20 +437,38 @@ bool GauntletPermitsPull(Player* bot, Unit* enemy) {
         else if (stage == 4)
             allowed = bot == GauntletPullTank(bot) && (guid == GauntletWalkers[2] || guid == GauntletProtectors[2]);
         else if (stage == 6)
-            allowed = (bot == GauntletPullTank(bot) && guid == GauntletTempest)
-                || (bot == GauntletTank(bot) && (guid == GauntletWalkers[3] || guid == GauntletProtectors[3]));
+        {
+            auto const final = FinalTanks(GauntletTank(bot), GauntletPullTank(bot));
+            allowed = (bot == final.tempest && guid == GauntletTempest)
+                || (bot == final.fourth && (guid == GauntletWalkers[3] || guid == GauntletProtectors[3]));
+        }
         return allowed && GauntletPatrolClear(bot, {{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()},
             {enemy->GetPositionX(), enemy->GetPositionY(), enemy->GetPositionZ()}});
     }
 
+void GauntletAppendPullTargets(Player* bot, float range, std::vector<Unit*>& targets) {
+        uint32 const stage = GauntletStage(bot);
+        if (stage != 4 && stage != 6) return;
+        auto add = [&](uint32 spawn)
+        {
+            Creature* enemy = bot->GetMap()->GetCreature(spawn);
+            if (enemy && enemy->IsAlive() && enemy->IsInWorld() && !enemy->IsInCombat() && !enemy->GetVictim()
+                && bot->CanAttack(enemy) && !enemy->GetCombatManager().IsInEvadeMode()
+                && bot->GetDistance(enemy) <= range && GauntletPermitsPull(bot, enemy)) targets.push_back(enemy);
+        };
+        size_t const pair = stage == 4 ? 2 : 3;
+        add(GauntletWalkers[pair]);
+        add(GauntletProtectors[pair]);
+        if (stage == 6) add(GauntletTempest);
+}
+
 bool GauntletPermitsApproach(Player* bot, Unit* enemy) {
         if (!enemy || !enemy->IsCreature() || !enemy->IsInMap(bot)) return false;
-        bool const riding = GauntletWantsMount(bot);
-        if (!riding && !GauntletTankAdvance(bot)) return false;
+        if (!GauntletTankAdvance(bot)) return false;
         // Tempest links pair four. Both final tank routes may enter this one
         // scheduled pack; target selection still retains each tank's own role.
         uint32 const guid = static_cast<Creature*>(enemy)->GetDbGuid();
-        if (GauntletStage(bot) < 4 && (riding || bot == GauntletTank(bot)))
+        if (GauntletStage(bot) < 4 && bot == GauntletTank(bot))
             for (size_t i=0; i<2; ++i)
                 if (guid==GauntletWalkers[i] || guid==GauntletProtectors[i]) return true;
         return GauntletPermitsPull(bot, enemy) || (GauntletStage(bot) == 6
@@ -435,14 +476,15 @@ bool GauntletPermitsApproach(Player* bot, Unit* enemy) {
     }
 
 bool GauntletAdvanceSlot(Player* bot, partypos::Slot& out) {
-        if (GauntletRideSlot(bot, out)) return true;
+        if (GauntletRideOf(bot) == GauntletRide::Riding) return GauntletRideSlot(bot, out);
         if (!GauntletTankAdvance(bot)) return false;
         uint32 const stage = GauntletStage(bot);
-        bool const collector = bot == GauntletTank(bot);
+        Player* lead = GauntletTank(bot);
+        Player* puller = GauntletPullTank(bot);
+        auto const final = FinalTanks(lead, puller);
         uint32 guid = 0, phase = 0;
         out.guid = bot->GetGUIDLow(); out.role = partypos::RoleOf(bot, bot);
         out.x = CampX; out.y = CampY; out.z = CampZ;
-        Player* bear = GauntletPullTank(bot);
         if (stage < 4)
         {
             // The ride ends at camp. Do not send either tank back to the
@@ -451,29 +493,29 @@ bool GauntletAdvanceSlot(Player* bot, partypos::Slot& out) {
         }
         else if (stage == 4)
         {
-            if (!collector && !GauntletPairPulled(bot, 2))
+            if (bot == puller && !GauntletPairPulled(bot, 2))
             { out.x = 235.0f; out.y = 1353.0f; out.z = 49.58429f; phase = 4; }
         }
         else if (stage == 5)
         {
-            if (collector) { out.x = 264.0f; out.y = 1355.0f; out.z = 50.87458f; phase = 5; }
-            else { out.x = 273.0f; out.y = 1351.0f; out.z = 49.405f; phase = 6; }
+            if (bot == final.tempest) { out.x = TempestStageX; out.y = TempestStageY; out.z = TempestStageZ; phase = 6; }
+            else if (bot == final.fourth) { out.x = FourthStageX; out.y = FourthStageY; out.z = FourthStageZ; phase = 5; }
         }
-        else
+        else if (bot == final.tempest || bot == final.fourth)
         {
             Creature* tempest = bot->GetMap()->GetCreature(GauntletTempest);
-            bool const tempestHeld = tempest && tempest->GetVictim() == bear;
-            if (!collector)
+            bool const tempestHeld = tempest && tempest->GetVictim() == final.tempest;
+            if (bot == final.tempest)
             {
                 if (!tempestHeld) { out.x = 293.0f; out.y = 1360.0f; out.z = 49.33449f; guid = GauntletTempest; phase = 7; }
-                else { out.x = BearX; out.y = BearY; out.z = BearZ; phase = 8; }
+                else { out.x = TempestHoldX; out.y = TempestHoldY; out.z = TempestHoldZ; phase = 8; }
             }
             else if (tempestHeld && GauntletPairPulled(bot, 3))
-            { out.x = bear->GetPositionX(); out.y = bear->GetPositionY(); out.z = bear->GetPositionZ(); phase = 9; }
-            else { out.x = 264.0f; out.y = 1355.0f; out.z = 50.87458f; phase = 10; }
+            { out.x = final.tempest->GetPositionX(); out.y = final.tempest->GetPositionY(); out.z = final.tempest->GetPositionZ(); phase = 9; }
+            else { out.x = FourthStageX; out.y = FourthStageY; out.z = FourthStageZ; phase = 10; }
         }
         // Wait for the bot backline at the later joint-pull staging point.
-        if (collector && stage == 5
+        if (bot == lead && stage == 5
             && !GauntletRaidReady(bot, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), 38.0f, false))
         { out.x = bot->GetPositionX(); out.y = bot->GetPositionY(); out.z = bot->GetPositionZ(); phase = 11; }
         if (!partypos::TerrainOK(bot->GetMap(), out.z, out.x, out.y, out.z, false)) return false;
@@ -498,8 +540,7 @@ bool GauntletAdvanceSlot(Player* bot, partypos::Slot& out) {
             }
         uint32 const nativeState = bot->GetMap()->GetInstanceData()->GetData(TYPE_AKILZON_GAUNTLET);
             sLog.outError("[GAUNTLET-STAGE] inst=%u bot=%u stage=%u collector=%u puller=%u goalDbGuid=%u gauntletState=%u phase=%u",
-                bot->GetInstanceId(), bot->GetGUIDLow(), stage, GauntletTank(bot)->GetGUIDLow(),
-                GauntletPullTank(bot)->GetGUIDLow(), guid, nativeState, phase);
+                bot->GetInstanceId(), bot->GetGUIDLow(), stage, lead->GetGUIDLow(), puller->GetGUIDLow(), guid, nativeState, phase);
             sLog.outError("[GAUNTLET-ROAD] inst=%u bot=%u known=%u alive=%u combat=%u runtime=%u,%u,%u,%u,%u,%u,%u,%u,%u",
                 bot->GetInstanceId(), bot->GetGUIDLow(), known, alive, combat, runtime[0], runtime[1],
                 runtime[2], runtime[3], runtime[4], runtime[5], runtime[6], runtime[7], runtime[8]);
@@ -566,7 +607,7 @@ bool GauntletRangedPosition(Player* bot) {
     }
 
 bool GauntletPositionActive(Player* bot) {
-        if (GauntletWantsMount(bot) || GauntletTankAdvance(bot)) return true;
+        if (GauntletRideOf(bot) == GauntletRide::Riding || GauntletTankAdvance(bot)) return true;
         if (!GauntletAdvanceReady(bot)) return false;
         if (!GauntletActive(bot)) return false;
         Player* tank = GauntletTank(bot);
@@ -668,6 +709,14 @@ void GauntletGroundPoint(Player* bot, uint32 spellId, float& x, float& y, float&
     }
 
 bool GauntletSlot(Player* bot, partypos::Slot& out) {
+        if (GauntletRideOf(bot) == GauntletRide::Riding)
+        {
+            if (GauntletRideSlot(bot, out) && GauntletRouteAllowed(bot, out)) return true;
+            // Keep the follow slot while the leader is across an idle pack or the route is blocked.
+            out.guid = bot->GetGUIDLow(); out.role = partypos::RoleOf(bot, bot);
+            out.x = bot->GetPositionX(); out.y = bot->GetPositionY(); out.z = bot->GetPositionZ();
+            return true;
+        }
         if (GauntletAdvanceSlot(bot, out)) return GauntletRouteAllowed(bot, out);
         if (!GauntletAdvanceReady(bot)) return false;
         if (!GauntletActive(bot)) return false;

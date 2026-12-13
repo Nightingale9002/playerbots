@@ -139,7 +139,8 @@ namespace ai { namespace pullback
         {
             std::vector<Obstacle> obstacles;
             PlayerbotAI* ai = bot ? bot->GetPlayerbotAI() : nullptr;
-            bool const gauntletAdvance = akilzon::GauntletTankAdvance(bot) || akilzon::GauntletWantsMount(bot);
+            bool const gauntletAdvance = akilzon::GauntletTankAdvance(bot)
+                || akilzon::GauntletRideOf(bot) == akilzon::GauntletRide::Riding;
             bool const gauntletRanged = akilzon::GauntletRangedPosition(bot);
             Unit* const approachTarget = permittedIdleTarget || gauntletRanged ? nullptr : AdmittedApproachTarget(bot);
             if (!ai || !bot->IsInWorld() || (!gauntletAdvance && !gauntletRanged && !permittedIdleTarget && !approachTarget
