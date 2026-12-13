@@ -132,7 +132,11 @@ struct MoveToPartySlotAction {
 void BuildSnapshot(PlayerbotAI* ai,BotMem*,Snapshot& s){s.bot=ai->bot;s.casting=ai->bot->casting;}
 bool TickTankMovingInstants(PlayerbotAI*,BotMem*,Player*){++instants;return false;}
 bool SuspendOffense(Player*){++suspended;return true;}
-bool PartyInCombat(Player* player,bool){return player->IsInCombat()||partyCombat;}
+namespace ai::dpsfsm {
+ bool PartyInCombat(Player* player,bool){return player->IsInCombat()||partyCombat;}
+}
+using ai::dpsfsm::PartyInCombat;
+namespace dpsfsm=ai::dpsfsm;
 bool TickUrgentPosition(PlayerbotAI*){++urgentMoves;return true;}
 void BeginFrame(PlayerbotAI*){memory={};}
 bool JanalaiAoeReady(Player*){return true;}
