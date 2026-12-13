@@ -778,7 +778,7 @@ bool PossibleAttackTargetsValue::AllowsTarget(Unit* target, Player* bot, bool ma
 {
     // Keep existing controls protected until their target reaches the kill queue.
     return AllowsTargetWithoutControl(target, bot, manualPull)
-        && !ProtectStar(target, bot) && !ProtectBreakableCC(target, bot);
+        && (manualPull || (!ProtectStar(target, bot) && !ProtectBreakableCC(target, bot)));
 }
 
 bool PossibleAttackTargetsValue::AllowsTargetWithoutControl(Unit* target, Player* bot, bool manualPull)
@@ -1623,7 +1623,7 @@ bool PossibleAttackTargetsValue::IsPossibleTarget(Unit* target, Player* player, 
 
         // If the target is CC'ed or is a CC target (don't place a dot before we recast cc...)
         PullStrategy* pull = PullStrategy::Get(player->GetPlayerbotAI());
-        if (!(pull && pull->IsManualPullTarget(target)) &&
+        if (!manualPull && !(pull && pull->IsManualPullTarget(target)) &&
             ((!ignoreCC && !HasIgnoreCCRti(target, player) &&
                 (HasBreakableCC(target, player) || HasUnBreakableCC(target, player))
                 && ShouldProtectCrowdControl(target, player)) || IsCcTarget(target, player)))

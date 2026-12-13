@@ -30,11 +30,22 @@ namespace enemyground
 
         std::set<Unit*> targets(bot->getAttackers().begin(), bot->getAttackers().end());
         if (bot->GetVictim()) targets.insert(bot->GetVictim());
+        bool const dampeningField = ground && AvoidAndPullGround(bot->GetMapId(), ground->GetSpellId());
+        if (dampeningField)
+            for (HostileReference* ref = bot->getHostileRefManager().getFirst(); ref; ref = ref->next())
+                if (ThreatManager* threat = ref->getSource())
+                    targets.insert(threat->getOwner());
         float result = 0.0f;
         for (Unit* target : targets)
         {
             if (!target || target == source || !target->IsCreature() || !target->IsAlive() || !target->IsInWorld()
-                || !target->IsInMap(bot) || target->GetVictim() != bot || !caster->IsFriend(target)) continue;
+                || !target->IsInMap(bot) || (target != caster && !caster->IsFriend(target))) continue;
+            Unit* victim = target->GetVictim();
+            // A caster can retain its selected threat target without a melee attack link.
+            if (!victim && dampeningField)
+                if (HostileReference* selected = target->getThreatManager().getCurrentVictim())
+                    victim = selected->getTarget();
+            if (victim != bot) continue;
             float const exit = radius + (ground ? target->GetCombatReach() + ground->GetCombatReach()
                 : (caster->IsMoving() && !caster->IsWalking() ? AOE_LEEWAY : 0.0f));
             // The full re-chase threshold matters: a creature can stop before

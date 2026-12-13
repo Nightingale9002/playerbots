@@ -88,6 +88,14 @@ namespace ai { namespace targetadmission {
         // A held off-tank must not rebuild threat through automatic melee.
         bool gruulHold=false;
         if(bot && gruul::ThreatHold(bot,target,gruulHold) && gruulHold)return false;
+        if (bot && caster == bot)
+            if (PullStrategy* pull = PullStrategy::Get(bot->GetPlayerbotAI());
+                pull && pull->GetTarget() == target && pull->HasAcceptedPlayerPull()
+                && (pull->GetOpeningMode() == PullStrategy::OpeningMode::Push
+                    || (pull->GetOpeningMode() == PullStrategy::OpeningMode::Ranged
+                        && (!pull->IsPullPendingToStart() || pull->UsesMeleeFallback(target)))))
+                return PossibleAttackTargetsValue::AllowsDamageTarget(target, bot, true);
+
         // Engaged pickups bypass idle-target selection. Native swings still
         // have to yield to a live control or an admitted control cast.
         if (target && target->IsInCombat())
@@ -314,7 +322,8 @@ namespace ai { namespace targetadmission {
             chain |= spell->EffectChainTarget[i] > 1 && spell->EffectImplicitTargetA[i] == TARGET_UNIT_ENEMY;
         Unit* const openingTarget = direct ? target : primary;
         if ((direct || chain) && IsManualOpening(bot, caster, spell, openingTarget)
-            && IsReservedOpening(bot, caster, spell, openingTarget)) return true;
+            && IsReservedOpening(bot, caster, spell, openingTarget))
+            return !direct || PossibleAttackTargetsValue::AllowsDamageTarget(target, bot, true);
         if (!chaincc::Allows(caster, spell, openingTarget)) return false;
         if (direct && !AllowsVexallusSpell(bot, caster, spell, target, mask)) return false;
         if (spell->Id == 31789 && bot->IsFriend(target))
