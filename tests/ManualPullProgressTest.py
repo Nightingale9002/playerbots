@@ -140,7 +140,7 @@ struct Context {PositionMap positions;template<class T>struct Value {T value{};T
 struct PlayerbotAI {Player* bot;Unit* target=nullptr;PullStrategy* pull=nullptr;Context ctx;
  bool seal=false,knowsSingle=true,knowsSeal=true,knowsExorcism=false,areaSafe=true,move=true,prepared=true,canCast=true;
  std::vector<std::string> notices;
- int areaChecks=0;float minimumRange=0;Player* GetBot(){return bot;}Context* GetAiObjectContext(){return &ctx;}
+ int areaChecks=0,castCalls=0;bool startsCharge=false;float minimumRange=0;Player* GetBot(){return bot;}Context* GetAiObjectContext(){return &ctx;}
  bool IsTank(Player* p){return p->tank;}bool HasSpell(std::string const& s){
   if(s=="judgement"||s=="judgement of light")return knowsSingle;
   if(s=="seal of righteousness")return knowsSeal;
@@ -149,7 +149,11 @@ struct PlayerbotAI {Player* bot;Unit* target=nullptr;PullStrategy* pull=nullptr;
  template<class... T>bool HasAnyAuraOf(T...){return seal;}
  bool CanCastSpell(char const*,Unit*,int,void*,bool){return true;}
  bool CanCastSpell(std::string const&,Unit*,int){return canCast;}
- bool CastSpell(std::string const&,Unit*){return canCast;}
+ bool CastSpell(std::string const&,Unit*){
+  ++castCalls;
+  if(canCast&&startsCharge){bot->spline.finalized=false;++bot->spline.id;}
+  return canCast;
+ }
  bool CanCastSpell(uint32,Unit*,int,bool,void*,bool,bool,bool,SpellCastResult* result){*result=canCast?SPELL_CAST_OK:SPELL_FAILED_NOT_READY;return canCast;}
  template<class... T>void TellPlayerNoFacing(Player*,std::string const& text,T...){notices.push_back(text);}
  bool HasStrategy(char const*,int){return false;}Unit* GetUnit(ObjectGuid){return target;}
@@ -224,6 +228,11 @@ namespace ai::partypos {bool candidate=true;int searches=0;float lastMaximum=0;
  bool FindNearbyCastPosition(Player*,Unit*,float,float maximum,float& x,float& y,float& z,char const** failure){
   ++searches;lastMaximum=maximum;x=3;y=0;z=0;if(failure)*failure=candidate?nullptr:"route";return candidate;}}
 struct Event{};
+bool ExecutePullLeaf(PlayerbotAI* ai,std::string const& name,Event&){
+ if(name!="dire bear form")return false;
+ ai->bot->form=FORM_DIREBEAR;
+ return true;
+}
 struct ReachPullAction {PlayerbotAI* ai;Player* bot;bool useful=true,pathAllowed=true;int moves=0;
  explicit ReachPullAction(PlayerbotAI* a):ai(a),bot(a->bot){}
  bool isUseful(){return useful;}bool Execute(Event&);
@@ -323,6 +332,14 @@ int main(){
  check(!ai.notices.empty()&&ai.notices.back().find("正在找路")!=std::string::npos&&ai.notices.back().find("核心结果")==std::string::npos,"movement wait uses plain language without internal result codes");
  reset();ai.prepared=false;ReachPullAction prep(&ai);check(!prep.Execute(event)&&bot.motion.chases==0,"preparation gate retained");
  reset();clockNow=145;ReachPullAction delayed(&ai);check(delayed.Execute(event)&&bot.motion.chases==1,"delayed valid manual command can still reach");
+ reset();bot.cls=CLASS_DRUID;bot.form=0;pull.preActionName="dire bear form";
+ pull.openingMode=PullStrategy::OpeningMode::Push;
+ ReachPullAction bear(&ai);
+ check(bear.Execute(event)&&bot.form==FORM_DIREBEAR&&ai.castCalls==0&&bot.motion.chases==0,"push prepares bear form before approaching");
+ check(bear.Execute(event)&&ai.castCalls==1&&bot.motion.chases==1,"charge without new movement continues with native chase");
+ reset();bot.form=FORM_BEAR;pull.preActionName="dire bear form";
+ pull.openingMode=PullStrategy::OpeningMode::Push;ai.startsCharge=true;
+ check(bear.Execute(event)&&ai.castCalls==2&&bot.motion.chases==0&&pull.IsManualPullMoving(),"bear push keeps a launched charge spline");
  reset();pull.pendingToStart=false;clockNow=116;check(!pull.IsManualPullTarget(&target),"existing post-start time window remains bounded");
  auto pointTrail=[&](){reset();pull.playerPullback=true;pull.playerPullbackTrail.Begin({0,0,0});
   bot.motion.type=0;bot.motion.manualOwner=true;bot.spline.finalized=false;bot.spline.reached=1;pull.manualPullSpline=bot.spline.id;};

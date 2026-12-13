@@ -58,7 +58,7 @@ int main(){
  CHECK(ParseIgnore("engage")==8 && ParseIgnore("flee")==16);
  CHECK(ParseIgnore("add")==512 && ParseIgnore("combat")==-1);
  CHECK(ParseIgnore("interrupt")==32 && ParseIgnore("decur")==64);
- CHECK(ParseIgnore("t")==1 && ParseIgnore("dps")==2 && ParseIgnore("all")==3 && ParseIgnore("threat")==4);
+ CHECK(ParseIgnore("tank")==1 && ParseIgnore("t")==-1 && ParseIgnore("dps")==2 && ParseIgnore("all")==3 && ParseIgnore("threat")==4);
  CHECK(ParseIgnore("aoe")==128 && unsigned(IgnoreMode::Aoe)==128);
  CHECK(ParseIgnore("cc")==256 && unsigned(IgnoreMode::Control)==256);
  for(unsigned mask=0;mask<1024;++mask){

@@ -18247,7 +18247,11 @@ namespace ai
             if (s.bot->GetShapeshiftForm() != required)
                 return TryCastSelf(ai, m, s, s.bot->IsInCombat() ? "berserker stance" : "battle stance");
         }
+        uint32 const previousSpline = s.bot->movespline->GetId();
         bool const issued = TryCast(ai, m, s, spell, target);
+        if (kind == TankKind::Bear && issued
+            && (s.bot->movespline->Finalized() || s.bot->movespline->GetId() == previousSpline))
+            return false;
         if (issued)
             sLog.outError("[TANK-OPENER] guid=%u target=%u spell=%u combat=%u",s.bot->GetGUIDLow(),target->GetEntry(),id,uint32(s.bot->IsInCombat()));
         return issued;
@@ -18398,6 +18402,7 @@ namespace ai
         Player* bot = s.bot;
         Unit* commandTarget = CombatPushTarget(ai);
         if (!commandTarget) return false;
+        if (needPrep && bot->getClass() == CLASS_DRUID) return false;
         Unit* target = rescue ? rescue : commandTarget;
         Player* const destinationOwner = tanksplit::PullOwner(bot, target);
         bool const peerDestination = destinationOwner && destinationOwner != bot;

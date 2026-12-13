@@ -31,7 +31,7 @@ namespace ai { namespace targetpolicy {
             }
             if (ValidIgnore(unsigned(value))) return value;
         }
-        if (arg == "t") return int(IgnoreMode::Tank);
+        if (arg == "tank") return int(IgnoreMode::Tank);
         if (arg == "dps") return int(IgnoreMode::Dps);
         if (arg == "all") return int(IgnoreMode::All);
         if (arg == "threat") return int(IgnoreMode::Threat);

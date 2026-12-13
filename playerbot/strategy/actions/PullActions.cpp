@@ -159,6 +159,12 @@ bool ReachPullAction::Execute(Event& event)
     float const aim = spellRange ? PullMaxDistance(minimum, maximum) : maximum;
     float const chaseGap = melee ? 0.0f : std::max(0.0f, aim - target->GetCombatReach());
     auto& motion = *bot->GetMotionMaster();
+    if (push && bot->getClass() == CLASS_DRUID)
+    {
+        std::string const preAction = pull->GetPreActionName();
+        if (!preAction.empty())
+            return ExecutePullLeaf(ai, preAction, event);
+    }
     bool const chasing = motion.GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE;
     ChaseMovementGenerator const* chase = chasing
         ? static_cast<ChaseMovementGenerator const*>(motion.GetCurrent()) : nullptr;
@@ -191,9 +197,11 @@ bool ReachPullAction::Execute(Event& event)
     if (push && (bot->getClass() == CLASS_WARRIOR || bot->getClass() == CLASS_DRUID))
     {
         std::string const spell = pull->GetSpellName();
-        if (ai->CanCastSpell(spell, target, 0) && ai->CastSpell(spell, target))
+        uint32 const previousSpline = bot->movespline->GetId();
+        if (ai->CanCastSpell(spell, target, 0) && ai->CastSpell(spell, target)
+            && !bot->movespline->Finalized() && bot->movespline->GetId() != previousSpline)
         {
-            if (pull->HasPendingManualPull() && !bot->movespline->Finalized())
+            if (pull->HasPendingManualPull())
                 pull->SetManualPullMovement(bot->movespline->GetId());
             pull->RecordPlayerPullbackPath();
             return true;
@@ -691,12 +699,13 @@ bool PullStartAction::Execute(Event& event)
         // the selected ranged spell; an already-bear pull has no form pre-action.
         if (target)
         {
-            if (strategy->GetOpeningMode() == PullStrategy::OpeningMode::Push
-                || strategy->GetPreActionName().empty())
+            std::string const preAction = strategy->GetPreActionName();
+            if (preAction.empty() || (strategy->GetOpeningMode() == PullStrategy::OpeningMode::Push
+                && bot->getClass() != CLASS_DRUID))
                 result = true;
             else
             {
-                result = ExecutePullLeaf(ai, strategy->GetPreActionName(), event);
+                result = ExecutePullLeaf(ai, preAction, event);
                 if (result && strategy->GetOpeningMode() == PullStrategy::OpeningMode::Automatic)
                     SetDuration(3000);
             }
@@ -757,6 +766,12 @@ bool PullAction::Execute(Event& event)
         if (!ai::magtheridon::ReadyToPull(bot, target)) return false;
         bool const meleeFallback = strategy->UsesMeleeFallback(target);
         bool const melee = strategy->GetOpeningMode() == PullStrategy::OpeningMode::Push || meleeFallback;
+        if (strategy->GetOpeningMode() == PullStrategy::OpeningMode::Push && bot->getClass() == CLASS_DRUID)
+        {
+            std::string const preAction = strategy->GetPreActionName();
+            if (!preAction.empty())
+                return ExecutePullLeaf(ai, preAction, event);
+        }
         if (NeedsPullPosition(ai, strategy, target))
         {
             ReachPullAction reach(ai);
