@@ -1688,6 +1688,13 @@ void PlayerbotAI::OnCombatStarted()
 {
     if(!IsStateActive(BotState::BOT_STATE_COMBAT))
     {
+        Spell const* spell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        if (!IsRealPlayer() && spell && spell->m_spellInfo->Id == ai::partysupply::SoulwellSpell)
+        {
+            bot->InterruptSpell(CURRENT_GENERIC_SPELL);
+            SpellInterrupted(ai::partysupply::SoulwellSpell);
+        }
+
         // Reset the combat start timestamp, unless Reset() kept it because the bot never left combat
         if (!aiObjectContext->GetValue<time_t>("combat start time")->Get())
             aiObjectContext->GetValue<time_t>("combat start time")->Set(time(0));
