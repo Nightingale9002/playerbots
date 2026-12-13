@@ -405,7 +405,8 @@ void PlayerbotFactory::Randomize(bool incremental, bool syncWithMaster)
 
 void PlayerbotFactory::Refresh()
 {
-    //Prepare();
+    InitBags();
+    CleanInventory();
     if (!ai->HasCheat(BotCheatMask::item))
         return;
 
@@ -427,6 +428,13 @@ void PlayerbotFactory::Refresh()
 void PlayerbotFactory::AddConsumables()
 {
     auto pmo = sPerformanceMonitor.start(PERF_MON_RNDBOT, "PlayerbotFactory_Consumables");
+    for (auto const& entry : ConsumableItems())
+        StoreItem(entry.first, entry.second);
+}
+
+PlayerbotFactory::InventoryStock PlayerbotFactory::ConsumableItems()
+{
+    InventoryStock items;
     auto const kind = ai::weaponenchant::ForSpec(bot->getClass(), AiFactory::GetPlayerSpecTab(bot));
     using ai::weaponenchant::Kind;
     if (kind == Kind::WizardOil)
@@ -434,14 +442,14 @@ void PlayerbotFactory::AddConsumables()
         uint32 const oil = level >= 58 ? CONSUM_ID_SUPERIOR_WIZARD_OIL
             : level >= 45 ? CONSUM_ID_BRILLIANT_WIZARD_OIL
             : level >= 40 ? CONSUM_ID_WIZARD_OIL : CONSUM_ID_MINOR_WIZARD_OIL;
-        if (level >= 5) StoreItem(oil, 5);
+        if (level >= 5) items[oil] = 5;
     }
     else if (kind == Kind::ManaOil)
     {
         uint32 const oil = level >= 52 ? CONSUM_ID_SUPERIOR_MANA_OIL
             : level >= 45 ? CONSUM_ID_BRILLIANT_MANA_OIL
             : level >= 40 ? CONSUM_ID_LESSER_MANA_OIL : CONSUM_ID_MINOR_MANA_OIL;
-        if (level >= 20) StoreItem(oil, 5);
+        if (level >= 20) items[oil] = 5;
     }
     else if (kind == Kind::Stone)
     {
@@ -457,101 +465,102 @@ void PlayerbotFactory::AddConsumables()
             : level >= 25 ? CONSUM_ID_SOLID_WEIGHTSTONE
             : level >= 15 ? CONSUM_ID_HEAVY_WEIGHTSTONE
             : level >= 5 ? CONSUM_ID_COARSE_WEIGHTSTONE : CONSUM_ID_ROUGH_WEIGHTSTONE;
-        StoreItem(sharp, 5);
-        StoreItem(weight, 5);
+        items[sharp] = 5;
+        items[weight] = 5;
     }
     switch (bot->getClass())
     {
        case CLASS_ROGUE:
       {
          if (level >= 20 && level < 28) {
-            StoreItem(CONSUM_ID_INSTANT_POISON, 5);
-            StoreItem(CONSUM_ID_CRIPPLING_POISON, 5);
+            items[CONSUM_ID_INSTANT_POISON] = 5;
+            items[CONSUM_ID_CRIPPLING_POISON] = 5;
          }
          if (level >= 28 && level < 30) {
-            StoreItem(CONSUM_ID_INSTANT_POISON_II, 5);
-            StoreItem(CONSUM_ID_CRIPPLING_POISON, 5);
-            StoreItem(CONSUM_ID_MIND_POISON, 5);
+            items[CONSUM_ID_INSTANT_POISON_II] = 5;
+            items[CONSUM_ID_CRIPPLING_POISON] = 5;
+            items[CONSUM_ID_MIND_POISON] = 5;
          }
          if (level >= 30 && level < 36) {
-            StoreItem(CONSUM_ID_DEADLY_POISON, 5);
-            StoreItem(CONSUM_ID_INSTANT_POISON_II, 5);
-            StoreItem(CONSUM_ID_CRIPPLING_POISON, 5);
-            StoreItem(CONSUM_ID_MIND_POISON, 5);
+            items[CONSUM_ID_DEADLY_POISON] = 5;
+            items[CONSUM_ID_INSTANT_POISON_II] = 5;
+            items[CONSUM_ID_CRIPPLING_POISON] = 5;
+            items[CONSUM_ID_MIND_POISON] = 5;
          }
          if (level >= 36 && level < 38) {
-             StoreItem(CONSUM_ID_DEADLY_POISON, 5);
-             StoreItem(CONSUM_ID_INSTANT_POISON_III, 5);
-             StoreItem(CONSUM_ID_CRIPPLING_POISON, 5);
-             StoreItem(CONSUM_ID_MIND_POISON, 5);
+             items[CONSUM_ID_DEADLY_POISON] = 5;
+             items[CONSUM_ID_INSTANT_POISON_III] = 5;
+             items[CONSUM_ID_CRIPPLING_POISON] = 5;
+             items[CONSUM_ID_MIND_POISON] = 5;
          }
          if (level >= 38 && level < 44) {
-             StoreItem(CONSUM_ID_DEADLY_POISON_II, 5);
-             StoreItem(CONSUM_ID_INSTANT_POISON_III, 5);
-             StoreItem(CONSUM_ID_CRIPPLING_POISON, 5);
-             StoreItem(CONSUM_ID_MIND_POISON_II, 5);
+             items[CONSUM_ID_DEADLY_POISON_II] = 5;
+             items[CONSUM_ID_INSTANT_POISON_III] = 5;
+             items[CONSUM_ID_CRIPPLING_POISON] = 5;
+             items[CONSUM_ID_MIND_POISON_II] = 5;
          }
          if (level >= 44 && level < 46) {
-             StoreItem(CONSUM_ID_DEADLY_POISON_II, 5);
-            StoreItem(CONSUM_ID_INSTANT_POISON_IV, 5);
-            StoreItem(CONSUM_ID_CRIPPLING_POISON, 5);
-            StoreItem(CONSUM_ID_MIND_POISON_II, 5);
+             items[CONSUM_ID_DEADLY_POISON_II] = 5;
+            items[CONSUM_ID_INSTANT_POISON_IV] = 5;
+            items[CONSUM_ID_CRIPPLING_POISON] = 5;
+            items[CONSUM_ID_MIND_POISON_II] = 5;
          }
          if (level >= 46 && level < 52) {
-             StoreItem(CONSUM_ID_DEADLY_POISON_III, 5);
-             StoreItem(CONSUM_ID_INSTANT_POISON_IV, 5);
-             StoreItem(CONSUM_ID_CRIPPLING_POISON, 5);
-             StoreItem(CONSUM_ID_MIND_POISON_II, 5);
+             items[CONSUM_ID_DEADLY_POISON_III] = 5;
+             items[CONSUM_ID_INSTANT_POISON_IV] = 5;
+             items[CONSUM_ID_CRIPPLING_POISON] = 5;
+             items[CONSUM_ID_MIND_POISON_II] = 5;
          }
          if (level >= 52 && level < 54) {
-             StoreItem(CONSUM_ID_DEADLY_POISON_III, 5);
-            StoreItem(CONSUM_ID_INSTANT_POISON_V, 5);
-            StoreItem(CONSUM_ID_CRIPPLING_POISON_II, 5);
-            StoreItem(CONSUM_ID_MIND_POISON_III, 5);
+             items[CONSUM_ID_DEADLY_POISON_III] = 5;
+            items[CONSUM_ID_INSTANT_POISON_V] = 5;
+            items[CONSUM_ID_CRIPPLING_POISON_II] = 5;
+            items[CONSUM_ID_MIND_POISON_III] = 5;
          }
          if (level >= 54 && level < 60) {
-             StoreItem(CONSUM_ID_DEADLY_POISON_IV, 5);
-             StoreItem(CONSUM_ID_INSTANT_POISON_V, 5);
-             StoreItem(CONSUM_ID_CRIPPLING_POISON_II, 5);
-             StoreItem(CONSUM_ID_MIND_POISON_III, 5);
+             items[CONSUM_ID_DEADLY_POISON_IV] = 5;
+             items[CONSUM_ID_INSTANT_POISON_V] = 5;
+             items[CONSUM_ID_CRIPPLING_POISON_II] = 5;
+             items[CONSUM_ID_MIND_POISON_III] = 5;
          }
          if (level >= 60 && level < 62) {
-            StoreItem(CONSUM_ID_DEADLY_POISON_V, 5);
-            StoreItem(CONSUM_ID_INSTANT_POISON_VI, 5);
-            StoreItem(CONSUM_ID_CRIPPLING_POISON_II, 5);
-            StoreItem(CONSUM_ID_MIND_POISON_III, 5);
+            items[CONSUM_ID_DEADLY_POISON_V] = 5;
+            items[CONSUM_ID_INSTANT_POISON_VI] = 5;
+            items[CONSUM_ID_CRIPPLING_POISON_II] = 5;
+            items[CONSUM_ID_MIND_POISON_III] = 5;
          }
          if (level >= 62 && level < 68) {
-            StoreItem(CONSUM_ID_DEADLY_POISON_VI, 5);
-            StoreItem(CONSUM_ID_INSTANT_POISON_VI, 5);
+            items[CONSUM_ID_DEADLY_POISON_VI] = 5;
+            items[CONSUM_ID_INSTANT_POISON_VI] = 5;
          }
          if (level >= 68 && level < 70) {
-             StoreItem(CONSUM_ID_DEADLY_POISON_VI, 5);
-            StoreItem(CONSUM_ID_INSTANT_POISON_VII, 5);
+             items[CONSUM_ID_DEADLY_POISON_VI] = 5;
+            items[CONSUM_ID_INSTANT_POISON_VII] = 5;
          }
          if (level >= 70 && level < 73) {
-             StoreItem(CONSUM_ID_DEADLY_POISON_VII, 5);
-             StoreItem(CONSUM_ID_INSTANT_POISON_VII, 5);
+             items[CONSUM_ID_DEADLY_POISON_VII] = 5;
+             items[CONSUM_ID_INSTANT_POISON_VII] = 5;
          }
          if (level >= 73 && level < 76) {
-             StoreItem(CONSUM_ID_DEADLY_POISON_VII, 5);
-             StoreItem(CONSUM_ID_INSTANT_POISON_VIII, 5);
+             items[CONSUM_ID_DEADLY_POISON_VII] = 5;
+             items[CONSUM_ID_INSTANT_POISON_VIII] = 5;
          }
          if (level >= 76 && level < 79) {
-             StoreItem(CONSUM_ID_DEADLY_POISON_VIII, 5);
-             StoreItem(CONSUM_ID_INSTANT_POISON_VIII, 5);
+             items[CONSUM_ID_DEADLY_POISON_VIII] = 5;
+             items[CONSUM_ID_INSTANT_POISON_VIII] = 5;
          }
          if (level >= 79 && level < 80) {
-             StoreItem(CONSUM_ID_DEADLY_POISON_VIII, 5);
-             StoreItem(CONSUM_ID_INSTANT_POISON_IX, 5);
+             items[CONSUM_ID_DEADLY_POISON_VIII] = 5;
+             items[CONSUM_ID_INSTANT_POISON_IX] = 5;
          }
          if (level == 80) {
-             StoreItem(CONSUM_ID_DEADLY_POISON_IX, 5);
-             StoreItem(CONSUM_ID_INSTANT_POISON_IX, 5);
+             items[CONSUM_ID_DEADLY_POISON_IX] = 5;
+             items[CONSUM_ID_INSTANT_POISON_IX] = 5;
          }
          break;
       }
    }
+    return items;
 }
 
 // Collects every creature entry that has a world spawn, including the random,
@@ -3970,19 +3979,97 @@ void PlayerbotFactory::InitSecondEquipmentSet()
 void PlayerbotFactory::InitBags()
 {
     auto pmo = sPerformanceMonitor.start(PERF_MON_RNDBOT, "PlayerbotFactory_Bags");
+#ifdef MANGOSBOT_ZERO
+    uint32 constexpr bagEntry = 4500;
+#else
+    uint32 constexpr bagEntry = 23162;
+#endif
     for (uint8 slot = INVENTORY_SLOT_BAG_START; slot < INVENTORY_SLOT_BAG_END; ++slot)
     {
-        Bag* pBag = (Bag*)bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
-        if (!pBag)
-        {
-#ifdef MANGOSBOT_ZERO
-            bot->StoreNewItemInBestSlots(4500, 1); // add Traveler's Backpack if no bag in slot
-#else
+        if (bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot)) continue;
+        uint16 destination;
+        if (bot->CanEquipNewItem(slot, destination, bagEntry, false) == EQUIP_ERR_OK)
+            bot->EquipNewItem(destination, bagEntry, true);
+    }
+}
 
-            bot->StoreNewItemInBestSlots(23162, 1);
-#endif
+uint32 PlayerbotFactory::CleanInventory()
+{
+    if (!playerbot::UsesFixedBotGear(bot) || bot->IsInCombat()) return 0;
+
+    InventoryStock stock = ConsumableItems();
+    for (auto const& entry : ReagentItems()) stock[entry.first] = entry.second;
+    for (auto const& entry : InventorySkillItems()) stock[entry.first] = entry.second;
+    InitTotemItems(&stock);
+    stock[6948] = 1;
+    for (uint32 itemId : ai::potions::Items)
+    {
+        if ((itemId == ai::potions::Mana || itemId == ai::potions::Destruction) &&
+            !bot->GetMaxPower(POWER_MANA)) continue;
+        ItemPrototype const* proto = sObjectMgr.GetItemPrototype(itemId);
+        if (proto && bot->CanUseItem(proto) == EQUIP_ERR_OK)
+            stock[itemId] = proto->GetMaxStackSize();
+    }
+    uint32 const ammo = bot->GetUInt32Value(PLAYER_AMMO_ID);
+    if (ammo) stock[ammo] = 200 * (ai->HasCheat(BotCheatMask::item) ? 1 : 5 + level / 10);
+
+    for (auto const& entry : bot->GetSpellMap())
+    {
+        if (entry.second.state == PLAYERSPELL_REMOVED || entry.second.disabled) continue;
+        SpellEntry const* spell = sServerFacade.LookupSpellInfo(entry.first);
+        if (!spell) continue;
+        for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
+        {
+            if (spell->Effect[effect] != SPELL_EFFECT_CREATE_ITEM) continue;
+            uint32 const itemId = spell->EffectItemType[effect];
+            if (ItemPrototype const* proto = sObjectMgr.GetItemPrototype(itemId))
+                stock[itemId] = proto->GetMaxStackSize();
         }
     }
+
+    FindAllItemVisitor visitor;
+    ai->InventoryIterateItems(&visitor, IterateItemsMask::ITERATE_ITEMS_IN_BAGS);
+    for (uint32 category : {11u, 59u, 1153u})
+    {
+        if (category == 59 && !bot->GetMaxPower(POWER_MANA)) continue;
+        ItemPrototype const* best = nullptr;
+        FindFoodVisitor food(bot, category);
+        for (Item* item : visitor.GetResult())
+        {
+            ItemPrototype const* proto = item->GetProto();
+            bool const matches = category == 1153
+                ? proto->Spells[0].SpellCategory == category : food.Accept(proto);
+            if (!matches || bot->CanUseItem(proto) != EQUIP_ERR_OK) continue;
+            if (!best || proto->ItemLevel > best->ItemLevel ||
+                (proto->ItemLevel == best->ItemLevel && proto->ItemId > best->ItemId)) best = proto;
+        }
+        if (best) stock[best->ItemId] = best->GetMaxStackSize();
+    }
+
+    uint32 removed = 0;
+    for (Item* item : visitor.GetResult())
+    {
+        if (item->IsInTrade()) continue;
+        uint32& available = stock[item->GetEntry()];
+        uint32 const kept = std::min(available, item->GetCount());
+        available -= kept;
+        uint32 count = item->GetCount() - kept;
+        if (!count) continue;
+        if (!kept)
+        {
+            std::string const marker = "specRetired:" + std::to_string(item->GetGUIDLow());
+            if (sRandomPlayerbotMgr.GetValue(bot, marker))
+                sRandomPlayerbotMgr.SetValue(bot, marker, 0);
+        }
+        bot->DestroyItemCount(*item, count, true);
+        ++removed;
+    }
+    if (removed)
+    {
+        bot->SaveToDB();
+        sLog.outString("[BOT-INVENTORY] guid=%u stacks_cleaned=%u", bot->GetGUIDLow(), removed);
+    }
+    return removed;
 }
 
 void PlayerbotFactory::EnchantItem(Item* item)
@@ -5130,9 +5217,8 @@ bool PlayerbotFactory::InitSimulationConsumables()
     return true;
 }
 
-void PlayerbotFactory::InitReagents()
+PlayerbotFactory::InventoryStock PlayerbotFactory::ReagentItems()
 {
-    auto pmo = sPerformanceMonitor.start(PERF_MON_RNDBOT, "PlayerbotFactory_Reagents");
     std::list<uint32> items;
     uint32 regCount = 1;
     switch (bot->getClass())
@@ -5200,26 +5286,26 @@ void PlayerbotFactory::InitReagents()
         break;
     }
 
-    for (std::list<uint32>::iterator i = items.begin(); i != items.end(); ++i)
+    InventoryStock stock;
+    for (uint32 itemId : items)
+        if (ItemPrototype const* proto = sObjectMgr.GetItemPrototype(itemId))
+            stock[itemId] = proto->GetMaxStackSize() * (regCount + 1);
+    return stock;
+}
+
+void PlayerbotFactory::InitReagents()
+{
+    auto pmo = sPerformanceMonitor.start(PERF_MON_RNDBOT, "PlayerbotFactory_Reagents");
+    for (auto const& entry : ReagentItems())
     {
-        ItemPrototype const* proto = sObjectMgr.GetItemPrototype(*i);
-        if (!proto)
-        {
-            sLog.outError("No reagent (ItemId %d) found for bot %d (Class:%d)", *i, bot->GetGUIDLow(), bot->getClass());
-            continue;
-        }
-
-        uint32 maxCount = proto->GetMaxStackSize();
-
-        QueryItemCountVisitor visitor(*i);
+        ItemPrototype const* proto = sObjectMgr.GetItemPrototype(entry.first);
+        uint32 const maxCount = proto->GetMaxStackSize();
+        QueryItemCountVisitor visitor(entry.first);
         ai->InventoryIterateItems(&visitor, IterateItemsMask::ITERATE_ITEMS_IN_BAGS);
-        if ((uint32)visitor.GetCount() > maxCount) continue;
-
-        uint32 randCount = urand(maxCount / 2, maxCount * regCount);
-
-        Item* newItem = bot->StoreNewItemInInventorySlot(*i, randCount);
-
-        sLog.outDetail("Bot %d got reagent %s x%d", bot->GetGUIDLow(), proto->Name1, randCount);
+        if (uint32(visitor.GetCount()) > maxCount) continue;
+        uint32 const count = urand(maxCount / 2, entry.second - maxCount);
+        if (bot->StoreNewItemInInventorySlot(entry.first, count))
+            sLog.outDetail("Bot %d got reagent %s x%d", bot->GetGUIDLow(), proto->Name1, count);
     }
 
     InitTotemItems();
@@ -5229,7 +5315,7 @@ void PlayerbotFactory::InitReagents()
 //   只补缺失（Totem[] 用 HasItemCount、TotemCategory 用 HasItemTotemCategory 判定），不重复发放、不销毁已有物品；
 //   StoreNewItemInInventorySlot() 放不下时返回 nullptr，这里如实记一条错误日志 —— 不把失败记成"got"。
 //   调用方：InitReagents()（保留旧行为）、EquipGearBest()（仅萨满：静态 BIS 换装不走 InitReagents）。
-void PlayerbotFactory::InitTotemItems()
+void PlayerbotFactory::InitTotemItems(InventoryStock* stock)
 {
     for (PlayerSpellMap::iterator itr = bot->GetSpellMap().begin(); itr != bot->GetSpellMap().end(); ++itr)
     {
@@ -5247,7 +5333,9 @@ void PlayerbotFactory::InitTotemItems()
 
         for (const auto& totem : pSpellInfo->Totem)
         {
-            if (totem && !bot->HasItemCount(totem, 1))
+            if (stock && totem)
+                (*stock)[totem] = 1;
+            else if (totem && !bot->HasItemCount(totem, 1))
             {
                 ItemPrototype const* proto = sObjectMgr.GetItemPrototype(totem);
                 if (!proto)
@@ -5265,7 +5353,7 @@ void PlayerbotFactory::InitTotemItems()
 #ifndef MANGOSBOT_ZERO
         for (const auto& totemCat : pSpellInfo->TotemCategory)
         {
-            if (totemCat && !bot->HasItemTotemCategory(totemCat))
+            if (totemCat && (stock || !bot->HasItemTotemCategory(totemCat)))
             {
                 uint32 itemId = 0;
                 if (totemCat == 2)
@@ -5277,7 +5365,9 @@ void PlayerbotFactory::InitTotemItems()
                 if (totemCat == 5)
                     itemId = 5177; // water totem
 
-                if (itemId)
+                if (stock && itemId)
+                    (*stock)[itemId] = 1;
+                else if (itemId)
                 {
                     ItemPrototype const* proto = sObjectMgr.GetItemPrototype(itemId);
                     if (!proto)
@@ -5312,21 +5402,29 @@ void PlayerbotFactory::InitInventory()
 
 void PlayerbotFactory::InitInventorySkill()
 {
+    for (auto const& entry : InventorySkillItems())
+        StoreItem(entry.first, entry.second);
+}
+
+PlayerbotFactory::InventoryStock PlayerbotFactory::InventorySkillItems()
+{
+    InventoryStock items;
     if (bot->HasSkill(SKILL_MINING)) {
-        StoreItem(2901, 1); // Mining Pick
+        items[2901] = 1; // Mining Pick
     }
     if (bot->HasSkill(SKILL_BLACKSMITHING) || bot->HasSkill(SKILL_ENGINEERING)) {
-        StoreItem(5956, 1); // Blacksmith Hammer
+        items[5956] = 1; // Blacksmith Hammer
     }
     if (bot->HasSkill(SKILL_ENGINEERING)) {
-        StoreItem(6219, 1); // Arclight Spanner
+        items[6219] = 1; // Arclight Spanner
     }
     if (bot->HasSkill(SKILL_ENCHANTING)) {
-        StoreItem(16207, 1); // Runed Arcanite Rod
+        items[16207] = 1; // Runed Arcanite Rod
     }
     if (bot->HasSkill(SKILL_SKINNING)) {
-        StoreItem(7005, 1); // Skinning Knife
+        items[7005] = 1; // Skinning Knife
     }
+    return items;
 }
 
 Item* PlayerbotFactory::StoreItem(uint32 itemId, uint32 count, bool ignoreCount)

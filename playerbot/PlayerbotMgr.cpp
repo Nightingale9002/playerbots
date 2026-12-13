@@ -542,6 +542,12 @@ void PlayerbotHolder::OnBotLogin(Player * const bot)
 
     ai->ResetStrategies();
 
+    if (!bot->isRealPlayer())
+    {
+        PlayerbotFactory factory(bot, bot->GetLevel());
+        factory.InitBags();
+        factory.CleanInventory();
+    }
     int recruitment = this == &sRandomPlayerbotMgr ? playerbot::FinishBotRecruitment(bot) : 0;
     if (recruitment < 0)
     {

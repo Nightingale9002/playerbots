@@ -524,6 +524,19 @@ private:
     }
     bool PrepareStorage(std::size_t required, std::vector<uint16>& free, std::string& error)
     {
+        factory.InitBags();
+        if (UsesFixedBotGear(bot))
+        {
+            factory.CleanInventory();
+            originalInventory.erase(std::remove_if(originalInventory.begin(), originalInventory.end(),
+                [&](InventorySnapshot const& old) { return bot->GetItemByPos(old.bag, old.slot) != old.item; }),
+                originalInventory.end());
+            for (auto& old : originalInventory) old.count = old.item->GetCount();
+            free = FreeStorage();
+            if (free.size() >= required) return true;
+            error = "自动清理后通用背包空间仍缺" + std::to_string(required - free.size()) + "格";
+            return false;
+        }
         free = FreeStorage();
         if (free.size() >= required) return true;
 

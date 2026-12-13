@@ -82,8 +82,14 @@ public:
     void InitAmmo();
     void InitPet(bool prepareOnly = false);
     void InitPetSpells();
+    void InitBags();
+    uint32 CleanInventory();
 
 private:
+    using InventoryStock = std::map<uint32, uint32>;
+    InventoryStock ConsumableItems();
+    InventoryStock ReagentItems();
+    InventoryStock InventorySkillItems();
     bool HasExplicitProfile();
     void Prepare();
     void InitSecondEquipmentSet();
@@ -115,7 +121,7 @@ private:
     void InitPotions();
     void InitFood();
     void InitReagents();
-    void InitTotemItems();
+    void InitTotemItems(InventoryStock* stock = nullptr);
     bool CanEquipArmor(ItemPrototype const* proto);
     bool CanEquipWeapon(ItemPrototype const* proto);
     void EnchantItem(Item* item);
@@ -125,7 +131,6 @@ private:
     bool CheckItemStats(uint8 sp, uint8 ap, uint8 tank);
     void CancelAuras();
     bool IsDesiredReplacement(uint32 itemId);
-    void InitBags();
     void InitInventory();
     void InitInventoryTrade();
     void InitInventoryEquip();
