@@ -22,6 +22,7 @@ namespace ai::botmove
         Movement::PointsArray const& path);
     bool HazardPathSafe(Player* bot, std::vector<hazard::Hazard> const& hazards,
         Movement::PointsArray const& path, bool allowExit = true);
+    bool IsGroundObstacle(Player* bot, hazard::Hazard const& hazard);
     bool UsesGroundObstacles(Player* bot, std::vector<hazard::Hazard> const& hazards);
     // Use native navigation with query-local obstacles. A failed complete
     // route may still return its proved prefix when the caller allows it.

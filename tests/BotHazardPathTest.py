@@ -18,7 +18,7 @@ def production(root):
     functions = '\n'.join(extract(source, marker) for marker in [
         'bool HazardPathCache::Unchanged(', 'void HazardPathCache::Remember(',
         'bool RouteHazardBlocks(', 'bool OutsideHazards(', 'bool NativeHazardLeg(', 'Movement::PointsArray LocalHazardWaypoints(', 'Movement::PointsArray HazardWaypoints(',
-        'bool HazardChecksRoute(', 'static bool IsGroundObstacle(', 'static bool ClearsGroundObstacle(',
+        'bool HazardChecksRoute(', 'bool IsGroundObstacle(', 'static bool ClearsGroundObstacle(',
         'bool HazardRouteSafe(', 'bool HazardPathSafe(', 'bool UsesGroundObstacles(', 'bool FindGroundRoute(',
         'bool RouteAroundHazards(', 'HazardEscape EscapeFromHazardsImpl(',
         'bool PlanGroundRoute('])

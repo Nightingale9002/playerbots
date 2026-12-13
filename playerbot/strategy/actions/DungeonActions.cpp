@@ -8,10 +8,14 @@
 #include "Grids/CellImpl.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/strategy/values/LastMovementValue.h"
+#include "Groups/Group.h"
+#include "Movement/BotGroundMovement.h"
 #include "Movement/MoveSpline.h"
 #include "MotionGenerators/PathFinder.h"
 #include "playerbot/PullbackSafety.h"
-#include "playerbot/BotHazardPath.h"
+#include "playerbot/BotHazardEscape.h"
+#include "playerbot/CombatMovementState.h"
+#include "playerbot/EncounterStateStore.h"
 #include "playerbot/BotMovementPrimitives.h"
 #include "playerbot/encounters/nightbane/nightbane.h"
 #include "AI/BaseAI/CreatureAI.h"
@@ -98,6 +102,22 @@ namespace
         for (int32 i = bot->movespline->GetRawPathIndex() + 1; i <= spline.last(); ++i)
             path.push_back(spline.getPoint(i));
         return path;
+    }
+
+    bool TakeGroundEscapeProbe(Player* bot)
+    {
+        Group const* group = bot->GetGroup();
+        if (!group) return movementplanning::Frame::Allowed();
+        uint32 const now = WorldTimer::tickTime();
+        auto& store = encounterstate::SharedStore<botmove::HazardEscapeBudget>();
+        auto budget = store.Get({reinterpret_cast<std::uintptr_t>(bot->GetMap()), bot->GetInstanceId(), group->GetId()}, now);
+        return budget->Take(bot->GetGUIDLow(), now);
+    }
+
+    bool UsesNativeGroundEscape(Player* bot, hazard::Hazard const& zone, Unit* wallBoss)
+    {
+        return !wallBoss && Movement::GroundBotMaySettle(*bot) && !nightbane::MainTank(bot)
+            && botmove::IsGroundObstacle(bot, zone);
     }
 
 }
@@ -267,6 +287,7 @@ bool MoveAwayFromHazard::Execute(Event& event)
                         PendingExplosionRemaining(bot, value));
             };
             LastMovement& lastMove = AI_VALUE(LastMovement&, "last movement");
+            auto& nextDirection = combatmovement::StateOf(bot).escapeHazards.searchCursor;
             bool const currentEscape = !bot->GetTransport() && !bot->movespline->Finalized()
                 && lastMove.hazardEscapeSpline == bot->movespline->GetId();
             if (currentEscape)
@@ -285,14 +306,15 @@ bool MoveAwayFromHazard::Execute(Event& event)
             }
             else
             {
+                if (lastMove.hazardEscapeSpline) nextDirection = 0;
                 lastMove.hazardEscapeSpline = 0;
                 lastMove.hazardEscapeAuraSource.Clear();
                 lastMove.hazardEscapeAuraSpell = 0;
             }
 
-            // The active escape was checked above. Keep its spline while a new
-            // destination waits for this bot's next planning frame.
-            if (!ai::movementplanning::Frame::Allowed()) return true;
+            std::vector<hazard::Hazard> obstacles;
+            for (auto const& value : hazards)
+                if (value.first.getMapId() == bot->GetMapId()) obstacles.push_back(value.info);
             // Each destination must be safe. Rejected points advance to another angle.
             auto escape = [&](Unit* wallBoss)
             {
@@ -303,9 +325,16 @@ bool MoveAwayFromHazard::Execute(Event& event)
                 constexpr uint8 escapeDirections = 24;
                 float const initialAngle = closestHazard->first.getAngleTo(origin);
                 float const distance = hazard::Reach(closestHazard->info) + escapeThreshold;
-                for (uint8 i = 0; i < escapeDirections; ++i)
+                bool const nativeGround = UsesNativeGroundEscape(bot, closestHazard->info, wallBoss);
+                // Group escapes use the short shared budget window so they can
+                // make progress between ordinary movement planning frames.
+                if (nativeGround ? !TakeGroundEscapeProbe(bot) : !movementplanning::Frame::Allowed()) return true;
+                uint32 const first = nativeGround ? nextDirection % escapeDirections : 0;
+                bool probed = false;
+                for (uint32 offset = 0; offset < escapeDirections && !probed; ++offset)
                 {
                     if (traceEscape) ++candidates;
+                    uint32 const i = (first + offset) % escapeDirections;
                     float const angle = initialAngle + float(i) * float(2 * M_PI / escapeDirections);
                     WorldPosition point = closestHazard->first + WorldPosition(0, distance * cos(angle), distance * sin(angle), 0.0f);
                     float ground;
@@ -317,18 +346,31 @@ bool MoveAwayFromHazard::Execute(Event& event)
                         && gate(Wall, !wallBoss || partypos::WallBehind(wallBoss, point.getX(), point.getY(), point.getZ()))
                         && gate(EndHazard, !IsHazardNearby(point, hazards)))
                     {
-                        PathFinder finder(bot);
-                        if (gate(NavCalc, finder.calculate(point.getX(), point.getY(), point.getZ()))
-                            && gate(NavType, !(finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE))))
+                        Movement::PointsArray path;
+                        bool calculated, complete;
+                        if (nativeGround)
                         {
-                            Movement::PointsArray path = finder.getPath();
-                            if (!path.empty()) path.front() = origin.getVector3();
-                            std::vector<hazard::Hazard> obstacles;
-                            for (auto const& value : hazards)
-                                if (value.first.getMapId() == bot->GetMapId()) obstacles.push_back(value.info);
+                            probed = true;
+                            nextDirection = (i + 1) % escapeDirections;
+                            calculated = botmove::FindGroundRoute(bot, obstacles, origin.getVector3(), point.getVector3(), path);
+                            complete = calculated;
+                        }
+                        else
+                        {
+                            PathFinder finder(bot);
+                            calculated = finder.calculate(point.getX(), point.getY(), point.getZ());
+                            complete = calculated && !(finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE));
+                            if (complete)
+                            {
+                                path = finder.getPath();
+                                if (!path.empty()) path.front() = origin.getVector3();
+                            }
+                        }
+                        if (gate(NavCalc, calculated) && gate(NavType, complete))
+                        {
                             if (gate(PathSize, path.size() >= 2)
                                 && gate(PathEnd, (path.back() - point.getVector3()).squaredLength() <= 1.0f)
-                                && botmove::RouteAroundHazards(bot, obstacles, path, true)
+                                && (nativeGround || botmove::RouteAroundHazards(bot, obstacles, path, true))
                                 && gate(Destination, EscapeDestinationSafe(bot, path, hazards, traceEscape ? &pathFailures : nullptr)))
                             {
                                 if (ai->HasStrategy("debug move", BotState::BOT_STATE_COMBAT))
@@ -357,6 +399,7 @@ bool MoveAwayFromHazard::Execute(Event& event)
                                     continue;
                                 }
                                 if (traceEscape) splineBefore = bot->movespline->GetId();
+                                botmove::HazardRouteValidationScope validate(nativeGround ? bot : nullptr);
                                 if (!botmove::MoveAlongPath(bot, path))
                                 { failureStage = "movepath-no-spline"; return false; }
                                 if (traceEscape) splineAfter = bot->movespline->GetId();
@@ -365,6 +408,7 @@ bool MoveAwayFromHazard::Execute(Event& event)
                                     failureStage = "movepath-no-spline";
                                     return false;
                                 }
+                                if (nativeGround) nextDirection = 0;
                                 lastMove.hazardEscapeSpline = bot->movespline->GetId();
                                 lastMove.hazardEscapeAuraSource.Clear();
                                 lastMove.hazardEscapeAuraSpell = 0;

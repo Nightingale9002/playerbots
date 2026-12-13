@@ -902,7 +902,7 @@ namespace ai::botmove
             || zone.kind==Kind::ScriptPoint || zone.kind==Kind::IdleMobCircle;
     }
 
-    static bool IsGroundObstacle(Player* bot, hazard::Hazard const& zone)
+    bool IsGroundObstacle(Player* bot, hazard::Hazard const& zone)
     {
         return (zone.kind == hazard::HazardKind::GroundAoe || zone.kind == hazard::HazardKind::IdleMobCircle)
             && zone.warning.clock == hazard::WarningClock::None && HazardChecksRoute(zone)

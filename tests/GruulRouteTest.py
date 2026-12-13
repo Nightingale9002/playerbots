@@ -8,7 +8,7 @@ def main():
     root=Path(__file__).resolve().parents[1];source=(root/'playerbot/GruulStrategy.cpp').read_text(encoding='utf-8-sig')
     shared=(root/'playerbot/strategy/values/HazardsValue.cpp').read_text(encoding='utf-8-sig')
     shared_route='\n'.join(extract(shared, marker) for marker in (
-        'bool OutsideHazards(', 'bool HazardChecksRoute(', 'static bool IsGroundObstacle(',
+        'bool OutsideHazards(', 'bool HazardChecksRoute(', 'bool IsGroundObstacle(',
         'static bool ClearsGroundObstacle(', 'bool HazardRouteSafe(', 'bool HazardPathSafe(',
         'bool UsesGroundObstacles(', 'bool FindGroundRoute('))
     shared_route=shared_route.replace('bool allowExit)', 'bool allowExit=true)')

@@ -148,7 +148,7 @@ def main():
  code=TEMPLATE
  for marker,body in {
   '@HAZARD@':'\n'.join(extract(sources['strategy/values/HazardsValue.cpp'],name) for name in
-      ('bool HazardChecksRoute(', 'static bool IsGroundObstacle(', 'static bool ClearsGroundObstacle(', 'bool HazardRouteSafe(')),
+      ('bool HazardChecksRoute(', 'bool IsGroundObstacle(', 'static bool ClearsGroundObstacle(', 'bool HazardRouteSafe(')),
   '@LIVE@':extract(sources['PullbackSafety.cpp'],'bool LiveHazardRouteSafe('),
   '@PLAYER@':extract(sources['PullbackSafety.cpp'],'bool PlayerPullbackPathAllowed('),
   '@SEGMENT@':extract(sources['CastAvoidance.h'],'inline bool SegmentSafe('),
