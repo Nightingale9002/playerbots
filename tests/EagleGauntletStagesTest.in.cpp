@@ -733,7 +733,7 @@ static void RideLifecycle()
     Expect(GauntletRideSlot(&humanCarrier.collector,humanSlot)
         && humanSlot.x==humanCarrier.ranged.x && humanSlot.y==humanCarrier.ranged.y+2.0f,
         "bot follows the human carrier's live position");
-    humanCarrier.ranged.x=CampX;humanCarrier.ranged.y=CampY;humanCarrier.ranged.z=CampZ;
+    humanCarrier.ranged.x=CampX;humanCarrier.ranged.y=CampY+6.0f;humanCarrier.ranged.z=CampZ;
     GauntletBeginFrame(&humanCarrier.collector);
     Expect(GauntletRideOf(&humanCarrier.collector)==GauntletRide::Riding,"carrier reaching the rally is observed");
     humanCarrier.ranged.y=1300;

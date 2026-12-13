@@ -39,11 +39,11 @@ travel = extract(fsm, 'bool TickGauntletTravel(')
 update = (root/'playerbot/PlayerbotAI.cpp').read_text(encoding='utf8')
 update = extract(update, 'void ai::dpsfsm::Update(')
 update_start = update[update.index('    BeginFrame(ai);'):update.index('    ai::encountergroup::Update(bot);')]
-start = mount.index('    if (akilzon::GauntletWantsMount(bot))')
+start = mount.index('    if (akilzon::GauntletWantsMount(bot)')
 end = mount.index('    bool hasEnemy', start)
 mount_body = mount[start:end]
 if args.negative == 'dismount-enroute':
-    mount_body = mount_body.replace('return !bot->IsMounted() && !bot->IsInCombat() ? Mount(requester, true) : false;',
+    mount_body = mount_body.replace('return !bot->IsMounted() && Mount(requester, true);',
                                     'return bot->IsMounted() ? UnMount() : false;')
 elif args.negative == 'skip-camp-cast':
     ride = ride.replace('if (PalConsecrate(ai, m, opening)) return true;',
@@ -199,12 +199,15 @@ int main(){
  Expect(!PalConsecrate(&ai,&m,s)&&!casts);
  p.mounted=false;p.combat=true;
  Expect(PalConsecrate(&ai,&m,s)&&casts==1);
- MountAction action{&p};p.mounted=true;p.combat=true;
+ MountAction action{&p};p.mounted=true;p.combat=false;
  Expect(!action.Execute()&&p.mounted&&!unmounts&&!mounts);
- p.mounted=false;Expect(!action.Execute()&&!mounts);
+ partyCombat=true;
+ Expect(action.Execute()&&!p.mounted&&unmounts==1&&!mounts);
+ Expect(!action.Execute()&&!mounts);
+ partyCombat=false;p.combat=true;Expect(!action.Execute()&&!mounts);
  p.combat=false;Expect(action.Execute()&&mounts==1);
  akilzon::phase=GauntletRide::Arrived;p.mounted=true;
- Expect(action.Execute()&&!p.mounted&&unmounts==1);
+ Expect(action.Execute()&&!p.mounted&&unmounts==2);
  Reset(m);akilzon::phase=GauntletRide::Riding;p.combat=true;p.mounted=true;
  SpellEntry ordinary,mountSpell;mountSpell.EffectApplyAuraName[0]=SPELL_AURA_MOUNTED;
  Spell heal{&ordinary},control{&ordinary},repeat{&ordinary},mountCast{&mountSpell};

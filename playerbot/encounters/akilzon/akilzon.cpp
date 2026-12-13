@@ -16,6 +16,7 @@ namespace {
     };
     thread_local GauntletFrame gauntletFrame;
     constexpr float CampX = 225.0f, CampY = 1351.0f, CampZ = 49.72111f;
+    constexpr float CampReadyRange = 10.0f;
     constexpr float RaidX = 224.0f, RaidY = 1349.0f, RaidZ = 47.56617f;
     constexpr float LateRaidX = 230.0f, LateRaidY = 1350.0f;
     constexpr float BearX = 246.36396f, BearY = 1374.46392f, BearZ = 49.32013f;
@@ -208,13 +209,13 @@ uint32 ComputeGauntletStage(Player* bot) {
         if (!openingDead)
         {
             progress.released = progress.finalReleased = false;
-            if (carrier->GetDistance(CampX, CampY, CampZ, DIST_CALC_NONE) <= 9.0f)
+            if (carrier->GetDistance(CampX, CampY, CampZ, DIST_CALC_NONE) <= CampReadyRange * CampReadyRange)
                 progress.carrierReachedCamp = true;
             return 1;
         }
         if (!progress.released)
         {
-            if (!GauntletEnemies(bot).empty() || !GauntletRaidReady(bot, CampX, CampY, CampZ, 10.0f)) return 3;
+            if (!GauntletEnemies(bot).empty() || !GauntletRaidReady(bot, CampX, CampY, CampZ, CampReadyRange)) return 3;
             progress.released = true;
         }
         // Third pair is pulled alone by the bear and killed back at camp.

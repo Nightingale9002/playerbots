@@ -7,6 +7,7 @@
 #include "BattleGround/BattleGroundWS.h"
 #include "playerbot/TravelMgr.h"
 #include "playerbot/encounters/akilzon/akilzon.h"
+#include "playerbot/strategy/DpsFsm.h"
 
 using namespace ai;
 
@@ -26,10 +27,10 @@ bool CheckMountStateAction::Execute(Event& event)
     }
 
     bool hasAttackers = AI_VALUE(bool, "has attackers");
-    // The encounter owns its mount lifecycle; nearby enemies do not
-    // dismount the raid halfway through the ride to the side camp.
-    if (akilzon::GauntletWantsMount(bot))
-        return !bot->IsMounted() && !bot->IsInCombat() ? Mount(requester, true) : false;
+    // Use the same party combat gate as the rally update so a rider can help
+    // a teammate who has already been engaged.
+    if (akilzon::GauntletWantsMount(bot) && !dpsfsm::PartyInCombat(bot, false))
+        return !bot->IsMounted() && Mount(requester, true);
     if (akilzon::GauntletActive(bot)) return bot->IsMounted() ? UnMount() : false;
     bool hasEnemy = AI_VALUE(bool, "has enemy player targets") || ai->GetUnit(AI_VALUE(ObjectGuid, "dps target"));
 
