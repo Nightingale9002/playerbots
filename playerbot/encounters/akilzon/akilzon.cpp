@@ -18,6 +18,7 @@ namespace {
     constexpr float CampX = 225.0f, CampY = 1351.0f, CampZ = 49.72111f;
     constexpr float CampReadyRange = 10.0f;
     constexpr float RaidX = 224.0f, RaidY = 1349.0f, RaidZ = 47.56617f;
+    constexpr float RaidSlotRadius = 1.5f;
     constexpr float LateRaidX = 230.0f, LateRaidY = 1350.0f;
     constexpr float TempestHoldX = 246.36396f, TempestHoldY = 1374.46392f, TempestHoldZ = 49.32013f;
     constexpr float FourthStageX = 264.0f, FourthStageY = 1355.0f, FourthStageZ = 50.87458f;
@@ -37,6 +38,19 @@ namespace {
     bool CampRouteOpen(Player* lead, GauntletProgress const& progress)
     {
         return HumanProtectionPaladin(lead) ? progress.firstPairsEngaged : progress.carrierReachedCamp;
+    }
+
+    bool GauntletBacklinePoint(Player* bot, bool late, partypos::Slot& out)
+    {
+        size_t index = 0;
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            if (Player* member = ref->getSource())
+                if (!PlayerbotAI::IsTank(member) && member->GetGUIDLow() < bot->GetGUIDLow()) ++index;
+        float const angle = float(index % 8) * 0.78539816f;
+        out.x = (late ? LateRaidX : RaidX) + RaidSlotRadius * std::cos(angle);
+        out.y = (late ? LateRaidY : RaidY) + RaidSlotRadius * std::sin(angle);
+        out.z = RaidZ;
+        return partypos::TerrainOK(bot->GetMap(), out.z, out.x, out.y, out.z, false);
     }
 
     struct GauntletFinalTanks { Player* tempest; Player* fourth; };
@@ -160,8 +174,17 @@ GauntletRide GauntletRideOf(Player* bot) {
         // snapshot rather than reread all four opening spawns for each target.
         uint32 const stage = GauntletStage(bot);
         if (stage != 1 && stage != 3) return GauntletRide::None;
+        if (progress.rideArrived.count(bot->GetGUIDLow())) return GauntletRide::Arrived;
         float const tolerance = botmove::MoveOptions{}.tolerance;
-        if (bot->GetDistance(CampX, CampY, CampZ, DIST_CALC_NONE) <= tolerance * tolerance)
+        partypos::Slot destination;
+        destination.x = CampX; destination.y = CampY; destination.z = CampZ;
+        if (!bot->isRealPlayer() && PlayerbotAI::IsHeal(bot) && !PlayerbotAI::IsTank(bot))
+        {
+            float const near = RaidSlotRadius + tolerance;
+            if (std::abs(bot->GetPositionX() - RaidX) > near || std::abs(bot->GetPositionY() - RaidY) > near
+                || !GauntletBacklinePoint(bot, false, destination)) return GauntletRide::Riding;
+        }
+        if (bot->GetDistance(destination.x, destination.y, destination.z, DIST_CALC_NONE) <= tolerance * tolerance)
             if (Player* lead = GauntletTank(bot); bot == lead || CampRouteOpen(lead, progress))
                 progress.rideArrived.insert(bot->GetGUIDLow());
         return progress.rideArrived.count(bot->GetGUIDLow()) ? GauntletRide::Arrived : GauntletRide::Riding;
@@ -199,6 +222,8 @@ bool GauntletRideSlot(Player* bot, partypos::Slot& out) {
                 || bot->GetDistance(219.0f,1382.0f,44.62169f,DIST_CALC_NONE) <= 1.0f)
                 progress.wallPassed.insert(bot->GetGUIDLow());
             bool const corner = !progress.wallPassed.count(bot->GetGUIDLow());
+            if (!corner && !bot->isRealPlayer() && PlayerbotAI::IsHeal(bot) && !PlayerbotAI::IsTank(bot))
+                return GauntletBacklinePoint(bot, false, out);
             out.x = corner ? 219.0f : CampX; out.y = corner ? 1382.0f : CampY; out.z = corner ? 44.62169f : CampZ;
         }
         return partypos::TerrainOK(bot->GetMap(), out.z, out.x, out.y, out.z, false);
@@ -651,19 +676,7 @@ bool GauntletCasterSlot(Player* bot, Player* tank, partypos::Slot& out) {
         if (bot->GetPositionY() <= 1383.0f) progress.wallPassed.insert(bot->GetGUIDLow());
         if (!progress.wallPassed.count(bot->GetGUIDLow()))
         { out.x = 219.0f; out.y = 1382.0f; out.z = 44.62169f; }
-        else
-        {
-            size_t index = 0;
-            for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-                if (Player* member = ref->getSource())
-                    if (!PlayerbotAI::IsTank(member) && member->GetGUIDLow() < bot->GetGUIDLow()) ++index;
-            float const radius = 1.5f;
-            float const angle = float(index % 8) * 0.78539816f;
-            out.x = (GauntletStage(bot) >= 5 ? LateRaidX : RaidX) + radius * std::cos(angle);
-            out.y = (GauntletStage(bot) >= 5 ? LateRaidY : RaidY) + radius * std::sin(angle);
-            out.z = RaidZ;
-            if (!partypos::TerrainOK(bot->GetMap(), out.z, out.x, out.y, out.z, false)) return false;
-        }
+        else if (!GauntletBacklinePoint(bot, GauntletStage(bot) >= 5, out)) return false;
         pullback::FailureDetails failure;
         bool const allowed = GauntletRouteAllowed(bot, out, nullptr, &failure);
         static thread_local std::map<uint32, uint32> last;

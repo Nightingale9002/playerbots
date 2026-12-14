@@ -241,6 +241,7 @@ struct PlayerbotAI
     bool route = true, canMove = true, interruptAllowed = false, jumping = false;
     unsigned interrupts = 0;
     static bool IsTank(Player* player);
+    static bool IsHeal(Player* player);
     bool HasStrategy(char const*, BotState) const { return route; }
     bool IsMelee(Player*) const;
     bool CanMove() const { return canMove; }
@@ -371,6 +372,7 @@ namespace partypos
     bool PathSafeFromHazards(Player*, float, float, float, float, float, float) { return hazardSafe; }
     bool SafeFromHazards(Player*, float, float) { return hazardSafe; }
 }
+bool PlayerbotAI::IsHeal(Player* p) { return p->role == partypos::ROLE_HEALER; }
 bool Map::IsInLineOfSight(float x1,float y1,float z1,float x2,float y2,float z2,bool ignoreM2Model)
 {
     losProbes.push_back({x1,y1,z1,x2,y2,z2,ignoreM2Model});
@@ -721,8 +723,12 @@ static void RideLifecycle()
     GauntletCampConsecrated(&w.collector);
     Expect(!GauntletCampOpening(&w.collector),"successful native cast acknowledges opener once");
     w.healer.x=CampX;w.healer.y=CampY;w.healer.z=CampZ;
+    Expect(GauntletTravelHeld(&w.healer) && GauntletRideSlot(&w.healer,rideSlot),
+        "the healer continues from the gathering area to its side slot");
+    Expect(rideSlot.y < CampY && rideSlot.z == RaidZ,"the healer heads directly to the existing backline");
+    w.healer.x=rideSlot.x;w.healer.y=rideSlot.y;w.healer.z=rideSlot.z;
     Expect(GauntletRideOf(&w.healer)==GauntletRide::Arrived && !GauntletTravelHeld(&w.healer),
-        "healer begins ordinary combat as soon as it reaches camp");
+        "healer begins ordinary combat as soon as it reaches the side slot");
     p.campConsecrated=false;
     Expect(!GauntletTravelHeld(&w.healer),"camp Consecration does not hold other bots at the rally point");
     p.campConsecrated=true;
@@ -769,6 +775,7 @@ static void RideLifecycle()
         "opening engagement is the human-led release condition");
     humanCarrier.collector.x=CampX;humanCarrier.collector.y=CampY;humanCarrier.collector.z=CampZ;
     humanCarrier.healer.classId=CLASS_MAGE;
+    humanCarrier.healer.role=partypos::ROLE_RANGED;
     Expect(!GauntletTravelHeld(&humanCarrier.healer) && !GauntletDamageHeld(&humanCarrier.healer,&humanCarrier.walkers[0]),
         "bot at camp can attack a held pack during the human carrier's rescue excursion");
     Expect(GauntletAoeTargetAllowed(&humanCarrier.healer,&humanCarrier.walkers[0])

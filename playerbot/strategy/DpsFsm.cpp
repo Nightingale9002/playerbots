@@ -26599,8 +26599,9 @@ namespace ai
     // Native mount casts, spell admission and urgent movement keep their gates.
     static bool TickGauntletRide(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
+        if (bot->isRealPlayer()) return false;
         auto const ride = akilzon::GauntletRideOf(bot);
-        if (ride == akilzon::GauntletRide::None || PartyInCombat(bot, false)) return false;
+        if (ride == akilzon::GauntletRide::None) return false;
         bool const previous = m->insideFsm;
         m->insideFsm = true;
         struct Restore { BotMem* m; bool previous; ~Restore() { m->insideFsm = previous; } } restore{m, previous};
@@ -26620,7 +26621,8 @@ namespace ai
         bool const mount = akilzon::GauntletWantsMount(bot);
         if (bot->IsMounted() && !mount) ai->Unmount();
         if (bot->IsNonMeleeSpellCasted(false, false, true)) return true;
-        if (mount && !bot->IsMounted() && ai->DoSpecificAction("check mount state", Event("eagle road mount"), true))
+        if (mount && !bot->IsMounted() && !bot->IsInCombat() && !PartyInCombat(bot, false)
+            && ai->DoSpecificAction("check mount state", Event("eagle road mount"), true))
             return true;
         if (!m->positionSlotAttempted)
         {
@@ -26654,7 +26656,9 @@ namespace ai
         if ((phase == PositionPhase::Urgent || phase == PositionPhase::Mechanic)
             && TickGauntletRide(ai, m, bot))
         {
-            result.ownsPosition = result.movementHandled = result.consumesTick = true;
+            result.ownsPosition = result.movementHandled = true;
+            result.consumesTick = bot->IsMounted() || akilzon::GauntletRideOf(bot) == akilzon::GauntletRide::Arrived;
+            result.allowsSupport = !result.consumesTick;
             return result;
         }
         if (!bot->IsInCombat() && (phase == PositionPhase::Urgent || phase == PositionPhase::Mechanic))
@@ -26773,51 +26777,111 @@ namespace ai
         return TickPosition(ai, Mem(ai->GetBot()->GetGUIDLow()), PositionPhase::Urgent).consumesTick;
     }
 
+    static void TickGauntletHealing(PlayerbotAI* ai, BotMem* m, Player* bot)
+    {
+        Snapshot healing;
+        healing.bot = bot;
+        healing.casting = bot->IsNonMeleeSpellCasted(false, false, true);
+        healing.power = bot->GetPowerPercent(POWER_MANA);
+        HealFlushPending(ai, m, healing, HealSafeNow());
+        if (healing.casting || ai->SkillIssuedThisTick() || m->castThisTick
+            || bot->HasGCD(nullptr) || healingpause::Active(ai) || bot->HasCharmer()) return;
+        time_t const now = time(nullptr);
+        if (m->spec == Spec::Unknown || now - m->specCheckedAt >= 5)
+        {
+            m->spec = DetectSpec(ai);
+            m->specCheckedAt = now;
+        }
+        HealCfg const* cfg = RescueHealCfgFor(bot, m->spec);
+        if (!cfg) return;
+
+        std::vector<HealTgt> patients;
+        HealCollectTargets(ai, m, healing, patients);
+        HealDuty const duty = HealDutyFor(bot, m, healing.healing);
+        double const tankTarget = HealTankTargetPct(m, duty.role, healing.healing);
+        double const raidTarget = TP(m, "heal_target", 80.0);
+        patients.erase(std::remove_if(patients.begin(), patients.end(), [&](HealTgt const& h)
+        {
+            return !h.u || !h.u->IsPlayer() || h.hpPct >= (h.tank ? tankTarget : raidTarget);
+        }), patients.end());
+        HealPrioritizeTanks(ai, m, healing, cfg, patients, patients.empty()
+            || !HealTankNeedsCare(ai, m, healing, duty, patients));
+        float currentPct;
+        HealTgt const* patient = HealLowestCurrent(patients, currentPct);
+        if (!patient) return;
+
+        bool const previous = m->insideFsm;
+        m->insideFsm = true;
+        struct Restore { BotMem* m; bool previous; ~Restore() { m->insideFsm = previous; } } restore{m, previous};
+        for (char const* name : {cfg->instantHeal, cfg->finisher, cfg->flashHeal})
+            if (name && EmergencyCast(ai, m, healing, name, patient->u, true)) return;
+        bool const critical = currentPct < patient->emergencyHp;
+        for (char const* name : {critical ? cfg->shield : nullptr, cfg->renew, patient->tank ? cfg->tankHot : nullptr})
+            if (name && !ai->HasAura(name, patient->u) && EmergencyCast(ai, m, healing, name, patient->u, true)) return;
+        if (!critical) return;
+
+        for (char const* name : {cfg->flashHeal, cfg->bigHeal})
+        {
+            if (!name) continue;
+            if (kaelthas::MovingForCast(bot))
+            {
+                uint32 const id = SpellId(ai, bot, m, name, false);
+                if (!id || !Ready(bot, id) || !ai->CanCastSpell(id, patient->u, 0, true)) continue;
+                auto& motion = *bot->GetMotionMaster();
+                MovementOwner const owner = encounterposition::MechanicMovementOwner(bot);
+                if (!motion.OwnsBotMovement(owner) || !motion.HoldBotPosition(owner)) return;
+            }
+            if (EmergencyCast(ai, m, healing, name, patient->u)) return;
+        }
+    }
+
     bool TickGauntletTravel(PlayerbotAI* ai)
     {
         Player* bot = ai->GetBot();
         if (!bot || !bot->IsInWorld() || !bot->IsAlive() || bot->IsBeingTeleported()
-            || !akilzon::GauntletTravelHeld(bot)) return false;
-        if (PartyInCombat(bot, false))
-        {
-            if (bot->IsMounted()) ai->Unmount();
-            return false;
-        }
+            || bot->isRealPlayer() || !akilzon::GauntletTravelHeld(bot)) return false;
         BotMem* m = Mem(bot->GetGUIDLow());
         if (akilzon::GauntletRideOf(bot) == akilzon::GauntletRide::Arrived)
         {
             ai->Unmount();
             return false;
         }
-        // Reuse the shared swing/pet suspension; also stop friendly spells and
-        // control casts here. Only an actual mount cast may finish en route.
-        (void)SuspendOffense(bot);
-        for (Unit* unit : {static_cast<Unit*>(bot), static_cast<Unit*>(bot->GetPet())})
+        bool const tank = PlayerbotAI::IsTank(bot);
+        bool const healing = !tank && PlayerbotAI::IsHeal(bot);
+        bool const hold = !tank || bot->IsMounted() || (!bot->IsInCombat() && !PartyInCombat(bot, false));
+        if (hold)
         {
-            if (!unit) continue;
-            for (CurrentSpellTypes slot : {CURRENT_MELEE_SPELL, CURRENT_GENERIC_SPELL,
-                    CURRENT_CHANNELED_SPELL, CURRENT_AUTOREPEAT_SPELL})
+            (void)SuspendOffense(bot);
+            for (Unit* unit : {static_cast<Unit*>(bot), static_cast<Unit*>(bot->GetPet())})
             {
-                Spell* cast = unit->GetCurrentSpell(slot);
-                if (!cast) continue;
-                bool mount = false;
-                if (unit == bot && cast->m_spellInfo)
-                    for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
-                        mount |= cast->m_spellInfo->EffectApplyAuraName[i] == SPELL_AURA_MOUNTED;
-                if (!mount) unit->InterruptSpell(slot, false);
+                if (!unit) continue;
+                for (CurrentSpellTypes slot : {CURRENT_MELEE_SPELL, CURRENT_GENERIC_SPELL,
+                        CURRENT_CHANNELED_SPELL, CURRENT_AUTOREPEAT_SPELL})
+                {
+                    Spell* cast = unit->GetCurrentSpell(slot);
+                    if (!cast) continue;
+                    bool allowed = false;
+                    if (unit == bot && cast->m_spellInfo)
+                    {
+                        allowed = healing && IsPositiveSpell(cast->m_spellInfo) && PlayerbotAI::IsHealSpell(cast->m_spellInfo);
+                        for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+                            allowed |= cast->m_spellInfo->EffectApplyAuraName[i] == SPELL_AURA_MOUNTED;
+                    }
+                    if (!allowed) unit->InterruptSpell(slot, false);
+                }
             }
         }
-        // Hazard movement retains the shared executor, without reopening
-        // emergency spells, reactions, items, or ordinary tank actions.
-        if (!partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY())
-            || partypos::CastCoverActive(bot) || aurahazard::Active(bot) || partypos::TrackedConeEnemy(bot))
+        bool const unsafe = !partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY())
+            || partypos::CastCoverActive(bot) || aurahazard::Active(bot) || partypos::TrackedConeEnemy(bot);
+        if (unsafe)
             (void)TickUrgentPosition(ai);
         else
         {
             ai::encounterposition::mechanics::EnsureProviders();
             (void)TickGauntletRide(ai, m, bot);
+            if (healing && !bot->IsMounted()) TickGauntletHealing(ai, m, bot);
         }
-        return true;
+        return hold;
     }
 
     static ai::encounterposition::Result MechanicPosition(PlayerbotAI* ai, BotMem* m, bool playerPull)
