@@ -16,6 +16,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 using uint8 = std::uint8_t;
@@ -745,15 +746,21 @@ static void RideLifecycle()
     Expect(w.Slot(&w.collector,219,1382,44.62169f),"carrier route is independent of lagging riders");
     partypos::Slot rideSlot;
     Expect(GauntletRideSlot(&w.collector,rideSlot),"mounted carrier has a route goal");
+    float snapX = 700.25f, snapY = 1700.5f, snapZ = 90.75f;
     gauntletNavmeshSnap = true;
     gauntletNavmeshSnapX = 218.75f; gauntletNavmeshSnapY = 1381.5f; gauntletNavmeshSnapZ = 44.8f;
-    partypos::Slot snapped;
-    Expect(GauntletRideSlot(&w.collector, snapped)
-        && std::abs(snapped.x - 218.75f) < 0.001f
-        && std::abs(snapped.y - 1381.5f) < 0.001f
-        && std::abs(snapped.z - 44.8f) < 0.001f,
-        "ride target is projected onto the native navmesh point");
+    Expect(GauntletSnapTargetToNavmesh(&w.collector, snapX, snapY, snapZ)
+        && std::abs(snapX - 218.75f) < 0.001f
+        && std::abs(snapY - 1381.5f) < 0.001f
+        && std::abs(snapZ - 44.8f) < 0.001f,
+        "navmesh projection maps an off-mesh target to its native point");
     gauntletNavmeshSnap = false;
+    pullback::checkedRoute = {{w.collector.x, w.collector.y, w.collector.z}, {225, 1390, 0}};
+    partypos::Slot fallbackSlot;
+    Expect(GauntletSlot(&w.collector, fallbackSlot)
+        && std::abs(fallbackSlot.y - 1390.0f) < 0.001f,
+        "ride holds fall back to the checked executable native endpoint");
+    pullback::checkedRoute.clear();
     Expect(w.Slot(&w.puller,225,1402,42) && w.Slot(&w.healer,225,1402,42),"bear and backline follow behind the lead");
     partypos::terrainSafe = false;
     Expect(GauntletSlot(&w.puller, rideSlot) && rideSlot.y == w.puller.y,

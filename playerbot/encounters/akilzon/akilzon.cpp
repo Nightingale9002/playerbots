@@ -4,6 +4,9 @@
 #include "playerbot/BotMovement.h"
 #include "playerbot/WorldPosition.h"
 
+#include <cstring>
+#include <tuple>
+
 namespace ai::akilzon {
 bool GauntletRaidReady(Player*, float, float, float, float, bool tanks = true);
 bool GauntletPatrolClear(Player*, std::vector<pullback::Point> const&, bool openingCarrierRoute = false);
@@ -37,12 +40,21 @@ namespace {
     bool GauntletSnapTargetToNavmesh(Player* bot, float& x, float& y, float& z)
     {
         if (!bot || !bot->IsInWorld()) return false;
+        using Key = std::tuple<uint32, uint32, float, float, float>;
+        static thread_local std::map<Key, std::array<float, 3>> cache;
+        Key const key{bot->GetMapId(), bot->GetInstanceId(), x, y, z};
+        if (auto const it = cache.find(key); it != cache.end())
+        {
+            x = it->second[0]; y = it->second[1]; z = it->second[2];
+            return true;
+        }
         // TerrainOK only grounds against ADT height. Project the fixed road
         // seats to the native navmesh so PathFinder can actually finish on them.
         WorldPosition target(bot->GetMapId(), x, y, z);
         if (!target.ClosestCorrectPoint(5.0f, 5.0f, bot->GetInstanceId()))
             return false;
         x = target.getX(); y = target.getY(); z = target.getZ();
+        cache.emplace(key, std::array<float, 3>{x, y, z});
         return true;
     }
 
@@ -302,6 +314,7 @@ bool GauntletRideSlot(Player* bot, partypos::Slot& out) {
             progress.rallyReleased = true;
         }
         out.x = lead->GetPositionX(); out.y = lead->GetPositionY() + 2.0f; out.z = lead->GetPositionZ();
+        bool fixedTarget = false;
         if (bot == lead || CampRouteOpen(lead, progress))
         {
             if (bot->GetPositionY() <= 1379.0f
@@ -311,9 +324,11 @@ bool GauntletRideSlot(Player* bot, partypos::Slot& out) {
             if (!corner && !bot->isRealPlayer() && PlayerbotAI::IsHeal(bot) && !PlayerbotAI::IsTank(bot))
                 return GauntletBacklinePoint(bot, false, out);
             out.x = corner ? WallX : CampX; out.y = corner ? WallY : CampY; out.z = corner ? WallZ : CampZ;
+            fixedTarget = true;
         }
         if (!partypos::TerrainOK(bot->GetMap(), out.z, out.x, out.y, out.z, false)) return false;
-        (void)GauntletSnapTargetToNavmesh(bot, out.x, out.y, out.z);
+        if (fixedTarget)
+            (void)GauntletSnapTargetToNavmesh(bot, out.x, out.y, out.z);
         return true;
     }
 
@@ -773,7 +788,11 @@ bool GauntletRouteAllowed(Player* bot, partypos::Slot const& slot, std::vector<p
         float const tolerance = botmove::MoveOptions{}.tolerance;
         if (dx * dx + dy * dy + dz * dz > tolerance * tolerance)
         {
-            if (failure && !failure->reason) failure->reason = "endpoint";
+            if (failure && !failure->reason)
+            {
+                failure->reason = "endpoint";
+                failure->probe = {end.x, end.y, end.z};
+            }
             return false;
         }
         if (!GauntletPatrolClear(bot, path, GauntletOpeningRoute(bot)))
@@ -846,6 +865,20 @@ bool GauntletSlot(Player* bot, partypos::Slot& out) {
             {
                 out = target;
                 return true;
+            }
+            if (failure.reason && !std::strcmp(failure.reason, "endpoint"))
+            {
+                // The fixed seat can sit just beyond the native navmesh end.
+                // Use that verified executable end as the next leg instead of
+                // holding every tick; the fallback is revalidated below.
+                partypos::Slot fallback = target;
+                fallback.x = failure.probe.x; fallback.y = failure.probe.y; fallback.z = failure.probe.z;
+                pullback::FailureDetails fallbackFailure;
+                if (GauntletRouteAllowed(bot, fallback, nullptr, &fallbackFailure))
+                {
+                    out = fallback;
+                    return true;
+                }
             }
             static thread_local std::map<uint32, uint32> lastLog;
             uint32 const now = WorldTimer::getMSTime();
