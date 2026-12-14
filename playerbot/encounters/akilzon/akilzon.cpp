@@ -21,11 +21,6 @@ namespace {
     thread_local GauntletFrame gauntletFrame;
     constexpr float CampX = 225.0f, CampY = 1351.0f, CampZ = 49.72111f;
     constexpr float CampReadyRange = 10.0f;
-    // Followers that are still native-following on the ramp cannot close the
-    // last few yards across the camp lip. Release them within heal/QoL range
-    // once the lead is actually on foot at camp, so ordinary party AI can
-    // finish the approach and contribute.
-    constexpr float FollowerCampReleaseRange = 35.0f;
     constexpr float RoadEntranceX = 225.0f, RoadEntranceY = 1502.0f, RoadEntranceZ = 26.86f;
     constexpr float TankHeadStart = 4.0f;
     constexpr float WallX = 219.0f, WallY = 1382.0f, WallZ = 44.62169f;
@@ -260,7 +255,7 @@ GauntletRide GauntletRideOf(Player* bot) {
         {
             if (GauntletOnFoot(lead) && progress.rideArrived.count(lead->GetGUIDLow())
                 && bot->GetDistance(CampX, CampY, CampZ, DIST_CALC_NONE)
-                    <= FollowerCampReleaseRange * FollowerCampReleaseRange)
+                    <= CampReadyRange * CampReadyRange)
             {
                 progress.rideArrived.insert(bot->GetGUIDLow());
                 return GauntletRide::Arrived;

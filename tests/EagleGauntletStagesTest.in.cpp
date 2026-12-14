@@ -805,12 +805,6 @@ static void RideLifecycle()
     w.healer.mounted=true;
     Expect(GauntletWantsMount(&w.healer),"a mounted follower keeps its mount while still outside camp");
     w.healer.mounted=healerWasMounted;
-    w.healer.x=CampX+30;w.healer.y=CampY;w.healer.z=CampZ;
-    Expect(GauntletRideOf(&w.healer)==GauntletRide::Arrived && !GauntletTravelHeld(&w.healer),
-        "a follower inside the camp release radius is released");
-    w.ranged.x=CampX+40;w.ranged.y=CampY;w.ranged.z=CampZ;
-    Expect(GauntletRideOf(&w.ranged)==GauntletRide::Riding && GauntletTravelHeld(&w.ranged),
-        "a follower outside the camp release radius keeps following");
     w.healer.x=CampX;w.healer.y=CampY;w.healer.z=CampZ;
     w.ranged.x=CampX;w.ranged.y=CampY;w.ranged.z=CampZ;
     Expect(GauntletRideOf(&w.healer)==GauntletRide::Arrived && !GauntletTravelHeld(&w.healer)
