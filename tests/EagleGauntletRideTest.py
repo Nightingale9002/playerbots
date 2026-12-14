@@ -38,8 +38,8 @@ gauntlet_header = (root/'playerbot/encounters/akilzon/akilzon.h').read_text(enco
 ride_policy = extract(gauntlet_header, 'struct GauntletProgress') + ';\n'
 ride_policy += 'GauntletProgress progress;\nGauntletProgress& GauntletMemory(Player*) { return progress; }\n'
 ride_policy += '\n'.join(extract(gauntlet, marker) for marker in [
-    'bool GauntletOnFoot(', 'void GauntletCarrierMounting(', 'void GauntletCarrierDeparted(',
-    'bool GauntletWantsMount(', 'bool GauntletCampCombatReady(', 'bool GauntletTravelHeld('])
+    'bool GauntletOnFoot(', 'bool GauntletWantsMount(',
+    'void GauntletMountResolved(', 'bool GauntletCampCombatReady(', 'bool GauntletTravelHeld('])
 pal = extract(fsm, 'bool PalConsecrate(')
 ride = extract(fsm, 'static bool TickGauntletRide(')
 healing = extract(fsm, 'static void TickGauntletHealing(')
@@ -130,7 +130,7 @@ struct BotMem {
 struct Snapshot {Player* bot=nullptr;Unit* target=nullptr;bool casting=false;float power=100;int healing=0;};
 bool nativeCast=true,nearby=true,safe=true,cover=false,aura=false,cone=false;
 bool pending=true; unsigned checks=0,mounts=0,unmounts=0,moves=0,instants=0,casts=0,healingTicks=0;
-bool mountAvailable=true;unsigned suspended=0,urgentMoves=0,otherActions=0;
+bool mountAvailable=true,mountSpeedLimited=true;unsigned suspended=0,urgentMoves=0,otherActions=0;
 bool partyCombat=false,instantAvailable=false,castable=true;
 float patientHp=100;
 Player patient;
@@ -154,6 +154,8 @@ namespace akilzon {
  GauntletRide phase=GauntletRide::None;
  GauntletRide GauntletRideOf(Player*){return phase;}
  Player* GauntletTank(Player* p){return leadTank ? leadTank : p;}
+ bool GauntletCanRide(Player*){return true;}
+ bool GauntletPreparingWithLeader(Player*){return false;}
  // INSERT_RIDE_POLICY
  bool GauntletActive(Player*){return phase!=GauntletRide::None;}
  bool GauntletCampOpening(Player* p){return p->tank&&phase==GauntletRide::Arrived&&pending;}
@@ -241,7 +243,7 @@ void UpdateTravel(PlayerbotAI* ai){
  ++otherActions;
 }
 struct MountAction {
- Player* bot;bool Mount(Player*,bool){++mounts;return true;}
+ Player* bot;bool Mount(Player*,bool limitSpeedToGroup){++mounts;mountSpeedLimited=limitSpeedToGroup;return true;}
  bool UnMount(){++unmounts;bot->mounted=false;return true;}
  bool Execute(){Player* requester=bot;(void)requester;
  // INSERT_MOUNT
@@ -249,7 +251,7 @@ struct MountAction {
 };
 void Reset(BotMem& m,Player& p,Player* lead=nullptr){
  m={};mounts=unmounts=moves=instants=casts=healingTicks=suspended=urgentMoves=otherActions=0;
- trace.clear();safe=true;cover=aura=cone=partyCombat=instantAvailable=false;
+ trace.clear();safe=true;cover=aura=cone=partyCombat=instantAvailable=false;mountSpeedLimited=true;
  nativeCast=nearby=pending=castable=mountAvailable=true;patientHp=100;
  akilzon::progress={};p.motion={};p.casting=false;leadTank=lead;
 }
@@ -281,17 +283,19 @@ int main(){
      "a mounted healer stays mounted while the lead tank is still riding");
  Reset(m,p,&lead);p.mounted=true;akilzon::phase=GauntletRide::Arrived;
  Expect(TickGauntletRide(&ai,&m,&p)&&p.mounted&&!unmounts,
-     "an arrived healer waits mounted while the lead tank rides");
+     "an arrived healer stays mounted while the tank has not reached camp");
  lead.mounted=false;patientHp=40;instantAvailable=true;
  UpdateTravel(&ai);
- Expect(!p.mounted&&unmounts==1&&instants==1&&!otherActions,
-     "an arrived healer can heal while the lead tank is on foot but still approaching");
+ Expect(p.mounted&&!unmounts&&!otherActions,
+   "an on-foot tank still does not release an arrived follower before reaching camp");
  akilzon::progress.rideArrived.insert(lead.guid);
  UpdateTravel(&ai);
- Expect(otherActions==1,"an arrived follower resumes its rotation once the bot tank is in camp");
+ Expect(!p.mounted&&unmounts==1&&otherActions==1,
+   "tank arrival releases the follower in the same update without waiting for the roster");
  lead.mounted=true;
  Reset(m,p,&lead);p.mounted=true;p.healer=true;akilzon::phase=GauntletRide::Riding;
  Expect(!akilzon::GauntletOnFoot(&lead));lead.mounted=false;
+ akilzon::progress.rideArrived.insert(lead.guid);
  Expect(TickGauntletTravel(&ai)&&!p.mounted&&unmounts==1&&moves==1&&healingTicks==1&&!casts&&!instants,
      "a follower dismounts only after the lead tank starts the on-foot mode");
  Reset(m,p);p.tank=true;p.healer=false;p.mounted=false;p.combat=false;
@@ -306,19 +310,23 @@ int main(){
  p.casting=false;
  UpdateTravel(&ai);
  Expect(mounts==1&&otherActions==1&&moves==1,"an interrupted mount changes to walking");
- Reset(m,p,&lead);p.tank=false;p.healer=true;p.mounted=false;p.combat=false;lead.real=true;
+ Reset(m,p,&lead);p.tank=false;p.healer=true;p.mounted=false;p.combat=false;lead.real=true;lead.mounted=false;
  patientHp=40;instantAvailable=true;akilzon::phase=GauntletRide::Riding;
  Expect(TickGauntletTravel(&ai)&&healingTicks==1&&instants==1,
      "followers keep their route and heal when a human lead tank is on foot");
  akilzon::phase=GauntletRide::Arrived;
  UpdateTravel(&ai);
- Expect(otherActions==1,"with a human lead, arrivals resume rotation without waiting on the lead's position");
+ Expect(otherActions==1,"a human tank's on-foot opening releases each arrived follower independently");
  akilzon::phase=GauntletRide::Riding;
  Reset(m,p);p.tank=true;p.healer=false;p.combat=false;p.mounted=false;
  SpellEntry mountEntry;mountEntry.EffectApplyAuraName[0]=SPELL_AURA_MOUNTED;
  Spell mountCast{&mountEntry};p.current[CURRENT_GENERIC_SPELL]=&mountCast;
  Expect(TickGauntletTravel(&ai)&&p.current[CURRENT_GENERIC_SPELL]==&mountCast&&!moves&&!unmounts);
  p.current[CURRENT_GENERIC_SPELL]=nullptr;
+ Reset(m,p);akilzon::phase=GauntletRide::Riding;
+ MountAction mountAction{&p};
+ Expect(mountAction.Execute()&&mounts==1&&!mountSpeedLimited,
+     "the Eagle Road mount does not cap an individual rider to group speed");
  Reset(m,p);p.mounted=true;p.combat=true;
  Expect(TickGauntletTravel(&ai)&&suspended==1&&moves==1&&!unmounts&&p.mounted);
  m={};p.mounted=false;

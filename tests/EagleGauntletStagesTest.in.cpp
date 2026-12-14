@@ -35,13 +35,26 @@ constexpr uint32 NPC_TEMPEST = 24;
 constexpr uint32 NPC_PROTECTOR = 25;
 constexpr uint32 NPC_WIND_WALKER = 26;
 constexpr uint32 SPELL_AURA_MOD_ROOT = 1;
+constexpr uint32 SPELL_AURA_MOUNTED = 78;
 constexpr int DIST_CALC_NONE = 0;
 enum class BotState { BOT_STATE_COMBAT };
 constexpr uint32 MAX_EFFECT_INDEX = 3;
 enum SpellModOp { SPELLMOD_RANGE = 5, SPELLMOD_RADIUS = 6 };
 // Only fields used by the extracted helper; names and element types match
 // DBCStructure.h. DBC 10 and 27085 use range 4 (30) and radius 14 (8).
-struct SpellEntry { uint32 Id = 0, rangeIndex = 0, EffectRadiusIndex[MAX_EFFECT_INDEX] = {}; };
+struct SpellEntry
+{
+    uint32 Id = 0, rangeIndex = 0, EffectRadiusIndex[MAX_EFFECT_INDEX] = {};
+    uint32 EffectApplyAuraName[MAX_EFFECT_INDEX] = {};
+};
+enum CurrentSpellTypes
+{
+    CURRENT_MELEE_SPELL,
+    CURRENT_GENERIC_SPELL,
+    CURRENT_CHANNELED_SPELL,
+    CURRENT_AUTOREPEAT_SPELL
+};
+struct Spell { SpellEntry* m_spellInfo = nullptr; };
 struct SpellRangeEntry { uint32 ID = 0; float minRange = 0, maxRange = 0; uint32 Flags = 0; };
 struct SpellRadiusEntry { uint32 ID = 0; float Radius = 0; };
 template<class Entry> struct DbcStore
@@ -166,6 +179,8 @@ struct Unit
     { if (withMelee) ++combinedReachCalls; return combinedCombatReach; }
     float GetCollisionHeight() const { return collisionHeight; }
     std::set<uint32> auras;
+    Spell* currentSpells[4] = {};
+    Spell* GetCurrentSpell(CurrentSpellTypes slot) { return currentSpells[slot]; }
     bool HasAura(uint32 id) const { return auras.count(id)!=0; }
     bool IsWithinLOSInMap(Unit const*,bool) const { return true; }
     float GetAngle(Unit const* other) const { return std::atan2(other->y-y,other->x-x); }
@@ -673,6 +688,13 @@ struct World
 static void RideLifecycle()
 {
     using namespace akilzon;
+    World unmountedTank;
+    GauntletMemory(&unmountedTank.collector).rideArrived.clear();
+    Expect(!GauntletOnFoot(&unmountedTank.collector),
+        "an unstarted rideable tank is not treated as walking before combat");
+    unmountedTank.collector.combat=true;
+    Expect(GauntletOnFoot(&unmountedTank.collector),
+        "an unstarted rideable tank switches to foot threat mode after entering combat");
     World w; auto& p=GauntletMemory(&w.collector); p={};
     std::array<Player*,4> members{{&w.collector,&w.puller,&w.healer,&w.ranged}};
     for(Player* m:members){m->x=225;m->y=1400;m->z=42;}
@@ -742,7 +764,9 @@ static void RideLifecycle()
     Expect(rideSlot.y < CampY && rideSlot.z == RaidZ,"the healer heads directly to the existing backline");
     w.healer.x=rideSlot.x;w.healer.y=rideSlot.y;w.healer.z=rideSlot.z;
     Expect(GauntletRideOf(&w.healer)==GauntletRide::Arrived && !GauntletTravelHeld(&w.healer),
-        "healer begins ordinary combat as soon as it reaches the side slot");
+        "healer unlocks at its own side slot after the tank arrives");
+    Expect(GauntletTravelHeld(&w.ranged),
+        "an arrived healer unlocks while a slower ranged bot is still travelling");
     p.campConsecrated=false;
     Expect(!GauntletTravelHeld(&w.healer),"camp Consecration does not hold other bots at the rally point");
     p.campConsecrated=true;
@@ -785,7 +809,7 @@ static void RideLifecycle()
     Expect(GauntletRideSlot(&humanCarrier.collector,humanSlot)
         && humanSlot.x==CampX && humanSlot.y==CampY,
         "the two opening packs release the camp route while the human is outside camp");
-    Expect(humanProgress.firstPairsEngaged && !humanProgress.carrierReachedCamp,
+    Expect(humanProgress.firstPairsEngaged && !humanProgress.followersReleased,
         "opening engagement is the human-led release condition");
     humanCarrier.collector.x=CampX;humanCarrier.collector.y=CampY;humanCarrier.collector.z=CampZ;
     humanCarrier.healer.classId=CLASS_MAGE;
@@ -808,8 +832,32 @@ static void RideLifecycle()
         "the arrived bot keeps its completed approach through opening cleanup");
     Expect(GauntletRideSlot(&humanCarrier.puller,humanSlot) && humanSlot.x==CampX && humanSlot.y==CampY,
         "the last opening group being dead still lets an en-route follower finish at camp");
+    World tankArrival;
+    auto& tankArrivalProgress=GauntletMemory(&tankArrival.collector);
+    tankArrivalProgress={};
+    tankArrivalProgress.rallyReleased=tankArrivalProgress.followersReleased=true;
+    tankArrival.map.instance.phase=IN_PROGRESS;
+    tankArrival.collector.x=225; tankArrival.collector.y=1400; tankArrival.collector.z=42;
+    tankArrival.ranged.x=225; tankArrival.ranged.y=1600; tankArrival.ranged.z=42;
+    partypos::Slot side;
+    Expect(GauntletBacklinePoint(&tankArrival.healer,false,side),"healer side slot is valid for the tank-arrival case");
+    tankArrival.healer.x=side.x; tankArrival.healer.y=side.y; tankArrival.healer.z=side.z;
+    tankArrival.collector.mounted=true;
+    GauntletBeginFrame(&tankArrival.collector);
+    Expect(GauntletRideOf(&tankArrival.healer)==GauntletRide::Arrived
+        && GauntletTravelHeld(&tankArrival.healer),
+        "a follower at its own point waits while the lead tank is still approaching");
+    tankArrival.collector.x=CampX; tankArrival.collector.y=CampY; tankArrival.collector.z=CampZ;
+    Expect(GauntletRideOf(&tankArrival.collector)==GauntletRide::Arrived
+        && GauntletTravelHeld(&tankArrival.collector) && GauntletTravelHeld(&tankArrival.healer),
+        "tank reaching camp while mounted does not release combat");
+    tankArrival.collector.mounted=false;
+    Expect(!GauntletTravelHeld(&tankArrival.collector) && !GauntletTravelHeld(&tankArrival.healer)
+        && GauntletTravelHeld(&tankArrival.ranged),
+        "tank dismount at camp releases only members already at their own points");
+
     w.map.instance.phase=NOT_STARTED;GauntletBeginFrame(&w.collector);
-    Expect(GauntletRideOf(&w.collector)==GauntletRide::None&&!p.carrierReachedCamp&&p.rideArrived.empty(),"evade clears ride generation");
+    Expect(GauntletRideOf(&w.collector)==GauntletRide::None&&!p.rallyReleased&&!p.followersReleased&&p.rideArrived.empty(),"evade clears ride generation");
     Expect(!GauntletTravelHeld(&w.collector),"inactive event releases ordinary actions");
 }
 static void CampAndDuties()

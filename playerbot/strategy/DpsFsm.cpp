@@ -26623,15 +26623,27 @@ namespace ai
         bool const mount = akilzon::GauntletWantsMount(bot);
         if (bot->IsMounted() && !mount) ai->Unmount();
         if (bot->IsNonMeleeSpellCasted(false, false, true)) return true;
-        if (mount && !bot->IsMounted() && !bot->IsInCombat() && !PartyInCombat(bot, false)
-            && ai->DoSpecificAction("check mount state", Event("eagle road mount"), true))
+        auto& progress = akilzon::GauntletMemory(bot);
+        uint32 const guid = bot->GetGUIDLow();
+        if (mount && !bot->IsMounted() && progress.mountingAttempted.count(guid))
         {
-            if (bot == lead) akilzon::GauntletCarrierMounting(lead);
-            return true;
+            akilzon::GauntletMountResolved(bot);
+        }
+        if (mount && !bot->IsMounted() && !progress.mountingAttempted.count(guid))
+        {
+            progress.mountingAttempted.insert(guid);
+            if (bot->IsInCombat() || PartyInCombat(bot, false))
+                akilzon::GauntletMountResolved(bot);
+            else
+            {
+                bool const requested = ai->DoSpecificAction("check mount state", Event("eagle road mount"), true);
+                if (bot->IsMounted() || !bot->IsNonMeleeSpellCasted(false, false, true))
+                    akilzon::GauntletMountResolved(bot);
+                if (requested) return true;
+            }
         }
         if (!m->positionSlotAttempted)
         {
-            if (bot == lead) akilzon::GauntletCarrierDeparted(lead);
             m->positionSlotAttempted = true;
             MoveToPartySlotAction move(ai);
             Event event;
@@ -26663,7 +26675,9 @@ namespace ai
             && TickGauntletRide(ai, m, bot))
         {
             result.ownsPosition = result.movementHandled = true;
-            result.consumesTick = bot->IsMounted() || akilzon::GauntletRideOf(bot) == akilzon::GauntletRide::Arrived;
+            result.consumesTick = bot->IsMounted() || akilzon::GauntletCampOpening(bot)
+                || (akilzon::GauntletRideOf(bot) == akilzon::GauntletRide::Arrived
+                    && !akilzon::GauntletCampCombatReady(bot, akilzon::GauntletTank(bot)));
             result.allowsSupport = !result.consumesTick;
             return result;
         }
@@ -26849,9 +26863,11 @@ namespace ai
         Player* lead = akilzon::GauntletTank(bot);
         bool const leadOnFoot = akilzon::GauntletOnFoot(lead);
         bool const arrived = akilzon::GauntletRideOf(bot) == akilzon::GauntletRide::Arrived;
-        if (arrived && akilzon::GauntletCampCombatReady(bot, lead))
+        if (arrived)
         {
-            if (bot->IsMounted()) ai->Unmount();
+            if (!akilzon::GauntletCampCombatReady(bot, lead)) return true;
+            if (bot->IsMounted())
+                ai->Unmount();
             return false;
         }
         bool const healing = !PlayerbotAI::IsTank(bot) && PlayerbotAI::IsHeal(bot);
@@ -26888,12 +26904,6 @@ namespace ai
             return true;
         }
         BotMem* m = Mem(bot->GetGUIDLow());
-        if (arrived)
-        {
-            if (leadOnFoot && bot->IsMounted()) ai->Unmount();
-            if (healing && leadOnFoot && !bot->IsMounted()) TickGauntletHealing(ai, m, bot);
-            return true;
-        }
         ai::encounterposition::mechanics::EnsureProviders();
         (void)TickGauntletRide(ai, m, bot);
         bool const leadThreatModeAfterRoute = bot == lead && akilzon::GauntletOnFoot(lead);

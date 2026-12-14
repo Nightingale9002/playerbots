@@ -17,6 +17,9 @@ namespace {
     thread_local GauntletFrame gauntletFrame;
     constexpr float CampX = 225.0f, CampY = 1351.0f, CampZ = 49.72111f;
     constexpr float CampReadyRange = 10.0f;
+    constexpr float RoadEntranceX = 225.0f, RoadEntranceY = 1502.0f, RoadEntranceZ = 26.86f;
+    constexpr float TankHeadStart = 4.0f;
+    constexpr float WallX = 219.0f, WallY = 1382.0f, WallZ = 44.62169f;
     constexpr float RaidX = 224.0f, RaidY = 1349.0f, RaidZ = 47.56617f;
     constexpr float RaidSlotRadius = 1.5f;
     constexpr float LateRaidX = 230.0f, LateRaidY = 1350.0f;
@@ -37,7 +40,12 @@ namespace {
 
     bool CampRouteOpen(Player* lead, GauntletProgress const& progress)
     {
-        return HumanProtectionPaladin(lead) ? progress.firstPairsEngaged : progress.carrierReachedCamp;
+        return lead && (lead->isRealPlayer() ? progress.firstPairsEngaged : progress.followersReleased);
+    }
+
+    bool GauntletCanRide(Player* bot)
+    {
+        return !(bot->getClass() == CLASS_DRUID && PlayerbotAI::IsTank(bot));
     }
 
     bool GauntletBacklinePoint(Player* bot, bool late, partypos::Slot& out)
@@ -169,27 +177,38 @@ GauntletProgress& GauntletMemory(Player* bot) {
 
 bool GauntletOnFoot(Player* lead) {
         if (!lead) return true;
-        if (lead->isRealPlayer()) return !lead->IsMounted();
-        if (lead->getClass() != CLASS_PALADIN && lead->getClass() != CLASS_WARRIOR) return true;
+        if (lead->IsMounted()) return false;
+        for (CurrentSpellTypes slot : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL,
+                CURRENT_MELEE_SPELL, CURRENT_AUTOREPEAT_SPELL})
+        {
+            Spell* cast = lead->GetCurrentSpell(slot);
+            if (!cast || !cast->m_spellInfo) continue;
+            for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+                if (cast->m_spellInfo->EffectApplyAuraName[i] == SPELL_AURA_MOUNTED) return false;
+        }
+        if (lead->isRealPlayer()) return true;
         auto& progress = GauntletMemory(lead);
         uint32 const guid = lead->GetGUIDLow();
-        if (lead->IsMounted())
-        {
-            progress.carrierDeparted = guid;
+        if (progress.rideArrived.count(guid)) return true;
+        if (!progress.mountingAttempted.count(guid))
+            return lead->IsInCombat() || !GauntletCanRide(lead);
+        return progress.mountingResolved.count(guid);
+    }
+
+bool GauntletPreparingWithLeader(Player* bot) {
+        if (!bot || bot->GetMapId() != 568 || !bot->GetGroup() || !bot->IsInWorld() || bot->IsInCombat()
+            || bot->GetDistance(RoadEntranceX, RoadEntranceY, RoadEntranceZ, DIST_CALC_NONE) > 45.0f * 45.0f)
             return false;
-        }
-        if (progress.carrierDeparted == guid || progress.rideArrived.count(guid)) return true;
-        if (progress.carrierMounting != guid || lead->IsNonMeleeSpellCasted(false, false, true)) return false;
-        progress.carrierDeparted = guid;
-        return true;
+        auto* instance = dynamic_cast<instance_zulaman*>(bot->GetMap()->GetInstanceData());
+        if (!instance || instance->GetData(TYPE_AKILZON_GAUNTLET) != NOT_STARTED
+            || instance->GetData(TYPE_AKILZON) != NOT_STARTED) return false;
+        Player* leader = bot->GetMap()->GetPlayer(bot->GetGroup()->GetLeaderGuid());
+        return leader && leader->isRealPlayer() && !leader->IsGameMaster() && leader->IsAlive()
+            && leader->IsMounted() && leader->IsInMap(bot) && !leader->IsBeingTeleported();
     }
 
-void GauntletCarrierMounting(Player* lead) {
-        if (lead) GauntletMemory(lead).carrierMounting = lead->GetGUIDLow();
-    }
-
-void GauntletCarrierDeparted(Player* lead) {
-        if (lead) GauntletMemory(lead).carrierDeparted = lead->GetGUIDLow();
+void GauntletMountResolved(Player* bot) {
+        GauntletMemory(bot).mountingResolved.insert(bot->GetGUIDLow());
     }
 
 GauntletRide GauntletRideOf(Player* bot) {
@@ -215,13 +234,24 @@ GauntletRide GauntletRideOf(Player* bot) {
         return progress.rideArrived.count(bot->GetGUIDLow()) ? GauntletRide::Arrived : GauntletRide::Riding;
     }
 
-static bool GauntletOpeningCarrier(Player* bot) {
-        return GauntletRideOf(bot) == GauntletRide::Riding && bot == GauntletTank(bot);
+static bool GauntletOpeningRoute(Player* bot) {
+        if (GauntletRideOf(bot) != GauntletRide::Riding) return false;
+        Player* lead = GauntletTank(bot);
+        return lead && (bot == lead || CampRouteOpen(lead, GauntletMemory(bot)));
     }
 
 bool GauntletWantsMount(Player* bot) {
-        return bot && !bot->isRealPlayer() && !(bot->getClass() == CLASS_DRUID && PlayerbotAI::IsTank(bot))
-            && GauntletRideOf(bot) == GauntletRide::Riding && !GauntletOnFoot(GauntletTank(bot));
+        if (!bot || bot->isRealPlayer() || !GauntletCanRide(bot)) return false;
+        if (GauntletPreparingWithLeader(bot)) return true;
+        Player* lead = GauntletTank(bot);
+        if (GauntletRideOf(bot) != GauntletRide::Riding || (lead != bot && GauntletOnFoot(lead))) return false;
+        auto& progress = GauntletMemory(bot);
+        if (bot->IsMounted())
+        {
+            progress.mountingResolved.insert(bot->GetGUIDLow());
+            return true;
+        }
+        return !progress.mountingResolved.count(bot->GetGUIDLow());
     }
 
 bool GauntletCampOpening(Player* bot) {
@@ -230,16 +260,15 @@ bool GauntletCampOpening(Player* bot) {
     }
 
 bool GauntletCampCombatReady(Player* bot, Player* lead) {
-        // A human-led follower can only arrive after the opening packs unlock the route.
         return bot == lead || (lead && GauntletOnFoot(lead)
             && (lead->isRealPlayer() || GauntletMemory(bot).rideArrived.count(lead->GetGUIDLow())));
     }
 
 bool GauntletTravelHeld(Player* bot) {
         auto const ride = GauntletRideOf(bot);
-        if (ride == GauntletRide::Riding) return true;
-        if (ride != GauntletRide::Arrived) return false;
-        return bot->IsMounted() || !GauntletCampCombatReady(bot, GauntletTank(bot));
+        return ride == GauntletRide::Riding
+            || (ride == GauntletRide::Arrived && (bot->IsMounted()
+                || !GauntletCampCombatReady(bot, GauntletTank(bot))));
     }
 
 void GauntletCampConsecrated(Player* bot) {
@@ -252,16 +281,21 @@ bool GauntletRideSlot(Player* bot, partypos::Slot& out) {
         if (!lead) return false;
         auto& progress = GauntletMemory(bot);
         out.guid = bot->GetGUIDLow(); out.role = partypos::RoleOf(bot, lead);
+        if (bot == lead && !lead->isRealPlayer() && !progress.rallyReleased)
+        {
+            progress.rallyY = lead->GetPositionY();
+            progress.rallyReleased = true;
+        }
         out.x = lead->GetPositionX(); out.y = lead->GetPositionY() + 2.0f; out.z = lead->GetPositionZ();
         if (bot == lead || CampRouteOpen(lead, progress))
         {
             if (bot->GetPositionY() <= 1379.0f
-                || bot->GetDistance(219.0f,1382.0f,44.62169f,DIST_CALC_NONE) <= 1.0f)
+                || bot->GetDistance(WallX, WallY, WallZ, DIST_CALC_NONE) <= 1.0f)
                 progress.wallPassed.insert(bot->GetGUIDLow());
             bool const corner = !progress.wallPassed.count(bot->GetGUIDLow());
             if (!corner && !bot->isRealPlayer() && PlayerbotAI::IsHeal(bot) && !PlayerbotAI::IsTank(bot))
                 return GauntletBacklinePoint(bot, false, out);
-            out.x = corner ? 219.0f : CampX; out.y = corner ? 1382.0f : CampY; out.z = corner ? 44.62169f : CampZ;
+            out.x = corner ? WallX : CampX; out.y = corner ? WallY : CampY; out.z = corner ? WallZ : CampZ;
         }
         return partypos::TerrainOK(bot->GetMap(), out.z, out.x, out.y, out.z, false);
     }
@@ -279,14 +313,14 @@ uint32 ComputeGauntletStage(Player* bot) {
         if (!openingDead)
         {
             progress.released = progress.finalReleased = false;
-            if (HumanProtectionPaladin(lead) && !progress.firstPairsEngaged)
+            if (lead->isRealPlayer() && !progress.firstPairsEngaged)
                 progress.firstPairsEngaged = GauntletPairPulled(bot, 0) && GauntletPairPulled(bot, 1);
-            if (!HumanProtectionPaladin(lead)
-                && lead->GetDistance(CampX, CampY, CampZ, DIST_CALC_NONE) <= CampReadyRange * CampReadyRange)
-                progress.carrierReachedCamp = true;
+            if (!lead->isRealPlayer() && progress.rallyReleased && !progress.followersReleased
+                && (lead->GetPositionY() <= progress.rallyY - TankHeadStart || lead->GetPositionY() <= CampY))
+                progress.followersReleased = true;
             return 1;
         }
-        progress.firstPairsEngaged = progress.carrierReachedCamp = true;
+        progress.firstPairsEngaged = progress.rallyReleased = progress.followersReleased = true;
         if (!progress.released)
         {
             if (!GauntletEnemies(bot).empty() || !GauntletRaidReady(bot, CampX, CampY, CampZ, CampReadyRange)) return 3;
@@ -536,13 +570,15 @@ void GauntletAppendPullTargets(Player* bot, float range, std::vector<Unit*>& tar
 
 bool GauntletPermitsApproach(Player* bot, Unit* enemy) {
         if (!enemy || !enemy->IsCreature() || !enemy->IsInMap(bot)) return false;
-        if ((enemy->GetEntry() == GauntletEagle || enemy->GetEntry() == GauntletWarrior)
-            && GauntletOpeningCarrier(bot))
-            return targetpolicy::IgnoresAdd(PossibleAttackTargetsValue::IgnoreModeOf(enemy));
-        if (!GauntletTankAdvance(bot)) return false;
         // Tempest links pair four. Both final tank routes may enter this one
         // scheduled pack; target selection still retains each tank's own role.
         uint32 const guid = static_cast<Creature*>(enemy)->GetDbGuid();
+        if (GauntletOpeningRoute(bot))
+        {
+            if (enemy->GetEntry() == GauntletEagle || enemy->GetEntry() == GauntletWarrior)
+                return targetpolicy::IgnoresAdd(PossibleAttackTargetsValue::IgnoreModeOf(enemy));
+        }
+        if (!GauntletTankAdvance(bot)) return false;
         if (GauntletStage(bot) < 4 && bot == GauntletTank(bot))
             for (size_t i=0; i<2; ++i)
                 if (guid==GauntletWalkers[i] || guid==GauntletProtectors[i]) return true;
@@ -714,7 +750,7 @@ bool GauntletRouteAllowed(Player* bot, partypos::Slot const& slot, std::vector<p
         float const dx = end.x - slot.x, dy = end.y - slot.y, dz = end.z - slot.z;
         float const tolerance = botmove::MoveOptions{}.tolerance;
         if (dx * dx + dy * dy + dz * dz > tolerance * tolerance) return false;
-        if (!GauntletPatrolClear(bot, path, GauntletOpeningCarrier(bot))) return false;
+        if (!GauntletPatrolClear(bot, path, GauntletOpeningRoute(bot))) return false;
         if (checkedPath) *checkedPath = std::move(path);
         return true;
     }
