@@ -56,7 +56,7 @@ def main():
         'negative_origin': code.replace('if(!OutsideHazards(bot,hazards,path.front()))return OutsideHazards(bot,hazards,path.back());', '').replace('if(!OutsideHazards(bot,hazards,path.front()))return true;', ''),
         'negative_escape_resume': code.replace('if(!admits && cached.Unchanged(bot,hazards))return settled(HazardEscape::Moving);', ''),
         'negative_unlimited_raid_probe': code.replace('if (unsigned(request - waiting.begin()) < Limit - served.size())', 'if(true)'),
-        'negative_discard_safe_prefix': code.replace('if(complete)*complete=finder.IsPathComplete();', 'if(complete)*complete=true;'),
+        'negative_discard_safe_prefix': code.replace('*complete=finder.IsPathComplete();', '*complete=true;').replace('*complete = finder.IsPathComplete();', '*complete = true;'),
         'negative_unchecked_jump_landing': code.replace('return HazardPathSafe(bot,hazards,jump) && (!admits || admits(jump));', 'return true;'),
         'negative_replan_checked_spline': code.replace('if(HazardRouteValidationScope::OnlyFor(bot))return false;', ''),
         'negative_point_resume': code.replace('bool const continueRequest = ', 'bool const continueRequest = false && '),
