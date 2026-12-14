@@ -265,9 +265,9 @@ bool GauntletCampOpening(Player* bot) {
     }
 
 bool GauntletCampCombatReady(Player* bot, Player* lead) {
-        return bot == lead || (lead && GauntletOnFoot(lead)
+        return bot == lead || (lead && GauntletOnFoot(lead) && !lead->IsMounted()
             && (lead->isRealPlayer() || GauntletMemory(bot).rideArrived.count(lead->GetGUIDLow())));
-    }
+}
 
 bool GauntletTravelHeld(Player* bot) {
         auto const ride = GauntletRideOf(bot);

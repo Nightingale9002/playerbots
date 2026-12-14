@@ -876,6 +876,11 @@ static void RideLifecycle()
     Expect(GauntletRideOf(&tankArrival.collector)==GauntletRide::Arrived
         && GauntletTravelHeld(&tankArrival.collector) && GauntletTravelHeld(&tankArrival.healer),
         "tank reaching camp while mounted does not release combat");
+    tankArrival.collector.combat=true;
+    GauntletBeginFrame(&tankArrival.collector);
+    Expect(GauntletOnFoot(&tankArrival.collector) && GauntletTravelHeld(&tankArrival.healer),
+        "a bot carrier still mounted at camp does not release arrived followers despite combat");
+    tankArrival.collector.combat=false;
     tankArrival.collector.mounted=false;
     Expect(!GauntletTravelHeld(&tankArrival.collector) && !GauntletTravelHeld(&tankArrival.healer)
         && GauntletTravelHeld(&tankArrival.ranged),
