@@ -5,7 +5,7 @@
 
 namespace ai::akilzon {
 bool GauntletRaidReady(Player*, float, float, float, float, bool tanks = true);
-bool GauntletPatrolClear(Player*, std::vector<pullback::Point> const&);
+bool GauntletPatrolClear(Player*, std::vector<pullback::Point> const&, bool openingCarrierRoute = false);
 bool GauntletPairPulled(Player*, size_t);
 namespace {
     struct GauntletFrame {
@@ -215,6 +215,10 @@ GauntletRide GauntletRideOf(Player* bot) {
         return progress.rideArrived.count(bot->GetGUIDLow()) ? GauntletRide::Arrived : GauntletRide::Riding;
     }
 
+static bool GauntletOpeningCarrier(Player* bot) {
+        return GauntletRideOf(bot) == GauntletRide::Riding && bot == GauntletTank(bot);
+    }
+
 bool GauntletWantsMount(Player* bot) {
         return bot && !bot->isRealPlayer() && !(bot->getClass() == CLASS_DRUID && PlayerbotAI::IsTank(bot))
             && GauntletRideOf(bot) == GauntletRide::Riding && !GauntletOnFoot(GauntletTank(bot));
@@ -399,35 +403,45 @@ bool GauntletPairPulled(Player* bot, size_t index) {
         return true;
     }
 
-bool GauntletPatrolClear(Player* bot, std::vector<pullback::Point> const& path) {
+static bool GauntletPatrolIntersectsRoute(Player* bot, Unit* unit, std::vector<pullback::Point> const& path) {
+        pullback::Point const position{unit->GetPositionX(), unit->GetPositionY(), unit->GetPositionZ()};
+        pullback::Point next = position;
+        if (!unit->movespline->Finalized())
+        {
+            auto const& spline = unit->movespline->_Spline();
+            int const index = unit->movespline->_currentSplineIdx() + 1;
+            if (index <= spline.last())
+            { auto const& p = spline.getPoint(index); next = {p.x, p.y, p.z}; }
+        }
+        float const radius = unit->GetAttackDistance(bot) + 1.0f;
+        for (auto const& point : path)
+            if (pullback::SegmentDistance(point, position, next) <= radius) return true;
+        for (size_t i = 1; i < path.size(); ++i)
+            if (pullback::SegmentDistance(position, path[i-1], path[i]) <= radius
+                || pullback::SegmentDistance(next, path[i-1], path[i]) <= radius) return true;
+        return false;
+    }
+
+bool GauntletPatrolClear(Player* bot, std::vector<pullback::Point> const& path, bool openingCarrierRoute) {
         auto& frame = gauntletFrame;
         if (!frame.patrolLoaded)
         {
             frame.patrols = partypos::ScanHostiles(bot, 100.0f);
             frame.patrolLoaded = true;
         }
+        std::vector<Unit*> blockers;
         for (Unit* unit : frame.patrols)
         {
             if (!unit || !unit->IsAlive() || !unit->IsInWorld() || !unit->IsInMap(bot)
                 || unit->IsInCombat() || partypos::EngagedByParty(bot, unit)
                 || (unit->GetEntry() != GauntletEagle && unit->GetEntry() != GauntletWarrior)) continue;
-            pullback::Point const position{unit->GetPositionX(), unit->GetPositionY(), unit->GetPositionZ()};
-            pullback::Point next = position;
-            if (!unit->movespline->Finalized())
-            {
-                auto const& spline = unit->movespline->_Spline();
-                int const index = unit->movespline->_currentSplineIdx() + 1;
-                if (index <= spline.last())
-                { auto const& p = spline.getPoint(index); next = {p.x, p.y, p.z}; }
-            }
-            float const radius = unit->GetAttackDistance(bot) + 1.0f;
-            for (auto const& point : path)
-                if (pullback::SegmentDistance(point, position, next) <= radius) return false;
-            for (size_t i = 1; i < path.size(); ++i)
-                if (pullback::SegmentDistance(position, path[i-1], path[i]) <= radius
-                    || pullback::SegmentDistance(next, path[i-1], path[i]) <= radius) return false;
+            if (!GauntletPatrolIntersectsRoute(bot, unit, path)) continue;
+            if (!openingCarrierRoute) return false;
+            blockers.push_back(unit);
         }
-        return true;
+        // Admission can refresh the frame's patrol list while checking the stage.
+        return std::all_of(blockers.begin(), blockers.end(), [bot](Unit* unit)
+        { return pullback::AdmittedEncounterApproach(bot, unit); });
     }
 
 Creature* GauntletFocusedWalker(Player* bot) {
@@ -522,6 +536,9 @@ void GauntletAppendPullTargets(Player* bot, float range, std::vector<Unit*>& tar
 
 bool GauntletPermitsApproach(Player* bot, Unit* enemy) {
         if (!enemy || !enemy->IsCreature() || !enemy->IsInMap(bot)) return false;
+        if ((enemy->GetEntry() == GauntletEagle || enemy->GetEntry() == GauntletWarrior)
+            && GauntletOpeningCarrier(bot))
+            return targetpolicy::IgnoresAdd(PossibleAttackTargetsValue::IgnoreModeOf(enemy));
         if (!GauntletTankAdvance(bot)) return false;
         // Tempest links pair four. Both final tank routes may enter this one
         // scheduled pack; target selection still retains each tank's own role.
@@ -697,7 +714,7 @@ bool GauntletRouteAllowed(Player* bot, partypos::Slot const& slot, std::vector<p
         float const dx = end.x - slot.x, dy = end.y - slot.y, dz = end.z - slot.z;
         float const tolerance = botmove::MoveOptions{}.tolerance;
         if (dx * dx + dy * dy + dz * dz > tolerance * tolerance) return false;
-        if (!GauntletPatrolClear(bot, path)) return false;
+        if (!GauntletPatrolClear(bot, path, GauntletOpeningCarrier(bot))) return false;
         if (checkedPath) *checkedPath = std::move(path);
         return true;
     }

@@ -41,6 +41,7 @@ def main():
         'playerbot/strategy/actions/PartyPositionActions.cpp':
             (root / 'playerbot/strategy/actions/PartyPositionActions.cpp').read_bytes(),
         'playerbot/TankCarryPolicy.h': (root / 'playerbot/TankCarryPolicy.h').read_bytes(),
+        'playerbot/TargetRulePolicy.h': (root / 'playerbot/TargetRulePolicy.h').read_bytes(),
     }
     tactics = sources['playerbot/encounters/akilzon/akilzon.h'].decode('utf-8-sig').replace('\r\n', '\n')
     safety = sources['playerbot/PullbackSafety.cpp'].decode('utf-8-sig').replace('\r\n', '\n')
@@ -56,7 +57,7 @@ def main():
     functions += extract(implementation, 'namespace {') + '\n'
     functions += extract(implementation, 'void GauntletBeginFrame(') + '\n'
     functions += 'bool GauntletRaidReady(Player*,float,float,float,float,bool = true);\n'
-    functions += 'bool GauntletPatrolClear(Player*,std::vector<pullback::Point> const&);\n'
+    functions += 'bool GauntletPatrolClear(Player*,std::vector<pullback::Point> const&,bool = false);\n'
     functions += 'bool GauntletPairPulled(Player*,size_t);\n'
     functions += 'uint32 GauntletStage(Player*);\n'
     functions += '\n\n'.join(extract(implementation, marker) for marker in [
@@ -66,7 +67,8 @@ def main():
         'Player* GauntletPullTank(', 'bool GauntletSpawnDead(',
         'GauntletProgress& GauntletMemory(',
         'bool GauntletOnFoot(', 'void GauntletCarrierMounting(', 'void GauntletCarrierDeparted(',
-        'GauntletRide GauntletRideOf(', 'bool GauntletWantsMount(', 'bool GauntletCampOpening(',
+        'GauntletRide GauntletRideOf(', 'static bool GauntletOpeningCarrier(',
+        'bool GauntletWantsMount(', 'bool GauntletCampOpening(',
         'bool GauntletCampCombatReady(', 'bool GauntletTravelHeld(',
         'void GauntletCampConsecrated(', 'bool GauntletRideSlot(',
         'uint32 ComputeGauntletStage(', 'uint32 GauntletStage(',
@@ -78,7 +80,7 @@ def main():
         'void GauntletGroundPoint(',
         'bool InsideConsecration(Unit* unit, DynamicObject* ground)',
         'bool GauntletRaidReady(', 'bool GauntletPairPulled(',
-        'bool GauntletPatrolClear(', 'Creature* GauntletFocusedWalker(',
+        'static bool GauntletPatrolIntersectsRoute(', 'bool GauntletPatrolClear(', 'Creature* GauntletFocusedWalker(',
         'Player* GauntletAssignedTank(', 'bool GauntletPermitsPull(', 'void GauntletAppendPullTargets(', 'bool GauntletPermitsApproach(',
         'bool GauntletAdvanceSlot(', 'Player* GauntletReturnTank(',
         'DynamicObject* GauntletConsecration(', 'bool GauntletAoeTargetAllowed(',
@@ -124,6 +126,7 @@ def main():
     (out / 'source_hashes.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
     build = subprocess.run([
         'g++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-O1', '-g',
+        '-I', str(root),
         '-fsanitize=address,undefined', '-fno-pie', '-no-pie', str(cpp),
         '-o', str(out / 'test')], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     (out / 'compile.log').write_text(build.stdout, encoding='utf-8')

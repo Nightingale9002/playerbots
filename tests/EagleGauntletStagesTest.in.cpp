@@ -1,5 +1,7 @@
 // Production functions are injected verbatim by test_eagle_gauntlet_stages.py.
 // Stubs control world state, native spawn lookup, roster, threat and grid search.
+#include "playerbot/TargetRulePolicy.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -151,6 +153,7 @@ struct Unit
     uint32 guid = 0, entry = 0;
     bool player = false, alive = true, world = true, combat = false;
     bool cc = false, breakable = false, root = false, admitted = true, engaged = false;
+    unsigned ignoreMode = 0;
     Map* map = nullptr;
     float x = 0, y = 0, z = 0;
     float orientation = 0;
@@ -198,6 +201,14 @@ struct Unit
     { return (x-px)*(x-px)+(y-py)*(y-py)+(z-pz)*(z-pz) <= range*range; }
     float GetAttackDistance(Player*) const { return attackDistance; }
 };
+namespace ai
+{
+    struct PossibleAttackTargetsValue
+    {
+        static targetpolicy::IgnoreMode IgnoreModeOf(Unit* unit)
+        { return unit ? targetpolicy::FromStorage(unit->ignoreMode) : targetpolicy::IgnoreMode::None; }
+    };
+}
 struct Pet : Unit {};
 using WorldObject = Unit;
 struct Creature : Unit
@@ -441,7 +452,8 @@ namespace pullback
     Player* Owner(Player*) { return stateOwner; }
     Unit* admittedTarget = nullptr;
     Unit* AdmittedApproachTarget(Player*) { return admittedTarget; }
-    bool NeedsAggroClearance(Unit*) { return true; }
+    bool NeedsAggroClearance(Unit* unit)
+    { return !ai::targetpolicy::IgnoresAdd(ai::PossibleAttackTargetsValue::IgnoreModeOf(unit)); }
     Point At(Unit const* unit) { return {unit->x, unit->y, unit->z}; }
     float Distance(Point a, Point b) { return SegmentDistance(a, b, b); }
     unsigned admissionCalls = 0, pathCalls = 0, facingCalls = 0;
@@ -506,6 +518,8 @@ namespace akilzon
     Creature* GauntletFocusedWalker(Player*);
     bool GauntletPairPulled(Player*,size_t);
     bool GauntletPermitsApproach(Player*,Unit*);
+    using ai::PossibleAttackTargetsValue;
+    namespace targetpolicy = ai::targetpolicy;
     // INSERT_GAUNTLET
 }
 
@@ -949,6 +963,63 @@ static void PatrolWindow()
     idle.combat=idle.engaged=true;idle.x=225;idle.y=1352;GauntletBeginFrame(&w.collector);
     Expect(GauntletRouteAllowed(&w.collector,slot),"engaged adds use normal rescue instead of idle clearance");
 }
+static void OpeningPatrolRoute()
+{
+    using namespace akilzon;
+    for (uint32 entry : {GauntletEagle, GauntletWarrior})
+    {
+        World w;
+        w.collector.x = 219; w.collector.y = 1454; w.collector.z = 29;
+        w.collector.mounted = entry == GauntletEagle;
+        if (!w.collector.mounted) w.collector.classId = CLASS_DRUID;
+        w.puller.x = 219; w.puller.y = 1457; w.puller.z = 29;
+        GauntletMemory(&w.collector).rideArrived.clear();
+
+        Creature idle;
+        w.Setup(idle, 901, entry);
+        idle.x = 219; idle.y = 1420; idle.z = 37; idle.attackDistance = 18;
+        idle.ignoreMode = entry == GauntletEagle ? 528 : 512;
+        partypos::patrols = {&idle};
+        w.map.nearby = {&idle};
+        GauntletBeginFrame(&w.collector);
+
+        partypos::Slot slot;
+        Expect(GauntletRideSlot(&w.collector, slot) && slot.y == 1382, "opening carrier's next point is the wall corner");
+        std::vector<pullback::Point> checked;
+        Expect(pullback::MoveAllowed(&w.collector, slot.x, slot.y, slot.z, &checked),
+            "the add flag already clears generic idle avoidance on the opening route");
+        Expect(GauntletRouteAllowed(&w.collector, slot, &checked) && !checked.empty(),
+            "marked reinforcement cannot stall the opening carrier at the patrol check");
+        partypos::Slot planned;
+        Expect(GauntletSlot(&w.collector, planned) && planned.y == slot.y,
+            "route planning keeps the wall corner instead of falling back to the carrier's position");
+        Expect(!GauntletRouteAllowed(&w.puller, slot), "the following tank still checks the idle patrol window");
+        Expect(!GauntletPermitsPull(&w.collector, &idle), "route admission does not allow an attack on an idle patrol");
+
+        idle.cc = true;
+        Expect(!GauntletRouteAllowed(&w.collector, slot), "a controlled patrol still blocks the carrier even with the add flag");
+        idle.cc = false;
+        idle.admitted = false;
+        Expect(!GauntletRouteAllowed(&w.collector, slot), "target protection still blocks the carrier");
+        idle.admitted = true;
+        Creature other;
+        w.Setup(other, 902, entry);
+        other.x = idle.x; other.y = idle.y - 4; other.z = idle.z;
+        partypos::patrols.push_back(&other);
+        // Keep the second patrol outside the generic scan to exercise the patrol layer.
+        GauntletBeginFrame(&w.collector);
+        Expect(!GauntletRouteAllowed(&w.collector, slot), "admitting one patrol leaves the next patrol checked");
+        partypos::patrols.pop_back();
+        GauntletBeginFrame(&w.collector);
+
+        unsigned const marked = idle.ignoreMode;
+        idle.ignoreMode = 0;
+        Expect(!GauntletRouteAllowed(&w.collector, slot), "an unmarked reinforcement remains a route obstacle");
+        idle.ignoreMode = marked;
+        GauntletMemory(&w.collector).rideArrived.insert(w.collector.guid);
+        Expect(!GauntletRouteAllowed(&w.collector, slot), "arrival restores the patrol check for marked reinforcements");
+    }
+}
 static void RoutesAndFrame()
 {
     using namespace akilzon;
@@ -1104,7 +1175,8 @@ static void RealRouteSafety()
 }
 int main()
 {
-    RideLifecycle(); CampAndDuties(); TankCombinations(); PatrolWindow(); RoutesAndFrame(); MovementDoesNotConsumeThreatTick(); RealRouteSafety();
+    RideLifecycle(); CampAndDuties(); TankCombinations(); PatrolWindow(); OpeningPatrolRoute();
+    RoutesAndFrame(); MovementDoesNotConsumeThreatTick(); RealRouteSafety();
     std::cout<<checks<<" checks, "<<failures<<" failures\n";
     return failures?1:0;
 }
