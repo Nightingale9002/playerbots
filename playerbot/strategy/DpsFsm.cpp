@@ -26649,13 +26649,6 @@ namespace ai
                 if (requested) return true;
             }
         }
-        if (bot == lead && bot->IsMounted() && akilzon::GauntletMountedFollowerBehind(lead))
-        {
-            // Wait for the mounted followers instead of letting the lead's
-            // faster mount widen the gap before the camp dismount.
-            ai->StopMoving();
-            return true;
-        }
         if (simpleFollow)
         {
             // Non-lead members have one movement rule until the lead is at

@@ -70,7 +70,6 @@ def main():
         'GauntletRide GauntletRideOf(', 'static bool GauntletOpeningRoute(',
         'bool GauntletWantsMount(', 'bool GauntletCampOpening(',
         'bool GauntletCampCombatReady(', 'bool GauntletTravelHeld(',
-        'bool GauntletMountedFollowerBehind(',
         'void GauntletCampConsecrated(', 'bool GauntletRideSlot(',
         'uint32 ComputeGauntletStage(', 'uint32 GauntletStage(',
         'int GauntletDamagePriority(', 'int GauntletDamageOrder(',

@@ -136,10 +136,9 @@ struct BotMem {
 };
 struct Snapshot {Player* bot=nullptr;Unit* target=nullptr;bool casting=false;float power=100;int healing=0;};
 bool nativeCast=true,nearby=true,safe=true,cover=false,aura=false,cone=false;
-bool pending=true; unsigned checks=0,mounts=0,unmounts=0,moves=0,instants=0,casts=0,healingTicks=0,stops=0;
+bool pending=true; unsigned checks=0,mounts=0,unmounts=0,moves=0,instants=0,casts=0,healingTicks=0;
 bool mountAvailable=true,mountSpeedLimited=true;unsigned suspended=0,urgentMoves=0,otherActions=0;
 bool partyCombat=false,instantAvailable=false,castable=true;
-bool mountedBehind=false;
 float patientHp=100;
 Player patient;
 Player* leadTank=nullptr;
@@ -157,7 +156,6 @@ struct PlayerbotAI {
  bool HasAura(char const*,Unit*){return false;}
  bool CanCastSpell(uint32,Unit*,unsigned,bool){return castable;}
  void Unmount(){++unmounts;bot->mounted=false;trace.push_back("unmount");}
- void StopMoving(){++stops;}
  bool DoSpecificAction(char const* name,Event,bool)
  {
   if (std::strcmp(name,"follow")==0) return true;
@@ -171,7 +169,6 @@ namespace akilzon {
  Player* GauntletTank(Player* p){return leadTank ? leadTank : p;}
  bool GauntletCanRide(Player*){return true;}
  bool GauntletPreparingWithLeader(Player*){return false;}
- bool GauntletMountedFollowerBehind(Player*){return mountedBehind;}
  // INSERT_RIDE_POLICY
  bool GauntletActive(Player*){return phase!=GauntletRide::None;}
  bool GauntletCampOpening(Player* p){return p->tank&&phase==GauntletRide::Arrived&&pending;}
@@ -266,8 +263,8 @@ struct MountAction {
  return false;}
 };
 void Reset(BotMem& m,Player& p,Player* lead=nullptr){
- m={};mounts=unmounts=moves=instants=casts=healingTicks=suspended=urgentMoves=otherActions=stops=0;
- trace.clear();safe=true;cover=aura=cone=partyCombat=instantAvailable=false;mountSpeedLimited=true;mountedBehind=false;
+ m={};mounts=unmounts=moves=instants=casts=healingTicks=suspended=urgentMoves=otherActions=0;
+ trace.clear();safe=true;cover=aura=cone=partyCombat=instantAvailable=false;mountSpeedLimited=true;
  nativeCast=nearby=pending=castable=mountAvailable=true;patientHp=100;
  akilzon::progress={};p.motion={};p.casting=false;leadTank=lead;
 }
@@ -290,12 +287,6 @@ int main(){
  Reset(m,p);p.mounted=true;
  Expect(TickGauntletRide(&ai,&m,&p)&&moves==1&&!mounts&&!casts&&!m.insideFsm);
  Expect(m.positionSlotOwned&&m.positionSlotConsumed);
- Reset(m,p);p.mounted=true;mountedBehind=true;
- Expect(TickGauntletRide(&ai,&m,&p)&&stops==1&&!moves&&!mounts&&!casts,
-     "a mounted lead waits for mounted stragglers before advancing");
- mountedBehind=false;
- Expect(TickGauntletRide(&ai,&m,&p)&&moves==1&&stops==1,
-     "the lead resumes the route after the mounted group closes");
  Reset(m,p);p.combat=true;p.mounted=true;partyCombat=true;
  Expect(TickGauntletRide(&ai,&m,&p)&&moves==1&&!mounts&&!unmounts&&p.mounted);
  Player lead;lead.guid=84;lead.mounted=true;
