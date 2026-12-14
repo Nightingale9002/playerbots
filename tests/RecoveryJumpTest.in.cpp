@@ -18,7 +18,7 @@ struct Motion{struct MovementScope{MovementScope(Motion&,MovementOwner){}};bool 
 struct PlayerbotAI;
 constexpr unsigned MOVE_RUN=1;
 struct Player:Unit{Spline spline;Spline* movespline=&spline;Motion motion;PlayerbotAI* ai=nullptr;bool alive=true,real=false,water=false,mounted=false;
- bool IsAlive(){return alive;}bool isRealPlayer(){return real;}bool IsInWater(){return water;}bool IsMounted(){return mounted;}unsigned GetGUIDLow(){return 1;}unsigned GetMapId(){return 565;}
+ bool IsAlive(){return alive;}bool IsInWorld(){return true;}bool isRealPlayer(){return real;}bool IsInWater(){return water;}bool IsMounted(){return mounted;}unsigned GetGUIDLow(){return 1;}unsigned GetMapId(){return 565;}
  PlayerbotAI* GetPlayerbotAI(){return ai;}float GetSpeed(unsigned){return 7;}Motion* GetMotionMaster(){return &motion;}void UpdateAllowedPositionZ(float,float,float& z){z=0;}};
 using MotionMaster=Motion;
 struct PlayerbotAI{Player* bot;bool move=true,jumping=false;bool IsJumping(){return jumping;}Player* GetBot(){return bot;}bool CanMove(){return move;}};
@@ -38,6 +38,7 @@ class JumpAction{public:Player* bot;JumpAction(PlayerbotAI* ai):bot(ai->bot){}
 @NATIVE_1@
 namespace botmove { using HazardPathAdmission=std::function<bool(Movement::PointsArray const&)>;
 @NATIVE_2@
+@NATIVE_3@
 }
 }
 

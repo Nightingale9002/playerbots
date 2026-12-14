@@ -170,11 +170,13 @@ bool MoveAlongPath(Player* bot,Movement::PointsArray const& path,PathOptions con
 }
 @ROUTING@
 }
-namespace ai {
+namespace ai::botmove {
 bool jumpEnabled=false;unsigned jumpChecks=0;
-bool TryStuckJump(Player* bot,Unit*,float,bool,std::function<bool(Movement::PointsArray const&)> const& admits){
+bool TryRecoveryJump(Player* bot,float,float,float,std::function<bool(Movement::PointsArray const&)> const& admits){
  ++jumpChecks;return jumpEnabled&&admits({bot->at,bot->at+Point{2,0,0}});
 }
+}
+namespace ai {
 namespace pullback {
 struct Point {float x,y,z;};
 bool MoveAllowed(Player* bot,float x,float y,float z,std::vector<Point>* checked){
@@ -485,18 +487,18 @@ int main(){
  ai::nightbane::allowed=false;
  Check(!HazardPathSafe(&bot,{},{{0,0,0},{1,0,0}},false),"Nightbane coverage applies even without ground hazards");
  ai::nightbane::allowed=true;ai::nightbane::tank=nullptr;
- Player recovery;Unit target;recovery.victim=&target;recovery.at={-10,0,0};
+ Player recovery;recovery.at={-10,0,0};
  recovery.map.route=false;recovery.map.recoveryRoute=true;obstacles.clear();
  auto deny=[](Movement::PointsArray const&){return false;};
  auto allow=[](Movement::PointsArray const&){return true;};
- ai::jumpEnabled=true;unsigned const launched=launches;
+ ai::botmove::jumpEnabled=true;unsigned const launched=launches;
  Check(!ai::encounterposition::MoveToPoint(&recovery,{0,0,0},deny),"failed normal route cannot bypass admission through recovery jump or step");
- Check(launches==launched&&recovery.spline.Finalized(),"rejected recovery launches no spline");
- Check(ai::encounterposition::MoveToPoint(&recovery,{0,0,0},allow),"admitted recovery jump remains available");
+ Check(ai::botmove::jumpChecks==1&&launches==launched&&recovery.spline.Finalized(),"rejected recovery launches no spline");
+ Check(ai::encounterposition::MoveToPoint(&recovery,{0,0,0},allow)&&ai::botmove::jumpChecks==2,"admitted recovery jump works without a victim");
  partypos::bossOwned=true;recovery.spline.finalized=true;
  Check(!ai::encounterposition::UnstuckStep(&recovery,{0,0,0},nullptr,allow),"boss strategy blocks shared jump and step recovery");
  Check(!ai::encounterposition::MoveToPoint(&recovery,{0,0,0},allow),"failed boss route remains owned, without fallback");
- partypos::bossOwned=false;ai::jumpEnabled=false;
+ partypos::bossOwned=false;ai::botmove::jumpEnabled=false;
  Check(ai::encounterposition::UnstuckStep(&recovery,{0,0,0},nullptr,allow),"admitted native recovery step remains available");
  Check(launches==launched+1,"recovery step executes the checked native path");
  obstacles.clear();ai::nightbane::tank=&bot;args.path={{-10,0,0},{9,9,0}};

@@ -410,12 +410,9 @@ namespace ai::gruul
             // Reuse the ordinary bot jump. A landing may still be off mesh:
             // retry ground navigation at every landing, otherwise jump toward
             // the Boss again. Native jump failure alone is rate limited.
-            bool const jumped=botmove::JumpTo(bot,boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ(),false,
-                [&](WorldPosition const& landing,std::vector<WorldPosition> const& arc)
+            bool const jumped=botmove::TryRecoveryJump(bot,boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ(),
+                [&](Movement::PointsArray const& path)
                 {
-                    Movement::PointsArray path{start};
-                    for(auto const& point:arc)path.emplace_back(point.getX(),point.getY(),point.getZ());
-                    path.emplace_back(landing.getX(),landing.getY(),landing.getZ());
                     return Safe(bot,path,s.hazards) && TankMeleePath(bot,s,path);
                 });
             member.jumpFailed=!jumped;

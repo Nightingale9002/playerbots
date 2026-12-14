@@ -4194,39 +4194,6 @@ WorldPosition JumpAction::GetPossibleJumpStartForInRange(const WorldPosition& sr
     return WorldPosition();
 }
 
-namespace ai
-{
-    // Encounter stuck escape: reuse JumpAction's existing landing/height math,
-    // jump toward the boss/victim once.
-    bool TryStuckJump(Player* bot, Unit* toward, float maxDistance, bool jumpBackward,
-        std::function<bool(Movement::PointsArray const&)> const& admits)
-    {
-        if (!bot || !toward || !bot->IsInWorld() || !bot->IsAlive() || !bot->movespline->Finalized())
-            return false;
-        PlayerbotAI* pbotAI = bot->GetPlayerbotAI();
-        if (!pbotAI)
-            return false;
-        WorldPosition src(bot);
-        float const dx = toward->GetPositionX() - src.getX();
-        float const dy = toward->GetPositionY() - src.getY();
-        float const length = std::hypot(dx, dy);
-        if (length < 0.5f)
-            return false;
-        float const distance = std::min(maxDistance, length * 0.5f);
-        WorldPosition dest(bot->GetMapId(), src.getX() + dx / length * distance,
-            src.getY() + dy / length * distance, src.getZ());
-        JumpAction action(pbotAI);
-        return action.JumpToPoint(dest, jumpBackward,
-            [&](WorldPosition const& landing, std::vector<WorldPosition> const& arc)
-            {
-                Movement::PointsArray path;
-                path.emplace_back(src.getX(), src.getY(), src.getZ());
-                for (auto const& p : arc) path.emplace_back(p.getX(), p.getY(), p.getZ());
-                path.emplace_back(landing.getX(), landing.getY(), landing.getZ());
-                return !admits || admits(path);
-            });
-    }
-
     bool JumpAction::JumpToPoint(const WorldPosition& dest, bool jumpBackward,
         std::function<bool(WorldPosition const&, std::vector<WorldPosition> const&)> const& admits)
     {
@@ -4256,6 +4223,26 @@ namespace ai
                 return false;
             JumpAction action(bot->GetPlayerbotAI());
             return action.JumpToPoint(WorldPosition(bot->GetMapId(), x, y, z), jumpBackward, admits);
+        }
+
+        bool TryRecoveryJump(Player* bot, float x, float y, float z,
+            std::function<bool(Movement::PointsArray const&)> const& admits)
+        {
+            if (!bot || !bot->IsInWorld() || !bot->IsAlive() || !bot->movespline->Finalized())
+                return false;
+            PlayerbotAI* ai = bot->GetPlayerbotAI();
+            if (!ai || ai->IsJumping() || !bot->GetMotionMaster()->CanChangeMovement())
+                return false;
+
+            return JumpTo(bot, x, y, z, false,
+                [&](WorldPosition const& landing, std::vector<WorldPosition> const& arc)
+                {
+                    Movement::PointsArray path{{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}};
+                    for (auto const& point : arc)
+                        path.emplace_back(point.getX(), point.getY(), point.getZ());
+                    path.emplace_back(landing.getX(), landing.getY(), landing.getZ());
+                    return admits(path);
+                });
         }
 
         bool JumpTo(Player* bot, Unit* toward, float maxDistance, bool jumpBackward)

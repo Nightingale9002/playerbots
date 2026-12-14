@@ -7,7 +7,7 @@ p=argparse.ArgumentParser(description=__doc__);p.add_argument('--output-dir',typ
 root=Path(__file__).resolve().parents[1];out=args.output_dir or Path(tempfile.mkdtemp(prefix='recovery-jump-'));out.mkdir(parents=True,exist_ok=True)
 src=(root/'playerbot/strategy/actions/MovementActions.cpp').read_text(encoding='utf-8-sig')
 code=Path(__file__).with_suffix('.in.cpp').read_text(encoding='utf8')
-for i,m in enumerate(['bool JumpAction::JumpTowards(', 'bool JumpAction::JumpToPoint(', 'bool JumpTo(Player* bot, float x,']):code=code.replace('@NATIVE_'+str(i)+'@',extract(src,m))
+for i,m in enumerate(['bool JumpAction::JumpTowards(', 'bool JumpAction::JumpToPoint(', 'bool JumpTo(Player* bot, float x,', 'bool TryRecoveryJump(']):code=code.replace('@NATIVE_'+str(i)+'@',extract(src,m))
 gruul=(root/'playerbot/GruulStrategy.cpp').read_text(encoding='utf-8-sig')
 code=code.replace('@RECOVER_NAVIGATION@',extract(gruul,'bool RecoverNavigation('))
 cases={'production':code,'negative_ignore_hazard':code.replace('if (admits && !admits(preSetLanding ? dest : jumpLanding,path)) return false;',''),

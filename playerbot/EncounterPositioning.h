@@ -65,10 +65,6 @@
 
 namespace ai
 {
-    // 复用既有 JumpAction 的跳跃参数做遭遇脱困（实现在 MovementActions.cpp）。
-    bool TryStuckJump(Player* bot, Unit* toward, float maxDistance, bool jumpBackward = false,
-        std::function<bool(Movement::PointsArray const&)> const& admits = {});
-
     namespace encounterposition
     {
         struct Result
@@ -434,10 +430,6 @@ namespace ai
                     && (!pathAdmit || pathAdmit(path));
             };
             Unit* target = toward ? toward : bot->GetVictim();
-            // 复用已有跳跃实现：朝 boss/victim 方向跳一次（落点/高度由 JumpAction 既有参数计算）。
-            if (target && TryStuckJump(bot, target, 4.0f, false, admit))
-                return true;
-            // 跳跃不可用：朝目标方向的短距 MovePoint 兜底，至少先离开墙边。
             Map* map = bot->GetMap();
             auto& motion = *bot->GetMotionMaster();
             float const bx = bot->GetPositionX(), by = bot->GetPositionY(), bz = bot->GetPositionZ();
@@ -448,10 +440,15 @@ namespace ai
             {
                 dirX = goal.x - bx;
                 dirY = goal.y - by;
-                len = std::max(1.0f, std::hypot(dirX, dirY));
+                len = std::hypot(dirX, dirY);
             }
-            dirX /= len;
-            dirY /= len;
+            if (len >= 0.5f)
+            {
+                float const fraction = std::min(4.0f / len, 0.5f);
+                if (botmove::TryRecoveryJump(bot, bx + dirX * fraction, by + dirY * fraction, bz, admit))
+                    return true;
+            }
+
             float const base = std::atan2(dirY, dirX);
             for (float step : {1.5f, 3.0f})
                 for (unsigned i = 0; i < 8; ++i)

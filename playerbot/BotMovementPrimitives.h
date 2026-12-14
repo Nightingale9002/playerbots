@@ -17,6 +17,10 @@
 // 服务器计算的击退；不做 bot 侧自算轨迹。
 namespace ai::botmove
 {
+    // Try a native jump after ground navigation fails. The caller supplies route admission.
+    bool TryRecoveryJump(Player* bot, float x, float y, float z,
+        std::function<bool(Movement::PointsArray const&)> const& admits);
+
     inline bool Stop(Player* bot)
     {
         if (!bot)
