@@ -177,11 +177,7 @@ GauntletProgress& GauntletMemory(Player* bot) {
 
 bool GauntletOnFoot(Player* lead) {
         if (!lead) return true;
-        // Native damage does not dismount server-driven players here. A bot
-        // tank that enters combat on a mount is already in its walking threat
-        // mode and must dismount instead of standing under attack. Real players
-        // keep the existing mounted state until they dismount themselves.
-        if (lead->IsMounted()) return !lead->isRealPlayer() && lead->IsInCombat();
+        if (lead->IsMounted()) return false;
         for (CurrentSpellTypes slot : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL,
                 CURRENT_MELEE_SPELL, CURRENT_AUTOREPEAT_SPELL})
         {
@@ -246,7 +242,6 @@ static bool GauntletOpeningRoute(Player* bot) {
 
 bool GauntletWantsMount(Player* bot) {
         if (!bot || bot->isRealPlayer() || !GauntletCanRide(bot)) return false;
-        if (bot->IsInCombat()) return false;
         if (GauntletPreparingWithLeader(bot)) return true;
         Player* lead = GauntletTank(bot);
         if (GauntletRideOf(bot) != GauntletRide::Riding || (lead != bot && GauntletOnFoot(lead))) return false;
@@ -265,9 +260,9 @@ bool GauntletCampOpening(Player* bot) {
     }
 
 bool GauntletCampCombatReady(Player* bot, Player* lead) {
-        return bot == lead || (lead && GauntletOnFoot(lead) && !lead->IsMounted()
+        return bot == lead || (lead && GauntletOnFoot(lead)
             && (lead->isRealPlayer() || GauntletMemory(bot).rideArrived.count(lead->GetGUIDLow())));
-}
+    }
 
 bool GauntletTravelHeld(Player* bot) {
         auto const ride = GauntletRideOf(bot);
@@ -292,11 +287,6 @@ bool GauntletRideSlot(Player* bot, partypos::Slot& out) {
             progress.rallyReleased = true;
         }
         out.x = lead->GetPositionX(); out.y = lead->GetPositionY() + 2.0f; out.z = lead->GetPositionZ();
-        // While a bot carrier is on foot before camp, followers stay behind it
-        // instead of running ahead to the camp slots out of heal/assist range.
-        if (bot != lead && !lead->isRealPlayer() && GauntletOnFoot(lead)
-            && !progress.rideArrived.count(lead->GetGUIDLow()))
-            return partypos::TerrainOK(bot->GetMap(), out.z, out.x, out.y, out.z, false);
         if (bot == lead || CampRouteOpen(lead, progress))
         {
             if (bot->GetPositionY() <= 1379.0f
@@ -847,10 +837,12 @@ bool GauntletSlot(Player* bot, partypos::Slot& out) {
             {
                 logged = now ? now : 1;
                 Player* lead = GauntletTank(bot);
-                sLog.outError("[GAUNTLET-RIDE] bot=%u stage=%u lead=%u leadFoot=%u result=hold target=%.2f,%.2f,%.2f why=%s",
+                sLog.outError("[GAUNTLET-RIDE] bot=%u stage=%u lead=%u leadFoot=%u leadMounted=%u leadCombat=%u result=hold target=%.2f,%.2f,%.2f why=%s obstacleEntry=%u obstacle=%.2f,%.2f,%.2f distance=%.2f radius=%.2f",
                     bot->GetGUIDLow(), GauntletStage(bot), lead ? lead->GetGUIDLow() : 0,
-                    uint32(GauntletOnFoot(lead)), target.x, target.y, target.z,
-                    failure.reason ? failure.reason : "unknown");
+                    uint32(GauntletOnFoot(lead)), uint32(lead && lead->IsMounted()), uint32(lead && lead->IsInCombat()),
+                    target.x, target.y, target.z, failure.reason ? failure.reason : "unknown",
+                    failure.sourceEntry, failure.obstacle.x, failure.obstacle.y, failure.obstacle.z,
+                    failure.distance, failure.radius);
             }
             // Keep the follow slot while the leader is across an idle pack or the route is blocked.
             out.guid = bot->GetGUIDLow(); out.role = partypos::RoleOf(bot, bot);
