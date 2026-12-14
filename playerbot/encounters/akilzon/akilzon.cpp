@@ -177,7 +177,11 @@ GauntletProgress& GauntletMemory(Player* bot) {
 
 bool GauntletOnFoot(Player* lead) {
         if (!lead) return true;
-        if (lead->IsMounted()) return false;
+        // Native damage does not dismount server-driven players here. A bot
+        // tank that enters combat on a mount is already in its walking threat
+        // mode and must dismount instead of standing under attack. Real players
+        // keep the existing mounted state until they dismount themselves.
+        if (lead->IsMounted()) return !lead->isRealPlayer() && lead->IsInCombat();
         for (CurrentSpellTypes slot : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL,
                 CURRENT_MELEE_SPELL, CURRENT_AUTOREPEAT_SPELL})
         {
@@ -242,6 +246,7 @@ static bool GauntletOpeningRoute(Player* bot) {
 
 bool GauntletWantsMount(Player* bot) {
         if (!bot || bot->isRealPlayer() || !GauntletCanRide(bot)) return false;
+        if (bot->IsInCombat()) return false;
         if (GauntletPreparingWithLeader(bot)) return true;
         Player* lead = GauntletTank(bot);
         if (GauntletRideOf(bot) != GauntletRide::Riding || (lead != bot && GauntletOnFoot(lead))) return false;
@@ -287,6 +292,11 @@ bool GauntletRideSlot(Player* bot, partypos::Slot& out) {
             progress.rallyReleased = true;
         }
         out.x = lead->GetPositionX(); out.y = lead->GetPositionY() + 2.0f; out.z = lead->GetPositionZ();
+        // While a bot carrier is on foot before camp, followers stay behind it
+        // instead of running ahead to the camp slots out of heal/assist range.
+        if (bot != lead && !lead->isRealPlayer() && GauntletOnFoot(lead)
+            && !progress.rideArrived.count(lead->GetGUIDLow()))
+            return partypos::TerrainOK(bot->GetMap(), out.z, out.x, out.y, out.z, false);
         if (bot == lead || CampRouteOpen(lead, progress))
         {
             if (bot->GetPositionY() <= 1379.0f
@@ -745,12 +755,25 @@ bool GauntletRouteAllowed(Player* bot, partypos::Slot const& slot, std::vector<p
         // lanes may cross the route: they must encounter the receiving tank first.
         std::vector<pullback::Point> path;
         if (checkedPath) checkedPath->clear();
-        if (!pullback::MoveAllowed(bot, slot.x, slot.y, slot.z, &path, false, nullptr, failure) || path.empty()) return false;
+        if (failure) *failure = pullback::FailureDetails();
+        if (!pullback::MoveAllowed(bot, slot.x, slot.y, slot.z, &path, false, nullptr, failure) || path.empty())
+        {
+            if (failure && !failure->reason) failure->reason = "path";
+            return false;
+        }
         auto const& end = path.back();
         float const dx = end.x - slot.x, dy = end.y - slot.y, dz = end.z - slot.z;
         float const tolerance = botmove::MoveOptions{}.tolerance;
-        if (dx * dx + dy * dy + dz * dz > tolerance * tolerance) return false;
-        if (!GauntletPatrolClear(bot, path, GauntletOpeningRoute(bot))) return false;
+        if (dx * dx + dy * dy + dz * dz > tolerance * tolerance)
+        {
+            if (failure && !failure->reason) failure->reason = "endpoint";
+            return false;
+        }
+        if (!GauntletPatrolClear(bot, path, GauntletOpeningRoute(bot)))
+        {
+            if (failure && !failure->reason) failure->reason = "patrol";
+            return false;
+        }
         if (checkedPath) *checkedPath = std::move(path);
         return true;
     }
@@ -810,7 +833,25 @@ void GauntletGroundPoint(Player* bot, uint32 spellId, float& x, float& y, float&
 bool GauntletSlot(Player* bot, partypos::Slot& out) {
         if (GauntletRideOf(bot) == GauntletRide::Riding)
         {
-            if (GauntletRideSlot(bot, out) && GauntletRouteAllowed(bot, out)) return true;
+            partypos::Slot target{};
+            pullback::FailureDetails failure;
+            if (GauntletRideSlot(bot, target) && GauntletRouteAllowed(bot, target, nullptr, &failure))
+            {
+                out = target;
+                return true;
+            }
+            static thread_local std::map<uint32, uint32> lastLog;
+            uint32 const now = WorldTimer::getMSTime();
+            uint32& logged = lastLog[bot->GetGUIDLow()];
+            if (!logged || WorldTimer::getMSTimeDiff(logged, now) >= 5000)
+            {
+                logged = now ? now : 1;
+                Player* lead = GauntletTank(bot);
+                sLog.outError("[GAUNTLET-RIDE] bot=%u stage=%u lead=%u leadFoot=%u result=hold target=%.2f,%.2f,%.2f why=%s",
+                    bot->GetGUIDLow(), GauntletStage(bot), lead ? lead->GetGUIDLow() : 0,
+                    uint32(GauntletOnFoot(lead)), target.x, target.y, target.z,
+                    failure.reason ? failure.reason : "unknown");
+            }
             // Keep the follow slot while the leader is across an idle pack or the route is blocked.
             out.guid = bot->GetGUIDLow(); out.role = partypos::RoleOf(bot, bot);
             out.x = bot->GetPositionX(); out.y = bot->GetPositionY(); out.z = bot->GetPositionZ();

@@ -275,7 +275,8 @@ int main(){
  Expect(TickGauntletRide(&ai,&m,&p)&&moves==1&&!mounts&&!casts&&!m.insideFsm);
  Expect(m.positionSlotOwned&&m.positionSlotConsumed);
  Reset(m,p);p.combat=true;p.mounted=true;partyCombat=true;
- Expect(TickGauntletRide(&ai,&m,&p)&&moves==1&&!mounts&&!unmounts&&p.mounted);
+ Expect(TickGauntletRide(&ai,&m,&p)&&moves==1&&!mounts&&unmounts==1&&!p.mounted,
+     "a bot tank entering combat on its mount dismounts and keeps the route goal");
  Player lead;lead.guid=84;lead.mounted=true;
  Reset(m,p,&lead);p.tank=false;p.healer=true;p.mounted=true;akilzon::phase=GauntletRide::Riding;
  patientHp=40;p.combat=false;partyCombat=true;
@@ -328,9 +329,11 @@ int main(){
  Expect(mountAction.Execute()&&mounts==1&&!mountSpeedLimited,
      "the Eagle Road mount does not cap an individual rider to group speed");
  Reset(m,p);p.mounted=true;p.combat=true;
- Expect(TickGauntletTravel(&ai)&&suspended==1&&moves==1&&!unmounts&&p.mounted);
+ Expect(!TickGauntletTravel(&ai)&&!suspended&&moves==1&&unmounts==1&&!p.mounted&&instants==1,
+     "a mounted bot carrier in combat dismounts and hands control to the tank FSM");
  m={};p.mounted=false;
- Expect(!TickGauntletTravel(&ai)&&suspended==1&&moves==2&&!mounts&&instants==1);
+ Expect(!TickGauntletTravel(&ai)&&!suspended&&moves==2&&!mounts&&instants==2,
+     "the on-foot carrier keeps advancing while the tank FSM acts");
  Reset(m,p,&lead);p.tank=false;p.mounted=false;p.combat=true;partyCombat=true;
  Expect(TickGauntletTravel(&ai)&&suspended==1&&moves==1&&!healingTicks);
  SpellEntry buffEntry;buffEntry.positive=true;

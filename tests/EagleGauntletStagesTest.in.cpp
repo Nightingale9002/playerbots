@@ -773,6 +773,31 @@ static void RideLifecycle()
     w.collector.x+=5;
     Expect(GauntletRideOf(&w.collector)==GauntletRide::Arrived,"rescue excursion cannot restart mounting");
 
+    World onFoot;
+    auto& footProgress=GauntletMemory(&onFoot.collector);footProgress={};
+    onFoot.map.instance.phase=IN_PROGRESS;
+    onFoot.collector.x=225;onFoot.collector.y=1400;onFoot.collector.z=42;
+    onFoot.healer.x=225;onFoot.healer.y=1490;onFoot.healer.z=26;
+    onFoot.collector.mounted=true;
+    Expect(GauntletWantsMount(&onFoot.collector) && !GauntletOnFoot(&onFoot.collector),
+        "mounted bot carrier outside combat keeps riding");
+    onFoot.collector.combat=true;
+    Expect(GauntletOnFoot(&onFoot.collector) && !GauntletWantsMount(&onFoot.collector),
+        "mounted bot carrier entering combat switches to foot mode and dismounts");
+    footProgress.followersReleased=true;
+    partypos::Slot followed;
+    Expect(GauntletRideSlot(&onFoot.healer,followed)
+        && followed.x==onFoot.collector.x && followed.y==onFoot.collector.y+2.0f,
+        "followers stay with an on-foot bot carrier instead of running to camp");
+    Expect(onFoot.Slot(&onFoot.collector,219,1382,44.62169f),
+        "on-foot bot carrier keeps its own camp route goal");
+    onFoot.collector.combat=false;
+    Expect(!GauntletOnFoot(&onFoot.collector) && GauntletWantsMount(&onFoot.collector),
+        "leaving combat restores the mounted ride state");
+    Player realMounted;realMounted.botControlled=false;realMounted.mounted=true;realMounted.combat=true;
+    Expect(!GauntletOnFoot(&realMounted),
+        "a real mounted player is not treated as a walking bot carrier");
+
     World humanCarrier;
     auto& humanProgress=GauntletMemory(&humanCarrier.collector);humanProgress={};
     humanCarrier.map.instance.phase=IN_PROGRESS;
