@@ -798,18 +798,9 @@ static void RideLifecycle()
     GauntletCampConsecrated(&w.collector);
     Expect(!GauntletCampOpening(&w.collector),"successful native cast acknowledges opener once");
     w.healer.x=225;w.healer.y=1600;w.healer.z=42;
-    Expect(GauntletRideOf(&w.healer)==GauntletRide::Riding && GauntletTravelHeld(&w.healer)
-        && GauntletRideOf(&w.ranged)==GauntletRide::Riding && GauntletTravelHeld(&w.ranged),
-        "bot followers keep following until they reach the camp radius");
-    bool const healerWasMounted=w.healer.mounted;
-    w.healer.mounted=true;
-    Expect(GauntletWantsMount(&w.healer),"a mounted follower keeps its mount while still outside camp");
-    w.healer.mounted=healerWasMounted;
-    w.healer.x=CampX;w.healer.y=CampY;w.healer.z=CampZ;
-    w.ranged.x=CampX;w.ranged.y=CampY;w.ranged.z=CampZ;
     Expect(GauntletRideOf(&w.healer)==GauntletRide::Arrived && !GauntletTravelHeld(&w.healer)
         && GauntletRideOf(&w.ranged)==GauntletRide::Arrived && !GauntletTravelHeld(&w.ranged),
-        "bot followers release at the same camp radius after the lead is on foot");
+        "bot followers release uniformly when the lead is on foot at camp, not at their own points");
     p.campConsecrated=false;
     Expect(!GauntletTravelHeld(&w.healer),"camp Consecration does not hold other bots at the rally point");
     p.campConsecrated=true;
@@ -897,14 +888,8 @@ static void RideLifecycle()
         "tank reaching camp while mounted still keeps bot followers on the lead");
     tankArrival.collector.mounted=false;
     Expect(!GauntletTravelHeld(&tankArrival.collector) && !GauntletTravelHeld(&tankArrival.healer)
-        && GauntletRideOf(&tankArrival.healer)==GauntletRide::Arrived
-        && GauntletTravelHeld(&tankArrival.ranged)
-        && GauntletRideOf(&tankArrival.ranged)==GauntletRide::Riding,
-        "tank dismount releases only followers already at the camp radius");
-    tankArrival.ranged.x=CampX; tankArrival.ranged.y=CampY; tankArrival.ranged.z=CampZ;
-    Expect(GauntletRideOf(&tankArrival.ranged)==GauntletRide::Arrived
         && !GauntletTravelHeld(&tankArrival.ranged),
-        "a far follower releases when it reaches the same camp radius");
+        "tank dismount at camp releases every bot follower uniformly");
 
     w.map.instance.phase=NOT_STARTED;GauntletBeginFrame(&w.collector);
     Expect(GauntletRideOf(&w.collector)==GauntletRide::None&&!p.rallyReleased&&!p.followersReleased&&p.rideArrived.empty(),"evade clears ride generation");
