@@ -675,7 +675,7 @@ static void RideLifecycle()
     Expect(w.Slot(&w.collector,219,1382,44.62169f),"ride uses checked side corner instead of pull goal");
     Expect(!GauntletPermitsPull(&w.collector,&w.walkers[0]),"mounted carrier never requests an opening attack");
     Expect(GauntletDamageHeld(&w.collector,&w.walkers[0]),"tank damage cannot dismount carrier en route");
-    Expect(!GauntletWantsMount(&w.puller) && !GauntletWantsMount(&w.healer),"bear and backline head to camp on foot");
+    Expect(!GauntletWantsMount(&w.puller) && GauntletWantsMount(&w.healer),"bear walks while the backline rides with the lead");
     Expect(!GauntletPermitsApproach(&w.healer,&w.walkers[1]),"idle second pack blocks followers until the tank engages");
     Expect(!GauntletPermitsApproach(&w.healer,&w.walkers[2]),"idle third pack blocks followers");
     Expect(pullback::AdmittedEncounterApproach(&w.collector,&w.walkers[1]),"lead can body-pull both opening packs");
@@ -892,7 +892,7 @@ static void TankCombinations()
         for (Player* tank : {lead, second}) { tank->x = 225; tank->y = 1400; tank->z = 42; }
         Expect(GauntletTank(lead) == lead && GauntletPullTank(lead) == second, "tank priority follows class order");
         Expect(GauntletWantsMount(lead), "paladin or warrior lead may mount");
-        Expect(GauntletWantsMount(second) == (second->classId == CLASS_WARRIOR), "only a warrior second tank may mount for these pairs");
+        Expect(GauntletWantsMount(second) == (second->classId != CLASS_DRUID), "paladin and warrior second tanks may mount");
         Expect(w.Slot(lead,219,1382,44.62169f) && w.Slot(second,225,1402,42), "both tanks get their proper opening path");
         Expect(!GauntletPermitsApproach(second,&w.protectors[0]), "second tank may not body-pull the idle opening pack");
         w.ThirdDead();

@@ -45,6 +45,7 @@ struct GauntletProgress
     {
         bool released = false, finalReleased = false, firstPairsEngaged = false;
         bool campConsecrated = false, carrierReachedCamp = false;
+        uint32 carrierDeparted = 0, carrierMounting = 0;
         std::set<uint32> rideArrived;
         std::set<uint32> wallPassed, entered;
     };
@@ -54,6 +55,9 @@ struct GauntletProgress
     bool GauntletFinished(Player* bot);
     bool GauntletActive(Player* bot);
     Player* GauntletTank(Player* bot);
+    bool GauntletOnFoot(Player* lead);
+    void GauntletCarrierMounting(Player* lead);
+    void GauntletCarrierDeparted(Player* lead);
     std::set<Unit*> GauntletEnemies(Player* bot);
     Player* GauntletPullTank(Player* bot);
     bool GauntletSpawnDead(Player* bot, uint32 guid);
@@ -65,6 +69,7 @@ struct GauntletProgress
     enum class GauntletRide { None, Riding, Arrived };
     GauntletRide GauntletRideOf(Player* bot);
     bool GauntletWantsMount(Player* bot);
+    bool GauntletCampCombatReady(Player* bot, Player* lead);
     bool GauntletTravelHeld(Player* bot);
     bool GauntletRideSlot(Player* bot, partypos::Slot& out);
     bool GauntletCampOpening(Player* bot);
