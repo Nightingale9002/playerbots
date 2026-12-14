@@ -4194,6 +4194,8 @@ WorldPosition JumpAction::GetPossibleJumpStartForInRange(const WorldPosition& sr
     return WorldPosition();
 }
 
+namespace ai
+{
     bool JumpAction::JumpToPoint(const WorldPosition& dest, bool jumpBackward,
         std::function<bool(WorldPosition const&, std::vector<WorldPosition> const&)> const& admits)
     {
