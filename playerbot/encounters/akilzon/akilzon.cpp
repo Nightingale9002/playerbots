@@ -2,6 +2,7 @@
 // Migrated from playerbot/AkilzonTactics.h (file-architecture move only).
 #include "playerbot/encounters/akilzon/akilzon.h"
 #include "playerbot/BotMovement.h"
+#include "playerbot/WorldPosition.h"
 
 namespace ai::akilzon {
 bool GauntletRaidReady(Player*, float, float, float, float, bool tanks = true);
@@ -33,6 +34,18 @@ namespace {
             && member->IsInMap(bot) && !member->IsBeingTeleported() && PlayerbotAI::IsTank(member);
     }
 
+    bool GauntletSnapTargetToNavmesh(Player* bot, float& x, float& y, float& z)
+    {
+        if (!bot || !bot->IsInWorld()) return false;
+        // TerrainOK only grounds against ADT height. Project the fixed road
+        // seats to the native navmesh so PathFinder can actually finish on them.
+        WorldPosition target(bot->GetMapId(), x, y, z);
+        if (!target.ClosestCorrectPoint(5.0f, 5.0f, bot->GetInstanceId()))
+            return false;
+        x = target.getX(); y = target.getY(); z = target.getZ();
+        return true;
+    }
+
     bool HumanProtectionPaladin(Player* tank)
     {
         return tank && tank->getClass() == CLASS_PALADIN && tank->isRealPlayer();
@@ -58,7 +71,9 @@ namespace {
         out.x = (late ? LateRaidX : RaidX) + RaidSlotRadius * std::cos(angle);
         out.y = (late ? LateRaidY : RaidY) + RaidSlotRadius * std::sin(angle);
         out.z = RaidZ;
-        return partypos::TerrainOK(bot->GetMap(), out.z, out.x, out.y, out.z, false);
+        if (!partypos::TerrainOK(bot->GetMap(), out.z, out.x, out.y, out.z, false)) return false;
+        (void)GauntletSnapTargetToNavmesh(bot, out.x, out.y, out.z);
+        return true;
     }
 
     struct GauntletFinalTanks { Player* tempest; Player* fourth; };
@@ -297,7 +312,9 @@ bool GauntletRideSlot(Player* bot, partypos::Slot& out) {
                 return GauntletBacklinePoint(bot, false, out);
             out.x = corner ? WallX : CampX; out.y = corner ? WallY : CampY; out.z = corner ? WallZ : CampZ;
         }
-        return partypos::TerrainOK(bot->GetMap(), out.z, out.x, out.y, out.z, false);
+        if (!partypos::TerrainOK(bot->GetMap(), out.z, out.x, out.y, out.z, false)) return false;
+        (void)GauntletSnapTargetToNavmesh(bot, out.x, out.y, out.z);
+        return true;
     }
 
 uint32 ComputeGauntletStage(Player* bot) {

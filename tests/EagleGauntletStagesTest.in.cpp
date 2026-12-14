@@ -405,6 +405,29 @@ bool Map::IsInLineOfSight(float x1,float y1,float z1,float x2,float y2,float z2,
     return (ignoreM2Model ? nativeLineOfSight : legacyLineOfSight)
         && partypos::lineOfSight && (!partypos::losAt || partypos::losAt(x1,y1,z1));
 }
+bool gauntletNavmeshSnap = false;
+bool gauntletNavmeshSnapOk = true;
+float gauntletNavmeshSnapX = 0, gauntletNavmeshSnapY = 0, gauntletNavmeshSnapZ = 0;
+struct WorldPosition
+{
+    uint32 mapId; float x, y, z;
+    WorldPosition(uint32 id, float px, float py, float pz)
+        : mapId(id), x(px), y(py), z(pz) {}
+    bool ClosestCorrectPoint(float, float, uint32)
+    {
+        if (!gauntletNavmeshSnapOk) return false;
+        if (gauntletNavmeshSnap)
+        {
+            x = gauntletNavmeshSnapX;
+            y = gauntletNavmeshSnapY;
+            z = gauntletNavmeshSnapZ;
+        }
+        return true;
+    }
+    float getX() const { return x; }
+    float getY() const { return y; }
+    float getZ() const { return z; }
+};
 namespace akilzon
 {
     bool GauntletSpawnDead(Player*,uint32);
@@ -722,6 +745,15 @@ static void RideLifecycle()
     Expect(w.Slot(&w.collector,219,1382,44.62169f),"carrier route is independent of lagging riders");
     partypos::Slot rideSlot;
     Expect(GauntletRideSlot(&w.collector,rideSlot),"mounted carrier has a route goal");
+    gauntletNavmeshSnap = true;
+    gauntletNavmeshSnapX = 218.75f; gauntletNavmeshSnapY = 1381.5f; gauntletNavmeshSnapZ = 44.8f;
+    partypos::Slot snapped;
+    Expect(GauntletRideSlot(&w.collector, snapped)
+        && std::abs(snapped.x - 218.75f) < 0.001f
+        && std::abs(snapped.y - 1381.5f) < 0.001f
+        && std::abs(snapped.z - 44.8f) < 0.001f,
+        "ride target is projected onto the native navmesh point");
+    gauntletNavmeshSnap = false;
     Expect(w.Slot(&w.puller,225,1402,42) && w.Slot(&w.healer,225,1402,42),"bear and backline follow behind the lead");
     partypos::terrainSafe = false;
     Expect(GauntletSlot(&w.puller, rideSlot) && rideSlot.y == w.puller.y,
