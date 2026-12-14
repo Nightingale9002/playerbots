@@ -19606,9 +19606,29 @@ namespace ai
                     //   于是"真的要死"那一刻总是先用一次 GCD 补盾、圣疗永远轮不到 ——
                     //   实测第 1 轮主坦 15% 血被两只怪打死（deaths=1），日志里 `lay on hands`
                     //   一次都没被问过。现在低于圣疗血线时先考虑圣疗，再补盾。
+                    bool healerNear = false;
+                    if (Group* group = bot->GetGroup())
+                        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                            if (Player* member = ref->getSource())
+                                if (member != bot && member->IsAlive() && member->IsInMap(bot)
+                                    && PlayerbotAI::IsHeal(member)
+                                    && bot->GetDistance(member) <= 40.0f)
+                                { healerNear = true; break; }
                     if (PalCastSelfRaw(ai, m, s, "divine protection")) { ++m->tankSurvivals; acted = true; }
                     else if (bot->GetHealthPercent() < float(TP(m, "loh_save_hp", 25.0)) && TP(m, "tank_loh", 1.0) >= 1.0
                         && PalCastSelfRaw(ai, m, s, "lay on hands"))
+                    {
+                        ++m->tankSurvivals;
+                        acted = true;
+                    }
+                    // Eagle Road opening: this tank has no Lay on Hands or
+                    // Divine Protection trained, and the 60% follow group can
+                    // be several seconds behind a 100% mount. Bridge that gap
+                    // with the learned Divine Shield only when no healer is
+                    // within 40 yards; normal tank recovery resumes after it.
+                    else if (!healerNear && bot->GetHealthPercent() < 25.0f
+                        && ai::akilzon::GauntletActive(bot) && ai::akilzon::GauntletStage(bot) == 1
+                        && PalCastSelfRaw(ai, m, s, "divine shield"))
                     {
                         ++m->tankSurvivals;
                         acted = true;
