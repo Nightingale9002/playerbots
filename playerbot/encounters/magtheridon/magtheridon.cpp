@@ -276,10 +276,13 @@ namespace ai::magtheridon
                 if (duty.ranged && (entry.abilities & encountergroup::ReadyMisdirection))
                     hunters.push_back(duty.guid);
             }
-            if (tanks.size() != 3 || healers.size() < 3 || ranged.size() < 6 || hunters.size() < 2)
+            // BindRaid locks three tanks (main tank first). Any further
+            // tank-specialized members keep Duty::tank == -1 and fight as
+            // ordinary melee, so a roster with extra tanks still binds.
+            if (tanks.size() < 3 || healers.size() < 3 || ranged.size() < 6 || hunters.size() < 2)
                 return false;
             std::sort(raid.duties.begin(), raid.duties.end(), [](Duty const& a, Duty const& b) { return a.guid < b.guid; });
-            std::copy(tanks.begin(), tanks.end(), raid.tanks.begin());
+            std::copy(tanks.begin(), tanks.begin() + raid.tanks.size(), raid.tanks.begin());
             for (unsigned i = 0; i < raid.tanks.size(); ++i)
             {
                 Role(raid, tanks[i])->tank = int(i);
@@ -856,7 +859,7 @@ namespace ai::magtheridon
         if (!BindActors(leader, next) || !BindRaid(leader, next, roster))
         {
             *Store().Get(Key(leader), WorldTimer::tickTime()) = {};
-            Announce(leader, "马瑟里顿分工未锁定。请确认全员已进副本，三坦、至少三名治疗、六名远程和两名会误导的猎人。");
+            Announce(leader, "马瑟里顿分工未锁定。请确认全员已进副本，至少三坦、至少三名治疗、六名远程和两名会误导的猎人。");
             return;
         }
         auto name = [&](uint32 guid) { return std::string(Member(leader, guid)->GetName()); };
