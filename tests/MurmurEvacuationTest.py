@@ -101,7 +101,7 @@ namespace aurahazard {struct Rule {uint32 boss=18708,aura=33711;float radius=20,
  bool Active(Player* p,Rule* rule=nullptr){if(rule)*rule=Rule{};return p&&p->alive&&p->marked;}
  bool PartyActive(Player* p){for(auto* r=p->group?p->group->GetFirstMember():nullptr;r;r=r->next())if(Active(r->getSource()))return true;return false;}}
 namespace hazard {
- enum class HazardKind {PlayerAura,GroundAoe,CastAoe,IdleMobCircle};
+ enum class HazardKind {PlayerAura,GroundAoe,CastAoe,IdleMobCircle,FrontCone};
  struct Hazard {HazardKind kind=HazardKind::PlayerAura;uint32 spell=33711;};
  constexpr uint8 HAZARD_KIND_ALL=255;uint8 KindBit(HazardKind kind){return 1u<<unsigned(kind);}
  std::list<Hazard> current;

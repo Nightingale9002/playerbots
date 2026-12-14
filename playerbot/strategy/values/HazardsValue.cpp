@@ -1239,6 +1239,12 @@ namespace ai::botmove
         if(nightbane::SoaksCharredEarth(bot))
             result.erase(std::remove_if(result.begin(),result.end(),[](hazard::Hazard const& zone)
                 {return zone.kind==hazard::HazardKind::GroundAoe && zone.spell==30129;}),result.end());
+        // A front cone is a facing/positioning constraint, not a route
+        // obstacle: crossing or briefly entering it while moving must not
+        // reject the whole route. Keep it in the live hazard snapshot for
+        // MeleeFrontUnsafe, but never let it constrain a route endpoint.
+        result.erase(std::remove_if(result.begin(),result.end(),[](hazard::Hazard const& zone)
+            {return zone.kind==hazard::HazardKind::FrontCone;}),result.end());
         return result;
     }
     bool PlanGroundRoute(Unit& unit,Movement::MoveSplineInitArgs& args)
