@@ -1092,11 +1092,11 @@ static void OpeningPatrolRoute()
         std::vector<pullback::Point> checked;
         Expect(pullback::MoveAllowed(&w.collector, slot.x, slot.y, slot.z, &checked),
             "the add flag already clears generic idle avoidance on the opening route");
-        Expect(!GauntletRouteAllowed(&w.collector, slot, &checked) && checked.empty(),
-            "marked reinforcement blocks the opening carrier at the patrol check");
+        Expect(GauntletRouteAllowed(&w.collector, slot, &checked) && !checked.empty(),
+            "marked reinforcement cannot stall the opening carrier at the patrol check");
         partypos::Slot planned;
-        Expect(GauntletSlot(&w.collector, planned) && planned.y == w.collector.y,
-            "route planning holds the carrier instead of entering the add range");
+        Expect(GauntletSlot(&w.collector, planned) && planned.y == slot.y,
+            "route planning keeps the wall corner instead of falling back to the carrier's position");
         Expect(!GauntletRouteAllowed(&w.puller, slot), "the following tank still checks the idle patrol window");
         Expect(!GauntletPermitsPull(&w.collector, &idle), "route admission does not allow an attack on an idle patrol");
 

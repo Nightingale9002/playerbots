@@ -513,24 +513,24 @@ static bool GauntletPatrolIntersectsRoute(Player* bot, Unit* unit, std::vector<p
 
 bool GauntletPatrolClear(Player* bot, std::vector<pullback::Point> const& path, bool openingCarrierRoute) {
         auto& frame = gauntletFrame;
-        (void)openingCarrierRoute;
         if (!frame.patrolLoaded)
         {
             frame.patrols = partypos::ScanHostiles(bot, 100.0f);
             frame.patrolLoaded = true;
         }
+        std::vector<Unit*> blockers;
         for (Unit* unit : frame.patrols)
         {
             if (!unit || !unit->IsAlive() || !unit->IsInWorld() || !unit->IsInMap(bot)
                 || unit->IsInCombat() || partypos::EngagedByParty(bot, unit)
                 || (unit->GetEntry() != GauntletEagle && unit->GetEntry() != GauntletWarrior)) continue;
             if (!GauntletPatrolIntersectsRoute(bot, unit, path)) continue;
-            // Do not pull Tempest Warriors/Eagles while the first two waves
-            // are being handled. The old opening-carrier add exemption let
-            // the lead walk through their idle aggro range.
-            return false;
+            if (!openingCarrierRoute) return false;
+            blockers.push_back(unit);
         }
-        return true;
+        // Admission can refresh the frame's patrol list while checking the stage.
+        return std::all_of(blockers.begin(), blockers.end(), [bot](Unit* unit)
+        { return pullback::AdmittedEncounterApproach(bot, unit); });
     }
 
 Creature* GauntletFocusedWalker(Player* bot) {
