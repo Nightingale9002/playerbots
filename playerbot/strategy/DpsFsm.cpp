@@ -19439,7 +19439,11 @@ namespace ai
             for (Unit* enemy : adds)
                 if (PalBeginBossRecovery(ai, m, s, enemy)) return TickResult::Acted;
         // Stay in place for emergency group recovery before considering a charge or chase.
-        if (kind == TankKind::PaladinProt && !survivalNeeded
+        // A prot paladin's impossible-to-heal gap in the Eagle Road opening
+        // needs its own emergency Lay on Hands when it is already critically
+        // low; otherwise the generic "do not use while survival is needed"
+        // guard skips the only instant save until the healers arrive.
+        if (kind == TankKind::PaladinProt && (!survivalNeeded || veryLow)
             && TP(m, "tank_loh", 1.0) >= 1.0 && PalLoHSave(ai, m, s))
         {
             ++m->tankSurvivals;
