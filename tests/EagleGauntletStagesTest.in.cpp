@@ -797,15 +797,10 @@ static void RideLifecycle()
     Expect(!GauntletTravelHeld(&w.collector),"arrival releases this bot without waiting for the roster");
     GauntletCampConsecrated(&w.collector);
     Expect(!GauntletCampOpening(&w.collector),"successful native cast acknowledges opener once");
-    w.healer.x=CampX;w.healer.y=CampY;w.healer.z=CampZ;
-    Expect(GauntletTravelHeld(&w.healer) && GauntletRideSlot(&w.healer,rideSlot),
-        "the healer continues from the gathering area to its side slot");
-    Expect(rideSlot.y < CampY && rideSlot.z == RaidZ,"the healer heads directly to the existing backline");
-    w.healer.x=rideSlot.x;w.healer.y=rideSlot.y;w.healer.z=rideSlot.z;
-    Expect(GauntletRideOf(&w.healer)==GauntletRide::Arrived && !GauntletTravelHeld(&w.healer),
-        "healer unlocks at its own side slot after the tank arrives");
-    Expect(GauntletTravelHeld(&w.ranged),
-        "an arrived healer unlocks while a slower ranged bot is still travelling");
+    w.healer.x=225;w.healer.y=1600;w.healer.z=42;
+    Expect(GauntletRideOf(&w.healer)==GauntletRide::Arrived && !GauntletTravelHeld(&w.healer)
+        && GauntletRideOf(&w.ranged)==GauntletRide::Arrived && !GauntletTravelHeld(&w.ranged),
+        "bot followers release uniformly when the lead is on foot at camp, not at their own points");
     p.campConsecrated=false;
     Expect(!GauntletTravelHeld(&w.healer),"camp Consecration does not hold other bots at the rally point");
     p.campConsecrated=true;
@@ -883,17 +878,18 @@ static void RideLifecycle()
     tankArrival.healer.x=side.x; tankArrival.healer.y=side.y; tankArrival.healer.z=side.z;
     tankArrival.collector.mounted=true;
     GauntletBeginFrame(&tankArrival.collector);
-    Expect(GauntletRideOf(&tankArrival.healer)==GauntletRide::Arrived
+    Expect(GauntletRideOf(&tankArrival.healer)==GauntletRide::Riding
         && GauntletTravelHeld(&tankArrival.healer),
-        "a follower at its own point waits while the lead tank is still approaching");
+        "a bot follower waits on the lead tank, not on its own point");
     tankArrival.collector.x=CampX; tankArrival.collector.y=CampY; tankArrival.collector.z=CampZ;
     Expect(GauntletRideOf(&tankArrival.collector)==GauntletRide::Arrived
-        && GauntletTravelHeld(&tankArrival.collector) && GauntletTravelHeld(&tankArrival.healer),
-        "tank reaching camp while mounted does not release combat");
+        && GauntletTravelHeld(&tankArrival.collector) && GauntletTravelHeld(&tankArrival.healer)
+        && GauntletRideOf(&tankArrival.ranged)==GauntletRide::Riding,
+        "tank reaching camp while mounted still keeps bot followers on the lead");
     tankArrival.collector.mounted=false;
     Expect(!GauntletTravelHeld(&tankArrival.collector) && !GauntletTravelHeld(&tankArrival.healer)
-        && GauntletTravelHeld(&tankArrival.ranged),
-        "tank dismount at camp releases only members already at their own points");
+        && !GauntletTravelHeld(&tankArrival.ranged),
+        "tank dismount at camp releases every bot follower uniformly");
 
     w.map.instance.phase=NOT_STARTED;GauntletBeginFrame(&w.collector);
     Expect(GauntletRideOf(&w.collector)==GauntletRide::None&&!p.rallyReleased&&!p.followersReleased&&p.rideArrived.empty(),"evade clears ride generation");

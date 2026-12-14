@@ -246,6 +246,20 @@ GauntletRide GauntletRideOf(Player* bot) {
         uint32 const stage = GauntletStage(bot);
         if (stage != 1 && stage != 3) return GauntletRide::None;
         if (progress.rideArrived.count(bot->GetGUIDLow())) return GauntletRide::Arrived;
+        Player* lead = GauntletTank(bot);
+        // Bot followers stay in the same native-follow group until the bot
+        // leader has actually reached camp and is on foot. They do not own a
+        // separate wall/camp/backline arrival; that was the source of the
+        // endpoint and front-cone holds.
+        if (lead && lead != bot && !lead->isRealPlayer() && !bot->isRealPlayer())
+        {
+            if (GauntletOnFoot(lead) && progress.rideArrived.count(lead->GetGUIDLow()))
+            {
+                progress.rideArrived.insert(bot->GetGUIDLow());
+                return GauntletRide::Arrived;
+            }
+            return GauntletRide::Riding;
+        }
         float const tolerance = botmove::MoveOptions{}.tolerance;
         partypos::Slot destination;
         destination.x = CampX; destination.y = CampY; destination.z = CampZ;

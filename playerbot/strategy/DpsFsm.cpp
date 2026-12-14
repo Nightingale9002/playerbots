@@ -26603,13 +26603,20 @@ namespace ai
         auto const ride = akilzon::GauntletRideOf(bot);
         if (ride == akilzon::GauntletRide::None) return false;
         Player* lead = akilzon::GauntletTank(bot);
+        bool const simpleFollow = bot != lead && lead && !lead->isRealPlayer() && !bot->isRealPlayer();
         bool const previous = m->insideFsm;
         m->insideFsm = true;
         struct Restore { BotMem* m; bool previous; ~Restore() { m->insideFsm = previous; } } restore{m, previous};
-        if (!partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY())
-            || partypos::CastCoverActive(bot) || aurahazard::Active(bot) || partypos::TrackedConeEnemy(bot)) return false;
+        if (!simpleFollow && (!partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY())
+            || partypos::CastCoverActive(bot) || aurahazard::Active(bot) || partypos::TrackedConeEnemy(bot))) return false;
         if (ride == akilzon::GauntletRide::Arrived)
         {
+            if (simpleFollow)
+            {
+                auto* context = ai->GetAiObjectContext();
+                context->GetValue<GuidPosition>("manual follow target")->Set(GuidPosition());
+                context->GetValue<ObjectGuid>("follow target")->Reset();
+            }
             if (!akilzon::GauntletCampCombatReady(bot, lead)) return true;
             if (bot->IsMounted()) ai->Unmount();
             if (!akilzon::GauntletCampOpening(bot)) return false;
@@ -26641,6 +26648,17 @@ namespace ai
                     akilzon::GauntletMountResolved(bot);
                 if (requested) return true;
             }
+        }
+        if (simpleFollow)
+        {
+            // Non-lead members have one movement rule until the lead is at
+            // camp on foot: native follow. No per-bot wall/camp/backline
+            // route, endpoint check or hazard detour can hold them behind.
+            auto* context = ai->GetAiObjectContext();
+            context->GetValue<GuidPosition>("manual follow target")->Set(GuidPosition(lead));
+            context->GetValue<ObjectGuid>("follow target")->Reset();
+            (void)ai->DoSpecificAction("follow", Event("eagle road follow"), true);
+            return true;
         }
         if (!m->positionSlotAttempted)
         {
@@ -26863,9 +26881,16 @@ namespace ai
         Player* lead = akilzon::GauntletTank(bot);
         bool const leadOnFoot = akilzon::GauntletOnFoot(lead);
         bool const arrived = akilzon::GauntletRideOf(bot) == akilzon::GauntletRide::Arrived;
+        bool const simpleFollow = bot != lead && lead && !lead->isRealPlayer() && !bot->isRealPlayer();
         if (arrived)
         {
             if (!akilzon::GauntletCampCombatReady(bot, lead)) return true;
+            if (simpleFollow)
+            {
+                auto* context = ai->GetAiObjectContext();
+                context->GetValue<GuidPosition>("manual follow target")->Set(GuidPosition());
+                context->GetValue<ObjectGuid>("follow target")->Reset();
+            }
             if (bot->IsMounted())
                 ai->Unmount();
             return false;
@@ -26898,7 +26923,7 @@ namespace ai
         }
         bool const unsafe = !partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY())
             || partypos::CastCoverActive(bot) || aurahazard::Active(bot) || partypos::TrackedConeEnemy(bot);
-        if (unsafe)
+        if (unsafe && !simpleFollow)
         {
             (void)TickUrgentPosition(ai);
             return true;

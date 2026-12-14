@@ -78,6 +78,7 @@ fixture = r'''
 #include <set>
 #include <string>
 #include <vector>
+#include <cstring>
 using uint32=unsigned;
 constexpr unsigned CLASS_WARRIOR=1,CLASS_PALADIN=2,CLASS_DRUID=11;
 constexpr unsigned MAX_EFFECT_INDEX=3,SPELL_AURA_MOUNTED=78;
@@ -121,6 +122,12 @@ struct Player:Unit {
  float GetPositionX(){return 0;}float GetPositionY(){return 0;}
  bool IsWithinDistInMap(Unit*,float){return true;}
 };
+struct ObjectGuid {};
+struct GuidPosition { GuidPosition()=default; explicit GuidPosition(Player*){} };
+template<class T> struct StubValue { void Set(T){} void Reset(){} };
+struct StubContext {
+ template<class T> StubValue<T>* GetValue(char const*){ static StubValue<T> value; return &value; }
+};
 enum class Spec {Unknown,Heal};
 struct BotMem {
  bool insideFsm=false,positionSlotAttempted=false,positionSlotOwned=false,positionSlotConsumed=false,castThisTick=false;
@@ -140,6 +147,8 @@ std::vector<std::string> trace;
 struct PlayerbotAI {
  Player* bot; explicit PlayerbotAI(Player* p):bot(p){}
  Player* GetBot(){return bot;}void ResetAIInternalUpdateDelay(){}
+ StubContext context;
+ StubContext* GetAiObjectContext(){return &context;}
  static bool IsTank(Player* p){return p->tank;}
  static bool IsHeal(Player* p){return p->healer;}
  static bool IsHealSpell(SpellEntry const* entry){return entry->heal;}
@@ -147,7 +156,11 @@ struct PlayerbotAI {
  bool HasAura(char const*,Unit*){return false;}
  bool CanCastSpell(uint32,Unit*,unsigned,bool){return castable;}
  void Unmount(){++unmounts;bot->mounted=false;trace.push_back("unmount");}
- bool DoSpecificAction(char const*,Event,bool){++mounts;bot->casting=mountAvailable;return mountAvailable;}
+ bool DoSpecificAction(char const* name,Event,bool)
+ {
+  if (std::strcmp(name,"follow")==0) return true;
+  ++mounts;bot->casting=mountAvailable;return mountAvailable;
+ }
 };
 namespace akilzon {
  enum class GauntletRide {None,Riding,Arrived};
@@ -293,10 +306,14 @@ int main(){
  Expect(!p.mounted&&unmounts==1&&otherActions==1,
    "tank arrival releases the follower in the same update without waiting for the roster");
  lead.mounted=true;
- Reset(m,p,&lead);p.mounted=true;p.healer=true;akilzon::phase=GauntletRide::Riding;
- Expect(!akilzon::GauntletOnFoot(&lead));lead.mounted=false;
+ Reset(m,p,&lead);p.mounted=true;p.healer=true;akilzon::phase=GauntletRide::Arrived;
+ Expect(!akilzon::GauntletOnFoot(&lead));
+ Expect(TickGauntletTravel(&ai)&&p.mounted&&!unmounts&&!otherActions,
+     "an arrived follower stays held while the lead tank is still mounted");
+ lead.mounted=false;
  akilzon::progress.rideArrived.insert(lead.guid);
- Expect(TickGauntletTravel(&ai)&&!p.mounted&&unmounts==1&&moves==1&&healingTicks==1&&!casts&&!instants,
+ Expect(!TickGauntletTravel(&ai)&&!p.mounted&&unmounts==1&&!moves&&!otherActions
+     &&!casts&&!instants,
      "a follower dismounts only after the lead tank starts the on-foot mode");
  Reset(m,p);p.tank=true;p.healer=false;p.mounted=false;p.combat=false;
  mountAvailable=false;akilzon::phase=GauntletRide::Riding;
