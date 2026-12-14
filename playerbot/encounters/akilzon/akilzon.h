@@ -72,6 +72,7 @@ struct GauntletProgress
     void GauntletMountResolved(Player* bot);
     bool GauntletCampCombatReady(Player* bot, Player* lead);
     bool GauntletTravelHeld(Player* bot);
+    bool GauntletMountedFollowerBehind(Player* lead);
     bool GauntletRideSlot(Player* bot, partypos::Slot& out);
     bool GauntletCampOpening(Player* bot);
     void GauntletCampConsecrated(Player* bot);

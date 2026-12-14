@@ -894,6 +894,14 @@ static void RideLifecycle()
     w.map.instance.phase=NOT_STARTED;GauntletBeginFrame(&w.collector);
     Expect(GauntletRideOf(&w.collector)==GauntletRide::None&&!p.rallyReleased&&!p.followersReleased&&p.rideArrived.empty(),"evade clears ride generation");
     Expect(!GauntletTravelHeld(&w.collector),"inactive event releases ordinary actions");
+    w.collector.x=CampX;w.collector.y=CampY;w.collector.z=CampZ;
+    w.puller.mounted=w.ranged.mounted=false;
+    w.healer.mounted=true;w.healer.x=CampX+20;w.healer.y=CampY;w.healer.z=CampZ;
+    Expect(GauntletMountedFollowerBehind(&w.collector),"mounted straggler holds the lead");
+    w.healer.x=CampX+1;
+    Expect(!GauntletMountedFollowerBehind(&w.collector),"mounted follower within the pace band does not hold");
+    w.healer.mounted=false;w.healer.x=CampX+20;
+    Expect(!GauntletMountedFollowerBehind(&w.collector),"unmounted follower does not set the mounted pace");
 }
 static void CampAndDuties()
 {

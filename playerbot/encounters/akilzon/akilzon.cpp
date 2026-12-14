@@ -312,6 +312,24 @@ bool GauntletTravelHeld(Player* bot) {
                 || !GauntletCampCombatReady(bot, GauntletTank(bot))));
     }
 
+bool GauntletMountedFollowerBehind(Player* lead) {
+        if (!lead || !lead->GetGroup()) return false;
+        // Only mounted followers set the pace. A ground-only bear cannot close
+        // the mounted pace and must not hold the mounted group indefinitely.
+        constexpr float MaxFollowDistance = 12.0f;
+        for (GroupReference* ref = lead->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (!member || member == lead || member->IsGameMaster() || !member->IsInWorld()
+                || !member->IsAlive() || !member->IsInMap(lead) || !member->IsMounted())
+                continue;
+            if (member->GetDistance(lead->GetPositionX(), lead->GetPositionY(), lead->GetPositionZ(),
+                    DIST_CALC_NONE) > MaxFollowDistance * MaxFollowDistance)
+                return true;
+        }
+        return false;
+    }
+
 void GauntletCampConsecrated(Player* bot) {
         if (GauntletCampOpening(bot)) GauntletMemory(bot).campConsecrated = true;
     }
