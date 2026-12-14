@@ -253,7 +253,9 @@ GauntletRide GauntletRideOf(Player* bot) {
         // endpoint and front-cone holds.
         if (lead && lead != bot && !lead->isRealPlayer() && !bot->isRealPlayer())
         {
-            if (GauntletOnFoot(lead) && progress.rideArrived.count(lead->GetGUIDLow()))
+            if (GauntletOnFoot(lead) && progress.rideArrived.count(lead->GetGUIDLow())
+                && bot->GetDistance(CampX, CampY, CampZ, DIST_CALC_NONE)
+                    <= CampReadyRange * CampReadyRange)
             {
                 progress.rideArrived.insert(bot->GetGUIDLow());
                 return GauntletRide::Arrived;
@@ -285,7 +287,9 @@ bool GauntletWantsMount(Player* bot) {
         if (!bot || bot->isRealPlayer() || !GauntletCanRide(bot)) return false;
         if (GauntletPreparingWithLeader(bot)) return true;
         Player* lead = GauntletTank(bot);
-        if (GauntletRideOf(bot) != GauntletRide::Riding || (lead != bot && GauntletOnFoot(lead))) return false;
+        bool const simpleFollower = bot != lead && lead && !lead->isRealPlayer() && !bot->isRealPlayer();
+        if (GauntletRideOf(bot) != GauntletRide::Riding
+            || (!simpleFollower && lead != bot && GauntletOnFoot(lead))) return false;
         auto& progress = GauntletMemory(bot);
         if (bot->IsMounted())
         {
