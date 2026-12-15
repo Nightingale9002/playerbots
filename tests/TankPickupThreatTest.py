@@ -64,7 +64,7 @@ struct PlayerbotAI {bool issued=false;Context context;
 template<class T>void AiSetValue(Context* c,char const* key,T value){c->values[key]=value;}
 namespace WorldTimer {unsigned getMSTime(){return 10000;}}
 unsigned published=0;void PublishGroupFocus(Map*,Unit* unit,unsigned){published=unit->guid;}
-namespace tanksplit {bool PullOwner(Player*,Unit*){return false;}struct Decision{bool take=true;};Decision Decide(Player*,Unit*){return {};}}
+namespace tanksplit {bool AllowsPullAttack(Player*,Unit*){return true;}}
 namespace encountergroup {bool allowed=true;bool AllowsTarget(Player*,Unit*){return allowed;}}
 namespace ai::kargath {bool AllowsTarget(Player*,Unit*){return true;}bool DeferRearPickup(Player*,Unit*){return false;}}
 enum class Spec {Unknown,Known};enum class TankKind {Bear,WarriorProt,PaladinProt};

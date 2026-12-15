@@ -24,6 +24,7 @@ struct ObjectGuid {
 };
 struct Player;struct Unit;struct PlayerbotAI;
 using Creature=Unit;
+constexpr unsigned TYPEID_UNIT=3;
 struct Point {float x=0,y=0,z=0;};
 struct Group {
     struct Slot {ObjectGuid guid;};
@@ -53,12 +54,13 @@ struct Motion {unsigned stops=0;void StopOwnedBotMovement(MovementOwner){++stops
 struct ThreatManager {std::map<Unit*,float> values;float getThreat(Unit* u){return values[u];}};
 struct HostileRefs {Unit* receiver=nullptr;Unit* GetThreatRedirectionTarget(){return receiver;}};
 struct Unit {
-    unsigned guid=0,entry=19044;Map* map=nullptr;bool alive=true,reach=true,combat=false;Unit* victim=nullptr;
+    unsigned guid=0,entry=19044;Map* map=nullptr;bool alive=true,reach=true,combat=false,worldBoss=true;Unit* victim=nullptr;
     Player* controller=nullptr;ThreatManager threat;float x=0,y=0;bool moving=false;struct Spline {bool finalized=true;bool Finalized(){return finalized;}}spline;Spline* movespline=&spline;
     float GetPositionX()const{return x;}float GetPositionY(){return y;}float GetPositionZ(){return 0;}bool IsMoving(){return moving;}
     virtual ~Unit()=default;
     unsigned GetGUIDLow(){return guid;}ObjectGuid GetObjectGuid(){return guid;}unsigned GetEntry(){return entry;}
     bool IsAlive(){return alive;}bool IsInCombat()const{return combat;}bool IsInMap(Unit* u){return map==u->map;}
+    unsigned GetTypeId()const{return 3;}bool IsWorldBoss()const{return worldBoss;}
     Unit* GetVictim(){return victim;}bool CanReachWithMeleeAttack(Unit* u){return u->reach;}
     ThreatManager& getThreatManager(){return threat;}
     Player const* GetControllingPlayer(){return controller;}
@@ -101,12 +103,21 @@ bool DriveBossToPoint(PlayerbotAI*,Player* p,FixedBossPoint const& point,Movemen
 }
 struct WorldTimer {static unsigned getMSTime(){return 1;}};
 struct Logger {template<class... T>void outString(char const*,T...){}}sLog;
-struct PossibleAttackTargetsValue {static bool AllowsDamageTarget(Unit*,Player*){return true;}};
+struct PossibleAttackTargetsValue {
+    static bool AllowsDamageTarget(Unit*,Player*,bool=false){return true;}
+    static bool ProtectStar(Unit*,Player*){return false;}
+    static bool ProtectBreakableCC(Unit*,Player*){return false;}
+};
 namespace ai {
 struct PullStrategy {
+    enum class OpeningMode {Push,Ranged};
     static PullStrategy* Get(PlayerbotAI*){return nullptr;}
     Unit* GetTarget(){return nullptr;}
     bool HasPendingManualPull(){return false;}
+    bool HasAcceptedPlayerPull(){return false;}
+    OpeningMode GetOpeningMode(){return OpeningMode::Push;}
+    bool IsPullPendingToStart(){return false;}
+    bool UsesMeleeFallback(Unit*){return false;}
 };
 namespace pullback {bool HoldDps(Player*,Unit*){return false;}}
 namespace maulgaropening {bool AllowsAttack(Player*,Unit*,Unit*){return true;}}
@@ -216,6 +227,10 @@ int main(){try{
     World w;w.Threat(0,0);
     Check(w.Attack(w.Main()),"main can acquire without initial threat");
     Check(w.Held(w.Off())&&!w.Attack(w.Off()),"off-tank automatic attack waits for main lead");
+    Check(!w.Held(&w.players[2])&&w.Attack(&w.players[2]),"reserve tank does not inherit the off-tank threat gate");
+    w.boss.worldBoss=false;
+    Check(!w.Held(w.Off())&&w.Attack(w.Off()),"off-tank threat gate requires world boss rank");
+    w.boss.worldBoss=true;
     ai::gruul::RefreshTankRoles(w.Main(),w.State());
     ai::combatmovement::StateOf(w.Main()).bossCarry.spline=7;
     w.Threat(2000,1000);w.boss.victim=w.Off();

@@ -46,7 +46,7 @@ struct MotionMaster {
 };
 struct GroupReference { Player* player=nullptr; GroupReference* nextRef=nullptr; Player*getSource(){return player;} GroupReference*next(){return nextRef;} };
 struct Group { ObjectGuid leader{2}; GroupReference* first=nullptr; uint32 GetId()const{return 1;}ObjectGuid GetLeaderGuid()const{return leader;} GroupReference*GetFirstMember(){return first;} };
-struct Map { uint32 id=1,instance=1; std::map<ObjectGuid,Player*>players; std::map<ObjectGuid,Unit*>units; Player*GetPlayer(ObjectGuid); Unit*GetUnit(ObjectGuid); };
+struct Map { uint32 id=1,instance=1; std::map<ObjectGuid,Player*>players; std::map<ObjectGuid,Unit*>units; Player*GetPlayer(ObjectGuid); Unit*GetUnit(ObjectGuid); uint32 GetCurrentMSTime()const; };
 struct HostileReference { ObjectGuid guid; float threat=0; ObjectGuid getUnitGuid()const{return guid;} float getThreat()const{return threat;} };
 struct ThreatManager {
     float getThreat(Player*) const{return own;} float own=2000,rival=0; mutable HostileReference ownRef,rivalRef; mutable std::vector<HostileReference const*>refs;
@@ -59,6 +59,7 @@ public:
     ObjectGuid guid; Map*map=nullptr; Unit*victim=nullptr; ThreatManager threat; CombatManager combatManager;
     float x=0,y=0,z=0; bool alive=true,world=true,melee=true,meleeAttacking=false,stunned=false;int type=TYPEID_UNIT;std::set<Unit*>attackers;
     bool IsAlive()const{return alive;} bool IsInWorld()const{return world;} bool IsInMap(Unit const*b)const{return b&&map&&map==b->map;}
+    bool IsInCombat()const{return victim!=nullptr;}
     Unit*GetVictim()const{return victim;} ObjectGuid GetObjectGuid()const{return guid;} uint32 GetGUIDLow()const{return guid.v;}
     ThreatManager const&getThreatManager()const{return threat;} CombatManager&GetCombatManager(){return combatManager;}
     float GetPositionX()const{return x;} float GetPositionY()const{return y;} float GetPositionZ()const{return z;}
@@ -117,6 +118,27 @@ class PathFinder { Player*bot; Movement::PointsArray path; public: explicit Path
     bool IsPathComplete()const{return navAllowed && !(navFlags&(PATHFIND_NOPATH|PATHFIND_INCOMPLETE|PATHFIND_SHORT));}
     uint32 getPathType()const{return navFlags;} Movement::PointsArray const&getPath()const{return path;} };
 namespace ai {
+namespace botmove {
+struct PathOptions {
+    Movement::PathOrigin origin=Movement::PathOrigin::Unverified;
+    bool complete=false,playerMovement=false;
+    Unit* face=nullptr;
+    std::optional<float> orientation;
+};
+bool ExecutePath(Player* tank, Movement::PointsArray const& path, PathOptions const& options)
+{
+    auto& motion=*tank->GetMotionMaster();
+    Movement::MoveSplineInit move(*tank);
+    move.MovebyPath(path,options.origin,options.complete);
+    if (options.orientation) move.SetFacing(*options.orientation);
+    else if (options.face) move.SetFacing(options.face);
+    move.SetWalk(false);
+    move.SetVelocity(tank->GetSpeed(MOVE_RUN));
+    if (!move.Launch()) return false;
+    motion.AdoptBotSpline();
+    return true;
+}
+}
 struct PossibleAttackTargetsValue {static bool IsMeleeAttacker(Unit*u){return u->melee;} static bool ShouldKeepCrowdControlDistance(Unit*,Player*){return false;}};
 // This suite supplies encounter geometry; JanalaiFormationTest exercises the
 // real firewall geometry and route classifier.
@@ -132,6 +154,7 @@ bool MoveFacingEnemy(Player*,std::vector<Point>const&,Unit* =nullptr,bool=false,
 // INSERT_MOVE_FACING
 }
 namespace encountergroup {
+bool HumanMainTankCouncilPull(Player*,Unit*){return false;}
     bool HasAssignedOwner(Player*,Unit*){return false;}
     Player* PlannedOwner(Player*,uint32){return nullptr;}
     Player* Owner(Player*,Unit*){return nullptr;}
@@ -140,7 +163,7 @@ namespace encountergroup {
 namespace combatmovement {struct State {
     bool manualPullbackRecovering=false;bool manualPullbackSet=false; uint32 manualPullbackUntil=0,manualPullbackMap=0,manualPullbackInstance=0,manualPullbackMoveAt=0;
     ObjectGuid manualPullbackOwner,combatPushTarget;float manualPullbackX=20,manualPullbackY=0,manualPullbackZ=0,manualPullbackRadius=4;
-    float manualPullbackStopX=0,manualPullbackStopY=0,manualPullbackStopZ=0;uint32 manualPullbackSettleTicks=0;
+    float manualPullbackStopX=0,manualPullbackStopY=0,manualPullbackStopZ=0;uint32 manualPullbackSettleTicks=0,manualPullbackSettleAt=0;
     std::vector<ObjectGuid>manualPullbackHeld;
 };static State state;State&StateOf(Player*){return state;} }
 }
@@ -148,6 +171,7 @@ namespace ai::tankcarry {
 // INSERT_CARRY_THREAT
 }
 static uint32 nowMs=100;
+uint32 Map::GetCurrentMSTime()const{return nowMs;}
 struct WorldTimer {static uint32 getMSTime(){return nowMs;}static uint32 getMSTimeDiff(uint32 a,uint32 b){return b-a;}};
 struct Logger {template<class...T>void outError(char const*,T...) {}}sLog;
 enum SpellCastResult {SPELL_CAST_OK,SPELL_FAILED_IMMUNE,SPELL_FAILED_OTHER,SPELL_FAILED_SPELL_UNAVAILABLE};struct SpellEntry{};static SpellEntry spell;
@@ -254,29 +278,30 @@ int main(){
     check(!tick()&&Movement::launches==1,"combat first tick immediately launches");
     check(Movement::routeOrigin==Movement::PathOrigin::Navmesh&&Movement::routeComplete,
         "a complete generated return carries its real navigation origin");
-    check(Movement::route.size()==2&&tankcarry::PathLength(Movement::route)>5&&std::fabs(Movement::route.back().x-16.5f)<0.01f,"complete native route reaches chosen area");
+    check(Movement::route.size()==2&&tankcarry::PathLength(Movement::route)>5&&Movement::route.back().x==20,"complete native route reaches the chosen center");
     check(!bot.spline.faceTarget&&!Movement::walking&&std::fabs(std::cos(bot.spline.facing.angle))<0.0001f,"combat route uses lateral facing and run mode");
     std::vector<tankcarry::Point> sampled;for(auto p:Movement::route)sampled.push_back({p.x,p.y,p.z});bool covered=true;
     for(auto p:tankcarry::Samples(sampled))covered=covered&&tankcarry::InFront(p,{enemy.x,enemy.y,enemy.z},bot.spline.facing.angle);
     check(covered,"enemy stays in front at sampled route positions");
     int initialNav=navCalls;nowMs+=1000;check(!tick()&&Movement::launches==1&&navCalls==initialNav,"active route continues without replanning or relaunch");
     reset();navBend=true;start();tick();check(Movement::launches==1&&Movement::route.size()==3&&Movement::route[1].x==5&&Movement::route[1].y==2,"complete route retains native bend");
-    reset();enemy.threat.own=0;enemy.threat.rival=10000;start();tick();check(Movement::launches==0&&active()&&ai::combatmovement::state.manualPullbackRecovering,"a real threat deficit yields to tank recovery");
+    reset();enemy.threat.own=0;enemy.threat.rival=10000;start();tick();check(Movement::launches==1&&active()&&!ai::combatmovement::state.manualPullbackRecovering,"current holder keeps moving despite a low numeric threat lead");
     reset();start();tick();enemy.victim=&mate;bot.attackers.erase(&enemy);nowMs+=600;tick();
     check(Movement::launches==1&&bot.motion.stopped&&active()&&ai::combatmovement::state.manualPullbackRecovering,"saved carried enemy detects OT after attacker-list removal");
-    reset();start();tick();enemy.threat.own=0;enemy.threat.rival=1000;nowMs+=600;tick();check(bot.motion.stopped&&Movement::launches==1&&active(),"healing threat pressure pauses the route");
-    enemy.threat.own=2000;bot.spline.finalized=true;tick();check(Movement::launches==2&&!ai::combatmovement::state.manualPullbackRecovering,"recovered threat resumes immediately without a new spell sequence");
+    enemy.victim=&bot;bot.attackers.insert(&enemy);tick();check(Movement::launches==2&&!ai::combatmovement::state.manualPullbackRecovering,"regaining the victim resumes immediately without a new spell sequence");
     for(int klass:{CLASS_WARRIOR,CLASS_DRUID,CLASS_PALADIN}){reset();bot.klass=klass;start();tick();check(!tick()&&Movement::launches==1&&tankcarry::PathLength(Movement::route)>5,"each tank class returns in one route without skill cadence");}
     reset();start();tick();finishRoute();bot.los=false;enemy.x=0;tick();check(active(),"tank arrival waits for the carried pack and LOS");
-    bot.los=true;enemy.x=bot.x;tick();check(!active(),"return finishes once the pack is together with LOS");
+    bot.los=true;enemy.x=bot.x;tick();check(active()&&Movement::launches==1,"same tick neither settles nor replans");
+    ++nowMs;tick();check(!active(),"return finishes once the pack is together with LOS on the next tick");
     reset();start();bot.x=15.8f;tick();check(active()&&Movement::launches==1,"center outside area does not arrive by subtracting bounding radius");
-    reset();start();bot.x=16.0f;enemy.x=16;tick();check(!active()&&Movement::launches==0,"center exactly on chosen radius arrives");
+    reset();start();bot.x=20;enemy.x=20;tick();check(active()&&Movement::launches==0,"first sample at the destination does not replan");
+    ++nowMs;tick();check(!active()&&Movement::launches==0,"second sample at the destination arrives");
     reset();pullback::idleAdd=true;pullback::hazardSafe=false;kargath::bounded=true;bossarena::allowed=false;start();tick();
     check(Movement::launches==1&&pullback::hazardCalls==0,"idle add hazard and arena business gates do not postpone explicit return");
     reset();navAllowed=false;start();tick();check(!Movement::launches&&navCalls==10&&!active(),"native nav failure still cannot launch a path");
     reset();start();Movement::rejectLaunches=1;
     check(!tick()&&Movement::launches==2&&navCalls==2&&!bot.spline.finalized&&active()
-        &&Movement::route.back().x==20,"combat return tries next endpoint after first launch rejection");
+        &&Movement::route.back().x==16.5f,"combat return tries a nearby endpoint after the center launch is rejected");
     reset();start();Movement::rejectAllLaunches=true;
     check(!tick()&&Movement::launches==10&&navCalls==10&&!active()&&bot.spline.finalized,
         "combat return ends only after every native endpoint launch fails");
@@ -316,7 +341,9 @@ int main(){
     reset();afterPull();enemy.victim=&mate;mate.health=30;mate.attackers.insert(&enemy);
     check(!tick()&&!active()&&Movement::launches==0,"after-pull emergency rescue still interrupts return");
     reset();afterPull();bot.x=15.8f;enemy.x=0;check(tick()&&active()&&Movement::launches==1,"after-pull arrival also uses center distance");
-    reset();bot.combat=false;afterPull();bot.x=20;enemy.x=0;check(tick()&&active(),"legacy arrival waits for enemy");enemy.x=20;check(tick()&&!active()&&endCalls==1&&pickupCalls==1,"legacy arrival still finishes with combat pickup");
+    reset();bot.combat=false;afterPull();bot.x=20;enemy.x=0;check(!tick()&&active(),"arrival leaves the tank free to act");
+    ++nowMs;check(!tick()&&active()&&Movement::launches==0,"settled tank waits without relaunching");
+    enemy.x=20;++nowMs;check(tick()&&!active()&&endCalls==1&&pickupCalls==1,"arrival still finishes with combat pickup");
     reset();bot.combat=false;owner.selection=enemy.guid;
     check(Command(&botAi,&owner,"pullback")&&strategy.playerPullback&&!active()&&strategy.pullbackRequests==1,
         "noncombat command binds ranged return once before opening");
@@ -333,6 +360,8 @@ int main(){
     reset();start();bot.casting=true;check(TickCombatPlayerPullback(&botAi)&&Movement::launches==1&&!bot.casting,"outer update immediately interrupts cast and launches full combat return");
     strategy.playerPullback=true;check(!TickCombatPlayerPullback(&botAi)&&Movement::launches==1,"legacy afterPull stays in existing executor");
     reset();check(!TickCombatPlayerPullback(nullptr)&&!TickCombatPlayerPullback(&botAi)&&Movement::launches==0,"outer executor ignores absent combat commands");
-    start();TickCombatPlayerPullback(&botAi);finishRoute();enemy.x=bot.x;check(!TickCombatPlayerPullback(&botAi)&&!active(),"outer executor releases normal AI on arrival");
+    start();TickCombatPlayerPullback(&botAi);finishRoute();enemy.x=bot.x;
+    check(!TickCombatPlayerPullback(&botAi)&&active(),"outer executor releases normal AI on the first arrival sample");
+    ++nowMs;check(!TickCombatPlayerPullback(&botAi)&&!active(),"outer executor completes after the second arrival sample");
     std::cout<<"checks="<<checks<<" failures="<<failures<<"\n";return failures?1:0;
 }

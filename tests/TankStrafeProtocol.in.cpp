@@ -97,7 +97,10 @@ public:
     Terrain* GetTerrain() { return &terrain; }
     MotionMaster* GetMotionMaster() { return &i_motionMaster; }
     std::string GetGuidStr() const { return "fixture"; }
-    float GetSpeed(UnitMoveType type) const { return type == MOVE_RUN_BACK ? 4.5f : 7.f; }
+    float runSpeed = 7.f;
+    float GetSpeed(UnitMoveType type) const { return type == MOVE_RUN_BACK ? 4.5f : runSpeed; }
+    float GetXYFlagBasedSpeed() const { return GetXYFlagBasedSpeed(m_movementInfo.GetMovementFlags()); }
+    float GetXYFlagBasedSpeed(uint32 moveFlags) const;
     void SetPosition(float x, float y, float z, float orientation) { pos = Position(x,y,z,orientation); }
     // World relocation is a test double; ground correction/dispatch is extracted production code.
     void UpdateSplinePosition();
@@ -469,6 +472,17 @@ int main()
     auto stopped=decode(right.packets.back());
     check(stopped.opcode==MSG_MOVE_STOP && !stopped.flags && near(stopped.y,-0.7f) && near(stopped.o,0), "explicit stop clears strafe at actual position");
     check(right.movespline->Finalized() && !right.movespline->UsesPlayerMovement(), "explicit stop resets spline protocol mode");
+
+    Player slowed;
+    launch(slowed,{{0,0,0},{0,20,0}},0);
+    tick(slowed,500);
+    check(near(slowed.GetPositionY(),3.5f), "strafe starts at advertised run speed");
+    slowed.runSpeed=3.5f;
+    tick(slowed,500);
+    check(near(slowed.GetPositionY(),5.25f), "active strafe follows a live slow without replanning");
+    slowed.runSpeed=10.5f;
+    tick(slowed,500);
+    check(std::fabs(slowed.GetPositionY()-10.5f)<0.01f, "active strafe follows a live speed increase");
 
     Player backward;
     launch(backward,{{0,0,0},{-5,0,0}},0);

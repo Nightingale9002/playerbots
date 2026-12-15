@@ -345,6 +345,19 @@ int main(){
     int checks=0,failed=0;
     auto check=[&](bool result,char const* name){++checks;if(!result){++failed;std::cout<<"FAIL "<<name<<"\n";}};
     {
+        Player tank, peer; Creature target; PlayerbotAI ai;
+        tank.tankRole=peer.tankRole=true;
+        GroupReference peerRef{&peer,nullptr}; Group group{&peerRef};
+        tank.group=peer.group=&group;
+        encountergroup::assigned=true;
+        target.elite=true;
+        target.manager.victim=&peer;
+        check(!AttackAction::WaitingForTankThreat(&ai,&tank,&target),"assigned peer holding a normal elite does not make a tank hold");
+        target.worldBoss=true;
+        check(!AttackAction::WaitingForTankThreat(&ai,&tank,&target),"assigned peer holding a world boss does not establish an off-tank duty");
+        encountergroup::assigned=false;
+    }
+    {
         Player openerBot,openerTank;Creature mob;PlayerbotAI openerAi;
         openerTank.tankRole=true;GroupReference tankRef{&openerTank,nullptr};Group group{&tankRef};
         openerBot.group=&group;mob.health=100000;worldMap=Map();

@@ -374,19 +374,25 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
     //   30 秒回位窗口里又下了一次 pull/pullback，坦克必须往新点走，不能死在旧点上。
     {
         auto const rally = tankorders::GetRally(bot);
-        if (rally.set)
+        if (rally.set && (rally.x != st.manualPullbackX || rally.y != st.manualPullbackY
+            || rally.z != st.manualPullbackZ || rally.radius != st.manualPullbackRadius))
         {
             st.manualPullbackX = rally.x;
             st.manualPullbackY = rally.y;
             st.manualPullbackZ = rally.z;
             st.manualPullbackRadius = rally.radius;
+            st.manualPullbackStopX = rally.x;
+            st.manualPullbackStopY = rally.y;
+            st.manualPullbackStopZ = rally.z;
+            st.manualPullbackSettleTicks = 0;
+            st.manualPullbackMoveAt = 0;
+            bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
         }
     }
     Player* owner = bot->GetMap()->GetPlayer(st.manualPullbackOwner);
     auto finish = [&](char const* reason, char const* message)
     {
         st.manualPullbackUntil = 0;
-        st.manualPullbackRecovering = false;
         st.manualPullbackRecovering = false;
         st.manualPullbackHeld.clear();
         bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
@@ -416,7 +422,7 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
     // CastSpell can accept a cast before its projectile is emitted. Auto-repeat
     // registration also precedes the first shot's windup; wait for engagement
     // before return movement cancels that slot.
-    if (afterPull && (bot->IsNonMeleeSpellCasted(false, false, true)
+    if (afterPull && !st.manualPullbackSettleTicks && (bot->IsNonMeleeSpellCasted(false, false, true)
         || (bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL) && !bot->IsInCombat()))) return true;
     if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
     if (afterPull)
@@ -446,6 +452,7 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
     {
         st.manualPullbackRecovering = true;
         st.manualPullbackMoveAt = 0;
+        st.manualPullbackSettleTicks = 0;
         bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
         return false;
     }
@@ -470,7 +477,14 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
     bool const atStopPoint = arrivalDx * arrivalDx + arrivalDy * arrivalDy <= kPullbackArriveHorizontal * kPullbackArriveHorizontal
         && std::fabs(arrivalDz) <= kPullbackArriveVertical
         && bot->movespline->Finalized() && !bot->IsMoving();
-    st.manualPullbackSettleTicks = atStopPoint ? st.manualPullbackSettleTicks + 1 : 0;
+    uint32 const mapTick = bot->GetMap()->GetCurrentMSTime();
+    if (!atStopPoint)
+        st.manualPullbackSettleTicks = 0;
+    else if (!st.manualPullbackSettleTicks || st.manualPullbackSettleAt != mapTick)
+    {
+        st.manualPullbackSettleAt = mapTick;
+        st.manualPullbackSettleTicks = std::min(st.manualPullbackSettleTicks + 1, kPullbackArriveTicks);
+    }
     if (st.manualPullbackSettleTicks >= kPullbackArriveTicks)
     {
         // 到位后必须面向目标，否则回到点上是背对怪开局。
@@ -516,8 +530,12 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
                 return false;
             }
         }
-        return true; // Stay inside the chosen area while the pulled target approaches.
+        bot->GetMotionMaster()->HoldBotPosition(MovementOwner::ManualPullback);
+        return false; // Hold the spot and let the tank attack while the target approaches.
     }
+    // Keep the actual endpoint through the first stable observation. A new
+    // path here resets the counter and can send the tank off a valid fallback.
+    if (atStopPoint) return false;
     if (bot->GetDistance(st.manualPullbackX, st.manualPullbackY, st.manualPullbackZ, DIST_CALC_NONE) > 60.0f * 60.0f)
     {
         finish("out-of-range", "拉回已结束：指定位置超出 60 码。");

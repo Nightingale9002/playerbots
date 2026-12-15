@@ -1707,6 +1707,8 @@ namespace ai::gruul
                 && receiver->IsInMap(bot) && std::find(s->duties.gruulTanks.begin(),s->duties.gruulTanks.end(),receiver->GetGUIDLow())!=s->duties.gruulTanks.end())
                 actor=Resolve(bot,receiver->GetGUIDLow());
         if(actor==main && main)return true;
+        if (actor && PlayerbotAI::IsTank(actor) && (actor != off || target->GetTypeId() != TYPEID_UNIT
+            || !static_cast<Creature const*>(target)->IsWorldBoss())) return true;
         if(control)*control=true;
         float self=actor?target->getThreatManager().getThreat(actor):0,mt=main?target->getThreatManager().getThreat(main):0;
         // Protect the native holder's lead while the other tank builds second.

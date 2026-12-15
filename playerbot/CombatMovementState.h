@@ -40,7 +40,7 @@ namespace ai::combatmovement
         // [2026-12-12 站长口径] pullback 到位标准收紧：记住这一趟**实际派去的落点**，
         //   到位 = 水平 1 码 / 高度差 1.5 码且连续 2 tick 都满足（不再"进区域即到位"）。
         float manualPullbackStopX = 0, manualPullbackStopY = 0, manualPullbackStopZ = 0;
-        uint32 manualPullbackSettleTicks = 0;
+        uint32 manualPullbackSettleTicks = 0, manualPullbackSettleAt = 0;
         uint32 combatPositionLogged = 0;
         // A point request retains its accepted native spline until arrival,
         // interruption, a changed goal, or an obstacle invalidates the suffix.

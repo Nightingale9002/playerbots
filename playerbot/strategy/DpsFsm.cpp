@@ -15843,6 +15843,11 @@ namespace ai
                 return true;
             }
         }
+        return false;
+    }
+
+    static bool HealTankSacrifice(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealCfg const* cfg)
+    {
         // [2026-11-17 站长口径] **奶骑给坦克上牺牲祝福**：有人 OT / 换坦时，坦克挨的伤害
         //   会有一部分转到圣骑士身上，避免主坦在仇恨没坐稳的那几秒被瞬秒。
         //   只挂坦克（不铺全队）；坦克不在战斗、没这个法术、自己蓝太低就跳过。
@@ -15850,7 +15855,7 @@ namespace ai
         {
             Player* sacrificeTank = HealOpeningTank(ai, s.bot);
             uint32 const sacrificeId = SpellId(ai, s.bot, m, cfg->sacrifice, false);
-            if (sacrificeTank && sacrificeTank != s.bot && sacrificeTank->IsInCombat()
+            if (sacrificeTank && sacrificeTank != s.bot && PlayerbotAI::IsTank(sacrificeTank) && sacrificeTank->IsInCombat()
                 && sacrificeTank->IsInMap(s.bot) && s.bot->GetDistance(sacrificeTank) <= 30.0f
                 && sacrificeId && Ready(s.bot, sacrificeId)
                 && !ai->HasAura(cfg->sacrifice, sacrificeTank)
@@ -16824,6 +16829,8 @@ namespace ai
                 return HoldWait(m, "healing");
             if (lowMana && UseManaPotion(m, s))
                 return TickResult::Acted;
+            if (role != 3 && HealTankSacrifice(ai, m, s, cfg))
+                return TickResult::Acted;
             if (TickUpkeep(ai, m, s) == TickResult::Acted)
                 return TickResult::Acted;
             // 没有病人：先补图腾/形态/自身 HoT，再补 buff；蓝紧就喝药，然后交回引擎（喝水/魔杖归它）
@@ -16914,6 +16921,7 @@ namespace ai
         if (HealTryDispel(ai, m, s, cfg, dispelPatients)) return TickResult::Acted;
         if (TryOffensiveDispel(ai, m, s)) return TickResult::Acted;
         if (role == 3) return TickResult::Decline;
+        if (HealTankSacrifice(ai, m, s, cfg)) return TickResult::Acted;
 
         if (cfg->hotModel)
         {
@@ -18060,7 +18068,9 @@ namespace ai
             return false;
         if (!bot->IsInWorld() || !bot->GetMap() || bot->GetMap() != tgt->GetMap())
             return false;
-        if (tanksplit::PullOwner(bot, tgt) && !tanksplit::Decide(bot, tgt).take) return false;
+        // Share the same attack admission as the engine. Pickup and taunt
+        // decisions still use Decide(), including the opener's ownership.
+        if (!tanksplit::AllowsPullAttack(bot, tgt)) return false;
         if (!encountergroup::AllowsTarget(bot, tgt)) return false;
         if (!ai::kargath::AllowsTarget(bot, tgt) || ai::kargath::DeferRearPickup(bot, tgt))
             return false;
@@ -24782,7 +24792,9 @@ namespace ai
         if (PlayerPullMovement(ai))
         {
             ReservePlayerPullMovement(bot);
-            return TickPlayerPullback(ai);
+            if (!TickPlayerPullback(ai)) return false;
+            (void)TickTankMovingInstants(ai, Mem(bot->GetGUIDLow()), bot);
+            return true;
         }
         if (healingpause::Active(ai)) bot->InterruptNonMeleeSpells(false);
         BotMem* m = Mem(bot->GetGUIDLow());
@@ -24898,9 +24910,7 @@ namespace ai
             // followed. Hold outside while the mob finishes casting/moving.
             // Aura separation and live cast avoidance retain priority above.
             bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Escape);
-            TickSurvivalInstants(ai, m, bot);
-            m->holdThisTick = true;
-            return true;
+            if (TickSurvivalInstants(ai, m, bot)) return true;
         }
 
         // Real hazards retain priority. The final damage race's support and
@@ -25937,7 +25947,8 @@ namespace ai
                 }
             }
 
-            if (!spreadAssigned && PlayerbotAI::IsTank(bot) && !partypos::TankWallAssigned(bot) && bot->GetHealthPercent() > 35.0f && TickPlayerPullback(ai))
+            if (!playerPullMovement && !spreadAssigned && PlayerbotAI::IsTank(bot) && !partypos::TankWallAssigned(bot)
+                && bot->GetHealthPercent() > 35.0f && TickPlayerPullback(ai))
             {
                 (void)TickTankMovingInstants(ai, m, bot);
                 m->holdThisTick = true;

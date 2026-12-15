@@ -426,6 +426,9 @@ bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* targe
     if (target && (!target->IsInWorld() || !target->IsAlive() || !target->IsInMap(bot))) return false;
     bool gruulHold=false,gruulControl=false;
     if(gruul::ThreatHold(bot,target,gruulHold,&gruulControl))return gruulControl;
+    // Off-tank threat is owned by encounter duties. An assigned pull owner
+    // or another tank holding the target does not create an off-tank duty.
+    if (ai->IsTank(bot)) return false;
     if (encountergroup::HasAssignedOwner(bot, target))
         return !encountergroup::IsOwner(bot, target);
     if ((!target || !target->IsIgnoringMisdirection()) && RedirectingThreatToTank(bot)) return false;
@@ -438,7 +441,6 @@ bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* targe
     if (!strictEliteArea && curator::IsBoss(target)
         && curator::BurnPhase(bot, target)) return false;
     if (!strictEliteArea && targetpolicy::IgnoresThreat(PossibleAttackTargetsValue::IgnoreModeOf(target))) return false;
-    if (ai->IsTank(bot)) return false;
     // [2026-12-11 站长口径] 治疗不再豁免：同样走 100% 停手 / 90% 继续。
     Group* group = bot->GetGroup();
     if (!group) return false;
@@ -1025,9 +1027,6 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
     if(gruul::ThreatHold(bot,target,gruulHold))return gruulHold;
 
     // [2026-12-11 站长口径] 治疗也纳入 100%/90% 仇恨门（不再整体豁免）。
-    if (ai->IsTank(bot) && !encountergroup::HasAssignedOwner(bot, target))
-        return false;
-
     Group* group = bot->GetGroup();
     if (!group)
         return false;
@@ -1069,7 +1068,6 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
     //   （配 120 等于 83% 就停手），已废。
     // ==========================================================================
     {
-        // DPS-only strict lead constraints; healers and tanks return above.
         float const selfThreat = target->getThreatManager().getThreat(bot);
         float const tankThreat = ThreatValue::GetTankThreat(ai, target, 0);
         bool const damageArea = IsDamageArea(damageSpell);

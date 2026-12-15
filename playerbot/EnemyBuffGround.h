@@ -5,7 +5,6 @@
 #include "playerbot/ServerFacade.h"
 #include "Entities/DynamicObject.h"
 #include <algorithm>
-#include <set>
 
 namespace enemyground
 {
@@ -28,31 +27,33 @@ namespace enemyground
         if (!caster || (!ground && !caster->IsAlive())
             || !sServerFacade.IsHostileTo(bot, const_cast<Unit*>(caster))) return 0.0f;
 
-        std::set<Unit*> targets(bot->getAttackers().begin(), bot->getAttackers().end());
-        if (bot->GetVictim()) targets.insert(bot->GetVictim());
         bool const dampeningField = ground && AvoidAndPullGround(bot->GetMapId(), ground->GetSpellId());
-        if (dampeningField)
-            for (HostileReference* ref = bot->getHostileRefManager().getFirst(); ref; ref = ref->next())
-                if (ThreatManager* threat = ref->getSource())
-                    targets.insert(threat->getOwner());
         float result = 0.0f;
-        for (Unit* target : targets)
+        auto include = [&](Unit* target)
         {
             if (!target || target == source || !target->IsCreature() || !target->IsAlive() || !target->IsInWorld()
-                || !target->IsInMap(bot) || (target != caster && !caster->IsFriend(target))) continue;
+                || !target->IsInMap(bot) || (target != caster && !caster->IsFriend(target))) return;
             Unit* victim = target->GetVictim();
             // A caster can retain its selected threat target without a melee attack link.
             if (!victim && dampeningField)
                 if (HostileReference* selected = target->getThreatManager().getCurrentVictim())
                     victim = selected->getTarget();
-            if (victim != bot) continue;
+            if (victim != bot) return;
             float const exit = radius + (ground ? target->GetCombatReach() + ground->GetCombatReach()
                 : (caster->IsMoving() && !caster->IsWalking() ? AOE_LEEWAY : 0.0f));
             // The full re-chase threshold matters: a creature can stop before
             // reaching the half-reach endpoint used when a new chase is built.
             result = std::max(result, exit + target->GetCombinedCombatReach(bot, true));
             if (pending && source->GetDistance(target, true, DIST_CALC_NONE) <= exit * exit) *pending = true;
-        }
+        };
+        auto const& attackers = bot->getAttackers();
+        for (Unit* target : attackers) include(target);
+        if (!attackers.count(bot->GetVictim())) include(bot->GetVictim());
+        if (dampeningField)
+            for (HostileReference* ref = bot->getHostileRefManager().getFirst(); ref; ref = ref->next())
+                if (ThreatManager* threat = ref->getSource())
+                    if (Unit* target = threat->getOwner(); target != bot->GetVictim() && !attackers.count(target))
+                        include(target);
         return result;
     }
 }

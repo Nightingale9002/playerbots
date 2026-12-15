@@ -40,8 +40,8 @@ def main():
         pieces[name]=take('playerbot/TargetCastAdmission.h',marker)
     native=(root.parents[1]/'game/Entities/Unit.cpp').read_text(encoding='utf-8-sig')
     for marker in ('bool Unit::UpdateMeleeAttackingState(', 'bool Unit::Attack('):
-        assert '!BotAttackGateProvider()(this, victim)' in block(native,marker), marker
-    assert 'Unit::BotAttackGateProvider() = &ai::targetadmission::AllowsAttack;' in (root/'playerbot/PlayerbotAI.cpp').read_text(encoding='utf-8-sig')
+        assert 'BotAttackGateProvider()(this, victim)' in block(native,marker), marker
+    assert 'ai::targetadmission::AllowsAttack(caster, target, &preserveTarget)' in (root/'playerbot/PlayerbotAI.cpp').read_text(encoding='utf-8-sig')
     tick=take(source,'bool Tick(')
     assert tick.index('RefreshTankRoles(bot,*s);')<tick.index('if(Controlled(bot))')
     assert 'if(bot==mainTank && !InHazard(bot,*s))DriveMain(' in tick

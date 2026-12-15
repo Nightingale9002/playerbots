@@ -55,8 +55,8 @@ namespace ai { namespace spread {
             && std::isfinite(p.healerMemberRangeMax) && p.healerMemberRangeMax>=0 && p.healerMemberRangeMax<=100
             && (!p.local || (p.geometry.pairDistanceMax>0 && p.pairLos) || p.healerMemberRangeMax>0);
     }
-    // A refresh swaps a fully validated snapshot. Query/schema failures or any
-    // invalid active row retain the prior snapshot, and are not interpreted as unbinding.
+    // Query failures retain the snapshot. Invalid rows retain only their own
+    // last valid profile so unrelated encounters still load on the same refresh.
     inline std::map<std::pair<uint32,uint32>,Profile> Profiles()
     {
         static std::mutex mutex;
@@ -161,9 +161,20 @@ namespace ai { namespace spread {
             Field* f=rows->Fetch();
             uint32 const map=f[0].GetUInt32(),entry=f[1].GetUInt32();
             if (!entry && !map) continue;
+            auto const key=std::make_pair(map,entry);
+            auto const retainProfile=[&]()
+            {
+                auto const old=snapshot.find(key);
+                if(old!=snapshot.end()) next.emplace(key,old->second);
+            };
             Profile p;Rule& g=p.geometry;
             std::string const layout=f[2].GetCppString();
-            if (layout!="ring" && layout!="local") { sLog.outError("[SPREAD-CONFIG] invalid layout map=%u entry=%u",map,entry);return snapshot; }
+            if (layout!="ring" && layout!="local")
+            {
+                sLog.outError("[SPREAD-CONFIG] invalid layout map=%u entry=%u",map,entry);
+                retainProfile();
+                continue;
+            }
             p.local=layout=="local";g.distanceMode=f[3].GetBool();g.angularMode=f[4].GetBool();
             g.radiusMin=f[5].GetFloat();g.radiusMax=f[6].GetFloat();p.preferredRadius=f[7].GetFloat();
             // [2026-12-10 站长口径] 表里填**实际连锁距离**；代码 +1 作为阈值余量。
@@ -178,7 +189,12 @@ namespace ai { namespace spread {
             // The fight point, when present, is the formation centre.
             auto const point=bossPoints.find(BossPointKey{map,entry});
             if (point!=bossPoints.end()) { p.centerSet=true;p.center=point->second; }
-            if (!ValidProfile(p)) { sLog.outError("[SPREAD-CONFIG] invalid parameters map=%u entry=%u",map,entry);return snapshot; }
+            if (!ValidProfile(p))
+            {
+                sLog.outError("[SPREAD-CONFIG] invalid parameters map=%u entry=%u",map,entry);
+                retainProfile();
+                continue;
+            }
             p.layout=EncounterLayout(map,entry);
             if (p.layout.slotFirst)
             {
@@ -201,7 +217,7 @@ namespace ai { namespace spread {
             }
             p.budget=EncounterBudget(map,entry,p.budget);
             if(p.layout.controlledRoleMask)p.moveMask=p.countMask=p.layout.controlledRoleMask;
-            next[{map,entry}]=p;
+            next[key]=p;
         } while(rows->NextRow());
 
         // Kargath shares the Curator seat solver around the prescribed fight point.

@@ -837,20 +837,14 @@ namespace ai
                 Player* bot = ai ? ai->GetBot() : nullptr;
                 if (!ai || !bot || !bot->IsInWorld() || bot->GetMapId() != rule.mapId || !bot->GetGroup())
                     return false;
-                Creature* maiden = nullptr;
-                auto& store = bot->GetMap()->GetObjectsStore();
-                for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
-                {
-                    Creature* c = it->second;
-                    if (c && c->GetEntry() == rule.entry && partypos::EngagedByParty(bot, c))
-                    {
-                        maiden = c;
-                        break;
-                    }
-                }
+                Creature* maiden = encountertactics::FindCreature(bot, rule.entry, 80.0f);
                 std::lock_guard<std::mutex> lock(Mutex());
+                if (!maiden)
+                {
+                    MaidenTrips().erase(bot->GetGroup()->GetId());
+                    return false;
+                }
                 MaidenTrip& trip = MaidenTrips()[bot->GetGroup()->GetId()];
-                if (!maiden) { trip = MaidenTrip(); return false; }
                 if (trip.boss != maiden->GetObjectGuid() || trip.instance != bot->GetInstanceId())
                 {
                     trip = MaidenTrip();

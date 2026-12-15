@@ -45,7 +45,7 @@ def main():
     declarations = '\n'.join(extract(obj, marker) + ';' for marker in
                              ['struct Position\n', 'enum UnitMoveType\n', 'enum MovementFlags\n', 'class MovementInfo\n'])
     definitions = '\n\n'.join(extract(unit, marker) for marker in [
-        'void MovementInfo::Write(', 'void Unit::UpdateSplineMovement(',
+        'void MovementInfo::Write(', 'float Unit::GetXYFlagBasedSpeed(uint32 moveFlags)', 'void Unit::UpdateSplineMovement(',
         'void Unit::DisableSpline(', 'void Unit::EndSpline(', 'void Unit::SetFacingTo(float ori)'])
     # Keep world relocation lightweight, but execute the actual ground admission
     # expression and dispatch branch reached by UpdateSplineMovement/follow polls.

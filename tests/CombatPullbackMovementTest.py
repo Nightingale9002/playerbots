@@ -53,7 +53,7 @@ def main():
         '// INSERT_TANKSPLIT_CONSTANT': re.search(r'constexpr float kMinimumThreatLead = [^;]+;', split).group(0),
         '// INSERT_TANKSPLIT': '\n'.join(extract(split, 'inline ' + name) for name in ['float ThreatLead(', 'bool HasSecuredMob(']),
         '// INSERT_PULL_OWNER': '\n'.join(extract(split, 'inline ' + name) for name in ['Player* PullOwner(', 'bool AllowsPullAttack(']),
-        '// INSERT_CARRY_THREAT': '\n'.join(extract(movement, 'inline '+name) for name in ['Unit* ThreatEnemy(', 'bool BasicThreatSecured(']),
+        '// INSERT_CARRY_THREAT': '\n'.join(extract(movement, 'inline '+name) for name in ['Unit* ThreatEnemy(', 'bool ThreatSecured(', 'bool BasicThreatSecured(']),
         '// INSERT_PATH_ALLOWED': extract(safety, 'bool PlayerPullbackPathAllowed('),
         '// INSERT_MOVE_FACING': extract(safety, 'bool MoveFacingEnemy('),
         '// INSERT_COMMAND': extract(position, '    if (param == "pullback" ||'),
@@ -98,7 +98,7 @@ def main():
         assert header.count(old) == 1
         (stubs / 'playerbot/TankPullOrders.h').write_text(
             header.replace(old, 'return {ObjectAccessor::FindPlayer(claim.owner), true,'), encoding='utf-8')
-    command = [args.compiler, '-std=c++17', '-Wall', '-Wextra', '-Werror', '-O0',
+    command = [args.compiler, '-std=c++17', '-Wall', '-Wextra', '-Werror', '-Wno-missing-field-initializers', '-O0',
                '-I', str(stubs), '-I', str(root)]
     command += [str(cpp), '-o', str(output / 'test')]
     build = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

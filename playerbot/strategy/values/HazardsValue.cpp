@@ -98,7 +98,7 @@ bool Hazard::operator==(const Hazard& other) const
     }
     else if (!guid.IsEmpty())
     {
-        return guid == other.guid && requiredAura == other.requiredAura;
+        return guid == other.guid && requiredAura == other.requiredAura && kind == other.kind;
     }
     else if (position)
     {
