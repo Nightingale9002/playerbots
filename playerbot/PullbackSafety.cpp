@@ -126,13 +126,16 @@ namespace ai { namespace pullback
             }
             return true;
         }
-        bool PermittedIdleHostile(Player* bot, Unit* unit)
+        bool PermittedIdleHostile(Player* bot, Unit* unit, bool followingGauntlet = false)
         {
             return bot && bot->IsInWorld() && bot->GetPlayerbotAI() && unit && unit->IsCreature()
                 && unit->IsInWorld() && unit->IsAlive() && unit->IsInMap(bot) && bot->CanAttack(unit)
                 && !unit->IsCrowdControlled() && !unit->HasBreakableByDamageCrowdControlAura()
                 && !unit->HasAuraType(SPELL_AURA_MOD_ROOT)
-                && targetadmission::AllowsAttack(bot, unit);
+                && (followingGauntlet
+                    ? !PossibleAttackTargetsValue::ProtectStar(unit, bot)
+                        && !PossibleAttackTargetsValue::ProtectBreakableCC(unit, bot)
+                    : targetadmission::AllowsAttack(bot, unit));
         }
         std::vector<Obstacle> LiveObstacles(Player* bot, Movement::PointsArray const* path = nullptr,
             Unit* permittedIdleTarget = nullptr)
@@ -220,7 +223,11 @@ namespace ai { namespace pullback
 
     bool AdmittedEncounterApproach(Player* bot, Unit* unit)
     {
-        return akilzon::GauntletPermitsApproach(bot, unit) && PermittedIdleHostile(bot, unit);
+        if (!akilzon::GauntletPermitsApproach(bot, unit)) return false;
+        // A released follower may traverse the scheduled pull without permission to attack it.
+        bool const following = akilzon::GauntletRideOf(bot) == akilzon::GauntletRide::Riding
+            && bot != akilzon::GauntletTank(bot);
+        return PermittedIdleHostile(bot, unit, following);
     }
 
     bool NeedsAggroClearance(Unit* unit)

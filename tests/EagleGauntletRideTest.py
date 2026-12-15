@@ -120,7 +120,8 @@ struct Player:Unit {
  unsigned getClass(){return classId;}
  unsigned GetGUIDLow(){return guid;}Unit* GetPet(){return pet;}
  float GetPositionX(){return 0;}float GetPositionY(){return 0;}
- bool IsWithinDistInMap(Unit*,float){return true;}
+ float distance=0;
+ bool IsWithinDistInMap(Unit*,float range){return distance<=range;}
 };
 struct ObjectGuid {};
 struct GuidPosition { GuidPosition()=default; explicit GuidPosition(Player*){} };
@@ -294,6 +295,13 @@ int main(){
  patientHp=40;p.combat=false;partyCombat=true;
  Expect(TickGauntletTravel(&ai)&&p.mounted&&!unmounts&&!healingTicks,
      "a mounted healer stays mounted while the lead tank is still riding");
+ lead.mounted=false;lead.combat=true;instantAvailable=true;p.distance=45;
+ Expect(TickGauntletTravel(&ai)&&p.mounted&&!healingTicks,"distant healer rides into range");
+ p.distance=35;
+ Reset(m,p,&lead);patientHp=40;instantAvailable=true;partyCombat=true;
+ Expect(TickGauntletTravel(&ai)&&!p.mounted&&unmounts==1&&moves==1&&instants==1,
+     "a healer dismounts and heals while moving on the first in-range update");
+ lead.mounted=true;lead.combat=false;p.distance=0;
  Reset(m,p,&lead);p.mounted=true;akilzon::phase=GauntletRide::Arrived;
  Expect(TickGauntletRide(&ai,&m,&p)&&p.mounted&&!unmounts,
      "an arrived healer stays mounted while the tank has not reached camp");

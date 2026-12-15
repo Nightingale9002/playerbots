@@ -312,8 +312,14 @@ static bool GauntletOpeningRoute(Player* bot) {
         if (GauntletPreparingWithLeader(bot)) return true;
         Player* lead = GauntletTank(bot);
         bool const simpleFollower = bot != lead && lead && !lead->isRealPlayer() && !bot->isRealPlayer();
-        if (GauntletRideOf(bot) != GauntletRide::Riding
-            || (!simpleFollower && lead != bot && GauntletOnFoot(lead))) return false;
+        if (GauntletRideOf(bot) != GauntletRide::Riding) return false;
+        if (lead != bot && GauntletOnFoot(lead))
+        {
+            if (!simpleFollower) return false;
+            // Keep closing the gap at riding speed until the lead is in heal range.
+            if (PlayerbotAI::IsHeal(bot) && !PlayerbotAI::IsTank(bot)
+                && bot->IsWithinDistInMap(lead, 40.0f)) return false;
+        }
         auto& progress = GauntletMemory(bot);
         if (bot->IsMounted())
         {

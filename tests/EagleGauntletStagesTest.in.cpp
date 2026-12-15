@@ -166,7 +166,7 @@ struct Unit
     Spline* movespline = &unitSpline;
     uint32 guid = 0, entry = 0;
     bool player = false, alive = true, world = true, combat = false;
-    bool cc = false, breakable = false, root = false, admitted = true, engaged = false;
+    bool cc = false, breakable = false, root = false, admitted = true, engaged = false, star = false;
     unsigned ignoreMode = 0;
     Map* map = nullptr;
     float x = 0, y = 0, z = 0;
@@ -208,6 +208,7 @@ struct Unit
     ThreatManager& getThreatManager() { return threat; }
     float GetDistance(Unit const* other) const
     { return std::sqrt((x-other->x)*(x-other->x)+(y-other->y)*(y-other->y)+(z-other->z)*(z-other->z)); }
+    bool IsWithinDistInMap(Unit const* other, float range) const { return GetDistance(other) <= range; }
     float GetDistance(float px, float py, float pz, int) const
     { return (x-px)*(x-px)+(y-py)*(y-py)+(z-pz)*(z-pz); }
     float GetPositionZ() const { return z; }
@@ -221,6 +222,8 @@ namespace ai
 {
     struct PossibleAttackTargetsValue
     {
+        static bool ProtectStar(Unit* unit, Player*) { return unit->star; }
+        static bool ProtectBreakableCC(Unit* unit, Player*) { return unit->breakable; }
         static targetpolicy::IgnoreMode IgnoreModeOf(Unit* unit)
         { return unit ? targetpolicy::FromStorage(unit->ignoreMode) : targetpolicy::IgnoreMode::None; }
     };
@@ -438,6 +441,7 @@ namespace akilzon
     inline bool GauntletTankAdvance(Player*);
     // INSERT_GAUNTLET_RIDE_TYPE
     GauntletRide GauntletRideOf(Player*);
+    Player* GauntletTank(Player*);
     inline bool GauntletRangedPosition(Player*);
     inline bool GauntletPermitsPull(Player*, Unit*);
     inline bool GauntletPermitsApproach(Player*, Unit*);
@@ -472,6 +476,7 @@ namespace bossarena { struct Bounds {}; bool Inside(Bounds const&, float, float)
 namespace kargath { std::optional<bossarena::Bounds> OccupiedBounds(Player*) { return {}; } }
 namespace pullback
 {
+    using ai::PossibleAttackTargetsValue;
     struct Point { float x = 0, y = 0, z = 0; };
     struct Obstacle
     {
@@ -1124,6 +1129,12 @@ static void OpeningPatrolRoute()
         w.collector.z = 44;
         w.protectors[1].x=224; w.protectors[1].y=1394; w.protectors[1].z=40;
         w.map.nearby = {&idle, &w.protectors[1]};
+        w.protectors[1].admitted = false;
+        w.protectors[1].star = true;
+        GauntletBeginFrame(&w.puller);
+        Expect(!GauntletRouteAllowed(&w.puller,slot),"protected opening target still blocks travel");
+        w.protectors[1].star = false;
+        Expect(!targetadmission::AllowsAttack(&w.puller,&w.protectors[1]),"follower cannot attack the idle pack");
         GauntletBeginFrame(&w.puller);
         Expect(GauntletSlot(&w.puller, followerPlan) && followerPlan.y == slot.y
             && ExecuteMechanic(&w.puller,&w.puller.ai,followerPlan)

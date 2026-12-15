@@ -51,6 +51,8 @@ def main():
 #include <iostream>
 #include <list>
 #include <map>
+#define UI64FMTD "%llu"
+struct WorldTimer { static unsigned getMSTime(){return 1;} static unsigned getMSTimeDiff(unsigned a,unsigned b){return b-a;} };
 #include <optional>
 #include <set>
 #include <string>
@@ -99,7 +101,7 @@ struct Unit {
     float GetAttackDistance(Player*)const{return aggro;}
     float GetDistance(float px,float py,float pz,int)const{return (px-x)*(px-x)+(py-y)*(py-y)+(pz-z)*(pz-z);}
     int GetEntry()const{return 1;} float GetOrientation()const{return 0;}
-    int GetMapId()const{return map->continent?530:532;} int GetTypeId()const{return TYPEID_UNIT;}
+    unsigned GetMapId()const{return map->continent?530:532;} int GetTypeId()const{return TYPEID_UNIT;}
     unsigned GetLevel()const{return level;} unsigned GetLevelForTarget(Player*)const{return level;}
     bool IsElite()const{return elite;} bool IsIgnoringMisdirection()const{return false;}
 };
@@ -127,6 +129,11 @@ struct PlayerbotAI {
 bool preparationWait=false, hazardsSafe=true, terrainSafe=true, navigationSafe=true;
 int navigationType=0;
 namespace ai {
+namespace updateperf {struct Scope {static void PositionRoute(){}};}
+namespace gruul {bool ThreatHold(Player*,Unit*,bool&,bool*){return false;}}
+namespace encountergroup {bool HasAssignedOwner(Player*,Unit*){return false;}bool IsOwner(Player*,Unit*){return false;}}
+namespace nightbane {bool IsSummonedSkeleton(Player*,Unit*){return false;}}
+namespace curator {bool IsBoss(Unit*){return false;}}
 namespace akilzon {bool GauntletBurstTarget(Player*,Unit*){return false;}bool GauntletTankAdvance(Player*){return false;}bool GauntletRangedPosition(Player*){return false;}bool GauntletPermitsPull(Player*,Unit*){return false;}}
 namespace nightbane {bool IgnoresThreat(Player*,Unit*){return false;}}
 namespace dpsfsm {bool WaitingForPreparation(PlayerbotAI*,Unit*){return preparationWait;}}
@@ -135,13 +142,19 @@ struct AttackAction {
     static bool ShouldControlThreat(PlayerbotAI*,Player*,Unit*,bool strictEliteArea=false);
     static bool RedirectingThreatToTank(Player*){return false;}
 };
+namespace akilzon {
+    enum class GauntletRide { None, Riding };
+    GauntletRide GauntletRideOf(Player*) { return GauntletRide::None; }
+}
 struct PossibleAttackTargetsValue {
-    static int IgnoreModeOf(Unit*){return 0;} static bool NoThreatWait(Unit* unit){return unit&&unit->noThreat;}
+    static bool ProtectStar(Unit*, Player*) { return false; }
+    static bool ProtectBreakableCC(Unit*, Player*) { return false; }
+    static bool IgnoreModeOf(Unit* unit){return unit && (unit->ignoreThreat || unit->noThreat);}
 };
 namespace encountertactics {bool IgnoresThreat(Unit* unit){return unit&&unit->ignoreThreat;}}
 namespace curatorburst {bool IsCuratorBoss(int){return false;}}
 namespace curator {bool BurnPhase(Player*,Unit*){return false;}}
-namespace targetpolicy {bool IgnoresThreat(int){return false;}}
+namespace targetpolicy {bool IgnoresThreat(bool ignored){return ignored;}}
 namespace creaturecombat {
 struct ThreatRule {bool Enabled()const{return false;}};
 ThreatRule GetThreatRule(int,int){return {};}
@@ -186,6 +199,7 @@ namespace bossarena {bool Inside(int,float,float){return true;}}
 namespace partypos {
 bool EngagedByParty(Player*,Unit* unit){return unit->engaged;}
 bool PathSafeFromHazards(Player*,float,float,float,float,float,float){return hazardsSafe;}
+bool SafeFromHazards(Player*,float,float);
 }
 ''', '#include "' + (module / 'playerbot/PullbackSafety.h').as_posix() + '"',
         'namespace MaNGOS {namespace XP {',
@@ -195,13 +209,14 @@ bool PathSafeFromHazards(Player*,float,float,float,float,float,float){return haz
         '}', r'''
 namespace ai {namespace pullback {
 bool NeedsAggroClearance(Unit* unit){return unit->clearance;}
+bool AdmittedEncounterApproach(Player*, Unit*){return false;}
 bool LiveHazardRouteSafe(Player*,Movement::PointsArray const&,FailureDetails* =nullptr){return hazardsSafe;}
 bool CombatPositionDiagnosticDue(Player*,bool){return false;}
 ''']
     for signature in ['Point At(Unit* unit)', 'float Distance(Point a, Point b)',
                       'float ObstacleDistance(Point p, Obstacle const& obstacle)',
                       'bool RouteSafe(Player* bot, Movement::PointsArray const& path,',
-                      'bool PermittedIdleHostile(Player* bot, Unit* unit)',
+                      'bool PermittedIdleHostile(Player* bot, Unit* unit,',
                       'Unit* AdmittedApproachTarget(Player* bot)',
                       'std::vector<Obstacle> LiveObstacles(Player* bot, Movement::PointsArray const* path = nullptr,',
                       'bool PositionSafe(Player* bot, float x, float y, float z, FailureDetails* failure)',
@@ -244,6 +259,7 @@ bool TerrainOK(Map*,float,float,float,float&z,bool){z=0;return terrainSafe;}
 bool SlotHasLosTo(Unit*,Map*,float,float,float){return true;}
 bool SafeFromIdleHostiles(Player*b,float x,float y,std::list<Unit*>const&u){return hazard::SafeFromIdleHostiles(b,x,y,u);}
 bool SafeFromHazards(Player*,float,float){return hazardsSafe;}
+bool TcMayMoveTo(Player*,float,float,float){return true;}
 bool MeleeFrontUnsafe(Player*,Unit*,float,float){return false;}
 bool EpochBreathUnsafe(Unit*,float,float){return false;}
 void EnforceSectors(float,float,float,int,float&,float&){}
@@ -255,6 +271,8 @@ bool IsBehindTarget(Unit*t,float x,float){return x<t->x;}
     parts.append(extract(party, 'inline bool AdmitApproachTarget(Player* bot, Unit* target)'))
     source = (module / party).read_text(encoding='utf-8-sig')
     forward = source.index('    inline bool FindCombatPositionAroundTarget(')
+    parts.append(source[source.index('    struct CombatPositionSweep'):forward])
+    parts.append(extract(party, 'inline bool CheckedCombatPositionRoute('))
     parts.append(source[forward:source.index(';', forward) + 1])
     parts.append(extract(party, 'inline bool FindNearestCombatPosition(Player* member, Unit* target, float minCenterRange,'))
     parts.append(extract(party, 'inline bool FindCombatPositionAroundTarget(Player* member, Unit* target, float minCenterRange,\n        float maxCenterRange, float& x, float& y, float& z, bool admittedPullTarget, bool center3d,'))
