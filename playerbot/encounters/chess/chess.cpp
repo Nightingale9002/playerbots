@@ -87,7 +87,7 @@ namespace
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             if (Player* p = ref->getSource())
                 if (p->GetGUIDLow() < bot->GetGUIDLow() && p->IsInWorld() && p->GetMap() == bot->GetMap()
-                    && p->GetTeam() == bot->GetTeam() && p->GetPlayerbotAI() && Available(p)
+                    && p->GetPlayerbotAI() && Available(p)
                     && p->IsWithinDistInMap(king, 80.0f))
                     ++rank;
 
@@ -195,10 +195,10 @@ bool Tick(PlayerbotAI* ai)
     if (bot->isRealPlayer() || !bot->GetGroup() || !bot->IsAlive() || bot->IsBeingTeleported() || bot->HasCharmer())
         return false;
     auto* instance = dynamic_cast<instance_karazhan*>(bot->GetMap()->GetInstanceData());
-    if (!instance || instance->GetData(TYPE_CHESS) != IN_PROGRESS || instance->GetPlayerTeam() != bot->GetTeam())
+    if (!instance || instance->GetData(TYPE_CHESS) != IN_PROGRESS)
         return false;
 
-    // The instance owns the board side. Gossip also requires the player's team to match.
+    // All members of a mixed raid share the same side against Medivh.
     bool const alliance = instance->GetPlayerTeam() == ALLIANCE;
     if (!alliance && instance->GetPlayerTeam() != HORDE)
         return false;
