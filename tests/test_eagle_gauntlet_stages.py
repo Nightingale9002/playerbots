@@ -42,6 +42,9 @@ def main():
             (root / 'playerbot/strategy/actions/PartyPositionActions.cpp').read_bytes(),
         'playerbot/TankCarryPolicy.h': (root / 'playerbot/TankCarryPolicy.h').read_bytes(),
         'playerbot/TargetRulePolicy.h': (root / 'playerbot/TargetRulePolicy.h').read_bytes(),
+        'playerbot/EncounterPositioning.h': (root / 'playerbot/EncounterPositioning.h').read_bytes(),
+        'playerbot/BotMovementPrimitives.h': (root / 'playerbot/BotMovementPrimitives.h').read_bytes(),
+        'playerbot/strategy/DpsFsm.cpp': (root / 'playerbot/strategy/DpsFsm.cpp').read_bytes(),
     }
     tactics = sources['playerbot/encounters/akilzon/akilzon.h'].decode('utf-8-sig').replace('\r\n', '\n')
     safety = sources['playerbot/PullbackSafety.cpp'].decode('utf-8-sig').replace('\r\n', '\n')
@@ -73,7 +76,6 @@ def main():
         'bool GauntletCampCombatReady(', 'bool GauntletTravelHeld(',
         'void GauntletCampConsecrated(', 'bool GauntletRideSlot(',
         'uint32 ComputeGauntletStage(', 'uint32 GauntletStage(',
-        'int GauntletDamagePriority(', 'int GauntletDamageOrder(',
         'bool GauntletDamageHeld(',
         'bool GauntletAdvanceReady(', 'bool GauntletTankAdvance(',
         'bool GauntletBurstTarget(',
@@ -120,13 +122,21 @@ def main():
     execute = extract(actions, 'bool MoveToPartySlotAction::Execute(')
     # Execute's actual mechanic branch, without unrelated seat/formation setup.
     generated = generated.replace('// INSERT_EXECUTE_MECHANIC', extract(execute, 'if (mechanic)\n'))
+    generated = generated.replace('// INSERT_FULL_EXECUTE', execute)
+    primitives = sources['playerbot/BotMovementPrimitives.h'].decode('utf-8-sig').replace('\r\n', '\n')
+    generated = generated.replace('// INSERT_PATH_OPTIONS', extract(primitives, 'struct PathOptions') + ';')
+    generated = generated.replace('// INSERT_EXECUTE_PATH', extract(primitives, 'inline bool ExecutePath('))
+    positioning = sources['playerbot/EncounterPositioning.h'].decode('utf-8-sig').replace('\r\n', '\n')
+    generated = generated.replace('// INSERT_REQUIRED_HAZARD', extract(positioning, 'inline bool RequiredMechanicRouteHazard('))
+    fsm = sources['playerbot/strategy/DpsFsm.cpp'].decode('utf-8-sig').replace('\r\n', '\n')
+    generated = generated.replace('// INSERT_RIDE_TICK', extract(fsm, 'static bool TickGauntletRide('))
     cpp = out / 'generated.cpp'
     cpp.write_text(generated, encoding='utf-8')
     manifest = {name: hashlib.sha256(data).hexdigest() for name, data in sources.items()}
     manifest['generated.cpp'] = hashlib.sha256(cpp.read_bytes()).hexdigest()
     (out / 'source_hashes.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
     build = subprocess.run([
-        'g++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-O1', '-g',
+        'g++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-O1', '-g',
         '-I', str(root),
         '-fsanitize=address,undefined', '-fno-pie', '-no-pie', str(cpp),
         '-o', str(out / 'test')], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

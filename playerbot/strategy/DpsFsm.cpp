@@ -26638,8 +26638,6 @@ namespace ai
         bool const previous = m->insideFsm;
         m->insideFsm = true;
         struct Restore { BotMem* m; bool previous; ~Restore() { m->insideFsm = previous; } } restore{m, previous};
-        if (!simpleFollow && (!partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY())
-            || partypos::CastCoverActive(bot) || aurahazard::Active(bot) || partypos::TrackedConeEnemy(bot))) return false;
         if (ride == akilzon::GauntletRide::Arrived)
         {
             if (simpleFollow)
@@ -26663,11 +26661,7 @@ namespace ai
         if (bot->IsNonMeleeSpellCasted(false, false, true)) return true;
         auto& progress = akilzon::GauntletMemory(bot);
         uint32 const guid = bot->GetGUIDLow();
-        if (mount && !bot->IsMounted() && progress.mountingAttempted.count(guid))
-        {
-            akilzon::GauntletMountResolved(bot);
-        }
-        if (mount && !bot->IsMounted() && !progress.mountingAttempted.count(guid))
+        if (mount && !bot->IsMounted() && !progress.mountingResolved.count(guid))
         {
             progress.mountingAttempted.insert(guid);
             if (bot->IsInCombat() || PartyInCombat(bot, false))
@@ -26675,7 +26669,7 @@ namespace ai
             else
             {
                 bool const requested = ai->DoSpecificAction("check mount state", Event("eagle road mount"), true);
-                if (bot->IsMounted() || !bot->IsNonMeleeSpellCasted(false, false, true))
+                if (bot->IsMounted())
                     akilzon::GauntletMountResolved(bot);
                 if (requested) return true;
             }
@@ -26940,13 +26934,6 @@ namespace ai
                     if (!allowed) unit->InterruptSpell(slot, false);
                 }
             }
-        }
-        bool const unsafe = !partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY())
-            || partypos::CastCoverActive(bot) || aurahazard::Active(bot) || partypos::TrackedConeEnemy(bot);
-        if (unsafe && !simpleFollow)
-        {
-            (void)TickUrgentPosition(ai);
-            return true;
         }
         BotMem* m = Mem(bot->GetGUIDLow());
         ai::encounterposition::mechanics::EnsureProviders();

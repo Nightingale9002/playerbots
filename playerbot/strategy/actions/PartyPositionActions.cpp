@@ -113,7 +113,8 @@ bool MoveToPartySlotAction::Execute(Event& event)
     // [2026-12-10 站长口径] **boss 策略规定的跑位就是 boss 策略移动**：座位由战斗方案（
     //   EncounterSpreadRules 的 PositionRules/座位表）指定，统一用 BossMechanic 所有权，
     //   不再被跟随/阵型/仇恨等待等更低优先级意图挡住。
-    MovementOwner const owner = storm ? MovementOwner::BossMechanic : seats ? MovementOwner::BossMechanic
+    bool const gauntletTravel = akilzon::GauntletRideOf(bot) == akilzon::GauntletRide::Riding;
+    MovementOwner const owner = storm || seats || gauntletTravel ? MovementOwner::BossMechanic
         : partypos::MechanicOwnsPosition(bot) ? encounterposition::MechanicMovementOwner(bot) : MovementOwner::Formation;
     MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), owner);
     if (!bot->GetMotionMaster()->ReserveBotMovement(owner))
@@ -219,7 +220,13 @@ bool MoveToPartySlotAction::Execute(Event& event)
                     return !rallyingOnFoot;
                 Movement::PointsArray path;
                 for (auto const& point : checked) path.emplace_back(point.x, point.y, point.z);
-                bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
+                if (rallying)
+                {
+                    // GauntletRouteAllowed already admitted this navmesh route.
+                    if (!botmove::ExecutePath(bot, path, botmove::PathOptions{})) return false;
+                }
+                else
+                    bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
                 if (!bot->movespline->Finalized() && interruptCast) encounterposition::InterruptSlotCast(ai, bot);
                 return !rallyingOnFoot && !bot->movespline->Finalized();
             }

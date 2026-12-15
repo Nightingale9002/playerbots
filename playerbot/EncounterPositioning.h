@@ -2155,6 +2155,9 @@ namespace ai
 
             inline bool RequiredMechanicRouteHazard(Player* bot, hazard::Hazard const& zone)
             {
+                if (bot && akilzon::GauntletRideOf(bot) == akilzon::GauntletRide::Riding
+                    && bot->GetMotionMaster()->RequestedBotMovementOwner() == MovementOwner::BossMechanic)
+                    return false;
                 return !bot || zone.kind != hazard::HazardKind::PlayerAura || zone.spell != 33711
                     || bot->GetMotionMaster()->RequestedBotMovementOwner() != MovementOwner::BossMechanic
                     || !MurmurDefersTouch(bot);

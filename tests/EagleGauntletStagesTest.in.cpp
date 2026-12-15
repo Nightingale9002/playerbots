@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <cstdlib>
 #include <ctime>
 #include <iostream>
 #include <functional>
@@ -81,7 +82,10 @@ struct SpellMgr
     uint32 GetNextSpellInChain(uint32 id) const { return id == 26573 ? 27173 : 0; }
 } sSpellMgr;
 namespace WorldTimer { uint32 getMSTime() { return 10000; } uint32 getMSTimeDiff(uint32 a,uint32 b) { return b-a; } }
-enum class MovementOwner { Mechanic };
+enum class MovementOwner { Mechanic, BossMechanic, Formation };
+constexpr uint32 UNIT_STAT_PROPELLED = 1, UNIT_STAT_CHASE = 2, UNIT_STAT_FOLLOW = 4;
+constexpr uint32 UNIT_STAT_CHASE_MOVE = 8, UNIT_STAT_FOLLOW_MOVE = 16;
+constexpr uint32 IDLE_MOTION_TYPE = 0, MOVE_RUN = 0, MOVE_RUN_BACK = 1;
 constexpr uint32 FORCED_MOVEMENT_RUN = 2; // MotionMaster.h -> ForcedMovement
 constexpr uint32 PATHFIND_NORMAL = 0x0001, PATHFIND_SHORTCUT = 0x0002;
 constexpr uint32 PATHFIND_INCOMPLETE = 0x0004, PATHFIND_NOPATH = 0x0008;
@@ -114,13 +118,31 @@ struct Spline
 };
 struct MotionMaster
 {
-    unsigned holds = 0, stops = 0, pathMoves = 0;
+    MovementOwner requested = MovementOwner::Formation;
+    bool canChange = true, reserveAllowed = true, launchAllowed = true;
+    unsigned splineLaunches = 0;
+    bool navmesh = false, complete = false;
+    MovementOwner RequestedBotMovementOwner() const { return requested; }
+    bool CanChangeMovement() const { return canChange; }
+    bool ReserveBotMovement(MovementOwner) const { return reserveAllowed; }
+    uint32 GetCurrentMovementGeneratorType() const { return IDLE_MOTION_TYPE; }
+    void Clear(bool, bool) {}
+    void MoveIdle() {}
+    void AdoptBotSpline() { owned = true; }
+    struct MovementScope
+    {
+        MotionMaster& motion;
+        MovementOwner previous;
+        MovementScope(MotionMaster& m, MovementOwner owner) : motion(m), previous(m.requested) { m.requested = owner; }
+        ~MovementScope() { motion.requested = previous; }
+    };
+    unsigned holds = 0, stops = 0, pathMoves = 0, nativePathMoves = 0;
     uint32 forcedMode = 0;
     Spline* spline = nullptr;
     std::vector<G3D::Vector3> movedPath;
     void MovePath(std::vector<G3D::Vector3> const& path, uint32 forced, bool, bool)
     {
-        ++pathMoves; movedPath = path; forcedMode = forced;
+        ++pathMoves; ++nativePathMoves; movedPath = path; forcedMode = forced;
         if (spline && !path.empty()) { spline->destination = path.back(); spline->finalized = false; }
     }
     bool owned = true;
@@ -209,7 +231,7 @@ struct Unit
     float GetDistance(Unit const* other) const
     { return std::sqrt((x-other->x)*(x-other->x)+(y-other->y)*(y-other->y)+(z-other->z)*(z-other->z)); }
     bool IsWithinDistInMap(Unit const* other, float range) const { return GetDistance(other) <= range; }
-    float GetDistance(float px, float py, float pz, int) const
+    float GetDistance(float px, float py, float pz, int = DIST_CALC_NONE) const
     { return (x-px)*(x-px)+(y-py)*(y-py)+(z-pz)*(z-pz); }
     float GetPositionZ() const { return z; }
     float GetPositionX() const { return x; }
@@ -268,6 +290,19 @@ struct Group
 };
 struct PlayerbotAI
 {
+    Player* controlled = nullptr;
+    unsigned mountRequests = 0;
+    std::function<bool()> mountAction;
+    Player* GetBot() const { return controlled; }
+    template<class E> bool DoSpecificAction(char const*, E const&, bool)
+    { ++mountRequests; return mountAction ? mountAction() : false; }
+    void Unmount();
+    struct Context
+    {
+        template<class T> struct Value { void Set(T const&) {} void Reset() {} };
+        template<class T> Value<T>* GetValue(char const*) { static Value<T> value; return &value; }
+    } context;
+    Context* GetAiObjectContext() { return &context; }
     bool route = true, canMove = true, interruptAllowed = false, jumping = false;
     unsigned interrupts = 0;
     static bool IsTank(Player* player);
@@ -279,10 +314,19 @@ struct PlayerbotAI
 };
 struct Player : Unit
 {
-    Player() { player = true; motion.spline = &spline; }
+    Player() { player = true; motion.spline = &spline; ai.controlled = this; }
+    bool hasUnitState(uint32) const { return false; }
+    void clearUnitState(uint32) {}
+    void* GetTransport() const { return nullptr; }
+    bool IsFlying() const { return false; }
+    bool IsLevitating() const { return false; }
+    bool IsHovering() const { return false; }
+    float GetSpeed(uint32) const { return 7; }
+    void SetFacingToObject(WorldObject*) {}
     bool IsGameMaster() const { return gm; }
     bool gm = false, mounted = false;
     bool IsMounted() const { return mounted; }
+    bool IsMoving() const { return !movespline->Finalized(); }
     bool tank = false, teleport = false, casting = false, botControlled = true;
     uint32 classId = 1, instanceId = 0, role = 1;
     Group* group = nullptr;
@@ -320,6 +364,7 @@ struct Player : Unit
     bool IsNonMeleeSpellCasted(bool, bool, bool) const { return casting; }
     MotionMaster* GetMotionMaster() { return &motion; }
 };
+void PlayerbotAI::Unmount() { controlled->mounted = false; }
 bool PlayerbotAI::IsTank(Player* p) { return p->tank; }
 bool PlayerbotAI::IsMelee(Player* p) const { return p->tank || p->role==1; }
 bool Group::IsMember(ObjectGuid guid)
@@ -330,6 +375,7 @@ bool Group::IsMember(ObjectGuid guid)
 struct InstanceData { virtual ~InstanceData() = default; virtual uint32 GetData(uint32) const = 0; };
 struct instance_zulaman : InstanceData
 {
+    bool HasAkilzonRain() const { return false; }
     uint32 boss = NOT_STARTED, phase = IN_PROGRESS;
     uint32 GetData(uint32 type) const { return type == TYPE_AKILZON ? boss : phase; }
 };
@@ -452,7 +498,41 @@ namespace Movement
 {
     enum class PathOrigin { Unverified, Navmesh };
     using PointsArray = std::vector<G3D::Vector3>;
+    struct MoveSplineInit
+    {
+        Player& bot;
+        PointsArray path;
+        PathOrigin origin = PathOrigin::Unverified;
+        bool complete = false;
+        explicit MoveSplineInit(Player& player) : bot(player) {}
+        void MovebyPath(PointsArray const& points, PathOrigin source, bool whole)
+        { path = points; origin = source; complete = whole; }
+        void SetFacing(float) {}
+        void SetFacing(WorldObject*) {}
+        void SetWalk(bool) {}
+        void SetVelocity(float) {}
+        void SetPlayerMovement() {}
+        bool Launch()
+        {
+            if (!bot.motion.launchAllowed) return false;
+            ++bot.motion.splineLaunches;
+            ++bot.motion.pathMoves;
+            bot.motion.navmesh = origin == PathOrigin::Navmesh;
+            bot.motion.complete = complete;
+            bot.motion.movedPath = path;
+            bot.motion.forcedMode = FORCED_MOVEMENT_RUN;
+            bot.movespline->destination = path.back();
+            bot.movespline->finalized = false;
+            return true;
+        }
+    };
 }
+namespace botmove
+{
+    // INSERT_PATH_OPTIONS
+    // INSERT_EXECUTE_PATH
+}
+namespace ai::botmove { using ::botmove::PathOptions; using ::botmove::ExecutePath; }
 namespace MaNGOS
 {
     template<class Check> struct UnitListSearcher
@@ -511,14 +591,9 @@ namespace pullback
     bool AdmittedEncounterApproach(Player*, Unit*);
     // The production hazard engine is an explicit boundary stub. Production
     // MoveAllowed must still propagate a failed hazard gate and clear its output.
-    float blockedBeforeX = 0;
     bool LiveHazardRouteSafe(Player*, Movement::PointsArray const& path, FailureDetails* failure = nullptr)
     {
-        if (blockedBeforeX && path.back().x < blockedBeforeX)
-        {
-            if (failure) failure->reason = "hazard-endpoint";
-            return false;
-        }
+        (void)path;
         if (partypos::hazardSafe) return true;
         if (failure) failure->reason = "hazard-route";
         return false;
@@ -599,6 +674,11 @@ namespace ai
         enum class RouteEnd { Advance, Exact };
     }
 }
+namespace hazard
+{
+    enum class HazardKind { PlayerAura, Other };
+    struct Hazard { HazardKind kind = HazardKind::Other; uint32 spell = 0; };
+}
 namespace encounterposition
 {
     struct FixedBossPoint {};
@@ -608,6 +688,9 @@ namespace encounterposition
     void InterruptSlotCast(PlayerbotAI* ai, Player* bot) { ++ai->interrupts; bot->casting = false; }
     namespace mechanics
     {
+        bool deferTouch = false;
+        bool MurmurDefersTouch(Player*) { return deferTouch; }
+        // INSERT_REQUIRED_HAZARD
         constexpr float AkilzonStormArrival = 1.0f;
         unsigned launches = 0;
         bool moveSucceeds = true;
@@ -635,6 +718,77 @@ static bool ExecuteMechanic(Player* bot, PlayerbotAI* ai, partypos::Slot slot, b
     // INSERT_EXECUTE_MECHANIC
     return false;
 }
+
+struct Event { explicit Event(char const* = "") {} };
+constexpr uint32 NPC_AKILZON = 23574;
+namespace partypos
+{
+    Slot suppliedSlot;
+    bool slotAvailable = true, mechanicActive = true;
+    bool Active(Player*) { return mechanicActive; }
+    using MechanicActiveFn = bool (*)(Player*);
+    MechanicActiveFn MechanicActiveProvider() { return &Active; }
+    bool SlotFor(Player*, Slot& slot, char const**) { slot = suppliedSlot; return slotAvailable; }
+    bool MechanicOwnsPosition(Player*) { return true; }
+    bool TankWallAssigned(Player*) { return false; }
+    bool TacticalSpreadAssigned(Player*) { return false; }
+    bool SafeFromIdleHostiles(Player*, float, float, std::list<Unit*> const&) { return true; }
+}
+namespace ai::spread
+{
+    bool Route(Player*, Point const&, Movement::PointsArray&, float&, float) { return false; }
+}
+namespace castavoid
+{
+    bool RemainingPathSafe(Player*, Movement::PointsArray const&, void*, std::list<Unit*>*) { return true; }
+}
+namespace encounterposition
+{
+    MovementOwner MechanicMovementOwner(Player*) { return MovementOwner::Mechanic; }
+    bool ExecuteSeatMove(PlayerbotAI*, Player*, MovementOwner) { return false; }
+    namespace mechanics
+    {
+        struct Fight { Creature* boss = nullptr; instance_zulaman* instance = nullptr; };
+        Fight FindZulAmanFight(Player*) { return {}; }
+        Player* AkilzonStormTarget(Creature*) { return nullptr; }
+        bool MurmurActive(Player*) { return false; }
+        bool ZulAmanSlot(Player*, Fight const&, partypos::Slot&, char const**) { return false; }
+    }
+}
+void TraceMurmurMove(Player*, char const*) {}
+enum class PartySlotMoveResult { NotOwned, ContinueRotation, HoldRotation };
+struct MoveToPartySlotAction
+{
+    PlayerbotAI* ai;
+    Player* bot;
+    bool positionReserved = false;
+    explicit MoveToPartySlotAction(PlayerbotAI* value) : ai(value), bot(value->GetBot()) {}
+    bool Execute(Event& event);
+    PartySlotMoveResult ExecuteForFsm(Event& event, bool)
+    {
+        bool const held = Execute(event);
+        return !positionReserved ? PartySlotMoveResult::NotOwned
+            : held ? PartySlotMoveResult::HoldRotation : PartySlotMoveResult::ContinueRotation;
+    }
+};
+// The complete production action runs against controlled provider/native interfaces.
+// INSERT_FULL_EXECUTE
+struct BotMem
+{
+    bool insideFsm = false, positionSlotAttempted = false;
+    bool positionSlotOwned = false, positionSlotConsumed = false;
+};
+struct GuidPosition {};
+struct Snapshot {};
+void BuildSnapshot(PlayerbotAI*, BotMem*, Snapshot&) {}
+bool PalConsecrate(PlayerbotAI*, BotMem*, Snapshot&) { return false; }
+bool PartyInCombat(Player* bot, bool)
+{
+    for (auto const& ref : bot->group->refs)
+        if (ref.member && ref.member->combat) return true;
+    return false;
+}
+// INSERT_RIDE_TICK
 
 static unsigned checks = 0, failures = 0;
 static void Expect(bool condition, char const* message)
@@ -747,7 +901,7 @@ static void RideLifecycle()
     Expect(!GauntletPermitsPull(&w.collector,&w.walkers[0]),"mounted carrier never requests an opening attack");
     Expect(GauntletDamageHeld(&w.collector,&w.walkers[0]),"tank damage cannot dismount carrier en route");
     Expect(GauntletWantsMount(&w.puller) && GauntletWantsMount(&w.healer),"bear and backline ride with the lead");
-    Expect(!GauntletPermitsApproach(&w.healer,&w.walkers[1]),"idle second pack blocks followers until the tank engages");
+    Expect(GauntletPermitsApproach(&w.healer,&w.walkers[1]),"riding followers may approach the opening second pack");
     Expect(!GauntletPermitsApproach(&w.healer,&w.walkers[2]),"idle third pack blocks followers");
     Expect(pullback::AdmittedEncounterApproach(&w.collector,&w.walkers[1]),"lead can body-pull both opening packs");
     Expect(!pullback::AdmittedEncounterApproach(&w.healer,&w.walkers[2]),"idle third pack stays an idle hazard");
@@ -1037,7 +1191,7 @@ static void TankCombinations()
         Expect(GauntletWantsMount(lead), "paladin or warrior lead may mount");
 Expect(GauntletWantsMount(second), "second tanks may mount too");
         Expect(w.Slot(lead,219,1382,44.62169f) && w.Slot(second,225,1402,42), "both tanks get their proper opening path");
-        Expect(!GauntletPermitsApproach(second,&w.protectors[0]), "second tank may not body-pull the idle opening pack");
+        Expect(GauntletPermitsApproach(second,&w.protectors[0]), "riding second tank may approach the opening pack");
         w.ThirdDead();
         GauntletMemory(lead).released = true;
         Player* tempest = lead->classId == CLASS_PALADIN ? lead : second;
@@ -1115,8 +1269,8 @@ static void OpeningPatrolRoute()
         partypos::Slot slot;
         Expect(GauntletRideSlot(&w.collector, slot) && slot.y == 1382, "opening carrier's next point is the wall corner");
         std::vector<pullback::Point> checked;
-        Expect(!GauntletRouteAllowed(&w.collector, slot, &checked),
-            "even marked idle patrols block the opening tank");
+        Expect(GauntletRouteAllowed(&w.collector, slot, &checked) && !checked.empty(),
+            "opening tank crosses idle patrols on its native camp route");
         idle.x=280;
         partypos::Slot planned;
         Expect(GauntletSlot(&w.collector, planned) && planned.y == slot.y,
@@ -1124,10 +1278,10 @@ static void OpeningPatrolRoute()
         idle.x=219;
         GauntletMemory(&w.puller).followersReleased = false;
         GauntletMemory(&w.puller).rallyReleased = false;
-        Expect(!GauntletRouteAllowed(&w.puller, slot), "unreleased follower checks the idle patrol window");
+        Expect(GauntletRouteAllowed(&w.puller, slot), "riding follower route admission ignores release and patrol gates");
         GauntletMemory(&w.puller).rideArrived.clear();
         GauntletMemory(&w.puller).followersReleased = true;
-        Expect(!GauntletRouteAllowed(&w.puller,slot),"released followers avoid patrols too");
+        Expect(GauntletRouteAllowed(&w.puller,slot),"released followers continue through patrols to camp");
         idle.x=280;
         partypos::Slot followerPlan;
         w.puller.mounted = true;
@@ -1140,7 +1294,7 @@ static void OpeningPatrolRoute()
         w.protectors[1].admitted = false;
         w.protectors[1].star = true;
         GauntletBeginFrame(&w.puller);
-        Expect(!GauntletRouteAllowed(&w.puller,slot),"protected opening target still blocks travel");
+        Expect(GauntletRouteAllowed(&w.puller,slot),"opening travel crosses a protected target without changing attack admission");
         w.protectors[1].star = false;
         Expect(!targetadmission::AllowsAttack(&w.puller,&w.protectors[1]),"follower cannot attack the idle pack");
         GauntletBeginFrame(&w.puller);
@@ -1152,17 +1306,17 @@ static void OpeningPatrolRoute()
         w.protectors[2].x=224; w.protectors[2].y=1394; w.protectors[2].z=40;
         w.map.nearby = {&w.protectors[2]};
         GauntletBeginFrame(&w.puller);
-        Expect(!GauntletRouteAllowed(&w.puller,slot),"third pack with same entry still blocks followers");
+        Expect(GauntletRouteAllowed(&w.puller,slot),"opening travel remains independent of idle pack admission");
         w.map.nearby = {&idle};
         w.collector.y=1454; w.collector.z=29;
         GauntletBeginFrame(&w.collector);
         Expect(!GauntletPermitsPull(&w.collector, &idle), "route admission does not allow an attack on an idle patrol");
 
         idle.cc = true;
-        Expect(!GauntletRouteAllowed(&w.collector, slot), "a controlled patrol still blocks the carrier even with the add flag");
+        Expect(GauntletRouteAllowed(&w.collector, slot), "opening route crosses a controlled patrol");
         idle.cc = false;
         idle.admitted = false;
-        Expect(!GauntletRouteAllowed(&w.collector, slot), "target protection still blocks the carrier");
+        Expect(GauntletRouteAllowed(&w.collector, slot), "target protection does not stop opening travel");
         idle.admitted = true;
         Creature other;
         w.Setup(other, 902, entry);
@@ -1170,13 +1324,13 @@ static void OpeningPatrolRoute()
         partypos::patrols.push_back(&other);
         // Keep the second patrol outside the generic scan to exercise the patrol layer.
         GauntletBeginFrame(&w.collector);
-        Expect(!GauntletRouteAllowed(&w.collector, slot), "admitting one patrol leaves the next patrol checked");
+        Expect(GauntletRouteAllowed(&w.collector, slot), "opening route crosses multiple patrols");
         partypos::patrols.pop_back();
         GauntletBeginFrame(&w.collector);
 
         unsigned const marked = idle.ignoreMode;
         idle.ignoreMode = 0;
-        Expect(!GauntletRouteAllowed(&w.collector, slot), "an unmarked reinforcement remains a route obstacle");
+        Expect(GauntletRouteAllowed(&w.collector, slot), "opening route does not depend on reinforcement flags");
         idle.ignoreMode = marked;
         GauntletMemory(&w.collector).rideArrived.insert(w.collector.guid);
         Expect(!GauntletRouteAllowed(&w.collector, slot), "arrival restores the patrol check for marked reinforcements");
@@ -1188,8 +1342,8 @@ static void RoutesAndFrame()
     World w;w.FirstTwoDead();
     Creature add;w.Setup(add,999,GauntletEagle);add.combat=add.engaged=true;w.collector.attackers.insert(&add);
     GauntletBeginFrame(&w.ranged);w.map.creatureReads=0;
-    for(unsigned i=0;i<1000;++i){GauntletDamagePriority(&w.ranged,&add);GauntletDamageOrder(&w.ranged,&add);}
-    Expect(w.map.creatureReads<=5,"2000 same-frame scoring calls reuse one stage snapshot");
+    for(unsigned i=0;i<2000;++i)GauntletStage(&w.ranged);
+    Expect(w.map.creatureReads<=5,"2000 same-frame stage queries reuse one stage snapshot");
     unsigned reads=w.map.creatureReads;GauntletBeginFrame(&w.ranged);GauntletStage(&w.ranged);
     Expect(w.map.creatureReads>reads,"next decision recomputes stage");
     add.alive=false;GauntletBeginFrame(&w.ranged);
@@ -1225,14 +1379,14 @@ static void MovementDoesNotConsumeThreatTick()
         ramp.ranged.mounted=true;
         GauntletBeginFrame(&ramp.ranged);
         partypos::Slot side;
-        pullback::blockedBeforeX=230;
-        Expect(GauntletSlot(&ramp.ranged,side) && !GauntletNeedsMove(&ramp.ranged,side),
-            "two unsafe endpoints hold the follower");
-        pullback::blockedBeforeX=225;
-        Expect(GauntletSlot(&ramp.ranged,side) && side.x>225 && side.y==GauntletCampRamp[3].y
+        Expect(GauntletSlot(&ramp.ranged,side) && GauntletNeedsMove(&ramp.ranged,side)
             && ExecuteMechanic(&ramp.ranged,&ramp.ranged.ai,side) && ramp.ranged.motion.pathMoves==1
-            && ramp.ranged.movespline->FinalDestination().x==side.x,"safe shoulder launches on the same ramp leg");
-        pullback::blockedBeforeX=0;
+            && ramp.ranged.movespline->FinalDestination().x==side.x,
+            "camp entry launches the direct planned ramp leg");
+        ramp.ranged.movespline->finalized=true;
+        Expect(GauntletSlot(&ramp.ranged,side) && side.x==GauntletCampRamp[3].x && side.y==GauntletCampRamp[3].y
+            && ExecuteMechanic(&ramp.ranged,&ramp.ranged.ai,side) && ramp.ranged.motion.pathMoves==2
+            && ramp.ranged.movespline->FinalDestination().x==side.x,"camp entry keeps the native ramp point on the next action");
     }
     World w; w.FirstTwoDead();
     w.collector.x=w.collector.y=w.collector.z=0;
@@ -1364,10 +1518,135 @@ static void RealRouteSafety()
     Expect(!GauntletRouteAllowed(&w.ranged,slot,&checked,&failure) && checked.empty()
         && failure.reason && std::strcmp(failure.reason,"hazard-route")==0, "floor hazard rejection is propagated and clears route output");
 }
+static void FullActionAndMountTicks()
+{
+    using namespace akilzon;
+    using encounterposition::mechanics::RequiredMechanicRouteHazard;
+    auto prepare = [](World& world)
+    {
+        GauntletMemory(&world.collector) = {};
+        for (Player* member : {&world.collector, &world.puller, &world.healer, &world.ranged})
+        { member->x = 225; member->y = 1400; member->z = 42; }
+        GauntletBeginFrame(&world.ranged);
+        partypos::slotAvailable = true;
+        partypos::mechanicActive = true;
+    };
+    auto tick = [](World& world, BotMem& memory)
+    {
+        memory = {};
+        GauntletBeginFrame(&world.ranged);
+        GauntletSlot(&world.ranged, partypos::suppliedSlot);
+        return TickGauntletRide(&world.ranged.ai, &memory, &world.ranged);
+    };
+    {
+        World world;
+        prepare(world);
+        BotMem memory;
+        Expect(tick(world, memory) && world.ranged.ai.mountRequests == 1
+            && !GauntletMemory(&world.ranged).mountingResolved.count(world.ranged.guid)
+            && memory.positionSlotAttempted && memory.positionSlotOwned && !memory.positionSlotConsumed
+            && world.ranged.motion.splineLaunches == 1 && !memory.insideFsm,
+            "failed mount action without a cast leaves retry available and executes walking action in the same tick");
+        world.ranged.ai.mountAction = [&]() { world.ranged.mounted = true; return true; };
+        Expect(tick(world, memory) && world.ranged.ai.mountRequests == 2
+            && world.ranged.mounted && GauntletMemory(&world.ranged).mountingResolved.count(world.ranged.guid),
+            "next tick retries a rejected mount action and acknowledges native mounted state");
+        world.ranged.mounted = false;
+        Expect(tick(world, memory) && world.ranged.ai.mountRequests == 2 && memory.positionSlotAttempted,
+            "unexpected dismount after acknowledged success continues walking without another mount request");
+    }
+    {
+        World world;
+        prepare(world);
+        BotMem memory;
+        world.ranged.ai.mountAction = [&]() { world.ranged.casting = true; return true; };
+        Expect(tick(world, memory) && world.ranged.ai.mountRequests == 1 && !memory.positionSlotAttempted
+            && !GauntletMemory(&world.ranged).mountingResolved.count(world.ranged.guid),
+            "accepted mount cast stays unresolved until mounted state exists");
+        Expect(tick(world, memory) && world.ranged.ai.mountRequests == 1 && !memory.positionSlotAttempted,
+            "active mount cast is allowed to finish without duplicate requests");
+        world.ranged.casting = false;
+        world.ranged.mounted = true;
+        Expect(tick(world, memory) && world.ranged.ai.mountRequests == 1 && memory.positionSlotAttempted
+            && GauntletMemory(&world.ranged).mountingResolved.count(world.ranged.guid),
+            "completed cast mounted state resolves mounting and starts travel");
+    }
+    for (bool ownCombat : {false, true})
+    {
+        World world;
+        prepare(world);
+        BotMem memory;
+        (ownCombat ? world.ranged : world.healer).combat = true;
+        Expect(tick(world, memory) && world.ranged.ai.mountRequests == 0 && memory.positionSlotAttempted
+            && GauntletMemory(&world.ranged).mountingResolved.count(world.ranged.guid)
+            && world.ranged.motion.splineLaunches == 1,
+            "self or party combat terminates mounting immediately and launches walking travel");
+        world.ranged.combat = world.healer.combat = false;
+        Expect(tick(world, memory) && world.ranged.ai.mountRequests == 0,
+            "leaving combat does not restart an already resolved mount phase");
+    }
+    {
+        World world;
+        prepare(world);
+        BotMem memory;
+        world.healer.y = 1800;
+        for (unsigned attempt = 1; attempt <= 3; ++attempt)
+            Expect(tick(world, memory) && world.ranged.ai.mountRequests == attempt && memory.positionSlotAttempted,
+                "repeated native refusal keeps movement available without a roster-readiness gate");
+    }
+    {
+        World world;
+        prepare(world);
+        world.ranged.mounted = true;
+        GauntletSlot(&world.ranged, partypos::suppliedSlot);
+        auto const goal = partypos::suppliedSlot;
+        pullback::checkedRoute = {{225,1400,42}, {229,1395,43}, {goal.x,goal.y,goal.z}};
+        MoveToPartySlotAction action(&world.ranged.ai);
+        Event event;
+        unsigned const admissions = pullback::admissionCalls;
+        Expect(action.Execute(event) && action.positionReserved && world.ranged.motion.splineLaunches == 1
+            && world.ranged.motion.nativePathMoves == 0 && world.ranged.motion.navmesh && world.ranged.motion.complete
+            && world.ranged.motion.movedPath.size() == 3 && world.ranged.motion.movedPath[1].x == 229
+            && pullback::admissionCalls == admissions + 1,
+            "complete production Execute preserves checked bent navmesh path through production ExecutePath");
+        world.ranged.movespline->finalized = true;
+        world.ranged.motion.launchAllowed = false;
+        Expect(!action.Execute(event) && world.ranged.motion.splineLaunches == 1 && world.ranged.motion.nativePathMoves == 0,
+            "native spline launch refusal propagates without MovePath fallback");
+        world.ranged.motion.launchAllowed = true;
+        world.ranged.motion.canChange = false;
+        Expect(!action.Execute(event) && world.ranged.motion.splineLaunches == 1,
+            "ExecutePath movement ownership rejection prevents launch");
+        world.ranged.motion.canChange = true;
+        world.ranged.motion.reserveAllowed = false;
+        Expect(!action.Execute(event) && !action.positionReserved && world.ranged.motion.splineLaunches == 1,
+            "full action reservation failure prevents launch");
+        hazard::Hazard zone;
+        for (auto owner : {MovementOwner::BossMechanic, MovementOwner::Formation, MovementOwner::Mechanic})
+        {
+            world.ranged.motion.requested = owner;
+            Expect(RequiredMechanicRouteHazard(&world.ranged, zone) == (owner != MovementOwner::BossMechanic),
+                "riding hazard filter applies only to BossMechanic requested ownership");
+        }
+        world.ranged.motion.requested = MovementOwner::BossMechanic;
+        for (auto kind : {hazard::HazardKind::Other, hazard::HazardKind::PlayerAura})
+        {
+            zone.kind = kind;
+            zone.spell = 33711;
+            Expect(!RequiredMechanicRouteHazard(&world.ranged, zone), "riding ignores both ordinary and aura hazards");
+        }
+        GauntletMemory(&world.ranged).rideArrived.insert(world.ranged.guid);
+        Expect(RequiredMechanicRouteHazard(&world.ranged, zone), "arrival restores ordinary hazard admission");
+        encounterposition::mechanics::deferTouch = true;
+        Expect(!RequiredMechanicRouteHazard(&world.ranged, zone), "existing Murmur deferred-touch exception is preserved");
+        encounterposition::mechanics::deferTouch = false;
+        Expect(RequiredMechanicRouteHazard(nullptr, zone), "null bot retains ordinary hazard filtering");
+    }
+}
 int main()
 {
     RideLifecycle(); CampAndDuties(); TankCombinations(); PatrolWindow(); OpeningPatrolRoute();
-    RoutesAndFrame(); MovementDoesNotConsumeThreatTick(); RealRouteSafety();
+    RoutesAndFrame(); MovementDoesNotConsumeThreatTick(); RealRouteSafety(); FullActionAndMountTicks();
     std::cout<<checks<<" checks, "<<failures<<" failures\n";
     return failures?1:0;
 }

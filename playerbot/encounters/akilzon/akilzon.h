@@ -77,9 +77,6 @@ struct GauntletProgress
     bool GauntletCampOpening(Player* bot);
     void GauntletCampConsecrated(Player* bot);
     uint32 GauntletStage(Player* bot);
-    int GauntletDamagePriority(Player* bot, Unit* enemy);
-// Walkers share priority 5. Their scripted order is only a same-tier tie-break.
-    int GauntletDamageOrder(Player* bot, Unit* enemy);
     bool GauntletDamageHeld(Player* bot, Unit* enemy);
     bool GauntletAdvanceReady(Player* bot);
     bool GauntletTankAdvance(Player* bot);

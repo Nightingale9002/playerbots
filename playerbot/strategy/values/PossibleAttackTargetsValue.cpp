@@ -1191,8 +1191,6 @@ int PossibleAttackTargetsValue::ThreatTier(Unit* target, Player* bot)
     // the independent skull condition in CompareFocusPriority, not a new tier.
     if (IsSkullMarked(target, bot)) return 5;
     if (target && target->GetEntry()==17261 && nightbane::Handles(bot,target)) return 5;
-    int const gauntletPriority = akilzon::GauntletDamagePriority(bot, target);
-    if (gauntletPriority >= 0) return gauntletPriority;
     if (target && bot && (target->GetEntry() == NPC_HATCHLING || janalai::IsHatcher(target))
         && janalai::ActiveInstance(bot))
     {
@@ -1220,14 +1218,6 @@ int PossibleAttackTargetsValue::CompareFocusPriority(Unit* candidate, Unit* curr
     bool const currentSkull = IsSkullMarked(current, bot);
     if (candidateSkull != currentSkull) return candidateSkull ? 1 : -1;
     if (candidateTier != currentTier) return candidateTier > currentTier ? 1 : -1;
-    if (candidateTier == 5)
-    {
-        int const candidateOrder = akilzon::GauntletDamageOrder(bot, candidate);
-        int const currentOrder = akilzon::GauntletDamageOrder(bot, current);
-        if (bool(candidateOrder) != bool(currentOrder)) return candidateOrder ? 1 : -1;
-        if (candidateOrder && currentOrder && candidateOrder != currentOrder)
-            return candidateOrder < currentOrder ? 1 : -1;
-    }
     return 0;
 }
 

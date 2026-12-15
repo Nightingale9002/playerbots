@@ -3,6 +3,7 @@
 #include "playerbot/encounters/akilzon/akilzon.h"
 #include "playerbot/BotMovement.h"
 #include "playerbot/WorldPosition.h"
+#include "MotionGenerators/PathFinder.h"
 
 #include <cstring>
 #include <tuple>
@@ -41,7 +42,7 @@ namespace {
     {
         if (!bot) return int(sizeof(GauntletCampRamp) / sizeof(GauntletCampRamp[0]));
         for (size_t i = 0; i < sizeof(GauntletCampRamp) / sizeof(GauntletCampRamp[0]); ++i)
-            if (bot->GetPositionY() > GauntletCampRamp[i].y + 0.5f) return int(i);
+            if (bot->GetPositionY() > GauntletCampRamp[i].y + botmove::MoveOptions{}.tolerance) return int(i);
         return int(sizeof(GauntletCampRamp) / sizeof(GauntletCampRamp[0]));
     }
     constexpr float WallX = 219.0f, WallY = 1382.0f, WallZ = 44.62169f;
@@ -303,8 +304,8 @@ GauntletRide GauntletRideOf(Player* bot) {
 
 static bool GauntletOpeningRoute(Player* bot) {
         if (GauntletRideOf(bot) != GauntletRide::Riding) return false;
-        Player* lead = GauntletTank(bot);
-        return lead && (bot == lead || CampRouteOpen(lead, GauntletMemory(bot)));
+        // RideSlot keeps followers behind the lead even before release.
+        return GauntletTank(bot) != nullptr;
     }
 
     bool GauntletWantsMount(Player* bot) {
@@ -467,29 +468,6 @@ uint32 GauntletStage(Player* bot) {
         f.group = bot->GetGroup()->GetId(); f.valid = true;
         f.patrolLoaded = false; f.patrols.clear();
         return f.stage = ComputeGauntletStage(bot);
-    }
-
-int GauntletDamagePriority(Player* bot, Unit* enemy) {
-        if (!enemy || !enemy->IsCreature() || !bot || PlayerbotAI::IsTank(bot)) return -1;
-        uint32 const stage = GauntletStage(bot);
-        if (!stage) return -1;
-        uint32 const guid = static_cast<Creature*>(enemy)->GetDbGuid();
-        for (size_t i = 0; i < (stage < 4 ? 2u : 4u); ++i)
-            if (guid == GauntletWalkers[i]) return 5;
-        if (enemy->GetEntry() == GauntletEagle || enemy->GetEntry() == GauntletWarrior
-            || enemy->GetEntry() == NPC_PROTECTOR) return 5;
-        return -1;
-    }
-
-int GauntletDamageOrder(Player* bot, Unit* enemy) {
-        if (!enemy || !enemy->IsCreature() || !bot || PlayerbotAI::IsTank(bot)) return 0;
-        uint32 const stage = GauntletStage(bot);
-        if (!stage) return 0;
-        uint32 const guid = static_cast<Creature*>(enemy)->GetDbGuid();
-        size_t const walkers = stage < 4 ? 2 : 4;
-        for (size_t i = 0; i < walkers; ++i)
-            if (guid == GauntletWalkers[i]) return int(i) + 1;
-        return 0;
     }
 
 bool GauntletDamageHeld(Player* bot, Unit* enemy) {
@@ -851,12 +829,24 @@ bool GauntletPositionActive(Player* bot) {
     }
 
 bool GauntletRouteAllowed(Player* bot, partypos::Slot const& slot, std::vector<pullback::Point>* checkedPath, pullback::FailureDetails* failure) {
-        // Native idle aggro and floor checks remain authoritative. Reinforcement
-        // lanes may cross the route: they must encounter the receiving tank first.
+        // Opening travel must reach camp through native terrain paths.
+        // Ordinary combat positioning retains idle, patrol and hazard admission.
         std::vector<pullback::Point> path;
         if (checkedPath) checkedPath->clear();
         if (failure) *failure = pullback::FailureDetails();
-        if (!pullback::MoveAllowed(bot, slot.x, slot.y, slot.z, &path, false, nullptr, failure) || path.empty())
+        bool const opening = GauntletOpeningRoute(bot);
+        if (opening)
+        {
+            PathFinder finder(bot);
+            if (!finder.calculate(slot.x, slot.y, slot.z) || !finder.IsPathExecutable())
+            {
+                if (failure) failure->reason = "navmesh";
+                return false;
+            }
+            for (auto const& point : finder.getPath()) path.push_back({point.x, point.y, point.z});
+        }
+        if ((!opening && !pullback::MoveAllowed(bot, slot.x, slot.y, slot.z, &path, false, nullptr, failure))
+            || path.empty())
         {
             if (failure && !failure->reason) failure->reason = "path";
             return false;
@@ -873,7 +863,7 @@ bool GauntletRouteAllowed(Player* bot, partypos::Slot const& slot, std::vector<p
             }
             return false;
         }
-        if (!GauntletPatrolClear(bot, path))
+        if (!opening && !GauntletPatrolClear(bot, path))
         {
             if (failure && !failure->reason) failure->reason = "patrol";
             return false;
@@ -951,22 +941,6 @@ bool GauntletSlot(Player* bot, partypos::Slot& out) {
                 return true;
             }
             Player* lead = GauntletTank(bot);
-            // Stay on the same ramp leg behind the carrier. The west edge drops
-            // off sharply, so try the east shoulder only, with full route checks.
-            if (lead && lead != bot && !bot->isRealPlayer() && failure.reason
-                && !std::strcmp(failure.reason, "hazard-endpoint")
-                && target.y < WallY && target.y > CampY && CampRouteOpen(lead, GauntletMemory(bot)))
-            {
-                partypos::Slot side = target;
-                side.x += 5.0f;
-                if (partypos::TerrainOK(bot->GetMap(), side.z, side.x, side.y, side.z, false)
-                    && GauntletSnapTargetToNavmesh(bot, side.x, side.y, side.z)
-                    && std::abs(side.y - target.y) <= 0.5f && GauntletRouteAllowed(bot, side))
-                {
-                    out = side;
-                    return true;
-                }
-            }
             if (failure.reason && !std::strcmp(failure.reason, "endpoint"))
             {
                 // The fixed seat can sit just beyond the native navmesh end.
@@ -994,7 +968,7 @@ bool GauntletSlot(Player* bot, partypos::Slot& out) {
                     failure.sourceEntry, failure.obstacle.x, failure.obstacle.y, failure.obstacle.z,
                     failure.distance, failure.radius);
             }
-            // Keep the follow slot while the leader is across an idle pack or the route is blocked.
+            // Reserve this phase when native navigation has no executable route.
             out.guid = bot->GetGUIDLow(); out.role = partypos::RoleOf(bot, bot);
             out.x = bot->GetPositionX(); out.y = bot->GetPositionY(); out.z = bot->GetPositionZ();
             return true;
