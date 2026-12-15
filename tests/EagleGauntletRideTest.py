@@ -75,6 +75,7 @@ fixture = r'''
 #include <cassert>
 #include <ctime>
 #include <iostream>
+#include <map>
 #include <set>
 #include <string>
 #include <vector>

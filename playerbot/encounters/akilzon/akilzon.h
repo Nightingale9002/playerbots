@@ -50,6 +50,7 @@ struct GauntletProgress
         std::set<uint32> mountingAttempted, mountingResolved;
         std::set<uint32> rideArrived;
         std::set<uint32> wallPassed, entered;
+        std::map<uint32, int> rampNext;
     };
 
     std::set<Unit*> GauntletEnemies(Player* bot);

@@ -909,10 +909,13 @@ static void RideLifecycle()
     Expect(!pullback::AdmittedEncounterApproach(&w.collector,&w.walkers[1]),"controlled scheduled pack is not admitted");
     w.walkers[1].cc=false;
     Expect(w.Slot(&w.collector,219,1382,44.62169f),"carrier route is independent of lagging riders");
-    w.collector.y=1378.5f;w.collector.z=46.0f;
+    w.collector.x=219;w.collector.y=1382;w.collector.z=44.62169f;
+    Expect(w.Slot(&w.collector,219.76008606f,1378.07287598f,46.55988312f),
+        "reaching the wall advances only to the first ramp point");
+    w.collector.x=219.76008606f;w.collector.y=1378.07287598f;w.collector.z=46.55988312f;
     Expect(w.Slot(&w.collector,220.52017212f,1374.14575195f,48.50544357f),
-        "lead climbs through the native ramp points instead of cutting the camp lip");
-    w.collector.y=1400;w.collector.z=42;
+        "reaching a ramp point advances to the next point in order");
+    w.collector.x=225;w.collector.y=1400;w.collector.z=42;
     GauntletMemory(&w.collector).wallPassed.clear();
     partypos::Slot rideSlot;
     Expect(GauntletRideSlot(&w.collector,rideSlot),"mounted carrier has a route goal");
@@ -957,6 +960,7 @@ static void RideLifecycle()
     Expect(!GauntletDamageHeld(&w.healer,&w.walkers[0]) && GauntletDamageHeld(&w.healer,&w.walkers[1]),
         "unmounted combat bot may help with already engaged enemies");
     Expect(!GauntletBurstTarget(&w.healer,&w.walkers[0]),"on-foot defense retains ordinary threat checks");
+    p.rampNext[w.collector.guid]=GauntletRampCount;
     w.collector.x=CampX+1.01f;w.collector.y=CampY;w.collector.z=CampZ;
     Expect(GauntletRideOf(&w.collector)==GauntletRide::Riding,"outside public tolerance is still travelling");
     w.collector.x=CampX;
@@ -973,9 +977,11 @@ static void RideLifecycle()
         "bot followers keep riding the ramp until they personally reach camp");
     w.healer.x=CampX;w.healer.y=CampY;w.healer.z=CampZ;
     w.ranged.x=CampX;w.ranged.y=CampY;w.ranged.z=CampZ;
+    p.rampNext[w.healer.guid]=GauntletRampCount;
+    p.rampNext[w.ranged.guid]=GauntletRampCount;
     Expect(GauntletRideOf(&w.healer)==GauntletRide::Arrived && !GauntletTravelHeld(&w.healer)
         && GauntletRideOf(&w.ranged)==GauntletRide::Arrived && !GauntletTravelHeld(&w.ranged),
-        "a bot follower releases after reaching the camp radius");
+        "a bot follower releases only after all ramp points and the camp point");
     p.campConsecrated=false;
     Expect(!GauntletTravelHeld(&w.healer),"camp Consecration does not hold other bots at the rally point");
     p.campConsecrated=true;
@@ -986,24 +992,56 @@ static void RideLifecycle()
     auto& followerProgress=GauntletMemory(&followerRoute.collector);
     followerProgress={};
     followerProgress.followersReleased=true;
+    followerProgress.wallPassed.insert(followerRoute.collector.guid);
+    followerProgress.wallPassed.insert(followerRoute.puller.guid);
+    followerProgress.rampNext[followerRoute.collector.guid]=2;
+    followerProgress.rampNext[followerRoute.puller.guid]=0;
     followerRoute.map.instance.phase=IN_PROGRESS;
-    followerRoute.collector.x=225; followerRoute.collector.y=1370; followerRoute.collector.z=46.0f;
-    followerRoute.puller.x=225; followerRoute.puller.y=1378; followerRoute.puller.z=46.0f;
+    followerRoute.collector.x=GauntletCampRamp[1].x;
+    followerRoute.collector.y=GauntletCampRamp[1].y;
+    followerRoute.collector.z=GauntletCampRamp[1].z;
+    followerRoute.puller.x=WallX; followerRoute.puller.y=WallY; followerRoute.puller.z=WallZ;
     GauntletBeginFrame(&followerRoute.collector);
     partypos::Slot followerSlot;
     Expect(GauntletRideSlot(&followerRoute.puller,followerSlot)
-        && followerSlot.y==1374.14575195f,
-        "a follower rides the same ramp points, not a direct line to the tank");
-    followerRoute.collector.y=1370;
-    followerRoute.puller.y=1360;
+        && followerSlot.x==GauntletCampRamp[0].x && followerSlot.y==GauntletCampRamp[0].y,
+        "a follower's next point is its own first ramp point, even when the lead is ahead");
+    followerRoute.puller.x=GauntletCampRamp[0].x;
+    followerRoute.puller.y=GauntletCampRamp[0].y;
+    followerRoute.puller.z=GauntletCampRamp[0].z;
     Expect(GauntletRideSlot(&followerRoute.puller,followerSlot)
-        && followerSlot.y==1370.21862793f,
-        "a follower may only take a ramp point already passed by the lead");
+        && followerSlot.x==GauntletCampRamp[1].x && followerSlot.y==GauntletCampRamp[1].y,
+        "the follower advances one point only after reaching the current one");
+    followerRoute.puller.x=GauntletCampRamp[1].x;
+    followerRoute.puller.y=GauntletCampRamp[1].y;
+    followerRoute.puller.z=GauntletCampRamp[1].z;
+    Expect(GauntletRideSlot(&followerRoute.puller,followerSlot)
+        && followerSlot.x==GauntletCampRamp[1].x && followerSlot.y==GauntletCampRamp[1].y,
+        "the follower waits at its last reached point until the lead advances");
+    followerRoute.puller.x=GauntletCampRamp[3].x;
+    followerRoute.puller.y=GauntletCampRamp[3].y;
+    followerRoute.puller.z=GauntletCampRamp[3].z;
+    followerProgress.rampNext[followerRoute.puller.guid]=0;
+    Expect(GauntletRideSlot(&followerRoute.puller,followerSlot)
+        && followerSlot.x==GauntletCampRamp[0].x && followerSlot.y==GauntletCampRamp[0].y,
+        "being displaced past later points cannot skip the sequence");
+    followerRoute.puller.x=209.70f; followerRoute.puller.y=1377.77f; followerRoute.puller.z=16.19f;
+    followerProgress.wallPassed.erase(followerRoute.puller.guid);
+    followerProgress.rampNext[followerRoute.puller.guid]=0;
+    Expect(GauntletRideSlot(&followerRoute.puller,followerSlot)
+        && followerSlot.x==WallX && followerSlot.y==WallY && followerSlot.z==WallZ
+        && followerProgress.rampNext[followerRoute.puller.guid]==0,
+        "a lower-level Y position does not count as wall or ramp progress");
+    followerRoute.puller.x=WallX; followerRoute.puller.y=WallY; followerRoute.puller.z=WallZ;
+    followerProgress.wallPassed.insert(followerRoute.puller.guid);
+    Expect(GauntletRideSlot(&followerRoute.puller,followerSlot)
+        && followerSlot.x==GauntletCampRamp[0].x && followerSlot.y==GauntletCampRamp[0].y,
+        "reaching the wall starts the follower at the first ramp point");
     followerRoute.puller.mounted=true;
     Expect(ExecuteMechanic(&followerRoute.puller,&followerRoute.puller.ai,followerSlot)
         && followerRoute.puller.motion.pathMoves==1
         && followerRoute.puller.movespline->FinalDestination().y==followerSlot.y,
-        "the executor sends the passed point, never the lead's next point");
+        "the executor sends the follower's own next point in sequence");
 
     World humanCarrier;
     auto& humanProgress=GauntletMemory(&humanCarrier.collector);humanProgress={};
@@ -1074,6 +1112,9 @@ static void RideLifecycle()
     partypos::Slot side;
     Expect(GauntletBacklinePoint(&tankArrival.healer,false,side),"healer side slot is valid for the tank-arrival case");
     tankArrival.healer.x=side.x; tankArrival.healer.y=side.y; tankArrival.healer.z=side.z;
+    tankArrivalProgress.rampNext[tankArrival.collector.guid]=GauntletRampCount;
+    tankArrivalProgress.rampNext[tankArrival.healer.guid]=GauntletRampCount;
+    tankArrivalProgress.rampNext[tankArrival.ranged.guid]=GauntletRampCount;
     tankArrival.collector.mounted=true;
     GauntletBeginFrame(&tankArrival.collector);
     Expect(GauntletRideOf(&tankArrival.healer)==GauntletRide::Riding
@@ -1085,11 +1126,15 @@ static void RideLifecycle()
         && GauntletRideOf(&tankArrival.ranged)==GauntletRide::Riding,
         "tank reaching camp while mounted still keeps bot followers on the lead");
     tankArrival.collector.mounted=false;
-    Expect(!GauntletTravelHeld(&tankArrival.collector) && !GauntletTravelHeld(&tankArrival.healer)
-        && GauntletRideOf(&tankArrival.healer)==GauntletRide::Arrived
+    Expect(!GauntletTravelHeld(&tankArrival.collector)
+        && GauntletRideOf(&tankArrival.healer)==GauntletRide::Riding
         && GauntletTravelHeld(&tankArrival.ranged)
         && GauntletRideOf(&tankArrival.ranged)==GauntletRide::Riding,
-        "tank dismount releases only followers already at the camp radius");
+        "tank dismount does not release a follower outside the camp coordinate");
+    tankArrival.healer.x=CampX; tankArrival.healer.y=CampY; tankArrival.healer.z=CampZ;
+    Expect(GauntletRideOf(&tankArrival.healer)==GauntletRide::Arrived
+        && !GauntletTravelHeld(&tankArrival.healer),
+        "a follower releases only at the camp coordinate after its full ramp sequence");
 
     w.map.instance.phase=NOT_STARTED;GauntletBeginFrame(&w.collector);
     Expect(GauntletRideOf(&w.collector)==GauntletRide::None&&!p.rallyReleased&&!p.followersReleased&&p.rideArrived.empty(),"evade clears ride generation");
@@ -1223,6 +1268,7 @@ Expect(GauntletWantsMount(second), "second tanks may mount too");
     Expect(GauntletTank(bear) == bear && !GauntletWantsMount(bear) && bearOnly.Slot(bear,219,1382,44.62169f),
 "a lone bear leads the climb on foot when no one else carries the pull");
     bear->y = CampY; bear->z = CampZ;
+    GauntletMemory(bear).rampNext[bear->guid] = GauntletRampCount;
     Expect(GauntletRideOf(bear) == GauntletRide::Arrived && !GauntletCampOpening(bear), "bear arrives without trying Consecration");
     bearOnly.ThirdDead();
     GauntletMemory(bear).released = true;
@@ -1374,6 +1420,10 @@ static void MovementDoesNotConsumeThreatTick()
         auto& progress=GauntletMemory(&ramp.collector);
         progress.rideArrived.clear();
         progress.rallyReleased=progress.followersReleased=true;
+        progress.wallPassed.insert(ramp.collector.guid);
+        progress.wallPassed.insert(ramp.ranged.guid);
+        progress.rampNext[ramp.collector.guid]=GauntletRampCount;
+        progress.rampNext[ramp.ranged.guid]=3;
         ramp.collector.y=1352; ramp.collector.mounted=true;
         ramp.ranged.x=221; ramp.ranged.y=1370; ramp.ranged.z=48;
         ramp.ranged.mounted=true;

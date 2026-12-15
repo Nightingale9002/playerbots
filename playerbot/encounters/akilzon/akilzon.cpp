@@ -38,12 +38,18 @@ namespace {
         {223.56051636f, 1358.43725586f, 49.10284424f},
         {224.32061768f, 1354.51013184f, 49.40f},
     };
-    int GauntletRampIndex(Player* bot)
+    constexpr int GauntletRampCount = int(sizeof(GauntletCampRamp) / sizeof(GauntletCampRamp[0]));
+    bool GauntletReachedPoint(Player* bot, float x, float y, float z)
     {
-        if (!bot) return int(sizeof(GauntletCampRamp) / sizeof(GauntletCampRamp[0]));
-        for (size_t i = 0; i < sizeof(GauntletCampRamp) / sizeof(GauntletCampRamp[0]); ++i)
-            if (bot->GetPositionY() > GauntletCampRamp[i].y + botmove::MoveOptions{}.tolerance) return int(i);
-        return int(sizeof(GauntletCampRamp) / sizeof(GauntletCampRamp[0]));
+        if (!bot) return false;
+        float const tolerance = botmove::MoveOptions{}.tolerance;
+        return bot->GetDistance(x, y, z, DIST_CALC_NONE) <= tolerance * tolerance;
+    }
+    int GauntletRampNext(Player* bot, GauntletProgress const& progress)
+    {
+        if (!bot) return GauntletRampCount;
+        auto const it = progress.rampNext.find(bot->GetGUIDLow());
+        return it == progress.rampNext.end() ? 0 : it->second;
     }
     constexpr float WallX = 219.0f, WallY = 1382.0f, WallZ = 44.62169f;
     constexpr float RaidX = 232.0f, RaidY = 1339.0f, RaidZ = 47.8f;
@@ -271,23 +277,24 @@ GauntletRide GauntletRideOf(Player* bot) {
         // snapshot rather than reread all four opening spawns for each target.
         uint32 const stage = GauntletStage(bot);
         if (stage != 1 && stage != 3) return GauntletRide::None;
+        float const tolerance = botmove::MoveOptions{}.tolerance;
         if (progress.rideArrived.count(bot->GetGUIDLow())) return GauntletRide::Arrived;
         Player* lead = GauntletTank(bot);
-        // Bot followers now travel the same ramp point sequence as the lead.
-        // Keep them in the ride until they personally reach the camp radius;
-        // releasing on the lead's arrival would make them stop on the ramp.
+        // Bot followers travel the same ramp point sequence as the lead and
+        // must reach every point in order before the camp coordinate releases
+        // them. Releasing earlier lets ordinary combat movement skip the last
+        // ramp legs.
         if (lead && lead != bot && !lead->isRealPlayer() && !bot->isRealPlayer())
         {
             if (GauntletOnFoot(lead) && progress.rideArrived.count(lead->GetGUIDLow())
-                && (bot->GetDistance(CampX, CampY, CampZ, DIST_CALC_NONE)
-                    <= CampReadyRange * CampReadyRange || AtOpeningBackline(bot)))
+                && GauntletRampNext(bot, progress) >= GauntletRampCount
+                && bot->GetDistance(CampX, CampY, CampZ, DIST_CALC_NONE) <= tolerance * tolerance)
             {
                 progress.rideArrived.insert(bot->GetGUIDLow());
                 return GauntletRide::Arrived;
             }
             return GauntletRide::Riding;
         }
-        float const tolerance = botmove::MoveOptions{}.tolerance;
         partypos::Slot destination;
         destination.x = CampX; destination.y = CampY; destination.z = CampZ;
         if (!bot->isRealPlayer() && PlayerbotAI::IsHeal(bot) && !PlayerbotAI::IsTank(bot))
@@ -297,7 +304,8 @@ GauntletRide GauntletRideOf(Player* bot) {
                 || !GauntletBacklinePoint(bot, false, destination)) return GauntletRide::Riding;
         }
         if (bot->GetDistance(destination.x, destination.y, destination.z, DIST_CALC_NONE) <= tolerance * tolerance)
-            if (Player* lead = GauntletTank(bot); bot == lead || CampRouteOpen(lead, progress))
+            if (Player* lead = GauntletTank(bot); (bot == lead || CampRouteOpen(lead, progress))
+                && (lead->isRealPlayer() || GauntletRampNext(bot, progress) >= GauntletRampCount))
                 progress.rideArrived.insert(bot->GetGUIDLow());
         return progress.rideArrived.count(bot->GetGUIDLow()) ? GauntletRide::Arrived : GauntletRide::Riding;
     }
@@ -366,14 +374,18 @@ bool GauntletRideSlot(Player* bot, partypos::Slot& out) {
         bool fixedTarget = false;
         if (bot == lead || CampRouteOpen(lead, progress))
         {
-            if (bot->GetPositionY() <= 1379.0f
-                || bot->GetDistance(WallX, WallY, WallZ, DIST_CALC_NONE) <= 1.0f)
-                progress.wallPassed.insert(bot->GetGUIDLow());
-            bool const corner = !progress.wallPassed.count(bot->GetGUIDLow());
+            uint32 const guid = bot->GetGUIDLow();
+            if (GauntletReachedPoint(bot, WallX, WallY, WallZ))
+                progress.wallPassed.insert(guid);
+            bool const corner = !progress.wallPassed.count(guid);
+            // Dropping, teleporting or walking below the ramp must not count
+            // as progress through the route. Each bot advances only after
+            // physically reaching its current point in the fixed sequence.
+            if (corner) progress.rampNext[guid] = 0;
             bool const following = bot != lead && !lead->isRealPlayer()
                 && !progress.rideArrived.count(lead->GetGUIDLow());
             // Before the wall keep the trailing position computed above.
-            if (following && lead->GetPositionY() > WallY + 0.5f)
+            if (following && corner && lead->GetPositionY() > WallY + 0.5f)
                 return partypos::TerrainOK(bot->GetMap(), out.z, out.x, out.y, out.z, false);
             if (corner)
             {
@@ -381,21 +393,28 @@ bool GauntletRideSlot(Player* bot, partypos::Slot& out) {
             }
             else if (!lead->isRealPlayer())
             {
-                int const leaderNext = GauntletRampIndex(lead);
-                int const botNext = GauntletRampIndex(bot);
-                int const target = following ? std::min(leaderNext - 1, botNext) : botNext;
+                int& next = progress.rampNext[guid];
+                while (next < GauntletRampCount
+                    && GauntletReachedPoint(bot, GauntletCampRamp[next].x,
+                        GauntletCampRamp[next].y, GauntletCampRamp[next].z))
+                    ++next;
+                int target = next;
+                if (following)
+                {
+                    int const leaderNext = GauntletRampNext(lead, progress);
+                    if (next >= leaderNext)
+                        target = std::min(next - 1, leaderNext - 1);
+                }
                 if (target < 0)
                 {
                     out.x = WallX; out.y = WallY; out.z = WallZ;
                 }
-                else if (target < int(sizeof(GauntletCampRamp) / sizeof(GauntletCampRamp[0])))
+                else if (target < GauntletRampCount)
                 {
                     out.x = GauntletCampRamp[target].x;
                     out.y = GauntletCampRamp[target].y;
                     out.z = GauntletCampRamp[target].z;
                 }
-                else if (!bot->isRealPlayer() && PlayerbotAI::IsHeal(bot) && !PlayerbotAI::IsTank(bot))
-                    return GauntletBacklinePoint(bot, false, out);
                 else
                 {
                     out.x = CampX; out.y = CampY; out.z = TankCampZ;
