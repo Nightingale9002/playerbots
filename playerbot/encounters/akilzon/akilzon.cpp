@@ -363,6 +363,11 @@ bool GauntletRideSlot(Player* bot, partypos::Slot& out) {
                 || bot->GetDistance(WallX, WallY, WallZ, DIST_CALC_NONE) <= 1.0f)
                 progress.wallPassed.insert(bot->GetGUIDLow());
             bool const corner = !progress.wallPassed.count(bot->GetGUIDLow());
+            bool const following = bot != lead && !lead->isRealPlayer()
+                && !progress.rideArrived.count(lead->GetGUIDLow());
+            // Before the wall keep the trailing position computed above.
+            if (following && lead->GetPositionY() > WallY + 0.5f)
+                return partypos::TerrainOK(bot->GetMap(), out.z, out.x, out.y, out.z, false);
             if (corner)
             {
                 out.x = WallX; out.y = WallY; out.z = WallZ;
@@ -371,8 +376,12 @@ bool GauntletRideSlot(Player* bot, partypos::Slot& out) {
             {
                 int const leaderNext = GauntletRampIndex(lead);
                 int const botNext = GauntletRampIndex(bot);
-                int const target = std::min(leaderNext, botNext);
-                if (target < int(sizeof(GauntletCampRamp) / sizeof(GauntletCampRamp[0])))
+                int const target = following ? std::min(leaderNext - 1, botNext) : botNext;
+                if (target < 0)
+                {
+                    out.x = WallX; out.y = WallY; out.z = WallZ;
+                }
+                else if (target < int(sizeof(GauntletCampRamp) / sizeof(GauntletCampRamp[0])))
                 {
                     out.x = GauntletCampRamp[target].x;
                     out.y = GauntletCampRamp[target].y;
@@ -676,6 +685,8 @@ bool GauntletPermitsApproach(Player* bot, Unit* enemy) {
         {
             if (enemy->GetEntry() == GauntletEagle || enemy->GetEntry() == GauntletWarrior)
                 return targetpolicy::IgnoresAdd(PossibleAttackTargetsValue::IgnoreModeOf(enemy));
+            for (size_t i = 0; i < 2; ++i)
+                if (guid == GauntletWalkers[i] || guid == GauntletProtectors[i]) return true;
         }
         if (!GauntletTankAdvance(bot)) return false;
         if (GauntletStage(bot) < 4 && bot == GauntletTank(bot))
@@ -933,6 +944,7 @@ bool GauntletSlot(Player* bot, partypos::Slot& out) {
                 out = target;
                 return true;
             }
+            Player* lead = GauntletTank(bot);
             if (failure.reason && !std::strcmp(failure.reason, "endpoint"))
             {
                 // The fixed seat can sit just beyond the native navmesh end.
@@ -953,7 +965,6 @@ bool GauntletSlot(Player* bot, partypos::Slot& out) {
             if (!logged || WorldTimer::getMSTimeDiff(logged, now) >= 5000)
             {
                 logged = now ? now : 1;
-                Player* lead = GauntletTank(bot);
                 sLog.outError("[GAUNTLET-RIDE] bot=%u stage=%u lead=%u leadFoot=%u leadMounted=%u leadCombat=%u result=hold target=%.2f,%.2f,%.2f why=%s obstacleEntry=%u obstacle=%.2f,%.2f,%.2f distance=%.2f radius=%.2f",
                     bot->GetGUIDLow(), GauntletStage(bot), lead ? lead->GetGUIDLow() : 0,
                     uint32(GauntletOnFoot(lead)), uint32(lead && lead->IsMounted()), uint32(lead && lead->IsInCombat()),

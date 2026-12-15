@@ -14,7 +14,11 @@ namespace ai
         bool IsItem() { return proto; }
         const ItemPrototype* GetItemProto() { return proto; }
         uint32 GetSpellId() { return spellId; }
-        uint32 GetSpeed(bool canFly) { return GetSpeed(spellId, canFly); }
+        uint32 GetSpeed(bool canFly) const { return GetSpeed(spellId, canFly); }
+        uint32 TravelSpeed(bool canFly) const
+        {
+            return canFly ? std::max(GetSpeed(false), GetSpeed(true)) : GetSpeed(false);
+        }
         static uint32 IsMountSpell(uint32 spellId) { return GetSpeed(spellId, false) || GetSpeed(spellId, true); }
         static uint32 GetSpeed(uint32 spellId, bool canFly);
         static uint32 GetSpeed(uint32 spellId) { return std::max(GetSpeed(spellId, false), GetSpeed(spellId, true)); };

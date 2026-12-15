@@ -443,30 +443,38 @@ bool CheckMountStateAction::Mount(Player* requester, bool limitSpeedToGroup)
 
             Player* player = member;
 
-            maxSpeed = std::min(maxSpeed, PAI_VALUE2(uint32, "max mount speed", canFly ? "fly" : ""));
+            uint32 memberSpeed = PAI_VALUE2(uint32, "max mount speed", "");
+            if (canFly)
+                memberSpeed = std::max(memberSpeed, PAI_VALUE2(uint32, "max mount speed", "fly"));
+            if (memberSpeed >= 99)
+                maxSpeed = std::min(maxSpeed, memberSpeed);
         }
     }
 
     std::vector<MountValue> mountList = AI_VALUE(std::vector<MountValue>, "mount list");
 
-    // All mounted bots travel on 100% mounts in every scene. Do not fall back
-    // to a 60% mount just because it is the first mount whose cast succeeds.
-    // If no 100% mount is known, leave the bot on foot and report it.
+    // All mounted bots travel on 100% mounts in every scene. A 100% ground
+    // mount is still a valid epic mount when the master can fly; do not drop
+    // it just because the flying-speed query returns zero. Prefer a faster
+    // flying mount when one is available, but never fall back to 60%.
     mountList.erase(std::remove_if(mountList.begin(), mountList.end(),
-        [canFly](MountValue const& mount) { return mount.GetSpeed(canFly) < 99; }),
+        [canFly](MountValue const& mount) { return mount.TravelSpeed(canFly) < 99; }),
         mountList.end());
     if (mountList.empty())
     {
-        sLog.outError("[MOUNT-100] bot=%u has no 100%% mount available", bot->GetGUIDLow());
+        sLog.outError("[MOUNT-100] bot=%u map=%u canFly=%u has no 100%% mount available",
+            bot->GetGUIDLow(), bot->GetMapId(), uint32(canFly));
         return false;
     }
 
     std::shuffle(mountList.begin(), mountList.end(), *GetRandomGenerator());
-    std::sort(mountList.begin(), mountList.end(), [canFly](MountValue i, MountValue j) {return i.GetSpeed(canFly) > j.GetSpeed(canFly); });
+    std::sort(mountList.begin(), mountList.end(),
+        [canFly](MountValue const& i, MountValue const& j) { return i.TravelSpeed(canFly) > j.TravelSpeed(canFly); });
 
     for (auto& mount : mountList)
     {
-        if (mount.GetSpeed(canFly) > maxSpeed)
+        uint32 const speed = mount.TravelSpeed(canFly);
+        if (speed > maxSpeed)
             continue;
 
         if (currentSpeed > maxSpeed)
@@ -479,7 +487,7 @@ bool CheckMountStateAction::Mount(Player* requester, bool limitSpeedToGroup)
         if (ai->HasStrategy("debug mount", BotState::BOT_STATE_NON_COMBAT))
             ai->TellPlayerNoFacing(requester, BOT_TEXT2("Try to mount with %spell", (std::map<std::string, std::string>{ {"%spell", chat->formatSpell(mount.GetSpellId())} })));
 
-        if (currentSpeed >= mount.GetSpeed(canFly))
+        if (currentSpeed >= speed)
         {
             if (ai->HasStrategy("debug mount", BotState::BOT_STATE_NON_COMBAT))
                 ai->TellPlayerNoFacing(requester, BOT_TEXT("Speed not faster than current."));
@@ -543,7 +551,7 @@ bool CheckMountStateAction::Mount(Player* requester, bool limitSpeedToGroup)
             uint32 castDuration;
             if (ai->CastSpell(mount.GetSpellId(), bot, nullptr, true, &castDuration))
             {
-                sPlayerbotAIConfig.logEvent(ai, "CheckMountStateAction", sServerFacade.LookupSpellInfo(mount.GetSpellId())->SpellName[0], std::to_string(mount.GetSpeed(canFly)));
+                sPlayerbotAIConfig.logEvent(ai, "CheckMountStateAction", sServerFacade.LookupSpellInfo(mount.GetSpellId())->SpellName[0], std::to_string(speed));
                 SetDuration(castDuration);
                 didMount = true;
             }
@@ -556,6 +564,8 @@ bool CheckMountStateAction::Mount(Player* requester, bool limitSpeedToGroup)
 
         if (didMount)
         {
+            if (bot->GetMapId() == 568)
+                sLog.outDetail("[MOUNT-100] bot=%u accepted spell=%u speed=%u", bot->GetGUIDLow(), mount.GetSpellId(), speed);
             if (wasMoving)
             {
                 ai->HandleCommand(CHAT_MSG_WHISPER, "queue do check mount state", *bot);

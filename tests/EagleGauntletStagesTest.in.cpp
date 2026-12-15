@@ -832,8 +832,13 @@ static void RideLifecycle()
     followerRoute.collector.y=1370;
     followerRoute.puller.y=1360;
     Expect(GauntletRideSlot(&followerRoute.puller,followerSlot)
-        && followerSlot.y==1366.29150391f,
-        "a follower cannot take a ramp point beyond the lead's current point");
+        && followerSlot.y==1370.21862793f,
+        "a follower may only take a ramp point already passed by the lead");
+    followerRoute.puller.mounted=true;
+    Expect(ExecuteMechanic(&followerRoute.puller,&followerRoute.puller.ai,followerSlot)
+        && followerRoute.puller.motion.pathMoves==1
+        && followerRoute.puller.movespline->FinalDestination().y==followerSlot.y,
+        "the executor sends the passed point, never the lead's next point");
 
     World humanCarrier;
     auto& humanProgress=GauntletMemory(&humanCarrier.collector);humanProgress={};
@@ -1106,7 +1111,31 @@ static void OpeningPatrolRoute()
         partypos::Slot planned;
         Expect(GauntletSlot(&w.collector, planned) && planned.y == slot.y,
             "route planning keeps the wall corner instead of falling back to the carrier's position");
-        Expect(!GauntletRouteAllowed(&w.puller, slot), "the following tank still checks the idle patrol window");
+        GauntletMemory(&w.puller).followersReleased = false;
+        GauntletMemory(&w.puller).rallyReleased = false;
+        Expect(!GauntletRouteAllowed(&w.puller, slot), "unreleased follower checks the idle patrol window");
+        GauntletMemory(&w.puller).rideArrived.clear();
+        GauntletMemory(&w.puller).followersReleased = true;
+        partypos::Slot followerPlan;
+        w.puller.mounted = true;
+        Expect(GauntletSlot(&w.puller, followerPlan) && followerPlan.y > w.collector.y,
+            "the follower trails the lead before the wall");
+        w.collector.y = 1381;
+        w.collector.z = 44;
+        w.protectors[1].x=224; w.protectors[1].y=1394; w.protectors[1].z=40;
+        w.map.nearby = {&idle, &w.protectors[1]};
+        GauntletBeginFrame(&w.puller);
+        Expect(GauntletSlot(&w.puller, followerPlan) && followerPlan.y == slot.y
+            && ExecuteMechanic(&w.puller,&w.puller.ai,followerPlan)
+            && w.puller.motion.pathMoves==1 && w.puller.movespline->FinalDestination().y==slot.y,
+            "opening second pack and marked patrol allow actual movement to the wall");
+        w.protectors[2].x=224; w.protectors[2].y=1394; w.protectors[2].z=40;
+        w.map.nearby = {&w.protectors[2]};
+        GauntletBeginFrame(&w.puller);
+        Expect(!GauntletRouteAllowed(&w.puller,slot),"third pack with same entry still blocks followers");
+        w.map.nearby = {&idle};
+        w.collector.y=1454; w.collector.z=29;
+        GauntletBeginFrame(&w.collector);
         Expect(!GauntletPermitsPull(&w.collector, &idle), "route admission does not allow an attack on an idle patrol");
 
         idle.cc = true;
