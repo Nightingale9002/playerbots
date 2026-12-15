@@ -20,6 +20,7 @@ namespace {
     };
     thread_local GauntletFrame gauntletFrame;
     constexpr float CampX = 225.0f, CampY = 1351.0f, CampZ = 49.72111f;
+    constexpr float TankCampZ = 48.82993698f;
     constexpr float CampReadyRange = 10.0f;
     constexpr float RoadEntranceX = 225.0f, RoadEntranceY = 1502.0f, RoadEntranceZ = 26.86f;
     constexpr float TankHeadStart = 4.0f;
@@ -30,11 +31,11 @@ namespace {
     constexpr GauntletRampPoint GauntletCampRamp[] = {
         {219.76008606f, 1378.07287598f, 46.55988312f},
         {220.52017212f, 1374.14575195f, 48.50544357f},
-        {221.28025818f, 1370.21862793f, 48.59570694f},
+        {221.28025818f, 1370.21862793f, 48.50f},
         {222.04034424f, 1366.29150391f, 46.06641769f},
         {222.80043030f, 1362.36437988f, 47.13642120f},
         {223.56051636f, 1358.43725586f, 49.10284424f},
-        {224.32061768f, 1354.51013184f, 50.07131958f},
+        {224.32061768f, 1354.51013184f, 49.40f},
     };
     constexpr float WallX = 219.0f, WallY = 1382.0f, WallZ = 44.62169f;
     constexpr float RaidX = 224.0f, RaidY = 1349.0f, RaidZ = 47.56617f;
@@ -83,7 +84,11 @@ namespace {
 
     bool GauntletCanRide(Player* bot)
     {
-        return bot != nullptr;
+        if (!bot) return false;
+        // A bear tank walks only when it is the sole/lead tank that has no one
+        // else to carry the pull. When another tank leads, the bear rides with
+        // the party and dismounts at camp like everyone else.
+        return !(bot->getClass() == CLASS_DRUID && PlayerbotAI::IsTank(bot) && GauntletTank(bot) == bot);
     }
 
     bool GauntletBacklinePoint(Player* bot, bool late, partypos::Slot& out)
@@ -360,7 +365,7 @@ bool GauntletRideSlot(Player* bot, partypos::Slot& out) {
                         ramp = true;
                         break;
                     }
-                if (!ramp) { out.x = CampX; out.y = CampY; out.z = CampZ; }
+                if (!ramp) { out.x = CampX; out.y = CampY; out.z = TankCampZ; }
             }
             else
             {

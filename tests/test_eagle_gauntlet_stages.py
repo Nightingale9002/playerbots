@@ -54,6 +54,7 @@ def main():
                      'GauntletProtectors', 'GauntletTempest'])
     functions = extract(tactics, 'struct GauntletProgress') + ';\n'
     implementation = sources['playerbot/encounters/akilzon/akilzon.cpp'].decode('utf-8-sig').replace('\r\n', '\n')
+    functions += 'Player* GauntletTank(Player*);\n'
     functions += extract(implementation, 'namespace {') + '\n'
     functions += extract(implementation, 'void GauntletBeginFrame(') + '\n'
     functions += 'bool GauntletRaidReady(Player*,float,float,float,float,bool = true);\n'

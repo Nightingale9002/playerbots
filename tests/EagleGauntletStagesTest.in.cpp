@@ -1025,8 +1025,8 @@ Expect(GauntletWantsMount(second), "second tanks may mount too");
     Player* bear = &bearOnly.puller;
     GauntletMemory(bear) = {};
     bear->x = 225; bear->y = 1400; bear->z = 42;
-    Expect(GauntletTank(bear) == bear && GauntletWantsMount(bear) && bearOnly.Slot(bear,219,1382,44.62169f),
-"a lone bear mounts and leads the climb");
+    Expect(GauntletTank(bear) == bear && !GauntletWantsMount(bear) && bearOnly.Slot(bear,219,1382,44.62169f),
+"a lone bear leads the climb on foot when no one else carries the pull");
     bear->y = CampY; bear->z = CampZ;
     Expect(GauntletRideOf(bear) == GauntletRide::Arrived && !GauntletCampOpening(bear), "bear arrives without trying Consecration");
     bearOnly.ThirdDead();
