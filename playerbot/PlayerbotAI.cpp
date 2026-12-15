@@ -3,6 +3,7 @@
 #include "playerbot/EncounterMovementLock.h"
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/encounters/magtheridon/magtheridon.h"
+#include "playerbot/encounters/chess/chess.h"
 #include "playerbot/encounters/maulgar/maulgar.h"
 #include "playerbot/encounters/maulgar/maulgar.h"
 #include "playerbot/BossBurstControl.h"
@@ -502,6 +503,9 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     if (!bot->IsBeingTeleported() && !bot->HasCharmer()) UpdateCombatState();
 
     if (sPlayerbotAIConfig.simMode && scenarioPreparationUntil > time(nullptr))
+        return;
+
+    if (bot->GetMapId() == 532 && ai::chess::Tick(this))
         return;
 
     // The map event owns the shared countdown; independent engine delays must
