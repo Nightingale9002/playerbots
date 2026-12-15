@@ -735,7 +735,7 @@ static void RideLifecycle()
     Expect(w.Slot(&w.collector,219,1382,44.62169f),"ride uses checked side corner instead of pull goal");
     Expect(!GauntletPermitsPull(&w.collector,&w.walkers[0]),"mounted carrier never requests an opening attack");
     Expect(GauntletDamageHeld(&w.collector,&w.walkers[0]),"tank damage cannot dismount carrier en route");
-    Expect(!GauntletWantsMount(&w.puller) && GauntletWantsMount(&w.healer),"bear walks while the backline rides with the lead");
+    Expect(GauntletWantsMount(&w.puller) && GauntletWantsMount(&w.healer),"bear and backline ride with the lead");
     Expect(!GauntletPermitsApproach(&w.healer,&w.walkers[1]),"idle second pack blocks followers until the tank engages");
     Expect(!GauntletPermitsApproach(&w.healer,&w.walkers[2]),"idle third pack blocks followers");
     Expect(pullback::AdmittedEncounterApproach(&w.collector,&w.walkers[1]),"lead can body-pull both opening packs");
@@ -744,6 +744,11 @@ static void RideLifecycle()
     Expect(!pullback::AdmittedEncounterApproach(&w.collector,&w.walkers[1]),"controlled scheduled pack is not admitted");
     w.walkers[1].cc=false;
     Expect(w.Slot(&w.collector,219,1382,44.62169f),"carrier route is independent of lagging riders");
+    w.collector.y=1378.5f;w.collector.z=46.0f;
+    Expect(w.Slot(&w.collector,220.52017212f,1374.14575195f,48.50544357f),
+        "lead climbs through the native ramp points instead of cutting the camp lip");
+    w.collector.y=1400;w.collector.z=42;
+    GauntletMemory(&w.collector).wallPassed.clear();
     partypos::Slot rideSlot;
     Expect(GauntletRideSlot(&w.collector,rideSlot),"mounted carrier has a route goal");
     float snapX = 700.25f, snapY = 1700.5f, snapZ = 90.75f;
@@ -989,7 +994,7 @@ static void TankCombinations()
         for (Player* tank : {lead, second}) { tank->x = 225; tank->y = 1400; tank->z = 42; }
         Expect(GauntletTank(lead) == lead && GauntletPullTank(lead) == second, "tank priority follows class order");
         Expect(GauntletWantsMount(lead), "paladin or warrior lead may mount");
-        Expect(GauntletWantsMount(second) == (second->classId != CLASS_DRUID), "paladin and warrior second tanks may mount");
+Expect(GauntletWantsMount(second), "second tanks may mount too");
         Expect(w.Slot(lead,219,1382,44.62169f) && w.Slot(second,225,1402,42), "both tanks get their proper opening path");
         Expect(!GauntletPermitsApproach(second,&w.protectors[0]), "second tank may not body-pull the idle opening pack");
         w.ThirdDead();
@@ -1020,8 +1025,8 @@ static void TankCombinations()
     Player* bear = &bearOnly.puller;
     GauntletMemory(bear) = {};
     bear->x = 225; bear->y = 1400; bear->z = 42;
-    Expect(GauntletTank(bear) == bear && !GauntletWantsMount(bear) && bearOnly.Slot(bear,219,1382,44.62169f),
-        "a lone bear leads the climb on foot");
+    Expect(GauntletTank(bear) == bear && GauntletWantsMount(bear) && bearOnly.Slot(bear,219,1382,44.62169f),
+"a lone bear mounts and leads the climb");
     bear->y = CampY; bear->z = CampZ;
     Expect(GauntletRideOf(bear) == GauntletRide::Arrived && !GauntletCampOpening(bear), "bear arrives without trying Consecration");
     bearOnly.ThirdDead();

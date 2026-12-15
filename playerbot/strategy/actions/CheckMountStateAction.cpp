@@ -449,6 +449,21 @@ bool CheckMountStateAction::Mount(Player* requester, bool limitSpeedToGroup)
 
     std::vector<MountValue> mountList = AI_VALUE(std::vector<MountValue>, "mount list");
 
+    // Eagle Road opening: the party must all travel on 100% mounts. Do not
+    // fall back to a 60% mount just because it is the first mount whose cast
+    // succeeds; a slower member is the root cause of the healer/camp gap.
+    if (akilzon::GauntletActive(bot) || akilzon::GauntletWantsMount(bot))
+    {
+        mountList.erase(std::remove_if(mountList.begin(), mountList.end(),
+            [canFly](MountValue const& mount) { return mount.GetSpeed(canFly) < 99; }),
+            mountList.end());
+        if (mountList.empty())
+        {
+            sLog.outError("[GAUNTLET-MOUNT] bot=%u has no 100%% mount available", bot->GetGUIDLow());
+            return false;
+        }
+    }
+
     std::shuffle(mountList.begin(), mountList.end(), *GetRandomGenerator());
     std::sort(mountList.begin(), mountList.end(), [canFly](MountValue i, MountValue j) {return i.GetSpeed(canFly) > j.GetSpeed(canFly); });
 
