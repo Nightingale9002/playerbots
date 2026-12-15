@@ -9,7 +9,7 @@
 
 namespace ai::akilzon {
 bool GauntletRaidReady(Player*, float, float, float, float, bool tanks = true, bool opening = false);
-bool GauntletPatrolClear(Player*, std::vector<pullback::Point> const&, bool openingCarrierRoute = false);
+bool GauntletPatrolClear(Player*, std::vector<pullback::Point> const&);
 bool GauntletPairPulled(Player*, size_t);
 namespace {
     struct GauntletFrame {
@@ -46,7 +46,6 @@ namespace {
     }
     constexpr float WallX = 219.0f, WallY = 1382.0f, WallZ = 44.62169f;
     constexpr float RaidX = 232.0f, RaidY = 1339.0f, RaidZ = 47.8f;
-    constexpr float RaidSlotRadius = 1.5f;
     constexpr float LateRaidX = 230.0f, LateRaidY = 1350.0f;
     constexpr float TempestHoldX = 246.36396f, TempestHoldY = 1374.46392f, TempestHoldZ = 49.32013f;
     constexpr float FourthStageX = 264.0f, FourthStageY = 1355.0f, FourthStageZ = 50.87458f;
@@ -106,13 +105,8 @@ namespace {
 
     bool GauntletBacklinePoint(Player* bot, bool late, partypos::Slot& out)
     {
-        size_t index = 0;
-        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-            if (Player* member = ref->getSource())
-                if (!PlayerbotAI::IsTank(member) && member->GetGUIDLow() < bot->GetGUIDLow()) ++index;
-        float const angle = float(index % 8) * 0.78539816f;
-        out.x = (late ? LateRaidX : RaidX) + RaidSlotRadius * std::cos(angle);
-        out.y = (late ? LateRaidY : RaidY) + RaidSlotRadius * std::sin(angle);
+        out.x = late ? LateRaidX : RaidX;
+        out.y = late ? LateRaidY : RaidY;
         out.z = late ? 47.56617f : RaidZ;
         if (!partypos::TerrainOK(bot->GetMap(), out.z, out.x, out.y, out.z, false)) return false;
         (void)GauntletSnapTargetToNavmesh(bot, out.x, out.y, out.z);
@@ -297,7 +291,7 @@ GauntletRide GauntletRideOf(Player* bot) {
         destination.x = CampX; destination.y = CampY; destination.z = CampZ;
         if (!bot->isRealPlayer() && PlayerbotAI::IsHeal(bot) && !PlayerbotAI::IsTank(bot))
         {
-            float const near = RaidSlotRadius + tolerance;
+            float const near = tolerance;
             if (std::abs(bot->GetPositionX() - RaidX) > near || std::abs(bot->GetPositionY() - RaidY) > near
                 || !GauntletBacklinePoint(bot, false, destination)) return GauntletRide::Riding;
         }
@@ -577,26 +571,21 @@ static bool GauntletPatrolIntersectsRoute(Player* bot, Unit* unit, std::vector<p
         return false;
     }
 
-bool GauntletPatrolClear(Player* bot, std::vector<pullback::Point> const& path, bool openingCarrierRoute) {
+bool GauntletPatrolClear(Player* bot, std::vector<pullback::Point> const& path) {
         auto& frame = gauntletFrame;
         if (!frame.patrolLoaded)
         {
             frame.patrols = partypos::ScanHostiles(bot, 100.0f);
             frame.patrolLoaded = true;
         }
-        std::vector<Unit*> blockers;
         for (Unit* unit : frame.patrols)
         {
             if (!unit || !unit->IsAlive() || !unit->IsInWorld() || !unit->IsInMap(bot)
                 || unit->IsInCombat() || partypos::EngagedByParty(bot, unit)
                 || (unit->GetEntry() != GauntletEagle && unit->GetEntry() != GauntletWarrior)) continue;
-            if (!GauntletPatrolIntersectsRoute(bot, unit, path)) continue;
-            if (!openingCarrierRoute) return false;
-            blockers.push_back(unit);
+            if (GauntletPatrolIntersectsRoute(bot, unit, path)) return false;
         }
-        // Admission can refresh the frame's patrol list while checking the stage.
-        return std::all_of(blockers.begin(), blockers.end(), [bot](Unit* unit)
-        { return pullback::AdmittedEncounterApproach(bot, unit); });
+        return true;
     }
 
 Creature* GauntletFocusedWalker(Player* bot) {
@@ -696,8 +685,6 @@ bool GauntletPermitsApproach(Player* bot, Unit* enemy) {
         uint32 const guid = static_cast<Creature*>(enemy)->GetDbGuid();
         if (GauntletOpeningRoute(bot))
         {
-            if (enemy->GetEntry() == GauntletEagle || enemy->GetEntry() == GauntletWarrior)
-                return targetpolicy::IgnoresAdd(PossibleAttackTargetsValue::IgnoreModeOf(enemy));
             for (size_t i = 0; i < 2; ++i)
                 if (guid == GauntletWalkers[i] || guid == GauntletProtectors[i]) return true;
         }
@@ -886,7 +873,7 @@ bool GauntletRouteAllowed(Player* bot, partypos::Slot const& slot, std::vector<p
             }
             return false;
         }
-        if (!GauntletPatrolClear(bot, path, GauntletOpeningRoute(bot)))
+        if (!GauntletPatrolClear(bot, path))
         {
             if (failure && !failure->reason) failure->reason = "patrol";
             return false;

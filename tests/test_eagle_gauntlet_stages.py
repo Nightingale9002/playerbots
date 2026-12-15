@@ -58,7 +58,7 @@ def main():
     functions += extract(implementation, 'namespace {') + '\n'
     functions += extract(implementation, 'void GauntletBeginFrame(') + '\n'
     functions += 'bool GauntletRaidReady(Player*,float,float,float,float,bool = true,bool = false);\n'
-    functions += 'bool GauntletPatrolClear(Player*,std::vector<pullback::Point> const&,bool = false);\n'
+    functions += 'bool GauntletPatrolClear(Player*,std::vector<pullback::Point> const&);\n'
     functions += 'bool GauntletPairPulled(Player*,size_t);\n'
     functions += 'uint32 GauntletStage(Player*);\n'
     functions += '\n\n'.join(extract(implementation, marker) for marker in [

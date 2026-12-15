@@ -1115,18 +1115,20 @@ static void OpeningPatrolRoute()
         partypos::Slot slot;
         Expect(GauntletRideSlot(&w.collector, slot) && slot.y == 1382, "opening carrier's next point is the wall corner");
         std::vector<pullback::Point> checked;
-        Expect(pullback::MoveAllowed(&w.collector, slot.x, slot.y, slot.z, &checked),
-            "the add flag already clears generic idle avoidance on the opening route");
-        Expect(GauntletRouteAllowed(&w.collector, slot, &checked) && !checked.empty(),
-            "marked reinforcement cannot stall the opening carrier at the patrol check");
+        Expect(!GauntletRouteAllowed(&w.collector, slot, &checked),
+            "even marked idle patrols block the opening tank");
+        idle.x=280;
         partypos::Slot planned;
         Expect(GauntletSlot(&w.collector, planned) && planned.y == slot.y,
             "route planning keeps the wall corner instead of falling back to the carrier's position");
+        idle.x=219;
         GauntletMemory(&w.puller).followersReleased = false;
         GauntletMemory(&w.puller).rallyReleased = false;
         Expect(!GauntletRouteAllowed(&w.puller, slot), "unreleased follower checks the idle patrol window");
         GauntletMemory(&w.puller).rideArrived.clear();
         GauntletMemory(&w.puller).followersReleased = true;
+        Expect(!GauntletRouteAllowed(&w.puller,slot),"released followers avoid patrols too");
+        idle.x=280;
         partypos::Slot followerPlan;
         w.puller.mounted = true;
         Expect(GauntletSlot(&w.puller, followerPlan) && followerPlan.y > w.collector.y,
@@ -1145,7 +1147,8 @@ static void OpeningPatrolRoute()
         Expect(GauntletSlot(&w.puller, followerPlan) && followerPlan.y == slot.y
             && ExecuteMechanic(&w.puller,&w.puller.ai,followerPlan)
             && w.puller.motion.pathMoves==1 && w.puller.movespline->FinalDestination().y==slot.y,
-            "opening second pack and marked patrol allow actual movement to the wall");
+            "opening second pack allows movement after patrol clears");
+        idle.x=219;
         w.protectors[2].x=224; w.protectors[2].y=1394; w.protectors[2].z=40;
         w.map.nearby = {&w.protectors[2]};
         GauntletBeginFrame(&w.puller);
@@ -1193,7 +1196,9 @@ static void RoutesAndFrame()
     Expect(GauntletStage(&w.ranged)==4,"next frame observes dead reinforcement");
     w.ranged.x=224;w.ranged.y=1349;w.ranged.z=47.56617f;
     partypos::Slot slot;Expect(GauntletCasterSlot(&w.ranged,&w.collector,slot),"side support seat is admitted");
-    Expect(std::hypot(slot.x-CampX,slot.y-CampY)>12 && std::hypot(slot.x-RaidX,slot.y-RaidY)<1.51f,
+    partypos::Slot healerSeat;
+    Expect(GauntletBacklinePoint(&w.healer,false,healerSeat) && healerSeat.x==slot.x && healerSeat.y==slot.y
+        && std::hypot(slot.x-CampX,slot.y-CampY)>12 && slot.x==RaidX && slot.y==RaidY,
         "support seat clears the opening tank stack");
     slot.x=w.ranged.x; slot.y=w.ranged.y; slot.z=w.ranged.z;
     Expect(!GauntletNeedsMove(&w.ranged,slot),"a reserved hold point keeps the cast");
