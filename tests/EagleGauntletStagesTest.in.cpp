@@ -803,14 +803,37 @@ static void RideLifecycle()
     GauntletCampConsecrated(&w.collector);
     Expect(!GauntletCampOpening(&w.collector),"successful native cast acknowledges opener once");
     w.healer.x=225;w.healer.y=1600;w.healer.z=42;
+    Expect(GauntletRideOf(&w.healer)==GauntletRide::Riding && GauntletTravelHeld(&w.healer)
+        && GauntletRideOf(&w.ranged)==GauntletRide::Riding && GauntletTravelHeld(&w.ranged),
+        "bot followers keep riding the ramp until they personally reach camp");
+    w.healer.x=CampX;w.healer.y=CampY;w.healer.z=CampZ;
+    w.ranged.x=CampX;w.ranged.y=CampY;w.ranged.z=CampZ;
     Expect(GauntletRideOf(&w.healer)==GauntletRide::Arrived && !GauntletTravelHeld(&w.healer)
         && GauntletRideOf(&w.ranged)==GauntletRide::Arrived && !GauntletTravelHeld(&w.ranged),
-        "bot followers release uniformly when the lead is on foot at camp, not at their own points");
+        "a bot follower releases after reaching the camp radius");
     p.campConsecrated=false;
     Expect(!GauntletTravelHeld(&w.healer),"camp Consecration does not hold other bots at the rally point");
     p.campConsecrated=true;
     w.collector.x+=5;
     Expect(GauntletRideOf(&w.collector)==GauntletRide::Arrived,"rescue excursion cannot restart mounting");
+
+    World followerRoute;
+    auto& followerProgress=GauntletMemory(&followerRoute.collector);
+    followerProgress={};
+    followerProgress.followersReleased=true;
+    followerRoute.map.instance.phase=IN_PROGRESS;
+    followerRoute.collector.x=225; followerRoute.collector.y=1370; followerRoute.collector.z=46.0f;
+    followerRoute.puller.x=225; followerRoute.puller.y=1378; followerRoute.puller.z=46.0f;
+    GauntletBeginFrame(&followerRoute.collector);
+    partypos::Slot followerSlot;
+    Expect(GauntletRideSlot(&followerRoute.puller,followerSlot)
+        && followerSlot.y==1374.14575195f,
+        "a follower rides the same ramp points, not a direct line to the tank");
+    followerRoute.collector.y=1370;
+    followerRoute.puller.y=1360;
+    Expect(GauntletRideSlot(&followerRoute.puller,followerSlot)
+        && followerSlot.y==1366.29150391f,
+        "a follower cannot take a ramp point beyond the lead's current point");
 
     World humanCarrier;
     auto& humanProgress=GauntletMemory(&humanCarrier.collector);humanProgress={};
@@ -893,8 +916,10 @@ static void RideLifecycle()
         "tank reaching camp while mounted still keeps bot followers on the lead");
     tankArrival.collector.mounted=false;
     Expect(!GauntletTravelHeld(&tankArrival.collector) && !GauntletTravelHeld(&tankArrival.healer)
-        && !GauntletTravelHeld(&tankArrival.ranged),
-        "tank dismount at camp releases every bot follower uniformly");
+        && GauntletRideOf(&tankArrival.healer)==GauntletRide::Arrived
+        && GauntletTravelHeld(&tankArrival.ranged)
+        && GauntletRideOf(&tankArrival.ranged)==GauntletRide::Riding,
+        "tank dismount releases only followers already at the camp radius");
 
     w.map.instance.phase=NOT_STARTED;GauntletBeginFrame(&w.collector);
     Expect(GauntletRideOf(&w.collector)==GauntletRide::None&&!p.rallyReleased&&!p.followersReleased&&p.rideArrived.empty(),"evade clears ride generation");

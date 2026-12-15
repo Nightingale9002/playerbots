@@ -26669,17 +26669,6 @@ namespace ai
                 if (requested) return true;
             }
         }
-        if (simpleFollow)
-        {
-            // Non-lead members have one movement rule until the lead is at
-            // camp on foot: native follow. No per-bot wall/camp/backline
-            // route, endpoint check or hazard detour can hold them behind.
-            auto* context = ai->GetAiObjectContext();
-            context->GetValue<GuidPosition>("manual follow target")->Set(GuidPosition(lead));
-            context->GetValue<ObjectGuid>("follow target")->Reset();
-            (void)ai->DoSpecificAction("follow", Event("eagle road follow"), true);
-            return true;
-        }
         if (!m->positionSlotAttempted)
         {
             m->positionSlotAttempted = true;
