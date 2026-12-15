@@ -5,6 +5,10 @@
 #include <chrono>
 #include <cstdint>
 #include <ctime>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 namespace ai::updateperf
 {
@@ -54,11 +58,15 @@ namespace ai::updateperf
             auto const total = std::chrono::duration_cast<std::chrono::microseconds>(end-start).count();
             if (total < 200000) return;
             std::uint64_t const cpuEnd = CpuMicros();
-            sLog.outError("[BOT-AI-SLOW] guid=%u map=%u inst=%u update=%llu steady_us=%llu total_us=%llu cpu_us=%llu "
+            unsigned tid = 0;
+#if defined(__linux__)
+            tid = static_cast<unsigned>(::syscall(SYS_gettid));
+#endif
+            sLog.outError("[BOT-AI-SLOW] guid=%u map=%u inst=%u update=%llu steady_us=%llu total_us=%llu cpu_us=%llu tid=%u "
                 "prefix_us=%llu encounter_us=%llu mechanics_us=%llu survival_us=%llu decision_us=%llu fsm_us=%llu tail_us=%llu position_route_attempts=%u",
                 guid, map, instance, (unsigned long long)id,
                 (unsigned long long)std::chrono::duration_cast<std::chrono::microseconds>(start.time_since_epoch()).count(),
-                (unsigned long long)total, (unsigned long long)(cpuStart && cpuEnd >= cpuStart ? cpuEnd-cpuStart : 0),
+                (unsigned long long)total, (unsigned long long)(cpuStart && cpuEnd >= cpuStart ? cpuEnd-cpuStart : 0), tid,
                 (unsigned long long)times[0], (unsigned long long)times[1], (unsigned long long)times[2],
                 (unsigned long long)times[3], (unsigned long long)times[4], (unsigned long long)times[5],
                 (unsigned long long)times[6], positionRoutes);
