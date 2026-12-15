@@ -511,8 +511,14 @@ namespace pullback
     bool AdmittedEncounterApproach(Player*, Unit*);
     // The production hazard engine is an explicit boundary stub. Production
     // MoveAllowed must still propagate a failed hazard gate and clear its output.
-    bool LiveHazardRouteSafe(Player*, Movement::PointsArray const&, FailureDetails* failure = nullptr)
+    float blockedBeforeX = 0;
+    bool LiveHazardRouteSafe(Player*, Movement::PointsArray const& path, FailureDetails* failure = nullptr)
     {
+        if (blockedBeforeX && path.back().x < blockedBeforeX)
+        {
+            if (failure) failure->reason = "hazard-endpoint";
+            return false;
+        }
         if (partypos::hazardSafe) return true;
         if (failure) failure->reason = "hazard-route";
         return false;
@@ -1187,7 +1193,14 @@ static void RoutesAndFrame()
     Expect(GauntletStage(&w.ranged)==4,"next frame observes dead reinforcement");
     w.ranged.x=224;w.ranged.y=1349;w.ranged.z=47.56617f;
     partypos::Slot slot;Expect(GauntletCasterSlot(&w.ranged,&w.collector,slot),"side support seat is admitted");
-    Expect(slot.y<1351 && slot.y>1347 && slot.x>=222.5f && slot.x<=225.5f,"all support seats remain on side of native lane");
+    Expect(std::hypot(slot.x-CampX,slot.y-CampY)>12 && std::hypot(slot.x-RaidX,slot.y-RaidY)<1.51f,
+        "support seat clears the opening tank stack");
+    slot.x=w.ranged.x; slot.y=w.ranged.y; slot.z=w.ranged.z;
+    Expect(!GauntletNeedsMove(&w.ranged,slot),"a reserved hold point keeps the cast");
+    slot.x+=1;
+    Expect(!GauntletNeedsMove(&w.ranged,slot),"arrival boundary keeps the cast");
+    slot.x+=0.1f;
+    Expect(GauntletNeedsMove(&w.ranged,slot),"a real reposition can preempt casting");
     partypos::terrainSafe=false;Expect(!GauntletCasterSlot(&w.ranged,&w.collector,slot),"invalid terrain still rejects seat");partypos::terrainSafe=true;
     pullback::admittedRoute=false;Expect(!GauntletRouteAllowed(&w.ranged,slot),"public route admission remains authoritative");pullback::admittedRoute=true;
     pullback::emptyPath=true;Expect(!GauntletRouteAllowed(&w.ranged,slot),"empty native route rejected");pullback::emptyPath=false;
@@ -1196,6 +1209,26 @@ static void RoutesAndFrame()
 static void MovementDoesNotConsumeThreatTick()
 {
     using namespace encounterposition::mechanics;
+    {
+        using namespace akilzon;
+        World ramp;
+        auto& progress=GauntletMemory(&ramp.collector);
+        progress.rideArrived.clear();
+        progress.rallyReleased=progress.followersReleased=true;
+        ramp.collector.y=1352; ramp.collector.mounted=true;
+        ramp.ranged.x=221; ramp.ranged.y=1370; ramp.ranged.z=48;
+        ramp.ranged.mounted=true;
+        GauntletBeginFrame(&ramp.ranged);
+        partypos::Slot side;
+        pullback::blockedBeforeX=230;
+        Expect(GauntletSlot(&ramp.ranged,side) && !GauntletNeedsMove(&ramp.ranged,side),
+            "two unsafe endpoints hold the follower");
+        pullback::blockedBeforeX=225;
+        Expect(GauntletSlot(&ramp.ranged,side) && side.x>225 && side.y==GauntletCampRamp[3].y
+            && ExecuteMechanic(&ramp.ranged,&ramp.ranged.ai,side) && ramp.ranged.motion.pathMoves==1
+            && ramp.ranged.movespline->FinalDestination().x==side.x,"safe shoulder launches on the same ramp leg");
+        pullback::blockedBeforeX=0;
+    }
     World w; w.FirstTwoDead();
     w.collector.x=w.collector.y=w.collector.z=0;
     for (Player* p : {&w.puller,&w.healer,&w.ranged}) p->x=p->y=p->z=0;

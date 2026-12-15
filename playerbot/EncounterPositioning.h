@@ -2090,7 +2090,8 @@ namespace ai
             inline bool EncounterMayMoveWhileCasting(Player* bot)
             {
                 partypos::Slot gauntlet;
-                if (!PlayerbotAI::IsTank(bot) && akilzon::GauntletSlot(bot, gauntlet)) return true;
+                if (!PlayerbotAI::IsTank(bot) && akilzon::GauntletSlot(bot, gauntlet))
+                    return akilzon::GauntletNeedsMove(bot, gauntlet);
                 ai::shareddamage::Choice shared;
                 if (ai::shareddamage::GetChoice(bot, shared)) return shared.phase != ai::shareddamage::Phase::Preparing;
                 auto const fight = FindZulAmanFight(bot);

@@ -14,6 +14,7 @@
 #include <set>
 
 namespace ai::akilzon {
+    bool GauntletNeedsMove(Player* bot, partypos::Slot const& slot);
 
     constexpr uint32 Eagle = 24858;
 

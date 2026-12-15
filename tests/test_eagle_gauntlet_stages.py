@@ -57,7 +57,7 @@ def main():
     functions += 'Player* GauntletTank(Player*);\n'
     functions += extract(implementation, 'namespace {') + '\n'
     functions += extract(implementation, 'void GauntletBeginFrame(') + '\n'
-    functions += 'bool GauntletRaidReady(Player*,float,float,float,float,bool = true);\n'
+    functions += 'bool GauntletRaidReady(Player*,float,float,float,float,bool = true,bool = false);\n'
     functions += 'bool GauntletPatrolClear(Player*,std::vector<pullback::Point> const&,bool = false);\n'
     functions += 'bool GauntletPairPulled(Player*,size_t);\n'
     functions += 'uint32 GauntletStage(Player*);\n'
@@ -87,7 +87,7 @@ def main():
         'DynamicObject* GauntletConsecration(', 'bool GauntletAoeTargetAllowed(',
         'bool GauntletRangedPosition(', 'bool GauntletPositionActive(',
         'bool GauntletRouteAllowed(',
-        'bool GauntletCasterSlot(', 'bool GauntletSlot('])
+        'bool GauntletCasterSlot(', 'bool GauntletNeedsMove(', 'bool GauntletSlot('])
     obstacle_functions = '\n\n'.join(extract(safety, marker) for marker in [
         'float ObstacleDistance(', 'bool PermittedIdleHostile(',
         'std::vector<Obstacle> LiveObstacles(', 'bool RouteSafe(', 'bool MoveAllowed(',
