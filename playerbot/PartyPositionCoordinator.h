@@ -1779,7 +1779,10 @@ namespace partypos
         float minimum = 0, maximum = 0;
         bool requireBehind = false, center3d = false, admittedPullTarget = false, ignoreIdleAdds = false;
         unsigned ring = 0, direction = 0;
-        bool Pending() const { return ring || direction; }
+        bool routePending = false;
+        size_t routeIndex = 0;
+        std::vector<G3D::Vector3> routePath;
+        bool Pending() const { return routePending || ring || direction; }
     };
 
     inline bool FindCombatPositionAroundTarget(Player* member, Unit* target, float minCenterRange,
@@ -1787,7 +1790,7 @@ namespace partypos
         bool center3d = false, bool requireBehind = false, bool playerDirected = false, bool ignoreIdleAdds = false,
         CombatPositionDiagnostic* diagnostic = nullptr,
         std::function<bool(float, float, float)> const& positionAllowed = {},
-        CombatPositionSweep* sweep = nullptr);
+        CombatPositionSweep* sweep = nullptr, unsigned* routeBudget = nullptr);
 
     // Generate a route once and retain its actual endpoint, including a safe
     // executable prefix. Candidate geometry must validate that endpoint too.
@@ -1823,21 +1826,29 @@ namespace partypos
         if (!ai::movementplanning::Frame::Allowed()) return false;
         if (!member || !target || !member->IsInMap(target)) return false;
         if (playerDirected) sweep = nullptr;
+        bool resumePath = false;
+        unsigned routesLeft = 8;
         if (sweep)
         {
             G3D::Vector3 const origin(member->GetPositionX(), member->GetPositionY(), member->GetPositionZ());
             G3D::Vector3 const focus(target->GetPositionX(), target->GetPositionY(), target->GetPositionZ());
-            if (sweep->Pending() && sweep->target == target->GetObjectGuid()
+            bool const matchingSweep = sweep->Pending() && sweep->target == target->GetObjectGuid()
                 && sweep->map == member->GetMapId() && sweep->instance == member->GetInstanceId()
                 && sweep->minimum == minCenterRange && sweep->maximum == maxCenterRange
                 && sweep->requireBehind == requireBehind && sweep->center3d == center3d
                 && sweep->admittedPullTarget == admittedPullTarget && sweep->ignoreIdleAdds == ignoreIdleAdds
-                && (sweep->origin - origin).squaredLength() <= 1.0f && (sweep->focus - focus).squaredLength() <= 1.0f)
+                && (sweep->origin - origin).squaredLength() <= 1.0f && (sweep->focus - focus).squaredLength() <= 1.0f;
+            if (matchingSweep && sweep->routePending)
+                resumePath = true;
+            else if (matchingSweep)
                 return FindCombatPositionAroundTarget(member, target, minCenterRange, maxCenterRange,
-                    x, y, z, admittedPullTarget, center3d, requireBehind, false, ignoreIdleAdds, nullptr, positionAllowed, sweep);
-            *sweep = {target->GetObjectGuid(), member->GetMapId(), member->GetInstanceId(), origin, focus,
-                minCenterRange, maxCenterRange, requireBehind, center3d, admittedPullTarget, ignoreIdleAdds};
+                    x, y, z, admittedPullTarget, center3d, requireBehind, false, ignoreIdleAdds,
+                    nullptr, positionAllowed, sweep, &routesLeft);
+            else
+                *sweep = {target->GetObjectGuid(), member->GetMapId(), member->GetInstanceId(), origin, focus,
+                    minCenterRange, maxCenterRange, requireBehind, center3d, admittedPullTarget, ignoreIdleAdds};
         }
+        bool const resumeStoredPath = resumePath;
         CombatPositionDiagnostic observations;
         CombatPositionDiagnostic* diagnostic = !playerDirected && PlayerbotAI::IsTank(member)
             && ai::pullback::CombatPositionDiagnosticDue(member) ? &observations : nullptr;
@@ -1893,9 +1904,19 @@ namespace partypos
             return true;
         };
         ai::pullback::Point chosen;
+        bool routeBudgetExhausted = false;
         auto usable = [&](float px, float py, float& pz)
         {
             if (!pointAllowed(px, py, pz)) return false;
+            if (sweep)
+            {
+                if (!routesLeft)
+                {
+                    routeBudgetExhausted = true;
+                    return false;
+                }
+                --routesLeft;
+            }
             if (!CheckedCombatPositionRoute(member, px, py, pz, playerDirected, ignoreIdleAdds, hostiles, chosen))
             {
                 if (diagnostic) diagnostic->NoteMove(px, py, pz);
@@ -1905,43 +1926,81 @@ namespace partypos
             // projected endpoint was reached. All point rules apply there too.
             return pointAllowed(chosen.x, chosen.y, chosen.z, false);
         };
+        auto scanPath = [&](std::vector<G3D::Vector3> const& path, size_t start, bool stored)
+        {
+            for (size_t i = start; i < path.size(); ++i)
+            {
+                float pz = path[i].z;
+                if (usable(path[i].x, path[i].y, pz))
+                {
+                    x = chosen.x; y = chosen.y; z = chosen.z;
+                    if (sweep) *sweep = {};
+                    return true;
+                }
+                if (routeBudgetExhausted && sweep)
+                {
+                    if (!stored) sweep->routePath = path;
+                    sweep->routeIndex = i;
+                    sweep->routePending = true;
+                    return false;
+                }
+            }
+            if (stored && sweep)
+            {
+                sweep->routePending = false;
+                sweep->routePath.clear();
+                sweep->routeIndex = 0;
+            }
+            return false;
+        };
         float ground = cz;
-        if (usable(cx, cy, ground)) { x = chosen.x; y = chosen.y; z = chosen.z; return true; }
+        if (!resumeStoredPath && usable(cx, cy, ground))
+        { x = chosen.x; y = chosen.y; z = chosen.z; if (sweep) *sweep = {}; return true; }
         // [2026-11-17 站长口径] 第二顺位：**用 mmap 寻路到目标，沿路径由近到远找可用点**。
         //   路径点本身就是"真走得过去"的位置，比在自己周围瞎采样更贴近实际走位；
         //   `usable()` 里仍然守"不能进最小距离 / 要有视线 / 不踩火不撞仇恨圈"。
+        if (resumeStoredPath)
+        {
+            if (scanPath(sweep->routePath, sweep->routeIndex, true)) return true;
+            if (sweep->routePending) return false;
+            resumePath = false;
+        }
+        if (!resumeStoredPath && (!sweep || routesLeft))
         {
             ai::updateperf::Scope::PositionRoute();
+            if (sweep) --routesLeft;
             PathFinder finder(member);
             if (finder.calculate(target->GetPositionX(), target->GetPositionY(), target->GetPositionZ())
                 && !(finder.getPathType() & PATHFIND_NOPATH))
             {
                 auto const& path = finder.getPath();
-                for (size_t i = 0; i < path.size(); ++i)
+                if (playerDirected)
                 {
-                    if (playerDirected && i)
+                    for (size_t i = 0; i < path.size(); ++i)
                     {
-                        G3D::Vector3 const delta = path[i] - path[i - 1];
-                        unsigned const samples = std::max(1u, unsigned(std::ceil(delta.length())));
-                        for (unsigned n = 1; n < samples; ++n)
+                        if (i)
                         {
-                            G3D::Vector3 const point = path[i - 1] + delta * (float(n) / samples);
-                            float pz = point.z;
-                            if (usable(point.x, point.y, pz)) { x = chosen.x; y = chosen.y; z = chosen.z; return true; }
+                            G3D::Vector3 const delta = path[i] - path[i - 1];
+                            unsigned const samples = std::max(1u, unsigned(std::ceil(delta.length())));
+                            for (unsigned n = 1; n < samples; ++n)
+                            {
+                                G3D::Vector3 const point = path[i - 1] + delta * (float(n) / samples);
+                                float pz = point.z;
+                                if (usable(point.x, point.y, pz)) { x = chosen.x; y = chosen.y; z = chosen.z; return true; }
+                            }
                         }
-                    }
-                    float pz = path[i].z;
-                    if (usable(path[i].x, path[i].y, pz))
-                    {
-                        x = chosen.x; y = chosen.y; z = chosen.z;
-                        return true;
+                        float pz = path[i].z;
+                        if (usable(path[i].x, path[i].y, pz)) { x = chosen.x; y = chosen.y; z = chosen.z; return true; }
                     }
                 }
+                else if (scanPath(path, 0, false)) return true;
+                if (sweep && sweep->routePending) return false;
             }
         }
         // 第三顺位：还不行就绕目标四周换方向找（同一条安全链）。
         bool const found = FindCombatPositionAroundTarget(member, target, minCenterRange, maxCenterRange,
-            x, y, z, admittedPullTarget, center3d, requireBehind, playerDirected, ignoreIdleAdds, diagnostic, positionAllowed, sweep);
+            x, y, z, admittedPullTarget, center3d, requireBehind, playerDirected, ignoreIdleAdds,
+            diagnostic, positionAllowed, sweep, sweep ? &routesLeft : nullptr);
         if (!found && diagnostic && ai::pullback::CombatPositionDiagnosticDue(member, true))
         {
             if (diagnostic->idleObserved && !diagnostic->obstacle.reason)
@@ -1983,7 +2042,8 @@ namespace partypos
     inline bool FindCombatPositionAroundTarget(Player* member, Unit* target, float minCenterRange,
         float maxCenterRange, float& x, float& y, float& z, bool admittedPullTarget, bool center3d,
         bool requireBehind, bool playerDirected, bool ignoreIdleAdds, CombatPositionDiagnostic* diagnostic,
-        std::function<bool(float, float, float)> const& positionAllowed, CombatPositionSweep* sweep)
+        std::function<bool(float, float, float)> const& positionAllowed, CombatPositionSweep* sweep,
+        unsigned* routeBudget)
     {
         if (!ai::movementplanning::Frame::Allowed()) return false;
         if (!member || !target || !member->IsInMap(target)) return false;
@@ -2038,7 +2098,7 @@ namespace partypos
             return true;
         };
         struct Candidate { float x, y, distance; };
-        unsigned pointsLeft = 48, routesLeft = 8;
+        unsigned pointsLeft = 48, routesLeft = routeBudget ? *routeBudget : 8;
         unsigned ring = sweep ? sweep->ring : 0;
         float const firstRadius = center3d ? 0.0f : minCenterRange;
         for (float radius = firstRadius + float(ring) * 1.5f; radius <= maxCenterRange; radius += 1.5f, ++ring)
@@ -2072,6 +2132,7 @@ namespace partypos
                 float ground = cz;
                 if (!pointAllowed(candidate.x, candidate.y, ground)) continue;
                 if (sweep) --routesLeft;
+                if (routeBudget) *routeBudget = routesLeft;
                 ai::pullback::Point endpoint;
                 if (!CheckedCombatPositionRoute(member, candidate.x, candidate.y, ground,
                     playerDirected, ignoreIdleAdds, hostiles, endpoint))

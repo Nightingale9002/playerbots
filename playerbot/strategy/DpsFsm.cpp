@@ -364,6 +364,9 @@ namespace
         uint32 hunterDiagAt = 0;
         uint32 hunterRangeMoveAt = 0;
         partypos::CombatPositionSweep workingPositionSweep;
+        partypos::CombatPositionSweep attackRangeSweep;
+        partypos::CombatPositionSweep offensivePositionSweep;
+        partypos::CombatPositionSweep hunterAroundSweep;
         ObjectGuid tankApproachTarget;
         uint32 tankApproachAt = 0;
         uint32 tankSidestepAt = 0;
@@ -7625,6 +7628,7 @@ namespace ai
             && bot->IsWithinLOSInMap(target, true))
         {
             m->workingPositionSweep = {};
+            m->attackRangeSweep = {};
             if (!bot->movespline->Finalized()
                 && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Combat))
                 bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Combat);
@@ -7632,7 +7636,7 @@ namespace ai
         }
         if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
         uint32 const now = WorldTimer::getMSTime();
-        auto* sweep = gruul::EncounterInProgress(bot) ? &m->workingPositionSweep : nullptr;
+        auto* sweep = gruul::EncounterInProgress(bot) ? &m->workingPositionSweep : &m->attackRangeSweep;
         uint32 const retry = sweep && sweep->Pending() ? 500 : 750;
         if ((sweep && !movementplanning::Frame::Allowed())
             || (m->hunterRangeMoveAt && WorldTimer::getMSTimeDiff(m->hunterRangeMoveAt, now) < retry))
@@ -7665,6 +7669,9 @@ namespace ai
             if (encounterposition::mechanics::MoveToPoint(bot, goal, nullptr, 0.5f, false, &failure))
                 return true;
         }
+        if (sweep && sweep->Pending())
+            return !bot->movespline->Finalized()
+                && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Combat);
         if (!visible && !(sweep && sweep->Pending()))
         {
             struct Last { uint32 at = 0; ObjectGuid target; };
@@ -7719,29 +7726,46 @@ namespace ai
         bool const tooClose = minimum > 0.0f
             && bot->GetDistance(target) + bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius() < minimum;
         bool const inMeleeFront = partypos::MeleeFrontUnsafe(bot, target, bot->GetPositionX(), bot->GetPositionY());
-        if (coneOwns && !tooClose && !inMeleeFront) return false;
+        if (coneOwns && !tooClose && !inMeleeFront)
+        {
+            m->offensivePositionSweep = {};
+            return false;
+        }
         bool const inRange = melee ? bot->CanReachWithMeleeAttack(target)
             : bot->GetDistance(target, true, DIST_CALC_NONE) <= maximum * maximum;
         if (!inRange || !bot->IsWithinLOSInMap(target, true))
+        {
+            m->offensivePositionSweep = {};
             return MoveIntoAttackRange(ai, m, bot, target, minimum, maximum);
+        }
         if (melee)
         {
+            m->offensivePositionSweep = {};
             Snapshot position;
             position.bot = bot;
             position.target = target;
             position.dist = bot->GetDistance(target);
             return GetBehind(ai, m, position);
         }
-        if (!tooClose && !inMeleeFront) return false;
+        if (!tooClose && !inMeleeFront)
+        {
+            m->offensivePositionSweep = {};
+            return false;
+        }
         if (!ai->CanMove()) return false;
         uint32 const now = WorldTimer::getMSTime();
-        if (m->hunterRangeMoveAt && WorldTimer::getMSTimeDiff(m->hunterRangeMoveAt, now) < 750)
+        auto* sweep = &m->offensivePositionSweep;
+        uint32 const retry = sweep->Pending() ? 500 : 750;
+        if ((sweep->Pending() && !movementplanning::Frame::Allowed())
+            || (m->hunterRangeMoveAt && WorldTimer::getMSTimeDiff(m->hunterRangeMoveAt, now) < retry))
             return bot->IsMoving();
         m->hunterRangeMoveAt = now ? now : 1;
         float x, y, z;
         // [2026-11-17 站长口径] 查找顺序由 `FindNearestCombatPosition()` 内部负责：
         //   原地 → 沿 mmap 路径由近到远 → 绕目标四周。仍然找不到才走上去（下一段）。
-        bool found = partypos::FindNearestCombatPosition(bot, target, minimum, maximum, x, y, z, false, !melee);
+        bool found = partypos::FindNearestCombatPosition(bot, target, minimum, maximum, x, y, z,
+            false, !melee, false, false, false, {}, sweep);
+        if (!found && sweep->Pending()) return bot->IsMoving();
         if (!found)
         {
             // 最后一级：连路径上和目标四周都没有可用点 ⇒ 直接朝目标挪到"够得着"的内侧。
@@ -7799,19 +7823,33 @@ namespace ai
         float const openingDistance = 15.0f + bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius();
         float const minimum = RangedOpeningWindow(bot, nowWindow) && openingDistance < maximum
             ? std::max(openingDistance, shotMinimum) : shotMinimum;
-        if (minimum > maximum) return false;
+        auto* aroundSweep = &m->hunterAroundSweep;
+        if (minimum > maximum)
+        {
+            *aroundSweep = {};
+            return false;
+        }
         if (encountertactics::UsesDirectRangeRecovery(bot, target))
         {
+            *aroundSweep = {};
             return MoveIntoAttackRange(ai, m, bot, target, minimum, maximum);
         }
         bool const inMeleeFront = partypos::MeleeFrontUnsafe(bot, target, bot->GetPositionX(), bot->GetPositionY());
-        if (coneOwns && distanceSq >= minimum * minimum && !inMeleeFront) return false;
+        if (coneOwns && distanceSq >= minimum * minimum && !inMeleeFront)
+        {
+            *aroundSweep = {};
+            return false;
+        }
         bot->MeleeAttackStop(target);
         if (distanceSq > maximum * maximum || !bot->IsWithinLOSInMap(target, true))
+        {
+            *aroundSweep = {};
             return MoveIntoAttackRange(ai, m, bot, target, minimum, maximum);
+        }
         if (!inMeleeFront && distanceSq >= minimum * minimum && distanceSq <= maximum * maximum
             && bot->IsWithinLOSInMap(target, true))
         {
+            *aroundSweep = {};
             MovementGeneratorType const movement = bot->GetMotionMaster()->GetCurrentMovementGeneratorType();
             if (movement == CHASE_MOTION_TYPE || movement == FOLLOW_MOTION_TYPE)
             {
@@ -7821,56 +7859,79 @@ namespace ai
         }
         if (!ai->CanMove()) return false;
         uint32 const now = WorldTimer::getMSTime();
-        if (m->hunterRangeMoveAt && WorldTimer::getMSTimeDiff(m->hunterRangeMoveAt, now) < 750)
+        G3D::Vector3 const origin(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+        G3D::Vector3 const focus(target->GetPositionX(), target->GetPositionY(), target->GetPositionZ());
+        bool const admittedPullTarget = partypos::AdmitApproachTarget(bot, target);
+        bool const matchingSweep = aroundSweep->Pending()
+            && aroundSweep->target == target->GetObjectGuid()
+            && aroundSweep->map == bot->GetMapId() && aroundSweep->instance == bot->GetInstanceId()
+            && aroundSweep->minimum == minimum && aroundSweep->maximum == maximum
+            && !aroundSweep->requireBehind && aroundSweep->center3d
+            && aroundSweep->admittedPullTarget == admittedPullTarget && !aroundSweep->ignoreIdleAdds
+            && (aroundSweep->origin - origin).squaredLength() <= 1.0f
+            && (aroundSweep->focus - focus).squaredLength() <= 1.0f;
+        if (aroundSweep->Pending() && !matchingSweep) *aroundSweep = {};
+        bool const resumeAroundSweep = aroundSweep->Pending();
+        uint32 const retry = resumeAroundSweep ? 500 : 750;
+        if ((resumeAroundSweep && !movementplanning::Frame::Allowed())
+            || (m->hunterRangeMoveAt && WorldTimer::getMSTimeDiff(m->hunterRangeMoveAt, now) < retry))
             return bot->IsMoving();
         m->hunterRangeMoveAt = now ? now : 1;
         auto const hostiles = MovementAction::GetNearbyCombatHostiles(ai);
         float const cx = bot->GetPositionX(), cy = bot->GetPositionY(), cz = bot->GetPositionZ();
         float const margin = std::min(0.75f, (maximum - minimum) * 0.25f);
-        for (float step = 0.75f; step <= 40.0f; step += 0.75f)
-            for (int direction = 0; direction < 24; ++direction)
+        if (!resumeAroundSweep)
+        {
+            for (float step = 0.75f; step <= 40.0f; step += 0.75f)
             {
-                float const angle = float(direction) * float(M_PI) / 12.0f;
-                float const x = cx + cosf(angle) * step;
-                float const y = cy + sinf(angle) * step;
-                float z = cz;
-                bot->UpdateGroundPositionZ(x, y, z);
-                float const candidateDistanceSq = target->GetDistance(x, y, z, DIST_CALC_NONE);
-                if (candidateDistanceSq < (minimum + margin) * (minimum + margin)
-                    || candidateDistanceSq > (maximum - margin) * (maximum - margin)) continue;
-                if (partypos::EpochBreathUnsafe(target, x, y)
-                    || partypos::MeleeFrontUnsafe(bot, target, x, y)
-                    || !partypos::SafeFromHazards(bot, x, y)
-                    || !partypos::PathSafeFromHazards(bot, cx, cy, cz, x, y, z)
-                    || !partypos::PathLooksWalkable(bot->GetMap(), cx, cy, cz, x, y, z)
-                    || !partypos::SlotHasLosTo(target, bot->GetMap(), x, y, z)
-                    || !MovementAction::IsCombatMovePointSafe(ai, hostiles,
-                        WorldPosition(bot->GetMapId(), x, y, z), 0.0f, target))
-                    continue;
-                bool routeSafe = true;
-                for (int sample = 1; sample <= 8; ++sample)
+                for (int direction = 0; direction < 24; ++direction)
                 {
-                    float const fraction = float(sample) / 8.0f;
-                    if (!MovementAction::IsCombatMovePointSafe(ai, hostiles,
-                        WorldPosition(bot->GetMapId(), cx + (x - cx) * fraction,
-                            cy + (y - cy) * fraction, cz + (z - cz) * fraction), 0.0f, target))
-                    { routeSafe = false; break; }
+                    float const angle = float(direction) * float(M_PI) / 12.0f;
+                    float const x = cx + cosf(angle) * step;
+                    float const y = cy + sinf(angle) * step;
+                    float z = cz;
+                    bot->UpdateGroundPositionZ(x, y, z);
+                    float const candidateDistanceSq = target->GetDistance(x, y, z, DIST_CALC_NONE);
+                    if (candidateDistanceSq < (minimum + margin) * (minimum + margin)
+                        || candidateDistanceSq > (maximum - margin) * (maximum - margin)) continue;
+                    if (partypos::EpochBreathUnsafe(target, x, y)
+                        || partypos::MeleeFrontUnsafe(bot, target, x, y)
+                        || !partypos::SafeFromHazards(bot, x, y)
+                        || !partypos::PathSafeFromHazards(bot, cx, cy, cz, x, y, z)
+                        || !partypos::PathLooksWalkable(bot->GetMap(), cx, cy, cz, x, y, z)
+                        || !partypos::SlotHasLosTo(target, bot->GetMap(), x, y, z)
+                        || !MovementAction::IsCombatMovePointSafe(ai, hostiles,
+                            WorldPosition(bot->GetMapId(), x, y, z), 0.0f, target))
+                        continue;
+                    bool routeSafe = true;
+                    for (int sample = 1; sample <= 8; ++sample)
+                    {
+                        float const fraction = float(sample) / 8.0f;
+                        if (!MovementAction::IsCombatMovePointSafe(ai, hostiles,
+                            WorldPosition(bot->GetMapId(), cx + (x - cx) * fraction,
+                                cy + (y - cy) * fraction, cz + (z - cz) * fraction), 0.0f, target))
+                        { routeSafe = false; break; }
+                    }
+                    if (!routeSafe || !ai::pullback::MoveAllowed(bot, x, y, z)) continue;
+                    // [2026-11-17] 临时安全点持位：猎人距离修正同样不得拉离安全临时槽
+                    if (!partypos::TcMayMoveTo(bot, x, y, z)) return false;
+                    bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+                    bot->clearUnitState(UNIT_STAT_FOLLOW | UNIT_STAT_CHASE);
+                    behavoraudit::Note(bot, behavoraudit::Kind::Move, "hunter-range", "min/max-range", "");
+                    ai::botmove::MovePointTo(bot, x, y, z);
+                    return true;
                 }
-                if (!routeSafe || !ai::pullback::MoveAllowed(bot, x, y, z)) continue;
-                // [2026-11-17] 临时安全点持位：猎人距离修正同样不得拉离安全临时槽
-                if (!partypos::TcMayMoveTo(bot, x, y, z)) return false;
-                bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
-                bot->clearUnitState(UNIT_STAT_FOLLOW | UNIT_STAT_CHASE);
-                behavoraudit::Note(bot, behavoraudit::Kind::Move, "hunter-range", "min/max-range", "");
-                ai::botmove::MovePointTo(bot, x, y, z);
-                return true;
             }
+        }
         // [2026-11-17 站长口径] 本地 360° 没找到 ⇒ **绕到目标周围换方向找**有视线的射程点；
         //   真的绕不过去才走上去（下一段）。
         {
+            if (!resumeAroundSweep)
+                *aroundSweep = {target->GetObjectGuid(), bot->GetMapId(), bot->GetInstanceId(), origin, focus,
+                    minimum, maximum, false, true, admittedPullTarget, false};
             float ax = 0.0f, ay = 0.0f, az = 0.0f;
             if (partypos::FindCombatPositionAroundTarget(bot, target, minimum, maximum, ax, ay, az,
-                    partypos::AdmitApproachTarget(bot, target), true)
+                    admittedPullTarget, true, false, false, false, nullptr, {}, aroundSweep)
                 && partypos::TcMayMoveTo(bot, ax, ay, az)
                 && ai::pullback::MoveAllowed(bot, ax, ay, az))
             {
@@ -7881,6 +7942,7 @@ namespace ai
                 return true;
             }
         }
+        if (aroundSweep->Pending()) return bot->IsMoving();
         // Keep the direct approach inside the shooting interval as well.
         {
             float const want = minimum + margin;
