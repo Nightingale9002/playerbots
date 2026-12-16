@@ -854,6 +854,9 @@ bool GauntletRouteAllowed(Player* bot, partypos::Slot const& slot, std::vector<p
         if (checkedPath) checkedPath->clear();
         if (failure) *failure = pullback::FailureDetails();
         bool const opening = GauntletOpeningRoute(bot);
+        // Arrival needs no movement path, which may contain fewer than two points.
+        if (opening && GauntletReachedPoint(bot, slot.x, slot.y, slot.z))
+            return true;
         if (opening)
         {
             PathFinder finder(bot);
