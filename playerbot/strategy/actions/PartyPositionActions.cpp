@@ -214,6 +214,13 @@ bool MoveToPartySlotAction::Execute(Event& event)
             {
                 std::vector<pullback::Point> checked;
                 if (!akilzon::GauntletRouteAllowed(bot, slot, &checked)) return false;
+                if (rallying && !bot->movespline->Finalized() && !checked.empty())
+                {
+                    auto const& end = checked.back();
+                    G3D::Vector3 const routeEnd(end.x, end.y, end.z);
+                    if ((bot->movespline->FinalDestination() - routeEnd).squaredLength() <= tolerance * tolerance)
+                        return !rallyingOnFoot;
+                }
                 G3D::Vector3 const destination(slot.x, slot.y, slot.z);
                 if (!bot->movespline->Finalized()
                     && (bot->movespline->FinalDestination() - destination).squaredLength() <= tolerance * tolerance)

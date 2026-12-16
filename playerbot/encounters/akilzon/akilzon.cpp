@@ -873,7 +873,9 @@ bool GauntletRouteAllowed(Player* bot, partypos::Slot const& slot, std::vector<p
         auto const& end = path.back();
         float const dx = end.x - slot.x, dy = end.y - slot.y, dz = end.z - slot.z;
         float const tolerance = botmove::MoveOptions{}.tolerance;
-        if (dx * dx + dy * dy + dz * dz > tolerance * tolerance)
+        // Opening travel advances along executable navmesh progress and
+        // replans the next ramp leg from the bot's current position.
+        if (!opening && dx * dx + dy * dy + dz * dz > tolerance * tolerance)
         {
             if (failure && !failure->reason)
             {
