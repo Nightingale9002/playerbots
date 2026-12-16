@@ -33,6 +33,7 @@
 #include "playerbot/SpellTargetAdmission.h"
 #include "playerbot/encounters/janalai/janalai.h"
 #include "playerbot/encounters/nightbane/nightbane.h"
+#include "playerbot/encounters/akilzon/akilzon.h"
 #include <map>
 #include <cmath>
 #include <limits>
@@ -116,6 +117,9 @@ bool AttackAction::AttackOrdered(Player* requester, Unit* target)
 
 bool AttackAction::Attack(Player* requester, Unit* target, bool ordered)
 {
+    if (akilzon::GauntletRideOf(bot) == akilzon::GauntletRide::Riding)
+        return false;
+
     if (Unit* focus = ai::curator::FocusTarget(bot)) target = focus;
     else if (!ordered)
     {

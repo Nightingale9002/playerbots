@@ -26726,9 +26726,7 @@ namespace ai
         if (mount && !bot->IsMounted() && !progress.mountingResolved.count(guid))
         {
             progress.mountingAttempted.insert(guid);
-            if (bot->IsInCombat() || PartyInCombat(bot, false))
-                akilzon::GauntletMountResolved(bot);
-            else
+            if (!bot->IsInCombat() && !PartyInCombat(bot, false))
             {
                 bool const requested = ai->DoSpecificAction("check mount state", Event("eagle road mount"), true);
                 if (bot->IsMounted())

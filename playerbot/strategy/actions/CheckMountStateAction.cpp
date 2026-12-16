@@ -27,10 +27,12 @@ bool CheckMountStateAction::Execute(Event& event)
     }
 
     bool hasAttackers = AI_VALUE(bool, "has attackers");
-    // Use the same party combat gate as the rally update so a rider can help
-    // a teammate who has already been engaged.
-    if (akilzon::GauntletWantsMount(bot) && !dpsfsm::PartyInCombat(bot, false))
-        return !bot->IsMounted() && Mount(requester, false);
+    if (akilzon::GauntletWantsMount(bot))
+    {
+        if (bot->IsMounted() || bot->IsInCombat() || dpsfsm::PartyInCombat(bot, false))
+            return false;
+        return Mount(requester, false);
+    }
     if (akilzon::GauntletActive(bot)) return bot->IsMounted() ? UnMount() : false;
     bool hasEnemy = AI_VALUE(bool, "has enemy player targets") || ai->GetUnit(AI_VALUE(ObjectGuid, "dps target"));
 

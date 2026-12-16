@@ -275,12 +275,12 @@ namespace ai
 
 		virtual bool isPossible()
 		{
-			return CastBuffSpellAction::isPossible() && !ai->HasAura("dire bear form", GetTarget());
+			return CastBuffSpellAction::isPossible() && !ai->GetBot()->IsMounted() && !ai->HasAura("dire bear form", GetTarget());
 		}
 
 		virtual bool isUseful()
 		{
-			return CastBuffSpellAction::isUseful() && !ai->HasAura("dire bear form", GetTarget());
+			return CastBuffSpellAction::isUseful() && !ai->GetBot()->IsMounted() && !ai->HasAura("dire bear form", GetTarget());
 		}
 	};
 

@@ -3021,19 +3021,14 @@ bool SetBehindTargetAction::Execute(Event& event)
     if (!target)
         return false;
 
-    // [2026-12-11 站长口径] 找背就按宠物那套：只算"目标背面的点"然后直接走，
-    //   **不做路径安全性/视线预筛**（不再因为命中点/遮挡而放弃绕背）。
-    float angle = GetFollowAngle() / 3 + target->GetOrientation() + M_PI / 2.0f;
+    float const maximum = bot->GetCombinedCombatReach(target, true) * 0.9f;
+    float x, y, z;
+    if (!partypos::FindNearestCombatPosition(bot, target, 0.0f, maximum, x, y, z,
+        true, false, true))
+        return false;
+    if (partypos::ReachedPoint2d(bot, x, y, 0.5f)) return false;
 
-    float distance = bot->GetCombinedCombatReach(target, true) * 0.8f;
-    float x = target->GetPositionX() + cos(target->GetOrientation()) * -1.0f * distance,
-        y = target->GetPositionY() + sin(target->GetOrientation()) * -1.0f * distance,
-        z = target->GetPositionZ();
-    bot->UpdateGroundPositionZ(x, y, z);
-    (void)angle;
-    // [2026-12-11 站长口径] 找背也不查路径安全，但**落点必须安全**：背面点是危险区/站不住就不绕。
-    if (!partypos::SafeFromHazards(bot, x, y)) return false;
-    return MoveTo(bot->GetMapId(), x, y, z);
+    return MoveTo(target->GetMapId(), x, y, z, false, IsReaction());
 }
 
 bool SetBehindTargetAction::isUseful()
