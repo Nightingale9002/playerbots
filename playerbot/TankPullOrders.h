@@ -182,7 +182,7 @@ namespace ai::tankorders
         // combat has created an active group runtime. Resolve before the
         // order mutex: encounter queries may consult the order registry.
         Player* planned = assignedTarget
-            ? encountergroup::PlannedOwner(bot, assignedTarget->GetEntry()) : nullptr;
+            ? encountergroup::PlannedOwner(bot, assignedTarget) : nullptr;
         // [2026-12-12 站长口径] 玩家主T：议会 18831 的职责坦克是真人时，真人不在 bot 的
         //   pull 队列里；这条命令仍然交给最近的 bot 坦克，由 MaulgarOpening 的读秒把
         //   法师坦先手、猎人误导（接收者=真人）整条链跑起来。只放这一个遭遇、且战斗未开始。

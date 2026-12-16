@@ -815,6 +815,12 @@ namespace ai::encountergroup
         if(bot->GetMapId()==568 && entry==NPC_JANALAI)return janalai::AssignTanks(bot).main;
         return nullptr;
     }
+    Player* PlannedOwner(Player* bot, Unit* target)
+    {
+        if (!target) return nullptr;
+        if (Player* assigned = magtheridon::AssignedTank(bot, target)) return assigned;
+        return PlannedOwner(bot, target->GetEntry());
+    }
     // [2026-12-12 站长口径] 玩家主T：议会 18831 的职责坦克锁定为真人。真人不能执行 bot 的
     //   pull 队列（会撞死在上面的真人过滤里），但开怪也不能因此停住。这里只给"议会首领、
     //   战斗未开始"这一种情况开口：最近的 bot 坦克代持这条 pull，进入 MaulgarOpening 的

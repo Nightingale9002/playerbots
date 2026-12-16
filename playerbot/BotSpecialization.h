@@ -22,6 +22,10 @@ namespace playerbot
     };
 
     BotSpecialization const* FindBotSpecialization(std::string const& text);
+    // True when the bot has an explicit server-owned specialization profile
+    // (specWeight). Such bots get their strategy set from the profile; per-bot
+    // saved strategy tables and manual strategy edits must not override it.
+    bool HasExplicitBotSpecialization(Player* bot);
     std::string BotSpecializationHelp();
     bool ApplyBotSpecialization(Player* bot, BotSpecialization const& spec, std::string& error);
     bool ApplyBotSpecializationTalents(Player* bot, BotSpecialization const& spec, std::string const& link, std::string& error);

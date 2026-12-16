@@ -2,6 +2,7 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/PlayerbotFactory.h"
+#include "playerbot/BotSpecialization.h"
 #include "PlayerbotDbStore.h"
 #include <cstdlib>
 #include <iostream>
@@ -20,10 +21,17 @@ void PlayerbotDbStore::Load(PlayerbotAI *ai, std::string preset)
     auto results = CharacterDatabase.PQuery("SELECT `key`,`value` FROM `ai_playerbot_db_store` WHERE `guid` = '%lu' AND `preset` = '%s'", guid, preset.c_str());
     if (results)
     {
-        ai->ClearStrategies(BotState::BOT_STATE_COMBAT);
-        ai->ClearStrategies(BotState::BOT_STATE_NON_COMBAT);
-        ai->ChangeStrategy("+chat", BotState::BOT_STATE_COMBAT);
-        ai->ChangeStrategy("+chat", BotState::BOT_STATE_NON_COMBAT);
+        // Explicit server-owned specializations own their complete strategy
+        // set. Never let a saved per-bot strategy table override it; saved
+        // non-strategy values (formation, mana save level, ...) still load.
+        bool const fixedSpec = playerbot::HasExplicitBotSpecialization(ai->GetBot());
+        if (!fixedSpec)
+        {
+            ai->ClearStrategies(BotState::BOT_STATE_COMBAT);
+            ai->ClearStrategies(BotState::BOT_STATE_NON_COMBAT);
+            ai->ChangeStrategy("+chat", BotState::BOT_STATE_COMBAT);
+            ai->ChangeStrategy("+chat", BotState::BOT_STATE_NON_COMBAT);
+        }
 
         std::list<std::string> values;
         do
@@ -32,10 +40,10 @@ void PlayerbotDbStore::Load(PlayerbotAI *ai, std::string preset)
             std::string key = fields[0].GetString();
             std::string value = fields[1].GetString();
             if (key == "value") values.push_back(value);
-            else if (key == "co") ai->ChangeStrategy(value, BotState::BOT_STATE_COMBAT);
-            else if (key == "nc") ai->ChangeStrategy(value, BotState::BOT_STATE_NON_COMBAT);
-            else if (key == "dead") ai->ChangeStrategy(value, BotState::BOT_STATE_DEAD);
-            else if (key == "react") ai->ChangeStrategy(value, BotState::BOT_STATE_REACTION);
+            else if (!fixedSpec && key == "co") ai->ChangeStrategy(value, BotState::BOT_STATE_COMBAT);
+            else if (!fixedSpec && key == "nc") ai->ChangeStrategy(value, BotState::BOT_STATE_NON_COMBAT);
+            else if (!fixedSpec && key == "dead") ai->ChangeStrategy(value, BotState::BOT_STATE_DEAD);
+            else if (!fixedSpec && key == "react") ai->ChangeStrategy(value, BotState::BOT_STATE_REACTION);
         } while (results->NextRow());
 
         ai->GetAiObjectContext()->Load(values);

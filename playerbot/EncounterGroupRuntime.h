@@ -34,6 +34,10 @@ namespace ai::encountergroup
     Player* FullHealthPatient(Player* bot);
     // Also resolves pre-pull encounter duties; callers need no active combat runtime.
     Player* PlannedOwner(Player* bot, uint32 entry);
+    // Target-aware variant: encounters whose duty is keyed by a concrete
+    // creature (e.g. Magtheridon's door/outer channelers) resolve by GUID
+    // before falling back to the entry-based plan.
+    Player* PlannedOwner(Player* bot, Unit* target);
     // Council 18831 (High King Maulgar) is owned by a real player: the bot side still
     // takes the pull command so MaulgarOpening runs its countdown, lets the mage tank
     // open and hands the hunters' misdirection to the human main tank.

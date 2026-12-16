@@ -2419,8 +2419,14 @@ namespace ai
         //   Log: [ADD-AVOID-SKIP] guid=%u summon=%u spawnid=%u entry=%u（10 s 节流，便于验收）。
         //
         // Threshold source: Unit::GetAttackDistance(bot) - the creature's real
-        // aggro radius (detection range + level difference + detect-range auras).
-        // Candidate filter: Unit::CanAttackOnSight (CanAttack + IsEnemy guards).
+        // aggro radius (detection range + level difference + detect-range auras),
+        // measured with the same DIST_CALC_NONE squared distance as
+        // UnitAI::DetectOrAttack().
+        // Candidate filter mirrors UnitAI::MoveInLineOfSight(): a creature only
+        // proactively adds when its AI is REACT_AGGRESSIVE and it can initiate
+        // an attack on sight with LOS and an accessible target. Defensive or
+        // passive creatures (e.g. Magtheridon's Hellfire Channelers, which only
+        // enter combat when attacked) are not adds and must not trigger a retreat.
         namespace
         {
             // 是否属于"动态生成/召唤出来的单位"（不进防 add 候选集）。
@@ -2558,6 +2564,9 @@ namespace ai
                 if (c == bot->GetVictim() || c->GetObjectGuid() == currentTarget) continue;
                 if (c->IsInCombat() || c->GetVictim()) continue; // already fighting the group
                 if (!bot->IsEnemy(c) || !c->CanAttackOnSight(bot)) continue;
+                UnitAI* addAI = c->AI();
+                if (!addAI || !addAI->HasReactState(REACT_AGGRESSIVE)) continue; // defensive/passive: only adds when attacked
+                if (!c->CanInitiateAttack()) continue;
                 // 站长要求（2026-11-19）：召唤物 + 脚本/传送门动态生成的怪一律不进候选集。
                 // Boss 召唤的 add 躲不掉，只会让 bot 多跑一段、白白浪费位移；黑色沼泽
                 // 传送门那种动态 add 也不是 TemporarySpawn，但同样没有 DB 刷点。判据见
@@ -2579,10 +2588,12 @@ namespace ai
                 float const aggro = c->GetAttackDistance(bot);
                 if (!(aggro > 0.0f)) continue;
                 float const threshold = aggro + AddAvoidMargin;
-                float const distance = bot->GetDistance(c);
-                if (!(distance >= 0.0f)) continue;
+                float const distanceSq = c->GetDistance(bot, true, DIST_CALC_NONE);
+                if (!(distanceSq >= 0.0f)) continue;
+                float const distance = std::sqrt(distanceSq);
                 float const penetration = threshold - distance;
                 if (penetration <= 0.0f) continue; // outside its radius: not a threat
+                if (!c->IsWithinLOSInMap(bot, true) || !bot->isInAccessablePlaceFor(c)) continue;
                 if (!add || penetration > addPenetration)
                 {
                     add = c;

@@ -213,6 +213,11 @@ BotSpecialization const* FindBotSpecialization(std::string const& text)
     return nullptr;
 }
 
+bool HasExplicitBotSpecialization(Player* bot)
+{
+    return bot && ExplicitProfile(bot) != nullptr;
+}
+
 std::string BotSpecializationHelp()
 {
     std::string help;
@@ -235,6 +240,27 @@ void EnforceBotSpecializationStrategies(Player* bot)
             if (IsSpecRootStrategy(name, spec->classId) || name == "tank" || name == "heal" || name == "dps"
                 || (name == "tank assist" && spec->role != Tank)) ai->ChangeStrategy("-" + name, engine);
         ai->ChangeStrategy(std::string("+") + spec->strategy, engine);
+        // Tank base strategies are part of the specialization, not optional
+        // per-bot tuning. A stale saved profile or a previous spec's strategy
+        // table must never leave a tank without its pull/assist controls.
+        bool const combat = engine == BotState::BOT_STATE_COMBAT;
+        bool const nonCombat = engine == BotState::BOT_STATE_NON_COMBAT;
+        if (spec->role == Tank)
+        {
+            if ((combat || nonCombat) && !ai->HasStrategy("tank assist", engine))
+                ai->ChangeStrategy("+tank assist", engine);
+            if (combat && !ai->HasStrategy("pull", engine))
+                ai->ChangeStrategy("+pull", engine);
+            if (!combat && ai->HasStrategy("pull", engine))
+                ai->ChangeStrategy("-pull", engine);
+        }
+        else
+        {
+            if (ai->HasStrategy("tank assist", engine))
+                ai->ChangeStrategy("-tank assist", engine);
+            if (ai->HasStrategy("pull", engine))
+                ai->ChangeStrategy("-pull", engine);
+        }
         // Base combat strategy must follow the target spec's native StrategyType, not the old one.
         // The default StrategyContext does not register "close"/"ranged" as siblings, so a saved
         // legacy config (or a relog after a cross-spec switch) can carry both; removing the
@@ -843,9 +869,8 @@ private:
         ai->Reset();
         ai->UpdateTalentSpec();
         ai->ResetStrategies(false);
-        for (uint8 state=0;state<uint8(BotState::BOT_STATE_ALL);++state)
-            for (auto const& name : originalStrategies[state])
-                if (!IsSpecStrategy(name,spec.classId)) ai->ChangeStrategy("+"+name,BotState(state));
+        // Strategies are owned by the specialization. Do not replay the
+        // previous spec's or a saved per-bot strategy list on top of it.
         EnforceBotSpecializationStrategies(bot); // also works before parent AI hook is installed
         for (uint8 state=0;state<uint8(BotState::BOT_STATE_ALL);++state)
             if (!ai->HasStrategy(spec.strategy,BotState(state)))
