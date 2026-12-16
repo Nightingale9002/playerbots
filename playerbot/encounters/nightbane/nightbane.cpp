@@ -1102,7 +1102,7 @@ namespace ai::nightbane
         // enforced when the seat was chosen, so a target check must not repeat
         // it.  Repeating it turned a few centimetres of carry drift into
         // "cannot attack" for a whole phase.
-        return f.boss->GetVictim()==f.main;
+        return true;
     }
     bool RouteAllowed(Player* bot,Movement::PointsArray const& path)
     {
