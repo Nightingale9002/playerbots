@@ -2058,7 +2058,7 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
         float y = target->GetPositionY() + sinf(heading) * distance;
         float z = target->GetPositionZ();
         bot->UpdateGroundPositionZ(x, y, z);
-        if (bot->GetDistance(x, y, z) <= 0.5f) return false;
+        if (partypos::ReachedPoint2d(bot, x, y, 0.5f)) return false;
         return MoveTo(bot->GetMapId(), x, y, z, false, IsReaction());
     }
     if (bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE)
@@ -2178,7 +2178,7 @@ bool MovementAction::ChaseTo(WorldObject* obj, float distance, float angle)
         if (!partypos::FindNearestCombatPosition(bot, target, minimum, maximum, x, y, z,
             false, rangedDps, true))
             return false;
-        if (bot->GetDistance(x, y, z) <= 0.5f) return false;
+        if (partypos::ReachedPoint2d(bot, x, y, 0.5f)) return false;
 
         // Execute the admitted position, never convert it into an autonomous chase offset.
         return MoveTo(target->GetMapId(), x, y, z, false, IsReaction());

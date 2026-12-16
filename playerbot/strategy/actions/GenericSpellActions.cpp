@@ -186,7 +186,7 @@ bool ReachPartyMemberToResurrectAction::Execute(Event& event)
         x, y, z, false, true))
         return false;
 
-    return bot->GetDistance(x, y, z, DIST_CALC_NONE) > 0.25f
+    return !partypos::ReachedPoint2d(bot, x, y, 0.25f)
         && MoveTo(bot->GetMapId(), x, y, z, false, IsReaction());
 }
 

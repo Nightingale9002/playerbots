@@ -1933,7 +1933,7 @@ bool PlayerbotAI::UpdateCombatFollow()
         || bot->GetMapId() != combatFollowPosition.mapid || bot->GetInstanceId() != combatFollowInstance)
         return release("invalid");
     float const x = combatFollowPosition.coord_x, y = combatFollowPosition.coord_y, z = combatFollowPosition.coord_z;
-    if (bot->GetDistance(x, y, z) <= 1.5f) return release("arrived");
+    if (partypos::ReachedPoint2d(bot, x, y, 1.5f)) return release("arrived");
     if (!CanMove() || !CanMoveDuringFsmCast()) return false;
     // Keep an admitted path running instead of rebuilding it around the leader
     // every tick. Combat casts and higher-priority movement can still stop it.

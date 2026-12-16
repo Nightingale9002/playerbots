@@ -223,6 +223,13 @@ namespace partypos
         return sqrtf(dx * dx + dy * dy);
     }
 
+    // Every point-arrival check is horizontal. Height differences belong to
+    // terrain/path validity, not to whether a bot has reached a point.
+    inline bool ReachedPoint2d(WorldObject const* unit, float x, float y, float tolerance)
+    {
+        return unit && Dist2d(unit->GetPositionX(), unit->GetPositionY(), x, y) <= tolerance;
+    }
+
     // Resolve candidate ground height; core navmesh and collision decide walking.
     // WallAt below remains a tactical query for standing against a wall.
     inline bool TerrainOK(Map* map, float bz, float x, float y, float& outZ, bool = true)

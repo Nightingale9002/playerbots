@@ -50,18 +50,18 @@ bool MoveToPartySlotAction::isPossible()
         encounterposition::FixedBossPoint fixed;
         if (encounterposition::MechanicFixedBossPoint(bot, slot, fixed))
             return encounterposition::FixedBossPointPending(fixed)
-                || bot->GetDistance(slot.x, slot.y, slot.z, DIST_CALC_NONE) > 0.25f * 0.25f;
+                || !partypos::ReachedPoint2d(bot, slot.x, slot.y, 0.25f);
         float const tolerance = ai::shareddamage::GetChoice(bot, shared)
             ? ai::shareddamage::ArrivalTolerance(bot) : akilzon::GauntletPositionActive(bot)
                 ? ai::botmove::MoveOptions{}.tolerance : 0.5f;
-        return bot->GetDistance(slot.x, slot.y, slot.z, DIST_CALC_NONE) > tolerance * tolerance;
+        return !partypos::ReachedPoint2d(bot, slot.x, slot.y, tolerance);
     }
     if ((partypos::TankWallAssigned(bot) || partypos::TacticalSpreadAssigned(bot))
         && bot->IsNonMeleeSpellCasted(false, false, true) && !encounterposition::SlotMayInterruptCast(ai))
         return false;
     return ((partypos::TankWallAssigned(bot) || partypos::TacticalSpreadAssigned(bot))
-            ? std::sqrt(bot->GetDistance(slot.x, slot.y, slot.z, DIST_CALC_NONE)) > 0.25f
-            : bot->GetDistance(slot.x, slot.y, slot.z) > 0.5f);
+            ? !partypos::ReachedPoint2d(bot, slot.x, slot.y, 0.25f)
+            : !partypos::ReachedPoint2d(bot, slot.x, slot.y, 0.5f));
 }
 
 bool MoveToPartySlotAction::Execute(Event& event)
@@ -183,8 +183,7 @@ bool MoveToPartySlotAction::Execute(Event& event)
         float const tolerance = storm ? AkilzonStormArrival : ai::shareddamage::GetChoice(bot, shared)
             ? ai::shareddamage::ArrivalTolerance(bot) : akilzon::GauntletPositionActive(bot)
                 ? ai::botmove::MoveOptions{}.tolerance : 0.5f;
-        float const distanceSq = bot->GetDistance(slot.x, slot.y, storm ? bot->GetPositionZ() : slot.z, DIST_CALC_NONE);
-        if (distanceSq <= tolerance * tolerance)
+        if (partypos::ReachedPoint2d(bot, slot.x, slot.y, tolerance))
         { bot->GetMotionMaster()->HoldBotPosition(owner); return false; }
         if (!ai->CanMove())
         {
@@ -272,7 +271,7 @@ bool MoveToPartySlotAction::Execute(Event& event)
         if (moved && interruptCast) encounterposition::InterruptSlotCast(ai, bot);
         return moved;
     }
-    else if (bot->GetDistance(slot.x, slot.y, slot.z) <= 0.5f)
+    else if (partypos::ReachedPoint2d(bot, slot.x, slot.y, 0.5f))
         return false;
 
     // Check encounter hazards and idle aggro along the actual navmesh route.

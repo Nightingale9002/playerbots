@@ -429,7 +429,7 @@ namespace ai::shareddamage
         Motions()[bot->GetObjectGuid()].goal = { choice.slot.x, choice.slot.y, choice.slot.z };
         float const tolerance = ArrivalTolerance(bot);
         if (!bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::BossMechanic)
-            || bot->GetDistance(choice.slot.x, choice.slot.y, choice.slot.z, DIST_CALC_NONE) <= tolerance * tolerance)
+            || partypos::ReachedPoint2d(bot, choice.slot.x, choice.slot.y, tolerance))
             bot->GetMotionMaster()->HoldBotPosition(MovementOwner::BossMechanic);
         return true;
     }

@@ -4559,7 +4559,7 @@ namespace
         float x, y, z;
         if (!ai->CanMove() || !partypos::FindNearestCombatPosition(s.bot, s.target, 0.0f, maximum,
             x, y, z, preferBehind)) return false;
-        if (s.bot->GetDistance(x, y, z) <= 0.5f) return false;
+        if (partypos::ReachedPoint2d(s.bot, x, y, 0.5f)) return false;
         if (!ai::pullback::MoveAllowed(s.bot, x, y, z)) return false;
         ai::botmove::MovePointTo(s.bot, x, y, z);
         return true;
@@ -7790,7 +7790,7 @@ namespace ai
         }
         if (!found)
             return false;
-        if (bot->GetDistance(x, y, z) <= 0.5f) return false;
+        if (partypos::ReachedPoint2d(bot, x, y, 0.5f)) return false;
 
         if (!ai::pullback::MoveAllowed(bot, x, y, z)) return false;
         // [2026-11-17] 临时安全点持位：射程修正不得把 bot 拉出安全临时槽、也不得拉回危险锥
@@ -25023,7 +25023,7 @@ namespace ai
                     m->holdThisTick = true;
                     return true;
                 }
-                if (std::sqrt(bot->GetDistance(wall.x, wall.y, wall.z, DIST_CALC_NONE)) <= 0.25f
+                if (partypos::ReachedPoint2d(bot, wall.x, wall.y, 0.25f)
                     && bot->IsMoving() && !bot->hasUnitState(UNIT_STAT_PROPELLED)
                     && !bot->movespline->IsFalling() && !ai->IsJumping())
                     ai->StopMoving();
@@ -25418,7 +25418,7 @@ namespace ai
         DynamicObject* ground = akilzon::GauntletConsecration(bot, tank);
         partypos::Slot slot;
         if (!ground || !akilzon::GauntletCasterSlot(bot, tank, slot)
-            || bot->GetDistance(slot.x, slot.y, slot.z, DIST_CALC_NONE) > 1.5f * 1.5f) return false;
+            || !partypos::ReachedPoint2d(bot, slot.x, slot.y, 1.5f)) return false;
         SpellEntry const* spell = sServerFacade.LookupSpellInfo(10);
         if (!spell) return false;
         float radius = GetSpellRadius(sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[EFFECT_INDEX_0]));

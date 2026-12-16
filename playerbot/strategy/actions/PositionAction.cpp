@@ -294,6 +294,7 @@ bool PositionAction::Execute(Event& event)
     return false;
 }
 
+
 void ai::SyncAssignedPullback(PlayerbotAI* ai)
 {
     Player* bot = ai->GetBot();
@@ -458,12 +459,9 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
     }
     st.manualPullbackRecovering = false;
     bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::ManualPullback);
-    // [2026-12-12 站长口径] 到位标准收紧（原来"进区域即到位"太松）：
-    //   ① 距这一趟实际派去的落点水平 ≤ 1 码；② 高度差 ≤ 1.5 码；
-    //   ③ 连续 2 tick 都满足。三条同时满足才算到位，否则继续走到点上。
-    //   改这三个常量即可整体收紧/放松。
+    // Point arrival is horizontal only. Keep the two-tick settle and spline
+    // completion gates; terrain height is validated separately.
     constexpr float kPullbackArriveHorizontal = 1.0f;
-    constexpr float kPullbackArriveVertical = 1.5f;
     constexpr uint32 kPullbackArriveTicks = 2;
     if (st.manualPullbackStopX == 0.0f && st.manualPullbackStopY == 0.0f && st.manualPullbackStopZ == 0.0f)
     {
@@ -471,11 +469,8 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
         st.manualPullbackStopY = st.manualPullbackY;
         st.manualPullbackStopZ = st.manualPullbackZ;
     }
-    float const arrivalDx = bot->GetPositionX() - st.manualPullbackStopX;
-    float const arrivalDy = bot->GetPositionY() - st.manualPullbackStopY;
-    float const arrivalDz = bot->GetPositionZ() - st.manualPullbackStopZ;
-    bool const atStopPoint = arrivalDx * arrivalDx + arrivalDy * arrivalDy <= kPullbackArriveHorizontal * kPullbackArriveHorizontal
-        && std::fabs(arrivalDz) <= kPullbackArriveVertical
+    bool const atStopPoint = partypos::ReachedPoint2d(bot, st.manualPullbackStopX,
+        st.manualPullbackStopY, kPullbackArriveHorizontal)
         && bot->movespline->Finalized() && !bot->IsMoving();
     uint32 const mapTick = bot->GetMap()->GetCurrentMSTime();
     if (!atStopPoint)

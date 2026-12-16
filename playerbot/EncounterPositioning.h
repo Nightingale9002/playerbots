@@ -2070,7 +2070,7 @@ namespace ai
                 {
                     partypos::Slot slot;
                     return !PlayerbotAI::IsTank(bot) && ZulAmanSlot(bot, fight, slot)
-                        && bot->GetDistance(slot.x, slot.y, slot.z, DIST_CALC_NONE) > 1.5f * 1.5f;
+                        && !partypos::ReachedPoint2d(bot, slot.x, slot.y, 1.5f);
                 }
                 if (fight.boss->GetEntry() == NPC_HALAZZI) return false;
                 if (fight.boss->GetEntry() == NPC_NALORAKK)

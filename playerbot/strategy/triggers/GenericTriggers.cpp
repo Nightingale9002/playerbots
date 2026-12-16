@@ -85,7 +85,7 @@ bool PartyPositionTrigger::IsActive()
     if (reason && (std::strcmp(reason, "seats") == 0 || std::strcmp(reason, "mechanic") == 0))
         return false;
 
-    return bot->GetDistance(slot.x, slot.y, slot.z) > 0.5f;
+    return !partypos::ReachedPoint2d(bot, slot.x, slot.y, 0.5f);
 }
 
 bool LoseAggroTrigger::IsActive()

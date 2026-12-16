@@ -41,9 +41,9 @@ namespace {
     constexpr int GauntletRampCount = int(sizeof(GauntletCampRamp) / sizeof(GauntletCampRamp[0]));
     bool GauntletReachedPoint(Player* bot, float x, float y, float z)
     {
-        if (!bot) return false;
         float const tolerance = botmove::MoveOptions{}.tolerance;
-        return bot->GetDistance(x, y, z, DIST_CALC_NONE) <= tolerance * tolerance;
+        (void)z;
+        return partypos::ReachedPoint2d(bot, x, y, tolerance);
     }
     int GauntletRampNext(Player* bot, GauntletProgress const& progress)
     {
@@ -107,7 +107,7 @@ namespace {
     bool AtOpeningBackline(Player* member)
     {
         return !PlayerbotAI::IsTank(member)
-            && member->GetDistance(RaidX, RaidY, RaidZ, DIST_CALC_NONE) <= 3.0f * 3.0f;
+            && partypos::ReachedPoint2d(member, RaidX, RaidY, 3.0f);
     }
 
     bool GauntletBacklinePoint(Player* bot, bool late, partypos::Slot& out)
@@ -288,7 +288,7 @@ GauntletRide GauntletRideOf(Player* bot) {
         {
             if (GauntletOnFoot(lead) && progress.rideArrived.count(lead->GetGUIDLow())
                 && GauntletRampNext(bot, progress) >= GauntletRampCount
-                && bot->GetDistance(CampX, CampY, CampZ, DIST_CALC_NONE) <= tolerance * tolerance)
+                && partypos::ReachedPoint2d(bot, CampX, CampY, tolerance))
             {
                 progress.rideArrived.insert(bot->GetGUIDLow());
                 return GauntletRide::Arrived;
@@ -303,7 +303,7 @@ GauntletRide GauntletRideOf(Player* bot) {
             if (std::abs(bot->GetPositionX() - RaidX) > positionTolerance || std::abs(bot->GetPositionY() - RaidY) > positionTolerance
                 || !GauntletBacklinePoint(bot, false, destination)) return GauntletRide::Riding;
         }
-        if (bot->GetDistance(destination.x, destination.y, destination.z, DIST_CALC_NONE) <= tolerance * tolerance)
+        if (partypos::ReachedPoint2d(bot, destination.x, destination.y, tolerance))
             if (Player* lead = GauntletTank(bot); (bot == lead || CampRouteOpen(lead, progress))
                 && (lead->isRealPlayer() || GauntletRampNext(bot, progress) >= GauntletRampCount))
                 progress.rideArrived.insert(bot->GetGUIDLow());
@@ -467,9 +467,9 @@ uint32 ComputeGauntletStage(Player* bot) {
         // Dispatch both tanks together; later reinforcements cannot recall them.
         auto const final = FinalTanks(lead, GauntletPullTank(bot));
         if ((final.fourth == final.tempest || final.fourth->isRealPlayer()
-                || final.fourth->GetDistance(FourthStageX, FourthStageY, FourthStageZ, DIST_CALC_NONE) <= 9.0f)
+                || partypos::ReachedPoint2d(final.fourth, FourthStageX, FourthStageY, 9.0f))
             && (final.tempest->isRealPlayer()
-                || final.tempest->GetDistance(TempestStageX, TempestStageY, TempestStageZ, DIST_CALC_NONE) <= 9.0f)
+                || partypos::ReachedPoint2d(final.tempest, TempestStageX, TempestStageY, 9.0f))
             && GauntletRaidReady(bot, LateRaidX, LateRaidY, 49.4f, 10.0f, false)
             && GauntletPatrolClear(bot, {{FourthStageX, FourthStageY, FourthStageZ}, {284.044f, 1372.32f, 49.405f}})
             && GauntletPatrolClear(bot, {{TempestStageX, TempestStageY, TempestStageZ}, {301.1223f, 1385.5999f, 57.75306f}}))
@@ -521,7 +521,7 @@ bool GauntletRunIn(Player* bot) {
         if (!GauntletAdvanceReady(bot) || PlayerbotAI::IsTank(bot)) return false;
         auto& progress = GauntletMemory(bot);
         if (progress.rideArrived.count(bot->GetGUIDLow())
-            || bot->GetDistance(RaidX, RaidY, RaidZ, DIST_CALC_NONE) <= 9.0f)
+            || partypos::ReachedPoint2d(bot, RaidX, RaidY, 9.0f))
             progress.entered.insert(bot->GetGUIDLow());
         return !progress.entered.count(bot->GetGUIDLow());
     }
@@ -533,7 +533,7 @@ bool GauntletRaidReady(Player* bot, float x, float y, float z, float range, bool
             if (!member || member->IsGameMaster() || member->isRealPlayer() || !member->GetPlayerbotAI()
                 || (!tanks && PlayerbotAI::IsTank(member))) continue;
             if (!member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot) || member->IsBeingTeleported()
-                || (member->GetDistance(x, y, z, DIST_CALC_NONE) > range * range
+                || (!partypos::ReachedPoint2d(member, x, y, range)
                     && !(opening && AtOpeningBackline(member)))) return false;
         }
         return true;
@@ -951,7 +951,7 @@ void GauntletGroundPoint(Player* bot, uint32 spellId, float& x, float& y, float&
 bool GauntletNeedsMove(Player* bot, partypos::Slot const& slot) {
         // Blocked routes reserve the current position. Keep the cast in that case.
         float const tolerance = botmove::MoveOptions{}.tolerance;
-        return bot->GetDistance(slot.x, slot.y, slot.z, DIST_CALC_NONE) > tolerance * tolerance;
+        return !partypos::ReachedPoint2d(bot, slot.x, slot.y, tolerance);
     }
 
 bool GauntletSlot(Player* bot, partypos::Slot& out) {
