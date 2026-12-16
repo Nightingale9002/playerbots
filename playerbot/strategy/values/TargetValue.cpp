@@ -530,6 +530,11 @@ namespace ai { namespace interrupts {
             {
                 if (target->GetMapId() == 565 && target->GetEntry() == 18836
                     && cast->m_spellInfo->Id == 33152 && !target->HasAura(33147)) return true;
+                // Mirror Blindeye's Prayer of Healing handling: Magtheridon's
+                // Dark Mending must be interrupted as soon as the channeler
+                // starts the cast, not only in the last 500 ms window.
+                if (target->GetMapId() == 544 && target->GetEntry() == 17256
+                    && cast->m_spellInfo->Id == 30528) return true;
                 if (cast->getState() == SPELL_STATE_CHANNELING) return true;
                 if (cast->getState() == SPELL_STATE_CASTING && cast->GetCastedTime() > 0
                     && cast->GetCastedTime() <= window) return true;
