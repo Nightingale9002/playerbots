@@ -266,7 +266,7 @@ bool ai::IsTankCombatPickup(PlayerbotAI* ai)
     return false;
 }
 
-bool ai::ExecuteTankCombatPickup(PlayerbotAI* ai, Unit* target, Player* requester)
+bool ai::ExecuteTankCombatPickup(PlayerbotAI* ai, Unit* target, Player* requester, bool manualOrder)
 {
     // IsTankCombatPickup now requires a victim or an attacker on the tank or a group
     // member, so a stale combat flag alone is rejected here and never ends the
@@ -286,7 +286,8 @@ bool ai::ExecuteTankCombatPickup(PlayerbotAI* ai, Unit* target, Player* requeste
         tankorders::MarkPullOrigin(ai->GetBot());
         return true;
     }
-    bool const manualTarget = pull && pull->IsManualPullTarget(target);
+    bool const manualTarget = pull && (pull->IsManualPullTarget(target)
+        || manualOrder);
     bool const playerPull = pull && pull->IsPlayerRangedPullTarget(target);
     bool const playerPush = pull && pull->IsPlayerPushTarget(target);
     PullEndAction end(ai);
@@ -304,7 +305,7 @@ bool ai::ExecuteTankCombatPickup(PlayerbotAI* ai, Unit* target, Player* requeste
     } attack(ai);
     // This only selects/engages the target. The tank FSM chooses threat skills
     // and chase/range normally; it does not enter the ranged pull queue again.
-    bool const attacked = attack.Attack(requester, target);
+    bool const attacked = attack.Attack(requester, target, manualTarget);
     if (!attacked && manualTarget) pull->ClearManualPull();
     return attacked;
 }
@@ -449,7 +450,7 @@ bool PullRequestAction::Execute(Event& event)
         return false;
     }
 
-    bool const manualOpening = manualTank && (push || ranged);
+    bool const manualOpening = manualTank;
     // Validate the named target before AllowManualPull installs the order.
     // The explicit opening can engage idle ignore-threat targets and break control.
     bool const validTarget = manualOpening
@@ -489,7 +490,7 @@ bool PullRequestAction::Execute(Event& event)
         st.manualPullbackHeld.clear();
         bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
         ai->Unmount();
-        bool const pickedUp = ExecuteTankCombatPickup(ai, target, requester);
+        bool const pickedUp = ExecuteTankCombatPickup(ai, target, requester, manualTank);
         response.keepManualTarget = pickedUp;
         reply(pickedUp
             ? "目标已在战斗中，已改为拉住该目标：" + std::string(target->GetName()) + "。"
@@ -524,7 +525,7 @@ bool PullRequestAction::Execute(Event& event)
     }
     if ((IsTankCombatPickup(ai) || targetEngaged) && !ranged && !push)
     {
-        bool const pickedUp = ExecuteTankCombatPickup(ai, target, requester);
+        bool const pickedUp = ExecuteTankCombatPickup(ai, target, requester, manualTank);
         response.keepManualTarget = pickedUp;
         reply(pickedUp ? (targetEngaged && !IsTankCombatPickup(ai)
                 ? "目标已在战斗中，已转为接怪，目标：" + std::string(target->GetName()) + "。"

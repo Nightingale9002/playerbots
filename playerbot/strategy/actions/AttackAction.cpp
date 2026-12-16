@@ -126,7 +126,7 @@ bool AttackAction::Attack(Player* requester, Unit* target, bool ordered)
     // Engine auto attacks must honor the same handoff as the tank FSM.
     if (!tanksplit::AllowsPullAttack(bot, target)) return false;
     PullStrategy* pull = ordered ? PullStrategy::Get(ai) : nullptr;
-    bool const manualOpening = pull && pull->HasPendingPlayerOpening() && pull->GetTarget() == target;
+    bool const manualOpening = pull && pull->IsManualPullTarget(target);
     if (!PossibleAttackTargetsValue::AllowsDamageTarget(target, bot, manualOpening)) return false;
     MotionMaster &mm = *bot->GetMotionMaster();
 	if (mm.GetCurrentMovementGeneratorType() == TAXI_MOTION_TYPE || (bot->IsFlying() && WorldPosition(bot).currentHeight() > 10.0f))

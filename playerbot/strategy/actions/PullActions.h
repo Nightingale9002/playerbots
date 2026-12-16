@@ -5,7 +5,7 @@
 namespace ai
 {
     bool IsTankCombatPickup(PlayerbotAI* ai);
-    bool ExecuteTankCombatPickup(PlayerbotAI* ai, Unit* target, Player* requester = nullptr);
+    bool ExecuteTankCombatPickup(PlayerbotAI* ai, Unit* target, Player* requester = nullptr, bool manualOrder = false);
 
     class PullRequestAction : public ChatCommandAction
     {

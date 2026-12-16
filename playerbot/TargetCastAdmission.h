@@ -462,7 +462,9 @@ namespace ai { namespace targetadmission {
         }
         bool const star = PossibleAttackTargetsValue::ProtectStar(target, bot);
         if (star && (damage || taunt)) return false;
-        if (!targetpolicy::Allows(ignore, PlayerbotAI::IsTank(bot))
+        PullStrategy* pull = PullStrategy::Get(bot->GetPlayerbotAI());
+        bool const manualTarget = direct && pull && pull->IsManualPullTarget(target);
+        if (!manualTarget && !targetpolicy::Allows(ignore, PlayerbotAI::IsTank(bot))
             && !(star && !damage && !taunt && !targetpolicy::IgnoresAll(ignore))) return false;
         if (wizardofoz::ReservedLion(bot, target))
             return wizardofoz::AssignedFear(bot, caster, spell, target);

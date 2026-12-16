@@ -776,7 +776,9 @@ bool PossibleAttackTargetsValue::AllowsIdleTarget(Unit* target, Player* bot)
 
 bool PossibleAttackTargetsValue::AllowsTarget(Unit* target, Player* bot, bool manualPull)
 {
-    // Keep existing controls protected until their target reaches the kill queue.
+    PullStrategy* pull = bot ? PullStrategy::Get(bot->GetPlayerbotAI()) : nullptr;
+    manualPull = manualPull || (pull && pull->IsManualPullTarget(target));
+    // Carry the explicit target authorization through selection and execution.
     return AllowsTargetWithoutControl(target, bot, manualPull)
         && (manualPull || (!ProtectStar(target, bot) && !ProtectBreakableCC(target, bot)));
 }
@@ -829,7 +831,7 @@ bool PossibleAttackTargetsValue::AllowsTargetWithoutControl(Unit* target, Player
             && (!pull || !pull->IsManualPullTarget(target))) return false;
     }
     if (!kargath::AllowsTarget(bot, target)
-        || !targetpolicy::Allows(ignore, PlayerbotAI::IsTank(bot)))
+        || (!manualPull && !targetpolicy::Allows(ignore, PlayerbotAI::IsTank(bot))))
         return false;
 
     return true;
@@ -983,6 +985,8 @@ bool PossibleAttackTargetsValue::ShouldProtectCrowdControl(Unit* target, Player*
     if (!target || !bot) return false;
     if (target->IsPlayer() && bot->IsInGroup(static_cast<Player*>(target)) && target->HasCharmer()) return true;
     if (malacrass::IsActor(target)) return malacrass::Reserved(bot, target);
+    PullStrategy* pull = PullStrategy::Get(bot->GetPlayerbotAI());
+    if (pull && pull->IsManualPullTarget(target)) return false;
     if (partycontrol::ObserveLongControl(bot, target, /*allowRescue=*/true)) return true;
     if (MechanicControlActor(target)) return true;
     if (!partypos::EngagedByParty(bot, target)) return true;
