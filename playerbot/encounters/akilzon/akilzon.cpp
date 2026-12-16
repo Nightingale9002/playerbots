@@ -299,8 +299,8 @@ GauntletRide GauntletRideOf(Player* bot) {
         destination.x = CampX; destination.y = CampY; destination.z = CampZ;
         if (!bot->isRealPlayer() && PlayerbotAI::IsHeal(bot) && !PlayerbotAI::IsTank(bot))
         {
-            float const near = tolerance;
-            if (std::abs(bot->GetPositionX() - RaidX) > near || std::abs(bot->GetPositionY() - RaidY) > near
+            float const positionTolerance = tolerance;
+            if (std::abs(bot->GetPositionX() - RaidX) > positionTolerance || std::abs(bot->GetPositionY() - RaidY) > positionTolerance
                 || !GauntletBacklinePoint(bot, false, destination)) return GauntletRide::Riding;
         }
         if (bot->GetDistance(destination.x, destination.y, destination.z, DIST_CALC_NONE) <= tolerance * tolerance)

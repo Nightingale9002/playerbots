@@ -69,7 +69,7 @@ float VortexRadius() {
 
 bool VortexPathNear(Unit* vortex, float x, float y, float radius, uint32 horizonMs) {
         G3D::Vector3 from(vortex->GetPositionX(), vortex->GetPositionY(), vortex->GetPositionZ());
-        auto near = [&](G3D::Vector3 const& to)
+        auto segmentWithinRadius = [&](G3D::Vector3 const& to)
         {
             float const dx = to.x - from.x, dy = to.y - from.y;
             float const lengthSq = dx * dx + dy * dy;
@@ -77,7 +77,7 @@ bool VortexPathNear(Unit* vortex, float x, float y, float radius, uint32 horizon
                 ((x - from.x) * dx + (y - from.y) * dy) / lengthSq)) : 0.0f;
             return std::hypot(x - from.x - t * dx, y - from.y - t * dy) <= radius;
         };
-        if (near(from)) return true;
+        if (segmentWithinRadius(from)) return true;
         Movement::MoveSpline const& movement = *vortex->movespline;
         if (movement.Finalized() || !horizonMs) return false;
         int32 elapsed = 0;
@@ -89,7 +89,7 @@ bool VortexPathNear(Unit* vortex, float x, float y, float radius, uint32 horizon
             int32 const arrives = movement.ComputeTimeToIndex(i);
             if (arrives > int32(horizonMs))
                 to = from + (to - from) * (float(int32(horizonMs) - elapsed) / float(arrives - elapsed));
-            if (near(to)) return true;
+            if (segmentWithinRadius(to)) return true;
             if (arrives >= int32(horizonMs)) break;
             from = to;
             elapsed = arrives;

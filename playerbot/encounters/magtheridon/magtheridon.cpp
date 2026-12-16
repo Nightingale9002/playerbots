@@ -327,8 +327,8 @@ namespace ai::magtheridon
                     Point anchor(base.x + 4.f - 4.f * float(row / 5), base.y + inward * 2.8f * float(row % 5), base.z);
                     if (duty.healTank == tanks[0])
                     {
-                        Point const near = seats[(seats[0] - raid.corner).squaredLength() < (seats[1] - raid.corner).squaredLength() ? 0 : 1];
-                        anchor = {near.x + 4.f, near.y + 3.5f, near.z};
+                        Point const nearestSeat = seats[(seats[0] - raid.corner).squaredLength() < (seats[1] - raid.corner).squaredLength() ? 0 : 1];
+                        anchor = {nearestSeat.x + 4.f, nearestSeat.y + 3.5f, nearestSeat.z};
                     }
                     duty.station = Ground(scope, anchor);
                     ++index;
