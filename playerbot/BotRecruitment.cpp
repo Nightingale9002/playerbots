@@ -367,6 +367,35 @@ std::vector<int> PlanFillSeats(std::array<char const*, N> const& roster, std::ve
     return {};
 }
 
+// [2026-12-17 站长口径] .添加 10p/25p 的每个预设席位都必须由实际专精/职业/职责都对上的成员占据：
+// 只按人数或职责级灵活匹配会出现"奥法占火法席、少招火法"的漂移（live-16）。
+// .补位25 仍使用上面的 PlanFillSeats，保持原补位规则不变。
+template<std::size_t N>
+std::vector<int> PlanPresetSeats(std::array<char const*, N> const& roster, std::vector<FillMember> const& members)
+{
+    std::vector<int> seats(N, -1);
+    if (members.size() > N) return {};
+    std::vector<bool> used(members.size(), false);
+    for (std::size_t seat = 0; seat < N; ++seat)
+    {
+        BotSpecialization const* spec = FindBotSpecialization(roster[seat]);
+        if (!spec) return {};
+        for (std::size_t index = 0; index < members.size(); ++index)
+        {
+            if (used[index]) continue;
+            FillMember const& member = members[index];
+            if (!member.spec || std::string_view(member.spec->key) != spec->key ||
+                member.player->getClass() != spec->classId || member.role != spec->role) continue;
+            seats[seat] = int(index);
+            used[index] = true;
+            break;
+        }
+    }
+    for (bool matched : used)
+        if (!matched) return {};
+    return seats;
+}
+
 void AnnounceFill(Player* master, std::vector<FillMember> const& members)
 {
     Group* group = master->GetGroup();
@@ -438,7 +467,7 @@ std::string ContinueRaid(Player* master, std::array<char const*, N> const& roste
     std::sort(members.begin(), members.end(), [](FillMember const& a, FillMember const& b)
         { return a.player->GetGUIDLow() < b.player->GetGUIDLow(); });
     // [2026-12-17 站长口径] .添加 10p/25p 允许踢出多余机器人：先删到目标人数，
-    // 若剩余阵容仍排不进预设，则优先踢掉能让其余成员全部入座的多余者，再重新补齐。
+    // 再按实际专精/职业/职责逐席校验预设席位；对不上席位的成员先移除，再重新补齐。
     while (members.size() > N)
     {
         removed.emplace_back(members.back().player->GetObjectGuid(), members.back().player->GetName());
@@ -446,7 +475,7 @@ std::string ContinueRaid(Player* master, std::array<char const*, N> const& roste
     }
     auto fits = [&](std::vector<FillMember> const& candidate)
     {
-        return candidate.size() <= N && !PlanFillSeats(roster, candidate).empty();
+        return candidate.size() <= N && !PlanPresetSeats(roster, candidate).empty();
     };
     while (!fits(members))
     {
@@ -480,7 +509,7 @@ std::string ContinueRaid(Player* master, std::array<char const*, N> const& roste
         group = master->GetGroup();
         if (!names.empty()) Tell(master, preset + " 已移除多余机器人：" + names + "。");
     }
-    auto const seats = PlanFillSeats(roster, members);
+    auto const seats = PlanPresetSeats(roster, members);
     if (seats.empty())
     {
         unsigned have[3] = {}, need[3] = {};
@@ -541,9 +570,12 @@ std::string ContinueRaid(Player* master, std::array<char const*, N> const& roste
         for (auto const& member : members)
             TrackRecruitedBot(member.player, group->GetId());
     }
-    if (members.size() == N) return preset + " 阵容已就绪。前 " + std::to_string(leaderGroup) +
+    // [2026-12-17 站长口径] 只有 25/10 个预设席位全部由实际专精/职业/职责匹配的成员坐满，
+    // 才允许报告"阵容已就绪"；人数够但专精漂移（例如 2 奥法 0 火法）继续招募/替换。
+    if (members.size() == N && std::all_of(seats.begin(), seats.end(), [](int seat) { return seat >= 0; }))
+        return preset + " 阵容已就绪。前 " + std::to_string(leaderGroup) +
         " 个小队各有 5 个机器人，真人队长在第 " + std::to_string(leaderGroup + 1) + " 小队。";
-    // Fill fixed profiles first so remaining flexible seats can match any existing role.
+    // Recruit empty preset seats: fixed profiles first, then the remaining seats in roster order.
     for (bool fixed : {true, false})
         for (std::size_t seat = 0; seat < N; ++seat)
         {
