@@ -30,13 +30,13 @@ namespace {
     // lead these successive points keeps the climb on the walkable strip;
     // native-follow followers no longer cut the camp lip and stall behind it.
     constexpr GauntletRampPoint GauntletCampRamp[] = {
-        {219.76008606f, 1378.07287598f, 46.55988312f},
-        {220.52017212f, 1374.14575195f, 48.50544357f},
-        {221.28025818f, 1370.21862793f, 48.50f},
-        {222.04034424f, 1366.29150391f, 46.06641769f},
-        {222.80043030f, 1362.36437988f, 47.13642120f},
-        {223.56051636f, 1358.43725586f, 49.10284424f},
-        {224.32061768f, 1354.51013184f, 49.40f},
+        {219.76008606f, 1378.07287598f, 46.05f},
+        {220.52017212f, 1374.14575195f, 46.93f},
+        {221.28025818f, 1370.21862793f, 47.06f},
+        {222.04034424f, 1366.29150391f, 45.67f},
+        {222.80043030f, 1362.36437988f, 46.60f},
+        {223.56051636f, 1358.43725586f, 49.10f},
+        {224.32061768f, 1354.51013184f, 49.57f},
     };
     constexpr int GauntletRampCount = int(sizeof(GauntletCampRamp) / sizeof(GauntletCampRamp[0]));
     bool GauntletReachedPoint(Player* bot, float x, float y, float z)
