@@ -274,6 +274,9 @@ bool GauntletPreparingWithLeader(Player* bot) {
         auto* instance = dynamic_cast<instance_zulaman*>(bot->GetMap()->GetInstanceData());
         if (!instance || instance->GetData(TYPE_AKILZON_GAUNTLET) != NOT_STARTED
             || instance->GetData(TYPE_AKILZON) != NOT_STARTED) return false;
+        // The bot lead owns the approach; do not wait for a real group leader
+        // to come near or mount before the bot can prepare and start moving.
+        if (GauntletTank(bot) == bot) return true;
         Player* leader = bot->GetMap()->GetPlayer(bot->GetGroup()->GetLeaderGuid());
         return leader && leader->isRealPlayer() && !leader->IsGameMaster() && leader->IsAlive()
             && leader->IsMounted() && leader->IsInMap(bot) && !leader->IsBeingTeleported();
@@ -376,8 +379,7 @@ bool GauntletRideSlot(Player* bot, partypos::Slot& out) {
         }
         out.x = lead->GetPositionX(); out.y = lead->GetPositionY() + 2.0f; out.z = lead->GetPositionZ();
         bool fixedTarget = false;
-        bool const humanLead = lead->isRealPlayer();
-        if (bot == lead || humanLead || CampRouteOpen(lead, progress))
+        if (bot == lead || CampRouteOpen(lead, progress))
         {
             uint32 const guid = bot->GetGUIDLow();
             if (GauntletReachedPoint(bot, WallX, WallY, WallZ))
