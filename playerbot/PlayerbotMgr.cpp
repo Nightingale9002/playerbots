@@ -556,6 +556,11 @@ void PlayerbotHolder::OnBotLogin(Player * const bot)
     }
     if (!recruitment && this == &sRandomPlayerbotMgr)
         playerbot::RestoreBotRecruitment(bot);
+    // Added bots may have had their specialization/group state finalized after
+    // the first reset above. Rebuild strategies once they are actually online
+    // so tank/heal/DPS strategy types match the prepared bot before its first
+    // update (a protection paladin must be a tank even outside combat).
+    ai->ResetStrategies();
     // A successful .添加 is now a normal logged-in public bot. Finish the
     // same activity, channel, friend and hearthstone setup as existing bots.
     master = ai->GetMaster();
