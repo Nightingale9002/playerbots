@@ -292,8 +292,9 @@ bool PositionActive(Player* bot, Creature* boss)
     if (!janalai::OnPlatform(bot)) return true;
     if (PlayerbotAI::IsTank(bot)) return true;
     Unit* target = bot->GetVictim();
+    if (target && janalai::IsHatcher(target) && !PlayerbotAI::IsHeal(bot)) return false;
     return partypos::RoleOf(bot, boss) != partypos::ROLE_MELEE || !target
-        || (target->GetEntry() != NPC_HATCHLING && !janalai::IsHatcher(target));
+        || target->GetEntry() != NPC_HATCHLING;
 }
 
 static bool PickupSlot(Player* bot, Creature* boss, partypos::Slot& out)

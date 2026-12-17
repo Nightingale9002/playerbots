@@ -19432,7 +19432,8 @@ namespace ai
             //   他同时拉着 >=2 只 ⇒ 他超载，这只**允许我接**（否则先手那名坦把两只都拉住后，
             //   另一名坦被这条判据永久挡在外面 ⇒ 两只怪的 victim 永远是同一个人）。
             //   单坦/队友坦不在附近 ⇒ why=single-tank，判据恒为"可以接"，与改动前一致。
-            if ((u == sharedBoss && tanksplit::HeldByPeer(bot, u)) || !tanksplit::Decide(bot, u).take)
+            if ((u == sharedBoss && tanksplit::HeldByPeer(bot, u) && !encountergroup::IsOwner(bot, u))
+                || !tanksplit::Decide(bot, u).take)
                 continue;
             // 读法见 TankLead() 的注释：威胁表挂在"被威胁的那一方"身上。
             int const tier = PossibleAttackTargetsValue::ThreatTier(u, bot);
@@ -23028,8 +23029,6 @@ namespace ai
         static std::mutex mutex;
         static std::map<std::tuple<uint32,uint32,uint32,uint32>,ObjectGuid> focuses;
         Unit* pick=nullptr;
-        ObjectGuid pendingHatcher;
-        float pendingHatcherDistance = std::numeric_limits<float>::max();
         uint32 priorityAdd=0;
         bool inRangeOnly=false;
         bool const rescoreAdds = encountertactics::UsesDirectRangeRecovery(bot, boss);
@@ -23094,7 +23093,6 @@ namespace ai
                 && !PossibleAttackTargetsValue::IsImmuneToDamage(old, bot)
                 && (!priorityAdd || old->GetEntry() == priorityAdd))
                 pick = old;
-            if (dragonhawks && pick && !reachable(pick)) pick = nullptr;
             bool const oldReachable = pick && reachable(pick);
             // For Aran, rescore the current target alongside every valid elemental.
             if (rescoreAdds || dragonhawks || !oldReachable)
@@ -23105,7 +23103,7 @@ namespace ai
                         : janalai::IsHatcher(add) ? (packWork ? 4u : 0u)
                         : (janalai::LooseHatchling(bot, add) ? 1u
                             : (!packCaster && janalai::UnslowedHatchling(add) ? 2u : 3u));
-                    return std::make_tuple(!reachable(add), hatchPriority, rescoreAdds ? add->GetHealth() : 0u,
+                    return std::make_tuple(hatchPriority, !reachable(add), rescoreAdds ? add->GetHealth() : 0u,
                         distance, add->GetObjectGuid());
                 };
                 auto best = pick ? rank(pick, oldRange.distance) : decltype(rank(pick, 0.0f)){};
@@ -23116,15 +23114,9 @@ namespace ai
                         || PossibleAttackTargetsValue::IsImmuneToDamage(add,bot)
                         || (priorityAdd && add->GetEntry()!=priorityAdd)
                         || !PossibleAttackTargetsValue::AllowsTarget(add, bot)) return;
-                    if (dragonhawks && !reachable(add))
-                    {
-                        if (janalai::IsHatcher(add) && range.distance < pendingHatcherDistance)
-                        {
-                            pendingHatcher = add->GetObjectGuid();
-                            pendingHatcherDistance = range.distance;
-                        }
-                        return;
-                    }
+                    // Select the released hatcher before range/LOS recovery.
+                    // Pack work still keeps its own higher hatchling priority.
+                    if (dragonhawks && !janalai::IsHatcher(add) && !reachable(add)) return;
                     auto const candidate = rank(add, range.distance);
                     if (!pick || candidate < best)
                     {
@@ -23147,7 +23139,7 @@ namespace ai
                     Cell::VisitAllObjects(boss, searcher, radius, true);
                     for (Creature* add : nearby) consider(add);
                 }
-                focuses[key] = pick ? pick->GetObjectGuid() : pendingHatcher;
+                focuses[key] = pick ? pick->GetObjectGuid() : ObjectGuid();
             }
         }
         // Return to the boss when all eligible encounter adds are gone.
