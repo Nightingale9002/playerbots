@@ -530,19 +530,13 @@ namespace ai { namespace interrupts {
     {
         if (!target) return false;
         uint64 const window = uint64(std::max(uint32(500), sPlayerbotAIConfig.reactDelay)) + lead;
+        bool const healing = PossibleAttackTargetsValue::IsHealerCaster(target);
         for (CurrentSpellTypes type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
             if (Spell* cast = target->GetCurrentSpell(type))
             {
-                if (target->GetMapId() == 565 && target->GetEntry() == 18836
-                    && cast->m_spellInfo->Id == 33152 && !target->HasAura(33147)) return true;
-                // Mirror Blindeye's Prayer of Healing handling: Magtheridon's
-                // Dark Mending must be interrupted as soon as the channeler
-                // starts the cast, not only in the last 500 ms window.
-                if (target->GetMapId() == 544 && target->GetEntry() == 17256
-                    && cast->m_spellInfo->Id == 30528) return true;
                 if (cast->getState() == SPELL_STATE_CHANNELING) return true;
                 if (cast->getState() == SPELL_STATE_CASTING && cast->GetCastedTime() > 0
-                    && cast->GetCastedTime() <= window) return true;
+                    && (healing || cast->GetCastedTime() <= window)) return true;
             }
         return false;
     }
@@ -745,7 +739,15 @@ namespace ai { namespace interrupts {
                 || (kept.info->Category && skill.info->Category == kept.info->Category && skill.cooldown.category));
         };
 
-        struct Task { Unit* target; std::vector<Decision> choices; std::vector<uint32> cooldowns; bool darkMending = false; bool focus = false; };
+        struct Task
+        {
+            Unit* target;
+            std::vector<Decision> choices;
+            std::vector<uint32> cooldowns;
+            bool healing = false;
+            bool darkMending = false;
+            bool focus = false;
+        };
         std::vector<Task> campWindWalkers, healing, ordinary;
         for (Unit* enemy : enemies)
         {
@@ -756,6 +758,7 @@ namespace ai { namespace interrupts {
                 && !partycontrol::Pending(bot, bot, enemy, partycontrol::StopsCast);
             if (!due) continue;
             Task task{enemy, std::vector<Decision>(actors.size()), std::vector<uint32>(actors.size())};
+            task.healing = heal;
             if (enemy->GetMapId() == ai::magtheridon::MapId && enemy->GetEntry() == 17256)
             {
                 task.focus = ai::magtheridon::IsFocusAdd(bot, enemy);
@@ -816,26 +819,37 @@ namespace ai { namespace interrupts {
         auto coveredHeals = [&](std::vector<int> const& assignments)
         {
             size_t covered = 0;
+            for (size_t i = 0; i < campWindWalkers.size(); ++i)
+                if (campWindWalkers[i].healing && assignments[i] >= 0) ++covered;
             for (size_t i = 0; i < healing.size(); ++i)
                 if (assignments[campWindWalkers.size() + i] >= 0) ++covered;
             return covered;
         };
         size_t const normalHeals = coveredHeals(owners);
-        if (reserve != skills.size() && normalHeals < healing.size())
+        size_t const totalHeals = healing.size() + std::count_if(campWindWalkers.begin(), campWindWalkers.end(),
+            [](Task const& task) { return task.healing; });
+        if (reserve != skills.size() && normalHeals < totalHeals)
         {
+            auto emergencyWalkers = campWindWalkers;
             auto emergency = healing;
             Skill const& kept = skills[reserve];
-            for (Task& task : emergency)
-                if (!task.choices[kept.actor].spell && ready(kept, task.target, true))
-                {
-                    task.choices[kept.actor] = {task.target, kept.info->Id, kept.name, true};
-                    task.cooldowns[kept.actor] = kept.Duration();
-                }
-            auto retry = allocate(campWindWalkers, emergency);
+            auto restore = [&](std::vector<Task>& tasks)
+            {
+                for (Task& task : tasks)
+                    if (task.healing && !task.choices[kept.actor].spell && ready(kept, task.target, true))
+                    {
+                        task.choices[kept.actor] = {task.target, kept.info->Id, kept.name, true};
+                        task.cooldowns[kept.actor] = kept.Duration();
+                    }
+            };
+            restore(emergencyWalkers);
+            restore(emergency);
+            auto retry = allocate(emergencyWalkers, emergency);
             // Never spend the emergency merely to free a normal interrupt for
             // a lower-priority damage cast. It must cover an additional heal.
             if (coveredHeals(retry) > normalHeals)
             {
+                campWindWalkers = std::move(emergencyWalkers);
                 healing = std::move(emergency);
                 owners = std::move(retry);
             }

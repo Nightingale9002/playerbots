@@ -55,7 +55,7 @@ namespace {
     }
     constexpr float WallX = 219.0f, WallY = 1382.0f, WallZ = 44.62169f;
     constexpr float RaidX = 232.0f, RaidY = 1339.0f, RaidZ = 47.8f;
-    constexpr float LateRaidX = 230.0f, LateRaidY = 1350.0f;
+    constexpr float LateRaidX = 260.0f, LateRaidY = 1350.0f;
     constexpr float TempestHoldX = 246.36396f, TempestHoldY = 1374.46392f, TempestHoldZ = 49.32013f;
     constexpr float FourthStageX = 264.0f, FourthStageY = 1355.0f, FourthStageZ = 50.87458f;
     constexpr float TempestStageX = 273.0f, TempestStageY = 1351.0f, TempestStageZ = 49.405f;
@@ -124,7 +124,7 @@ namespace {
     {
         out.x = late ? LateRaidX : RaidX;
         out.y = late ? LateRaidY : RaidY;
-        out.z = late ? 47.56617f : RaidZ;
+        out.z = late ? FourthStageZ : RaidZ;
         if (!partypos::TerrainOK(bot->GetMap(), out.z, out.x, out.y, out.z, false)) return false;
         (void)GauntletSnapTargetToNavmesh(bot, out.x, out.y, out.z);
         return true;
@@ -462,16 +462,15 @@ uint32 ComputeGauntletStage(Player* bot) {
             return 1;
         }
         progress.firstPairsEngaged = progress.rallyReleased = progress.followersReleased = true;
-        if (!progress.released)
-        {
-            if (!GauntletEnemies(bot).empty() || !GauntletRaidReady(bot, CampX, CampY, CampZ, CampReadyRange, true, true)) return 3;
-            progress.released = true;
-        }
+        bool const thirdDead = GauntletSpawnDead(bot, GauntletWalkers[2]) && GauntletSpawnDead(bot, GauntletProtectors[2]);
+        if (!progress.released && !thirdDead
+            && !GauntletRaidReady(bot, CampX, CampY, CampZ, CampReadyRange, true, true)) return 3;
+        progress.released = true;
         // The second tank pulls the third pair back to camp.
-        if (!GauntletSpawnDead(bot, GauntletWalkers[2]) || !GauntletSpawnDead(bot, GauntletProtectors[2])) return 4;
+        if (!thirdDead) return 4;
         if (progress.finalReleased) return 6;
-        if (!GauntletEnemies(bot).empty()) return 4;
-        // Dispatch both tanks together; later reinforcements cannot recall them.
+        // The third pair releases the whole raid. Recurring reinforcements
+        // must not hold the backline at camp or recall the advancing tanks.
         auto const final = FinalTanks(lead, GauntletPullTank(bot));
         if ((final.fourth == final.tempest || final.fourth->isRealPlayer()
                 || partypos::ReachedPoint2d(final.fourth, FourthStageX, FourthStageY, 9.0f))
@@ -835,7 +834,7 @@ bool GauntletRangedPosition(Player* bot) {
         uint8 const role = partypos::RoleOf(bot, bot);
         return role == partypos::ROLE_MID || role == partypos::ROLE_RANGED
             || role == partypos::ROLE_HEALER
-            || (GauntletStage(bot) < 4 && bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot))
+            || (GauntletStage(bot) <= 4 && bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot))
             || GauntletRunIn(bot);
     }
 
