@@ -1,6 +1,7 @@
 #pragma once
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/encounters/akilzon/akilzon.h"
+#include "playerbot/encounters/magtheridon/magtheridon.h"
 #include "playerbot/TankPullOrders.h"
 
 // ============================================================================
@@ -258,6 +259,27 @@ namespace tanksplit
             v.owner = ai::encountergroup::Owner(bot, mob);
             v.take = v.owner == bot;
             v.why = "encounter-group-assigned";
+            return v;
+        }
+        // Magtheridon：指派坦克存活时由上方的 encounter-group 归属裁决（各坦只拉自己的
+        // 导魔者/Boss）；指派坦克死亡或失效后任意存活坦克可接手，已被另一坦拉住时仍按
+        // 负载上限判据避免来回换手（magtheridon::Tick → TakeoverAdd 负责分配剩余孤儿）。
+        if (ai::magtheridon::Handles(mob) && !ai::magtheridon::IgnoresFlee(mob))
+        {
+            if (Player* holder = HeldByPeer(bot, mob))
+            {
+                v.owner = holder;
+                int const holderLoad = HeldCount(bot, holder);
+                int const myLoad = HeldCount(bot, bot);
+                v.take = holderLoad >= kOverload && myLoad + 1 < holderLoad;
+                v.why = v.take ? "assigned" : "taken-by-peer";
+            }
+            else
+            {
+                v.take = true;
+                v.why = "assigned";
+            }
+            LogSplit(bot, mob, v.why, v.owner);
             return v;
         }
         if (Player* assigned = PullOwner(bot, mob))

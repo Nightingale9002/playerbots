@@ -17,15 +17,20 @@
 #include "Spells/SpellAuras.h"
 #include "Util/Timer.h"
 #include <array>
+#include <map>
+#include <mutex>
+#include <string>
 
 namespace ai::magtheridon
 {
     namespace
     {
         using Point = G3D::Vector3;
-        constexpr uint32 Nova = 30616, Grasp = 30410, Cage = 30168, Exhaustion = 44032;
-        constexpr uint32 Fire = 30757, DebrisWarning = 30632, DebrisDamage = 30631;
+        constexpr uint32 Nova = 30616, Grasp = 30410, ShadowGrasp = 30166, Cage = 30168, Exhaustion = 44032;
+        constexpr uint32 Fire = 30757, Blaze = 30541, DebrisWarning = 30632, DebrisDamage = 30631;
         constexpr uint32 Misdirection = 34477, QuakeKnockback = 30571;
+        // Banish 读条约 1.5 秒；剩余不足 1.5 秒就预刷新，避免 aura 断档期间火魔自由行动。
+        constexpr int32 BanishRefreshMs = 1500;
         constexpr MovementOwner PositionOwner = MovementOwner::BossMechanic;
         constexpr unsigned CubeRouteFailureLimit = 2;
         constexpr uint32 HumanCubeGraceMs = 700;
@@ -45,8 +50,14 @@ namespace ai::magtheridon
             uint32 spline = 0;
             Point goal;
             unsigned approach = 0, failedApproaches = 0;
+            int ringRouteCube = -1;
+            int ringRouteTarget = -1;
+            int ringRouteDestination = -1;
+            int ringRouteDirection = 0;
+            bool ringRouteComplete = false;
+            int warden = -1;
             uint32 hazardVersion = 0;
-            uint32 coverUntil = 0, nextControl = 0;
+            uint32 coverUntil = 0, nextControl = 0, nextTaunt = 0;
             ObjectGuid controlling;
         };
 
@@ -64,6 +75,10 @@ namespace ai::magtheridon
         {
             ObjectGuid boss, door;
             std::array<ObjectGuid, 5> adds;
+            std::array<Point, 5> spawns;
+            std::array<Point, 48> ring{};
+            unsigned ringCount = 0;
+            bool ringBuilt = false;
             std::array<Cube, 5> cubes;
             std::array<uint32, 3> tanks{};
             std::vector<Duty> duties;
@@ -77,6 +92,10 @@ namespace ai::magtheridon
             uint32 readAt = 0, hazardVersion = 0, novaAt = 0;
             uint32 novaRemaining = std::numeric_limits<uint32>::max();
             uint32 collapseHoldUntil = 0;
+            uint32 abyssalCasts = 0, abyssalRefreshes = 0;
+            std::array<uint32, 2> wardens{};
+            std::array<uint32, 8> dpsBlock{};
+            uint32 dpsCalls = 0, dpsAttackFail = 0;
             bool collapseReady = false;
             std::array<bool, 3> tankHasAdds{};
             int focusAdd = -1;
@@ -86,6 +105,11 @@ namespace ai::magtheridon
         constexpr std::array<unsigned, 5> TankForAdd{0, 1, 1, 2, 2};
         constexpr std::array<unsigned, 3> FirstAdd{0, 1, 3};
         constexpr std::array<unsigned, 2> HunterAdd{2, 4};
+        // The two 3T adds are visited east-then-west so the 2T-east -> 3T jump is
+        // ~45 yards instead of ~77 yards across the room.
+        constexpr std::array<unsigned, 5> FocusOrder{0, 1, 2, 4, 3};
+        enum DpsBlock { BlockFocus = 0, BlockLead, BlockNoTank, BlockInside, BlockBossLocked,
+            BlockCollapse, BlockNotStarted, BlockOther, BlockCount };
         constexpr float CenterX = -16.683f, CenterY = 2.34519f;
         constexpr float TriangleRadius = 24.5f;
         enum class CubeAction { None, Waiting, Busy };
@@ -94,6 +118,44 @@ namespace ai::magtheridon
         {
             return player && player->IsInWorld() && !player->IsBeingTeleported()
                 && player->GetMapId() == MapId && player->GetGroup() && player->GetMap()->GetInstanceData();
+        }
+
+        // Cross-thread throttled diagnostic log (one line per key/interval).
+        bool ThrottleLog(std::string const& key, uint32 now, uint32 intervalMs)
+        {
+            static std::mutex logMutex;
+            static std::map<std::string, uint32> last;
+            std::lock_guard<std::mutex> lock(logMutex);
+            uint32& at = last[key];
+            if (at && int32(now - at) >= 0 && int32(now - at) < int32(intervalMs)) return false;
+            at = now;
+            return true;
+        }
+
+        struct KnockbackProbe
+        {
+            bool active = false;
+            Point from;
+            bool fire = false;
+            uint32 landedAt = 0;
+            uint32 avoidAt = 0;
+            uint32 avoidHazards = 0;
+        };
+        std::mutex kbProbeMutex;
+        std::map<uint32, KnockbackProbe> kbProbeStates;
+        // Short critical section only for cube selection after Magtheridon is released.
+        // Deliberately NOT a global Refresh lock: live-31 serialized every Refresh call
+        // (spell/attack admission on all 25 bots) and wiped the raid at 91s.
+        std::mutex& CubeSelectionMutex()
+        {
+            static std::mutex mutex;
+            return mutex;
+        }
+
+        std::mutex& RingBuildMutex()
+        {
+            static std::mutex mutex;
+            return mutex;
         }
 
         encounterstate::Key Key(Player const* player)
@@ -142,6 +204,39 @@ namespace ai::magtheridon
         {
             Creature* creature = scope->GetMap()->GetCreature(guid);
             return creature && creature->IsAlive() && creature->IsInWorld() ? creature : nullptr;
+        }
+
+        // Coverage post for a Dark Mending warden: the north/south midpoint between
+        // the two channeler spawn points of that side. Both casts stay within 30y of
+        // the midpoint, while the current focus add is also in range when it belongs
+        // to that side (so the warden keeps casting Counterspell AND damage).
+        bool WardenStation(Player* scope, Raid const& raid, int warden, Point& station)
+        {
+            if (warden < 0 || warden > 1) return false;
+            // Mages split north/south: warden0 covers the north pair (NW/NE), warden1
+            // covers the south pair (SW/SE). From a pair's midpoint both casters are
+            // within Counterspell range (30y) and the focus add on that side is within
+            // cast range (23y), so the mage keeps casting damage. Once a side is dead
+            // its mage joins the surviving side's midpoint and keeps casting damage there.
+            bool const northAlive = AliveCreature(scope, raid.adds[1]) || AliveCreature(scope, raid.adds[2]);
+            bool const southAlive = AliveCreature(scope, raid.adds[3]) || AliveCreature(scope, raid.adds[4]);
+            if (!northAlive && !southAlive) return false;
+            unsigned const first = warden == 0 ? (northAlive ? 1u : 3u) : (southAlive ? 3u : 1u);
+            Point const& a = raid.spawns[first];
+            Point const& b = raid.spawns[first + 1];
+            station = Ground(scope, Point((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f, (a.z + b.z) * 0.5f));
+            return true;
+        }
+
+        bool CanDarkMendingInterrupt(Player* member)
+        {
+            if (!member || member->isRealPlayer() || !member->GetPlayerbotAI()) return false;
+            auto* context = member->GetPlayerbotAI()->GetAiObjectContext();
+            if (!context) return false;
+            for (char const* name : {"counterspell", "earth shock", "spell lock", "silence", "kick",
+                "pummel", "hammer of justice", "bash", "shadowfury", "arcane torrent", "war stomp"})
+                if (context->GetValue<uint32>("spell id", name)->Get()) return true;
+            return false;
         }
 
         bool Released(Player* scope)
@@ -226,7 +321,11 @@ namespace ai::magtheridon
             if (std::abs(adds[0].first.y - CenterY) >= 10.f || adds[1].first.y <= CenterY
                 || adds[2].first.y <= CenterY || adds[3].first.y >= CenterY || adds[4].first.y >= CenterY)
                 return false;
-            for (unsigned i = 0; i < adds.size(); ++i) raid.adds[i] = adds[i].second;
+            for (unsigned i = 0; i < adds.size(); ++i)
+            {
+                raid.adds[i] = adds[i].second;
+                raid.spawns[i] = adds[i].first;
+            }
 
             guids.clear();
             instance->GetGameObjectGuidVectorFromStorage(GO_MANTICRON_CUBE, guids, true);
@@ -281,6 +380,22 @@ namespace ai::magtheridon
             // ordinary melee, so a roster with extra tanks still binds.
             if (tanks.size() < 3 || healers.size() < 3 || ranged.size() < 6 || hunters.size() < 2)
                 return false;
+            // Lead durability: protection paladins have lower single-target TPS than
+            // bears/warriors. live-26 (paladin as 1T) was blocked by the 1000-lead gate
+            // for ~7s during 20-30s, so keep non-paladins in 1T/2T (main tank first among
+            // them) and put a paladin in 3T, whose adds have long threat buildup before
+            // they become the focus.
+            std::map<uint32, uint32> classByGuid;
+            for (auto const& entry : roster) classByGuid[entry.member.guid] = entry.member.classId;
+            auto classOf = [&](uint32 guid) -> uint32
+            {
+                auto const it = classByGuid.find(guid);
+                return it == classByGuid.end() ? 0 : it->second;
+            };
+            std::stable_sort(tanks.begin(), tanks.end(), [&](uint32 a, uint32 b)
+            {
+                return (classOf(a) != CLASS_PALADIN) > (classOf(b) != CLASS_PALADIN);
+            });
             std::sort(raid.duties.begin(), raid.duties.end(), [](Duty const& a, Duty const& b) { return a.guid < b.guid; });
             std::copy(tanks.begin(), tanks.begin() + raid.tanks.size(), raid.tanks.begin());
             for (unsigned i = 0; i < raid.tanks.size(); ++i)
@@ -289,6 +404,29 @@ namespace ai::magtheridon
                 Role(raid, healers[i])->healTank = tanks[i];
             }
             for (unsigned i = 0; i < HunterAdd.size(); ++i) Role(raid, hunters[i])->hunter = int(i);
+            // Prefer two mage wardens for the focus add's 30528. If a mage is absent,
+            // fall back to another interrupt-capable bot. Only mages use these stations.
+            {
+                std::vector<uint32> candidates;
+                auto appendCandidates = [&](bool mageOnly)
+                {
+                    for (Duty const& duty : raid.duties)
+                    {
+                        if (duty.tank >= 0 || std::find(candidates.begin(), candidates.end(), duty.guid) != candidates.end()) continue;
+                        Player* member = Member(scope, duty.guid);
+                        if (!CanDarkMendingInterrupt(member) || (mageOnly && member->getClass() != CLASS_MAGE)) continue;
+                        candidates.push_back(duty.guid);
+                    }
+                };
+                appendCandidates(true);
+                appendCandidates(false);
+                for (unsigned i = 0; i < raid.wardens.size() && i < candidates.size(); ++i)
+                {
+                    raid.wardens[i] = candidates[i];
+                    if (Player* member = Member(scope, raid.wardens[i]); member && member->getClass() == CLASS_MAGE)
+                        if (Duty* duty = Role(raid, raid.wardens[i])) duty->warden = int(i);
+                }
+            }
 
             auto takeRanged = [&](Point const& point)
             {
@@ -308,7 +446,7 @@ namespace ai::magtheridon
                 cube.users[1] = takeRanged(cube.station);
                 // One near-cube healer per round, leaving the main tank
                 // healer and the other side's healer free throughout.
-                if (i == 1 || i == 4) std::swap(cube.users[0], cube.users[1]);
+                if (i == 1 || i == 3 || i == 4) std::swap(cube.users[0], cube.users[1]);
                 for (uint32 guid : cube.users) Role(raid, guid)->cube = int(i);
             }
 
@@ -408,23 +546,92 @@ namespace ai::magtheridon
             if (raid.started && raid.readAt == now) return;
             raid.started = true;
             raid.readAt = now;
+            if (!raid.ringBuilt)
+            {
+                std::lock_guard<std::mutex> ringBuildLock(RingBuildMutex());
+                if (!raid.ringBuilt)
+                {
+                    // Ring of walkable points around the room: cast 48 rays from the centre,
+                    // take each wall hit, pull 1y inward, then Ground/TerrainOK validate.
+                    std::array<Point, 48> ring{};
+                    unsigned ringCount = 0;
+                    Point const center = Ground(scope, Point(CenterX, CenterY, 0.f));
+                    float const castZ = center.z + 1.f;
+                    for (unsigned i = 0; i < ring.size(); ++i)
+                    {
+                        float const angle = float(i) * (2.f * 3.14159265f / float(ring.size()));
+                        float x = CenterX + std::cos(angle) * 80.f;
+                        float y = CenterY + std::sin(angle) * 80.f;
+                        float z = castZ;
+                        if (!scope->GetMap()->GetHitPosition(CenterX, CenterY, castZ, x, y, z, 0.f)) continue;
+                        float const dist = std::hypot(x - CenterX, y - CenterY);
+                        if (dist < 15.f || dist > 70.f) continue;
+                        float const radius = dist - 1.f;
+                        Point const inward(CenterX + (x - CenterX) / dist * radius,
+                            CenterY + (y - CenterY) / dist * radius, center.z);
+                        Point const p = Ground(scope, inward);
+                        float tz = p.z;
+                        if (!partypos::TerrainOK(scope->GetMap(), center.z, p.x, p.y, tz)) continue;
+                        ring[ringCount++] = Point(p.x, p.y, tz);
+                    }
+                    raid.ring = ring;
+                    raid.ringCount = ringCount;
+                    raid.ringBuilt = true;
+                    sLog.outError("[MAG-RING] rays=%u inward=1 points=%u", uint32(ring.size()), ringCount);
+                }
+            }
             raid.released = Released(scope);
             raid.focusAdd = -1;
             raid.tankHasAdds.fill(false);
             for (unsigned i = 0; i < raid.adds.size(); ++i)
                 if (AliveCreature(scope, raid.adds[i]))
-                {
-                    if (raid.focusAdd < 0) raid.focusAdd = int(i);
                     raid.tankHasAdds[TankForAdd[i]] = true;
+            for (unsigned i : FocusOrder)
+                if (AliveCreature(scope, raid.adds[i]))
+                {
+                    raid.focusAdd = int(i);
+                    break;
                 }
 
             auto* instance = Instance(scope);
             ReadHazards(scope, *instance, raid);
             raid.abyssals.clear();
             instance->GetCreatureGuidVectorFromStorage(NPC_BURNING_ABYSSAL, raid.abyssals, true);
+            raid.quakeTriggers.clear();
+            instance->GetCreatureGuidVectorFromStorage(NPC_QUAKE_TRIGGER, raid.quakeTriggers, true);
+            {
+                std::string const logKey = "magblock:"
+                    + std::to_string(reinterpret_cast<std::uintptr_t>(scope->GetMap())) + ":"
+                    + std::to_string(scope->GetGroup() ? scope->GetGroup()->GetId() : 0);
+                if (ThrottleLog(logKey, now, 10000))
+                {
+                    auto const& b = raid.dpsBlock;
+                    sLog.outError("[MAG-DPS-BLOCK] calls=%u focus=%u lead=%u noTank=%u inside=%u boss=%u collapse=%u notStarted=%u other=%u attackFail=%u",
+                        raid.dpsCalls, b[BlockFocus], b[BlockLead], b[BlockNoTank], b[BlockInside], b[BlockBossLocked],
+                        b[BlockCollapse], b[BlockNotStarted], b[BlockOther], raid.dpsAttackFail);
+                    raid.dpsCalls = 0;
+                    raid.dpsAttackFail = 0;
+                    raid.dpsBlock.fill(0);
+                }
+            }
             if (!raid.released) return;
             Creature* boss = AliveCreature(scope, raid.boss);
             if (!boss) return;
+            {
+                std::string const kbKey = "kbinfo:"
+                    + std::to_string(reinterpret_cast<std::uintptr_t>(scope->GetMap())) + ":"
+                    + std::to_string(scope->GetGroup() ? scope->GetGroup()->GetId() : 0);
+                if (ThrottleLog(kbKey, now, 2000))
+                {
+                    uint32 quakeAura = 0, fires = 0;
+                    for (ObjectGuid guid : raid.quakeTriggers)
+                        if (Creature* trigger = AliveCreature(scope, guid); trigger && trigger->HasAura(30657)) ++quakeAura;
+                    for (hazard::Hazard const& hazard : raid.hazards)
+                        if (hazard.spell == Fire) ++fires;
+                    sLog.outError("[MAG-KB-INFO] triggers=%u quakeAura=%u fireHazards=%u hazards=%u",
+                        uint32(raid.quakeTriggers.size()), quakeAura, fires, uint32(raid.hazards.size()));
+                }
+            }
             Spell const* channel = boss->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
             bool const nova = channel && channel->m_spellInfo->Id == Nova && channel->getState() == SPELL_STATE_CHANNELING;
             if (nova && !raid.nova) raid.novaAt = now;
@@ -450,29 +657,118 @@ namespace ai::magtheridon
             bool const window = !raid.caged && raid.novaRemaining <= 18000;
             if (window && !raid.window)
                 for (Duty& duty : raid.duties) duty.failedApproaches = 0;
-            for (Cube& cube : raid.cubes)
+            std::vector<uint32> picked;
+            std::array<bool, 5> kept{};
+            std::lock_guard<std::mutex> cubeSelectionLock(CubeSelectionMutex());
+            // Retain a selected user across transient knockback (PROPELLED) so Quake does
+            // not churn cube selections every tick; only real unavailability (death /
+            // outside / Exhaustion / Grasp / loss of control / tank still holding adds)
+            // replaces them.
+            auto softAvailable = [&](uint32 guid) -> Player*
             {
-                if (!window)
+                Player* player = Member(scope, guid);
+                if (!player || !Inside(player, scope->GetMap()->GetGameObject(raid.door))
+                    || player->HasAura(Exhaustion) || player->HasAura(Grasp)
+                    || player->hasUnitState(UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL)) return nullptr;
+                Duty const* d = Role(raid, guid);
+                return d && (d->tank < 0 || !raid.tankHasAdds[unsigned(d->tank)]) ? player : nullptr;
+            };
+            // Pass 1: reserve every already-selected user before any cube takes a
+            // replacement, so a fallback for cube N can never steal the retained user
+            // of a later cube (live-32 round0: cube0 stole cube2's selection).
+            for (unsigned ci = 0; ci < raid.cubes.size() && ci < kept.size(); ++ci)
+            {
+                Cube& cube = raid.cubes[ci];
+                if (!window || !raid.window || !cube.users[0] || !cube.users[1]) continue;
+                // Pre-nova retention ignores transient knockback; once Nova is channeling
+                // the selected user must be strictly usable or be replaced immediately
+                // (live-33 round0: soft-retained Aurole could not click, cube0 stayed empty).
+                Player* selected = raid.nova ? AvailableCubeUser(scope, raid, cube.selected)
+                    : softAvailable(cube.selected);
+                if (!selected || std::find(picked.begin(), picked.end(), cube.selected) != picked.end()) continue;
+                picked.push_back(cube.selected);
+                kept[ci] = true;
+                if (!raid.nova || !selected->isRealPlayer() || now - raid.novaAt < HumanCubeGraceMs) continue;
+                uint32 const partner = cube.Partner(cube.selected);
+                if (Player* backup = AvailableCubeUser(scope, raid, partner); backup && !backup->isRealPlayer()
+                    && Role(raid, partner)->failedApproaches < CubeRouteFailureLimit)
                 {
-                    cube.selected = 0;
-                    continue;
+                    if (partner != cube.selected)
+                        sLog.outError("[MAG-CUBE-SELECT] cube=%u round=%u old=%u new=%u window=%u novaRemaining=%u",
+                            ci, raid.round, cube.selected, partner, uint32(window), raid.novaRemaining);
+                    cube.selected = partner;
+                    picked.back() = partner;
                 }
-                if (Player* user = scope->GetMap()->GetPlayer(instance->GetGuid(cube.guid.GetCounter()));
-                    user && user->HasAura(Grasp)) continue;
-                if (Player* selected = raid.window ? AvailableCubeUser(scope, raid, cube.selected) : nullptr)
+            }
+            // Pass 2: assign cubes that have no retained user.
+            for (unsigned ci = 0; ci < raid.cubes.size() && ci < kept.size(); ++ci)
+            {
+                if (kept[ci]) continue;
+                Cube& cube = raid.cubes[ci];
+                auto assign = [&](uint32 value)
                 {
-                    if (!raid.nova || !selected->isRealPlayer() || now - raid.novaAt < HumanCubeGraceMs) continue;
-                    uint32 const partner = cube.Partner(cube.selected);
-                    if (Player* backup = AvailableCubeUser(scope, raid, partner); backup && !backup->isRealPlayer()
-                        && Role(raid, partner)->failedApproaches < CubeRouteFailureLimit)
-                        cube.selected = partner;
+                    if (value != cube.selected)
+                        sLog.outError("[MAG-CUBE-SELECT] cube=%u round=%u old=%u new=%u window=%u novaRemaining=%u",
+                            ci, raid.round, cube.selected, value, uint32(window), raid.novaRemaining);
+                    cube.selected = value;
+                };
+                if (!window || !cube.users[0] || !cube.users[1])
+                {
+                    assign(0);
                     continue;
                 }
                 unsigned const preferred = raid.round % 2;
-                cube.selected = AvailableCubeUser(scope, raid, cube.users[preferred]) ? cube.users[preferred]
-                    : AvailableCubeUser(scope, raid, cube.users[1 - preferred]) ? cube.users[1 - preferred] : 0;
+                uint32 pick = 0;
+                for (uint32 candidate : {cube.users[preferred], cube.users[1 - preferred]})
+                    if (candidate && std::find(picked.begin(), picked.end(), candidate) == picked.end()
+                        && AvailableCubeUser(scope, raid, candidate))
+                    {
+                        pick = candidate;
+                        break;
+                    }
+                if (!pick)
+                {
+                    // Backup coverage: when both rota users are dead/exhausted/blocked
+                    // (live-22/24/26 round 1 had only 3/5 cubes), pick the closest
+                    // available bot to this cube, preferring members without a primary
+                    // cube and non-tanks. Never select the same bot twice per refresh.
+                    float best = 0.f;
+                    for (Duty const& d : raid.duties)
+                    {
+                        if (d.guid == cube.users[0] || d.guid == cube.users[1]) continue;
+                        if (std::find(picked.begin(), picked.end(), d.guid) != picked.end()) continue;
+                        Player* candidate = AvailableCubeUser(scope, raid, d.guid);
+                        if (!candidate || candidate->isRealPlayer()) continue;
+                        float distance = (Position(candidate) - cube.station).squaredLength();
+                        if (d.cube >= 0) distance += 10000.f;
+                        if (d.tank >= 0) distance += 2500.f;
+                        if (!pick || distance < best)
+                        {
+                            pick = d.guid;
+                            best = distance;
+                        }
+                    }
+                }
+                assign(pick);
+                if (pick) picked.push_back(pick);
             }
             raid.window = window;
+            {
+                // 验收 3 证据：30166 层数、30168 笼、魔方选择/使用（5s 节流）。
+                std::string const stateKey = "cubestate:"
+                    + std::to_string(reinterpret_cast<std::uintptr_t>(scope->GetMap())) + ":"
+                    + std::to_string(scope->GetGroup() ? scope->GetGroup()->GetId() : 0);
+                if (ThrottleLog(stateKey, now, 5000))
+                {
+                    uint32 shadowGrasp = 0, graspUsers = 0, selected = 0;
+                    if (Creature* boss = AliveCreature(scope, raid.boss)) shadowGrasp = boss->GetAuraCount(ShadowGrasp);
+                    for (Duty const& d : raid.duties)
+                        if (Player* p = Member(scope, d.guid); p && p->HasAura(Grasp)) ++graspUsers;
+                    for (Cube const& c : raid.cubes) if (c.selected) ++selected;
+                    sLog.outError("[MAG-CUBE-STATE] round=%u nova=%u cage=%u shadowGrasp=%u graspUsers=%u selected=%u novaRemaining=%u",
+                        raid.round, uint32(raid.nova), uint32(raid.caged), shadowGrasp, graspUsers, selected, raid.novaRemaining);
+                }
+            }
         }
 
         bool RaidInside(Player* scope, Raid const& raid)
@@ -503,20 +799,75 @@ namespace ai::magtheridon
             return first;
         }
 
+        // 指派坦克死亡/失效后，空闲的存活坦克依次接管遗留导魔者；已被某位存活坦克
+        // 拉住的孤儿不抢（是否接手由 TankSplit 的负载判据处理）。本坦自己的存活 add
+        // 优先，因此接管只在没有本场指派目标的空档发生。
+        Creature* TakeoverAdd(Player* scope, Raid const& raid, unsigned tank)
+        {
+            std::array<Creature*, 5> orphans{};
+            unsigned count = 0;
+            for (unsigned i = 0; i < raid.adds.size(); ++i)
+            {
+                Creature* add = AliveCreature(scope, raid.adds[i]);
+                if (!add || Member(scope, raid.tanks[TankForAdd[i]])) continue;
+                Unit* victim = add->GetVictim();
+                if (victim && victim->GetTypeId() == TYPEID_PLAYER)
+                {
+                    Player* holder = static_cast<Player*>(victim);
+                    if (holder->IsAlive() && holder->IsInWorld() && holder->GetMapId() == MapId
+                        && holder->GetGroup() == scope->GetGroup() && PlayerbotAI::IsTank(holder)) continue;
+                }
+                orphans[count++] = add;
+            }
+            if (!count) return nullptr;
+            unsigned slot = 0;
+            for (unsigned t = 0; t < raid.tanks.size(); ++t)
+            {
+                if (t == tank) break;
+                Player* member = Member(scope, raid.tanks[t]);
+                if (!member) continue;
+                bool busy = AddFocus(scope, raid, t) != nullptr;
+                if (!busy)
+                    for (ObjectGuid guid : raid.adds)
+                        if (Creature* add = AliveCreature(scope, guid); add && add->GetVictim() == member)
+                        { busy = true; break; }
+                if (!busy) ++slot;
+            }
+            if (slot >= count) return nullptr; // 排在前面且空闲的坦克会接管，本坦不重复抢
+            return orphans[slot];
+        }
+
+        bool Redirecting(Player* hunter, Player* tank);
+
         Creature* Focus(Player* scope, Raid const& raid, Duty const& duty)
         {
-            if (duty.tank == 0 && raid.released) return AliveCreature(scope, raid.boss);
-            if (duty.tank >= 0) return AddFocus(scope, raid, unsigned(duty.tank));
+            if (duty.tank >= 0)
+            {
+                if (Creature* own = AddFocus(scope, raid, unsigned(duty.tank))) return own;
+                if (Creature* orphan = TakeoverAdd(scope, raid, unsigned(duty.tank))) return orphan;
+                if (raid.released && (duty.tank == 0 || !Member(scope, raid.tanks[0])))
+                    return AliveCreature(scope, raid.boss);
+                return nullptr;
+            }
+            // 已分配猎人的误导窗口：攻击自己引导的那只 add，让转移的仇恨落在指定副坦
+            // 负责的怪上（否则误导仇恨会被带到当前焦点怪，可能把 1T 的怪拉给 2T/3T）。
+            if (duty.hunter >= 0)
+            {
+                unsigned const index = HunterAdd[unsigned(duty.hunter)];
+                if (Player* tank = Member(scope, raid.tanks[TankForAdd[index]]);
+                    tank && Redirecting(scope, tank))
+                    if (Creature* add = AliveCreature(scope, raid.adds[index])) return add;
+            }
             return raid.focusAdd >= 0 ? AliveCreature(scope, raid.adds[unsigned(raid.focusAdd)]) : AliveCreature(scope, raid.boss);
         }
 
-        void Select(PlayerbotAI* ai, Unit* target)
+        void Select(PlayerbotAI* ai, Unit* target, Raid* raid = nullptr)
         {
             Player* bot = ai->GetBot();
             if (bot->GetVictim() != target)
             {
                 dpsfsm::SuspendOffense(bot);
-                if (target) bot->Attack(target, ai->IsMelee(bot));
+                if (target && !bot->Attack(target, ai->IsMelee(bot)) && raid) ++raid->dpsAttackFail;
             }
             ObjectGuid const guid = target ? target->GetObjectGuid() : ObjectGuid();
             ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Set(guid);
@@ -619,26 +970,36 @@ namespace ai::magtheridon
                     float z = point.z + size;
                     boss->GetMap()->GetHitPosition(point.x, point.y, z, x, y, z, -size);
                     float const reach = std::hypot(x - point.x, y - point.y);
-                    if ((delta - direction * std::min(along, reach)).squaredLength() < radius * radius) return false;
+                    // Actual knockback travel is often shorter than the predicted range
+                    // (live-37: ~6.6y vs ~10.4y); test several fractions so the real
+                    // landing also stays outside the fire (nearestFire was 6.2).
+                    for (float frac : {0.5f, 0.65f, 0.8f, 1.0f})
+                    {
+                        float const lx = point.x + direction.x * reach * frac;
+                        float const ly = point.y + direction.y * reach * frac;
+                        if (std::hypot(hazard.x - lx, hazard.y - ly) < radius) return false;
+                    }
                 }
                 return true;
             };
             if (!checks(*boss)) return false;
             for (ObjectGuid guid : raid.quakeTriggers)
                 if (Creature* trigger = AliveCreature(bot, guid);
-                    trigger && trigger->HasAura(30657) && trigger->GetDistance2d(point.x, point.y) < 35.f && !checks(*trigger))
+                    trigger && trigger->HasAura(30657) && !checks(*trigger))
                     return false;
             return true;
         }
 
         Point Sidestep(Player* bot, Raid& raid, Creature* boss, Point const& from)
         {
-            Point const source = Position(boss);
-            float const angle = std::atan2(from.y - source.y, from.x - source.x);
-            for (float distance : {3.f, 5.f, 8.f})
-                for (float side : {1.f, -1.f})
+            // Search all directions around the bot: knockback may come from the boss or
+            // from one of the quake triggers (17474), so a fixed perpendicular offset to
+            // the boss often left the predicted landing inside the same fire patch.
+            for (float distance : {3.f, 5.f, 8.f, 12.f})
+                for (unsigned step = 0; step < 16; ++step)
                 {
-                    Point point(from.x - side * distance * std::sin(angle), from.y + side * distance * std::cos(angle), from.z);
+                    float const angle = float(step) * (2.f * 3.14159265f / 16.f);
+                    Point point(from.x + distance * std::cos(angle), from.y + distance * std::sin(angle), from.z);
                     if (partypos::TerrainOK(bot->GetMap(), from.z, point.x, point.y, point.z)
                         && SafeAt(bot, raid, point) && KnockbackSafe(bot, raid, boss, point))
                         return point;
@@ -646,16 +1007,86 @@ namespace ai::magtheridon
             return from;
         }
 
+        struct RingRoutePlan
+        {
+            unsigned start = 0;
+            unsigned destination = 0;
+            int direction = 0;
+            float distance = 0.f;
+        };
+
+        bool PlanRingRoute(Raid const& raid, Point const& from, Point const& to, RingRoutePlan& plan)
+        {
+            unsigned const count = std::min<unsigned>(raid.ringCount, raid.ring.size());
+            if (count < 2) return false;
+
+            auto nearest = [&](Point const& point)
+            {
+                float const angle = std::atan2(point.y - CenterY, point.x - CenterX);
+                unsigned bestIndex = 0;
+                float bestDifference = std::numeric_limits<float>::max();
+                for (unsigned i = 0; i < count; ++i)
+                {
+                    float const ringAngle = std::atan2(raid.ring[i].y - CenterY, raid.ring[i].x - CenterX);
+                    float const difference = std::fabs(std::remainder(ringAngle - angle, 2.f * 3.14159265f));
+                    if (difference < bestDifference)
+                    {
+                        bestDifference = difference;
+                        bestIndex = i;
+                    }
+                }
+                return bestIndex;
+            };
+
+            unsigned const start = nearest(from);
+            unsigned const destination = nearest(to);
+            auto arcLength = [&](int direction)
+            {
+                float length = 0.f;
+                unsigned index = start;
+                for (unsigned step = 0; index != destination && step < count; ++step)
+                {
+                    unsigned const next = direction > 0 ? (index + 1) % count : (index + count - 1) % count;
+                    length += (raid.ring[next] - raid.ring[index]).length();
+                    index = next;
+                }
+                return length;
+            };
+
+            float const forward = arcLength(1);
+            float const backward = arcLength(-1);
+            plan.start = start;
+            plan.destination = destination;
+            plan.direction = forward <= backward ? 1 : -1;
+            plan.distance = (from - raid.ring[start]).length()
+                + std::min(forward, backward) + (raid.ring[destination] - to).length();
+            return true;
+        }
+
         CubeAction CubeTurn(PlayerbotAI* ai, Raid& raid, Duty& duty, Creature* boss)
         {
-            if (duty.cube < 0 || !raid.window) return CubeAction::None;
+            // A backup user may be selected for a cube other than its primary duty.
+            int cubeIndex = -1;
+            for (unsigned i = 0; i < raid.cubes.size(); ++i)
+                if (raid.cubes[i].selected == duty.guid)
+                {
+                    cubeIndex = int(i);
+                    break;
+                }
+            if (cubeIndex < 0) cubeIndex = duty.cube;
+            if (cubeIndex < 0 || !raid.window) return CubeAction::None;
             Player* bot = ai->GetBot();
             if (!AvailableCubeUser(bot, raid, duty.guid)) return CubeAction::None;
-            Cube& cube = raid.cubes[unsigned(duty.cube)];
+            Cube& cube = raid.cubes[unsigned(cubeIndex)];
             GameObject* go = bot->GetMap()->GetGameObject(cube.guid);
             if (!go) return CubeAction::None;
-            if (Player* user = bot->GetMap()->GetPlayer(Instance(bot)->GetGuid(go->GetGUIDLow())); user && user->HasAura(Grasp))
-                return CubeAction::None;
+            // A previous round's user may still be channeling Shadow Grasp (30410)
+            // for ~60s. Clicking then only applies Mind Exhaustion to the clicker and
+            // leaves the cube unused (live-24 round 1: 3/5, Terelline repeated clicks).
+            // Keep approaching/holding at the cube, but click only after the previous
+            // channel ends; Refresh() pre-selects this bot while that channel is active.
+            Player* lastUser = bot->GetMap()->GetPlayer(Instance(bot)->GetGuid(go->GetGUIDLow()));
+            bool const previousGrasp = lastUser && lastUser != bot && lastUser->HasAura(Grasp);
             uint32 const now = WorldTimer::tickTime();
             Point const here = Position(bot);
             if (cube.selected != duty.guid)
@@ -663,13 +1094,26 @@ namespace ai::magtheridon
                 Player* primary = Member(bot, cube.selected);
                 if (!primary || !primary->isRealPlayer()) return CubeAction::None;
             }
-            float const eta = (cube.station - here).length() / std::max(1.f, bot->GetSpeed(MOVE_RUN));
+            float const speed = std::max(1.f, bot->GetSpeed(MOVE_RUN));
+            float moveDist = (cube.station - here).length();
+            RingRoutePlan ringPlan;
+            bool useRingRoute = moveDist > 14.f && PlanRingRoute(raid, here, cube.station, ringPlan);
+            if (duty.ringRouteCube == cubeIndex && duty.ringRouteComplete) useRingRoute = false;
+            if (useRingRoute) moveDist = ringPlan.distance;
+            float const eta = moveDist / speed;
             if (!raid.nova && raid.novaRemaining > std::max(3500.f, eta * 1000.f + 4000.f)) return CubeAction::None;
             if (go->IsAtInteractDistance(bot) && SafeAt(bot, raid, here) && KnockbackSafe(bot, raid, boss, here))
             {
                 duty.failedApproaches = 0;
                 Hold(bot);
                 if (!raid.nova) return CubeAction::Waiting;
+                if (previousGrasp)
+                {
+                    if (ThrottleLog("cubehold:" + std::to_string(bot->GetGUIDLow()), now, 1000))
+                        sLog.outError("[MAG-CUBE-HOLD] bot=%s cube=%u lastUser=%u round=%u reason=previous-grasp",
+                            bot->GetName(), unsigned(cubeIndex), lastUser->GetGUIDLow(), raid.round);
+                    return CubeAction::Waiting;
+                }
                 if (cube.selected != duty.guid || (cube.lastClick && now - cube.lastClick < 350)) return CubeAction::Busy;
                 dpsfsm::SuspendOffense(bot);
                 bot->InterruptNonMeleeSpells(false);
@@ -677,10 +1121,127 @@ namespace ai::magtheridon
                 use << go->GetObjectGuid();
                 bot->GetSession()->HandleGameObjectUseOpcode(use);
                 cube.lastClick = now;
+                static thread_local std::map<uint32, uint32> lastCubeLog;
+                uint32 const rawCube = WorldTimer::getMSTime();
+                uint32& cubeLogAt = lastCubeLog[bot->GetGUIDLow()];
+                if (!cubeLogAt || WorldTimer::getMSTimeDiff(cubeLogAt, rawCube ? rawCube : 1) >= 1000)
+                {
+                    cubeLogAt = rawCube ? rawCube : 1;
+                    sLog.outError("[MAG-CUBE] bot=%s guid=%u cube=%u gameObject=%u selected=%u round=%u novaRemaining=%u",
+                        bot->GetName(), bot->GetGUIDLow(), unsigned(cubeIndex), go->GetGUIDLow(), cube.selected, raid.round, raid.novaRemaining);
+                }
                 return CubeAction::Busy;
             }
 
             float const angle = std::atan2(CenterY - cube.station.y, CenterX - cube.station.x);
+            if (useRingRoute)
+            {
+                unsigned const ringCount = std::min<unsigned>(raid.ringCount, raid.ring.size());
+                if (duty.ringRouteCube != cubeIndex)
+                {
+                    duty.ringRouteCube = cubeIndex;
+                    duty.ringRouteDirection = ringPlan.direction;
+                    duty.ringRouteTarget = int(ringPlan.start);
+                    duty.ringRouteDestination = int(ringPlan.destination);
+                    duty.ringRouteComplete = false;
+                }
+
+                unsigned const targetIndex = unsigned(duty.ringRouteTarget);
+                Point const& currentWaypoint = raid.ring[targetIndex];
+                if (partypos::ReachedPoint2d(bot, currentWaypoint.x, currentWaypoint.y, 1.8f))
+                {
+                    if (duty.ringRouteTarget == duty.ringRouteDestination)
+                    {
+                        duty.ringRouteTarget = -1;
+                        duty.ringRouteComplete = true;
+                    }
+                    else
+                    {
+                        int const next = int((targetIndex + (duty.ringRouteDirection > 0 ? 1 : ringCount - 1))
+                            % ringCount);
+                        duty.ringRouteTarget = next;
+                    }
+                }
+
+                if (!duty.ringRouteComplete && duty.ringRouteTarget >= 0)
+                {
+                    auto handoffRingRoute = [&]()
+                    {
+                        uint32 const partner = cube.Partner(duty.guid);
+                        if (cube.selected == duty.guid && AvailableCubeUser(bot, raid, partner))
+                        {
+                            cube.selected = partner;
+                            duty.ringRouteCube = -1;
+                            duty.ringRouteTarget = -1;
+                            duty.ringRouteDestination = -1;
+                            duty.ringRouteComplete = false;
+                            return CubeAction::None;
+                        }
+                        return CubeAction::Busy;
+                    };
+                    auto safeWaypoint = [&](unsigned index, Point& point)
+                    {
+                        point = raid.ring[index];
+                        float terrainZ = point.z;
+                        if (!partypos::TerrainOK(bot->GetMap(), point.z, point.x, point.y, terrainZ)) return false;
+                        point.z = terrainZ;
+                        return SafeAt(bot, raid, point) && KnockbackSafe(bot, raid, boss, point);
+                    };
+
+                    Point waypoint;
+                    unsigned routeIndex = unsigned(duty.ringRouteTarget);
+                    if (!safeWaypoint(routeIndex, waypoint))
+                    {
+                        int const alternateDirection = -duty.ringRouteDirection;
+                        unsigned const alternate = unsigned((int(routeIndex)
+                            + (alternateDirection > 0 ? 1 : int(ringCount) - 1)) % int(ringCount));
+                        if (!safeWaypoint(alternate, waypoint))
+                        {
+                            if (++duty.failedApproaches < CubeRouteFailureLimit) return CubeAction::Busy;
+                            duty.failedApproaches = 0;
+                            if (ThrottleLog("cuberoute-nosafe:" + std::to_string(duty.guid), now, 1000))
+                                sLog.outError("[MAG-CUBE-ROUTE] bot=%s cube=%u result=no-safe-ring-waypoint",
+                                    bot->GetName(), unsigned(cubeIndex));
+                            return handoffRingRoute();
+                        }
+                        duty.ringRouteDirection = alternateDirection;
+                        duty.ringRouteTarget = int(alternate);
+                    }
+
+                    uint32 const retryBefore = duty.retryAt;
+                    if (Move(bot, raid, duty, waypoint))
+                    {
+                        duty.failedApproaches = 0;
+                        if (ThrottleLog("cuberoute:" + std::to_string(duty.guid), now, 1000))
+                            sLog.outError("[MAG-CUBE-ROUTE] bot=%s cube=%u ring=%u/%u dir=%d point=%.1f,%.1f",
+                                bot->GetName(), unsigned(cubeIndex), unsigned(duty.ringRouteTarget), ringCount,
+                                duty.ringRouteDirection, waypoint.x, waypoint.y);
+                        if (raid.nova) dpsfsm::SuspendOffense(bot);
+                        return CubeAction::Busy;
+                    }
+                    if (duty.retryAt != retryBefore
+                        && ++duty.failedApproaches >= CubeRouteFailureLimit)
+                    {
+                        duty.failedApproaches = 0;
+                        if (ThrottleLog("cuberoute-failed:" + std::to_string(duty.guid), now, 1000))
+                            sLog.outError("[MAG-CUBE-ROUTE] bot=%s cube=%u result=ring-path-rejected",
+                                bot->GetName(), unsigned(cubeIndex));
+                        return handoffRingRoute();
+                    }
+                    return CubeAction::Busy;
+                }
+            }
+            else
+            {
+                if (duty.ringRouteCube != cubeIndex || moveDist <= 14.f)
+                {
+                    duty.ringRouteCube = -1;
+                    duty.ringRouteTarget = -1;
+                    duty.ringRouteDestination = -1;
+                    duty.ringRouteDirection = 0;
+                    duty.ringRouteComplete = false;
+                }
+            }
             static constexpr std::array<float, 8> Turns{0.f, 0.65f, -0.65f, 1.3f, -1.3f, 2.f, -2.f, 3.14f};
             for (unsigned offset = 0; offset < Turns.size(); ++offset)
             {
@@ -760,32 +1321,66 @@ namespace ai::magtheridon
             uint32 const now = WorldTimer::tickTime();
             if (bot->getClass() != CLASS_WARLOCK || raid.abyssals.empty()
                 || int32(now - duty.nextControl) < 0 || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+            if (int32(duty.coverUntil - now) > 0) return false;
             uint32 const spell = ai->GetAiObjectContext()->GetValue<uint32>("spell id", "banish")->Get();
             if (!spell) return false;
-            Creature* target = AliveCreature(bot, duty.controlling);
-            if (!target) duty.controlling.Clear();
-            if (target && (target->HasAura(spell) || int32(duty.coverUntil - now) > 0)) return false;
-            duty.nextControl = now + 500;
+            auto assignedElsewhere = [&](ObjectGuid guid)
+            {
+                return std::any_of(raid.duties.begin(), raid.duties.end(), [&](Duty const& warlock)
+                { return warlock.guid != duty.guid && warlock.controlling == guid && Member(bot, warlock.guid); });
+            };
+            // 当前目标 aura 仍健康时不能直接 return：要继续扫描其它未控火魔（新出现的），
+            // 同时在剩余时间不足以覆盖读条+余量时预刷新，避免 aura 断档。
+            Creature* refresh = nullptr, *fresh = nullptr;
+            int32 shortest = std::numeric_limits<int32>::max();
             for (ObjectGuid guid : raid.abyssals)
             {
                 Creature* abyssal = AliveCreature(bot, guid);
-                if (!abyssal || (target && abyssal != target) || abyssal->hasUnitState(UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL)
-                    || !bot->IsWithinDistInMap(abyssal, 30.f) || !bot->IsWithinLOSInMap(abyssal)
-                    || partycontrol::PendingLongControl(bot, bot, abyssal)) continue;
-                bool const assigned = std::any_of(raid.duties.begin(), raid.duties.end(), [&](Duty const& warlock)
-                { return warlock.guid != duty.guid && warlock.controlling == guid && Member(bot, warlock.guid); });
-                if (assigned) continue;
-                duty.controlling = guid;
-                if (!ai->CastSpell(spell, abyssal, nullptr, false))
+                if (!abyssal || !bot->IsWithinDistInMap(abyssal, 30.f) || !bot->IsWithinLOSInMap(abyssal)
+                    || partycontrol::PendingLongControl(bot, bot, abyssal) || assignedElsewhere(guid)) continue;
+                // A banished abyssal carries UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL; check the
+                // aura first so the pre-refresh path can actually fire before the aura drops.
+                if (abyssal->HasAura(spell))
                 {
-                    duty.controlling.Clear();
+                    SpellAuraHolder* holder = abyssal->GetSpellAuraHolder(spell);
+                    int32 const remain = holder ? holder->GetAuraDuration() : -1;
+                    if (remain >= 0 && remain < BanishRefreshMs && remain < shortest)
+                    {
+                        shortest = remain;
+                        refresh = abyssal;
+                    }
                     continue;
                 }
-                duty.coverUntil = now + 2200;
-                return true;
+                if (abyssal->hasUnitState(UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL)) continue;
+                if (!fresh) fresh = abyssal;
             }
-            if (target) duty.controlling.Clear();
-            return false;
+            Creature* target = refresh ? refresh : fresh;
+            if (!target)
+            {
+                if (duty.controlling && !AliveCreature(bot, duty.controlling)) duty.controlling.Clear();
+                return false;
+            }
+            duty.nextControl = now + 500;
+            ObjectGuid const previous = duty.controlling;
+            duty.controlling = target->GetObjectGuid();
+            if (!ai->CastSpell(spell, target, nullptr, false))
+            {
+                duty.controlling = previous;
+                if (ThrottleLog("abyssal-fail:" + std::to_string(bot->GetGUIDLow()), now, 10000))
+                {
+                    sLog.outError("[MAG-ABYSSAL] bot=%s spell=%u target=%u result=fail refresh=%u abyssals=%u",
+                        bot->GetName(), spell, target->GetGUIDLow(), uint32(refresh != nullptr), uint32(raid.abyssals.size()));
+                }
+                return false;
+            }
+            duty.coverUntil = now + 2200;
+            if (refresh) ++raid.abyssalRefreshes;
+            ++raid.abyssalCasts;
+            if (ThrottleLog("abyssal-ok:" + std::to_string(bot->GetGUIDLow()), now, 2000))
+                sLog.outError("[MAG-ABYSSAL] bot=%s spell=%u target=%u result=ok refresh=%u remain=%d casts=%u refreshes=%u abyssals=%u",
+                    bot->GetName(), spell, target->GetGUIDLow(), uint32(refresh != nullptr), refresh ? shortest : -1,
+                    raid.abyssalCasts, raid.abyssalRefreshes, uint32(raid.abyssals.size()));
+            return true;
         }
 
         int AddIndex(Raid const& raid, Unit const* target)
@@ -794,28 +1389,67 @@ namespace ai::magtheridon
             return match == raid.adds.end() ? -1 : int(match - raid.adds.begin());
         }
 
+        // 当前正在拉这只怪的存活本队坦克：不要求它是指派坦克（站长口径：任意坦在拉即可），
+        // 但 DPS 放行仍要求该坦满足既有 HasSecuredMob（victim==tank 且 ThreatLead>=1000）。
+        // 额外坦克（duty.tank==-1）与真人坦克按坦克职责识别。
+        Player* HoldingTank(Player* bot, Raid& raid, Unit* target)
+        {
+            Unit* victim = target->GetVictim();
+            if (!victim || victim->GetTypeId() != TYPEID_PLAYER) return nullptr;
+            Player* holder = static_cast<Player*>(victim);
+            if (!holder->IsAlive() || !holder->IsInWorld() || holder->GetMapId() != MapId
+                || !bot->GetGroup() || holder->GetGroup() != bot->GetGroup()) return nullptr;
+            for (uint32 guid : raid.tanks)
+                if (holder->GetGUIDLow() == guid) return holder;
+            return PlayerbotAI::IsTank(holder) ? holder : nullptr;
+        }
+
         bool MayDamage(Player* bot, Raid& raid, Duty& duty, Unit* target, bool taunt, bool redirect)
         {
+            (void)redirect;
+            // Diagnostic counters for DPS-side refusals (adds/Boss only; Burning Abyssal is by design).
+            bool const dps = duty.tank < 0 && !duty.healer;
+            bool const counted = dps && target && target->GetEntry() != NPC_BURNING_ABYSSAL;
+            if (counted) ++raid.dpsCalls;
+            auto deny = [&](DpsBlock reason) -> bool
+            {
+                if (counted) ++raid.dpsBlock[unsigned(reason)];
+                return false;
+            };
             if (target->GetEntry() == NPC_BURNING_ABYSSAL) return false;
             bool const boss = target->GetObjectGuid() == raid.boss;
             int const index = boss ? -1 : AddIndex(raid, target);
-            if (!boss && index < 0) return false;
+            if (!boss && index < 0) return deny(BlockOther);
             if (!raid.started)
             {
                 PullStrategy* pull = PullStrategy::Get(bot->GetPlayerbotAI());
-                return index == 0 && duty.tank == 0 && pull && pull->IsManualPullTarget(target)
-                    && (pull->IsPullPendingToStart() || pull->HasPullStarted()) && RaidInside(bot, raid);
+                if (index == 0 && duty.tank == 0 && pull && pull->IsManualPullTarget(target)
+                    && (pull->IsPullPendingToStart() || pull->HasPullStarted()) && RaidInside(bot, raid)) return true;
+                return deny(BlockNotStarted);
             }
-            if (!Inside(bot, bot->GetMap()->GetGameObject(raid.door))) return false;
+            if (!Inside(bot, bot->GetMap()->GetGameObject(raid.door))) return deny(BlockInside);
             unsigned const owner = boss ? 0 : TankForAdd[unsigned(index)];
+            Player* assigned = Member(bot, raid.tanks[owner]);
             if (duty.tank == int(owner)) return boss ? raid.released : owner != 0 || !raid.released;
-            if (duty.tank >= 0 || taunt) return false;
-            Player* tank = Member(bot, raid.tanks[owner]);
-            if (redirect && !boss && duty.hunter >= 0 && HunterAdd[unsigned(duty.hunter)] == unsigned(index)
-                && Redirecting(bot, tank)) return true;
-            if (boss ? !raid.released || raid.focusAdd >= 0 : raid.focusAdd != index) return false;
-            if (!tank || !tanksplit::HasSecuredMob(*target, *tank, tanksplit::ThreatLead(*target, *tank))) return false;
-            return !boss || raid.collapseReady || target->GetHealthPercent() <= 30.f || target->GetHealthPercent() > 32.f;
+            if (duty.tank >= 0)
+            {
+                // 指派坦克仍在时其它坦克不抢；指派坦克死亡/失效后任意存活坦克可接手/嘲讽。
+                return assigned ? false : (boss ? raid.released : true);
+            }
+            // Taunts are permitted only in the tank-assignment branches above.
+            if (taunt) return false;
+            // 已分配猎人的误导窗口：只打自己引导的那只 add（威胁转给指定副坦），
+            // 不再要求该 add 已是焦点或已由坦克建立 1000 领先。
+            if (!boss && duty.hunter >= 0 && HunterAdd[unsigned(duty.hunter)] == unsigned(index)
+                && Redirecting(bot, assigned)) return true;
+            if (boss ? !raid.released || raid.focusAdd >= 0 : raid.focusAdd != index)
+                return deny(boss ? BlockBossLocked : BlockFocus);
+            Player* tank = HoldingTank(bot, raid, target);
+            if (!tank) return deny(BlockNoTank);
+            if (!tanksplit::HasSecuredMob(*target, *tank, tanksplit::ThreatLead(*target, *tank))) return deny(BlockLead);
+            if (!(!boss || raid.collapseReady || target->GetHealthPercent() <= 30.f || target->GetHealthPercent() > 32.f))
+                return deny(BlockCollapse);
+            return true;
         }
 
         void HoldOutside(Player* bot, Raid* raid, GameObject const& door)
@@ -852,6 +1486,35 @@ namespace ai::magtheridon
             && source->GetEntry() == NPC_BURNING_ABYSSAL;
     }
 
+    void DarkMendingWardens(Player* player, uint32 out[2])
+    {
+        if (!out) return;
+        out[0] = out[1] = 0;
+        auto raid = Find(player);
+        if (!raid || raid->ended || raid->boss.IsEmpty()) return;
+        // Mage wardens are preferred, with interrupt-capable bot fallbacks when a
+        // mage is missing. The planner exposes at most two assignments.
+        for (unsigned i = 0; i < raid->wardens.size() && i < 2; ++i) out[i] = raid->wardens[i];
+    }
+
+    bool IsDarkMendingWarden(Player* player)
+    {
+        if (!player) return false;
+        auto raid = Find(player);
+        if (!raid || raid->ended || raid->boss.IsEmpty()) return false;
+        uint32 const guid = player->GetGUIDLow();
+        return guid && std::find(raid->wardens.begin(), raid->wardens.end(), guid) != raid->wardens.end();
+    }
+
+    bool IsFocusAdd(Player* player, Unit* enemy)
+    {
+        if (!player || !enemy) return false;
+        auto raid = Find(player);
+        if (!raid || raid->ended || raid->focusAdd < 0) return false;
+        unsigned const index = unsigned(raid->focusAdd);
+        return index < raid->adds.size() && raid->adds[index] == enemy->GetObjectGuid();
+    }
+
     void ReadyCheck(Player* leader, std::vector<encountergroup::ReadyMember> const& roster)
     {
         if (!Eligible(leader) || InProgress(leader)) return;
@@ -862,7 +1525,11 @@ namespace ai::magtheridon
             Announce(leader, "马瑟里顿分工未锁定。请确认全员已进副本，至少三坦、至少三名治疗、六名远程和两名会误导的猎人。");
             return;
         }
-        auto name = [&](uint32 guid) { return std::string(Member(leader, guid)->GetName()); };
+        auto name = [&](uint32 guid)
+        {
+            Player* member = Member(leader, guid);
+            return member ? std::string(member->GetName()) : std::string("<offline>");
+        };
         Announce(leader, "就位后进门补满再开怪。主坦 " + name(next.tanks[0]) + " 接门口导魔者，再接马瑟里顿。");
         for (unsigned i = 0; i < next.tanks.size(); ++i)
         {
@@ -880,6 +1547,13 @@ namespace ai::magtheridon
             Announce(leader, "距 Boss 墙角第" + std::to_string(i + 1) + "近魔方（"
                 + std::to_string(int(std::lround(cube.station.x))) + "，" + std::to_string(int(std::lround(cube.station.y)))
                 + "） " + name(cube.users[0]) + " / " + name(cube.users[1]) + "，按轮次交替引导。");
+        }
+        {
+            std::string wardens;
+            for (uint32 guid : next.wardens)
+                if (guid) wardens += (wardens.empty() ? "" : " / ") + name(guid);
+            if (!wardens.empty())
+                Announce(leader, "黑暗治疗打断专责（法师优先，其他打断者回退；30528 仅当前焦点导魔者）：" + wardens);
         }
         *Store().Get(Key(leader), WorldTimer::tickTime()) = std::move(next);
     }
@@ -917,7 +1591,15 @@ namespace ai::magtheridon
         {
             auto raid = Find(bot);
             Duty* duty = raid && !raid->ended ? Role(*raid, bot->GetGUIDLow()) : nullptr;
-            return !duty || duty->hunter < 0 || target == Member(bot, raid->tanks[unsigned(duty->hunter) + 1]);
+            // 非遭遇/未绑定：保持通用误导行为。
+            if (!duty) return true;
+            // Spell::CheckBotTargets() 会遍历施法目标里的自身目标；拒绝自身会让已分配
+            // 猎人的整发误导以 0x3F 失败（历史实测 100% 失败）。
+            if (target == bot) return true;
+            // 未分配猎人只允许自身目标：禁止把误导导向主坦/任意目标。
+            if (duty->hunter < 0) return false;
+            Player* tank = Member(bot, raid->tanks[unsigned(duty->hunter) + 1]);
+            return tank && target == tank;
         }
         if (!Handles(target) || bot->IsFriend(target)) return true;
         bool damage = false, taunt = false, interrupt = false;
@@ -1000,13 +1682,14 @@ namespace ai::magtheridon
         Duty* duty = Role(*raid, bot->GetGUIDLow());
         if (!duty || duty->healer) return false;
         Creature* target = Focus(bot, *raid, *duty);
-        Select(ai, target && MayDamage(bot, *raid, *duty, target, false, false) ? target : nullptr);
+        Select(ai, target && MayDamage(bot, *raid, *duty, target, false, false) ? target : nullptr, &*raid);
         return true;
     }
 
     bool Tick(PlayerbotAI* ai)
     {
         Player* bot = ai->GetBot();
+        uint32 const now = WorldTimer::tickTime();
         if (!Eligible(bot) || !bot->IsAlive() || bot->isRealPlayer()) return false;
         auto raid = Find(bot);
         Duty* duty = raid && !raid->ended ? Role(*raid, bot->GetGUIDLow()) : nullptr;
@@ -1035,6 +1718,53 @@ namespace ai::magtheridon
         }
 
         Point const here = Position(bot);
+        {
+            // 验收 4 证据：只在真实击退状态（UNIT_STAT_PROPELLED，KnockbackAirMovement）
+            // 结束时记录落点与 30757 火区重叠；普通下落/跳跃不参与。另记录玩家首次获得
+            // 30757/30541 火系光环的时刻，用于核对击退后是否被火焰命中。
+            bool const kbNow = bot->hasUnitState(UNIT_STAT_PROPELLED) && raid->released;
+            bool const fireNow = bot->HasAura(Fire) || bot->HasAura(Blaze);
+            std::lock_guard<std::mutex> lock(kbProbeMutex);
+            KnockbackProbe& st = kbProbeStates[bot->GetGUIDLow()];
+            if (kbNow)
+            {
+                if (!st.active) st.from = here;
+                st.active = true;
+            }
+            else if (st.active)
+            {
+                st.active = false;
+                st.landedAt = now;
+                float nearest = -1.f;
+                bool inFire = false;
+                for (hazard::Hazard const& hazard : raid->hazards)
+                {
+                    if (hazard.spell != Fire) continue;
+                    float const d = std::hypot(here.x - hazard.x, here.y - hazard.y);
+                    if (nearest < 0.f || d < nearest) nearest = d;
+                    if (std::abs(here.z - hazard.z) <= 3.f
+                        && d <= hazard::Reach(hazard) + bot->GetObjectBoundingRadius()) inFire = true;
+                }
+                sLog.outError("[MAG-KB-LAND] bot=%s from=%.1f,%.1f to=%.1f,%.1f,%.1f nearestFire=%.1f inFire=%u fireAura=%u hazards=%u avoidMsAgo=%u hazardsAtAvoid=%u",
+                    bot->GetName(), st.from.x, st.from.y, here.x, here.y, here.z, nearest, uint32(inFire),
+                    uint32(fireNow), uint32(raid->hazards.size()),
+                    st.avoidAt ? WorldTimer::getMSTimeDiff(st.avoidAt, now) : 0u, st.avoidHazards);
+            }
+            if (fireNow && !st.fire)
+            {
+                float nearest = -1.f;
+                for (hazard::Hazard const& hazard : raid->hazards)
+                    if (hazard.spell == Fire)
+                    {
+                        float const d = std::hypot(here.x - hazard.x, here.y - hazard.y);
+                        if (nearest < 0.f || d < nearest) nearest = d;
+                    }
+                sLog.outError("[MAG-KB-FIRE-HIT] bot=%s x=%.1f y=%.1f nearestFire=%.1f sinceKbMs=%u kbLanded=%u",
+                    bot->GetName(), here.x, here.y, nearest,
+                    st.landedAt ? WorldTimer::getMSTimeDiff(st.landedAt, now) : 0u, uint32(st.landedAt != 0));
+            }
+            st.fire = fireNow;
+        }
         if (!SafeAt(bot, *raid, here))
         {
             if (bot->HasAura(Grasp)) bot->InterruptSpell(CURRENT_CHANNELED_SPELL);
@@ -1054,11 +1784,56 @@ namespace ai::magtheridon
         if (cube == CubeAction::Busy) return true;
         if (cube != CubeAction::Waiting && Redirect(ai, *raid, *duty)) return true;
         if (ControlAbyssal(ai, *raid, *duty)) return true;
-        if (cube == CubeAction::Waiting) return false;
+        if (cube == CubeAction::Waiting)
+        {
+            // Hold the pre-positioned cube user in place until Nova starts. Previously the
+            // tick was released to the ordinary FSM, which let healers chase a heal target
+            // and ranged DPS chase the focus add off the cube (live-28 round2 cube1 missed).
+            // Only in-range DPS keep casting from the cube; healers and out-of-range users stay.
+            Creature* focus = raid->focusAdd >= 0 ? AliveCreature(bot, raid->adds[unsigned(raid->focusAdd)]) : nullptr;
+            if (duty->healer || !focus || !bot->IsWithinDistInMap(focus, 30.f)) return true;
+            return false;
+        }
         if (boss && !KnockbackSafe(bot, *raid, boss, here))
         {
             Point const safe = Sidestep(bot, *raid, boss, here);
-            if ((safe - here).squaredLength() > 1.f && Move(bot, *raid, *duty, safe)) return true;
+            if ((safe - here).squaredLength() > 1.f && Move(bot, *raid, *duty, safe))
+            {
+                {
+                    std::lock_guard<std::mutex> lock(kbProbeMutex);
+                    KnockbackProbe& st = kbProbeStates[bot->GetGUIDLow()];
+                    st.avoidAt = WorldTimer::tickTime();
+                    st.avoidHazards = uint32(raid->hazards.size());
+                }
+                if (ThrottleLog("kbavoid:" + std::to_string(bot->GetGUIDLow()), WorldTimer::tickTime(), 1500))
+                    sLog.outError("[MAG-KB-AVOID] bot=%s from=%.1f,%.1f to=%.1f,%.1f hazards=%u",
+                        bot->GetName(), here.x, here.y, safe.x, safe.y, uint32(raid->hazards.size()));
+                return true;
+            }
+            if ((safe - here).squaredLength() <= 1.f
+                && ThrottleLog("kbnosafe:" + std::to_string(bot->GetGUIDLow()), WorldTimer::tickTime(), 1500))
+                sLog.outError("[MAG-KB-NOSAFE] bot=%s at=%.1f,%.1f hazards=%u", bot->GetName(), here.x, here.y,
+                    uint32(raid->hazards.size()));
+        }
+        // Dedicated Dark Mending warden coverage posts (north/south midpoint of the two
+        // channeler spawns). Both casters are within Counterspell range from the midpoint;
+        // when the focus add belongs to that side the warden also keeps casting damage.
+        if (duty->warden >= 0 && raid->focusAdd >= 0)
+        {
+            Point station;
+            if (WardenStation(bot, *raid, duty->warden, station))
+            {
+                if ((Position(bot) - station).squaredLength() > 1.8f * 1.8f)
+                {
+                    if (SafeAt(bot, *raid, station) && Move(bot, *raid, *duty, station)) return true;
+                }
+                else
+                {
+                    Hold(bot);
+                    Creature* focus = AliveCreature(bot, raid->adds[unsigned(raid->focusAdd)]);
+                    if (!focus || !bot->IsWithinDistInMap(focus, 30.f)) return true;
+                }
+            }
         }
         if (duty->tank >= 0)
         {
@@ -1070,21 +1845,69 @@ namespace ai::magtheridon
                 dpsfsm::SuspendOffense(bot);
                 return true;
             }
-            if (target->GetVictim() != bot) return false;
-            if (duty->tank > 0)
+            if (target->GetVictim() != bot)
             {
-                for (unsigned i = FirstAdd[unsigned(duty->tank)]; i < raid->adds.size() && TankForAdd[i] == unsigned(duty->tank); ++i)
-                    if (Creature* add = AliveCreature(bot, raid->adds[i]); add && add->GetVictim() != bot) return false;
+                // 本坦指派的 add 被别的坦/队友先手，或指派坦失效后被本坦接管：在嘲讽
+                // 距离内直接嘲讽，否则朝目标（目标内侧 12 码）走去；不再被动等待通用
+                // 循环（live-16 Puwhoqaa / live-19 2T 防骑都因本坦 add 被 1T 拉走而卡死）。
+                auto tryTaunt = [&]() -> bool
+                {
+                    if (!bot->IsWithinDistInMap(target, 28.f) || !bot->IsWithinLOSInMap(target)) return false;
+                    bool cast = false;
+                    if (bot->getClass() == CLASS_PALADIN)
+                    {
+                        // TBC 真实语义也可对"正在被这只怪打"的友方放（转移其 attackers）；
+                        // 先按本服口径对敌对目标直接放，失败再退到 victim。
+                        cast = ai->CastSpell("righteous defense", target, nullptr, false);
+                        if (!cast)
+                        {
+                            Unit* victim = target->GetVictim();
+                            if (victim && victim != bot && victim->IsAlive() && bot->IsFriend(victim))
+                                cast = ai->CastSpell("righteous defense", victim, nullptr, false);
+                        }
+                    }
+                    else
+                    {
+                        char const* taunt = bot->getClass() == CLASS_WARRIOR ? "taunt"
+                            : bot->getClass() == CLASS_DRUID ? "growl" : nullptr;
+                        cast = taunt && ai->CastSpell(taunt, target, nullptr, false);
+                    }
+                    if (!cast) return false;
+                    return true;
+                };
+                if (int32(now - duty->nextTaunt) >= 0
+                    && bot->IsWithinDistInMap(target, 28.f) && bot->IsWithinLOSInMap(target))
+                {
+                    duty->nextTaunt = now + 2000;
+                    if (tryTaunt()) return true;
+                }
+                Point goal;
+                if (target == boss) goal = raid->corner;
+                else goal = Triangle(bot, unsigned(duty->tank));
+                if (SafeAt(bot, *raid, goal) && (!boss || KnockbackSafe(bot, *raid, boss, goal))
+                    && Settle(bot, *raid, *duty, goal, target)) return true;
+                return false;
+            }
+            if (target != boss)
+            {
+                Point const ap = Position(target);
+                Point const tri = Triangle(bot, unsigned(duty->tank));
+                if ((ap - tri).squaredLength() <= 8.f * 8.f
+                    && ThrottleLog("addarrive:" + std::to_string(reinterpret_cast<std::uintptr_t>(target)), WorldTimer::tickTime(), 600000))
+                    sLog.outError("[MAG-ADD-PULL] tank=%d entry=%u addPos=%.1f,%.1f triangle=%.1f,%.1f dist=%.1f",
+                        duty->tank, target->GetEntry(), ap.x, ap.y, tri.x, tri.y, (ap - tri).length());
             }
             Point const goal = target == boss ? raid->corner : Triangle(bot, unsigned(duty->tank));
             if (SafeAt(bot, *raid, goal) && (!boss || KnockbackSafe(bot, *raid, boss, goal))
                 && Settle(bot, *raid, *duty, goal, target))
             {
-                auto& movement = combatmovement::StateOf(bot);
-                movement.bossCarryUntil = WorldTimer::getMSTime() + 600;
-                movement.bossCarryTarget = target->GetObjectGuid();
-                movement.bossCarryCenter = {goal.x, goal.y, goal.z};
-                (void)dpsfsm::TickTankMovingInstants(ai);
+                // Deliberately no bossCarry: pullback::HoldDps() uses that contract to
+                // freeze every non-heal DPS while a carried target is >5y from its carry
+                // center. For Magtheridon that both broke the opening when set on adds
+                // (live-24: 0-10s 6k) and froze all DPS while the tank walked the freed
+                // boss to the wall at ~112-125s (live-24/26: ~116-122s damage near zero).
+                // The boss still chases the tank normally; MayDamage already blocks boss
+                // damage until all channelers are dead.
             }
         }
         else if (raid->focusAdd >= 0 && duty->healTank)
@@ -1097,14 +1920,59 @@ namespace ai::magtheridon
                 if (offset.length() > 1.f) Settle(bot, *raid, *duty, Ground(bot, contact + offset.direction() * 21.f));
             }
         }
-        else if (boss && (duty->ranged || duty->healer) && raid->focusAdd < 0)
+        else if (boss && (duty->ranged || duty->healer) && duty->cube < 0 && raid->focusAdd < 0)
         {
-            Point const& goal = duty->station;
-            // Stay in attack/healing range while the boss is being brought to the wall.
-            if (std::hypot(goal.x - boss->GetPositionX(), goal.y - boss->GetPositionY()) <= 37.f
-                && SafeAt(bot, *raid, goal) && KnockbackSafe(bot, *raid, boss, goal))
-                Settle(bot, *raid, *duty, goal);
-            else if (duty->spline == bot->movespline->GetId()) bot->GetMotionMaster()->StopOwnedBotMovement(PositionOwner);
+            // Boss phase: pick a legal ring point near the wall, behind/beside the boss
+            // (never in its front cleave half-plane), within cast/heal range, safe from
+            // fire and knockback. Multiple members may share one ring point.
+            Point const bp = Position(boss);
+            float const bossFacing = boss->GetOrientation();
+            float const fx = std::cos(bossFacing), fy = std::sin(bossFacing);
+            float const maxRange = duty->healer ? 36.f : 30.f;
+            float const idealDist = duty->healer ? 18.f : 15.f;
+            Player* patient = duty->healer ? AssignedPatient(bot) : nullptr;
+            Point goal;
+            bool found = false;
+            float best = 1e9f;
+            unsigned bestIndex = 0;
+            float bestDistance = 0.f;
+            float bestFrontDot = 0.f;
+            for (unsigned i = 0; i < raid->ringCount && i < raid->ring.size(); ++i)
+            {
+                Point const& p = raid->ring[i];
+                float const dx = p.x - bp.x, dy = p.y - bp.y;
+                float const dist = std::hypot(dx, dy);
+                if (dist < 4.f || dist > maxRange) continue;
+                float const dot = dist > 0.01f ? (dx * fx + dy * fy) / dist : 1.f;
+                if (dot > 0.15f) continue; // front cleave cone excluded (conservative)
+                float tz = p.z;
+                if (!partypos::TerrainOK(bot->GetMap(), p.z, p.x, p.y, tz)) continue;
+                if (!SafeAt(bot, *raid, p) || !KnockbackSafe(bot, *raid, boss, p)) continue;
+                float score = dot * 15.f + std::fabs(dist - idealDist);
+                if (patient && patient->IsAlive())
+                    score += std::max(0.f, std::hypot(p.x - patient->GetPositionX(), p.y - patient->GetPositionY()) - 30.f) * 10.f;
+                if (score < best)
+                {
+                    best = score;
+                    goal = p;
+                    found = true;
+                    bestIndex = i;
+                    bestDistance = dist;
+                    bestFrontDot = dot;
+                }
+            }
+            if (found)
+            {
+                if (Move(bot, *raid, *duty, goal))
+                {
+                    if (ThrottleLog("ringpick:" + std::to_string(duty->guid), WorldTimer::tickTime(), 5000))
+                        sLog.outError("[MAG-RING-SELECT] bot=%s point=%u xy=%.1f,%.1f bossDist=%.1f frontDot=%.2f",
+                            bot->GetName(), bestIndex, goal.x, goal.y, bestDistance, bestFrontDot);
+                    return true;
+                }
+            }
+            else if (duty->spline == bot->movespline->GetId())
+                bot->GetMotionMaster()->StopOwnedBotMovement(PositionOwner);
         }
         return false;
     }
