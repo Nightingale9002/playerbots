@@ -362,6 +362,25 @@ namespace ai::encountergroup
             if(actor==it->second.actors.end() || (target && (!target->IsInMap(bot) || target->GetObjectGuid()!=actor->second)))return nullptr;
             return &it->second;
         }
+        // Called under the ready-state mutex. Single-Boss duties must also
+        // reach tank admission when there is no configured encounter runtime.
+        Player* SingleReadyOwner(Player* bot,Unit* target)
+        {
+            if(!Eligible(bot) || !target || !target->IsInMap(bot))return nullptr;
+            auto it=readyStates.find(Scope(bot));
+            if(it==readyStates.end() || !it->second.single)return nullptr;
+            ReadyState& state=it->second;
+            RefreshReady(bot,state);
+            if(state.stale || !state.duties.plan.valid
+                || !state.duties.plan.membership.count(bot->GetGUIDLow()))return nullptr;
+            auto const actor=state.actors.find(target->GetEntry());
+            auto const assigned=state.duties.plan.owners.find(target->GetEntry());
+            if(actor==state.actors.end() || actor->second!=target->GetObjectGuid()
+                || assigned==state.duties.plan.owners.end())return nullptr;
+            Player* owner=bot->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,assigned->second));
+            return Eligible(owner) && owner->IsAlive() && owner->IsInMap(bot)
+                && owner->GetGroup()==bot->GetGroup()?owner:nullptr;
+        }
         Player* ResolveOwner(Player* bot,Runtime const& state,uint32 entry)
         {
             auto const shared=state.plan.coOwners.find(entry);
@@ -743,6 +762,7 @@ namespace ai::encountergroup
         if(nightbane::Handles(bot,target))return true;
         std::lock_guard<std::mutex> lock(mutex);Runtime const* state=Current(bot);
         if(target && GruulReady(bot,target))return true;
+        if(SingleReadyOwner(bot,target))return true;
         return state && target && target->IsInMap(bot) && state->actors.count(target->GetEntry())
             && state->actors.at(target->GetEntry())==target->GetObjectGuid() && state->plan.owners.count(target->GetEntry());
     }
@@ -757,6 +777,7 @@ namespace ai::encountergroup
             if(tanks.count(bot->GetGUIDLow()))return bot;
             return bot->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,ready->duties.gruulTanks[0]));
         }
+        if(Player* assigned=SingleReadyOwner(bot,target))return assigned;
         if(!state || !target || !target->IsInMap(bot))return nullptr;
         auto const found=state->actors.find(target->GetEntry());
         return found!=state->actors.end() && found->second==target->GetObjectGuid()?ResolveOwner(bot,*state,target->GetEntry()):nullptr;
@@ -768,6 +789,7 @@ namespace ai::encountergroup
         std::lock_guard<std::mutex> lock(mutex);Runtime const* state=Current(bot);
         if(target)if(ReadyState const* ready=GruulReady(bot,target))
             return ready->duties.plan.coOwners.at(19044).count(bot->GetGUIDLow());
+        if(Player* assigned=SingleReadyOwner(bot,target))return assigned==bot;
         if(!state || !target || !target->IsInMap(bot))return false;
         auto const actor=state->actors.find(target->GetEntry());
         if(actor==state->actors.end() || actor->second!=target->GetObjectGuid())return false;

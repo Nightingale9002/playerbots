@@ -143,7 +143,7 @@ public:
             }
             return;
         }
-        bool const otherTank = (split.owner != nullptr);
+        bool const otherTank = split.owner && split.owner != bot;
         bool const attackingFriend = victim && victim != bot && bot->IsFriend(victim) && !otherTank;
         // [2026-11-20 站长口径·双坦分流] 我手里已经有怪、而队里还有**空着的**坦克 ⇒ 这个新目标
         //   先让给他（救场不算：正在打队友的怪必须自己去）。队友坦 kGiveWayMs 内没接我照旧拉。
