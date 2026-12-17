@@ -1915,15 +1915,14 @@ namespace ai
 
             inline constexpr float AkilzonStormArrival = 1.0f;
 
-            // Nalorakk（阿曼尼熊）：固定朝向 + 台上固定战斗点。
-            //   熊道事件把首领带到 z≈48 的台上（aBearEventInfo 第 4 点 = 平台点），
-            //   台面朝西侧内部展开（Tanzar 的笼子在同一台面），所以固定朝向取
-            //   刷新朝向（≈正东）：首领背朝台面，大团在台后扇区展开。
-            //   首领还没上到台上时回落到它当前位置，避免把大团送错地方。
-            inline constexpr float NalorakkFightX = -79.59927f;
-            inline constexpr float NalorakkFightY = 1300.431f;
-            inline constexpr float NalorakkFightZ = 48.5325f;
-            inline constexpr float NalorakkFixedFacing = 0.0f;
+            // Nalorakk（阿曼尼熊）：在 (-80, 1322, 41) 附近的平台固定带位。
+            //   入口在 Y 增大的一侧，首领朝 Y 减小方向，背朝入口。
+            //   坦克在正面，近战、治疗和远程按既有后扇区展开。
+            //   首领尚未上平台时沿用当前位置，地面高度由公共入口修正。
+            inline constexpr float NalorakkFightX = -80.0f;
+            inline constexpr float NalorakkFightY = 1322.0f;
+            inline constexpr float NalorakkFightZ = 41.0f;
+            inline constexpr float NalorakkFixedFacing = float(M_PI) * 1.5f;
             inline constexpr float NalorakkRearRadius = 24.0f;
             inline constexpr float NalorakkPlatformZ = 30.0f;
 
@@ -2028,7 +2027,7 @@ namespace ai
                 }
 
                 // Nalorakk keeps one fixed bearing and, once the bear event has
-                // carried him onto the upper platform, one fixed fight point: the
+                // carried him onto the fight platform, one fixed fight point: the
                 // layout never rotates with the live tank spot. Before he is on
                 // the platform the live position is used so nobody is sent away.
                 bool const bear = boss->GetEntry() == NPC_NALORAKK;
@@ -2190,7 +2189,7 @@ namespace ai
             if (fight.boss && fight.boss->GetEntry() == NPC_NALORAKK
                 && fight.boss->GetPositionZ() > mechanics::NalorakkPlatformZ)
             {
-                // On the upper platform the held aggro tank drags the bear to the
+                // On the fight platform the held aggro tank drags the bear to the
                 // fixed fight point, whether a pull command or a direct engage
                 // started the fight. Seat geometry stays in ZulAmanSlot.
                 if (!PlayerbotAI::IsTank(bot) || fight.boss->GetVictim() != bot) return false;
