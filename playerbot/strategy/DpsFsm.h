@@ -371,6 +371,9 @@ namespace ai
         // Heal-only dispatch while an encounter keeps a stationary position.
         bool TickStationaryEncounterHealing(PlayerbotAI* ai);
         bool TickInterrupt(PlayerbotAI* ai);
+        // Jan'alai add duty selects the released hatcher before Boss strategy and
+        // survival can return early; the control cast window still follows survival.
+        bool TickEncounterAddFocus(PlayerbotAI* ai);
         // Released hatchers preempt Boss casts after survival, before reaction sleeps.
         bool TickEncounterAddPriority(PlayerbotAI* ai);
         bool OwnsMaintenance(PlayerbotAI* ai);

@@ -2214,9 +2214,8 @@ namespace ai
             if (!mechanics::ZulAmanSlot(bot, fight, normal)
                 || std::abs(seat.x - normal.x) > 0.01f || std::abs(seat.y - normal.y) > 0.01f
                 || std::abs(seat.z - normal.z) > 0.01f) return false;
-            auto& store = bot->GetMap()->GetObjectsStore();
-            for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
-                if (Creature* bomb = it->second; bomb && bomb->GetEntry() == 23920
+            for (Creature* bomb : janalai::ArenaCreatures(bot))
+                if (bomb && bomb->GetEntry() == 23920
                     && bomb->IsAlive() && bomb->IsInWorld() && bomb->HasAura(42629)) return false;
             float x, y, z;
             if (!janalai::Center(bot, x, y, z)) return false;

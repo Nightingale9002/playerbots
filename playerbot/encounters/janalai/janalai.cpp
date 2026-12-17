@@ -712,7 +712,8 @@ void Begin(Player* bot, State& state) {
             point.safe = (!point.checked || point.terrainSafe) && point.arenaSafe;
     }
 
-void Update(Player* bot, Creature* boss, State& state, bool throwing) {
+void Update(Player* bot, Creature* boss, State& state, bool throwing,
+    std::unique_lock<std::mutex>* lock) {
         uint32 const tick = WorldTimer::tickTime();
         if (state.tick == tick && state.touched) return;
         state.tick = tick;
@@ -747,19 +748,40 @@ void Update(Player* bot, Creature* boss, State& state, bool throwing) {
         }
         // Bound navigation work across the throw ticks, once per map update,
         // rather than rebuilding a hazard graph for every player every tick.
+        // Native navigation is charged with the map update time, so it runs
+        // outside the shared state lock.
         unsigned budget = 4;
         while (state.cursor < state.points.size() && budget)
         {
-            Point& point = state.points[state.cursor++];
-            if (!point.safe) continue;
-            if (point.checked) { point.safe = point.terrainSafe; continue; }
-            point.checked = true;
+            size_t const index = state.cursor++;
+            Point const current = state.points[index];
+            if (!current.safe) continue;
+            if (current.checked)
+            {
+                state.points[index].safe = current.terrainSafe;
+                continue;
+            }
+            state.points[index].checked = true;
             --budget;
-            if (!partypos::TerrainOK(bot->GetMap(), state.z, point.x, point.y, point.z))
-            { point.safe = point.terrainSafe = false; continue; }
-            PathFinder finder(bot, true);
-            if (!finder.calculate(G3D::Vector3(state.x, state.y, state.z), G3D::Vector3(point.x, point.y, point.z), false)
-                || !finder.IsPathExecutable() || !finder.IsPathComplete()) point.safe = point.terrainSafe = false;
+            float const centerX = state.x, centerY = state.y, centerZ = state.z;
+            float x = current.x, y = current.y, z = current.z;
+            bool reachable = true;
+            if (lock) lock->unlock();
+            if (!partypos::TerrainOK(bot->GetMap(), centerZ, x, y, z))
+                reachable = false;
+            else
+            {
+                PathFinder finder(bot, true);
+                reachable = finder.calculate(G3D::Vector3(centerX, centerY, centerZ),
+                    G3D::Vector3(x, y, z), false)
+                    && finder.IsPathExecutable() && finder.IsPathComplete();
+            }
+            if (lock) lock->lock();
+            if (index >= state.points.size()) continue;
+            Point& point = state.points[index];
+            if (point.x != current.x || point.y != current.y) continue;
+            if (!reachable) point.safe = point.terrainSafe = false;
+            else point.z = z;
         }
         if (state.throwing && !throwing)
         {
@@ -780,14 +802,41 @@ bool Tick(PlayerbotAI* ai) {
         uint32 remaining = 0;
         auto* script = boss ? dynamic_cast<ScriptedAI*>(boss->AI()) : nullptr;
         bool const active = script && script->GetSpellCastForecast(42630, remaining);
-        static std::mutex mutex;
-        static std::map<uint32, State> states;
-        std::lock_guard<std::mutex> lock(mutex);
-        uint32 const now = WorldTimer::getMSTime();
-        for (auto it = states.begin(); it != states.end(); )
-            if (WorldTimer::getMSTimeDiff(it->second.touched, now) > 120000) it = states.erase(it);
-            else ++it;
-        State& state = states[bot->GetInstanceId()];
+        struct Holder
+        {
+            State state;
+            std::mutex mutex;
+        };
+        static std::mutex statesMutex;
+        static std::map<uint32, std::shared_ptr<Holder>> states;
+        static uint32 cleanupAt = 0;
+        std::shared_ptr<Holder> holder;
+        {
+            std::lock_guard<std::mutex> registry(statesMutex);
+            uint32 const now = WorldTimer::getMSTime();
+            // Cleanup is periodic; per-instance state means other encounters
+            // never wait on this registry except for the brief lookup.
+            if (!cleanupAt || WorldTimer::getMSTimeDiff(cleanupAt, now) >= 30000)
+            {
+                cleanupAt = now ? now : 1;
+                for (auto it = states.begin(); it != states.end(); )
+                {
+                    bool stale = false;
+                    {
+                        std::lock_guard<std::mutex> guard(it->second->mutex);
+                        stale = it->second->state.touched
+                            && WorldTimer::getMSTimeDiff(it->second->state.touched, now) > 120000;
+                    }
+                    if (stale) it = states.erase(it);
+                    else ++it;
+                }
+            }
+            auto& found = states[bot->GetInstanceId()];
+            if (!found) found = std::make_shared<Holder>();
+            holder = found;
+        }
+        std::unique_lock<std::mutex> lock(holder->mutex);
+        State& state = holder->state;
         if (!active)
         {
             if (state.active)
@@ -823,7 +872,7 @@ bool Tick(PlayerbotAI* ai) {
             // native navigation work over the ordinary encounter ticks.
             if (state.points.empty()) Begin(bot, state);
             state.active = false;
-            Update(bot, boss, state, false);
+            Update(bot, boss, state, false, &lock);
             // BossMechanic is shared with ordinary encounter positioning. Release
             // only this member's grid route, preserving a newer mechanic spline.
             auto const member = state.members.find(bot->GetObjectGuid());
@@ -837,7 +886,7 @@ bool Tick(PlayerbotAI* ai) {
         }
         bool const throwing = boss->HasAura(42621);
         if (!state.active || (throwing && !state.throwing)) Begin(bot, state);
-        Update(bot, boss, state, throwing);
+        Update(bot, boss, state, throwing, &lock);
         auto& motion = *bot->GetMotionMaster();
         MotionMaster::MovementScope scope(motion, MovementOwner::BossMechanic);
         Member& member = state.members[bot->GetObjectGuid()];
@@ -885,7 +934,7 @@ bool Tick(PlayerbotAI* ai) {
         {
             size_t const index = pointgrid::Nearest(state.points, bot->GetPositionX(), bot->GetPositionY(), member.rejected);
             if (index == state.points.size()) break;
-            Point const& point = state.points[index];
+            Point const point = state.points[index];
             if (partypos::ReachedPoint2d(bot, point.x, point.y, 0.5f))
             {
                 member.goal = index;
@@ -896,16 +945,31 @@ bool Tick(PlayerbotAI* ai) {
             // time spent in it. Refresh it after navigation as well.
             if (!script->GetSpellCastForecast(42630, remaining)
                 || !pointgrid::CanArrive(std::hypot(point.x - bot->GetPositionX(), point.y - bot->GetPositionY()), speed, remaining)) break;
+            // Native navigation must not serialize the raid or other encounters
+            // behind the shared grid lock.
+            lock.unlock();
             PathFinder finder(bot, true);
-            if (!finder.calculate(point.x, point.y, point.z, false) || !finder.IsPathExecutable() || !finder.IsPathComplete())
-            { member.rejected.insert(index); continue; }
-            auto const& end = finder.getPath().back();
-            if (std::hypot(end.x - point.x, end.y - point.y) > 0.5f)
-            { member.rejected.insert(index); continue; }
-            float const length = pointgrid::PathLength(finder.getPath());
-            if (!script->GetSpellCastForecast(42630, remaining) || !pointgrid::CanArrive(length, speed, remaining))
-            { member.rejected.insert(index); member.late.insert(index); continue; }
-            if (botmove::ExecutePath(bot, finder.getPath(), {}))
+            bool const reachable = finder.calculate(point.x, point.y, point.z, false)
+                && finder.IsPathExecutable() && finder.IsPathComplete();
+            bool const complete = reachable
+                && std::hypot(finder.getPath().back().x - point.x, finder.getPath().back().y - point.y) <= 0.5f;
+            float const length = complete ? pointgrid::PathLength(finder.getPath()) : 0.0f;
+            bool const arrive = complete && script->GetSpellCastForecast(42630, remaining)
+                && pointgrid::CanArrive(length, speed, remaining);
+            bool const moved = arrive && botmove::ExecutePath(bot, finder.getPath(), {});
+            lock.lock();
+            if (!complete)
+            {
+                member.rejected.insert(index);
+                continue;
+            }
+            if (!arrive)
+            {
+                member.rejected.insert(index);
+                member.late.insert(index);
+                continue;
+            }
+            if (moved)
             {
                 member.goal = index;
                 member.spline = bot->movespline->GetId();

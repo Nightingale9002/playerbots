@@ -28,6 +28,7 @@
 #include "MotionGenerators/PathFinder.h"
 #include "AI/ScriptDevAI/include/sc_grid_searchers.h"
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 
@@ -139,7 +140,10 @@ namespace ai::janalai::bombgrid {
     // The grid is shared by the encounter, without occupancy reservations.
     float Radius(uint32 spell);
     void Begin(Player* bot, State& state);
-    void Update(Player* bot, Creature* boss, State& state, bool throwing);
+    // lock, when supplied, is released around native navigation work so one
+    // member's PathFinder never blocks other encounters sharing the grid code.
+    void Update(Player* bot, Creature* boss, State& state, bool throwing,
+        std::unique_lock<std::mutex>* lock = nullptr);
     bool Tick(PlayerbotAI* ai);
 
 } // ai::janalai::bombgrid

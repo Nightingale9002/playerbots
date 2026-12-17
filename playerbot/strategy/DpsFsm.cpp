@@ -609,6 +609,7 @@ namespace
         bool priorityControlsChecked = false;
         bool priorityProtectionChecked = false;
         bool mechanicPositionChecked = false;
+        bool encounterFocusChecked = false;
         bool aoeLayerChecked = false;
         ai::encounterposition::Result mechanicPosition;
         bool positionSlotAttempted = false;
@@ -23227,6 +23228,18 @@ namespace ai
             && !PlayerbotAI::IsHeal(bot) && !janalai::IsPackCaster(bot);
     }
 
+    bool TickEncounterAddFocus(PlayerbotAI* ai)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!JanalaiHatcherDuty(bot) || PlayerPullMovement(ai)) return false;
+        BotMem* m = Mem(bot->GetGUIDLow());
+        if (m->encounterFocusChecked) return false;
+        m->encounterFocusChecked = true;
+        if (m->spec == Spec::Unknown) m->spec = DetectSpec(ai);
+        // Retargeting alone does not consume the damage opportunity.
+        return TryEncounterAddFocus(ai, m);
+    }
+
     static bool TryJanalaiHatcherControl(PlayerbotAI* ai, BotMem* m)
     {
         Player* bot = ai->GetBot();
@@ -23284,7 +23297,7 @@ namespace ai
         if (m->spec == Spec::Unknown) m->spec = DetectSpec(ai);
         // Retargeting alone does not consume the damage opportunity. The
         // UpdateAI caller releases its own protected cast/reaction sleep.
-        (void)TryEncounterAddFocus(ai, m);
+        (void)TickEncounterAddFocus(ai);
         return TryJanalaiHatcherControl(ai, m);
     }
 
@@ -24100,12 +24113,12 @@ namespace ai
         }
     }
 
-    bool TickStationaryEncounterHealing(PlayerbotAI* ai)
+    static bool TickStationaryEncounterHealingOwned(PlayerbotAI* ai, bool encounterOwned)
     {
         Player* bot=ai?ai->GetBot():nullptr;
         if(!bot || !bot->IsAlive() || !bot->IsInWorld() || bot->HasCharmer() || bot->IsMoving()
             || bot->hasUnitState(UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL|UNIT_STAT_ROOT|UNIT_STAT_PROPELLED)
-            || !gruul::OwnsPosition(bot) || ai->SkillIssuedThisTick())return false;
+            || (!encounterOwned && !gruul::OwnsPosition(bot)) || ai->SkillIssuedThisTick())return false;
         BotMem* m=Mem(bot->GetGUIDLow());
         if(m->spec==Spec::Unknown)m->spec=DetectSpec(ai);
         if(!HealCfgFor(bot->getClass(),m->spec))return false;
@@ -24117,6 +24130,11 @@ namespace ai
         if(CheckHealCast(ai))return true;
         (void)DispatchHealFsm(ai,m,bot);
         return true;
+    }
+
+    bool TickStationaryEncounterHealing(PlayerbotAI* ai)
+    {
+        return TickStationaryEncounterHealingOwned(ai, false);
     }
 
     static bool TickPlannedBurst(PlayerbotAI* ai, BotMem* m, Snapshot& s)
@@ -24890,6 +24908,9 @@ namespace ai
         if (janalai::bombgrid::Tick(ai))
         {
             TickSurvivalInstants(ai, m, bot);
+            // The bomb grid keeps BossMechanic movement ownership. A healer that
+            // has reached and holds a safe point keeps the ordinary heal FSM.
+            (void)TickStationaryEncounterHealingOwned(ai, true);
             m->holdThisTick = true;
             return true;
         }
@@ -27101,6 +27122,7 @@ namespace ai
         m->priorityControlsChecked = false;
         m->priorityProtectionChecked = false;
         m->mechanicPositionChecked = false;
+        m->encounterFocusChecked = false;
         m->aoeLayerChecked = false;
         m->mechanicPosition = {};
         m->positionSlotAttempted = false;

@@ -2901,6 +2901,14 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
     bossstrategy::Update(ai);
     ai->ObservePacketEvents();
     bool const bossReady = ai->reactionEngine->PrepareBossPriority(elapsed);
+    // Jan'alai add-duty focus must be chosen before Boss strategy and survival
+    // can consume this update; their early returns previously skipped it.
+    if (bot->IsInWorld() && bot->IsAlive() && bot->IsInCombat() && bot->GetMapId() == 568)
+    {
+        auto const zulaman = ai::encounterposition::mechanics::FindZulAmanFight(bot);
+        if (zulaman.boss && zulaman.boss->GetEntry() == NPC_JANALAI)
+            (void)dpsfsm::TickEncounterAddFocus(ai);
+    }
     if (bossReady && TickBossStrategy(ai))
     {
         ai->ResetAIInternalUpdateDelay();
