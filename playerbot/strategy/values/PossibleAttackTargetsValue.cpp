@@ -903,12 +903,10 @@ bool PossibleAttackTargetsValue::IsControlEligible(Unit* target, Player* bot, bo
         || !target->IsInMap(bot) || !bot->CanAttack(target)
         || target->GetCombatManager().IsInEvadeMode()) return false;
     auto const ignore = IgnoreModeOf(target);
-    // [2026-12-12 站长口径] `cc` 位只禁**长控**，不再一刀切。
-    //   能否施放由 `TargetCastAdmission::AllowsUtility()` 按每一发的实际效果判断；
-    //   这里只保留"完全忽略/all"的总闸，避免把击晕、定身也一起从控制选人里剔掉。
-    return !targetpolicy::IgnoresAll(ignore)
-        && (IsCcMarked(target, bot) || PriorityRankOf(target) == 4 || PriorityRankOf(target) == 3
-            || (target->IsPlayer() && bot->IsInGroup(static_cast<Player*>(target)) && target->HasCharmer()));
+    // Damage ignore modes (including `all`) do not veto crowd control. The separate
+    // `cc` bit is checked against each spell's actual effect by TargetCastAdmission.
+    return IsCcMarked(target, bot) || PriorityRankOf(target) == 4 || PriorityRankOf(target) == 3
+        || (target->IsPlayer() && bot->IsInGroup(static_cast<Player*>(target)) && target->HasCharmer());
 }
 
 namespace
