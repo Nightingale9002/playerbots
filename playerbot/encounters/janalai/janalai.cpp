@@ -789,6 +789,35 @@ bool Tick(PlayerbotAI* ai) {
         State& state = states[bot->GetInstanceId()];
         if (!active)
         {
+            if (state.active)
+            {
+                bool warningBombRemains = false;
+                for (ObjectGuid const& guid : state.seen)
+                    if (Creature* bomb = bot->GetMap()->GetCreature(guid))
+                        if (bomb->IsAlive() && bomb->IsInWorld() && bomb->HasAura(42629))
+                        {
+                            warningBombRemains = true;
+                            break;
+                        }
+
+                auto const member = state.members.find(bot->GetObjectGuid());
+                if (warningBombRemains && member != state.members.end()
+                    && member->second.goal < state.points.size()
+                    && state.points[member->second.goal].safe
+                    && partypos::ReachedPoint2d(bot, state.points[member->second.goal].x,
+                        state.points[member->second.goal].y, 0.5f))
+                {
+                    auto& motion = *bot->GetMotionMaster();
+                    MotionMaster::MovementScope scope(motion, MovementOwner::BossMechanic);
+                    if (ai->CanMove() && motion.HoldBotPosition(MovementOwner::BossMechanic))
+                    {
+                        member->second.spline = bot->movespline->GetId();
+                        member->second.controlled = true;
+                    }
+                    return true;
+                }
+            }
+
             // Prepare the static grid before the next throw, spreading the
             // native navigation work over the ordinary encounter ticks.
             if (state.points.empty()) Begin(bot, state);
@@ -810,8 +839,8 @@ bool Tick(PlayerbotAI* ai) {
         Update(bot, boss, state, throwing);
         auto& motion = *bot->GetMotionMaster();
         MotionMaster::MovementScope scope(motion, MovementOwner::BossMechanic);
-        if (!ai->CanMove() || !motion.CanChangeMovement()) return true;
         Member& member = state.members[bot->GetObjectGuid()];
+        if (!ai->CanMove() || !motion.CanChangeMovement()) return member.controlled;
         auto const hold = [&]()
         {
             if (motion.HoldBotPosition(MovementOwner::BossMechanic))
@@ -832,7 +861,7 @@ bool Tick(PlayerbotAI* ai) {
         if (member.goal < state.points.size() && state.points[member.goal].safe)
         {
             Point const& point = state.points[member.goal];
-            if (std::hypot(bot->GetPositionX() - point.x, bot->GetPositionY() - point.y) <= 0.5f)
+            if (partypos::ReachedPoint2d(bot, point.x, point.y, 0.5f))
             { hold(); return true; }
             if (member.spline == bot->movespline->GetId() && !bot->movespline->Finalized()
                 && motion.OwnsBotMovement(MovementOwner::BossMechanic))
@@ -856,7 +885,7 @@ bool Tick(PlayerbotAI* ai) {
             size_t const index = pointgrid::Nearest(state.points, bot->GetPositionX(), bot->GetPositionY(), member.rejected);
             if (index == state.points.size()) break;
             Point const& point = state.points[index];
-            if (std::hypot(point.x - bot->GetPositionX(), point.y - bot->GetPositionY()) <= 0.5f)
+            if (partypos::ReachedPoint2d(bot, point.x, point.y, 0.5f))
             {
                 member.goal = index;
                 hold();
@@ -887,7 +916,6 @@ bool Tick(PlayerbotAI* ai) {
             }
             member.rejected.insert(index);
         }
-        hold();
         if (!member.blockedLogged)
         {
             member.blockedLogged = true;
@@ -895,7 +923,7 @@ bool Tick(PlayerbotAI* ai) {
             sLog.outError("[JANALAI-GRID] inst=%u bot=%u phase=blocked speed=%.3f remaining_ms=%u rejected=%u",
                 bot->GetInstanceId(), bot->GetGUIDLow(), speed, remaining, uint32(member.rejected.size()));
         }
-        return true;
+        return member.controlled;
     }
 
 } // ai::janalai::bombgrid

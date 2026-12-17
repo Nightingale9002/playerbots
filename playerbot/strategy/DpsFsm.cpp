@@ -23028,6 +23028,8 @@ namespace ai
         static std::mutex mutex;
         static std::map<std::tuple<uint32,uint32,uint32,uint32>,ObjectGuid> focuses;
         Unit* pick=nullptr;
+        ObjectGuid pendingHatcher;
+        float pendingHatcherDistance = std::numeric_limits<float>::max();
         uint32 priorityAdd=0;
         bool inRangeOnly=false;
         bool const rescoreAdds = encountertactics::UsesDirectRangeRecovery(bot, boss);
@@ -23114,7 +23116,15 @@ namespace ai
                         || PossibleAttackTargetsValue::IsImmuneToDamage(add,bot)
                         || (priorityAdd && add->GetEntry()!=priorityAdd)
                         || !PossibleAttackTargetsValue::AllowsTarget(add, bot)) return;
-                    if (dragonhawks && !reachable(add)) return;
+                    if (dragonhawks && !reachable(add))
+                    {
+                        if (janalai::IsHatcher(add) && range.distance < pendingHatcherDistance)
+                        {
+                            pendingHatcher = add->GetObjectGuid();
+                            pendingHatcherDistance = range.distance;
+                        }
+                        return;
+                    }
                     auto const candidate = rank(add, range.distance);
                     if (!pick || candidate < best)
                     {
@@ -23137,7 +23147,7 @@ namespace ai
                     Cell::VisitAllObjects(boss, searcher, radius, true);
                     for (Creature* add : nearby) consider(add);
                 }
-                focuses[key]=pick ? pick->GetObjectGuid() : ObjectGuid();
+                focuses[key] = pick ? pick->GetObjectGuid() : pendingHatcher;
             }
         }
         // Return to the boss when all eligible encounter adds are gone.
