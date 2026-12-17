@@ -55,7 +55,6 @@ namespace {
     }
     constexpr float WallX = 219.0f, WallY = 1382.0f, WallZ = 44.62169f;
     constexpr float RaidX = 232.0f, RaidY = 1339.0f, RaidZ = 47.8f;
-    constexpr float LateRaidX = 260.0f, LateRaidY = 1350.0f;
     constexpr float TempestHoldX = 246.36396f, TempestHoldY = 1374.46392f, TempestHoldZ = 49.32013f;
     constexpr float FourthStageX = 264.0f, FourthStageY = 1355.0f, FourthStageZ = 50.87458f;
     constexpr float TempestStageX = 273.0f, TempestStageY = 1351.0f, TempestStageZ = 49.405f;
@@ -120,11 +119,11 @@ namespace {
             && partypos::ReachedPoint2d(member, RaidX, RaidY, 3.0f);
     }
 
-    bool GauntletBacklinePoint(Player* bot, bool late, partypos::Slot& out)
+    bool GauntletBacklinePoint(Player* bot, partypos::Slot& out)
     {
-        out.x = late ? LateRaidX : RaidX;
-        out.y = late ? LateRaidY : RaidY;
-        out.z = late ? FourthStageZ : RaidZ;
+        out.x = RaidX;
+        out.y = RaidY;
+        out.z = RaidZ;
         if (!partypos::TerrainOK(bot->GetMap(), out.z, out.x, out.y, out.z, false)) return false;
         (void)GauntletSnapTargetToNavmesh(bot, out.x, out.y, out.z);
         return true;
@@ -317,7 +316,7 @@ GauntletRide GauntletRideOf(Player* bot) {
         {
             float const positionTolerance = tolerance;
             if (std::abs(bot->GetPositionX() - RaidX) > positionTolerance || std::abs(bot->GetPositionY() - RaidY) > positionTolerance
-                || !GauntletBacklinePoint(bot, false, destination)) return GauntletRide::Riding;
+                || !GauntletBacklinePoint(bot, destination)) return GauntletRide::Riding;
         }
         if (partypos::ReachedPoint2d(bot, destination.x, destination.y, tolerance))
             if (Player* lead = GauntletTank(bot); (bot == lead || CampRouteOpen(lead, progress))
@@ -430,7 +429,7 @@ bool GauntletRideSlot(Player* bot, partypos::Slot& out) {
             else
             {
                 if (!bot->isRealPlayer() && PlayerbotAI::IsHeal(bot) && !GauntletIsTank(bot))
-                    return GauntletBacklinePoint(bot, false, out);
+                    return GauntletBacklinePoint(bot, out);
                 out.x = CampX; out.y = CampY; out.z = CampZ;
             }
             fixedTarget = true;
@@ -476,7 +475,7 @@ uint32 ComputeGauntletStage(Player* bot) {
                 || partypos::ReachedPoint2d(final.fourth, FourthStageX, FourthStageY, 9.0f))
             && (final.tempest->isRealPlayer()
                 || partypos::ReachedPoint2d(final.tempest, TempestStageX, TempestStageY, 9.0f))
-            && GauntletRaidReady(bot, LateRaidX, LateRaidY, 49.4f, 10.0f, false)
+            && GauntletRaidReady(bot, lead->GetPositionX(), lead->GetPositionY(), lead->GetPositionZ(), 38.0f, false)
             && GauntletPatrolClear(bot, {{FourthStageX, FourthStageY, FourthStageZ}, {284.044f, 1372.32f, 49.405f}})
             && GauntletPatrolClear(bot, {{TempestStageX, TempestStageY, TempestStageZ}, {301.1223f, 1385.5999f, 57.75306f}}))
         { progress.finalReleased = true; return 6; }
@@ -529,8 +528,8 @@ bool GauntletBurstTarget(Player* bot, Unit* enemy) {
     }
 
 bool GauntletRunIn(Player* bot) {
-        if (!GauntletAdvanceReady(bot) || GauntletIsTank(bot)) return false;
-        // Keep non-tanks together at their assigned backline slot during staging and advance.
+        if (!GauntletAdvanceReady(bot) || GauntletStage(bot) > 4 || GauntletIsTank(bot)) return false;
+        // Keep non-tanks together at their assigned backline slot during camp.
         auto& progress = GauntletMemory(bot);
         if (progress.rideArrived.count(bot->GetGUIDLow())
             || partypos::ReachedPoint2d(bot, RaidX, RaidY, 9.0f))
@@ -744,7 +743,7 @@ bool GauntletAdvanceSlot(Player* bot, partypos::Slot& out) {
             { out.x = final.tempest->GetPositionX(); out.y = final.tempest->GetPositionY(); out.z = final.tempest->GetPositionZ(); phase = 9; }
             else { out.x = FourthStageX; out.y = FourthStageY; out.z = FourthStageZ; phase = 10; }
         }
-        // Wait for the bot backline at the later joint-pull staging point.
+        // Let the backline catch up through ordinary follow before the joint pull.
         if (bot == lead && stage == 5
             && !GauntletRaidReady(bot, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), 38.0f, false))
         { out.x = bot->GetPositionX(); out.y = bot->GetPositionY(); out.z = bot->GetPositionZ(); phase = 11; }
@@ -830,17 +829,17 @@ bool ProtectedGauntletAoe(Player* bot, Unit* enemy) {
     }
 
 bool GauntletRangedPosition(Player* bot) {
-        if (!GauntletAdvanceReady(bot)) return false;
+        if (!GauntletAdvanceReady(bot) || GauntletStage(bot) > 4) return false;
         uint8 const role = partypos::RoleOf(bot, bot);
         return role == partypos::ROLE_MID || role == partypos::ROLE_RANGED
             || role == partypos::ROLE_HEALER
-            || (GauntletStage(bot) <= 4 && bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot))
+            || (bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot))
             || GauntletRunIn(bot);
     }
 
 bool GauntletPositionActive(Player* bot) {
         if (GauntletRideOf(bot) == GauntletRide::Riding || GauntletTankAdvance(bot)) return true;
-        if (!GauntletAdvanceReady(bot)) return false;
+        if (!GauntletAdvanceReady(bot) || GauntletStage(bot) > 4) return false;
         if (!GauntletActive(bot)) return false;
         Player* tank = GauntletTank(bot);
         if (!tank) return false;
@@ -917,7 +916,7 @@ bool GauntletCasterSlot(Player* bot, Player* tank, partypos::Slot& out) {
         if (bot->GetPositionY() <= 1383.0f) progress.wallPassed.insert(bot->GetGUIDLow());
         if (!progress.wallPassed.count(bot->GetGUIDLow()))
         { out.x = 219.0f; out.y = 1382.0f; out.z = 44.62169f; }
-        else if (!GauntletBacklinePoint(bot, GauntletStage(bot) >= 5, out)) return false;
+        else if (!GauntletBacklinePoint(bot, out)) return false;
         pullback::FailureDetails failure;
         bool const allowed = GauntletRouteAllowed(bot, out, nullptr, &failure);
         static thread_local std::map<uint32, uint32> last;
@@ -1012,7 +1011,8 @@ bool GauntletSlot(Player* bot, partypos::Slot& out) {
             return true;
         }
         if (GauntletAdvanceSlot(bot, out)) return GauntletRouteAllowed(bot, out);
-        if (!GauntletAdvanceReady(bot)) return false;
+        // After the third pair, ordinary follow and combat positioning own the raid.
+        if (!GauntletAdvanceReady(bot) || GauntletStage(bot) > 4) return false;
         if (!GauntletActive(bot)) return false;
         Player* tank = GauntletTank(bot);
         if (!tank) return false;
