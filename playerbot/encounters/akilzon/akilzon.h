@@ -80,6 +80,7 @@ struct GauntletProgress
     uint32 GauntletStage(Player* bot);
     bool GauntletDamageHeld(Player* bot, Unit* enemy);
     bool GauntletAdvanceReady(Player* bot);
+    bool GauntletCampWindWalker(Player* bot, Unit* enemy);
     bool GauntletTankAdvance(Player* bot);
     bool GauntletBurstTarget(Player* bot, Unit* enemy);
     bool GauntletRunIn(Player* bot);

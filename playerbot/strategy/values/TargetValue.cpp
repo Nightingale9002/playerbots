@@ -4,6 +4,7 @@
 #include "playerbot/PartyControl.h"
 #include "playerbot/InterruptAllocation.h"
 #include "playerbot/TargetCastAdmission.h"
+#include "playerbot/encounters/akilzon/akilzon.h"
 #include "playerbot/encounters/magtheridon/magtheridon.h"
 #include "TargetValue.h"
 
@@ -745,7 +746,7 @@ namespace ai { namespace interrupts {
         };
 
         struct Task { Unit* target; std::vector<Decision> choices; std::vector<uint32> cooldowns; bool darkMending = false; bool focus = false; };
-        std::vector<Task> healing, ordinary;
+        std::vector<Task> campWindWalkers, healing, ordinary;
         for (Unit* enemy : enemies)
         {
             bool const heal = PossibleAttackTargetsValue::IsHealerCaster(enemy);
@@ -788,9 +789,10 @@ namespace ai { namespace interrupts {
                     task.cooldowns[skill.actor] = skill.Duration();
                 }
             }
-            (heal ? healing : ordinary).push_back(task);
+            if (ai::akilzon::GauntletCampWindWalker(bot, enemy)) campWindWalkers.push_back(task);
+            else (heal ? healing : ordinary).push_back(task);
         }
-        auto allocate = [&](std::vector<Task> const& heals)
+        auto allocate = [&](std::vector<Task> const& windWalkers, std::vector<Task> const& heals)
         {
             std::vector<AllocationTask> tasks;
             auto append = [&](Task const& task)
@@ -805,15 +807,17 @@ namespace ai { namespace interrupts {
                 });
                 tasks.push_back(edges);
             };
+            for (auto const& task : windWalkers) append(task);
             for (auto const& task : heals) append(task);
             for (auto const& task : ordinary) append(task);
             return Allocate(tasks, actors.size());
         };
-        auto owners = allocate(healing);
+        auto owners = allocate(campWindWalkers, healing);
         auto coveredHeals = [&](std::vector<int> const& assignments)
         {
             size_t covered = 0;
-            for (size_t i = 0; i < healing.size(); ++i) if (assignments[i] >= 0) ++covered;
+            for (size_t i = 0; i < healing.size(); ++i)
+                if (assignments[campWindWalkers.size() + i] >= 0) ++covered;
             return covered;
         };
         size_t const normalHeals = coveredHeals(owners);
@@ -827,7 +831,7 @@ namespace ai { namespace interrupts {
                     task.choices[kept.actor] = {task.target, kept.info->Id, kept.name, true};
                     task.cooldowns[kept.actor] = kept.Duration();
                 }
-            auto retry = allocate(emergency);
+            auto retry = allocate(campWindWalkers, emergency);
             // Never spend the emergency merely to free a normal interrupt for
             // a lower-priority damage cast. It must cover an additional heal.
             if (coveredHeals(retry) > normalHeals)
@@ -876,10 +880,12 @@ namespace ai { namespace interrupts {
             int const actor = owners[task];
             return actor >= 0 && actors[actor] == bot ? data.choices[actor] : Decision{};
         };
+        for (size_t i = 0; i < campWindWalkers.size(); ++i)
+            if (Decision d = decision(i, campWindWalkers[i]); d.spell) return d;
         for (size_t i = 0; i < healing.size(); ++i)
-            if (Decision d = decision(i, healing[i]); d.spell) return d;
+            if (Decision d = decision(campWindWalkers.size() + i, healing[i]); d.spell) return d;
         for (size_t i = 0; i < ordinary.size(); ++i)
-            if (Decision d = decision(healing.size() + i, ordinary[i]); d.spell) return d;
+            if (Decision d = decision(campWindWalkers.size() + healing.size() + i, ordinary[i]); d.spell) return d;
         return {};
     }
 

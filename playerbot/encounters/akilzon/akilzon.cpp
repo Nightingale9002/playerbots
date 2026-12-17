@@ -512,6 +512,11 @@ bool GauntletAdvanceReady(Player* bot) {
         return GauntletStage(bot) != 0;
     }
 
+bool GauntletCampWindWalker(Player* bot, Unit* enemy) {
+        uint32 const stage = GauntletStage(bot);
+        return stage > 0 && stage <= 4 && enemy && enemy->GetEntry() == NPC_WIND_WALKER;
+    }
+
 bool GauntletTankAdvance(Player* bot) {
         return bot && GauntletIsTank(bot) && GauntletAdvanceReady(bot)
             && !GauntletSpawnDead(bot, GauntletTempest);
@@ -526,10 +531,7 @@ bool GauntletBurstTarget(Player* bot, Unit* enemy) {
 
 bool GauntletRunIn(Player* bot) {
         if (!GauntletAdvanceReady(bot) || GauntletIsTank(bot)) return false;
-        // The raid point is a pull-side staging position for ranged/healers.
-        // Melee must remain with the camp until an enemy actually pursues it,
-        // otherwise it can stand on the patrol-facing side and pull early.
-        if (!bot->GetPlayerbotAI() || bot->GetPlayerbotAI()->IsMelee(bot)) return false;
+        // Keep non-tanks together at their assigned backline slot during staging and advance.
         auto& progress = GauntletMemory(bot);
         if (progress.rideArrived.count(bot->GetGUIDLow())
             || partypos::ReachedPoint2d(bot, RaidX, RaidY, 9.0f))
@@ -832,7 +834,9 @@ bool GauntletRangedPosition(Player* bot) {
         if (!GauntletAdvanceReady(bot)) return false;
         uint8 const role = partypos::RoleOf(bot, bot);
         return role == partypos::ROLE_MID || role == partypos::ROLE_RANGED
-            || role == partypos::ROLE_HEALER || GauntletRunIn(bot);
+            || role == partypos::ROLE_HEALER
+            || (GauntletStage(bot) < 4 && bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot))
+            || GauntletRunIn(bot);
     }
 
 bool GauntletPositionActive(Player* bot) {
