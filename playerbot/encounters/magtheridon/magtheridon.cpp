@@ -112,7 +112,7 @@ namespace ai::magtheridon
         enum DpsBlock { BlockFocus = 0, BlockLead, BlockNoTank, BlockInside, BlockBossLocked,
             BlockCollapse, BlockNotStarted, BlockOther, BlockCount };
         constexpr float CenterX = -16.683f, CenterY = 2.34519f;
-        constexpr float TriangleRadius = 24.5f;
+        constexpr float TriangleRadius = 33.f;
         enum class CubeAction { None, Waiting, Busy };
 
         bool IsFocusGroupAdd(Raid const& raid, unsigned index)
@@ -931,7 +931,7 @@ namespace ai::magtheridon
 
         bool Settle(Player* bot, Raid& raid, Duty& duty, Point const& goal, Creature* face = nullptr)
         {
-            if ((Position(bot) - goal).squaredLength() <= 1.8f * 1.8f)
+            if (partypos::ReachedPoint2d(bot, goal.x, goal.y, 1.8f))
             {
                 Hold(bot);
                 return false;
@@ -1945,9 +1945,8 @@ namespace ai::magtheridon
             }
             if (target->GetVictim() != bot)
             {
-                // 本坦指派的 add 被别的坦/队友先手，或指派坦失效后被本坦接管：在嘲讽
-                // 距离内直接嘲讽，否则朝目标（目标内侧 12 码）走去；不再被动等待通用
-                // 循环（live-16 Puwhoqaa / live-19 2T 防骑都因本坦 add 被 1T 拉走而卡死）。
+                // 先接住指派目标，再回三角点。开场导魔者可能还没选中受害者，
+                // 也可能已跟着另一个坦克走出嘲讽距离。
                 auto tryTaunt = [&]() -> bool
                 {
                     if (!bot->IsWithinDistInMap(target, 28.f) || !bot->IsWithinLOSInMap(target)) return false;
@@ -1979,34 +1978,39 @@ namespace ai::magtheridon
                     duty->nextTaunt = now + 2000;
                     if (tryTaunt()) return true;
                 }
-                Point goal;
-                if (target == boss) goal = raid->corner;
-                else goal = Triangle(bot, unsigned(duty->tank));
-                if (SafeAt(bot, *raid, goal) && (!boss || KnockbackSafe(bot, *raid, boss, goal))
-                    && Settle(bot, *raid, *duty, goal, target)) return true;
+                if (target == boss)
+                {
+                    if (SafeAt(bot, *raid, raid->corner) && KnockbackSafe(bot, *raid, boss, raid->corner)
+                        && Settle(bot, *raid, *duty, raid->corner, boss)) return true;
+                    return false;
+                }
+                if (bot->CanReachWithMeleeAttack(target) && bot->IsWithinLOSInMap(target, true))
+                {
+                    Hold(bot);
+                    Select(ai, target, &*raid);
+                }
+                else
+                {
+                    Point const pickup = Position(target);
+                    if (SafeAt(bot, *raid, pickup) && (!boss || KnockbackSafe(bot, *raid, boss, pickup)))
+                        Move(bot, *raid, *duty, pickup, target);
+                }
                 return false;
             }
-            if (target != boss)
-            {
-                Point const ap = Position(target);
-                Point const tri = Triangle(bot, unsigned(duty->tank));
-                if ((ap - tri).squaredLength() <= 8.f * 8.f
-                    && ThrottleLog("addarrive:" + std::to_string(reinterpret_cast<std::uintptr_t>(target)), WorldTimer::tickTime(), 600000))
-                    sLog.outError("[MAG-ADD-PULL] tank=%d entry=%u addPos=%.1f,%.1f triangle=%.1f,%.1f dist=%.1f",
-                        duty->tank, target->GetEntry(), ap.x, ap.y, tri.x, tri.y, (ap - tri).length());
-            }
             Point const goal = target == boss ? raid->corner : Triangle(bot, unsigned(duty->tank));
-            if (SafeAt(bot, *raid, goal) && (!boss || KnockbackSafe(bot, *raid, boss, goal))
-                && Settle(bot, *raid, *duty, goal, target))
+            if (target != boss && partypos::ReachedPoint2d(bot, goal.x, goal.y, 1.8f))
             {
-                // Deliberately no bossCarry: pullback::HoldDps() uses that contract to
-                // freeze every non-heal DPS while a carried target is >5y from its carry
-                // center. For Magtheridon that both broke the opening when set on adds
-                // (live-24: 0-10s 6k) and froze all DPS while the tank walked the freed
-                // boss to the wall at ~112-125s (live-24/26: ~116-122s damage near zero).
-                // The boss still chases the tank normally; MayDamage already blocks boss
-                // damage until all channelers are dead.
+                for (ObjectGuid guid : raid->adds)
+                    if (Creature* add = AliveCreature(bot, guid); add && add->GetVictim() == bot
+                        && partypos::ReachedPoint2d(add, goal.x, goal.y, 8.f)
+                        && ThrottleLog("addarrive:" + std::to_string(reinterpret_cast<std::uintptr_t>(add)), now, 600000))
+                        sLog.outError("[MAG-ADD-PULL] tank=%d add=%u addPos=%.1f,%.1f triangle=%.1f,%.1f",
+                            duty->tank, add->GetGUIDLow(), add->GetPositionX(), add->GetPositionY(), goal.x, goal.y);
             }
+            // Let the targets follow naturally. A bossCarry hold would also
+            // stop the raid from attacking the other channeler groups.
+            if (SafeAt(bot, *raid, goal) && (!boss || KnockbackSafe(bot, *raid, boss, goal)))
+                Settle(bot, *raid, *duty, goal, target);
         }
         else if (raid->focusGroup >= 0 && duty->healTank)
         {
