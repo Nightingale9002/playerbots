@@ -27,11 +27,17 @@ namespace {
     constexpr float CampReadyRange = 10.0f;
     constexpr float RoadEntranceX = 225.0f, RoadEntranceY = 1502.0f, RoadEntranceZ = 26.86f;
     constexpr float TankHeadStart = 4.0f;
+    constexpr float WallX = 219.0f, WallY = 1382.0f, WallZ = 44.62169f;
+    constexpr float EntryWallX = 213.0f;
+    constexpr int RoadMergePoint = 1;
+    constexpr int WallCornerPoint = 2;
     struct GauntletRampPoint { float x, y, z; };
-    // The known native ramp from the wall corner into the camp. Giving the
-    // lead these successive points keeps the climb on the walkable strip;
-    // native-follow followers no longer cut the camp lip and stall behind it.
+    // Pass south of the entry wall before turning into the road, then keep
+    // to the existing walkable strip from the uphill corner into camp.
     constexpr GauntletRampPoint GauntletCampRamp[] = {
+        {200.0f, 1466.0f, 22.57699f},
+        {227.0f, 1466.0f, 25.91714f},
+        {WallX, WallY, WallZ},
         {219.76008606f, 1378.07287598f, 46.05f},
         {220.52017212f, 1374.14575195f, 46.93f},
         {221.28025818f, 1370.21862793f, 47.06f},
@@ -51,9 +57,11 @@ namespace {
     {
         if (!bot) return GauntletRampCount;
         auto const it = progress.rampNext.find(bot->GetGUIDLow());
-        return it == progress.rampNext.end() ? 0 : it->second;
+        if (it != progress.rampNext.end()) return it->second;
+        if (bot->GetPositionX() >= EntryWallX || bot->GetPositionY() <= WallY)
+            return WallCornerPoint;
+        return bot->GetPositionY() < GauntletCampRamp[0].y ? 0 : RoadMergePoint;
     }
-    constexpr float WallX = 219.0f, WallY = 1382.0f, WallZ = 44.62169f;
     constexpr float RaidX = 232.0f, RaidY = 1339.0f, RaidZ = 47.8f;
     constexpr float TempestHoldX = 246.36396f, TempestHoldY = 1374.46392f, TempestHoldZ = 49.32013f;
     constexpr float FourthStageX = 264.0f, FourthStageY = 1355.0f, FourthStageZ = 50.87458f;
@@ -377,62 +385,57 @@ bool GauntletRideSlot(Player* bot, partypos::Slot& out) {
             progress.rallyReleased = true;
         }
         out.x = lead->GetPositionX(); out.y = lead->GetPositionY() + 2.0f; out.z = lead->GetPositionZ();
-        bool fixedTarget = false;
-        if (bot == lead || CampRouteOpen(lead, progress))
+        bool const routeOpen = bot == lead || CampRouteOpen(lead, progress);
+        bool const humanLead = lead->isRealPlayer();
+        int const routeEnd = humanLead ? WallCornerPoint + 1 : GauntletRampCount;
+        int next = GauntletRampNext(bot, progress);
+        if (routeOpen || next < WallCornerPoint)
         {
             uint32 const guid = bot->GetGUIDLow();
-            if (GauntletReachedPoint(bot, WallX, WallY, WallZ))
+            if (next == WallCornerPoint && progress.wallPassed.count(guid)) ++next;
+            while (next < routeEnd && GauntletReachedPoint(bot, GauntletCampRamp[next].x,
+                GauntletCampRamp[next].y, GauntletCampRamp[next].z))
+                ++next;
+            progress.rampNext[guid] = next;
+            if (next > WallCornerPoint)
                 progress.wallPassed.insert(guid);
-            bool const corner = !progress.wallPassed.count(guid);
-            // Dropping, teleporting or walking below the ramp must not count
-            // as progress through the route. Each bot advances only after
-            // physically reaching its current point in the fixed sequence.
-            if (corner) progress.rampNext[guid] = 0;
-            bool const following = bot != lead && !lead->isRealPlayer()
-                && !progress.rideArrived.count(lead->GetGUIDLow());
-            // Before the wall keep the trailing position computed above.
-            if (following && corner && lead->GetPositionY() > WallY + 0.5f)
-                return partypos::TerrainOK(bot->GetMap(), out.z, out.x, out.y, out.z, false);
-            if (corner)
+        }
+
+        int target = next;
+        if (bot != lead)
+        {
+            int const leaderNext = GauntletRampNext(lead, progress);
+            // Followers on the road must wait on this side while the lead
+            // finishes rounding the other end of the wall.
+            if (next >= WallCornerPoint && leaderNext < WallCornerPoint)
             {
-                out.x = WallX; out.y = WallY; out.z = WallZ;
+                out.x = bot->GetPositionX(); out.y = bot->GetPositionY(); out.z = bot->GetPositionZ();
+                return true;
             }
-            else if (!lead->isRealPlayer())
+            if (routeOpen && !humanLead && !progress.rideArrived.count(lead->GetGUIDLow()))
             {
-                int& next = progress.rampNext[guid];
-                while (next < GauntletRampCount
-                    && GauntletReachedPoint(bot, GauntletCampRamp[next].x,
-                        GauntletCampRamp[next].y, GauntletCampRamp[next].z))
-                    ++next;
-                int target = next;
-                if (following)
-                {
-                    int const leaderNext = GauntletRampNext(lead, progress);
-                    if (next >= leaderNext)
-                        target = std::min(next - 1, leaderNext - 1);
-                }
-                if (target < 0)
-                {
-                    out.x = WallX; out.y = WallY; out.z = WallZ;
-                }
-                else if (target < GauntletRampCount)
-                {
-                    out.x = GauntletCampRamp[target].x;
-                    out.y = GauntletCampRamp[target].y;
-                    out.z = GauntletCampRamp[target].z;
-                }
-                else
-                {
-                    out.x = CampX; out.y = CampY; out.z = TankCampZ;
-                }
+                if (next == WallCornerPoint && lead->GetPositionY() > WallY + 0.5f)
+                    return partypos::TerrainOK(bot->GetMap(), out.z, out.x, out.y, out.z, false);
+                if (next > WallCornerPoint && next >= leaderNext)
+                    target = std::max(WallCornerPoint, leaderNext - 1);
+            }
+        }
+
+        bool const fixedTarget = routeOpen || next < WallCornerPoint;
+        if (fixedTarget)
+        {
+            if (target < routeEnd)
+            {
+                out.x = GauntletCampRamp[target].x;
+                out.y = GauntletCampRamp[target].y;
+                out.z = GauntletCampRamp[target].z;
             }
             else
             {
-                if (!bot->isRealPlayer() && PlayerbotAI::IsHeal(bot) && !GauntletIsTank(bot))
+                if (humanLead && !bot->isRealPlayer() && PlayerbotAI::IsHeal(bot) && !GauntletIsTank(bot))
                     return GauntletBacklinePoint(bot, out);
-                out.x = CampX; out.y = CampY; out.z = CampZ;
+                out.x = CampX; out.y = CampY; out.z = humanLead ? CampZ : TankCampZ;
             }
-            fixedTarget = true;
         }
         if (!partypos::TerrainOK(bot->GetMap(), out.z, out.x, out.y, out.z, false)) return false;
         if (fixedTarget)
