@@ -241,6 +241,24 @@ namespace ai { namespace targetadmission {
             default: return false;
         }
     }
+    inline bool IsEmergencyStun(SpellEntry const* spell)
+    {
+        return spell && sSpellMgr.GetFirstSpellInChain(spell->Id) == 853; // Hammer of Justice
+    }
+
+    inline bool AllowsEmergencyControl(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target)
+    {
+        return caster == bot && (IsEmergencyFear(spell) || IsEmergencyStun(spell))
+            && partycontrol::PartyAttackVictim(bot, target)
+            && !target->HasBreakableByDamageCrowdControlAura();
+    }
+
+    inline bool AllowsElementalRescue(Player* bot, Unit* caster, Unit* target)
+    {
+        return partycontrol::IsEarthElemental(bot, caster) && partycontrol::PartyAttackVictim(bot, target)
+            && !PossibleAttackTargetsValue::ProtectStar(target, bot)
+            && !PossibleAttackTargetsValue::ProtectBreakableCC(target, bot);
+    }
     inline bool AllowsLongControl(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target,
         bool direct, bool assigned)
     {
@@ -480,7 +498,10 @@ namespace ai { namespace targetadmission {
             && AttackAction::WaitingForTankThreat(bot->GetPlayerbotAI(), bot, target, spell)) return false;
         // Admitted control is not a damage filler. It must still pass every
         // target, encounter, ignore and protected-control gate above.
-        if (star || assignedControl || emergencyFear || (longControl && !damage) || (interrupt
+        if (star || assignedControl || emergencyFear || (IsEmergencyStun(spell)
+            && AllowsEmergencyControl(bot, caster, spell, target))
+            || (spell->Id == partycontrol::AngeredEarth && AllowsElementalRescue(bot, caster, target))
+            || (longControl && !damage) || (interrupt
             && bot->GetPlayerbotAI()->IsInterruptableSpellCasting(target, spell->Id, mask))) return true;
         // The cast entry admitted the full footprint using its 50% budget.
         // Ordinary collateral may OT; elites passed the strict gate above.

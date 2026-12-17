@@ -9,6 +9,28 @@
 #include <tuple>
 
 namespace ai { namespace partycontrol {
+    constexpr uint32 GreaterEarthElemental = 15352;
+    constexpr uint32 AngeredEarth = 36213;
+
+    inline Unit* PartyAttackVictim(Player* bot, Unit* enemy)
+    {
+        if (!bot || !enemy || !enemy->IsAlive() || !enemy->IsInWorld() || !enemy->IsInMap(bot)
+            || !enemy->IsInCombat() || !bot->CanAttack(enemy) || enemy->GetCombatManager().IsInEvadeMode())
+            return nullptr;
+        Unit* victim = enemy->GetVictim();
+        if (!victim || !victim->IsAlive() || !victim->IsInWorld() || !victim->IsInMap(bot)) return nullptr;
+        Player const* owner = victim->GetControllingPlayer();
+        if (owner && !owner->IsBeingTeleported()
+            && (owner == bot || (bot->GetGroup() && bot->GetGroup() == owner->GetGroup()))) return victim;
+        return nullptr;
+    }
+
+    inline bool IsEarthElemental(Player* bot, Unit* caster)
+    {
+        return bot && bot->getClass() == CLASS_SHAMAN && caster && caster->GetEntry() == GreaterEarthElemental
+            && caster->GetControllingPlayer() == bot;
+    }
+
     enum Kind : uint32 { None = 0, StopsCast = 1, Root = 2 };
 
     inline uint32 Effects(SpellEntry const* spell, uint8 mask = EFFECT_MASK_ALL)

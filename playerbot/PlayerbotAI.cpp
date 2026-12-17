@@ -220,7 +220,11 @@ PlayerbotAI::PlayerbotAI(Player* bot) :
             if (caster && caster->GetMapId() == ai::magtheridon::MapId)
             {
                 Player* bot = ai::targetadmission::Controller(caster);
-                if (!ai::magtheridon::AllowsSpell(bot, caster, target, spell, mask)) return false;
+                bool const rescue = ai::magtheridon::IgnoresFlee(target)
+                    && (ai::targetadmission::AllowsEmergencyControl(bot, caster, spell, target)
+                        || (spell && spell->Id == ai::partycontrol::AngeredEarth
+                            && ai::targetadmission::AllowsElementalRescue(bot, caster, target)));
+                if (!rescue && !ai::magtheridon::AllowsSpell(bot, caster, target, spell, mask)) return false;
                 if (ai::magtheridon::AssignedBanish(bot, caster, target, spell))
                     return ai::targetadmission::AllowsUtility(bot, spell, target, mask);
             }
@@ -231,8 +235,10 @@ PlayerbotAI::PlayerbotAI(Player* bot) :
             ai::gruul::NativeSpellLaunched(caster,spell,target);
         };
         Unit::BotAttackGateProvider() = [](Unit* caster, Unit* target) {
+            Player* bot = ai::targetadmission::Controller(caster);
             if (ai::magtheridon::Handles(target)
-                && !ai::magtheridon::AllowsAttack(ai::targetadmission::Controller(caster), target))
+                && !(ai::magtheridon::IgnoresFlee(target) && ai::targetadmission::AllowsElementalRescue(bot, caster, target))
+                && !ai::magtheridon::AllowsAttack(bot, target))
                 return Unit::BotAttackResult::Block;
             bool preserveTarget;
             if (ai::targetadmission::AllowsAttack(caster, target, &preserveTarget))

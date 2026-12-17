@@ -599,7 +599,7 @@ namespace
         uint32 shTremorHoldUntil = 0;
         uint32 shTremorAuditAt = 0;
         bool shSpellFoe = false;
-        bool shEarthRescue = false;
+        ObjectGuid shEarthRescue;
         bool shFireBurst = false;
         bool openingHoldThisTick = false;
         bool tankMovingInstants = false;
@@ -5951,7 +5951,8 @@ namespace ai
             m->shFearCaster.Clear(); m->shTremorCaster.Clear();
             m->shFearSpell = m->shFearEnds = m->shTremorSpell = m->shTremorEnds = m->shTremorHoldUntil = 0;
             m->shTremorAuditAt = 0;
-            m->shEarthRescue = m->shFireBurst = false;
+            m->shEarthRescue.Clear();
+            m->shFireBurst = false;
             m->twistPhase = 0;
             m->twistNextAt = 0;
             m->lastShLog = 0;
@@ -11283,7 +11284,8 @@ namespace ai
         m->shFearFoe = m->shFearCasting = m->shFearApplied = m->shSpellFoe = false;
         m->shFearCaster.Clear();
         m->shFearSpell = m->shFearEnds = 0;
-        m->shEarthRescue = m->shFireBurst = false;
+        m->shEarthRescue.Clear();
+        m->shFireBurst = false;
         if (!bot->IsInCombat() && !s.target) return;
         struct FearData
         {
@@ -11327,6 +11329,7 @@ namespace ai
             }
         int firePack = 0;
         Unit* fireTarget = nullptr;
+        float earthRescueHp = 100.0f;
         for (Unit* foe : foes)
         {
             if (!foe || !foe->IsAlive() || (!PossibleAttackTargetsValue::IsEngagedAttacker(foe, bot)
@@ -11373,12 +11376,15 @@ namespace ai
                     }
                 }
             }
-            Unit* victim = foe->GetVictim();
-            Player* member = victim && victim->GetTypeId() == TYPEID_PLAYER ? static_cast<Player*>(victim) : nullptr;
-            bool const inParty = member && (member == bot || (bot->GetGroup()
-                && bot->GetGroup()->SameSubGroup(bot, member)));
-            if (inParty && !PlayerbotAI::IsTank(member) && member->GetHealthPercent() <= 50.0f
-                && !partypos::IsBossLike(foe)) m->shEarthRescue = true;
+            Unit* victim = partycontrol::PartyAttackVictim(bot, foe);
+            if (!victim || !victim->IsPlayer() || PlayerbotAI::IsTank(static_cast<Player*>(victim))
+                || victim->GetHealthPercent() > 50.0f || victim->GetHealthPercent() >= earthRescueHp
+                || partypos::IsBossLike(foe) || !bot->IsWithinDistInMap(foe, 15.0f)
+                || !bot->IsWithinLOSInMap(foe, true) || foe->hasUnitState(UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL)
+                || PossibleAttackTargetsValue::ProtectStar(foe, bot)
+                || PossibleAttackTargetsValue::ProtectBreakableCC(foe, bot)) continue;
+            m->shEarthRescue = foe->GetObjectGuid();
+            earthRescueHp = victim->GetHealthPercent();
         }
         if (fireTarget && bot->IsInCombat())
         {
@@ -11619,12 +11625,8 @@ namespace ai
             return "earth elemental totem";
         if (!c.preparing && s.bot->IsInCombat())
         {
-            if (slot == TOTEM_SLOT_EARTH)
-            {
-                if (ShElementalTotemActive(ai, m, s, slot, "earth elemental totem")
-                    || (m->shEarthRescue && Ready(s.bot, SpellId(ai, s.bot, m, "earth elemental totem", false))))
-                    return "earth elemental totem";
-            }
+            if (slot == TOTEM_SLOT_EARTH && ShElementalTotemActive(ai, m, s, slot, "earth elemental totem"))
+                return "earth elemental totem";
             if (slot == TOTEM_SLOT_FIRE
                 && (ShElementalTotemActive(ai, m, s, slot, "fire elemental totem")
                     || (m->shFireBurst && Ready(s.bot, SpellId(ai, s.bot, m, "fire elemental totem", false)))))
@@ -11778,6 +11780,33 @@ namespace ai
         ++m->shTotemCasts;
         if (slot == TOTEM_SLOT_FIRE && strcmp(name, "fire nova totem") == 0)
             m->shAoeNova = true;                // AOE 起手只放一次
+        return true;
+    }
+
+    static bool ShTickEarthRescue(PlayerbotAI* ai, BotMem* m, Snapshot& s, uint32 now)
+    {
+        ShUpdateTotemThreat(ai, m, s, now);
+        if (!m->shEarthRescue || m->shFearCasting || m->shFearApplied) return false;
+        Unit* enemy = s.bot->GetMap()->GetUnit(m->shEarthRescue);
+        if (!partycontrol::PartyAttackVictim(s.bot, enemy) || enemy->hasUnitState(UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL))
+            return false;
+        Pet* guardian = s.bot->FindGuardianWithEntry(partycontrol::GreaterEarthElemental);
+        if (!guardian)
+            if (Totem* totem = s.bot->GetTotem(TOTEM_SLOT_EARTH))
+                guardian = totem->FindGuardianWithEntry(partycontrol::GreaterEarthElemental);
+
+        if (guardian && guardian->IsAlive() && guardian->AI())
+        {
+            if (guardian->GetVictim() != enemy && targetadmission::AllowsElementalRescue(s.bot, guardian, enemy))
+                guardian->AI()->AttackStart(enemy);
+            return false;
+        }
+        char const* name = "earth elemental totem";
+        uint32 const id = SpellId(ai, s.bot, m, name, false);
+        if (!Ready(s.bot, id) || !ShTotemNeed(ai, m, s, TOTEM_SLOT_EARTH, id, now)
+            || !ShCastTotem(ai, m, s, TOTEM_SLOT_EARTH, name, now)) return false;
+        sLog.outError("[DPSFSM-EMERGENCY] bot=%s action=%s spell=%u target=%u",
+            s.bot->GetName(), name, id, enemy->GetGUIDLow());
         return true;
     }
 
@@ -22014,6 +22043,14 @@ namespace ai
                     }
                 }
         }
+        if (bot->IsInCombat() && bot->getClass() == CLASS_SHAMAN && !ai->SkillIssuedThisTick())
+        {
+            Snapshot support;
+            support.bot = bot;
+            support.target = bot->GetVictim();
+            uint32 const now = WorldTimer::getMSTime();
+            if (ShTickEarthRescue(ai, m, support, now ? now : 1)) return true;
+        }
         EmergencyInput in;
         switch (bot->getClass())
         {
@@ -22023,6 +22060,7 @@ namespace ai
             case CLASS_WARLOCK: in.role = EmergencyClass::Warlock; break;
             case CLASS_HUNTER: in.role = EmergencyClass::Hunter; break;
             case CLASS_ROGUE: in.role = EmergencyClass::Rogue; break;
+            case CLASS_PALADIN: in.role = EmergencyClass::Paladin; break;
             default: return false;
         }
         if (in.role == EmergencyClass::Warlock && !bot->IsInCombat())
@@ -22052,8 +22090,10 @@ namespace ai
         Unit* blindTarget = nullptr;
         Unit* disarmTarget = nullptr;
         Unit* coilTarget = nullptr;
+        Unit* stunTarget = nullptr;
         Unit* fearTarget = nullptr;
         uint32 const disarm = in.role == EmergencyClass::Warrior ? SpellId(ai, bot, m, "disarm", false) : 0;
+        uint32 const stun = in.role == EmergencyClass::Paladin ? SpellId(ai, bot, m, "hammer of justice", false) : 0;
         char const* const fearName = in.role == EmergencyClass::Warrior ? "intimidating shout"
             : in.role == EmergencyClass::Priest ? "psychic scream" : "howl of terror";
         uint32 const fear = (in.role == EmergencyClass::Warrior || in.role == EmergencyClass::Priest
@@ -22074,6 +22114,11 @@ namespace ai
             bool const partyVictim = EmergencyPartyMember(bot, enemy->GetVictim());
             bool const partyDanger = partyVictim && EmergencyMeleePursuit(bot, enemy)
                 && enemy->GetVictim()->GetHealthPercent() < sPlayerbotAIConfig.lowHealth;
+            if (stun && partyDanger
+                && (!stunTarget || enemy->GetVictim()->GetHealthPercent() < stunTarget->GetVictim()->GetHealthPercent())
+                && !enemy->HasBreakableByDamageCrowdControlAura() && !enemy->HasAuraType(SPELL_AURA_MOD_STUN)
+                && EmergencyControlAffects(bot, enemy, sServerFacade.LookupSpellInfo(stun), SPELL_AURA_MOD_STUN)
+                && EmergencySpellReady(ai, bot, stun, enemy, instantOnly)) stunTarget = enemy;
             bool fearInterrupt = fear && ai->IsInterruptableSpellCasting(enemy, fearName);
             if (fearInterrupt)
             {
@@ -22102,6 +22147,7 @@ namespace ai
                 bool const interrupt = ai->IsInterruptableSpellCasting(enemy, "death coil");
                 uint32 const id = SpellId(ai, bot, m, "death coil", false);
                 if ((partyDanger || (in.lowHealth && enemy->GetVictim() == bot) || interrupt)
+                    && EmergencyControlAffects(bot, enemy, sServerFacade.LookupSpellInfo(id), SPELL_AURA_MOD_FEAR)
                     && EmergencySpellReady(ai, bot, id, enemy, instantOnly))
                 {
                     if (!coilTarget || interrupt) coilTarget = enemy;
@@ -22143,6 +22189,7 @@ namespace ai
         in.blindSafe = blindTarget != nullptr;
         in.disarmTarget = disarmTarget != nullptr;
         in.coilTarget = coilTarget != nullptr;
+        in.stunRescue = stunTarget != nullptr;
         in.fearSafe = fearTarget && fear
             && ((in.lowHealth && in.meleePressure) || in.partyMeleeDanger || in.fearInterrupt)
             && EmergencyFearSafe(ai, bot, sServerFacade.LookupSpellInfo(fear), fearName);
@@ -22177,10 +22224,12 @@ namespace ai
             switch (skill)
             {
                 case EmergencySkill::Evasion: name = "evasion"; break;
-                case EmergencySkill::Disarm: name = "disarm"; break;                case EmergencySkill::IntimidatingShout: name = "intimidating shout"; break;
+                case EmergencySkill::Disarm: name = "disarm"; break;
+                case EmergencySkill::IntimidatingShout: name = "intimidating shout"; break;
                 case EmergencySkill::DesperatePrayer: name = "desperate prayer"; break;
                 case EmergencySkill::PsychicScream: name = "psychic scream"; break;
                 case EmergencySkill::DeathCoil: name = "death coil"; break;
+                case EmergencySkill::HammerOfJustice: name = "hammer of justice"; break;
                 case EmergencySkill::HowlOfTerror: name = "howl of terror"; break;
                 case EmergencySkill::Vanish: name = "vanish"; break;
                 case EmergencySkill::Fade: name = "fade"; break;
@@ -22199,6 +22248,7 @@ namespace ai
             Unit* target = bot;
             if (skill == EmergencySkill::Blind) target = blindTarget;
             if (skill == EmergencySkill::DeathCoil) target = coilTarget;
+            if (skill == EmergencySkill::HammerOfJustice) target = stunTarget;
             if (skill == EmergencySkill::IntimidatingShout) target = fearTarget;
             if (skill == EmergencySkill::Disarm)
             {

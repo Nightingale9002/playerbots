@@ -4,13 +4,13 @@
 
 namespace ai { namespace dpsfsm { namespace policy
 {
-    enum class EmergencyClass { Other, Mage, Warrior, Priest, Warlock, Hunter, Rogue };
+    enum class EmergencyClass { Other, Mage, Warrior, Priest, Warlock, Hunter, Rogue, Paladin };
     // [2026-12-11 站长口径] 法师：冰箱（保命）+ 隐身（消仇恨）；盗贼只用消失；
     //   佯攻（Feint）与德鲁伊畏缩（Cower）不适用，故不再保留 Feint；
     //   冰环不消仇恨，已从紧急规划里取消（只作为普通技能留在法师循环里）。
     enum class EmergencySkill { Disarm, IntimidatingShout, DesperatePrayer,
         PsychicScream, DeathCoil, HowlOfTerror, Evasion, Vanish, Blind, Fade, Soulshatter, FeignDeath,
-        IceBlock, Invisibility, ColdSnap, Readiness, Preparation };
+        IceBlock, Invisibility, ColdSnap, Readiness, Preparation, HammerOfJustice };
 
     struct EmergencyInput
     {
@@ -37,6 +37,7 @@ namespace ai { namespace dpsfsm { namespace policy
         bool fearInterrupt = false;
         bool coilInterrupt = false;
         bool coilRescue = false;
+        bool stunRescue = false;
     };
 
     struct EmergencyPlan
@@ -85,6 +86,9 @@ namespace ai { namespace dpsfsm { namespace policy
             case EmergencyClass::Hunter:
                 if (in.threatHigh) plan.Add(EmergencySkill::FeignDeath);
                 if (in.plannedReadiness) plan.Add(EmergencySkill::Readiness);
+                break;
+            case EmergencyClass::Paladin:
+                if (in.stunRescue) plan.Add(EmergencySkill::HammerOfJustice);
                 break;
             case EmergencyClass::Rogue:
             {
