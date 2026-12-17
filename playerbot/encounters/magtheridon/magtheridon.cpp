@@ -85,10 +85,11 @@ namespace ai::magtheridon
             bool ringBuilt = false;
             std::array<Cube, 5> cubes;
             std::array<uint32, 3> tanks{};
+            std::array<uint32, 4> bossHealers{};
             std::vector<Duty> duties;
             std::vector<hazard::Hazard> hazards;
             GuidVector abyssals, quakeTriggers;
-            Point bossSeat, bossPickup, bossHealer;
+            Point bossSeat, bossPickup;
             float knockbackRange = 0.f;
             bool started = false, nova = false, window = false, caged = false;
             bool released = false, ended = false, doorWarning = false;
@@ -299,8 +300,6 @@ namespace ai::magtheridon
             Point const captive = Position(boss);
             Point const towardSeat = Point(raid.bossSeat.x - captive.x, raid.bossSeat.y - captive.y, 0.f).direction();
             raid.bossPickup = Ground(scope, captive + 5.f * towardSeat);
-            Point const midpoint = (raid.bossPickup + raid.bossSeat) * 0.5f;
-            raid.bossHealer = Ground(scope, midpoint + 11.f * Point(towardSeat.y, -towardSeat.x, 0.f));
 
             GuidVector guids;
             instance->GetCreatureGuidVectorFromStorage(NPC_CHANNELER, guids, true);
@@ -536,6 +535,67 @@ namespace ai::magtheridon
             return duty && (duty->tank < 0 || !raid.tankHasAdds[unsigned(duty->tank)]) ? player : nullptr;
         }
 
+        bool PrepareBoss(Raid const& raid, uint32 releaseRemaining);
+
+        int BossHealSlot(Raid const& raid, uint32 guid)
+        {
+            auto const found = std::find(raid.bossHealers.begin(), raid.bossHealers.end(), guid);
+            return !guid || found == raid.bossHealers.end() ? -1 : int(found - raid.bossHealers.begin());
+        }
+
+        void RefreshBossHealers(Player* scope, Raid& raid, uint32 releaseRemaining)
+        {
+            bool const prepare = raid.released || PrepareBoss(raid, releaseRemaining);
+            std::array<uint32, 4> next{};
+            std::vector<Duty const*> unassigned;
+            auto add = [&](Duty const& healer)
+            {
+                if (healer.cube >= 0 && healer.cube < 2)
+                {
+                    unsigned slot = unsigned(healer.cube);
+                    if (next[slot]) slot += 2;
+                    next[slot] = healer.guid;
+                    return;
+                }
+                auto const slot = std::find(next.begin(), next.end(), 0u);
+                if (slot != next.end()) *slot = healer.guid;
+            };
+            if (Member(scope, raid.tanks[0]))
+            {
+                GameObject const* door = scope->GetMap()->GetGameObject(raid.door);
+                for (Duty const& duty : raid.duties)
+                {
+                    if (!duty.healer) continue;
+                    Player* healer = Member(scope, duty.guid);
+                    if (!healer || !Inside(healer, door)) continue;
+                    if (!duty.healTank)
+                    {
+                        unassigned.push_back(&duty);
+                        continue;
+                    }
+                    auto const tank = std::find(raid.tanks.begin(), raid.tanks.end(), duty.healTank);
+                    if (tank != raid.tanks.end()
+                        && (tank == raid.tanks.begin() ? prepare : !raid.tankHasAdds[tank - raid.tanks.begin()]))
+                        add(duty);
+                }
+                // Released tank healers take priority. Use raid healers to
+                // reach three, keeping one on the raid before adding a fourth.
+                if (prepare)
+                    for (unsigned i = 0; i < unassigned.size(); ++i)
+                    {
+                        auto const open = std::count(next.begin(), next.end(), 0u);
+                        if (!open || (open == 1 && i + 1 == unassigned.size())) break;
+                        add(*unassigned[i]);
+                    }
+            }
+            if (next != raid.bossHealers)
+            {
+                raid.bossHealers = next;
+                sLog.outError("[MAG-BOSS-HEALERS] released=%u tank=%u slots=%u,%u,%u,%u",
+                    uint32(raid.released), raid.tanks[0], next[0], next[1], next[2], next[3]);
+            }
+        }
+
         void Refresh(Player* scope, Raid& raid)
         {
             if (raid.ended || raid.boss.IsEmpty()) return;
@@ -604,6 +664,7 @@ namespace ai::magtheridon
                 }
 
             auto* instance = Instance(scope);
+            RefreshBossHealers(scope, raid, instance->GetData(DATA_CAGE_BREAK_REMAINING));
             ReadHazards(scope, *instance, raid);
             raid.abyssals.clear();
             instance->GetCreatureGuidVectorFromStorage(NPC_BURNING_ABYSSAL, raid.abyssals, true);
@@ -727,7 +788,10 @@ namespace ai::magtheridon
                     assign(0);
                     continue;
                 }
-                unsigned const preferred = raid.round % 2;
+                unsigned preferred = raid.round % 2;
+                if (BossHealSlot(raid, cube.users[preferred]) >= 0
+                    && BossHealSlot(raid, cube.users[1 - preferred]) < 0)
+                    preferred = 1 - preferred;
                 uint32 pick = 0;
                 for (uint32 candidate : {cube.users[preferred], cube.users[1 - preferred]})
                     if (candidate && std::find(picked.begin(), picked.end(), candidate) == picked.end()
@@ -752,6 +816,7 @@ namespace ai::magtheridon
                         float distance = (Position(candidate) - cube.station).squaredLength();
                         if (d.cube >= 0) distance += 10000.f;
                         if (d.tank >= 0) distance += 2500.f;
+                        if (BossHealSlot(raid, d.guid) >= 0) distance += 10000.f;
                         if (!pick || distance < best)
                         {
                             pick = d.guid;
@@ -1608,34 +1673,55 @@ namespace ai::magtheridon
 
         bool PositionBackline(Player* bot, Raid& raid, Duty& duty, Creature* boss)
         {
-            Point const& cube = raid.cubes[unsigned(duty.backlineSide)].station;
-            Point const bossPosition = Position(boss);
-            float const facing = boss->GetOrientation();
+            int const healerSlot = BossHealSlot(raid, duty.guid);
+            bool const bossHealer = healerSlot >= 0;
+            unsigned const side = bossHealer ? unsigned(healerSlot) % 2 : unsigned(duty.backlineSide);
+            Point const& cube = raid.cubes[side].station;
+            Point const bossPosition = boss ? Position(boss) : raid.bossPickup;
+            float const facing = boss ? boss->GetOrientation() : 0.f;
             float const fx = std::cos(facing);
             float const fy = std::sin(facing);
-            Player* patient = duty.healTank ? AssignedPatient(bot) : nullptr;
-            Point const* best = nullptr;
-            float bestDistance = std::numeric_limits<float>::max();
-            for (unsigned i = 0; i < raid.ringCount; ++i)
+            Player* patient = duty.healer ? AssignedPatient(bot) : nullptr;
+            float const outward = cube.y > CenterY ? 1.f : -1.f;
+            std::array<Point, 2> const posts{
+                cube + Point(-6.f, 4.f * outward, 0.f), cube + Point(-4.f, 5.f * outward, 0.f)
+            };
+            Point const& preferred = bossHealer ? posts[unsigned(healerSlot) / 2] : duty.station;
+            float const healRange = bossHealer ? std::min(35.f, dpsfsm::HealingTargetRange(bot)) : 35.f;
+            auto covers = [&](Point const& from, Point const& to)
             {
-                Point const& p = raid.ring[i];
+                return std::hypot(from.x - to.x, from.y - to.y) <= healRange
+                    && bot->GetMap()->IsInLineOfSight(from.x, from.y, from.z + bot->GetCollisionHeight(),
+                        to.x, to.y, to.z + (patient ? patient->GetCollisionHeight() : bot->GetCollisionHeight()), true);
+            };
+            Point best;
+            float bestDistance = std::numeric_limits<float>::max();
+            auto consider = [&](Point const& p)
+            {
                 if (!NearBacklineCube(p, cube)
                     || std::hypot(p.x - raid.bossSeat.x, p.y - raid.bossSeat.y) > 36.f)
-                    continue;
+                    return;
                 float const dx = p.x - bossPosition.x, dy = p.y - bossPosition.y;
                 float const distance = std::hypot(dx, dy);
-                if (distance < 4.f || (distance < 12.f && dx * fx + dy * fy > 0.f))
-                    continue;
-                if (patient && std::hypot(p.x - patient->GetPositionX(), p.y - patient->GetPositionY()) > 35.f)
-                    continue;
-                float const score = (p - duty.station).squaredLength();
+                if (boss && (distance < 4.f || (distance < 12.f && dx * fx + dy * fy > 0.f)))
+                    return;
+                if (bossHealer && (!covers(p, raid.bossPickup) || !covers(p, raid.bossSeat)))
+                    return;
+                if (boss && patient && std::hypot(p.x - patient->GetPositionX(), p.y - patient->GetPositionY()) > healRange)
+                    return;
+                float const score = (p - preferred).squaredLength();
                 if (score < bestDistance && SafeAt(bot, raid, p) && KnockbackSafe(bot, raid, boss, p))
                 {
                     bestDistance = score;
-                    best = &p;
+                    best = p;
                 }
-            }
-            if (best) return Settle(bot, raid, duty, *best);
+            };
+            if (bossHealer)
+                for (Point post : posts)
+                    if (partypos::TerrainOK(bot->GetMap(), post.z, post.x, post.y, post.z)) consider(post);
+            for (unsigned i = 0; i < raid.ringCount; ++i)
+                consider(raid.ring[i]);
+            if (bestDistance != std::numeric_limits<float>::max()) return Settle(bot, raid, duty, best);
             if (duty.spline == bot->movespline->GetId())
                 bot->GetMotionMaster()->StopOwnedBotMovement(PositionOwner);
             return false;
@@ -1840,7 +1926,9 @@ namespace ai::magtheridon
     {
         auto raid = Find(bot);
         Duty* duty = raid && !raid->ended ? Role(*raid, bot->GetGUIDLow()) : nullptr;
-        if (!duty || !duty->healTank) return nullptr;
+        if (!duty) return nullptr;
+        if (BossHealSlot(*raid, duty->guid) >= 0) return Member(bot, raid->tanks[0]);
+        if (!duty->healTank) return nullptr;
         Duty* tank = Role(*raid, duty->healTank);
         if (tank && tank->tank > 0 && raid->started && !raid->tankHasAdds[unsigned(tank->tank)]) return nullptr;
         return Member(bot, duty->healTank);
@@ -2014,18 +2102,23 @@ namespace ai::magtheridon
                 sLog.outError("[MAG-KB-NOSAFE] bot=%s at=%.1f,%.1f hazards=%u", bot->GetName(), here.x, here.y,
                     uint32(raid->hazards.size()));
         }
-        if (duty->tank == 0 || duty->healTank == raid->tanks[0])
+        if (PrepareBoss(*raid, instance->GetData(DATA_CAGE_BREAK_REMAINING)))
         {
-            if (PrepareBoss(*raid, instance->GetData(DATA_CAGE_BREAK_REMAINING)))
+            if (duty->tank == 0)
             {
-                Point const& seat = duty->tank == 0 ? raid->bossPickup : raid->bossHealer;
+                Point const& seat = raid->bossPickup;
                 if (SafeAt(bot, *raid, seat))
                     Settle(bot, *raid, *duty, seat, AliveCreature(bot, raid->boss));
-                if (duty->tank == 0 && !raid->tankHasAdds[0])
+                if (!raid->tankHasAdds[0])
                 {
                     Select(ai, nullptr);
                     return true;
                 }
+                return false;
+            }
+            if (BossHealSlot(*raid, duty->guid) >= 0)
+            {
+                PositionBackline(bot, *raid, *duty, nullptr);
                 return false;
             }
         }
