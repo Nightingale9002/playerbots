@@ -1376,7 +1376,7 @@ namespace ai::magtheridon
             duty.coverUntil = now + 2200;
             if (refresh) ++raid.abyssalRefreshes;
             ++raid.abyssalCasts;
-            if (ThrottleLog("abyssal-ok:" + std::to_string(bot->GetGUIDLow()), now, 2000))
+            if (ThrottleLog("abyssal-ok:" + std::to_string(bot->GetGUIDLow()), now, 10000))
                 sLog.outError("[MAG-ABYSSAL] bot=%s spell=%u target=%u result=ok refresh=%u remain=%d casts=%u refreshes=%u abyssals=%u",
                     bot->GetName(), spell, target->GetGUIDLow(), uint32(refresh != nullptr), refresh ? shortest : -1,
                     raid.abyssalCasts, raid.abyssalRefreshes, uint32(raid.abyssals.size()));
