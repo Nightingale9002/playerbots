@@ -819,6 +819,14 @@ namespace ai::magtheridon
                 || (releaseRemaining && releaseRemaining <= BossPreparationMs));
         }
 
+        bool CanMoveBoss(Creature& boss, Player const& tank)
+        {
+            // 解封后的原生怒吼阶段仍是被动，选中主坦也不会开始追击。
+            UnitAI const* ai = boss.AI();
+            return ai && ai->HasReactState(REACT_AGGRESSIVE)
+                && tanksplit::HasSecuredMob(boss, tank, tanksplit::ThreatLead(boss, tank));
+        }
+
         Creature* AddFocus(Player* scope, Raid const& raid, unsigned tank)
         {
             Creature* first = nullptr;
@@ -2051,8 +2059,8 @@ namespace ai::magtheridon
                 dpsfsm::SuspendOffense(bot);
                 return true;
             }
-            bool const needsThreat = target == boss && target->getThreatManager().getThreat(bot) <= 0.f;
-            if (target->GetVictim() != bot || needsThreat)
+            bool const holding = target == boss ? CanMoveBoss(*boss, *bot) : target->GetVictim() == bot;
+            if (!holding)
             {
                 // 先接住指派目标，再回三角点。开场导魔者可能还没选中受害者，
                 // 也可能已跟着另一个坦克走出嘲讽距离。
