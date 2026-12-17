@@ -58,7 +58,7 @@ namespace ai::magtheridon
             int warden = -1;
             uint32 hazardVersion = 0;
             uint32 coverUntil = 0, nextControl = 0, nextTaunt = 0;
-            ObjectGuid controlling;
+            ObjectGuid controlling, fearing;
         };
 
         struct Cube
@@ -99,6 +99,7 @@ namespace ai::magtheridon
             bool collapseReady = false;
             std::array<bool, 3> tankHasAdds{};
             int focusAdd = -1;
+            int focusGroup = -1;
             botmove::HazardEscapeBudget budget;
         };
 
@@ -113,6 +114,12 @@ namespace ai::magtheridon
         constexpr float CenterX = -16.683f, CenterY = 2.34519f;
         constexpr float TriangleRadius = 24.5f;
         enum class CubeAction { None, Waiting, Busy };
+
+        bool IsFocusGroupAdd(Raid const& raid, unsigned index)
+        {
+            return raid.focusGroup >= 0 && index < TankForAdd.size()
+                && TankForAdd[index] == unsigned(raid.focusGroup);
+        }
 
         bool Eligible(Player const* player)
         {
@@ -582,14 +589,21 @@ namespace ai::magtheridon
             }
             raid.released = Released(scope);
             raid.focusAdd = -1;
+            raid.focusGroup = -1;
             raid.tankHasAdds.fill(false);
             for (unsigned i = 0; i < raid.adds.size(); ++i)
                 if (AliveCreature(scope, raid.adds[i]))
                     raid.tankHasAdds[TankForAdd[i]] = true;
-            for (unsigned i : FocusOrder)
-                if (AliveCreature(scope, raid.adds[i]))
+            for (unsigned group = 0; group < raid.tankHasAdds.size(); ++group)
+                if (raid.tankHasAdds[group])
                 {
-                    raid.focusAdd = int(i);
+                    raid.focusGroup = int(group);
+                    for (unsigned i : FocusOrder)
+                        if (TankForAdd[i] == group && AliveCreature(scope, raid.adds[i]))
+                        {
+                            raid.focusAdd = int(i);
+                            break;
+                        }
                     break;
                 }
 
@@ -1322,63 +1336,132 @@ namespace ai::magtheridon
             if (bot->getClass() != CLASS_WARLOCK || raid.abyssals.empty()
                 || int32(now - duty.nextControl) < 0 || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
             if (int32(duty.coverUntil - now) > 0) return false;
-            uint32 const spell = ai->GetAiObjectContext()->GetValue<uint32>("spell id", "banish")->Get();
-            if (!spell) return false;
+            if (duty.controlling && !AliveCreature(bot, duty.controlling)) duty.controlling.Clear();
+            if (duty.fearing && !AliveCreature(bot, duty.fearing)) duty.fearing.Clear();
+            uint32 const banishSpell = ai->GetAiObjectContext()->GetValue<uint32>("spell id", "banish")->Get();
+            if (!banishSpell) return false;
             auto assignedElsewhere = [&](ObjectGuid guid)
             {
                 return std::any_of(raid.duties.begin(), raid.duties.end(), [&](Duty const& warlock)
-                { return warlock.guid != duty.guid && warlock.controlling == guid && Member(bot, warlock.guid); });
+                { return warlock.guid != duty.guid && (warlock.controlling == guid || warlock.fearing == guid)
+                    && Member(bot, warlock.guid); });
             };
-            // 当前目标 aura 仍健康时不能直接 return：要继续扫描其它未控火魔（新出现的），
-            // 同时在剩余时间不足以覆盖读条+余量时预刷新，避免 aura 断档。
-            Creature* refresh = nullptr, *fresh = nullptr;
+            unsigned liveAbyssals = 0, warlocks = 0;
+            for (ObjectGuid guid : raid.abyssals)
+                if (AliveCreature(bot, guid)) ++liveAbyssals;
+            for (Duty const& member : raid.duties)
+                if (Player* player = Member(bot, member.guid); player && player->IsAlive()
+                    && !member.human && player->getClass() == CLASS_WARLOCK) ++warlocks;
+
+            Creature* banishTarget = nullptr;
             int32 shortest = std::numeric_limits<int32>::max();
             for (ObjectGuid guid : raid.abyssals)
             {
                 Creature* abyssal = AliveCreature(bot, guid);
                 if (!abyssal || !bot->IsWithinDistInMap(abyssal, 30.f) || !bot->IsWithinLOSInMap(abyssal)
                     || partycontrol::PendingLongControl(bot, bot, abyssal) || assignedElsewhere(guid)) continue;
-                // A banished abyssal carries UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL; check the
-                // aura first so the pre-refresh path can actually fire before the aura drops.
-                if (abyssal->HasAura(spell))
+                if (abyssal->HasAura(banishSpell))
                 {
-                    SpellAuraHolder* holder = abyssal->GetSpellAuraHolder(spell);
+                    if (duty.controlling != guid) continue;
+                    SpellAuraHolder* holder = abyssal->GetSpellAuraHolder(banishSpell);
                     int32 const remain = holder ? holder->GetAuraDuration() : -1;
                     if (remain >= 0 && remain < BanishRefreshMs && remain < shortest)
                     {
                         shortest = remain;
-                        refresh = abyssal;
+                        banishTarget = abyssal;
                     }
                     continue;
                 }
-                if (abyssal->hasUnitState(UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL)) continue;
-                if (!fresh) fresh = abyssal;
+                if (partycontrol::HasLongControl(abyssal)) continue;
+                if (duty.controlling == guid)
+                {
+                    if (!abyssal->hasUnitState(UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL)) banishTarget = abyssal;
+                    continue;
+                }
+                if (!duty.controlling && !abyssal->hasUnitState(UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL)
+                    && !partycontrol::HasLongControl(abyssal) && !banishTarget) banishTarget = abyssal;
             }
-            Creature* target = refresh ? refresh : fresh;
-            if (!target)
+
+            if (banishTarget)
             {
-                if (duty.controlling && !AliveCreature(bot, duty.controlling)) duty.controlling.Clear();
-                return false;
-            }
-            duty.nextControl = now + 500;
-            ObjectGuid const previous = duty.controlling;
-            duty.controlling = target->GetObjectGuid();
-            if (!ai->CastSpell(spell, target, nullptr, false))
-            {
+                duty.nextControl = now + 500;
+                ObjectGuid const previous = duty.controlling;
+                bool const refresh = banishTarget->HasAura(banishSpell);
+                duty.controlling = banishTarget->GetObjectGuid();
+                if (ai->CastSpell(banishSpell, banishTarget, nullptr, false))
+                {
+                    duty.coverUntil = now + 2200;
+                    if (refresh) ++raid.abyssalRefreshes;
+                    ++raid.abyssalCasts;
+                    if (ThrottleLog("abyssal-ok:" + std::to_string(bot->GetGUIDLow()), now, 10000))
+                        sLog.outError("[MAG-ABYSSAL] bot=%s spell=%u target=%u result=ok control=banish refresh=%u remain=%d casts=%u refreshes=%u abyssals=%u",
+                            bot->GetName(), banishSpell, banishTarget->GetGUIDLow(), uint32(refresh), refresh ? shortest : -1,
+                            raid.abyssalCasts, raid.abyssalRefreshes, uint32(raid.abyssals.size()));
+                    return true;
+                }
                 duty.controlling = previous;
                 if (ThrottleLog("abyssal-fail:" + std::to_string(bot->GetGUIDLow()), now, 10000))
+                    sLog.outError("[MAG-ABYSSAL] bot=%s spell=%u target=%u result=fail control=banish refresh=%u abyssals=%u",
+                        bot->GetName(), banishSpell, banishTarget->GetGUIDLow(), uint32(banishTarget->HasAura(banishSpell)),
+                        uint32(raid.abyssals.size()));
+            }
+
+            if (duty.controlling && !AliveCreature(bot, duty.controlling)) duty.controlling.Clear();
+            if (liveAbyssals <= warlocks) return false;
+            uint32 const fearSpell = ai->GetAiObjectContext()->GetValue<uint32>("spell id", "fear")->Get();
+            if (!fearSpell) return false;
+
+            Creature* fearTarget = nullptr;
+            shortest = std::numeric_limits<int32>::max();
+            for (ObjectGuid guid : raid.abyssals)
+            {
+                Creature* abyssal = AliveCreature(bot, guid);
+                if (!abyssal || !bot->IsWithinDistInMap(abyssal, 30.f) || !bot->IsWithinLOSInMap(abyssal)
+                    || partycontrol::PendingLongControl(bot, bot, abyssal) || assignedElsewhere(guid)
+                    || abyssal->HasAura(banishSpell)) continue;
+                SpellAuraHolder* fearAura = nullptr;
+                for (auto const& application : abyssal->GetSpellAuraHolderMap())
+                    if (SpellAuraHolder* holder = application.second; holder
+                        && sSpellMgr.GetFirstSpellInChain(holder->GetId()) == sSpellMgr.GetFirstSpellInChain(fearSpell))
+                    {
+                        fearAura = holder;
+                        break;
+                    }
+                if (fearAura)
                 {
-                    sLog.outError("[MAG-ABYSSAL] bot=%s spell=%u target=%u result=fail refresh=%u abyssals=%u",
-                        bot->GetName(), spell, target->GetGUIDLow(), uint32(refresh != nullptr), uint32(raid.abyssals.size()));
+                    if (duty.fearing != guid) continue;
+                    int32 const remain = fearAura->GetAuraDuration();
+                    if (remain >= 0 && remain < BanishRefreshMs && remain < shortest)
+                    {
+                        shortest = remain;
+                        fearTarget = abyssal;
+                    }
+                    continue;
                 }
+                if ((duty.fearing == guid || !duty.fearing) && !fearTarget
+                    && !abyssal->hasUnitState(UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL)
+                    && !partycontrol::HasLongControl(abyssal)) fearTarget = abyssal;
+            }
+            if (!fearTarget) return false;
+
+            duty.nextControl = now + 500;
+            ObjectGuid const previous = duty.fearing;
+            duty.fearing = fearTarget->GetObjectGuid();
+            if (!ai->CastSpell(fearSpell, fearTarget, nullptr, false))
+            {
+                duty.fearing = previous;
+                if (ThrottleLog("abyssal-fail:" + std::to_string(bot->GetGUIDLow()), now, 10000))
+                    sLog.outError("[MAG-ABYSSAL] bot=%s spell=%u target=%u result=fail control=fear refresh=%u abyssals=%u",
+                        bot->GetName(), fearSpell, fearTarget->GetGUIDLow(), uint32(shortest != std::numeric_limits<int32>::max()),
+                        uint32(raid.abyssals.size()));
                 return false;
             }
             duty.coverUntil = now + 2200;
-            if (refresh) ++raid.abyssalRefreshes;
             ++raid.abyssalCasts;
             if (ThrottleLog("abyssal-ok:" + std::to_string(bot->GetGUIDLow()), now, 10000))
-                sLog.outError("[MAG-ABYSSAL] bot=%s spell=%u target=%u result=ok refresh=%u remain=%d casts=%u refreshes=%u abyssals=%u",
-                    bot->GetName(), spell, target->GetGUIDLow(), uint32(refresh != nullptr), refresh ? shortest : -1,
+                sLog.outError("[MAG-ABYSSAL] bot=%s spell=%u target=%u result=ok control=fear refresh=%u remain=%d casts=%u refreshes=%u abyssals=%u",
+                    bot->GetName(), fearSpell, fearTarget->GetGUIDLow(), uint32(shortest != std::numeric_limits<int32>::max()),
+                    shortest != std::numeric_limits<int32>::max() ? shortest : -1,
                     raid.abyssalCasts, raid.abyssalRefreshes, uint32(raid.abyssals.size()));
             return true;
         }
@@ -1442,7 +1525,8 @@ namespace ai::magtheridon
             // 不再要求该 add 已是焦点或已由坦克建立 1000 领先。
             if (!boss && duty.hunter >= 0 && HunterAdd[unsigned(duty.hunter)] == unsigned(index)
                 && Redirecting(bot, assigned)) return true;
-            if (boss ? !raid.released || raid.focusAdd >= 0 : raid.focusAdd != index)
+            if (boss ? !raid.released || raid.focusGroup >= 0
+                : !IsFocusGroupAdd(raid, unsigned(index)))
                 return deny(boss ? BlockBossLocked : BlockFocus);
             Player* tank = HoldingTank(bot, raid, target);
             if (!tank) return deny(BlockNoTank);
@@ -1510,9 +1594,9 @@ namespace ai::magtheridon
     {
         if (!player || !enemy) return false;
         auto raid = Find(player);
-        if (!raid || raid->ended || raid->focusAdd < 0) return false;
-        unsigned const index = unsigned(raid->focusAdd);
-        return index < raid->adds.size() && raid->adds[index] == enemy->GetObjectGuid();
+        if (!raid || raid->ended || raid->focusGroup < 0) return false;
+        int const index = AddIndex(*raid, enemy);
+        return index >= 0 && IsFocusGroupAdd(*raid, unsigned(index));
     }
 
     void ReadyCheck(Player* leader, std::vector<encountergroup::ReadyMember> const& roster)
@@ -1629,6 +1713,20 @@ namespace ai::magtheridon
         auto raid = Find(bot);
         Duty* duty = raid && !raid->ended ? Role(*raid, bot->GetGUIDLow()) : nullptr;
         return duty && duty->controlling == target->GetObjectGuid();
+    }
+
+    bool AssignedAbyssalFear(Player* bot, Unit* caster, Unit* target, SpellEntry const* spell)
+    {
+        if (!bot || bot != caster || bot->getClass() != CLASS_WARLOCK || !IgnoresFlee(target) || !spell
+            || bot->IsFriend(target) || !target->IsAlive() || target->GetCombatManager().IsInEvadeMode()
+            || targetpolicy::IgnoresAll(PossibleAttackTargetsValue::IgnoreModeOf(target))) return false;
+        bool fear = false;
+        for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+            fear |= spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_FEAR;
+        if (!fear) return false;
+        auto raid = Find(bot);
+        Duty* duty = raid && !raid->ended ? Role(*raid, bot->GetGUIDLow()) : nullptr;
+        return duty && duty->fearing == target->GetObjectGuid();
     }
 
     bool OwnsHealing(Player* bot)
@@ -1790,7 +1888,7 @@ namespace ai::magtheridon
             // tick was released to the ordinary FSM, which let healers chase a heal target
             // and ranged DPS chase the focus add off the cube (live-28 round2 cube1 missed).
             // Only in-range DPS keep casting from the cube; healers and out-of-range users stay.
-            Creature* focus = raid->focusAdd >= 0 ? AliveCreature(bot, raid->adds[unsigned(raid->focusAdd)]) : nullptr;
+            Creature* focus = raid->focusGroup >= 0 ? AliveCreature(bot, raid->adds[unsigned(raid->focusAdd)]) : nullptr;
             if (duty->healer || !focus || !bot->IsWithinDistInMap(focus, 30.f)) return true;
             return false;
         }
@@ -1818,7 +1916,7 @@ namespace ai::magtheridon
         // Dedicated Dark Mending warden coverage posts (north/south midpoint of the two
         // channeler spawns). Both casters are within Counterspell range from the midpoint;
         // when the focus add belongs to that side the warden also keeps casting damage.
-        if (duty->warden >= 0 && raid->focusAdd >= 0)
+        if (duty->warden >= 0 && raid->focusGroup >= 0)
         {
             Point station;
             if (WardenStation(bot, *raid, duty->warden, station))
@@ -1910,7 +2008,7 @@ namespace ai::magtheridon
                 // damage until all channelers are dead.
             }
         }
-        else if (raid->focusAdd >= 0 && duty->healTank)
+        else if (raid->focusGroup >= 0 && duty->healTank)
         {
             if (Player* tank = AssignedPatient(bot); tank && !bot->IsWithinDistInMap(tank, 26.f))
             {
@@ -1920,7 +2018,7 @@ namespace ai::magtheridon
                 if (offset.length() > 1.f) Settle(bot, *raid, *duty, Ground(bot, contact + offset.direction() * 21.f));
             }
         }
-        else if (boss && (duty->ranged || duty->healer) && duty->cube < 0 && raid->focusAdd < 0)
+        else if (boss && (duty->ranged || duty->healer) && duty->cube < 0 && raid->focusGroup < 0)
         {
             // Boss phase: pick a legal ring point near the wall, behind/beside the boss
             // (never in its front cleave half-plane), within cast/heal range, safe from

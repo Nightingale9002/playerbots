@@ -18,6 +18,7 @@ namespace ai::magtheridon
     bool AllowsAttack(Player* player, Unit* target);
     bool AllowsSpell(Player* player, Unit* caster, Unit* target, SpellEntry const* spell, uint8 mask);
     bool AssignedBanish(Player* player, Unit* caster, Unit* target, SpellEntry const* spell);
+    bool AssignedAbyssalFear(Player* player, Unit* caster, Unit* target, SpellEntry const* spell);
     bool OwnsHealing(Player* player);
     Player* AssignedTank(Player* player, Unit* target);
     bool IgnoresFlee(Unit const* source);
@@ -25,7 +26,7 @@ namespace ai::magtheridon
     // Zero entries are returned when the encounter is not bound.
     void DarkMendingWardens(Player* player, uint32 out[2]);
     bool IsDarkMendingWarden(Player* player);
-    // True when the unit is the current focus add (the channeler being killed).
+    // True when the unit belongs to the current 1/2/2 channeler focus group.
     bool IsFocusAdd(Player* player, Unit* enemy);
     Player* AssignedPatient(Player* healer);
     uint32 AppendHazards(Player* player, std::list<hazard::Hazard>& hazards, uint8 kinds);

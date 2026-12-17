@@ -35,7 +35,8 @@ namespace ai { namespace targetadmission {
         return delrissa::AssignedControl(bot, caster, spell, target)
             || malacrass::AssignedControl(bot, caster, spell, target)
             || maulgarcontrol::AssignedControl(bot, caster, spell, target)
-            || magtheridon::AssignedBanish(bot, caster, target, spell);
+            || magtheridon::AssignedBanish(bot, caster, target, spell)
+            || magtheridon::AssignedAbyssalFear(bot, caster, target, spell);
     }
     inline bool MaintainingControlCast(Player* bot)
     {
