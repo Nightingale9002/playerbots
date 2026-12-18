@@ -52,7 +52,9 @@ namespace ai::magtheridon
         constexpr float CubeUserSpread = 0.45f;
         constexpr float CubeStopHealth = 35.f;
         constexpr std::array<float, 8> CubeTurns{0.f, 0.65f, -0.65f, 1.3f, -1.3f, 2.f, -2.f, 3.14f};
-        constexpr std::array<float, 1> CubeApproachRadii{8.5f};
+        // 8.5 码只落在交互矩形的角区，方向不对会被 IsAtInteractDistance 全部跳过；
+        // 找不到可用外圈时必须回落到已验证可用的 2 码内圈，不能直接判该值守者不可用。
+        constexpr std::array<float, 2> CubeApproachRadii{8.5f, 2.f};
 
         struct Duty
         {
@@ -1261,8 +1263,8 @@ namespace ai::magtheridon
 
         CubeAction CubeStandby(Player* bot, Raid& raid, Duty& duty, Creature* boss)
         {
-            if (!raid.window && !duty.healer && duty.tank < 0)
-                return CubeAction::None;
+            // 外侧/入口魔方的 DPS 一直守在原 CubeStandbyRadius（8 码）位置，
+            // 保证新星窗口打开时已经在可交互圈附近；内侧 DPS 仍走正常输出/窗口接近。
             bool const healer = duty.guid == raid.entranceHealer;
             bool const freeTank = duty.tank > 0 && !Focus(bot, raid, duty);
             bool const outerOrEntranceUser = duty.cube >= int(InnerCubeCount);
