@@ -2,6 +2,7 @@
 
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/EncounterSpreadPolicy.h"
+#include "playerbot/encounters/magtheridon/magtheridon.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include <map>
 #include <memory>
@@ -130,10 +131,14 @@ namespace healingpause
             for (Unit* enemy : member->getAttackers()) candidates.insert(enemy);
         }
         bool bossThreatHold = false;
+        bool const magtheridonHealing = ai::magtheridon::OwnsHealing(bot);
         for (Unit* source : candidates)
         {
             if (!partypos::EngagedByParty(bot, source)) continue;
+            // A loose channeler must not pause heals for every other target.
+            // BossHealingThreat still checks the threat of each proposed heal.
             if (partypos::IsBossLike(source)
+                && !(magtheridonHealing && ai::magtheridon::IsChanneler(source))
                 && ai::AttackAction::WaitingForTankThreat(ai, bot, source)) bossThreatHold = true;
             for (Rule const& rule : rules)
                 if (rule.map == bot->GetMapId() && rule.entry == source->GetEntry() && source->HasAura(rule.aura))

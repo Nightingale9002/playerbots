@@ -12,6 +12,7 @@ namespace ai::magtheridon
     void ReadyCheck(Player* leader, std::vector<encountergroup::ReadyMember> const& roster);
     bool ReadyForCheck(Player* player);
     bool Handles(Unit const* target);
+    bool IsChanneler(Unit const* target);
     bool ReadyToPull(Player* player, Unit* target);
     bool Tick(PlayerbotAI* ai);
     bool UpdateFocus(PlayerbotAI* ai);

@@ -369,7 +369,7 @@ namespace ai
         // Instant self/party rescue while an encounter retains movement ownership.
         bool TickEmergencyInstants(PlayerbotAI* ai);
         // Heal-only dispatch while an encounter keeps a stationary position.
-        bool TickStationaryEncounterHealing(PlayerbotAI* ai);
+        bool TickStationaryEncounterHealing(PlayerbotAI* ai, bool encounterOwned = false);
         bool TickInterrupt(PlayerbotAI* ai);
         // Jan'alai add duty selects the released hatcher before Boss strategy and
         // survival can return early; the control cast window still follows survival.

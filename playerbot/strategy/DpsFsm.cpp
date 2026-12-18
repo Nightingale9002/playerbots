@@ -14235,7 +14235,7 @@ namespace ai
 
     static HealDuty HealDutyFor(Player* bot, BotMem* m, healing::Strategy const& strategy)
     {
-        if (strategy.fixedDuty) return {strategy.raidHealing ? 2 : 1, strategy.tank};
+        if (strategy.fixedDuty) return {strategy.tank ? 1 : 2, strategy.tank};
         HealDuty const duty = HealAssignedDutyFor(bot, m, strategy);
         if (!PlayerbotAI::IsHeal(bot) || !bot->GetGroup()) return duty;
         std::map<uint32, std::pair<Player*, HealDuty>> assignments;
@@ -15085,7 +15085,8 @@ namespace ai
             }
             h.priorityHealGoal = ai::bosshealpriority::Goal(u, priorityHealRules);
             h.priorityHealGoal = std::max(h.priorityHealGoal, gruul::HealthGoal(bot,u));
-            if (u->IsPlayer()) h.priorityHealGoal=std::max(h.priorityHealGoal,s.healing.healthGoal);
+            if (u->IsPlayer() && !(s.healing.fixedDuty && s.healing.raidHealing))
+                h.priorityHealGoal = std::max(h.priorityHealGoal, s.healing.healthGoal);
             if (fullHealthPatient==u) h.priorityHealGoal=100.0f;
             if (duty.tank == u && maulgarmovement::PrioritizeFullHealth(bot, u)) h.priorityHealGoal = 100.0f;
             {
@@ -15096,7 +15097,8 @@ namespace ai
                     // [2026-11-08] opening 预读的坦克即使没被场景分配，也要按"主坦"
                     //   进表：奶德的三花预铺只对 h.tank 生效。
                     || (m->healOpeningPatient && u->GetObjectGuid() == m->healOpeningPatient));
-                if (strategyTank) h.tank = mp==strategyTank;
+                if (strategyTank) h.tank = mp == strategyTank
+                    || (s.healing.raidHealing && tankPatient && !u->getAttackers().empty());
             }
             float targetRange = range;
             bool const inRange = HealInWorkingRange(bot, u, pull, range, &targetRange);
@@ -16107,14 +16109,24 @@ namespace ai
     // [2026-12-10 站长口径] 专职刷T的治疗，只有坦克真的需要治疗时才只盯坦克；
     //   坦克满血/够血（且不是正在被怪打的那个坦克）时回退到全团，
     //   避免专职治疗挂机；全团都不需要治疗才允许空闲。
+    static double HealTankPriorityPct(PlayerbotAI* ai, BotMem* m, Snapshot& s, int role)
+    {
+        // Raid healers with a tank assignment switch to group healing at the
+        // normal tank threshold, while their raid heal goal still applies.
+        if (s.healing.fixedDuty && s.healing.raidHealing)
+            return HealTankTargetPct(m, 1, {});
+        return HealTankTargetPct(m, role, s.healing, HealWithoutHealthThreshold(ai, s.bot));
+    }
+
     static bool HealTankNeedsCare(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealDuty const& duty,
         std::vector<HealTgt> const& patients)
     {
         if (!ai || !s.bot) return true;
-        double const targetPct = HealTankTargetPct(m, 1, s.healing, HealWithoutHealthThreshold(ai, s.bot));
+        double const targetPct = HealTankPriorityPct(ai, m, s, 1);
         for (HealTgt const& h : patients)
         {
             if (!h.u || !h.tank) continue;
+            if (s.healing.fixedDuty && s.healing.raidHealing && h.u != duty.tank) continue;
             // 非指派坦克只在"血量进救援线或正在被怪盯"时才算需要治疗（与原过滤同口径）。
             if (!duty.tank || h.u != duty.tank)
                 if (h.hpPct >= 50.0f && h.u->getAttackers().empty()) continue;
@@ -16135,7 +16147,7 @@ namespace ai
         //   或血量进救援线的坦克，对所有治疗者可见。
         // [2026-12-10 站长口径] 但坦克够血时必须回退到全团，不能原地挂机
         //   （`tankDutyIdle` 由调用方在坦克不需要治疗时置真）。
-        if (duty.role == 1 && !tankDutyIdle)
+        if (duty.role == 1 && !tankDutyIdle && !s.healing.raidHealing)
             patients.erase(std::remove_if(patients.begin(), patients.end(), [&](HealTgt const& h)
                 {
                     if (!duty.tank) return !h.tank;
@@ -16147,7 +16159,8 @@ namespace ai
         if (ai && ai->HasAura("nature's swiftness", s.bot))
             patients.erase(std::remove_if(patients.begin(), patients.end(),
                 [](HealTgt const& h) { return !h.tank; }), patients.end());
-        double const targetPct = HealTankTargetPct(m, duty.role, s.healing, HealWithoutHealthThreshold(ai, s.bot));
+        bool const raidWithTankDuty = s.healing.fixedDuty && s.healing.raidHealing && duty.role == 1;
+        double const targetPct = HealTankPriorityPct(ai, m, s, duty.role);
         for (HealTgt& h : patients)
         {
             if (h.u && h.u->IsPlayer())
@@ -16155,7 +16168,8 @@ namespace ai
                 h.emergencyHp = 50.0f;
                 h.rescuePriority = h.hpPct < h.emergencyHp;
             }
-            h.priorityTank = !s.healing.raidHealing && h.tank && h.hpPct < targetPct;
+            h.priorityTank = h.tank && h.hpPct < targetPct
+                && (!s.healing.raidHealing || (raidWithTankDuty && h.u == duty.tank));
         }
         unsigned highest = 0;
         for (HealTgt const& h : patients) highest = std::max(highest, HealTriagePriority(h));
@@ -16909,7 +16923,9 @@ namespace ai
         double const lowManaPct = TP(m, "recover_mana", 20.0);
         bool const lowMana = s.power < lowManaPct;
         bool const noHealthThreshold = HealWithoutHealthThreshold(ai, s.bot);
-        double const tankPct = HealTankTargetPct(m, HealDutyFor(s.bot, m, s.healing).role, s.healing, noHealthThreshold);
+        bool const fullRaidHealing = s.healing.fixedDuty && s.healing.raidHealing;
+        double const tankPct = fullRaidHealing ? HealTankPriorityPct(ai, m, s, duty.role)
+            : HealTankTargetPct(m, duty.role, s.healing, noHealthThreshold);
         double const raidPct = s.healing.healthGoal > 0.0f ? s.healing.healthGoal
             : noHealthThreshold ? 100.0 : TP(m, "heal_target", 80.0);
         double const goalPct = s.healing.healthGoal > 0.0f ? s.healing.healthGoal
@@ -17131,7 +17147,7 @@ namespace ai
                 [](HealTgt const& a, HealTgt const& b) { return a.hpPct < b.hpPct; });
             for (HealTgt const& h : sorted)
             {
-                if (h.tank)
+                if (h.tank && !fullRaidHealing)
                     continue;                      // 主坦已经在上面的 Tank 状态处理过
                 if (HealOneTarget(ai, m, s, cfg, h, raidPct, goalPct, lowMana, State::Raid))
                     return TickResult::Acted;
@@ -24182,9 +24198,9 @@ namespace ai
         return true;
     }
 
-    bool TickStationaryEncounterHealing(PlayerbotAI* ai)
+    bool TickStationaryEncounterHealing(PlayerbotAI* ai, bool encounterOwned)
     {
-        return TickStationaryEncounterHealingOwned(ai, false);
+        return TickStationaryEncounterHealingOwned(ai, encounterOwned);
     }
 
     static bool TickPlannedBurst(PlayerbotAI* ai, BotMem* m, Snapshot& s)

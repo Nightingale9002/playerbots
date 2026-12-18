@@ -1,5 +1,6 @@
 #include "playerbot/encounters/magtheridon/magtheridon.h"
 #include "playerbot/BotHazardEscape.h"
+#include "playerbot/BotMovement.h"
 #include "playerbot/EncounterPositioning.h"
 #include "playerbot/EncounterReadyPlan.h"
 #include "playerbot/EncounterStateStore.h"
@@ -1478,6 +1479,20 @@ namespace ai::magtheridon
                 || ai->CastSpell("distracting shot", add, nullptr, false);
         }
 
+        bool PrepareAbyssalCast(PlayerbotAI* ai, Creature* target)
+        {
+            Player* bot = ai->GetBot();
+            if (ai->IsJumping() || bot->IsFalling() || !botmove::Hold(bot, PositionOwner)) return false;
+            if (sServerFacade.isMoving(bot))
+            {
+                ai->StopMoving();
+                return false;
+            }
+            if (sServerFacade.IsInFront(bot, target, sPlayerbotAIConfig.sightDistance, CAST_ANGLE_IN_FRONT)) return true;
+            botmove::Face(bot, target);
+            return false;
+        }
+
         bool ControlAbyssal(PlayerbotAI* ai, Raid& raid, Duty& duty)
         {
             Player* bot = ai->GetBot();
@@ -1533,6 +1548,7 @@ namespace ai::magtheridon
 
             if (banishTarget)
             {
+                if (!PrepareAbyssalCast(ai, banishTarget)) return true;
                 duty.nextControl = now + 500;
                 ObjectGuid const previous = duty.controlling;
                 bool const refresh = banishTarget->HasAura(banishSpell);
@@ -1593,6 +1609,7 @@ namespace ai::magtheridon
             }
             if (!fearTarget) return false;
 
+            if (!PrepareAbyssalCast(ai, fearTarget)) return true;
             duty.nextControl = now + 500;
             ObjectGuid const previous = duty.fearing;
             duty.fearing = fearTarget->GetObjectGuid();
@@ -1778,6 +1795,11 @@ namespace ai::magtheridon
         if (!target || target->GetMapId() != MapId || target->GetTypeId() != TYPEID_UNIT) return false;
         uint32 const entry = target->GetEntry();
         return entry == NPC_MAGTHERIDON || entry == NPC_CHANNELER || entry == NPC_BURNING_ABYSSAL;
+    }
+
+    bool IsChanneler(Unit const* target)
+    {
+        return Handles(target) && target->GetEntry() == NPC_CHANNELER;
     }
 
     bool IgnoresFlee(Unit const* source)
@@ -2115,10 +2137,8 @@ namespace ai::magtheridon
         if (ControlAbyssal(ai, *raid, *duty)) return true;
         if (cube == CubeAction::Waiting)
         {
-            // Hold the pre-positioned cube user in place until Nova starts. Previously the
-            // tick was released to the ordinary FSM, which let healers chase a heal target
-            // and ranged DPS chase the focus add off the cube (live-28 round2 cube1 missed).
-            // Only in-range DPS keep casting from the cube; healers and out-of-range users stay.
+            // The cube owns movement. Healers can cast in place until Nova starts.
+            if (duty->healer && !raid->nova) dpsfsm::TickStationaryEncounterHealing(ai, true);
             Creature* focus = raid->focusGroup >= 0 ? AliveCreature(bot, raid->adds[unsigned(raid->focusAdd)]) : nullptr;
             if (duty->healer || !focus || !bot->IsWithinDistInMap(focus, 30.f)) return true;
             return false;
