@@ -542,6 +542,10 @@ void RestorationShamanStrategy::InitCombatTriggers(std::list<TriggerNode*>& trig
     ShamanStrategy::InitCombatTriggers(triggers);
 
     triggers.push_back(new TriggerNode(
+        "enemy casting interruptible",
+        NextAction::array(0, new NextAction("earth shock", ACTION_INTERRUPT), NULL)));
+
+    triggers.push_back(new TriggerNode(
         "low mana",
         NextAction::array(0, new NextAction("mana tide totem", ACTION_EMERGENCY), NULL)));
 

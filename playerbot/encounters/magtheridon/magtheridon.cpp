@@ -3,6 +3,8 @@
 #include "playerbot/EncounterPositioning.h"
 #include "playerbot/EncounterReadyPlan.h"
 #include "playerbot/EncounterStateStore.h"
+#include "playerbot/InterruptControl.h"
+#include "playerbot/ServerFacade.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/strategy/TankSplit.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
@@ -12,9 +14,11 @@
 #include "Chat/Chat.h"
 #include "Combat/HostileRefManager.h"
 #include "Entities/DynamicObject.h"
+#include "Entities/Pet.h"
 #include "Movement/BotKnockbackCollision.h"
 #include "Server/WorldPacket.h"
 #include "Spells/SpellAuras.h"
+#include "Spells/SpellMgr.h"
 #include "Util/Timer.h"
 #include <array>
 #include <map>
@@ -58,7 +62,7 @@ namespace ai::magtheridon
             int ringRouteDestination = -1;
             int ringRouteDirection = 0;
             bool ringRouteComplete = false;
-            int warden = -1;
+            float interruptRange = 0.f;
             uint32 hazardVersion = 0;
             uint32 coverUntil = 0, nextControl = 0, nextTaunt = 0;
             ObjectGuid controlling, fearing;
@@ -218,37 +222,41 @@ namespace ai::magtheridon
             return creature && creature->IsAlive() && creature->IsInWorld() ? creature : nullptr;
         }
 
-        // Coverage post for a Dark Mending warden: the north/south midpoint between
-        // the two channeler spawn points of that side. Both casts stay within 30y of
-        // the midpoint, while the current focus add is also in range when it belongs
-        // to that side (so the warden keeps casting Counterspell AND damage).
-        bool WardenStation(Player* scope, Raid const& raid, int warden, Point& station)
+        float DarkMendingInterruptRange(Player* member)
         {
-            if (warden < 0 || warden > 1) return false;
-            // Mages split north/south: warden0 covers the north pair (NW/NE), warden1
-            // covers the south pair (SW/SE). From a pair's midpoint both casters are
-            // within Counterspell range (30y) and the focus add on that side is within
-            // cast range (23y), so the mage keeps casting damage. Once a side is dead
-            // its mage joins the surviving side's midpoint and keeps casting damage there.
-            bool const northAlive = AliveCreature(scope, raid.adds[1]) || AliveCreature(scope, raid.adds[2]);
-            bool const southAlive = AliveCreature(scope, raid.adds[3]) || AliveCreature(scope, raid.adds[4]);
-            if (!northAlive && !southAlive) return false;
-            unsigned const first = warden == 0 ? (northAlive ? 1u : 3u) : (southAlive ? 3u : 1u);
-            Point const& a = raid.spawns[first];
-            Point const& b = raid.spawns[first + 1];
-            station = Ground(scope, Point((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f, (a.z + b.z) * 0.5f));
-            return true;
+            if (!member || member->isRealPlayer() || !member->GetPlayerbotAI()) return 0.f;
+            auto* context = member->GetPlayerbotAI()->GetAiObjectContext();
+            if (!context) return 0.f;
+            Pet* pet = member->GetPet();
+            for (char const* name : interrupts::SpellNames(member))
+            {
+                uint32 const id = context->GetValue<uint32>("spell id", name)->Get();
+                SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
+                if (!spell || (!member->HasSpell(id) && (!pet || !pet->HasSpell(id)))) continue;
+                if (spell->rangeIndex == SPELL_RANGE_IDX_COMBAT) return 5.f;
+                float range = GetSpellMaxRange(sServerFacade.LookupSpellRangeEntry(spell->rangeIndex));
+                if (spell->rangeIndex == SPELL_RANGE_IDX_SELF_ONLY)
+                    for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
+                        range = std::max(range, GetSpellRadius(sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[i])));
+                if (range > 0.f) return range;
+            }
+            return 0.f;
         }
 
-        bool CanDarkMendingInterrupt(Player* member)
+        unsigned WardenPriority(Player* member)
         {
-            if (!member || member->isRealPlayer() || !member->GetPlayerbotAI()) return false;
-            auto* context = member->GetPlayerbotAI()->GetAiObjectContext();
-            if (!context) return false;
-            for (char const* name : {"counterspell", "earth shock", "spell lock", "silence", "kick",
-                "pummel", "hammer of justice", "bash", "shadowfury", "arcane torrent", "war stomp"})
-                if (context->GetValue<uint32>("spell id", name)->Get()) return true;
-            return false;
+            if (member->getClass() == CLASS_ROGUE || member->getClass() == CLASS_WARRIOR) return 0;
+            if (member->getClass() == CLASS_SHAMAN)
+            {
+                switch (member->GetPlayerbotAI()->GetTalentSpec())
+                {
+                    case PlayerTalentSpec::TALENT_SPEC_SHAMAN_ENHANCEMENT: return 0;
+                    case PlayerTalentSpec::TALENT_SPEC_SHAMAN_ELEMENTAL: return 1;
+                    case PlayerTalentSpec::TALENT_SPEC_SHAMAN_RESTORATION: return 2;
+                    default: break;
+                }
+            }
+            return 3;
         }
 
         bool Released(Player* scope)
@@ -364,6 +372,7 @@ namespace ai::magtheridon
                 duty.guid = entry.member.guid;
                 duty.human = entry.human;
                 duty.healer = entry.member.healer;
+                duty.interruptRange = DarkMendingInterruptRange(member);
                 auto* ai = member->GetPlayerbotAI();
                 duty.ranged = !entry.member.tank && !duty.healer && (entry.human
                     ? (entry.member.classId == CLASS_HUNTER || entry.member.classId == CLASS_MAGE
@@ -412,29 +421,14 @@ namespace ai::magtheridon
                 Role(raid, healers[i])->healTank = tanks[i];
             }
             for (unsigned i = 0; i < HunterAdd.size(); ++i) Role(raid, hunters[i])->hunter = int(i);
-            // Prefer two mage wardens for the focus add's 30528. If a mage is absent,
-            // fall back to another interrupt-capable bot. Only mages use these stations.
-            {
-                std::vector<uint32> candidates;
-                auto appendCandidates = [&](bool mageOnly)
-                {
-                    for (Duty const& duty : raid.duties)
-                    {
-                        if (duty.tank >= 0 || std::find(candidates.begin(), candidates.end(), duty.guid) != candidates.end()) continue;
-                        Player* member = Member(scope, duty.guid);
-                        if (!CanDarkMendingInterrupt(member) || (mageOnly && member->getClass() != CLASS_MAGE)) continue;
-                        candidates.push_back(duty.guid);
-                    }
-                };
-                appendCandidates(true);
-                appendCandidates(false);
-                for (unsigned i = 0; i < raid.wardens.size() && i < candidates.size(); ++i)
-                {
-                    raid.wardens[i] = candidates[i];
-                    if (Player* member = Member(scope, raid.wardens[i]); member && member->getClass() == CLASS_MAGE)
-                        if (Duty* duty = Role(raid, raid.wardens[i])) duty->warden = int(i);
-                }
-            }
+            std::vector<std::pair<unsigned, uint32>> candidates;
+            for (Duty const& duty : raid.duties)
+                if (duty.tank < 0 && duty.interruptRange > 0.f)
+                    if (Player* member = Member(scope, duty.guid))
+                        candidates.emplace_back(WardenPriority(member), duty.guid);
+            std::sort(candidates.begin(), candidates.end());
+            for (unsigned i = 0; i < raid.wardens.size() && i < candidates.size(); ++i)
+                raid.wardens[i] = candidates[i].second;
 
             auto takeRanged = [&](Point const& point)
             {
@@ -1049,6 +1043,56 @@ namespace ai::magtheridon
                     && std::hypot(point.x - hazard.x, point.y - hazard.y) <= hazard::Reach(hazard) + bot->GetObjectBoundingRadius())
                     return false;
             return true;
+        }
+
+        bool PositionInterrupter(Player* bot, Raid& raid, Duty& duty)
+        {
+            if (duty.tank >= 0 || duty.interruptRange <= 0.f || raid.focusAdd < 0) return false;
+            unsigned first = unsigned(raid.focusAdd);
+            unsigned const group = TankForAdd[first];
+            Player* patient = duty.healer ? AssignedPatient(bot) : nullptr;
+            if (patient && patient->GetGUIDLow() != raid.tanks[group])
+            {
+                // A healer working another triangle can cover the casts at that tank's feet.
+                Duty* tank = Role(raid, patient->GetGUIDLow());
+                if (!tank || tank->tank < 0 || !raid.tankHasAdds[unsigned(tank->tank)]) return false;
+                first = FirstAdd[unsigned(tank->tank)];
+            }
+            unsigned const firstInGroup = FirstAdd[TankForAdd[first]];
+            unsigned const other = first == firstInGroup ? firstInGroup + 1 : firstInGroup;
+            Creature* primary = AliveCreature(bot, raid.adds[first]);
+            Creature* partner = firstInGroup ? AliveCreature(bot, raid.adds[other]) : nullptr;
+            if (!primary) std::swap(primary, partner);
+            if (!primary) return false;
+
+            float const range = duty.interruptRange - SeatTolerance;
+            auto inRange = [&](Point const& from, Creature* target)
+            {
+                return !target || (from - Position(target)).length() <= range;
+            };
+            Point const at = Position(bot);
+            if (inRange(at, primary) && inRange(at, partner)
+                && bot->IsWithinLOSInMap(primary, true) && (!partner || bot->IsWithinLOSInMap(partner, true)))
+            {
+                if (!duty.healer) Hold(bot);
+                return false;
+            }
+            if (bot->IsNonMeleeSpellCasted(false, false, true)
+                || (duty.healer && dpsfsm::HasPendingEmergencyHeal(bot->GetPlayerbotAI()))) return false;
+            Point const primaryPosition = Position(primary);
+            Point const center = partner ? (primaryPosition + Position(partner)) * 0.5f : primaryPosition;
+            bool const coverPair = inRange(center, primary);
+            Point const anchor = coverPair ? center : primaryPosition;
+            Point offset = at - anchor;
+            offset.z = 0.f;
+            float const reach = range - (anchor - primaryPosition).length();
+            if (offset.length() > reach) offset = offset.direction() * reach;
+            Point goal = Ground(bot, anchor + offset);
+            if (!primary->IsWithinLOS(goal.x, goal.y, goal.z, true)
+                || (coverPair && partner && !partner->IsWithinLOS(goal.x, goal.y, goal.z, true)))
+                goal = Ground(bot, anchor);
+            if ((patient && (goal - Position(patient)).length() > 35.f) || !SafeAt(bot, raid, goal)) return false;
+            return Settle(bot, raid, duty, goal, primary);
         }
 
         bool KnockbackSafe(Player* bot, Raid& raid, Creature* boss, Point const& point)
@@ -1748,8 +1792,6 @@ namespace ai::magtheridon
         out[0] = out[1] = 0;
         auto raid = Find(player);
         if (!raid || raid->ended || raid->boss.IsEmpty()) return;
-        // Mage wardens are preferred, with interrupt-capable bot fallbacks when a
-        // mage is missing. The planner exposes at most two assignments.
         for (unsigned i = 0; i < raid->wardens.size() && i < 2; ++i) out[i] = raid->wardens[i];
     }
 
@@ -2122,26 +2164,7 @@ namespace ai::magtheridon
                 return false;
             }
         }
-        // Dedicated Dark Mending warden coverage posts (north/south midpoint of the two
-        // channeler spawns). Both casters are within Counterspell range from the midpoint;
-        // when the focus add belongs to that side the warden also keeps casting damage.
-        if (!boss && duty->warden >= 0 && raid->focusGroup >= 0)
-        {
-            Point station;
-            if (WardenStation(bot, *raid, duty->warden, station))
-            {
-                if ((Position(bot) - station).squaredLength() > 1.8f * 1.8f)
-                {
-                    if (SafeAt(bot, *raid, station) && Move(bot, *raid, *duty, station)) return true;
-                }
-                else
-                {
-                    Hold(bot);
-                    Creature* focus = AliveCreature(bot, raid->adds[unsigned(raid->focusAdd)]);
-                    if (!focus || !bot->IsWithinDistInMap(focus, 30.f)) return true;
-                }
-            }
-        }
+        if (!boss && PositionInterrupter(bot, *raid, *duty)) return true;
         if (duty->tank >= 0)
         {
             Creature* target = Focus(bot, *raid, *duty);

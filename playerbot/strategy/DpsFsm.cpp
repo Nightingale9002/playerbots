@@ -26136,6 +26136,8 @@ namespace ai
                 healDispatched = DispatchHealFsm(ai, m, bot);
                 if (m->castThisTick || bot->IsNonMeleeSpellCasted(false, false, true)) return true;
             }
+            if (healSpec && !healDispatched && bot->getClass() == CLASS_SHAMAN && bot->IsInCombat()
+                && TickInterrupt(ai, m)) return true;
             if (!spreadAssigned && healSpec && CorrectHealerWorkingPosition(ai, m, bot))
             {
                 m->holdThisTick = true;
