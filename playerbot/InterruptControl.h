@@ -40,5 +40,5 @@ namespace ai { namespace interrupts {
     // Pet GCDs and zero-GCD spells do not hold the owner's ordinary offense.
     bool ShouldHoldForInterrupt(PlayerbotAI* ai);
     // Rebuild from native cooldown/cast state. No failed-attempt reservations.
-    Decision Select(PlayerbotAI* ai);
+    Decision Select(PlayerbotAI* ai, std::vector<Unit*> const* encounterCasts = nullptr);
 } }

@@ -487,7 +487,7 @@ namespace ai
             std::function<bool(Movement::PointsArray const&)> const& pathAdmit,
             WorldObject* face = nullptr, float routeTolerance = 1.0f, bool backpedal = false,
             char const** failure = nullptr, ai::spread::RouteEnd end = ai::spread::RouteEnd::Exact,
-            Unit* toward = nullptr)
+            Unit* toward = nullptr, bool allowRecovery = true)
         {
             auto reject = [failure](char const* reason) { if (failure) *failure = reason; return false; };
             if (!bot) return reject("no-bot");
@@ -540,7 +540,7 @@ namespace ai
             else if (!sharing && !ai::spread::Route(bot, goal, path, cost, routeTolerance, failure, end, &complete))
             {
                 // 击飞落点卡墙/无路径：先做短距脱困步，不要原地不动。
-                if (bot->movespline->Finalized() && UnstuckStep(bot, goal, toward, pathAdmit))
+                if (allowRecovery && bot->movespline->Finalized() && UnstuckStep(bot, goal, toward, pathAdmit))
                 {
                     if (failure) *failure = "unstuck-step";
                     return true;

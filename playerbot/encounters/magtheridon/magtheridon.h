@@ -5,6 +5,7 @@
 #include <vector>
 
 class PlayerbotAI;
+class Spell;
 namespace ai::encountergroup { struct ReadyMember; }
 
 namespace ai::magtheridon
@@ -26,14 +27,15 @@ namespace ai::magtheridon
     bool OwnsHealing(Player* player);
     Player* AssignedTank(Player* player, Unit* target);
     bool IgnoresFlee(Unit const* source);
-    // Mage-first interrupt wardens selected at ready check for focus-add Dark Mending (30528).
+    // Mage-first interrupt wardens selected at ready check for Dark Mending.
     // Zero entries are returned when the encounter is not bound.
     void DarkMendingWardens(Player* player, uint32 out[2]);
     bool IsDarkMendingWarden(Player* player);
-    // True when the unit belongs to the current 1/2/2 channeler focus group.
-    bool IsFocusAdd(Player* player, Unit* enemy);
+    constexpr uint32 DarkMending = 30528;
+    Spell* DarkMendingCast(Unit* enemy);
+    std::array<ObjectGuid, 2> FocusChannelers(Player* player);
     std::array<ObjectGuid, 2> DamageFocus(Player* player);
     Player* AssignedPatient(Player* healer);
+    bool IsBossHealer(Player* bot);
     uint32 AppendHazards(Player* player, std::list<hazard::Hazard>& hazards, uint8 kinds);
 }
-    bool IsBossHealer(Player* bot);

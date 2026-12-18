@@ -5,8 +5,8 @@
 #include "playerbot/EncounterReadyPlan.h"
 #include "playerbot/EncounterStateStore.h"
 #include "playerbot/InterruptControl.h"
-#include "playerbot/PartyControl.h"
 #include "playerbot/PartySupply.h"
+#include "playerbot/PartyControl.h"
 #include "playerbot/ServerFacade.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/strategy/TankSplit.h"
@@ -28,6 +28,7 @@
 #include <array>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -49,7 +50,9 @@ namespace ai::magtheridon
         constexpr unsigned InnerCubeCount = 2, EntranceCube = 4;
         constexpr float CubeStandbyRadius = 8.f, EntranceHealRadius = 16.f;
         constexpr float CubeUserSpread = 0.45f;
+        constexpr float CubeStopHealth = 35.f;
         constexpr std::array<float, 8> CubeTurns{0.f, 0.65f, -0.65f, 1.3f, -1.3f, 2.f, -2.f, 3.14f};
+        constexpr std::array<float, 1> CubeApproachRadii{8.5f};
 
         struct Duty
         {
@@ -63,14 +66,17 @@ namespace ai::magtheridon
             bool ranged = false;
             int backlineSide = -1;
             Point station;
+            std::optional<Point> openingDpsSeat;
             uint32 retryAt = 0;
             uint32 spline = 0;
             Point goal;
             unsigned approach = 0, failedApproaches = 0, standbyApproach = 0;
             int approachCube = -1;
             float interruptRange = 0.f;
+            bool bossCarry = false;
             uint32 hazardVersion = 0;
             uint32 coverUntil = 0, nextControl = 0, nextTaunt = 0;
+            uint32 debrisFallbackRound = std::numeric_limits<uint32>::max();
             ObjectGuid controlling, fearing;
         };
 
@@ -112,15 +118,14 @@ namespace ai::magtheridon
             unsigned round = 0;
             uint32 readAt = 0, hazardVersion = 0, novaAt = 0;
             uint32 novaRemaining = std::numeric_limits<uint32>::max();
-            uint32 collapseHoldUntil = 0;
             uint32 abyssalCasts = 0, abyssalRefreshes = 0;
             std::array<uint32, 2> wardens{};
             std::array<uint32, 8> dpsBlock{};
             uint32 dpsCalls = 0, dpsAttackFail = 0;
-            bool collapseReady = false;
             std::array<bool, 3> tankHasAdds{};
             int focusAdd = -1;
             int focusGroup = -1;
+            uint32 cubeStopRound = std::numeric_limits<uint32>::max();
             botmove::HazardEscapeBudget budget;
         };
 
@@ -131,7 +136,7 @@ namespace ai::magtheridon
         // ~45 yards instead of ~77 yards across the room.
         constexpr std::array<unsigned, 5> FocusOrder{0, 1, 2, 4, 3};
         enum DpsBlock { BlockFocus = 0, BlockInside, BlockBossLocked,
-            BlockCollapse, BlockNotStarted, BlockOther, BlockCount };
+            BlockNotStarted, BlockOther, BlockCount };
         constexpr float CenterX = -16.683f, CenterY = 2.34519f;
         constexpr float TriangleRadius = 33.f;
         enum class CubeAction { None, Waiting, Busy };
@@ -442,10 +447,42 @@ namespace ai::magtheridon
             for (unsigned i = 0; i < raid.wardens.size() && i < candidates.size(); ++i)
                 raid.wardens[i] = candidates[i].second;
 
-            auto takeRanged = [&](Point const& point)
+            Creature* opener = AliveCreature(scope, raid.adds[FocusOrder.front()]);
+            if (!opener) return false;
+            Point const openingAdd = Position(opener);
+            Point const nextGroup = Triangle(scope, TankForAdd[FocusOrder[1]]);
+            float const heading = std::atan2(nextGroup.y - openingAdd.y, nextGroup.x - openingAdd.x);
+            unsigned openingSlot = 0;
+            for (Duty& duty : raid.duties)
+            {
+                if (duty.human || !duty.ranged || duty.hunter >= 0) continue;
+                Player* member = Member(scope, duty.guid);
+                float range = partypos::UsableCombatCenterRange(member, opener, partypos::ROLE_RANGED);
+                if (std::find(raid.wardens.begin(), raid.wardens.end(), duty.guid) != raid.wardens.end())
+                    range = std::min(range, duty.interruptRange);
+                float const distance = std::min(28.f, range - SeatTolerance - 1.f);
+                if (distance <= 0.f) continue;
+                // Fan out toward the first two-add group while staying in range of the opener.
+                float const offset = (openingSlot % 2 ? -1.f : 1.f) * float((openingSlot + 1) / 2) * 0.085f;
+                ++openingSlot;
+                float const angle = heading + offset;
+                Point point = openingAdd + Point(std::cos(angle), std::sin(angle), 0.f) * distance;
+                if (partypos::TerrainOK(scope->GetMap(), point.z, point.x, point.y, point.z)
+                    && scope->GetMap()->IsInLineOfSight(point.x, point.y, point.z + member->GetCollisionHeight(),
+                        openingAdd.x, openingAdd.y, openingAdd.z + opener->GetCollisionHeight(), true))
+                    duty.openingDpsSeat = point;
+            }
+
+            auto takeRanged = [&](Point const& point, int hunterPreference)
             {
                 auto const it = std::min_element(ranged.begin(), ranged.end(), [&](uint32 a, uint32 b)
                 {
+                    if (hunterPreference != 0)
+                    {
+                        bool const aHunter = classOf(a) == CLASS_HUNTER;
+                        bool const bHunter = classOf(b) == CLASS_HUNTER;
+                        if (aHunter != bHunter) return hunterPreference > 0 ? aHunter : !aHunter;
+                    }
                     return (Position(Member(scope, a)) - point).squaredLength()
                         < (Position(Member(scope, b)) - point).squaredLength();
                 });
@@ -456,8 +493,9 @@ namespace ai::magtheridon
             for (unsigned i = 0; i < raid.cubes.size(); ++i)
             {
                 Cube& cube = raid.cubes[i];
-                cube.users[0] = i < InnerCubeCount ? healers[i + 1] : i == 2 ? takeRanged(cube.station) : tanks[i - 2];
-                cube.users[1] = takeRanged(cube.station);
+                bool const outer = i >= InnerCubeCount;
+                cube.users[0] = i < InnerCubeCount ? healers[i + 1] : i == 2 ? takeRanged(cube.station, 1) : tanks[i - 2];
+                cube.users[1] = takeRanged(cube.station, outer ? 1 : -1);
                 // One near-cube healer per round, leaving the main tank
                 // healer and the other side's healer free throughout.
                 if (i == 1 || i == 3 || i == EntranceCube) std::swap(cube.users[0], cube.users[1]);
@@ -694,9 +732,9 @@ namespace ai::magtheridon
                 if (ThrottleLog(logKey, now, 10000))
                 {
                     auto const& b = raid.dpsBlock;
-                    sLog.outError("[MAG-DPS-BLOCK] calls=%u focus=%u inside=%u boss=%u collapse=%u notStarted=%u other=%u attackFail=%u",
+                    sLog.outError("[MAG-DPS-BLOCK] calls=%u focus=%u inside=%u boss=%u notStarted=%u other=%u attackFail=%u",
                         raid.dpsCalls, b[BlockFocus], b[BlockInside], b[BlockBossLocked],
-                        b[BlockCollapse], b[BlockNotStarted], b[BlockOther], raid.dpsAttackFail);
+                        b[BlockNotStarted], b[BlockOther], raid.dpsAttackFail);
                     raid.dpsCalls = 0;
                     raid.dpsAttackFail = 0;
                     raid.dpsBlock.fill(0);
@@ -731,17 +769,6 @@ namespace ai::magtheridon
                 raid.novaRemaining = remaining;
             if (nova) raid.novaRemaining = 0;
             raid.caged = boss->HasAura(Cage);
-            if (!raid.collapseReady && boss->GetHealthPercent() > 30.f && boss->GetHealthPercent() <= 32.f)
-            {
-                if (!raid.collapseHoldUntil) raid.collapseHoldUntil = now + 6000;
-                auto const* door = scope->GetMap()->GetGameObject(raid.door);
-                raid.collapseReady = int32(now - raid.collapseHoldUntil) >= 0
-                    || std::all_of(raid.duties.begin(), raid.duties.end(), [&](Duty const& duty)
-                    {
-                        Player* member = Member(scope, duty.guid);
-                        return !member || !Inside(member, door) || member->GetHealth() == member->GetMaxHealth();
-                    });
-            }
             bool const window = !raid.caged && raid.novaRemaining <= 18000;
             std::lock_guard<std::mutex> cubeSelectionLock(CubeSelectionMutex());
             if (window && !raid.window)
@@ -889,6 +916,13 @@ namespace ai::magtheridon
                     : !partypos::ReachedPoint2d(member, seat.x, seat.y, SeatTolerance))
                     return false;
             }
+            for (Duty const& duty : raid.duties)
+                if (duty.openingDpsSeat)
+                {
+                    Player* member = Member(scope, duty.guid);
+                    Point const& seat = *duty.openingDpsSeat;
+                    if (!member || !partypos::ReachedPoint2d(member, seat.x, seat.y, SeatTolerance)) return false;
+                }
             return true;
         }
 
@@ -898,12 +932,12 @@ namespace ai::magtheridon
                 || (releaseRemaining && releaseRemaining <= BossPreparationMs));
         }
 
-        bool CanMoveBoss(Creature& boss, Player const& tank)
+        bool CanMoveBoss(Creature& boss, Player const& tank, bool carrying)
         {
             // 解封后的原生怒吼阶段仍是被动，选中主坦也不会开始追击。
             UnitAI const* ai = boss.AI();
-            return ai && ai->HasReactState(REACT_AGGRESSIVE)
-                && tanksplit::HasSecuredMob(boss, tank, tanksplit::ThreatLead(boss, tank));
+            return ai && ai->HasReactState(REACT_AGGRESSIVE) && boss.GetVictim() == &tank
+                && (carrying || tanksplit::HasSecuredMob(boss, tank, tanksplit::ThreatLead(boss, tank)));
         }
 
         Creature* AddFocus(Player* scope, Raid const& raid, unsigned tank)
@@ -1011,7 +1045,7 @@ namespace ai::magtheridon
         }
 
         bool Move(Player* bot, Raid& raid, Duty& duty, Point const& goal, Unit* face = nullptr,
-            char const** routeFailure = nullptr)
+            bool carryBoss = false, char const** routeFailure = nullptr)
         {
             auto& motion = *bot->GetMotionMaster();
             MotionMaster::MovementScope owner(motion, PositionOwner);
@@ -1038,7 +1072,25 @@ namespace ai::magtheridon
             }
             if (int32(now - duty.retryAt) < 0 || !movementplanning::Frame::Allowed() || !raid.budget.Take(duty.guid, now)) return false;
             duty.retryAt = now + 450;
-            if (!encounterposition::MoveToPoint(bot, {goal.x, goal.y, goal.z}, {}, face, 1.f, false, routeFailure)) return false;
+            auto const end = carryBoss ? ai::spread::RouteEnd::Advance : ai::spread::RouteEnd::Exact;
+            std::function<bool(Movement::PointsArray const&)> progress;
+            if (carryBoss)
+                progress = [&goal](Movement::PointsArray const& path)
+                {
+                    // Accept partial ground paths only when they advance toward the tank seat.
+                    auto distance = [&goal](G3D::Vector3 const& p) { return std::hypot(p.x - goal.x, p.y - goal.y); };
+                    return path.size() >= 2 && distance(path.back()) < distance(path.front());
+                };
+            char const* failure = nullptr;
+            if (!encounterposition::MoveToPoint(bot, {goal.x, goal.y, goal.z}, progress, face, 1.f,
+                false, &failure, end, nullptr, !carryBoss))
+            {
+                if (routeFailure) *routeFailure = failure;
+                if (carryBoss && ThrottleLog("bosscarry:" + std::to_string(duty.guid), now, 2000))
+                    sLog.outError("[MAG-BOSS-CARRY] bot=%s blocked=%s at=%.2f,%.2f,%.2f",
+                        bot->GetName(), failure ? failure : "route", bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+                return false;
+            }
             duty.goal = goal;
             duty.hazardVersion = raid.hazardVersion;
             duty.spline = bot->movespline->GetId();
@@ -1055,14 +1107,28 @@ namespace ai::magtheridon
             return Move(bot, raid, duty, goal, face);
         }
 
+        bool IgnoresDebris(Player* bot, Raid const& raid)
+        {
+            if (!raid.window) return false;
+            auto const* duty = Role(raid, bot->GetGUIDLow());
+            if (!duty || duty->debrisFallbackRound != raid.round) return false;
+            return std::any_of(raid.cubes.begin(), raid.cubes.end(), [&](Cube const& cube)
+            {
+                return cube.selected == duty->guid;
+            });
+        }
+
         bool SafeAt(Player* bot, Raid const& raid, Point const& point)
         {
             // The zone snapshot is shared. Actor body width is applied by the
             // shared hazard collector when solving or admitting actual paths.
             for (hazard::Hazard const& hazard : raid.hazards)
+            {
+                if (hazard.spell == DebrisWarning && IgnoresDebris(bot, raid)) continue;
                 if (std::abs(point.z - hazard.z) <= 3.f
                     && std::hypot(point.x - hazard.x, point.y - hazard.y) <= hazard::Reach(hazard) + bot->GetObjectBoundingRadius())
                     return false;
+            }
             return true;
         }
 
@@ -1195,6 +1261,8 @@ namespace ai::magtheridon
 
         CubeAction CubeStandby(Player* bot, Raid& raid, Duty& duty, Creature* boss)
         {
+            if (!raid.window && !duty.healer && duty.tank < 0)
+                return CubeAction::None;
             bool const healer = duty.guid == raid.entranceHealer;
             bool const freeTank = duty.tank > 0 && !Focus(bot, raid, duty);
             bool const outerOrEntranceUser = duty.cube >= int(InnerCubeCount);
@@ -1257,6 +1325,7 @@ namespace ai::magtheridon
                 }
             if (cubeIndex < 0) cubeIndex = duty.cube;
             if (cubeIndex < 0 || !raid.window) return CubeAction::None;
+            if (raid.cubeStopRound == raid.round) return CubeAction::None;
             Player* bot = ai->GetBot();
             if (!AvailableCubeUser(bot, raid, duty.guid)) return CubeAction::None;
             Cube& cube = raid.cubes[unsigned(cubeIndex)];
@@ -1316,16 +1385,18 @@ namespace ai::magtheridon
 
             // Cube runners use the whole preparation window and the shared obstacle planner.
             movementplanning::Frame planning(true);
-            for (unsigned offset = 0; offset < CubeTurns.size(); ++offset)
+            unsigned const approaches = CubeTurns.size() * CubeApproachRadii.size();
+            for (unsigned offset = 0; offset < approaches; ++offset)
             {
-                unsigned const candidate = (duty.approach + offset) % CubeTurns.size();
-                Point goal = CubePosition(cube, 2.f, CubeTurns[candidate]);
+                unsigned const candidate = (duty.approach + offset) % approaches;
+                float const radius = CubeApproachRadii[candidate / CubeTurns.size()];
+                Point goal = CubePosition(cube, radius, CubeTurns[candidate % CubeTurns.size()]);
                 if (!partypos::TerrainOK(bot->GetMap(), cube.station.z, goal.x, goal.y, goal.z)
                     || !go->IsAtInteractDistance(::Position(goal.x, goal.y, goal.z), go->GetInteractionDistance())
                     || !SafeAt(bot, raid, goal) || !KnockbackSafe(bot, raid, boss, goal)) continue;
                 uint32 const retry = duty.retryAt;
                 char const* failure = nullptr;
-                if (Move(bot, raid, duty, goal, nullptr, &failure))
+                if (Move(bot, raid, duty, goal, nullptr, false, &failure))
                 {
                     duty.approach = candidate;
                     duty.failedApproaches = 0;
@@ -1336,11 +1407,34 @@ namespace ai::magtheridon
                     if (ThrottleLog("cubeapproach:" + std::to_string(duty.guid), now, 1000))
                         sLog.outError("[MAG-CUBE-ROUTE] bot=%s cube=%u reason=%s goal=%.2f,%.2f,%.2f",
                             bot->GetName(), unsigned(cubeIndex), failure ? failure : "route", goal.x, goal.y, goal.z);
-                    duty.approach = (candidate + 1) % CubeTurns.size();
+                    duty.approach = (candidate + 1) % approaches;
                     ++duty.failedApproaches;
-                    if (duty.failedApproaches >= CubeRouteFailureLimit) break;
+                    if (duty.failedApproaches >= CubeRouteFailureLimit)
+                    {
+                        if (duty.debrisFallbackRound != raid.round)
+                        {
+                            duty.debrisFallbackRound = raid.round;
+                            duty.approach = 0;
+                            duty.failedApproaches = 0;
+                            if (ThrottleLog("cubefallback:" + std::to_string(duty.guid), now, 1000))
+                                sLog.outError("[MAG-CUBE-FALLBACK] bot=%s cube=%u round=%u",
+                                    bot->GetName(), unsigned(cubeIndex), raid.round);
+                            return CubeAction::Busy;
+                        }
+                        break;
+                    }
                 }
                 if (raid.nova) dpsfsm::SuspendOffense(bot);
+                return CubeAction::Busy;
+            }
+            if (duty.debrisFallbackRound != raid.round)
+            {
+                duty.debrisFallbackRound = raid.round;
+                duty.approach = 0;
+                duty.failedApproaches = 0;
+                if (ThrottleLog("cubefallback:" + std::to_string(duty.guid), now, 1000))
+                    sLog.outError("[MAG-CUBE-FALLBACK] bot=%s cube=%u round=%u",
+                        bot->GetName(), unsigned(cubeIndex), raid.round);
                 return CubeAction::Busy;
             }
             {
@@ -1610,8 +1704,6 @@ namespace ai::magtheridon
             if (boss ? !raid.released || raid.focusGroup >= 0
                 : !IsFocusGroupAdd(raid, unsigned(index)))
                 return deny(boss ? BlockBossLocked : BlockFocus);
-            if (!(!boss || raid.collapseReady || target->GetHealthPercent() <= 30.f || target->GetHealthPercent() > 32.f))
-                return deny(BlockCollapse);
             return true;
         }
 
@@ -1639,6 +1731,51 @@ namespace ai::magtheridon
             float const outward = cube.y > CenterY ? 1.f : -1.f;
             float const distance = std::hypot(point.x - cube.x, point.y - cube.y);
             return (point.y - cube.y) * outward >= -2.f && distance >= 6.f && distance <= 22.f;
+        }
+
+        bool PositionRangedOutsideVolley(Player* bot, Raid& raid, Duty& duty)
+        {
+            if (!duty.ranged || raid.focusAdd < 0) return false;
+            Creature* focus = AliveCreature(bot, raid.adds[unsigned(raid.focusAdd)]);
+            SpellEntry const* volley = sSpellTemplate.LookupEntry<SpellEntry>(30510);
+            if (!focus || !volley) return false;
+            float const radius = GetSpellRadius(sSpellRadiusStore.LookupEntry(volley->EffectRadiusIndex[EFFECT_INDEX_0]));
+            if (radius <= 0.f) return false;
+
+            Point const here = Position(bot);
+            Point best = here;
+            std::array<Creature*, 5> adds{};
+            for (unsigned i = 0; i < adds.size(); ++i)
+                adds[i] = AliveCreature(bot, raid.adds[i]);
+            auto exposure = [&](Point const& point)
+            {
+                unsigned count = 0;
+                for (unsigned i = 0; i < adds.size(); ++i)
+                    if (adds[i] && (Position(adds[i]) - point).squaredLength() < (radius + 1.f) * (radius + 1.f))
+                        count += TankForAdd[i] == unsigned(raid.focusGroup) ? 1 : unsigned(adds.size()) + 1;
+                return count;
+            };
+            unsigned const currentExposure = exposure(here);
+            if (!currentExposure) return false;
+            unsigned fewest = currentExposure;
+            float bestDistance = std::numeric_limits<float>::max();
+            for (unsigned i = 0; i < raid.ringCount; ++i)
+            {
+                Point const& p = raid.ring[i];
+                float const targetDistance = (p - Position(focus)).squaredLength();
+                if (targetDistance < 9.f * 9.f || targetDistance > 28.f * 28.f) continue;
+                unsigned const hit = exposure(p);
+                float const travel = (p - here).squaredLength();
+                if (hit > fewest || (hit == fewest && travel >= bestDistance)
+                    || hit >= currentExposure || !SafeAt(bot, raid, p)
+                    || !bot->GetMap()->IsInLineOfSight(p.x, p.y, p.z + bot->GetCollisionHeight(),
+                        focus->GetPositionX(), focus->GetPositionY(), focus->GetPositionZ() + focus->GetCollisionHeight(), true))
+                    continue;
+                best = p;
+                fewest = hit;
+                bestDistance = travel;
+            }
+            return bestDistance != std::numeric_limits<float>::max() && Settle(bot, raid, duty, best, focus);
         }
 
         bool PositionBackline(Player* bot, Raid& raid, Duty& duty, Creature* boss)
@@ -1695,51 +1832,6 @@ namespace ai::magtheridon
             if (duty.spline == bot->movespline->GetId())
                 bot->GetMotionMaster()->StopOwnedBotMovement(PositionOwner);
             return false;
-        bool PositionRangedOutsideVolley(Player* bot, Raid& raid, Duty& duty)
-        {
-            if (!duty.ranged || raid.focusAdd < 0) return false;
-            Creature* focus = AliveCreature(bot, raid.adds[unsigned(raid.focusAdd)]);
-            SpellEntry const* volley = sSpellTemplate.LookupEntry<SpellEntry>(30510);
-            if (!focus || !volley) return false;
-            float const radius = GetSpellRadius(sSpellRadiusStore.LookupEntry(volley->EffectRadiusIndex[EFFECT_INDEX_0]));
-            if (radius <= 0.f) return false;
-
-            Point const here = Position(bot);
-            Point best = here;
-            std::array<Creature*, 5> adds{};
-            for (unsigned i = 0; i < adds.size(); ++i)
-                adds[i] = AliveCreature(bot, raid.adds[i]);
-            auto exposure = [&](Point const& point)
-            {
-                unsigned count = 0;
-                for (unsigned i = 0; i < adds.size(); ++i)
-                    if (adds[i] && (Position(adds[i]) - point).squaredLength() < (radius + 1.f) * (radius + 1.f))
-                        count += TankForAdd[i] == unsigned(raid.focusGroup) ? 1 : unsigned(adds.size()) + 1;
-                return count;
-            };
-            unsigned const currentExposure = exposure(here);
-            if (!currentExposure) return false;
-            unsigned fewest = currentExposure;
-            float bestDistance = std::numeric_limits<float>::max();
-            for (unsigned i = 0; i < raid.ringCount; ++i)
-            {
-                Point const& p = raid.ring[i];
-                float const targetDistance = (p - Position(focus)).squaredLength();
-                if (targetDistance < 9.f * 9.f || targetDistance > 28.f * 28.f) continue;
-                unsigned const hit = exposure(p);
-                float const travel = (p - here).squaredLength();
-                if (hit > fewest || (hit == fewest && travel >= bestDistance)
-                    || hit >= currentExposure || !SafeAt(bot, raid, p)
-                    || !bot->GetMap()->IsInLineOfSight(p.x, p.y, p.z + bot->GetCollisionHeight(),
-                        focus->GetPositionX(), focus->GetPositionY(), focus->GetPositionZ() + focus->GetCollisionHeight(), true))
-                    continue;
-                best = p;
-                fewest = hit;
-                bestDistance = travel;
-            }
-            return bestDistance != std::numeric_limits<float>::max() && Settle(bot, raid, duty, best, focus);
-        }
-
         }
 
     }
@@ -1780,13 +1872,22 @@ namespace ai::magtheridon
         return guid && std::find(raid->wardens.begin(), raid->wardens.end(), guid) != raid->wardens.end();
     }
 
-    bool IsFocusAdd(Player* player, Unit* enemy)
+    Spell* DarkMendingCast(Unit* enemy)
     {
-        if (!player || !enemy) return false;
+        if (!enemy || enemy->GetMapId() != MapId || enemy->GetEntry() != NPC_CHANNELER) return nullptr;
+        Spell* cast = partycontrol::ActiveCast(enemy);
+        return cast && cast->m_spellInfo->Id == DarkMending ? cast : nullptr;
+    }
+
+    std::array<ObjectGuid, 2> FocusChannelers(Player* player)
+    {
         auto raid = Find(player);
-        if (!raid || raid->ended || raid->focusGroup < 0) return false;
-        int const index = AddIndex(*raid, enemy);
-        return index >= 0 && IsFocusGroupAdd(*raid, unsigned(index));
+        std::array<ObjectGuid, 2> result{};
+        if (!raid || raid->ended || raid->focusGroup < 0) return result;
+        unsigned const group = unsigned(raid->focusGroup);
+        result[0] = raid->adds[FirstAdd[group]];
+        if (group > 0) result[1] = raid->adds[FirstAdd[group] + 1];
+        return result;
     }
 
     std::array<ObjectGuid, 2> DamageFocus(Player* player)
@@ -1849,7 +1950,7 @@ namespace ai::magtheridon
             for (uint32 guid : next.wardens)
                 if (guid) wardens += (wardens.empty() ? "" : " / ") + name(guid);
             if (!wardens.empty())
-                Announce(leader, "黑暗治疗打断专责（法师优先，其他打断者回退；30528 仅当前焦点导魔者）：" + wardens);
+                Announce(leader, "黑暗治愈打断专责（保护整个集火组，其他打断者可补位）：" + wardens);
         }
         *Store().Get(Key(leader), WorldTimer::tickTime()) = std::move(next);
     }
@@ -1970,6 +2071,12 @@ namespace ai::magtheridon
         return index < 0 ? nullptr : Member(bot, raid->tanks[TankForAdd[unsigned(index)]]);
     }
 
+    bool IsBossHealer(Player* bot)
+    {
+        auto raid = Find(bot);
+        return raid && BossHealSlot(*raid, bot->GetGUIDLow()) >= 0;
+    }
+
     Player* AssignedPatient(Player* bot)
     {
         auto raid = Find(bot);
@@ -1992,6 +2099,7 @@ namespace ai::magtheridon
         for (auto hazard : raid->hazards)
         {
             if (!(kinds & hazard::KindBit(hazard.kind))) continue;
+            if (hazard.spell == DebrisWarning && IgnoresDebris(bot, *raid)) continue;
             hazard.radius += bot->GetObjectBoundingRadius();
             hazards.push_back(hazard);
             ++count;
@@ -2033,12 +2141,6 @@ namespace ai::magtheridon
         GameObject* door = instance->GetSingleGameObjectFromStorage(GO_DOODAD_HF_MAG_DOOR01, true);
         if (!door) return false;
         bool const inside = Inside(bot, door);
-    bool IsBossHealer(Player* bot)
-    {
-        auto raid = Find(bot);
-        return raid && BossHealSlot(*raid, bot->GetGUIDLow()) >= 0;
-    }
-
         if (!inside && InProgress(bot))
         {
             HoldOutside(bot, raid ? &*raid : nullptr, *door);
@@ -2056,6 +2158,11 @@ namespace ai::magtheridon
                     unsigned const tank = unsigned(duty->tank);
                     Settle(bot, *raid, *duty, raid->openingTankSeats[tank],
                         AliveCreature(bot, raid->adds[FirstAdd[tank]]));
+                    return true;
+                }
+                if (duty->openingDpsSeat)
+                {
+                    Settle(bot, *raid, *duty, *duty->openingDpsSeat, AliveCreature(bot, raid->adds[FocusOrder.front()]));
                     return true;
                 }
                 return Redirect(ai, *raid, *duty);
@@ -2125,6 +2232,18 @@ namespace ai::magtheridon
         }
         if (bot->HasAura(Grasp))
         {
+            bool const stop = raid->cubeStopRound == raid->round
+                || bot->GetHealthPercent() <= CubeStopHealth;
+            if (stop)
+            {
+                if (raid->cubeStopRound != raid->round)
+                {
+                    raid->cubeStopRound = raid->round;
+                    sLog.outError("[MAG-CUBE-STOP] bot=%s round=%u hp=%.0f",
+                        bot->GetName(), raid->round, bot->GetHealthPercent());
+                }
+                bot->InterruptNonMeleeSpells(false);
+            }
             Hold(bot);
             return true;
         }
@@ -2138,10 +2257,25 @@ namespace ai::magtheridon
         }
 
         Creature* boss = raid->released ? AliveCreature(bot, raid->boss) : nullptr;
+        if (boss && duty->tank == 0 && bot->getClass() == CLASS_WARRIOR && boss->GetVictim() == bot)
+        {
+            uint32 quakeRemaining = 0;
+            auto const* script = dynamic_cast<CreatureAI const*>(boss->AI());
+            if (script && script->GetSpellCastForecast(30657, quakeRemaining) && quakeRemaining > 0
+                && quakeRemaining <= 1500 && !ai->HasAura("shield wall", bot)
+                && !ai->HasAura("last stand", bot)
+                && (ai->CastSpell("shield wall", bot) || ai->CastSpell("last stand", bot)))
+                return true;
+        }
         CubeAction const cube = boss ? CubeTurn(ai, *raid, *duty, boss) : CubeAction::None;
         if (cube == CubeAction::Busy) return true;
         if (cube != CubeAction::Waiting && Redirect(ai, *raid, *duty)) return true;
         if (ControlAbyssal(ai, *raid, *duty)) return true;
+        // Assigned interrupts must be able to fire from a warden station or cube waiting position.
+        std::vector<Unit*> mendingCasters;
+        for (ObjectGuid guid : raid->adds)
+            if (Creature* add = AliveCreature(bot, guid); DarkMendingCast(add)) mendingCasters.push_back(add);
+        if (!mendingCasters.empty() && dpsfsm::TickInterrupt(ai, &mendingCasters)) return true;
         if (cube == CubeAction::Waiting)
         {
             // The cube owns movement. Healers can cast in place until Nova starts.
@@ -2205,17 +2339,8 @@ namespace ai::magtheridon
             }
         }
         if (!boss && PositionInterrupter(bot, *raid, *duty)) return true;
+        if (!boss && PositionRangedOutsideVolley(bot, *raid, *duty)) return true;
         if (duty->tank >= 0)
-        if (boss && duty->tank == 0 && bot->getClass() == CLASS_WARRIOR && boss->GetVictim() == bot)
-        {
-            uint32 quakeRemaining = 0;
-            auto const* script = dynamic_cast<CreatureAI const*>(boss->AI());
-            if (script && script->GetSpellCastForecast(30657, quakeRemaining) && quakeRemaining > 0
-                && quakeRemaining <= 1500 && !ai->HasAura("shield wall", bot)
-                && !ai->HasAura("last stand", bot)
-                && (ai->CastSpell("shield wall", bot) || ai->CastSpell("last stand", bot)))
-                return true;
-        }
         {
             Creature* target = Focus(bot, *raid, *duty);
             if (!target)
@@ -2225,7 +2350,12 @@ namespace ai::magtheridon
                 dpsfsm::SuspendOffense(bot);
                 return true;
             }
-            bool const holding = target == boss ? CanMoveBoss(*boss, *bot) : target->GetVictim() == bot;
+            bool const holding = target == boss ? CanMoveBoss(*boss, *bot, duty->bossCarry) : target->GetVictim() == bot;
+            if (duty->bossCarry && (target != boss || !holding))
+            {
+                bot->GetMotionMaster()->StopOwnedBotMovement(PositionOwner);
+                duty->bossCarry = false;
+            }
             if (!holding)
             {
                 // 先接住指派目标，再回三角点。开场导魔者可能还没选中受害者，
@@ -2274,10 +2404,27 @@ namespace ai::magtheridon
                 }
                 return false;
             }
-            Point const goal = target == boss ? raid->bossSeat : Triangle(bot, unsigned(duty->tank));
-            if (target != boss && bot->CanReachWithMeleeAttack(target) && bot->IsWithinLOSInMap(target, true))
+            if (target == boss)
+            {
+                Point const& goal = raid->bossSeat;
+                if (!duty->bossCarry)
+                    sLog.outError("[MAG-BOSS-CARRY] bot=%s secured lead=%.0f seat=%.3f,%.3f,%.3f",
+                        bot->GetName(), tanksplit::ThreatLead(*boss, *bot), goal.x, goal.y, goal.z);
+                duty->bossCarry = true;
+                if (SafeAt(bot, *raid, goal) && KnockbackSafe(bot, *raid, boss, goal)
+                    && !partypos::ReachedPoint2d(bot, goal.x, goal.y, SeatTolerance)
+                    && Move(bot, *raid, *duty, goal, boss, true))
+                {
+                    (void)dpsfsm::TickTankMovingInstants(ai, true);
+                    return true;
+                }
+                Hold(bot);
+                return false;
+            }
+            Point const goal = Triangle(bot, unsigned(duty->tank));
+            if (bot->CanReachWithMeleeAttack(target) && bot->IsWithinLOSInMap(target, true))
                 Select(ai, target, &*raid);
-            if (target != boss && partypos::ReachedPoint2d(bot, goal.x, goal.y, SeatTolerance))
+            if (partypos::ReachedPoint2d(bot, goal.x, goal.y, SeatTolerance))
             {
                 for (ObjectGuid guid : raid->adds)
                     if (Creature* add = AliveCreature(bot, guid); add && add->GetVictim() == bot
@@ -2288,7 +2435,6 @@ namespace ai::magtheridon
             }
             // Let the targets follow naturally. A bossCarry hold would also
             // stop the raid from attacking the other channeler groups.
-        if (!boss && PositionRangedOutsideVolley(bot, *raid, *duty)) return true;
             if (SafeAt(bot, *raid, goal) && (!boss || KnockbackSafe(bot, *raid, boss, goal)))
                 Settle(bot, *raid, *duty, goal, target);
         }

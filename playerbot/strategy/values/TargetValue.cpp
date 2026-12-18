@@ -597,7 +597,7 @@ namespace ai { namespace interrupts {
         return {own > 0 ? uint32(own) : 0, category > 0 ? uint32(category) : 0};
     }
 
-    static Decision Plan(PlayerbotAI* ai, bool prediction)
+    static Decision Plan(PlayerbotAI* ai, bool prediction, std::vector<Unit*> const* encounterCasts = nullptr)
     {
         // Another member's tick flag may describe its previous AI update.
         // Team capacity is native state; only gate the calling actor's budget.
@@ -616,8 +616,12 @@ namespace ai { namespace interrupts {
         std::sort(actors.begin(), actors.end(), [](Player* a, Player* b) { return a->GetObjectGuid() < b->GetObjectGuid(); });
         if (actors.empty()) return {};
         uint32 magtheridonWardens[2] = {0, 0};
+        std::array<ObjectGuid, 2> focusChannelers{};
         if (bot->GetMapId() == ai::magtheridon::MapId)
+        {
             ai::magtheridon::DarkMendingWardens(bot, magtheridonWardens);
+            focusChannelers = ai::magtheridon::FocusChannelers(bot);
+        }
         auto isDarkMendingWarden = [&](size_t actor)
         {
             uint32 const guid = actors[actor]->GetGUIDLow();
@@ -650,18 +654,21 @@ namespace ai { namespace interrupts {
             }
 
         std::vector<Unit*> enemies;
-        for (Player* actor : actors)
+        auto addEnemy = [&](Unit* enemy)
+        {
+            if (!Enemy(ai, enemy) || std::find(enemies.begin(), enemies.end(), enemy) != enemies.end()) return;
+            enemies.push_back(enemy);
+            if (PossibleAttackTargetsValue::IsHealerCaster(enemy)) memory.healers.insert(enemy->GetObjectGuid());
+        };
+        if (encounterCasts)
+            for (Unit* enemy : *encounterCasts) addEnemy(enemy);
+        else for (Player* actor : actors)
         {
             std::list<Unit*> nearby;
             MaNGOS::AnyUnfriendlyUnitInObjectRangeCheck check(actor, sPlayerbotAIConfig.sightDistance);
             MaNGOS::UnitListSearcher<MaNGOS::AnyUnfriendlyUnitInObjectRangeCheck> searcher(nearby, check);
             Cell::VisitAllObjects(static_cast<WorldObject const*>(actor), searcher, sPlayerbotAIConfig.sightDistance);
-            for (Unit* enemy : nearby)
-                if (Enemy(ai, enemy) && std::find(enemies.begin(), enemies.end(), enemy) == enemies.end())
-                {
-                    enemies.push_back(enemy);
-                    if (PossibleAttackTargetsValue::IsHealerCaster(enemy)) memory.healers.insert(enemy->GetObjectGuid());
-                }
+            for (Unit* enemy : nearby) addEnemy(enemy);
         }
         // Combat/native control state releases the reserve; no synthetic timeout
         // keeps a dead, controlled or departed enemy consuming an interrupter.
@@ -745,12 +752,14 @@ namespace ai { namespace interrupts {
             std::vector<uint32> cooldowns;
             bool healing = false;
             bool darkMending = false;
-            bool focus = false;
+            bool mendingFocus = false;
         };
         std::vector<Task> campWindWalkers, healing, ordinary;
         for (Unit* enemy : enemies)
         {
-            bool const heal = PossibleAttackTargetsValue::IsHealerCaster(enemy);
+            Spell* mending = ai::magtheridon::DarkMendingCast(enemy);
+            bool const darkMending = mending != nullptr;
+            bool const heal = darkMending || PossibleAttackTargetsValue::IsHealerCaster(enemy);
             bool const shieldedBlindeye = enemy->GetMapId() == 565 && enemy->GetEntry() == 18836 && enemy->HasAura(33147);
             bool const due = !shieldedBlindeye && encountertactics::InterruptWindowOpen(enemy) && (prediction || Due(enemy))
                 && (prediction || encountertactics::InterruptAllowed(enemy))
@@ -758,21 +767,12 @@ namespace ai { namespace interrupts {
             if (!due) continue;
             Task task{enemy, std::vector<Decision>(actors.size()), std::vector<uint32>(actors.size())};
             task.healing = heal;
-            if (enemy->GetMapId() == ai::magtheridon::MapId && enemy->GetEntry() == 17256)
+            task.darkMending = darkMending;
+            if (mending)
             {
-                task.focus = ai::magtheridon::IsFocusAdd(bot, enemy);
-                for (CurrentSpellTypes type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
-                    if (Spell* cast = enemy->GetCurrentSpell(type))
-                        if (cast->m_spellInfo && cast->m_spellInfo->Id == 30528
-                            && (cast->getState() == SPELL_STATE_CASTING || cast->getState() == SPELL_STATE_CHANNELING))
-                        {
-                            task.darkMending = true;
-                            break;
-                        }
-                // Magtheridon's pull-apart tactic lets non-focus channelers heal
-                // outside the other groups' 30y range. Only the current focus add
-                // creates a Dark Mending task, assigned to mage-first interrupt wardens.
-                if (task.darkMending && !task.focus) continue;
+                ObjectGuid const patient = mending->m_targets.getUnitTargetGuid();
+                task.mendingFocus = focusChannelers.front().IsEmpty() || patient.IsEmpty()
+                    || std::find(focusChannelers.begin(), focusChannelers.end(), patient) != focusChannelers.end();
             }
             for (size_t i = 0; i < skills.size(); ++i)
             {
@@ -781,10 +781,7 @@ namespace ai { namespace interrupts {
                 // a heal, but may not spend that category on ordinary damage.
                 if ((i == reserve && !task.darkMending) || (!heal && usesReserve(skill))
                     || task.choices[skill.actor].spell) continue;
-                // Designated wardens are reserved for the focused add's 30528.
-                // Other interrupts and non-focus 30528 casts remain unassigned.
-                if (isDarkMendingWarden(skill.actor) && !(task.darkMending && task.focus)) continue;
-                if (task.darkMending && !isDarkMendingWarden(skill.actor)) continue;
+                if (isDarkMendingWarden(skill.actor) && !task.mendingFocus) continue;
                 if (ready(skill, enemy, true))
                 {
                     task.choices[skill.actor] = {enemy, skill.info->Id, skill.name, heal};
@@ -794,6 +791,8 @@ namespace ai { namespace interrupts {
             if (ai::akilzon::GauntletCampWindWalker(bot, enemy)) campWindWalkers.push_back(task);
             else (heal ? healing : ordinary).push_back(task);
         }
+        std::stable_partition(healing.begin(), healing.end(), [](Task const& task) { return task.darkMending; });
+        std::stable_partition(healing.begin(), healing.end(), [](Task const& task) { return task.mendingFocus; });
         auto allocate = [&](std::vector<Task> const& windWalkers, std::vector<Task> const& heals)
         {
             std::vector<AllocationTask> tasks;
@@ -803,8 +802,8 @@ namespace ai { namespace interrupts {
                 for (size_t i = 0; i < actors.size(); ++i) if (task.choices[i].spell) edges.actors.push_back(i);
                 std::stable_sort(edges.actors.begin(), edges.actors.end(), [&](size_t a, size_t b)
                 {
-                    // For ordinary heal casts, use the shortest available native cooldown.
-                    // Focus-add 30528 tasks contain only the designated wardens.
+                    if (task.darkMending && isDarkMendingWarden(a) != isDarkMendingWarden(b))
+                        return isDarkMendingWarden(a);
                     return task.cooldowns[a] < task.cooldowns[b];
                 });
                 tasks.push_back(edges);
@@ -835,7 +834,8 @@ namespace ai { namespace interrupts {
             auto restore = [&](std::vector<Task>& tasks)
             {
                 for (Task& task : tasks)
-                    if (task.healing && !task.choices[kept.actor].spell && ready(kept, task.target, true))
+                    if (task.healing && !task.choices[kept.actor].spell
+                        && (!isDarkMendingWarden(kept.actor) || task.mendingFocus) && ready(kept, task.target, true))
                     {
                         task.choices[kept.actor] = {task.target, kept.info->Id, kept.name, true};
                         task.cooldowns[kept.actor] = kept.Duration();
@@ -902,9 +902,10 @@ namespace ai { namespace interrupts {
         return {};
     }
 
-    Decision Select(PlayerbotAI* ai)
+    Decision Select(PlayerbotAI* ai, std::vector<Unit*> const* encounterCasts)
     {
         if (!ai || ai->SkillIssuedThisTick()) return {};
+        if (encounterCasts) return Plan(ai, false, encounterCasts);
         Decision const assigned = Reservation(ai);
         if (assigned.spell)
         {
@@ -974,8 +975,7 @@ namespace ai { namespace interrupts {
         // cooldown. Avoid a full party/native readiness scan on that hot path.
         if (!candidate) return true;
         Decision const assigned = Reservation(ai);
-        // Magtheridon wardens keep their assigned interrupt for the focus-add 30528
-        // cast and never spend it on ordinary interrupts or damage fillers.
+        // Magtheridon wardens keep their assigned interrupt for Dark Mending on the focus group.
         if (bot && bot->GetMapId() == ai::magtheridon::MapId && ai::magtheridon::IsDarkMendingWarden(bot))
         {
             bool const same = assigned.spell && spell == assigned.spell;

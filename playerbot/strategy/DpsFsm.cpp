@@ -356,6 +356,9 @@ namespace
         uint32 petMendAt = 0;           // 上次尝试 mend pet
         uint32 petReviveAt = 0;         // 上次尝试 revive pet
         uint32 petCallAt = 0;           // 上次尝试 call pet（没有可召唤的宠物时别每 tick 重试）
+        uint32 petAliveAt = 0;          // 本次连续存活起点（>=5s 才清掉连环死亡计数）
+        uint32 petReviveFailures = 0;   // 连环 revive 尝试计数
+        uint32 petReviveBackoffUntil = 0; // 反复救不活时暂停宠物事务，猎人照常输出
         bool petCreateSkipLogged = false;   // skip-create(non-scenario) 只打一次
         // [2026-10-31] 猎人时间轴诊断只打一次：把 core 算出来的稳固读条/急速倍率留痕，
         //   方便判断"这一轮用的是 1500 回落值还是真实急速值"。
@@ -402,6 +405,9 @@ namespace
         uint32 prio5FailLogAt = 0;             // "抢不动"日志的 10 秒节流（WorldTimer 毫秒）
         time_t lastBehindTry = 0;              // 上一次尝试绕背的时间（别每 tick 都动）
         time_t lastCloseTry = 0;               // 上一次"真够不着就贴上去"的时间
+        uint32 closeStallAt = 0;               // CloseToMelee 无进展计时
+        float closeStallDistance = 0.f;
+        uint8 closeStallRetries = 0;
         time_t lastConsLog = 0;                // "自身中心 AoE 放不出"日志节流
         time_t lastPotionTry = 0;              // 上一次尝试喝药水的时间
         time_t lastSummary = 0;
@@ -3196,11 +3202,18 @@ namespace
             if (!m->tankMovingInstants && castEntry
                 && (GetSpellCastTime(castEntry, s.bot) > 0 || IsChanneledSpell(castEntry)))
             {
+                // 击退/浮空期间不重新起手读条：Quake 连发时旧逻辑每个 tick 都
+                // “起手成功”并记账，读条随即被击退打断，casts 虚高而零伤害。
+                if (s.bot->hasUnitState(UNIT_STAT_PROPELLED) || s.bot->GetMotionMaster()->IsBotKnockback()
+                    || s.bot->IsFalling() || ai->IsJumping())
+                    return false;
                 s.bot->GetMotionMaster()->Clear(false);
                 s.bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
                 ai->StopMoving();
                 if (!s.bot->IsStandState()) s.bot->SetStandState(UNIT_STAND_STATE_STAND);
-                if (kaelthas::MovingForCast(s.bot) || ai->IsJumping() || s.bot->IsFalling()) return false;
+                if (kaelthas::MovingForCast(s.bot) || ai->IsJumping() || s.bot->IsFalling()
+                    || s.bot->hasUnitState(UNIT_STAT_PROPELLED) || s.bot->GetMotionMaster()->IsBotKnockback())
+                    return false;
                 // Earlier facing probes intentionally ignore moving bots. A
                 // route control must face after stopping, before native start.
                 if (ai::partycontrol::IsLongControl(castEntry))
@@ -3885,6 +3898,38 @@ namespace
         char const* action = "none";
         bool acted = false;
 
+        // 宠物位置危险时只召回，不喂/不复活占 GCD，也不挡本体输出。
+        if (present && (PetStandsInHazard(s.bot) || PetEscapeActive(s.bot)))
+        {
+            CommandPetAttack(s, false);   // 内部做 RecallPetToFollow 后返回
+            return false;
+        }
+        if (present)
+        {
+            if (!m->petAliveAt)
+                m->petAliveAt = safeNow;
+            if (m->petReviveFailures && WorldTimer::getMSTimeDiff(m->petAliveAt, safeNow) >= 30000)
+            {
+                m->petReviveFailures = 0;
+                m->petReviveBackoffUntil = 0;
+            }
+        }
+        else
+        {
+            if (m->petReviveFailures && m->petAliveAt
+                && WorldTimer::getMSTimeDiff(m->petAliveAt, safeNow) < 30000)
+            {
+                // revive 后没活满 30 秒就死：立即退避（不是再攒 3 次），本体继续输出。
+                m->petReviveBackoffUntil = safeNow + 30000;
+                m->petReviveFailures = 0;
+                m->petAliveAt = 0;
+                return false;
+            }
+            m->petAliveAt = 0;
+            if (m->petReviveBackoffUntil && int32(safeNow - m->petReviveBackoffUntil) < 0)
+                return false;             // 反复救不活：先放弃宠物事务，本体继续输出
+        }
+
         if (present)
         {
             // ① 血量低于阈值就喂血（Mend Pet 是引导技：正在读条/引导时不要插，否则白断一次输出）
@@ -3913,6 +3958,11 @@ namespace
                 {
                     action = "revive";
                     acted = true;
+                    if (++m->petReviveFailures >= 3)
+                    {
+                        m->petReviveFailures = 0;
+                        m->petReviveBackoffUntil = safeNow + 30000;
+                    }
                 }
             }
         }
@@ -3935,7 +3985,26 @@ namespace
                 }
             }
 
-            if (!PetPresent(s) && callTried)
+            if (!PetPresent(s)
+                && (!m->petReviveAt || WorldTimer::getMSTimeDiff(m->petReviveAt, safeNow) >= 10000))
+            {
+                // 尸体已被核心过期后 GetPet()==nullptr；call pet 对 curhealth=0 的
+                // 猎人宠物在 LoadPetFromDB 会直接失败。revive pet(982) 的
+                // EffectSummonDeadPet 会带 healthPercentage 重新载入，才是可恢复路径。
+                m->petReviveAt = safeNow;
+                if (TryCastSelf(ai, m, s, "revive pet"))
+                {
+                    action = "revive";
+                    acted = true;
+                    if (++m->petReviveFailures >= 3)
+                    {
+                        m->petReviveFailures = 0;
+                        m->petReviveBackoffUntil = safeNow + 30000;
+                    }
+                }
+            }
+
+            if (!PetPresent(s) && callTried && !acted)
             {
                 if (TP(m, "hunter_pet_autocreate", 1.0) < 1.0)
                 {
@@ -4615,8 +4684,8 @@ namespace
         //   （`UnitAI::MoveChase(victim, dist, M_PI_F)`）—— 核心 TargetedMovementGenerator
         //   会自己绕到目标背后；不再自己算点、也不再因为"正面半平面不安全"而原地不动。
         //   实测反例：盗贼 49 次 `reason=melee-front-unsafe`，人停在 17~56 码不打。
-        if (s.bot->GetDistance(s.target) <= want + 0.5f)
-            return false;                       // 已经够得着，交给站桩找背/输出
+        if (s.bot->CanReachWithMeleeAttack(s.target))
+            return false;                       // 核心已判定够得着，交给站桩找背/输出
         // 只保留两条硬门槛：背后落点别踩危险区、别被 pullback 禁令挡住。其余交给统一的生存层。
         float const bx = s.target->GetPositionX() - std::cos(s.target->GetOrientation()) * want;
         float const by = s.target->GetPositionY() - std::sin(s.target->GetOrientation()) * want;
@@ -4624,10 +4693,46 @@ namespace
             return fail("point-in-hazard");
         if (!ai::pullback::MoveAllowed(s.bot, bx, by, s.target->GetPositionZ()))
             return fail("pullback-blocked");
-        // 已经在用同一个追击生成器追这只目标：不要每秒重下指令（会把追击反复打回起点）。
         auto& motion = *s.bot->GetMotionMaster();
-        if (motion.GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE
-            && motion.GetCurrent() && motion.GetCurrent()->GetCurrentTarget() == s.target)
+        bool const chaseCurrent = motion.GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE
+            && motion.GetCurrent() && motion.GetCurrent()->GetCurrentTarget() == s.target;
+        uint32 const rawNow = WorldTimer::getMSTime();
+        uint32 const nowMs = rawNow ? rawNow : 1;
+        float const distance = s.bot->GetDistance(s.target);
+        if (m->closeStallDistance <= 0.f || distance + 0.2f < m->closeStallDistance)
+        {
+            m->closeStallDistance = distance;
+            m->closeStallAt = nowMs;
+            m->closeStallRetries = 0;
+        }
+        // 击退可能把 bot 留在偏离导航面的落点：旧 Chase 仍在栈上但不再推进。
+        // 以前看到 CHASE 就直接返回 true，结果一直停在 8 码左右不输出。
+        else if (chaseCurrent && WorldTimer::getMSTimeDiff(m->closeStallAt, nowMs) >= 2500)
+        {
+            ++m->closeStallRetries;
+            static thread_local std::map<uint32, uint32> lastCloseLog;
+            uint32& lastLogAt = lastCloseLog[s.bot->GetGUIDLow()];
+            if (!lastLogAt || WorldTimer::getMSTimeDiff(lastLogAt, nowMs) >= 5000)
+            {
+                lastLogAt = nowMs;
+                sLog.outError("[DPSFSM-MELEE-CLOSE] %s reason=chase-stalled target=%s dist=%.1f retry=%u",
+                    s.bot->GetName(), s.target->GetName(), distance, uint32(m->closeStallRetries));
+            }
+            m->closeStallAt = nowMs;
+            m->closeStallDistance = distance;
+            motion.MovementExpired();
+            {
+                movementplanning::Frame planning(true);
+                char const* failure = nullptr;
+                spread::Point goal;
+                goal.x = bx; goal.y = by; goal.z = s.target->GetPositionZ();
+                if (encounterposition::mechanics::MoveToPoint(s.bot, goal, s.target, 0.8f, false, &failure))
+                    return true;
+            }
+            motion.MoveChase(s.target, want, M_PI_F, false, false, true);
+            return true;
+        }
+        if (chaseCurrent)
             return true;
         motion.MoveChase(s.target, want, M_PI_F, false, false, true);
         return true;
@@ -7336,7 +7441,20 @@ namespace ai
             bool const tailRetry = stacks >= 3 && remain > 0 && blastWindow;
             if (!CastChecked(ai, m, s, "arcane blast", s.target, nullptr, tailRetry))
             {
-                return HoldWait(m, "33-blast-pending");
+                if (GcdActive(s.bot, abId) || s.casting)
+                    return HoldWait(m, "33-blast-pending");
+                // 奥冲因蓝不够/被拒绝时不能把整 tick Hold 掉：有蓝仍可放寒冰箭等填充，
+                // 至少避免“有蓝却站着不打”。真正够蓝时仍按原 3+3 叠层/补层。
+                FillCand cands[6];
+                int const count = ArcaneFillCands(m, cands);
+                FillGateCtx gate;
+                gate.frozen = s.target->isFrozen();
+                char const* picks[6];
+                int const picked = PickFill(ai, m, s, cands, count, 30000, gate, picks, 6);
+                for (int i = 0; i < picked; ++i)
+                    if (TryCast(ai, m, s, picks[i], nullptr))
+                        return TickResult::Acted;
+                return TickResult::Decline;
             }
             m->planStep = std::min(3, stacks + 1);
             return TickResult::Acted;
@@ -7481,6 +7599,7 @@ namespace ai
                 break;
 
             case State::Approach:
+                CloseToMelee(ai, m, s);        // 与其他近战一致：自己贴上去，不依赖引擎的零长度 reach-melee
                 result = TickResult::Decline;   // 走位归引擎
                 break;
 
@@ -19998,7 +20117,10 @@ namespace ai
         if (!pullPlan.handoff && st == State::Maintain && !rescue && !ai::combatmovement::StateOf(bot).combatPushTarget
             && TankChargeOpener(ai, m, s, s.target))
             return TickResult::Acted;
-        if (st == State::Maintain && !rescue && TankApproach(ai, m, s, lowThreat ? lowThreat : s.target, lowThreat != nullptr))
+        // 嘲讽失败时保留当前焦点，坦克仍需走近已丢失仇恨的目标。
+        Unit* const approachTarget = lost ? lost : (lowThreat ? lowThreat : s.target);
+        bool const interceptingTarget = lowThreat != nullptr || lost != nullptr;
+        if (st == State::Maintain && !rescue && TankApproach(ai, m, s, approachTarget, interceptingTarget))
             return acted ? TickResult::Acted : HoldWait(m, "tank-approach");
 
         // [2026-11-01 实测] **已在近战位、这一手没技能可放**时，把这一手留给状态机（Hold）而不是
@@ -22464,7 +22586,7 @@ namespace ai
     }
 
     static bool TickPriorityProtection(PlayerbotAI*, BotMem*, Player*);
-    static bool TickInterrupt(PlayerbotAI* ai, BotMem* m);
+    static bool TickInterrupt(PlayerbotAI* ai, BotMem* m, std::vector<Unit*> const* encounterCasts = nullptr);
 
     static bool TryAssignedControls(PlayerbotAI* ai, BotMem* m,
         std::vector<delrissa::Task> const& tasks, bool malacrassTasks = false)
@@ -24418,11 +24540,11 @@ namespace ai
         return acted;
     }
 
-    bool TickTankMovingInstants(PlayerbotAI* ai)
+    bool TickTankMovingInstants(PlayerbotAI* ai, bool encounterCarry)
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
         if (!bot || !bot->IsAlive() || !bot->IsInWorld() || bot->IsBeingTeleported()
-            || (!PlayerPullMovement(ai) && (!ai::combatmovement::StateOf(bot).bossCarryUntil
+            || (!encounterCarry && !PlayerPullMovement(ai) && (!ai::combatmovement::StateOf(bot).bossCarryUntil
                 || int32(WorldTimer::getMSTime() - ai::combatmovement::StateOf(bot).bossCarryUntil) >= 0))) return false;
         BotMem* m = Mem(bot->GetGUIDLow());
         m->castThisTick = false;
@@ -25271,10 +25393,10 @@ namespace ai
     }
 
     // 打断：团队按 prio 分配，普通读条最后 500ms 出手，富余能力才处理低档目标。
-    static bool TickInterrupt(PlayerbotAI* ai, BotMem* m)
+    static bool TickInterrupt(PlayerbotAI* ai, BotMem* m, std::vector<Unit*> const* encounterCasts)
     {
         Player* bot = ai->GetBot();
-        interrupts::Decision const decision = interrupts::Select(ai);
+        interrupts::Decision const decision = interrupts::Select(ai, encounterCasts);
         if (!decision.target) return false;
         Spell* cast = partycontrol::ActiveCast(decision.target);
         uint32 const remaining = cast ? cast->GetCastedTime() : 0;
@@ -25313,11 +25435,11 @@ namespace ai
         return true;
     }
 
-    bool TickInterrupt(PlayerbotAI* ai)
+    bool TickInterrupt(PlayerbotAI* ai, std::vector<Unit*> const* encounterCasts)
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
         if (!bot || !bot->IsAlive() || !bot->IsInWorld() || bot->IsBeingTeleported()) return false;
-        return TickInterrupt(ai, Mem(bot->GetGUIDLow()));
+        return TickInterrupt(ai, Mem(bot->GetGUIDLow()), encounterCasts);
     }
 
     // 控制：传入已学的真实控制技能，复用共享选择器分配 prio4/3。

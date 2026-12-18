@@ -364,13 +364,13 @@ namespace ai
         bool TickFearProtection(PlayerbotAI* ai);
         bool TickSurvival(PlayerbotAI* ai);
         // Ordinary tank instants while a manual movement command owns the update.
-        bool TickTankMovingInstants(PlayerbotAI* ai);
+        bool TickTankMovingInstants(PlayerbotAI* ai, bool encounterCarry = false);
         bool TickTankGather(PlayerbotAI* ai);
         // Instant self/party rescue while an encounter retains movement ownership.
         bool TickEmergencyInstants(PlayerbotAI* ai);
         // Heal-only dispatch while an encounter keeps a stationary position.
         bool TickStationaryEncounterHealing(PlayerbotAI* ai, bool encounterOwned = false);
-        bool TickInterrupt(PlayerbotAI* ai);
+        bool TickInterrupt(PlayerbotAI* ai, std::vector<Unit*> const* encounterCasts = nullptr);
         // Jan'alai add duty selects the released hatcher before Boss strategy and
         // survival can return early; the control cast window still follows survival.
         bool TickEncounterAddFocus(PlayerbotAI* ai);

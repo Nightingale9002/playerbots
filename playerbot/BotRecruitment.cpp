@@ -31,11 +31,11 @@ constexpr std::array<char const*, 10> raid10p = {
     "fire", "destro", "elemental", "discipline", "protpal"
 };
 constexpr std::array<char const*, 25> raid25p = {
-    "bear", "protpal", "hpal", "rdruid", "rsham",
-    "bm", "combat", "fury", "bm", "holy",
-    "bear", "bm", "bm", "surv", "rsham",
-    "destro", "destro", "destro", "destro", "elemental",
-    "arcane", "fire", "destro", "rsham", "holy"
+    "protpal", "hpal", "rdruid", "discipline", "holy",
+    "bear", "rsham", "combat", "bm", "fury",
+    "bear", "rsham", "bm", "bm", "bm",
+    "elemental", "destro", "destro", "destro", "destro",
+    "elemental", "destro", "destro", "fire", "arcane"
 };
 struct Pending
 {
@@ -275,7 +275,7 @@ bool FixedFillSeat(std::size_t size, std::size_t seat, BotSpecialization const& 
 {
     // Keep the supported 25-player ranged-tank and misdirection profiles available.
     return spec.role != Damage || (size == 25 &&
-        (seat == 11 || seat == 12 || seat == 13 || seat == 15 || seat == 16 || seat == 20));
+        (seat == 12 || seat == 13 || seat == 14 || seat == 16 || seat == 17 || seat == 24));
 }
 
 bool FitsFillSeat(FillMember const& member, BotSpecialization const& spec, std::size_t size, std::size_t seat)
@@ -283,7 +283,7 @@ bool FitsFillSeat(FillMember const& member, BotSpecialization const& spec, std::
     if (size == 25)
     {
         if (seat == 10) return member.role == Tank && member.player->getClass() == spec.classId;
-        if (seat == 11 || seat == 12 || seat == 13 || seat == 15 || seat == 16 || seat == 20)
+        if (seat == 12 || seat == 13 || seat == 14 || seat == 16 || seat == 17 || seat == 24)
             return member.role == Damage && member.player->getClass() == spec.classId;
     }
     // Extra human tanks/healers can occupy a flexible seat without changing their specialization.
