@@ -234,7 +234,9 @@ class GearData:
             elif aura == 135:
                 stats["splheal"] += value
             elif aura == 99:
-                stats["atkpwr"] += value
+                # TBC encodes feral AP as an attack-power aura, like ordinary AP.
+                if "Attack Power - Feral" not in spell["SpellName"] or name in ("feral", "bear"):
+                    stats["atkpwr"] += value
             elif aura == 124:
                 stats["rngatkpwr"] += value
             elif aura == 85:
@@ -288,8 +290,7 @@ class GearData:
         else:
             stats.pop("rngatkpwr", None)
         if name in ("feral", "bear"):
-            # TBC feral-AP is exposed by some item spells as generic attack power;
-            # use exactly one field for it, never raw weapon DPS in forms.
+            # Direct feral AP stats share the attack-power weight in these forms.
             stats["atkpwr"] += stats.pop("feratkpwr", 0)
         if item["class"] == 2 and item["delay"]:
             dps = sum(item[f"dmg_{kind}{i}"] for i in (1, 2) for kind in ("min", "max")) / 2 / (item["delay"] / 1000)

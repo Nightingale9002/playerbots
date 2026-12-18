@@ -60,6 +60,27 @@ class RatingBudgetTests(unittest.TestCase):
         self.assertEqual(curves_for("destro", {})["spellhitrtng"][0], 202)
 
 
+class EquipmentAttackPowerTests(unittest.TestCase):
+    def test_feral_aura_does_not_count_as_general_attack_power(self):
+        from fixed_gear_optimizer import GearData
+
+        def attack_power_spell(name, amount):
+            return dict(SpellName=name, Effect1=6, Effect2=0, Effect3=0,
+                        EffectApplyAuraName1=99, EffectBasePoints1=amount - 1,
+                        EffectMiscValue1=0)
+
+        data = GearData.__new__(GearData)
+        data.spells = {
+            44901: attack_power_spell("Attack Power - Feral (+0337)", 337),
+            15811: attack_power_spell("Attack Power 46", 46),
+        }
+        for spec in ("assassination", "combat", "subtlety", "fury", "balance", "feral", "bear"):
+            with self.subTest(spec=spec):
+                self.assertEqual(data.spell_stats(44901, spec)["atkpwr"],
+                                 337 if spec in ("feral", "bear") else 0)
+                self.assertEqual(data.spell_stats(15811, spec)["atkpwr"], 46)
+
+
 @unittest.skipUnless(all(os.environ.get(k) for k in ("FIXED_GEAR_INPUT", "FIXED_GEAR_PLAN", "FIXED_GEAR_BASELINE", "FIXED_GEAR_TALENTS")),
                      "Complete input/plan paths not supplied")
 class GeneratedPlanMutationTests(unittest.TestCase):
