@@ -1811,10 +1811,22 @@ namespace
                 continue;                       // Preserve friendly heals, buffs and channels.
             if (IsNonDamagingControl(cur->m_spellInfo))
                 continue;                       // Let admitted CC finish across threat-hold ticks.
-            // Only a threat hold may preserve an admitted area cast. Mechanic,
-            // rescue and target-loss suspension must still interrupt it.
-            if (threatOnly && u->GetTypeId() == TYPEID_PLAYER
-                && AdmittedAreaCast(static_cast<Player*>(u), cur, castTarget)) continue;
+            // A threat hold on the attack target may leave an admitted spell on
+            // the other target in the same damage group. Mechanic stops still
+            // interrupt all offense.
+            if (threatOnly && u->GetTypeId() == TYPEID_PLAYER)
+            {
+                Player* caster = static_cast<Player*>(u);
+                if (AdmittedAreaCast(caster, cur, castTarget)) continue;
+                PlayerbotAI* ai = caster->GetPlayerbotAI();
+                if (ai && hostileTarget && castTarget != u->GetVictim() && !AttackAction::IsDamageArea(cur->m_spellInfo))
+                {
+                    auto const group = GroupDamageTargets(caster);
+                    if (!group.back().IsEmpty() && AllowsGroupDamage(caster, castTarget, group)
+                        && !AttackAction::WaitingForTankThreat(ai, caster, castTarget, cur->m_spellInfo))
+                        continue;
+                }
+            }
             u->InterruptNonMeleeSpells(false, cur->m_spellInfo->Id);
             did = true;
         }
@@ -23716,9 +23728,15 @@ namespace ai
         Unit* previous = bot->GetVictim();
         while (Unit* target = SelectSingleDamageTarget(ai, m, encounterFocus, &refused, required))
         {
-            bool const switchedOnThreat = PlayerbotAI::PullAdmissionTraceEnabled()
+            auto const group = GroupDamageTargets(bot);
+            bool const sameDamageGroup = !group.back().IsEmpty() && previous
+                && std::find(group.begin(), group.end(), previous->GetObjectGuid()) != group.end()
+                && std::find(group.begin(), group.end(), target->GetObjectGuid()) != group.end();
+            bool const switchedOnThreat = (sameDamageGroup || PlayerbotAI::PullAdmissionTraceEnabled())
                 && previous && previous != target && previous->IsAlive()
                 && AttackAction::WaitingForTankThreat(ai, bot, previous);
+            bool const switchedOnEncounterGate = sameDamageGroup && previous != target && previous->IsAlive()
+                && !AllowsGroupDamage(bot, previous, group);
             // Suspension preserves the victim. Once the single-target layer admits
             // it again, restore melee swings without bypassing the threat gate.
             bool const resumeMelee = previous == target && IsMeleeSpec(m->spec)
@@ -23739,9 +23757,10 @@ namespace ai
                 ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(), "old target",
                     previous ? previous->GetObjectGuid() : ObjectGuid());
                 m->scanCacheValid = false;
-                if (switchedOnThreat)
-                    sLog.outError("[DPS-THREAT-SWITCH] bot=%u from=%u to=%u", bot->GetGUIDLow(),
-                        previous->GetGUIDLow(), target->GetGUIDLow());
+                if (switchedOnThreat || switchedOnEncounterGate)
+                    sLog.outError("[DPS-THREAT-SWITCH] bot=%u from=%u to=%u map=%u inst=%u gcd=%u reason=%s",
+                        bot->GetGUIDLow(), previous->GetGUIDLow(), target->GetGUIDLow(), bot->GetMapId(),
+                        bot->GetInstanceId(), uint32(bot->HasGCD(nullptr)), switchedOnThreat ? "threat" : "encounter-admission");
             }
             bot->SetSelectionGuid(target->GetObjectGuid());
             ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(), "current target", target->GetObjectGuid());
@@ -25750,10 +25769,21 @@ namespace ai
     static DamageLayerResult TryDamageLayers(PlayerbotAI* ai, BotMem* m, bool encounterFocus)
     {
         Player* bot = ai->GetBot();
-        if (bot->IsNonMeleeSpellCasted(false, false, true) || bot->HasGCD(nullptr)
-            || ai->SkillIssuedThisTick()) return DamageLayerResult::Deferred;
+        if (bot->IsNonMeleeSpellCasted(false, false, true) || ai->SkillIssuedThisTick()) return DamageLayerResult::Deferred;
+        auto const group = GroupDamageTargets(bot);
+        if (!group.back().IsEmpty())
+            if (Unit* victim = bot->GetVictim(); victim && victim->IsAlive()
+                && std::find(group.begin(), group.end(), victim->GetObjectGuid()) != group.end()
+                && (!AllowsGroupDamage(bot, victim, group) || AttackAction::WaitingForTankThreat(ai, bot, victim)))
+            {
+                // Target selection can recover melee swings and range while
+                // the spell GCD is still running.
+                if (!SelectSingleDamageLayer(ai, m, true)) return DamageLayerResult::NoTarget;
+                if (bot->HasGCD(nullptr)) return DamageLayerResult::Single;
+            }
+        if (bot->HasGCD(nullptr)) return DamageLayerResult::Deferred;
         m->scanCacheValid = false;
-        if (!GroupDamageTargets(bot).front().IsEmpty())
+        if (!group.front().IsEmpty())
         {
             if (TryThreatAllowedAoe(ai, m) || TryMultiDotLayer(ai, m)) return DamageLayerResult::Acted;
             return SelectSingleDamageLayer(ai, m, true)

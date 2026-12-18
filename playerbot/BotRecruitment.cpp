@@ -32,10 +32,10 @@ constexpr std::array<char const*, 10> raid10p = {
 };
 constexpr std::array<char const*, 25> raid25p = {
     "bear", "protpal", "hpal", "rdruid", "rsham",
-    "arms", "combat", "fury", "enhance", "holy",
+    "bm", "combat", "fury", "bm", "holy",
     "bear", "bm", "bm", "surv", "rsham",
     "destro", "destro", "destro", "destro", "elemental",
-    "arcane", "fire", "shadow", "rsham", "holy"
+    "arcane", "fire", "destro", "rsham", "holy"
 };
 struct Pending
 {
