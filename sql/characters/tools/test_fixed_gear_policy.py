@@ -61,7 +61,7 @@ class RatingBudgetTests(unittest.TestCase):
 
 
 class EquipmentAttackPowerTests(unittest.TestCase):
-    def test_feral_aura_does_not_count_as_general_attack_power(self):
+    def setUp(self):
         from fixed_gear_optimizer import GearData
 
         def attack_power_spell(name, amount):
@@ -69,16 +69,28 @@ class EquipmentAttackPowerTests(unittest.TestCase):
                         EffectApplyAuraName1=99, EffectBasePoints1=amount - 1,
                         EffectMiscValue1=0)
 
-        data = GearData.__new__(GearData)
-        data.spells = {
+        self.data = GearData.__new__(GearData)
+        self.data.spells = {
             44901: attack_power_spell("Attack Power - Feral (+0337)", 337),
             15811: attack_power_spell("Attack Power 46", 46),
         }
+
+    def test_feral_aura_does_not_count_as_general_attack_power(self):
         for spec in ("assassination", "combat", "subtlety", "fury", "balance", "feral", "bear"):
             with self.subTest(spec=spec):
-                self.assertEqual(data.spell_stats(44901, spec)["atkpwr"],
+                self.assertEqual(self.data.spell_stats(44901, spec)["atkpwr"],
                                  337 if spec in ("feral", "bear") else 0)
-                self.assertEqual(data.spell_stats(15811, spec)["atkpwr"], 46)
+                self.assertEqual(self.data.spell_stats(15811, spec)["atkpwr"], 46)
+
+    def test_hunter_weapon_counts_only_ranged_attack_power_auras(self):
+        self.data.spells[15811].update(Effect2=6, EffectApplyAuraName2=124,
+                                       EffectBasePoints2=45, EffectMiscValue2=0)
+        for spec in ("bm", "marks", "surv"):
+            with self.subTest(spec=spec):
+                stats = self.data.spell_stats(15811, spec)
+                self.assertEqual(stats["atkpwr"], 0)
+                self.assertEqual(stats["rngatkpwr"], 46)
+                self.assertEqual(self.data.spell_stats(44901, spec)["atkpwr"], 0)
 
 
 @unittest.skipUnless(all(os.environ.get(k) for k in ("FIXED_GEAR_INPUT", "FIXED_GEAR_PLAN", "FIXED_GEAR_BASELINE", "FIXED_GEAR_TALENTS")),

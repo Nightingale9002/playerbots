@@ -28,6 +28,7 @@ SLOT_INV = {0: (1,), 1: (2,), 2: (3,), 4: (5, 20), 5: (6,), 6: (7,), 7: (8,),
             8: (9,), 9: (10,), 10: (11,), 11: (11,), 12: (12,), 13: (12,),
             14: (16,), 15: (13, 17, 21), 16: (13, 14, 22, 23), 17: (15, 25, 26, 28)}
 ARMOR_SLOTS = {0, 2, 4, 5, 6, 7, 8, 9}
+HUNTER_SPECS = {"bm", "marks", "surv"}
 DIRECT = {3: "agi", 4: "str", 5: "int", 6: "spi", 7: "sta", 12: "defrtng", 13: "dodgertng",
           14: "parryrtng", 15: "blockrtng", 16: "hitrtng", 17: "hitrtng", 18: "spellhitrtng",
           19: "critstrkrtng", 20: "critstrkrtng", 21: "spellcritstrkrtng", 28: "hastertng",
@@ -233,11 +234,12 @@ class GearData:
                 stats["splpwr"] += effective_spellpower(gains, school) if school else gains.get("splpwr", 0)
             elif aura == 135:
                 stats["splheal"] += value
-            elif aura == 99:
+            elif aura == 99 and name not in HUNTER_SPECS:
                 # TBC encodes feral AP as an attack-power aura, like ordinary AP.
                 if "Attack Power - Feral" not in spell["SpellName"] or name in ("feral", "bear"):
                     stats["atkpwr"] += value
             elif aura == 124:
+                # Paired AP auras grant melee and ranged AP separately.
                 stats["rngatkpwr"] += value
             elif aura == 85:
                 stats["manargn"] += value
@@ -285,7 +287,7 @@ class GearData:
                         applicable += effective_spellpower(gains, school)
             if has_damage_bonus(actual) and applicable <= 0 and not stats.get("splpwr", 0):
                 stats["__offschool_only"] = 1
-        if name in ("bm", "marks", "surv"):
+        if name in HUNTER_SPECS:
             stats["atkpwr"] += stats.pop("rngatkpwr", 0)
         else:
             stats.pop("rngatkpwr", None)
@@ -294,9 +296,9 @@ class GearData:
             stats["atkpwr"] += stats.pop("feratkpwr", 0)
         if item["class"] == 2 and item["delay"]:
             dps = sum(item[f"dmg_{kind}{i}"] for i in (1, 2) for kind in ("min", "max")) / 2 / (item["delay"] / 1000)
-            if slot == 17 and name in ("bm", "marks", "surv"):
+            if slot == 17 and name in HUNTER_SPECS:
                 stats["rngdps"] += dps
-            elif slot in (15, 16) and name not in ("feral", "bear", "bm", "marks", "surv"):
+            elif slot in (15, 16) and name not in HUNTER_SPECS and name not in ("feral", "bear"):
                 stats["mledps"] += dps * (.5 if slot == 16 else 1)
         self.stats_cache[key] = stats
         return stats
