@@ -41,7 +41,7 @@ namespace ai::magtheridon
     {
         using Point = G3D::Vector3;
         constexpr uint32 Nova = 30616, Grasp = 30410, ShadowGrasp = 30166, Cage = 30168, Exhaustion = 44032;
-        constexpr uint32 Fire = 30757, Blaze = 30541, DebrisWarning = 30632, DebrisDamage = 30631;
+        constexpr uint32 Fire = 30757, Blaze = 30541, DebrisWarning = 30632, DebrisDamage = 30631, DebrisKnockdown = 36449;
         constexpr uint32 Misdirection = 34477, QuakeKnockback = 30571;
         // Banish 读条约 1.5 秒；剩余不足 1.5 秒就预刷新，避免 aura 断档期间火魔自由行动。
         constexpr int32 BanishRefreshMs = 1500;
@@ -118,7 +118,7 @@ namespace ai::magtheridon
             bool started = false, nova = false, window = false, caged = false;
             bool released = false, ended = false, doorWarning = false;
             unsigned round = 0;
-            uint32 readAt = 0, hazardVersion = 0, novaAt = 0;
+            uint32 readAt = 0, hazardVersion = 0, novaAt = 0, novaMapTime = 0;
             uint32 novaRemaining = std::numeric_limits<uint32>::max();
             uint32 abyssalCasts = 0, abyssalRefreshes = 0;
             std::array<uint32, 2> wardens{};
@@ -579,14 +579,23 @@ namespace ai::magtheridon
             raid.hazards = std::move(next);
         }
 
-        Player* AvailableCubeUser(Player* scope, Raid const& raid, uint32 guid, bool allowPropelled = false)
+        Player* AvailableCubeUser(Player* scope, Raid const& raid, uint32 guid, bool retainDuringPreparation = false)
         {
             Player* player = Member(scope, guid);
             if (!player || !Inside(player, scope->GetMap()->GetGameObject(raid.door))
+                || player->IsBeingTeleported() || !player->IsSelfMover()
                 || player->HasAura(Exhaustion) || player->HasAura(Grasp)
-                || player->HasAuraType(SPELL_AURA_SPIRIT_OF_REDEMPTION)
-                || player->hasUnitState(UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL)
-                || (!allowPropelled && player->hasUnitState(UNIT_STAT_PROPELLED)))
+                || player->HasAuraType(SPELL_AURA_SPIRIT_OF_REDEMPTION))
+                return nullptr;
+            uint32 unavailable = UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL | UNIT_STAT_PROPELLED;
+            if (retainDuringPreparation)
+            {
+                unavailable &= ~UNIT_STAT_PROPELLED;
+                if (player->HasAura(DebrisKnockdown))
+                    unavailable &= ~UNIT_STAT_STUNNED;
+            }
+            if (player->hasUnitState(unavailable)) return nullptr;
+            if (raid.nova && !player->isRealPlayer() && player->GetHealthPercent() <= CubeStopHealth)
                 return nullptr;
             Duty const* duty = Role(raid, guid);
             return duty && (duty->tank < 0 || !raid.tankHasAdds[unsigned(duty->tank)]) ? player : nullptr;
@@ -762,7 +771,11 @@ namespace ai::magtheridon
             }
             Spell const* channel = boss->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
             bool const nova = channel && channel->m_spellInfo->Id == Nova && channel->getState() == SPELL_STATE_CHANNELING;
-            if (nova && !raid.nova) raid.novaAt = now;
+            if (nova && !raid.nova)
+            {
+                raid.novaAt = now;
+                raid.novaMapTime = scope->GetMap()->GetCurrentMSTime();
+            }
             if (raid.nova && !nova) ++raid.round;
             raid.nova = nova;
             raid.novaRemaining = std::numeric_limits<uint32>::max();
@@ -780,10 +793,7 @@ namespace ai::magtheridon
             }
             std::vector<uint32> picked;
             std::array<bool, 5> kept{};
-            // Retain a selected user across transient knockback (PROPELLED) so Quake does
-            // not churn cube selections every tick; only real unavailability (death /
-            // outside / Exhaustion / Grasp / loss of control / tank still holding adds)
-            // replaces them.
+            // Keep the preselected user through Quake and the scripted collapse knockdown.
             // Pass 1: reserve every already-selected user before any cube takes a
             // replacement, so a fallback for cube N can never steal the retained user
             // of a later cube (live-32 round0: cube0 stole cube2's selection).
@@ -1296,40 +1306,21 @@ namespace ai::magtheridon
 
         CubeAction CubeStandby(Player* bot, Raid& raid, Duty& duty, Creature* boss)
         {
-            // 外侧/入口魔方的 DPS 一直守在原 CubeStandbyRadius（8 码）位置，
-            // 保证新星窗口打开时已经在可交互圈附近；内侧 DPS 仍走正常输出/窗口接近。
+            // Damage dealers use their normal combat positions until selected for Nova.
             bool const healer = duty.guid == raid.entranceHealer;
             bool const freeTank = duty.tank > 0 && !Focus(bot, raid, duty);
-            bool const outerOrEntranceUser = duty.cube >= int(InnerCubeCount);
-            // Inner cube users share their backline wall stations with the main-tank healers.
-            if (duty.tank >= 0 && !freeTank) return CubeAction::None;
-            if (!healer && !outerOrEntranceUser && !freeTank) return CubeAction::None;
+            if (!healer && !freeTank) return CubeAction::None;
 
             unsigned const station = healer || duty.cube < 0 ? EntranceCube : unsigned(duty.cube);
             Cube const& cube = raid.cubes[station];
-            bool const outerRanged = duty.ranged && station < EntranceCube;
             bool const primary = cube.users[0] == duty.guid;
             float const distance = healer ? EntranceHealRadius : CubeStandbyRadius;
             float const spread = healer ? 0.f : (primary ? CubeUserSpread : -CubeUserSpread);
-            Point const bossSeat = raid.bossSeat;
-            float const firingRange = outerRanged
-                ? partypos::UsableCombatCenterRange(bot, boss, partypos::ROLE_RANGED) - SeatTolerance
-                : 0.f;
-            float const firingAngle = std::atan2(cube.station.y - bossSeat.y, cube.station.x - bossSeat.x);
-            float const inward = cube.station.y > bossSeat.y ? 1.f : -1.f;
             unsigned const approaches = healer ? 5 : CubeTurns.size();
             for (unsigned offset = 0; offset < approaches; ++offset)
             {
                 unsigned const candidate = (duty.standbyApproach + offset) % approaches;
                 Point goal = CubePosition(cube, distance, spread + CubeTurns[candidate]);
-                // Keep the firing posts on each cube's side and toward the entrance healer.
-                // The closest usable shot at the tank seat is farther in than the standby post.
-                if (outerRanged && std::hypot(goal.x - bossSeat.x, goal.y - bossSeat.y) > firingRange)
-                {
-                    float const angle = firingAngle + inward * (primary ? 0.075f : 0.16f)
-                        + 0.25f * CubeTurns[candidate];
-                    goal = {bossSeat.x + firingRange * std::cos(angle), bossSeat.y + firingRange * std::sin(angle), cube.station.z};
-                }
                 if (!partypos::TerrainOK(bot->GetMap(), cube.station.z, goal.x, goal.y, goal.z)
                     || !SafeAt(bot, raid, goal) || !KnockbackSafe(bot, raid, boss, goal)) continue;
                 if (partypos::ReachedPoint2d(bot, goal.x, goal.y, SeatTolerance))
@@ -1346,6 +1337,56 @@ namespace ai::magtheridon
                 return CubeAction::Busy;
             }
             return CubeAction::None;
+        }
+
+        bool ClickReadyCubes(Player* scope, Raid& raid, Creature* boss)
+        {
+            struct Click
+            {
+                Player* user = nullptr;
+                GameObject* cube = nullptr;
+            };
+            std::array<Click, 5> clicks{};
+            auto* instance = Instance(scope);
+            uint32 const now = WorldTimer::tickTime();
+            for (unsigned i = 0; i < raid.cubes.size(); ++i)
+            {
+                Cube const& cube = raid.cubes[i];
+                GameObject* go = scope->GetMap()->GetGameObject(cube.guid);
+                if (!go || !go->IsSpawned()) return false;
+                Player* lastUser = scope->GetMap()->GetPlayer(instance->GetGuid(go->GetGUIDLow()));
+                if (SpellAuraHolder const* grasp = lastUser ? lastUser->GetSpellAuraHolder(Grasp) : nullptr)
+                {
+                    if (int32(grasp->GetAuraApplyMSTime() - raid.novaMapTime) < 0) return false;
+                    continue; // This cube already has a channel for this Nova, including manual clicks.
+                }
+                Player* user = AvailableCubeUser(scope, raid, cube.selected);
+                if (!user || user->isRealPlayer() || !user->movespline->Finalized()
+                    || cube.RouteBlocked(cube.selected) || (cube.lastClick && now - cube.lastClick < 350)
+                    || go->HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_IN_USE | GO_FLAG_NO_INTERACT)
+                    || go->GetSpellForLock(user) || !go->CanUseNow(user) || !go->IsAtInteractDistance(user))
+                    return false;
+                Point const here = Position(user);
+                if (!SafeAt(user, raid, here) || !KnockbackSafe(user, raid, boss, here)) return false;
+                clicks[i] = {user, go};
+            }
+
+            // Submit all ready bot clicks in this map update, with no per-bot AI delay between them.
+            for (unsigned i = 0; i < clicks.size(); ++i)
+            {
+                auto const& [user, go] = clicks[i];
+                if (!user) continue;
+                dpsfsm::SuspendOffense(user);
+                user->InterruptNonMeleeSpells(false);
+                WorldPacket use(CMSG_GAMEOBJ_USE, 8);
+                use << go->GetObjectGuid();
+                user->GetSession()->HandleGameObjectUseOpcode(use);
+                raid.cubes[i].lastClick = now;
+                sLog.outError("[MAG-CUBE] bot=%s guid=%u cube=%u gameObject=%u selected=%u round=%u novaRemaining=%u grasp=%u",
+                    user->GetName(), user->GetGUIDLow(), i, go->GetGUIDLow(), raid.cubes[i].selected, raid.round,
+                    raid.novaRemaining, uint32(user->HasAura(Grasp)));
+            }
+            return true;
         }
 
         CubeAction CubeTurn(PlayerbotAI* ai, Raid& raid, Duty& duty, Creature* boss)
@@ -1367,13 +1408,6 @@ namespace ai::magtheridon
             if (cube.RouteBlocked(duty.guid)) return CubeAction::None;
             GameObject* go = bot->GetMap()->GetGameObject(cube.guid);
             if (!go) return CubeAction::None;
-            // A previous round's user may still be channeling Shadow Grasp (30410)
-            // for ~60s. Clicking then only applies Mind Exhaustion to the clicker and
-            // leaves the cube unused (live-24 round 1: 3/5, Terelline repeated clicks).
-            // Keep approaching/holding at the cube, but click only after the previous
-            // channel ends; Refresh() pre-selects this bot while that channel is active.
-            Player* lastUser = bot->GetMap()->GetPlayer(Instance(bot)->GetGuid(go->GetGUIDLow()));
-            bool const previousGrasp = lastUser && lastUser != bot && lastUser->HasAura(Grasp);
             uint32 const now = WorldTimer::tickTime();
             Point const here = Position(bot);
             if (cube.selected != duty.guid)
@@ -1392,30 +1426,8 @@ namespace ai::magtheridon
                 duty.failedApproaches = 0;
                 Hold(bot);
                 if (!raid.nova) return CubeAction::Waiting;
-                if (previousGrasp)
-                {
-                    if (ThrottleLog("cubehold:" + std::to_string(bot->GetGUIDLow()), now, 1000))
-                        sLog.outError("[MAG-CUBE-HOLD] bot=%s cube=%u lastUser=%u round=%u reason=previous-grasp",
-                            bot->GetName(), unsigned(cubeIndex), lastUser->GetGUIDLow(), raid.round);
-                    return CubeAction::Waiting;
-                }
-                if (cube.selected != duty.guid || (cube.lastClick && now - cube.lastClick < 350)) return CubeAction::Busy;
-                dpsfsm::SuspendOffense(bot);
-                bot->InterruptNonMeleeSpells(false);
-                WorldPacket use(CMSG_GAMEOBJ_USE, 8);
-                use << go->GetObjectGuid();
-                bot->GetSession()->HandleGameObjectUseOpcode(use);
-                cube.lastClick = now;
-                static thread_local std::map<uint32, uint32> lastCubeLog;
-                uint32 const rawCube = WorldTimer::getMSTime();
-                uint32& cubeLogAt = lastCubeLog[bot->GetGUIDLow()];
-                if (!cubeLogAt || WorldTimer::getMSTimeDiff(cubeLogAt, rawCube ? rawCube : 1) >= 1000)
-                {
-                    cubeLogAt = rawCube ? rawCube : 1;
-                    sLog.outError("[MAG-CUBE] bot=%s guid=%u cube=%u gameObject=%u selected=%u round=%u novaRemaining=%u",
-                        bot->GetName(), bot->GetGUIDLow(), unsigned(cubeIndex), go->GetGUIDLow(), cube.selected, raid.round, raid.novaRemaining);
-                }
-                return CubeAction::Busy;
+                return cube.selected == duty.guid && ClickReadyCubes(bot, raid, boss)
+                    ? CubeAction::Busy : CubeAction::Waiting;
             }
 
             // Cube runners use the whole preparation window and the shared obstacle planner.
@@ -1831,6 +1843,8 @@ namespace ai::magtheridon
             };
             Point const& preferred = bossHealer ? posts[unsigned(healerSlot) / 2] : duty.station;
             float const healRange = bossHealer ? std::min(35.f, dpsfsm::HealingTargetRange(bot)) : 35.f;
+            float const firingRange = boss && duty.ranged
+                ? partypos::UsableCombatCenterRange(bot, boss, partypos::ROLE_RANGED) - SeatTolerance : 0.f;
             auto covers = [&](Point const& from, Point const& to)
             {
                 return std::hypot(from.x - to.x, from.y - to.y) <= healRange
@@ -1847,6 +1861,9 @@ namespace ai::magtheridon
                 float const dx = p.x - bossPosition.x, dy = p.y - bossPosition.y;
                 float const distance = std::hypot(dx, dy);
                 if (boss && (distance < 4.f || (distance < 12.f && dx * fx + dy * fy > 0.f)))
+                    return;
+                if (boss && duty.ranged && (firingRange <= 0.f || (p - bossPosition).squaredLength() > firingRange * firingRange
+                    || !boss->IsWithinLOS(p.x, p.y, p.z + bot->GetCollisionHeight(), true)))
                     return;
                 if (bossHealer && (!covers(p, raid.bossPickup) || !covers(p, raid.bossSeat)))
                     return;
@@ -2314,11 +2331,19 @@ namespace ai::magtheridon
         if (!mendingCasters.empty() && dpsfsm::TickInterrupt(ai, &mendingCasters)) return true;
         if (cube == CubeAction::Waiting)
         {
-            // The cube owns movement. Healers can cast in place until Nova starts.
-            if (duty->healer && !raid->nova) dpsfsm::TickStationaryEncounterHealing(ai, true);
+            if (raid->nova) return true;
+            if (duty->healer)
+            {
+                dpsfsm::TickStationaryEncounterHealing(ai, true);
+                return true;
+            }
             Creature* focus = raid->focusGroup >= 0 ? AliveCreature(bot, raid->adds[unsigned(raid->focusAdd)]) : nullptr;
-            if (duty->healer || !focus || !bot->IsWithinDistInMap(focus, 30.f)) return true;
-            return false;
+            Unit* target = focus ? focus : boss;
+            return !target || (duty->ranged
+                ? bot->GetDistance(target, true, DIST_CALC_COMBAT_REACH)
+                    > partypos::UsableCombatRange(bot, target, partypos::ROLE_RANGED)
+                    || !bot->IsWithinLOSInMap(target, true)
+                : !bot->CanReachWithMeleeAttack(target));
         }
         CubeAction const standby = boss ? CubeStandby(bot, *raid, *duty, boss) : CubeAction::None;
         if (standby == CubeAction::Busy) return true;
@@ -2329,7 +2354,6 @@ namespace ai::magtheridon
                 dpsfsm::TickStationaryEncounterHealing(ai, true);
                 return true;
             }
-            if (duty->tank < 0) return false;
             dpsfsm::SuspendOffense(bot);
             return true;
         }
