@@ -1,4 +1,5 @@
 #include "playerbot/encounters/nightbane/nightbane.h"
+#include "playerbot/encounters/hydross/hydross.h"
 #include "playerbot/TargetRulePolicy.h"
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/encounters/malacrass/malacrass.h"
@@ -794,6 +795,7 @@ bool PossibleAttackTargetsValue::AllowsTargetWithoutControl(Unit* target, Player
     if (target->HasFlag(UNIT_FIELD_FLAGS,
             UNIT_FLAG_NOT_ATTACKABLE_1 | UNIT_FLAG_UNTARGETABLE | UNIT_FLAG_UNINTERACTIBLE))
         return false;
+    if (!utility && !hydross::AllowsTarget(bot, target)) return false;
     if (!encountergroup::AllowsTarget(bot, target) || !nightbane::AllowsTarget(bot,target)) return false;
     // Gravity Lapse spheres are flying hazards, never OT pickups or attack targets.
     if (target->GetMapId() == 585 && target->GetEntry() == 24708) return false;
@@ -1192,6 +1194,7 @@ int PossibleAttackTargetsValue::ThreatTier(Unit* target, Player* bot)
     // the independent skull condition in CompareFocusPriority, not a new tier.
     if (IsSkullMarked(target, bot)) return 5;
     if (target && target->GetEntry()==17261 && nightbane::Handles(bot,target)) return 5;
+    if (hydross::PriorityAdd(bot, target)) return 5;
     if (target && bot && (target->GetEntry() == NPC_HATCHLING || janalai::IsHatcher(target))
         && janalai::ActiveInstance(bot))
     {

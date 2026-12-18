@@ -1,4 +1,5 @@
 #include "playerbot/WeaponEnchantPolicy.h"
+#include "playerbot/encounters/hydross/hydross.h"
 #include "playerbot/GruulStrategy.h"
 #include "playerbot/EncounterMovementLock.h"
 #include "playerbot/EncounterGroupRuntime.h"
@@ -2880,6 +2881,7 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
         return;
     }
     ai::encountergroup::Update(bot);
+    if (ai::hydross::Tick(ai)) { ai->ResetAIInternalUpdateDelay(); return; }
     if(ai::magtheridon::Tick(ai)){ai->ResetAIInternalUpdateDelay();return;}
     if(ai::gruul::Tick(ai)){ai->ResetAIInternalUpdateDelay();return;}
     updateperf::Scope::Mark(updateperf::Stage::Mechanics);

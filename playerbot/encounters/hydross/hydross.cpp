@@ -1,0 +1,270 @@
+#include "playerbot/encounters/hydross/hydross.h"
+
+#include "playerbot/BotMovement.h"
+#include "playerbot/strategy/DpsFsm.h"
+#include "playerbot/strategy/actions/AttackAction.h"
+#include "AI/ScriptDevAI/include/sc_instance.h"
+
+#include <algorithm>
+#include <array>
+#include <vector>
+
+namespace ai::hydross
+{
+    namespace
+    {
+        constexpr uint32 MapId = 548;
+        constexpr uint32 BossEntry = 21216;
+        constexpr uint32 TaintedWaterElemental = 21253;
+        constexpr uint32 PurifiedWaterElemental = 21260;
+        constexpr uint32 PureSpawn = 22035;
+        constexpr uint32 TaintedSpawn = 22036;
+        constexpr uint32 Corruption = 37961;
+        constexpr std::array<uint32, 4> IceMarks = {38217, 38218, 38231, 40584};
+        constexpr std::array<uint32, 4> NatureMarks = {38221, 38222, 38230, 40583};
+
+        // Cleansing Field helper (21934), radius 20. Both seats lie on the
+        // approach side of the helper, toward the water elemental route.
+        constexpr float FieldX = -239.715f;
+        constexpr float FieldY = -366.440f;
+        constexpr float FloorZ = -0.745f;
+        constexpr spread::Point IceSeat{FieldX + 4.0f, FieldY + 12.0f, FloorZ};
+        constexpr spread::Point NatureSeat{FieldX + 9.0f, FieldY + 28.0f, FloorZ};
+        constexpr float Arrival = 1.5f;
+        constexpr float ArenaRadius = 90.0f;
+        constexpr float SpawnSearchRadius = 36.0f;
+        constexpr float PatrolSearchRadius = 55.0f;
+        constexpr uint32 OpeningSpellList = 2121601;
+        // Waypoint 18 is where the scripted elemental stops to be purified.
+        constexpr spread::Point PatrolIntercept{-232.533f, -345.108f, -0.850228f};
+
+        struct Tanks
+        {
+            Player* ice = nullptr;
+            Player* nature = nullptr;
+            Player* adds = nullptr;
+        };
+
+        bool InArena(Player* bot)
+        {
+            return bot && bot->GetMapId() == MapId && bot->GetGroup()
+                && partypos::ReachedPoint2d(bot, FieldX, FieldY, ArenaRadius);
+        }
+
+        Creature* EncounterBoss(Player* bot)
+        {
+            if (!InArena(bot)) return nullptr;
+            auto* instance = dynamic_cast<ScriptedInstance*>(bot->GetInstanceData());
+            Creature* boss = instance ? instance->GetSingleCreatureFromStorage(BossEntry, true) : nullptr;
+            return boss && boss->IsAlive() && boss->IsInWorld() ? boss : nullptr;
+        }
+
+        bool Engaged(Creature* boss)
+        {
+            return boss && boss->IsInCombat() && !boss->GetCombatManager().IsInEvadeMode();
+        }
+
+        Tanks AssignTanks(Player* bot)
+        {
+            std::vector<Player*> candidates;
+            for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+                if (Player* member = ref->getSource(); member && member->IsInMap(bot)
+                    && member->IsAlive() && InArena(member) && PlayerbotAI::IsTank(member))
+                    candidates.push_back(member);
+            if (candidates.size() < 3) return {};
+            std::sort(candidates.begin(), candidates.end(), [](Player* a, Player* b) {
+                return a->GetObjectGuid() < b->GetObjectGuid();
+            });
+
+            Tanks tanks;
+            int bestScore = -1;
+            for (Player* ice : candidates)
+                for (Player* nature : candidates)
+                {
+                    if (ice == nature) continue;
+                    int const score = ice->GetResistance(SPELL_SCHOOL_FROST)
+                        + nature->GetResistance(SPELL_SCHOOL_NATURE);
+                    if (score <= bestScore) continue;
+                    bestScore = score;
+                    tanks.ice = ice;
+                    tanks.nature = nature;
+                }
+            for (Player* candidate : candidates)
+                if (candidate != tanks.ice && candidate != tanks.nature)
+                {
+                    tanks.adds = candidate;
+                    break;
+                }
+            return tanks;
+        }
+
+        bool NatureForm(Creature const* boss)
+        {
+            return boss->HasAura(Corruption);
+        }
+
+        // Read the live mark on the current tank. The phase-specific spell
+        // IDs prevent a lingering mark from the other form arming a switch.
+        unsigned MarkStage(Creature* boss, Player* tank, bool nature)
+        {
+            if (!tank) return 0;
+            auto const& marks = nature ? NatureMarks : IceMarks;
+            for (std::size_t i = marks.size(); i > 0; --i)
+                if (tank->GetSpellAuraHolder(marks[i - 1], boss->GetObjectGuid()))
+                    return static_cast<unsigned>(i + 2);
+            return 0;
+        }
+
+        bool Spawn(Unit const* target)
+        {
+            return target->GetEntry() == PureSpawn || target->GetEntry() == TaintedSpawn;
+        }
+
+        bool Patrol(Unit const* target)
+        {
+            return (target->GetEntry() == TaintedWaterElemental || target->GetEntry() == PurifiedWaterElemental)
+                && partypos::ReachedPoint2d(target, FieldX, FieldY, ArenaRadius);
+        }
+
+        bool MoveToSeat(Player* bot, spread::Point seat)
+        {
+            MotionMaster::MovementScope owner(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
+            if (partypos::ReachedPoint2d(bot, seat.x, seat.y, Arrival))
+            {
+                botmove::Hold(bot, MovementOwner::BossMechanic);
+                return false;
+            }
+            if (!partypos::TerrainOK(bot->GetMap(), seat.z, seat.x, seat.y, seat.z))
+                return false;
+            return botmove::MoveTo(bot, seat.x, seat.y, seat.z, {false, Arrival});
+        }
+
+        Unit* Pickup(Player* bot, bool patrol)
+        {
+            Unit* nearest = nullptr;
+            for (Unit* target : partypos::ScanHostiles(bot, patrol ? PatrolSearchRadius : SpawnSearchRadius))
+            {
+                if (!target->IsAlive() || !bot->CanAttack(target)
+                    || (patrol ? !Patrol(target) : !Spawn(target))) continue;
+                if (patrol && !target->IsInCombat()
+                    && !partypos::ReachedPoint2d(target, PatrolIntercept.x, PatrolIntercept.y, 18.0f)) continue;
+                if (!patrol && (target->GetVictim() == bot
+                    || (!target->IsInCombat() && target->getThreatManager().getThreat(bot) > 0.0f))) continue;
+                if (!nearest || bot->GetDistance(target) < bot->GetDistance(nearest)
+                    || (bot->GetDistance(target) == bot->GetDistance(nearest)
+                        && target->GetObjectGuid() < nearest->GetObjectGuid()))
+                    nearest = target;
+            }
+            return nearest;
+        }
+
+        bool Engage(PlayerbotAI* ai, Unit* target)
+        {
+            AttackAction attack(ai, "hydross pickup");
+            return attack.AttackOrdered(ai->GetBot(), target);
+        }
+    }
+
+    bool HoldingDamage(Player* bot)
+    {
+        if (!InArena(bot) || PlayerbotAI::IsTank(bot)) return false;
+        Creature* boss = EncounterBoss(bot);
+        if (!Engaged(boss)) return false;
+        Tanks const tanks = AssignTanks(bot);
+        bool const nature = NatureForm(boss);
+        return tanks.ice && MarkStage(boss, nature ? tanks.nature : tanks.ice, nature) >= 3;
+    }
+
+    bool AllowsTarget(Player* bot, Unit* target)
+    {
+        if (!target || !InArena(bot) || target->GetMapId() != MapId) return true;
+        if (HoldingDamage(bot)) return false;
+        bool const bossTarget = target->GetEntry() == BossEntry;
+        if (!bossTarget && !Patrol(target) && !Spawn(target)) return true;
+        Creature* boss = EncounterBoss(bot);
+        if (!boss) return true;
+        bool const tank = PlayerbotAI::IsTank(bot);
+        if (!tank) return true;
+        Tanks const tanks = AssignTanks(bot);
+        if (!tanks.ice) return true;
+        if (bossTarget)
+            return bot == (NatureForm(boss) ? tanks.nature : tanks.ice);
+        return !Engaged(boss) || bot == tanks.adds;
+    }
+
+    bool AllowsAttack(Player* bot, Unit* target)
+    {
+        if (!AllowsTarget(bot, target)) return false;
+        return !bot || !target || target->GetMapId() != MapId || target->GetEntry() != BossEntry
+            || !AttackAction::WaitingForTankThreat(bot->GetPlayerbotAI(), bot, target);
+    }
+
+    bool PriorityAdd(Player* bot, Unit* target)
+    {
+        if (!target || target->GetMapId() != MapId || (!Spawn(target) && !Patrol(target))
+            || !target->IsInCombat()) return false;
+        Creature* boss = EncounterBoss(bot);
+        if (!Engaged(boss)) return false;
+        Tanks const tanks = AssignTanks(bot);
+        return tanks.adds && target->GetVictim() == tanks.adds;
+    }
+
+    bool Tick(PlayerbotAI* ai)
+    {
+        Player* bot = ai->GetBot();
+        if (!InArena(bot) || bot->isRealPlayer()) return false;
+        Creature* boss = EncounterBoss(bot);
+        if (!Engaged(boss)) return false;
+        if (!PlayerbotAI::IsTank(bot))
+        {
+            if (HoldingDamage(bot)
+                || (bot->GetVictim() == boss && AttackAction::WaitingForTankThreat(ai, bot, boss)))
+                dpsfsm::SuspendOffense(bot);
+            return false;
+        }
+
+        Tanks const tanks = AssignTanks(bot);
+        if (!tanks.ice) return false;
+        bool const nature = NatureForm(boss);
+        Player* active = nature ? tanks.nature : tanks.ice;
+        Player* incoming = nature ? tanks.ice : tanks.nature;
+        unsigned const mark = MarkStage(boss, active, nature);
+        spread::Point const seat = nature ? NatureSeat : IceSeat;
+        spread::Point const nextSeat = nature ? IceSeat : NatureSeat;
+        if (bot == tanks.adds)
+        {
+            if (Unit* spawn = Pickup(bot, false)) return Engage(ai, spawn);
+            if (boss->GetSpellList().Id == OpeningSpellList && mark < 3)
+            {
+                if (Unit* patrol = Pickup(bot, true))
+                {
+                    if (patrol->GetVictim() != bot) return Engage(ai, patrol);
+                    return false;
+                }
+                return MoveToSeat(bot, PatrolIntercept);
+            }
+            return false;
+        }
+        if (bot == incoming)
+        {
+            // If Hydross is still following the old tank after the change,
+            // keep that tank on the new side until the other tank takes over.
+            MoveToSeat(bot, boss->GetVictim() == bot && mark < 3 ? seat : nextSeat);
+            return true;
+        }
+        if (bot != active) return false;
+        if (mark >= 4 && boss->GetVictim() == bot)
+        {
+            MoveToSeat(bot, nextSeat);
+            return true;
+        }
+        if (boss->GetVictim() != bot)
+        {
+            botmove::StopOwned(bot, MovementOwner::BossMechanic);
+            if (bot->GetVictim() != boss) return Engage(ai, boss);
+            return false;
+        }
+        if (MoveToSeat(bot, seat)) return true;
+        return false;
+    }
+}

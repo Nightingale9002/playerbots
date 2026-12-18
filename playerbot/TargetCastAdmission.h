@@ -1,5 +1,6 @@
 #pragma once
 #include "playerbot/GruulStrategy.h"
+#include "playerbot/encounters/hydross/hydross.h"
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/encounters/maulgar/maulgar.h"
 #include "playerbot/encounters/maulgar/maulgar.h"
@@ -83,6 +84,7 @@ namespace ai { namespace targetadmission {
         if (preserveTarget) *preserveTarget = false;
         Player* bot = Controller(caster);
         if (bot && pullback::HoldDps(bot, caster)) return false;
+        if (!hydross::AllowsAttack(bot, target)) return false;
         if (!AllowsMaulgarTarget(bot, caster, target)) return false;
         if(bot && !maulgaropening::AllowsAttack(bot,caster,target))return false;
         // The native swing gate also runs after the tank FSM restarts Attack().
@@ -393,6 +395,7 @@ namespace ai { namespace targetadmission {
                     || spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_TAUNT;
             }
         if (!hostile) return true;
+        if ((damage || taunt) && !hydross::AllowsTarget(bot, target)) return false;
         if ((damage || taunt) && pullback::HoldDps(bot, caster)) return false;
         if(taunt && !gruul::AllowsTaunt(bot,target))return false;
         // Interrupt-bearing attacks (including Earth Shock) are not fillers.
