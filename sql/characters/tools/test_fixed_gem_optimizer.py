@@ -3,6 +3,7 @@ from collections import Counter
 from copy import deepcopy
 import unittest
 
+from fixed_gem_data import GemData
 from fixed_gem_optimizer import solve_gems, validate, socket_policy
 
 
@@ -32,6 +33,15 @@ def gear(base_hit=0, meta=False):
 
 
 class GemOptimizerTest(unittest.TestCase):
+    def test_paired_physical_crit_is_scored_for_one_attack_type(self):
+        data = GemData.__new__(GemData)
+        data._stats_cache = {}
+        # Separate +10 melee and +10 ranged critical rating effects.
+        data.enchants = {3127: [3127, 5, 5, 0, 10, 10, 0, 0, 0, 0, 19, 20, 0]}
+        for spec in ('fury', 'bm', 'combat'):
+            with self.subTest(spec=spec):
+                self.assertEqual(data.enchant_stats(3127, spec), Counter(critstrkrtng=10))
+
     def solve(self, d, g):
         return solve_gems(g,d,{'tables':{}},{'tables':{}},seconds=10)
     def test_capped_hit_does_not_beat_strength(self):

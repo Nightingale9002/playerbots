@@ -164,8 +164,11 @@ class GemData:
         if not enchant:
             raise ValueError(f"Missing enchantment {enchant_id}")
         stats = Counter()
+        # Split ratings appear as separate enchant effects. The role uses one
+        # physical channel, while combined rating IDs apply to either channel.
+        other_physical_ratings = (16, 19, 28) if spec_name in HUNTER_SPECS else (17, 20, 29)
         for typ, amount, spell in zip(enchant[1:4], enchant[4:7], enchant[10:13]):
-            if typ == 5 and spell in DIRECT:
+            if typ == 5 and spell in DIRECT and spell not in other_physical_ratings:
                 stats[DIRECT[spell]] += amount
             elif typ == 3 and spell:
                 stats.update(self.gear.spell_stats(spell, spec_name))
