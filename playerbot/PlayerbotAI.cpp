@@ -23,6 +23,7 @@
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/strategy/actions/PositionAction.h"
 #include "playerbot/strategy/actions/PullActions.h"
+#include "playerbot/strategy/actions/ReadyCheckAction.h"
 #include "playerbot/PullbackSafety.h"
 #include "playerbot/HealingThreatPause.h"
 #include "Util/CallerAddress.h"
@@ -153,7 +154,7 @@ void PacketHandlingHelper::Handle(ExternalEventHelper &helper)
 
 void PacketHandlingHelper::AddPacket(const WorldPacket& packet)
 {
-    if (packet.empty() && packet.GetOpcode() != MSG_RAID_READY_CHECK)
+    if (packet.empty())
         return;
 
     m_botPacketMutex.lock(); //We are going to add packets. Stop any new handling and add them.
@@ -365,7 +366,6 @@ PlayerbotAI::PlayerbotAI(Player* bot) :
     botOutgoingPacketHandlers.AddHandler(SMSG_EMOTE, "receive emote");
     botOutgoingPacketHandlers.AddHandler(SMSG_LOOT_START_ROLL, "loot start roll", true);
     botOutgoingPacketHandlers.AddHandler(SMSG_SUMMON_REQUEST, "summon request");
-    botOutgoingPacketHandlers.AddHandler(MSG_RAID_READY_CHECK, "ready check");
     botOutgoingPacketHandlers.AddHandler(SMSG_QUEST_CONFIRM_ACCEPT, "confirm quest");
     botOutgoingPacketHandlers.AddHandler(SMSG_QUESTGIVER_QUEST_DETAILS, "quest details");   
 
@@ -500,6 +500,14 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         HandleCommands();
         if (bot->IsBeingTeleported() || !bot->IsInWorld())
             return;
+
+        // Ready replies belong to the group protocol, even while encounter
+        // positioning owns every AI update.
+        if (pendingReadyCheckRequester.load(std::memory_order_relaxed))
+        {
+            ObjectGuid requester(pendingReadyCheckRequester.exchange(0, std::memory_order_relaxed));
+            ReadyCheckAction(this).ReplyToRequest(requester);
+        }
     }
 
     UpdateGroupInvitation(elapsed);
@@ -3717,6 +3725,10 @@ void PlayerbotAI::HandleBotOutgoingPacket(const WorldPacket& packet)
 
 	switch (packet.GetOpcode())
 	{
+    case MSG_RAID_READY_CHECK:
+        if (packet.size() == sizeof(uint64))
+            pendingReadyCheckRequester.store(packet.read<uint64>(0), std::memory_order_relaxed);
+        return;
 	case SMSG_SPELL_FAILURE:
 	{
 		WorldPacket p(packet);

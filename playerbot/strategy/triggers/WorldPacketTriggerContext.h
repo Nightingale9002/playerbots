@@ -40,7 +40,6 @@ namespace ai
             creators["taxi done"] = [](PlayerbotAI* ai) { return new WorldPacketTrigger(ai, "taxi done"); };
             creators["cast failed"] = [](PlayerbotAI* ai) { return new WorldPacketTrigger(ai, "cast failed"); };
             creators["duel requested"] = [](PlayerbotAI* ai) { return new WorldPacketTrigger(ai, "duel requested"); };
-            creators["ready check"] = [](PlayerbotAI* ai) { return new WorldPacketTrigger(ai, "ready check"); };
             creators["ready check finished"] = [](PlayerbotAI* ai) { return new WorldPacketTrigger(ai, "ready check finished"); };
             creators["uninvite"] = [](PlayerbotAI* ai) { return new WorldPacketTrigger(ai, "uninvite"); };
             creators["uninvite guid"] = [](PlayerbotAI* ai) { return new WorldPacketTrigger(ai, "uninvite guid"); };

@@ -4,6 +4,7 @@
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/ServerFacade.h"
 #include "playerbot/EncounterGroupRuntime.h"
+#include "Groups/Group.h"
 
 using namespace ai;
 
@@ -90,6 +91,13 @@ bool ReadyCheckAction::Execute(Event& event)
     }
 
 	return ReadyCheck(requester);
+}
+
+bool ReadyCheckAction::ReplyToRequest(ObjectGuid requester)
+{
+    Group const* group = bot->GetGroup();
+    return group && requester != bot->GetObjectGuid() && group->IsMember(requester)
+        && ReadyCheck(GetMaster());
 }
 
 bool ReadyCheckAction::ReadyCheck(Player* requester)
