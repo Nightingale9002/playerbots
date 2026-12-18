@@ -25,6 +25,9 @@
 #include "Spells/BotCastTrace.h"
 #include "Spells/SpellMgr.h"
 #include "Util/Timer.h"
+#include <G3D/Box.h>
+#include <G3D/CoordinateFrame.h>
+#include <G3D/Quat.h>
 #include <array>
 #include <map>
 #include <mutex>
@@ -52,9 +55,6 @@ namespace ai::magtheridon
         constexpr float CubeUserSpread = 0.45f;
         constexpr float CubeStopHealth = 35.f;
         constexpr std::array<float, 8> CubeTurns{0.f, 0.65f, -0.65f, 1.3f, -1.3f, 2.f, -2.f, 3.14f};
-        // 8.5 码只落在交互矩形的角区，方向不对会被 IsAtInteractDistance 全部跳过；
-        // 找不到可用外圈时必须回落到已验证可用的 2 码内圈，不能直接判该值守者不可用。
-        constexpr std::array<float, 2> CubeApproachRadii{8.5f, 2.f};
 
         struct Duty
         {
@@ -1261,6 +1261,39 @@ namespace ai::magtheridon
             return cube.station + Point(distance * std::cos(angle), distance * std::sin(angle), 0.f);
         }
 
+        std::vector<Point> CubeInteractionPoints(GameObject* go)
+        {
+            std::vector<Point> out;
+            if (!go) return out;
+            GameObjectInfo const* info = go->GetGOInfo();
+            GameObjectDisplayInfoEntry const* display = info
+                ? sGameObjectDisplayInfoStore.LookupEntry(info->displayId) : nullptr;
+            if (!display) return out;
+            float const scale = go->GetObjectScale();
+            float const radius = go->GetInteractionDistance();
+            QuaternionData const rotation = go->GetWorldRotation();
+            G3D::Quat const quat(rotation.x, rotation.y, rotation.z, rotation.w);
+            G3D::Box const box = G3D::CoordinateFrame{{quat},
+                {go->GetPositionX(), go->GetPositionY(), go->GetPositionZ()}}
+                .toWorldSpace(G3D::Box{
+                    {display->minX * scale - radius, display->minY * scale - radius, display->minZ * scale - radius},
+                    {display->maxX * scale + radius, display->maxY * scale + radius, display->maxZ * scale + radius}});
+            G3D::Vector3 const center = box.center();
+            for (int i = 0; i < 8; ++i)
+            {
+                G3D::Vector3 corner = box.corner(i);
+                G3D::Vector3 inward = center - corner;
+                float const len = inward.length();
+                if (len > 0.001f) corner += inward * std::min(0.15f / len, 1.0f);
+                Point const point{corner.x, corner.y, go->GetPositionZ()};
+                if (!go->IsAtInteractDistance(::Position(point.x, point.y, point.z), radius)) continue;
+                if (std::none_of(out.begin(), out.end(), [&](Point const& q)
+                    { return std::hypot(q.x - point.x, q.y - point.y) < 0.05f; }))
+                    out.push_back(point);
+            }
+            return out;
+        }
+
         CubeAction CubeStandby(Player* bot, Raid& raid, Duty& duty, Creature* boss)
         {
             // 外侧/入口魔方的 DPS 一直守在原 CubeStandbyRadius（8 码）位置，
@@ -1387,12 +1420,13 @@ namespace ai::magtheridon
 
             // Cube runners use the whole preparation window and the shared obstacle planner.
             movementplanning::Frame planning(true);
-            unsigned const approaches = CubeTurns.size() * CubeApproachRadii.size();
+            std::vector<Point> const candidates = CubeInteractionPoints(go);
+            unsigned const approaches = unsigned(candidates.size());
+            if (!approaches) return CubeAction::None;
             for (unsigned offset = 0; offset < approaches; ++offset)
             {
                 unsigned const candidate = (duty.approach + offset) % approaches;
-                float const radius = CubeApproachRadii[candidate / CubeTurns.size()];
-                Point goal = CubePosition(cube, radius, CubeTurns[candidate % CubeTurns.size()]);
+                Point goal = candidates[candidate];
                 if (!partypos::TerrainOK(bot->GetMap(), cube.station.z, goal.x, goal.y, goal.z)
                     || !go->IsAtInteractDistance(::Position(goal.x, goal.y, goal.z), go->GetInteractionDistance())
                     || !SafeAt(bot, raid, goal) || !KnockbackSafe(bot, raid, boss, goal)) continue;
