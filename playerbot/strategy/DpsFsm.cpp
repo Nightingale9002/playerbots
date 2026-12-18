@@ -25344,6 +25344,7 @@ namespace ai
                         || !bot->IsWithinLOSInMap(target, true)) continue;
                     castTarget = bot;
                 }
+                if (!magtheridon::PrepareAbyssalBanish(ai, target, id)) return true;
                 // A failed range/LOS probe is local to this candidate and tick.
                 if (!CastChecked(ai, m, s, name, castTarget, nullptr, true, id)) continue;
                 m->ccCastAt = safeNow;

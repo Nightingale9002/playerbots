@@ -1152,6 +1152,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
 
 bool PlayerbotAI::CanMoveDuringFsmCast()
 {
+    if (ai::magtheridon::CastingAbyssalBanish(bot)) return false;
     if (!IsResurrectingPartyMember()
         && (!bot->IsNonMeleeSpellCasted(false, false, true) || !dpsfsm::OwnsMaintenance(this)))
         return true;

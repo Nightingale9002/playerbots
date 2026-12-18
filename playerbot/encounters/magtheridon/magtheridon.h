@@ -18,6 +18,8 @@ namespace ai::magtheridon
     bool UpdateFocus(PlayerbotAI* ai);
     bool AllowsAttack(Player* player, Unit* target);
     bool AllowsSpell(Player* player, Unit* caster, Unit* target, SpellEntry const* spell, uint8 mask);
+    bool PrepareAbyssalBanish(PlayerbotAI* ai, Unit* target, uint32 spellId);
+    bool CastingAbyssalBanish(Player* player);
     bool AssignedBanish(Player* player, Unit* caster, Unit* target, SpellEntry const* spell);
     bool AssignedAbyssalFear(Player* player, Unit* caster, Unit* target, SpellEntry const* spell);
     bool OwnsHealing(Player* player);

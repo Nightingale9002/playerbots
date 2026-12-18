@@ -5,6 +5,8 @@
 #include "playerbot/EncounterReadyPlan.h"
 #include "playerbot/EncounterStateStore.h"
 #include "playerbot/InterruptControl.h"
+#include "playerbot/PartyControl.h"
+#include "playerbot/PartySupply.h"
 #include "playerbot/ServerFacade.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/strategy/TankSplit.h"
@@ -42,6 +44,10 @@ namespace ai::magtheridon
         constexpr uint32 HumanCubeGraceMs = 700;
         constexpr uint32 BossPreparationMs = 15000;
         constexpr float SeatTolerance = 1.8f;
+        constexpr unsigned InnerCubeCount = 2, EntranceCube = 4;
+        constexpr float CubeStandbyRadius = 8.f, EntranceHealRadius = 16.f;
+        constexpr float CubeUserSpread = 0.45f;
+        constexpr std::array<float, 8> CubeTurns{0.f, 0.65f, -0.65f, 1.3f, -1.3f, 2.f, -2.f, 3.14f};
 
         struct Duty
         {
@@ -58,12 +64,7 @@ namespace ai::magtheridon
             uint32 retryAt = 0;
             uint32 spline = 0;
             Point goal;
-            unsigned approach = 0, failedApproaches = 0;
-            int ringRouteCube = -1;
-            int ringRouteTarget = -1;
-            int ringRouteDestination = -1;
-            int ringRouteDirection = 0;
-            bool ringRouteComplete = false;
+            unsigned approach = 0, failedApproaches = 0, standbyApproach = 0;
             float interruptRange = 0.f;
             uint32 hazardVersion = 0;
             uint32 coverUntil = 0, nextControl = 0, nextTaunt = 0;
@@ -92,6 +93,7 @@ namespace ai::magtheridon
             std::array<Cube, 5> cubes;
             std::array<uint32, 3> tanks{};
             std::array<uint32, 4> bossHealers{};
+            uint32 entranceHealer = 0;
             std::vector<Duty> duties;
             std::vector<hazard::Hazard> hazards;
             GuidVector abyssals, quakeTriggers;
@@ -446,13 +448,23 @@ namespace ai::magtheridon
             for (unsigned i = 0; i < raid.cubes.size(); ++i)
             {
                 Cube& cube = raid.cubes[i];
-                cube.users[0] = i < 2 ? healers[i + 1] : i == 2 ? takeRanged(cube.station) : tanks[i - 2];
+                cube.users[0] = i < InnerCubeCount ? healers[i + 1] : i == 2 ? takeRanged(cube.station) : tanks[i - 2];
                 cube.users[1] = takeRanged(cube.station);
                 // One near-cube healer per round, leaving the main tank
                 // healer and the other side's healer free throughout.
-                if (i == 1 || i == 3 || i == 4) std::swap(cube.users[0], cube.users[1]);
+                if (i == 1 || i == 3 || i == EntranceCube) std::swap(cube.users[0], cube.users[1]);
                 for (uint32 guid : cube.users) Role(raid, guid)->cube = int(i);
             }
+
+            // Leave the three P1 tank healers available for their P2 assignments.
+            for (auto it = healers.begin() + raid.tanks.size(); it != healers.end(); ++it)
+                if (!Role(raid, *it)->human)
+                {
+                    raid.entranceHealer = *it;
+                    break;
+                }
+            sLog.outError("[MAG-CUBE-HEALER] entrance=%u healers=%u",
+                raid.entranceHealer, unsigned(healers.size()));
 
             // Alternate each role between the inner cubes. Inner-cube users
             // stay on their own side so the next interaction is close by.
@@ -462,7 +474,7 @@ namespace ai::magtheridon
                 if (duty.healer || duty.ranged)
                 {
                     unsigned& next = duty.healer ? healSide : rangedSide;
-                    unsigned const side = duty.cube >= 0 && duty.cube < 2 ? unsigned(duty.cube) : next++ % 2;
+                    unsigned const side = duty.cube >= 0 && unsigned(duty.cube) < InnerCubeCount ? unsigned(duty.cube) : next++ % 2;
                     duty.backlineSide = int(side);
                     Point const base = raid.cubes[side].station;
                     float const outward = base.y > CenterY ? 1.f : -1.f;
@@ -487,12 +499,11 @@ namespace ai::magtheridon
         void ReadHazards(Player* bot, ScriptedInstance& instance, Raid& raid)
         {
             std::vector<hazard::Hazard> next;
-            auto add = [&](WorldObject const& object, ObjectGuid source, uint32 spell, float radius,
-                hazard::HazardKind kind = hazard::HazardKind::GroundAoe)
+            auto add = [&](WorldObject const& object, ObjectGuid source, uint32 spell, float radius)
             {
                 if (radius <= 0.f) return;
                 hazard::Hazard zone;
-                zone.kind = kind;
+                zone.kind = hazard::HazardKind::GroundAoe;
                 zone.source = source;
                 zone.spell = spell;
                 zone.x = object.GetPositionX(); zone.y = object.GetPositionY(); zone.z = object.GetPositionZ();
@@ -511,7 +522,7 @@ namespace ai::magtheridon
             for (ObjectGuid guid : guids)
                 if (Creature* trigger = AliveCreature(bot, guid))
                     if (auto const* warning = trigger->GetDynObject(DebrisWarning))
-                        add(*warning, guid, DebrisWarning, debrisRadius, hazard::HazardKind::ScriptPoint);
+                        add(*warning, guid, DebrisWarning, debrisRadius);
 
             if (next.size() != raid.hazards.size() || !std::equal(next.begin(), next.end(), raid.hazards.begin(),
                 [](hazard::Hazard const& a, hazard::Hazard const& b)
@@ -546,7 +557,7 @@ namespace ai::magtheridon
             std::vector<Duty const*> unassigned;
             auto add = [&](Duty const& healer)
             {
-                if (healer.cube >= 0 && healer.cube < 2)
+                if (healer.cube >= 0 && unsigned(healer.cube) < InnerCubeCount)
                 {
                     unsigned slot = unsigned(healer.cube);
                     if (next[slot]) slot += 2;
@@ -561,7 +572,7 @@ namespace ai::magtheridon
                 GameObject const* door = scope->GetMap()->GetGameObject(raid.door);
                 for (Duty const& duty : raid.duties)
                 {
-                    if (!duty.healer) continue;
+                    if (!duty.healer || (prepare && duty.guid == raid.entranceHealer)) continue;
                     Player* healer = Member(scope, duty.guid);
                     if (!healer || !Inside(healer, door)) continue;
                     if (!duty.healTank)
@@ -610,7 +621,7 @@ namespace ai::magtheridon
                 std::lock_guard<std::mutex> ringBuildLock(RingBuildMutex());
                 if (!raid.ringBuilt)
                 {
-                    // Ring of walkable points around the room: cast 48 rays from the centre,
+                    // Sample backline positions along the walls: cast 48 rays from the centre,
                     // take each wall hit, pull 1y inward, then Ground/TerrainOK validate.
                     std::array<Point, 48> ring{};
                     unsigned ringCount = 0;
@@ -992,7 +1003,8 @@ namespace ai::magtheridon
             motion.HoldBotPosition(PositionOwner);
         }
 
-        bool Move(Player* bot, Raid& raid, Duty& duty, Point const& goal, Unit* face = nullptr)
+        bool Move(Player* bot, Raid& raid, Duty& duty, Point const& goal, Unit* face = nullptr,
+            char const** routeFailure = nullptr)
         {
             auto& motion = *bot->GetMotionMaster();
             MotionMaster::MovementScope owner(motion, PositionOwner);
@@ -1019,7 +1031,7 @@ namespace ai::magtheridon
             }
             if (int32(now - duty.retryAt) < 0 || !movementplanning::Frame::Allowed() || !raid.budget.Take(duty.guid, now)) return false;
             duty.retryAt = now + 450;
-            if (!encounterposition::MoveToPoint(bot, {goal.x, goal.y, goal.z}, {}, face)) return false;
+            if (!encounterposition::MoveToPoint(bot, {goal.x, goal.y, goal.z}, {}, face, 1.f, false, routeFailure)) return false;
             duty.goal = goal;
             duty.hazardVersion = raid.hazardVersion;
             duty.spline = bot->movespline->GetId();
@@ -1168,60 +1180,62 @@ namespace ai::magtheridon
             return from;
         }
 
-        struct RingRoutePlan
+        Point CubePosition(Cube const& cube, float distance, float turn)
         {
-            unsigned start = 0;
-            unsigned destination = 0;
-            int direction = 0;
-            float distance = 0.f;
-        };
+            float const angle = std::atan2(CenterY - cube.station.y, CenterX - cube.station.x) + turn;
+            return cube.station + Point(distance * std::cos(angle), distance * std::sin(angle), 0.f);
+        }
 
-        bool PlanRingRoute(Raid const& raid, Point const& from, Point const& to, RingRoutePlan& plan)
+        CubeAction CubeStandby(Player* bot, Raid& raid, Duty& duty, Creature* boss)
         {
-            unsigned const count = std::min<unsigned>(raid.ringCount, raid.ring.size());
-            if (count < 2) return false;
+            bool const healer = duty.guid == raid.entranceHealer;
+            bool const freeTank = duty.tank > 0 && !Focus(bot, raid, duty);
+            bool const outerOrEntranceUser = duty.cube >= int(InnerCubeCount);
+            // Inner cube users share their backline wall stations with the main-tank healers.
+            if (duty.tank >= 0 && !freeTank) return CubeAction::None;
+            if (!healer && !outerOrEntranceUser && !freeTank) return CubeAction::None;
 
-            auto nearest = [&](Point const& point)
+            unsigned const station = healer || duty.cube < 0 ? EntranceCube : unsigned(duty.cube);
+            Cube const& cube = raid.cubes[station];
+            bool const outerRanged = duty.ranged && station < EntranceCube;
+            bool const primary = cube.users[0] == duty.guid;
+            float const distance = healer ? EntranceHealRadius : CubeStandbyRadius;
+            float const spread = healer ? 0.f : (primary ? CubeUserSpread : -CubeUserSpread);
+            Point const bossSeat = raid.bossSeat;
+            float const firingRange = outerRanged
+                ? partypos::UsableCombatCenterRange(bot, boss, partypos::ROLE_RANGED) - SeatTolerance
+                : 0.f;
+            float const firingAngle = std::atan2(cube.station.y - bossSeat.y, cube.station.x - bossSeat.x);
+            float const inward = cube.station.y > bossSeat.y ? 1.f : -1.f;
+            unsigned const approaches = healer ? 5 : CubeTurns.size();
+            for (unsigned offset = 0; offset < approaches; ++offset)
             {
-                float const angle = std::atan2(point.y - CenterY, point.x - CenterX);
-                unsigned bestIndex = 0;
-                float bestDifference = std::numeric_limits<float>::max();
-                for (unsigned i = 0; i < count; ++i)
+                unsigned const candidate = (duty.standbyApproach + offset) % approaches;
+                Point goal = CubePosition(cube, distance, spread + CubeTurns[candidate]);
+                // Keep the firing posts on each cube's side and toward the entrance healer.
+                // The closest usable shot at the tank seat is farther in than the standby post.
+                if (outerRanged && std::hypot(goal.x - bossSeat.x, goal.y - bossSeat.y) > firingRange)
                 {
-                    float const ringAngle = std::atan2(raid.ring[i].y - CenterY, raid.ring[i].x - CenterX);
-                    float const difference = std::fabs(std::remainder(ringAngle - angle, 2.f * 3.14159265f));
-                    if (difference < bestDifference)
-                    {
-                        bestDifference = difference;
-                        bestIndex = i;
-                    }
+                    float const angle = firingAngle + inward * (primary ? 0.075f : 0.16f)
+                        + 0.25f * CubeTurns[candidate];
+                    goal = {bossSeat.x + firingRange * std::cos(angle), bossSeat.y + firingRange * std::sin(angle), cube.station.z};
                 }
-                return bestIndex;
-            };
-
-            unsigned const start = nearest(from);
-            unsigned const destination = nearest(to);
-            auto arcLength = [&](int direction)
-            {
-                float length = 0.f;
-                unsigned index = start;
-                for (unsigned step = 0; index != destination && step < count; ++step)
+                if (!partypos::TerrainOK(bot->GetMap(), cube.station.z, goal.x, goal.y, goal.z)
+                    || !SafeAt(bot, raid, goal) || !KnockbackSafe(bot, raid, boss, goal)) continue;
+                if (partypos::ReachedPoint2d(bot, goal.x, goal.y, SeatTolerance))
                 {
-                    unsigned const next = direction > 0 ? (index + 1) % count : (index + count - 1) % count;
-                    length += (raid.ring[next] - raid.ring[index]).length();
-                    index = next;
+                    Hold(bot);
+                    duty.standbyApproach = candidate;
+                    return CubeAction::Waiting;
                 }
-                return length;
-            };
-
-            float const forward = arcLength(1);
-            float const backward = arcLength(-1);
-            plan.start = start;
-            plan.destination = destination;
-            plan.direction = forward <= backward ? 1 : -1;
-            plan.distance = (from - raid.ring[start]).length()
-                + std::min(forward, backward) + (raid.ring[destination] - to).length();
-            return true;
+                uint32 const retry = duty.retryAt;
+                if (Move(bot, raid, duty, goal))
+                    duty.standbyApproach = candidate;
+                else if (duty.retryAt != retry)
+                    duty.standbyApproach = (candidate + 1) % approaches;
+                return CubeAction::Busy;
+            }
+            return CubeAction::None;
         }
 
         CubeAction CubeTurn(PlayerbotAI* ai, Raid& raid, Duty& duty, Creature* boss)
@@ -1255,14 +1269,6 @@ namespace ai::magtheridon
                 Player* primary = Member(bot, cube.selected);
                 if (!primary || !primary->isRealPlayer()) return CubeAction::None;
             }
-            float const speed = std::max(1.f, bot->GetSpeed(MOVE_RUN));
-            float moveDist = (cube.station - here).length();
-            RingRoutePlan ringPlan;
-            bool useRingRoute = moveDist > 14.f && PlanRingRoute(raid, here, cube.station, ringPlan);
-            if (duty.ringRouteCube == cubeIndex && duty.ringRouteComplete) useRingRoute = false;
-            if (useRingRoute) moveDist = ringPlan.distance;
-            float const eta = moveDist / speed;
-            if (!raid.nova && raid.novaRemaining > std::max(3500.f, eta * 1000.f + 4000.f)) return CubeAction::None;
             if (go->IsAtInteractDistance(bot) && SafeAt(bot, raid, here) && KnockbackSafe(bot, raid, boss, here))
             {
                 duty.failedApproaches = 0;
@@ -1294,133 +1300,28 @@ namespace ai::magtheridon
                 return CubeAction::Busy;
             }
 
-            float const angle = std::atan2(CenterY - cube.station.y, CenterX - cube.station.x);
-            if (useRingRoute)
+            // Cube runners use the whole preparation window and the shared obstacle planner.
+            movementplanning::Frame planning(true);
+            for (unsigned offset = 0; offset < CubeTurns.size(); ++offset)
             {
-                unsigned const ringCount = std::min<unsigned>(raid.ringCount, raid.ring.size());
-                if (duty.ringRouteCube != cubeIndex)
-                {
-                    duty.ringRouteCube = cubeIndex;
-                    duty.ringRouteDirection = ringPlan.direction;
-                    duty.ringRouteTarget = int(ringPlan.start);
-                    duty.ringRouteDestination = int(ringPlan.destination);
-                    duty.ringRouteComplete = false;
-                }
-
-                unsigned const targetIndex = unsigned(duty.ringRouteTarget);
-                Point const& currentWaypoint = raid.ring[targetIndex];
-                if (partypos::ReachedPoint2d(bot, currentWaypoint.x, currentWaypoint.y, 1.8f))
-                {
-                    if (duty.ringRouteTarget == duty.ringRouteDestination)
-                    {
-                        duty.ringRouteTarget = -1;
-                        duty.ringRouteComplete = true;
-                    }
-                    else
-                    {
-                        int const next = int((targetIndex + (duty.ringRouteDirection > 0 ? 1 : ringCount - 1))
-                            % ringCount);
-                        duty.ringRouteTarget = next;
-                    }
-                }
-
-                if (!duty.ringRouteComplete && duty.ringRouteTarget >= 0)
-                {
-                    auto handoffRingRoute = [&]()
-                    {
-                        uint32 const partner = cube.Partner(duty.guid);
-                        if (cube.selected == duty.guid && AvailableCubeUser(bot, raid, partner))
-                        {
-                            cube.selected = partner;
-                            duty.ringRouteCube = -1;
-                            duty.ringRouteTarget = -1;
-                            duty.ringRouteDestination = -1;
-                            duty.ringRouteComplete = false;
-                            return CubeAction::None;
-                        }
-                        return CubeAction::Busy;
-                    };
-                    auto safeWaypoint = [&](unsigned index, Point& point)
-                    {
-                        point = raid.ring[index];
-                        float terrainZ = point.z;
-                        if (!partypos::TerrainOK(bot->GetMap(), point.z, point.x, point.y, terrainZ)) return false;
-                        point.z = terrainZ;
-                        return SafeAt(bot, raid, point) && KnockbackSafe(bot, raid, boss, point);
-                    };
-
-                    Point waypoint;
-                    unsigned routeIndex = unsigned(duty.ringRouteTarget);
-                    if (!safeWaypoint(routeIndex, waypoint))
-                    {
-                        int const alternateDirection = -duty.ringRouteDirection;
-                        unsigned const alternate = unsigned((int(routeIndex)
-                            + (alternateDirection > 0 ? 1 : int(ringCount) - 1)) % int(ringCount));
-                        if (!safeWaypoint(alternate, waypoint))
-                        {
-                            if (++duty.failedApproaches < CubeRouteFailureLimit) return CubeAction::Busy;
-                            duty.failedApproaches = 0;
-                            if (ThrottleLog("cuberoute-nosafe:" + std::to_string(duty.guid), now, 1000))
-                                sLog.outError("[MAG-CUBE-ROUTE] bot=%s cube=%u result=no-safe-ring-waypoint",
-                                    bot->GetName(), unsigned(cubeIndex));
-                            return handoffRingRoute();
-                        }
-                        duty.ringRouteDirection = alternateDirection;
-                        duty.ringRouteTarget = int(alternate);
-                    }
-
-                    uint32 const retryBefore = duty.retryAt;
-                    if (Move(bot, raid, duty, waypoint))
-                    {
-                        duty.failedApproaches = 0;
-                        if (ThrottleLog("cuberoute:" + std::to_string(duty.guid), now, 1000))
-                            sLog.outError("[MAG-CUBE-ROUTE] bot=%s cube=%u ring=%u/%u dir=%d point=%.1f,%.1f",
-                                bot->GetName(), unsigned(cubeIndex), unsigned(duty.ringRouteTarget), ringCount,
-                                duty.ringRouteDirection, waypoint.x, waypoint.y);
-                        if (raid.nova) dpsfsm::SuspendOffense(bot);
-                        return CubeAction::Busy;
-                    }
-                    if (duty.retryAt != retryBefore
-                        && ++duty.failedApproaches >= CubeRouteFailureLimit)
-                    {
-                        duty.failedApproaches = 0;
-                        if (ThrottleLog("cuberoute-failed:" + std::to_string(duty.guid), now, 1000))
-                            sLog.outError("[MAG-CUBE-ROUTE] bot=%s cube=%u result=ring-path-rejected",
-                                bot->GetName(), unsigned(cubeIndex));
-                        return handoffRingRoute();
-                    }
-                    return CubeAction::Busy;
-                }
-            }
-            else
-            {
-                if (duty.ringRouteCube != cubeIndex || moveDist <= 14.f)
-                {
-                    duty.ringRouteCube = -1;
-                    duty.ringRouteTarget = -1;
-                    duty.ringRouteDestination = -1;
-                    duty.ringRouteDirection = 0;
-                    duty.ringRouteComplete = false;
-                }
-            }
-            static constexpr std::array<float, 8> Turns{0.f, 0.65f, -0.65f, 1.3f, -1.3f, 2.f, -2.f, 3.14f};
-            for (unsigned offset = 0; offset < Turns.size(); ++offset)
-            {
-                unsigned const candidate = (duty.approach + offset) % Turns.size();
-                float const direction = angle + Turns[candidate];
-                Point goal(cube.station.x + 2.f * std::cos(direction), cube.station.y + 2.f * std::sin(direction), cube.station.z);
+                unsigned const candidate = (duty.approach + offset) % CubeTurns.size();
+                Point goal = CubePosition(cube, 2.f, CubeTurns[candidate]);
                 if (!partypos::TerrainOK(bot->GetMap(), cube.station.z, goal.x, goal.y, goal.z)
                     || !go->IsAtInteractDistance(::Position(goal.x, goal.y, goal.z), go->GetInteractionDistance())
                     || !SafeAt(bot, raid, goal) || !KnockbackSafe(bot, raid, boss, goal)) continue;
                 uint32 const retry = duty.retryAt;
-                if (Move(bot, raid, duty, goal))
+                char const* failure = nullptr;
+                if (Move(bot, raid, duty, goal, nullptr, &failure))
                 {
                     duty.approach = candidate;
                     duty.failedApproaches = 0;
                 }
                 else if (duty.retryAt != retry)
                 {
-                    duty.approach = (candidate + 1) % Turns.size();
+                    if (ThrottleLog("cubeapproach:" + std::to_string(duty.guid), now, 1000))
+                        sLog.outError("[MAG-CUBE-ROUTE] bot=%s cube=%u reason=%s goal=%.2f,%.2f,%.2f",
+                            bot->GetName(), unsigned(cubeIndex), failure ? failure : "route", goal.x, goal.y, goal.z);
+                    duty.approach = (candidate + 1) % CubeTurns.size();
                     ++duty.failedApproaches;
                     if (duty.failedApproaches >= CubeRouteFailureLimit) break;
                 }
@@ -1432,9 +1333,12 @@ namespace ai::magtheridon
             {
                 uint32 const partner = cube.Partner(duty.guid);
                 if (AvailableCubeUser(bot, raid, partner) && Role(raid, partner)->failedApproaches < CubeRouteFailureLimit)
+                {
                     cube.selected = partner;
+                    return CubeAction::None;
+                }
             }
-            return CubeAction::None;
+            return CubeAction::Busy;
         }
 
         bool Redirecting(Player* hunter, Player* tank)
@@ -1480,7 +1384,7 @@ namespace ai::magtheridon
                 || ai->CastSpell("distracting shot", add, nullptr, false);
         }
 
-        bool PrepareAbyssalCast(PlayerbotAI* ai, Creature* target, uint32 spellId)
+        bool PrepareAbyssalCast(PlayerbotAI* ai, Unit* target, uint32 spellId)
         {
             Player* bot = ai->GetBot();
             if (ai->IsJumping() || bot->IsFalling())
@@ -1493,9 +1397,10 @@ namespace ai::magtheridon
                 botcasttrace::Record(bot, spellId, target->GetGUIDLow(), "prepare-movement-owner");
                 return false;
             }
-            if (sServerFacade.isMoving(bot))
+            if (sServerFacade.isMoving(bot) || !bot->movespline->Finalized())
             {
                 botcasttrace::Record(bot, spellId, target->GetGUIDLow(), "prepare-stop-moving");
+                MotionMaster::MovementScope owner(*bot->GetMotionMaster(), PositionOwner);
                 ai->StopMoving();
                 return false;
             }
@@ -1958,6 +1863,21 @@ namespace ai::magtheridon
         return duty && !raid->ended && MayDamage(bot, *raid, *duty, target, taunt, caster == bot);
     }
 
+    bool PrepareAbyssalBanish(PlayerbotAI* ai, Unit* target, uint32 spellId)
+    {
+        return !IgnoresFlee(target) || sSpellMgr.GetFirstSpellInChain(spellId) != 710
+            || PrepareAbyssalCast(ai, target, spellId);
+    }
+
+    bool CastingAbyssalBanish(Player* bot)
+    {
+        if (!bot || bot->GetMapId() != MapId || bot->getClass() != CLASS_WARLOCK) return false;
+        Spell* cast = partycontrol::ActiveCast(bot);
+        if (!cast || sSpellMgr.GetFirstSpellInChain(cast->m_spellInfo->Id) != 710) return false;
+        Unit* target = bot->GetMap()->GetUnit(cast->m_targets.getUnitTargetGuid());
+        return IgnoresFlee(target) && target->IsAlive() && !target->GetCombatManager().IsInEvadeMode();
+    }
+
     bool AssignedBanish(Player* bot, Unit* caster, Unit* target, SpellEntry const* spell)
     {
         if (!bot || bot != caster || !IgnoresFlee(target) || !spell || bot->IsFriend(target)
@@ -2141,6 +2061,13 @@ namespace ai::magtheridon
         }
         if (bot->movespline->IsFalling() || bot->hasUnitState(UNIT_STAT_PROPELLED)) return false;
 
+        if (CastingAbyssalBanish(bot))
+        {
+            Hold(bot);
+            (void)partysupply::TryEmergencyConsumable(ai);
+            return true;
+        }
+
         Creature* boss = raid->released ? AliveCreature(bot, raid->boss) : nullptr;
         CubeAction const cube = boss ? CubeTurn(ai, *raid, *duty, boss) : CubeAction::None;
         if (cube == CubeAction::Busy) return true;
@@ -2153,6 +2080,19 @@ namespace ai::magtheridon
             Creature* focus = raid->focusGroup >= 0 ? AliveCreature(bot, raid->adds[unsigned(raid->focusAdd)]) : nullptr;
             if (duty->healer || !focus || !bot->IsWithinDistInMap(focus, 30.f)) return true;
             return false;
+        }
+        CubeAction const standby = boss ? CubeStandby(bot, *raid, *duty, boss) : CubeAction::None;
+        if (standby == CubeAction::Busy) return true;
+        if (standby == CubeAction::Waiting)
+        {
+            if (duty->healer)
+            {
+                dpsfsm::TickStationaryEncounterHealing(ai, true);
+                return true;
+            }
+            if (duty->tank < 0) return false;
+            dpsfsm::SuspendOffense(bot);
+            return true;
         }
         if (boss && !KnockbackSafe(bot, *raid, boss, here))
         {

@@ -308,9 +308,13 @@ bool ReactionEngine::ExecuteAutonomous(Action* action, Event& event, bool* realE
 
 bool ReactionEngine::CanPreemptMaintainedControl(Action* action, float relevance)
 {
-    if (!action || !ai::targetadmission::MaintainingControlCast(ai->GetBot())) return true;
-    if (!action->ShouldReactionInterruptCast() && !action->ShouldReactionInterruptMovement()
-        && !IsMechanicCastAction(action)) return true;
+    if (!action) return true;
+    bool const interrupts = action->ShouldReactionInterruptCast()
+        || action->ShouldReactionInterruptMovement() || IsMechanicCastAction(action);
+    if (ai::magtheridon::CastingAbyssalBanish(ai->GetBot()))
+        return (!interrupts && !action->ShouldReactionInterruptCastBeforeExecute())
+            || dynamic_cast<MoveAwayFromHazard*>(action) != nullptr;
+    if (!interrupts || !ai::targetadmission::MaintainingControlCast(ai->GetBot())) return true;
     // Keep the existing emergency band and native hazard escape above upkeep.
     // Ordinary high-ranked positioning is not itself an emergency cast permit.
     return (relevance >= ACTION_EMERGENCY && relevance < ACTION_PASSTROUGH)
