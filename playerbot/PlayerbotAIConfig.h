@@ -294,13 +294,8 @@ public:
     bool randomBotSayWithoutMaster;
     bool randomBotInvitePlayer;
     bool randomBotGroupNearby;
-    // [2026-12-11 站长口径] 门槛分开：起手看 lead 阶梯，停手/继续都看坦克仇恨的百分比
-    //   （2026-12-11 起继续门槛也是 100%，不再有 90% 中间带）。pct 不再乘在自己身上。
-    uint8 waitForAttackThreatHoldPercent;      // self >= tank * pct/100 ⇒ 停手并消仇恨（默认 100）
-    uint8 waitForAttackThreatResumePercent;    // self <  tank * pct/100 ⇒ 恢复输出（默认 100）
-    // Required tank lead: self+lead must be strictly below tank threat.
+    // Fixed reserve subtracted from the shared melee and ranged damage threat ceilings.
     uint32 waitForAttackThreatLead;
-    // Elites/bosses default to 1500; taunt-immune creatures to 3000. Normal mobs cap at 500.
     uint32 waitForAttackThreatLeadBoss;
     uint32 waitForAttackThreatLeadImmune;
     // [threat 2026-10-16 站长口径] 开场"等坦克 pull back"的秒数上限（默认值，游戏内可单 bot 覆盖）

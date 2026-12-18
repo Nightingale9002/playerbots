@@ -122,11 +122,7 @@ void WaitForAttackStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers
         "wait for attack safe distance",
         NextAction::array(0, new NextAction("wait for attack keep safe distance", 60.0f), NULL)));
 
-    // [threat margin 2026-10-19] 预期仇恨闸门：**这一发打完**就会超过坦克仇恨 ⇒ 先压着。
-    //   与上面那条的区别：上面是"现在的仇恨比例已经过高"（静态），这条是"再打一发就过高"（预测），
-    //   判据在值 `will overaggro`（自己仇恨 + 窗口内单发最大增量×1.15 vs 坦克仇恨）。
-    //   优先级 20：压过普通攻击(10)/高优先技能(20 及以下)，但低于走位(30)与所有治疗/打断，
-    //   也就是"宁可少打一下，也不 OT"；坦克自己在该值里恒为 false，不受影响。
+    // When the shared damage gate holds, keep the existing safe-distance response.
     triggers.push_back(new TriggerNode(
         "will overaggro",
         NextAction::array(0, new NextAction("wait for attack keep safe distance", 20.0f), NULL)));
@@ -159,9 +155,6 @@ bool WaitForAttackStrategy::ShouldWait(PlayerbotAI* ai, SpellEntry const* areaSp
         bool const damageArea = AttackAction::IsDamageArea(areaSpell);
         Unit* const damageTarget = damageArea && areaTarget ? areaTarget : threatTarget;
         if (!AttackAction::ShouldControlThreat(ai, bot, threatTarget)) return false;
-        if (checkThreat && AttackAction::UsesRankedTankCeiling(threatTarget, bot)
-            && AttackAction::WaitingForTankThreat(ai, bot, damageTarget, damageArea ? areaSpell : nullptr)) return true;
-
         // [threat 2026-10-16 站长口径] 坦克不压（要立刻开怪/接怪）
         if (ai->IsTank(bot))
             return false;
@@ -190,16 +183,8 @@ bool WaitForAttackStrategy::ShouldWait(PlayerbotAI* ai, SpellEntry const* areaSp
             }
         }
 
-        // [threat 2026-12-11 站长口径] 三段仇恨门统一口径：伤害面积走完整的
-        //   WaitingForTankThreat()（起手 lead / 100% 停手 / 90% 继续）；
-        //   单目标这边用同一份 "threat" 值（自己仇恨 ×100 / 坦克仇恨）对 100% 这条线，
-        //   不再用已经废弃的 WaitForAttackThreatPercent。
-        if (checkThreat && (damageArea ? AttackAction::WaitingForTankThreat(ai, bot, damageTarget, areaSpell)
-            : (sPlayerbotAIConfig.waitForAttackThreatHoldPercent > 0 &&
-                AI_VALUE2(uint8, "threat", "current target") >= sPlayerbotAIConfig.waitForAttackThreatHoldPercent)))
-        {
-            return true;
-        }
+        if (checkThreat && AttackAction::WaitingForTankThreat(ai, bot,
+            damageTarget, damageArea ? areaSpell : nullptr)) return true;
 
         // [threat 2026-10-16 站长口径] 纯机器人队伍也按同样规则（不再要求"真人是 master"）：
         //   但"开场等坦克"只在**队里真的有坦克**时才等 —— 没有坦克的小队没得等，

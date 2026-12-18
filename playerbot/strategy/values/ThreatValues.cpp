@@ -98,6 +98,14 @@ float ThreatValue::GetTankThreat(PlayerbotAI* ai, Unit* target, uint32 rank)
     if (target->GetObjectGuid().IsPlayer())
         return 0;
 
+    // Ordinary damage uses the tank the enemy is actually attacking.
+    // Before contact (or during an aggro loss), use the assigned or available tank below.
+    auto* holder = dynamic_cast<Player*>(target->GetVictim());
+    if (!rank && holder && holder->IsAlive() && holder->IsInWorld() && holder->IsInMap(target)
+        && holder->GetGroup() && holder->GetGroup() == ai->GetBot()->GetGroup()
+        && (PlayerbotAI::IsTank(holder) || encountergroup::IsOwner(holder, target)))
+        return target->getThreatManager().getThreat(holder);
+
     float gruulThreat=0;
     if(gruul::TankThreat(ai->GetBot(),target,rank,gruulThreat))return gruulThreat;
 

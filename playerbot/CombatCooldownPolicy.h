@@ -48,12 +48,16 @@ namespace ai { namespace combatcooldowns { namespace policy {
     {
         double health = 0, teamDps = 0, ownDps = 0;
         double mine = 0, tank = 0, ownTps = 0, tankTps = 0;
-        double hold = 1.0, action = 1.5, nextThreat = 0;
+        double hold = 1.0, reserve = 0.0, action = 1.5, nextThreat = 0;
         double residualDps = 0, residualTps = 0;
         bool controlled = true;
         bool paused = false;
         bool valid = false;
     };
+    inline double Ceiling(Fight const& f, double tankThreat)
+    {
+        return f.hold * tankThreat - f.reserve;
+    }
     struct Forecast
     {
         double remaining = 0, ownDamage = 0, margin = 0, deficit = 0;
@@ -77,7 +81,7 @@ namespace ai { namespace combatcooldowns { namespace policy {
             if (!rebased)
             {
                 double const team=(t.health-f.health)/dt;
-                bool const holding=f.controlled && f.mine>=f.hold*f.tank;
+                bool const holding=f.controlled && f.mine>Ceiling(f, f.tank);
                 if (team>0 || !holding)
                     t.teamDps=team+((holding || f.paused) ? std::max(0.0,t.dps-damage/dt) : 0);
                 if (damage>0 && !holding && !f.paused)
@@ -108,7 +112,7 @@ namespace ai { namespace combatcooldowns { namespace policy {
         if (!f.valid || f.health <= 0 || f.teamDps <= 0) return p;
         p.remaining = f.health / f.teamDps;
         p.ownDamage = f.ownDps * p.remaining;
-        p.margin = f.hold * f.tank - f.mine;
+        p.margin = Ceiling(f, f.tank) - f.mine;
         if (!f.controlled) return p;
         double const slope = f.ownTps - f.hold * f.tankTps;
         p.deficit = std::max(0.0, slope * p.remaining - p.margin);
@@ -144,14 +148,14 @@ namespace ai { namespace combatcooldowns { namespace policy {
         };
         if (!f.controlled || pause || q <= 0) { part(seconds, 1); return out; }
         double const tankRate = f.hold * f.tankTps;
-        double const margin = f.hold * f.tank - f.mine;
+        double const margin = Ceiling(f, f.tank) - f.mine;
         if (margin < 0 && tankRate > residualQ)
         {
             part(std::min(seconds, -margin / (tankRate-residualQ)), 0);
             if (out.seconds >= seconds || out.health <= 0) return out;
         }
         else if (margin < 0) { part(seconds, 0); return out; }
-        double const room = std::max(0.0, f.hold * out.tank - out.mine);
+        double const room = std::max(0.0, Ceiling(f, out.tank) - out.mine);
         double const full = q > tankRate ? room / (q - tankRate) : seconds;
         part(std::min(seconds - out.seconds, full), 1);
         if (out.health > 0 && out.seconds < seconds)
@@ -173,7 +177,7 @@ namespace ai { namespace combatcooldowns { namespace policy {
             : (f.ownTps>residualQ?std::max(0.0,std::min(1.0,available/(f.ownTps-residualQ))):0.0);
         double const floor = others + residualD+(f.ownDps-residualD)*fraction;
         double const catchup=f.controlled && available>0
-            ? std::max(0.0,(f.mine-f.hold*f.tank)/available) : 0;
+            ? std::max(0.0,(f.mine-Ceiling(f, f.tank))/available) : 0;
         double const horizon = catchup + (floor > 0 ? f.health / floor + f.action :
             (f.teamDps > 0 ? f.health / f.teamDps + f.action : 0));
         Segment const end = Advance(f, horizon);
@@ -204,7 +208,7 @@ namespace ai { namespace combatcooldowns { namespace policy {
         if (!f.controlled || seconds<=0 || f.health<=0) return true;
         double const rate=std::max(0.0,f.teamDps-f.ownDps)+f.ownDps*scale;
         if (rate>0) seconds=std::min(seconds,f.health/rate);
-        double const margin=f.hold*f.tank-f.mine;
+        double const margin=Ceiling(f, f.tank)-f.mine;
         return margin>=0 && margin+(f.hold*f.tankTps-f.ownTps*scale)*seconds>=-.001;
     }
     inline bool BurstAllowed(Fight const& f, Burst const& b, Relief const& r = {})
@@ -254,6 +258,6 @@ namespace ai { namespace combatcooldowns { namespace policy {
     inline bool CanLeaveBlock(Fight const& f, double nextAction)
     {
         return !f.controlled || (f.tank > 0
-            && f.hold*f.tank-f.mine >= std::max(f.nextThreat, f.ownTps*std::max(f.action,nextAction)));
+            && Ceiling(f, f.tank)-f.mine >= std::max(f.nextThreat, f.ownTps*std::max(f.action,nextAction)));
     }
 }}}

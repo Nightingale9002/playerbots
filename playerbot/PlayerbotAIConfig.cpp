@@ -662,8 +662,6 @@ bool PlayerbotAIConfig::Initialize()
     //   ② 停手门槛 = 自己仇恨 ≥ 坦克仇恨 × HoldPercent（默认 100%）
     //   ③ 继续门槛 = 自己仇恨 < 坦克仇恨 × ResumePercent（2026-12-11 起也是 100%，不再有 90% 中间带）
     //   起手门槛仍看下面的 lead 阶梯（Lead → 世界 boss → 免嘲讽 → 精英/普通上限）。
-    waitForAttackThreatHoldPercent = (uint8)config.GetIntDefault("AiPlayerbot.WaitForAttackThreatHoldPercent", 100);
-    waitForAttackThreatResumePercent = (uint8)config.GetIntDefault("AiPlayerbot.WaitForAttackThreatResumePercent", 100);
     // 起手门槛的固定余量：坦克必须领先这么多（self+lead < tank）才许开打。
     waitForAttackThreatLead = (uint32)config.GetIntDefault("AiPlayerbot.WaitForAttackThreatLead", 1500);
     waitForAttackThreatLeadBoss = (uint32)config.GetIntDefault("AiPlayerbot.WaitForAttackThreatLeadBoss", 1500);

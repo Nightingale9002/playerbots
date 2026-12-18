@@ -10,6 +10,7 @@
 #include "playerbot/ServerFacade.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/strategy/TankSplit.h"
+#include "playerbot/strategy/actions/AttackAction.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
 #include "AI/BaseAI/CreatureAI.h"
 #include "AI/ScriptDevAI/include/sc_instance.h"
@@ -129,7 +130,7 @@ namespace ai::magtheridon
         // The two 3T adds are visited east-then-west so the 2T-east -> 3T jump is
         // ~45 yards instead of ~77 yards across the room.
         constexpr std::array<unsigned, 5> FocusOrder{0, 1, 2, 4, 3};
-        enum DpsBlock { BlockFocus = 0, BlockLead, BlockNoTank, BlockInside, BlockBossLocked,
+        enum DpsBlock { BlockFocus = 0, BlockInside, BlockBossLocked,
             BlockCollapse, BlockNotStarted, BlockOther, BlockCount };
         constexpr float CenterX = -16.683f, CenterY = 2.34519f;
         constexpr float TriangleRadius = 33.f;
@@ -693,8 +694,8 @@ namespace ai::magtheridon
                 if (ThrottleLog(logKey, now, 10000))
                 {
                     auto const& b = raid.dpsBlock;
-                    sLog.outError("[MAG-DPS-BLOCK] calls=%u focus=%u lead=%u noTank=%u inside=%u boss=%u collapse=%u notStarted=%u other=%u attackFail=%u",
-                        raid.dpsCalls, b[BlockFocus], b[BlockLead], b[BlockNoTank], b[BlockInside], b[BlockBossLocked],
+                    sLog.outError("[MAG-DPS-BLOCK] calls=%u focus=%u inside=%u boss=%u collapse=%u notStarted=%u other=%u attackFail=%u",
+                        raid.dpsCalls, b[BlockFocus], b[BlockInside], b[BlockBossLocked],
                         b[BlockCollapse], b[BlockNotStarted], b[BlockOther], raid.dpsAttackFail);
                     raid.dpsCalls = 0;
                     raid.dpsAttackFail = 0;
@@ -1565,25 +1566,10 @@ namespace ai::magtheridon
             return match == raid.adds.end() ? -1 : int(match - raid.adds.begin());
         }
 
-        // 当前正在拉这只怪的存活本队坦克：不要求它是指派坦克（站长口径：任意坦在拉即可），
-        // 但 DPS 放行仍要求该坦满足既有 HasSecuredMob（victim==tank 且 ThreatLead>=1000）。
-        // 额外坦克（duty.tank==-1）与真人坦克按坦克职责识别。
-        Player* HoldingTank(Player* bot, Raid& raid, Unit* target)
+        bool MayDamage(Player* bot, Raid& raid, Duty& duty, Unit* target, bool taunt)
         {
-            Unit* victim = target->GetVictim();
-            if (!victim || victim->GetTypeId() != TYPEID_PLAYER) return nullptr;
-            Player* holder = static_cast<Player*>(victim);
-            if (!holder->IsAlive() || !holder->IsInWorld() || holder->GetMapId() != MapId
-                || !bot->GetGroup() || holder->GetGroup() != bot->GetGroup()) return nullptr;
-            for (uint32 guid : raid.tanks)
-                if (holder->GetGUIDLow() == guid) return holder;
-            return PlayerbotAI::IsTank(holder) ? holder : nullptr;
-        }
-
-        bool MayDamage(Player* bot, Raid& raid, Duty& duty, Unit* target, bool taunt, bool redirect)
-        {
-            (void)redirect;
-            // Diagnostic counters for DPS-side refusals (adds/Boss only; Burning Abyssal is by design).
+            // Encounter admission handles assignments and phases. The attack and
+            // cast paths apply the shared threat policy independently.
             bool const dps = duty.tank < 0 && !duty.healer;
             bool const counted = dps && target && target->GetEntry() != NPC_BURNING_ABYSSAL;
             if (counted) ++raid.dpsCalls;
@@ -1614,8 +1600,7 @@ namespace ai::magtheridon
             }
             // Taunts are permitted only in the tank-assignment branches above.
             if (taunt) return false;
-            // 已分配猎人的误导窗口：只打自己引导的那只 add（威胁转给指定副坦），
-            // 不再要求该 add 已是焦点或已由坦克建立 1000 领先。
+            // Assigned hunters may damage their own add during Misdirection.
             if (duty.hunter >= 0)
             {
                 unsigned const redirectedAdd = HunterAdd[unsigned(duty.hunter)];
@@ -1625,9 +1610,6 @@ namespace ai::magtheridon
             if (boss ? !raid.released || raid.focusGroup >= 0
                 : !IsFocusGroupAdd(raid, unsigned(index)))
                 return deny(boss ? BlockBossLocked : BlockFocus);
-            Player* tank = HoldingTank(bot, raid, target);
-            if (!tank) return deny(BlockNoTank);
-            if (!tanksplit::HasSecuredMob(*target, *tank, tanksplit::ThreatLead(*target, *tank))) return deny(BlockLead);
             if (!(!boss || raid.collapseReady || target->GetHealthPercent() <= 30.f || target->GetHealthPercent() > 32.f))
                 return deny(BlockCollapse);
             return true;
@@ -1850,10 +1832,10 @@ namespace ai::magtheridon
         if (!raid || raid->ended || raid->boss.IsEmpty()) return InProgress(bot) && target->IsInCombat();
         Refresh(bot, *raid);
         Duty* duty = Role(*raid, bot->GetGUIDLow());
-        return duty && !raid->ended && MayDamage(bot, *raid, *duty, target, false, false);
+        return duty && !raid->ended && MayDamage(bot, *raid, *duty, target, false);
     }
 
-    bool AllowsSpell(Player* bot, Unit* caster, Unit* target, SpellEntry const* spell, uint8 mask)
+    bool AllowsSpell(Player* bot, Unit* /*caster*/, Unit* target, SpellEntry const* spell, uint8 mask)
     {
         if (!Eligible(bot) || bot->isRealPlayer() || !target || !spell) return true;
         if (spell->Id == Misdirection)
@@ -1886,7 +1868,7 @@ namespace ai::magtheridon
         if (!raid || raid->ended || raid->boss.IsEmpty()) return active && target->IsInCombat();
         Refresh(bot, *raid);
         Duty* duty = Role(*raid, bot->GetGUIDLow());
-        return duty && !raid->ended && MayDamage(bot, *raid, *duty, target, taunt, caster == bot);
+        return duty && !raid->ended && MayDamage(bot, *raid, *duty, target, taunt);
     }
 
     bool PrepareAbyssalBanish(PlayerbotAI* ai, Unit* target, uint32 spellId)
@@ -1988,7 +1970,9 @@ namespace ai::magtheridon
             return true;
         }
         Creature* target = Focus(bot, *raid, *duty);
-        Select(ai, target && MayDamage(bot, *raid, *duty, target, false, false) ? target : nullptr, &*raid);
+        bool const admitted = target && MayDamage(bot, *raid, *duty, target, false)
+            && !AttackAction::WaitingForTankThreat(ai, bot, target);
+        Select(ai, admitted ? target : nullptr, &*raid);
         return true;
     }
 

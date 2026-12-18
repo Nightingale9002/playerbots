@@ -1878,24 +1878,6 @@ namespace
         return false;
     }
 
-    // 这只怪的仇恨档位是不是 Open —— 与 EvalThreat 同一份三档口径，只是换成"这只怪"的威胁值。
-    //   没有坦克 / 不在副本 / 假人场景独占 ⇒ 恒 Open（绝不因为"没仇恨"把铺场卡住）。
-    bool NearbyThreatOpen(BotMem* m, Snapshot& s, float myThreat, float tankThreat, bool tankAlive)
-    {
-        if (!tankAlive || tankThreat <= 0.0f)
-            return true;
-        if (!s.bot || !s.bot->GetMap())
-            return true;
-        if (!s.bot->GetMap()->IsDungeon() && !s.bot->GetMap()->IsRaid())
-            return true;
-        if (dpsfsm::SkipEngine(s.bot->GetGUIDLow()))
-            return true;
-        // [2026-12-11 站长口径] 与停手/继续门槛读同一份配置（云端 100%）。
-        return myThreat < tankThreat * float(TP(m, "threat_resume",
-            float(sPlayerbotAIConfig.waitForAttackThreatResumePercent
-                ? sPlayerbotAIConfig.waitForAttackThreatResumePercent : 100u) / 100.0f));
-    }
-
     void BuildNearbyEnemies(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         // 三道门，缺一不可：
@@ -1945,10 +1927,9 @@ namespace
             e.dist = s.bot->GetDistance(u);
             // 双方仇恨都从**怪的**威胁表读（读 bot 自己那张表恒 0，见 BuildSnapshot 的修正注释）
             e.myThreat = u->getThreatManager().getThreat(s.bot);
-            bool const rankedTankCeiling = AttackAction::UsesRankedTankCeiling(u, s.bot);
             bool const groupOwner = encountergroup::HasAssignedOwner(s.bot, u);
             e.tankAlive = groupOwner ? encountergroup::Owner(s.bot, u) != nullptr : tankAlive;
-            e.tankThreat = (groupOwner || tankAlive) ? ThreatValue::GetTankThreat(ai, u, rankedTankCeiling ? 1u : 0u) : 0.0f;
+            e.tankThreat = (groupOwner || tankAlive) ? ThreatValue::GetTankThreat(ai, u) : 0.0f;
             int learned = 0;
             int present = 0;
             for (int i = 0; i < nNames; ++i)
@@ -1965,20 +1946,8 @@ namespace
             }
             e.dots = present;
             e.dotFull = (learned > 0 && present >= learned);
-            e.threatOpen = encountertactics::IgnoresThreat(u)
-                || NearbyThreatOpen(m, s, e.myThreat, e.tankThreat, e.tankAlive);
-            if (groupOwner)
-                e.threatOpen = !AttackAction::WaitingForTankThreat(ai, s.bot, u);
-            else if (rankedTankCeiling || curator::IsBoss(u))
-            {
-                if (!AttackAction::ShouldControlThreat(ai, s.bot, u))
-                    e.threatOpen = true;
-                else if (rankedTankCeiling)
-                {
-                    e.threatOpen = !AttackAction::WaitingForTankThreat(ai, s.bot, u)
-                        && NearbyThreatOpen(m, s, e.myThreat, e.tankThreat, e.tankAlive);
-                }
-            }
+            e.threatOpen = dpsfsm::SkipEngine(s.bot->GetGUIDLow())
+                || !AttackAction::WaitingForTankThreat(ai, s.bot, u);
             s.nearby.push_back(e);
         }
     }
@@ -2301,8 +2270,7 @@ namespace
             {
                 s.myThreat = s.target->getThreatManager().getThreat(bot);
                 if (s.tankAlive)
-                    s.tankThreat = ThreatValue::GetTankThreat(ai, s.target,
-                        AttackAction::UsesRankedTankCeiling(s.target, bot) ? 1u : 0u);
+                    s.tankThreat = ThreatValue::GetTankThreat(ai, s.target);
             }
             m->cPack10 = s.pack10;
             m->cPack30 = s.pack30;
@@ -6635,10 +6603,7 @@ namespace ai
     {
         ThreatLevel level;
 
-        // [2026-11-30 → 2026-12-11 站长口径] 方向修正两次后的现行口径：
-        //   **≥100% 坦克仇恨 ⇒ Wait（停手，同 tick 由 EmergencyFsm 消仇恨），
-        //   掉到 90% 以下才恢复**；90%～100% 之间是 Throttle（照打、不开爆发、不用高威胁牌）。
-        //   与 `AttackAction::WaitingForTankThreat()` 的停手/继续门槛同一组数（100% / 90%）。
+        // Match the shared damage gate, including the fixed reserve.
         bool const inDungeon = s.bot->GetMap()
             && (s.bot->GetMap()->IsDungeon() || s.bot->GetMap()->IsRaid());
 
@@ -6648,34 +6613,14 @@ namespace ai
             // 无需控制仇恨的目标可以直接输出。
             level = ThreatLevel::Open;
         }
-        else if (AttackAction::CanFinishWithinTankThreat(s.bot->GetPlayerbotAI(), s.bot, s.target))
+        else if (AttackAction::WaitingForTankThreat(s.bot->GetPlayerbotAI(), s.bot, s.target))
         {
-            level = ThreatLevel::Open;
-        }
-        else if (s.tankThreat <= 0.0f)
-        {
-            level = ThreatLevel::Open;          // 坦克还没建立仇恨，无法判断 ⇒ 先放开
-        }
-        else if (s.myThreat >= s.tankThreat * float(TP(m, "threat_hold", 1.00)))
-        {
-            level = ThreatLevel::Wait;          // ≥HoldPercent：停手 + 消仇恨
-        }
-        else if (s.myThreat >= s.tankThreat * float(TP(m, "threat_resume",
-            float(sPlayerbotAIConfig.waitForAttackThreatResumePercent
-                ? sPlayerbotAIConfig.waitForAttackThreatResumePercent : 100u) / 100.0f)))
-        {
-            // [2026-12-11 站长口径] 继续门槛**读配置**（`AiPlayerbot.WaitForAttackThreatResumePercent`，
-            //   云端现行 100）：中间带只在 hold>resume 时才存在。
-            level = ThreatLevel::Throttle;      // resume%～hold%：照打，但收高威胁牌/不开爆发
+            level = ThreatLevel::Wait;
         }
         else
         {
-            level = ThreatLevel::Open;          // 离坦克还远：放开打
+            level = ThreatLevel::Open;
         }
-
-        // [2026-11-08 站长口径·撤] **不豁免仇恨门**：原来这里让 priority>=5 的目标无视
-        //   "快 OT 就停手"的判定，等于用优先级表绕过仇恨控制——这是错的。
-        //   优先级只用于**选谁**（队伍集火目标），不能改变"能不能打"的仇恨判定。
 
         // [2026-10-31 站长口径] 诊断：每 10 秒一条（WorldTimer 节流，别每 tick 刷屏）。
         //   字段固定为 my / tank / tankAlive / level，方便脚本直接切。
@@ -8998,7 +8943,7 @@ namespace ai
     //     ③ 生命分流（life tap）= **资源填充**：血 > lifetap_hp(55) 且蓝缺口 > lifetap_deficit(2000)
     //        时，用一个 GCD 换蓝；这一手只在"蓝真的不够继续读暗影箭"时抢，不提前换
     //        （提前换 = 白丢一个 GCD，实测直接把 dps 打下来）；
-    //     ④ 仇恨**贴着上限跑**（不是压低）：threat_target_ratio(0.95) 以内照打，
+    //     ④ 仇恨按公共输出上限判断。
     //        越线才收高威胁牌（Throttle 效果）；进爆发前先**预判**：
     //        myThreat + 预计爆发仇恨 > 坦克 ⇒ 先交灵魂碎裂（soul shatter）再爆发；
     //     ⑤ 灵魂碎裂每场战斗只能交一次（长 CD），且战斗时长必须 ≥ shatter_min_engage_ms(20s)：
@@ -9012,14 +8957,11 @@ namespace ai
     // [2026-11-28] Ordinary AOE threat follows the current primary target.
     // Secondary targets no longer stop all output; damage finisher admission is
     // shared with the ordinary attack gate.
-    bool WarlockThreatOk(BotMem* m, Snapshot& s)
+    bool WarlockThreatOk(Snapshot& s)
     {
         if (dpsfsm::SkipEngine(s.bot->GetGUIDLow()) || !s.tankAlive) return true;
         PlayerbotAI* const ai = s.bot->GetPlayerbotAI();
-        if (!ai || !AttackAction::ShouldControlThreat(ai, s.bot, s.target)
-            || AttackAction::CanFinishWithinTankThreat(ai, s.bot, s.target)) return true;
-        return s.tankThreat > 0.0f
-            && s.myThreat <= s.tankThreat * float(TP(m, "threat_target_ratio", 0.95));
+        return !AttackAction::WaitingForTankThreat(ai, s.bot, s.target);
     }
 
     // [2026-11-28] Supersedes the whole-footprint maximum-chain threat gate.
@@ -9420,11 +9362,11 @@ namespace ai
 
         // ④ 爆发：仇恨还有余量（贴着 0.95 上限跑）+ burst_interval 到
         //    EvalThreat 的 Wait（≥95% 坦克）是硬线；Throttle 档不拦爆发 —— 术士的收手线由
-        //    threat_target_ratio 决定（这就是"贴着上限跑"的含义）。
+        //    仇恨按公共上限判断。
         time_t const now = time(nullptr);
         if (now < m->burstUntil && ai::combatcooldowns::HasBurstCandidate(s.bot->GetPlayerbotAI(), s.target))
             return State::Burst;
-        if (threat != ThreatLevel::Wait && WarlockThreatOk(m, s)
+        if (threat != ThreatLevel::Wait && WarlockThreatOk(s)
             && ai::combatcooldowns::HasBurstCandidate(s.bot->GetPlayerbotAI(), s.target))
             return State::Burst;
 
@@ -9597,7 +9539,7 @@ namespace ai
         time_t const now = time(nullptr);
         if (now < m->burstUntil && ai::combatcooldowns::HasBurstCandidate(s.bot->GetPlayerbotAI(), s.target))
             return State::Burst;
-        if (threat != ThreatLevel::Wait && WarlockThreatOk(m, s)
+        if (threat != ThreatLevel::Wait && WarlockThreatOk(s)
             && ai::combatcooldowns::HasBurstCandidate(s.bot->GetPlayerbotAI(), s.target))
             return State::Burst;
 
@@ -9931,7 +9873,7 @@ namespace ai
         // 宠物：掉队/换目标就重新下令（宠物仇恨不算在 bot 头上，Wait 档也让它继续咬）
         CommandPetAttack(s);
 
-        bool const threatOk = WarlockThreatOk(m, s);
+        bool const threatOk = WarlockThreatOk(s);
 
         // ① 诅咒位：目标身上没有任何诅咒才补（判据与退避见 WarlockCurseTick）
         if (WarlockCurseTick(ai, m, s))
@@ -10119,7 +10061,7 @@ namespace ai
             case State::Burst:
             {
                 CommandPetAttack(s);
-                bool const threatOk = WarlockThreatOk(m, s);
+                bool const threatOk = WarlockThreatOk(s);
 
                 // TickEmergencySkills owns both urgent and predictive Soulshatter.
 
@@ -22228,8 +22170,7 @@ namespace ai
                 && EmergencyControlAffects(bot, enemy, sServerFacade.LookupSpellInfo(disarm), SPELL_AURA_MOD_DISARM))
                 disarmTarget = enemy;
             if (!AttackAction::ShouldControlThreat(ai, bot, enemy)) return;
-            float const tankThreat = ThreatValue::GetTankThreat(ai, enemy,
-                AttackAction::UsesRankedTankCeiling(enemy, bot) ? 1u : 0u);
+            float const tankThreat = ThreatValue::GetTankThreat(ai, enemy);
             float const mine = enemy->getThreatManager().getThreat(bot);
             // Do not dump an unopened pack onto the healer before a tank has threat.
             if (tankThreat <= 0.0f || mine <= 0.0f) return;
@@ -22241,9 +22182,8 @@ namespace ai
                 plannedRelief = scheduled;
                 plannedTarget = enemy;
             }
-            // [2026-12-11 站长口径] 消仇恨的触发线与停手线同一条：≥100% 坦克仇恨。
             bool const high = AttackAction::WaitingForTankThreat(ai, bot, enemy)
-                || enemy->GetVictim() == bot || ratio >= float(TP(m, "threat_hold", 1.00));
+                || enemy->GetVictim() == bot;
             in.threatHigh = in.threatHigh || high;
             if (!reliefTarget || (high && !reliefHigh) || (high == reliefHigh && ratio > reliefRatio))
             {

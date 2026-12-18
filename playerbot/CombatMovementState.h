@@ -54,8 +54,6 @@ namespace ai::combatmovement
         uint32 threatHolds = 0;
         uint32 threatLogAt = 0;
         // Preserve the resume threshold for each enemy while considering other targets.
-        std::set<ObjectGuid> heldThreatTargets;
-        uint32 threatMap = 0, threatInstance = 0;
         // First raid-opening request starts the shared countdown; reset for the next pull.
         uint32 openingCountdownAt = 0;
         uint32 lastSeenAt = 0;

@@ -30,6 +30,8 @@ namespace ai
         static bool ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* target = nullptr, bool strictEliteArea = false);
         static bool IsEliteThreatTarget(Unit const* target);
         static bool RedirectingThreatToTank(Player* bot);
+        static double ThreatMultiplier(Player* bot);
+        static double ThreatCeiling(Player* bot, double tankThreat);
         static bool WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target);
         static bool WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target, SpellEntry const* damageSpell, unsigned seedExplosions = 1);
         // Damage-bearing area/chain effects, including triggered damage branches.

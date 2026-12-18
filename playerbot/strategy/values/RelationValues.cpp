@@ -1,6 +1,7 @@
 #include "playerbot/playerbot.h"
 #include "RelationValues.h"
 #include "ThreatValues.h"
+#include "playerbot/strategy/actions/AttackAction.h"
 
 #include "playerbot/ServerFacade.h"
 
@@ -75,22 +76,7 @@ bool WillOveraggroValue::Calculate()
     if (!target || target->GetObjectGuid().IsPlayer())
         return false;
 
-    // 坦克自己不需要压
-    if (ai->IsTank(bot))
-        return false;
-
-    float const tankThreat = ThreatValue::GetTankThreat(ai, target);
-    if (tankThreat <= 0.0f)
-        return false;   // 没有坦克 / 坦克还没上仇恨 ⇒ 交给 `threat` 的百分比规则，这里不重复拦
-
-    AiObjectContext* context = ai->GetAiObjectContext();
-    if (!context)
-        return false;
-
-    std::string const qualifier = getQualifier().empty() ? std::string("current target") : getQualifier();
-    float const predicted = ::AiValueOr<float>(context, std::string("predicted threat") + "::" + qualifier);
-
-    return predicted >= tankThreat;
+    return AttackAction::WaitingForTankThreat(ai, bot, target);
 }
 
 // ---------------------------------------------------------------------------------------------

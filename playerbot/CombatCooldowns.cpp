@@ -116,8 +116,9 @@ namespace {
         f.health=target->GetHealth();
         f.controlled=AttackAction::ShouldControlThreat(ai,bot,target) && !PlayerbotAI::IsTank(bot);
         f.mine=target->getThreatManager().getThreat(bot);
-        f.tank=ThreatValue::GetTankThreat(ai,target,AttackAction::UsesRankedTankCeiling(target,bot)?1u:0u);
-        f.hold=std::max(0.0,double(sPlayerbotAIConfig.waitForAttackThreatHoldPercent)/100.0);
+        f.tank=ThreatValue::GetTankThreat(ai,target);
+        f.hold=AttackAction::ThreatMultiplier(bot);
+        f.reserve=sPlayerbotAIConfig.waitForAttackThreatLead;
         f.action=std::max(.1,double(sPlayerbotAIConfig.globalCoolDown)/1000.0);
         uint32 const now=Now();
         std::lock_guard<std::mutex> guard(runtimeMutex);
