@@ -4988,6 +4988,12 @@ namespace
         if (st == State::Weave && (canSteady || !inRange))
             st = State::Burn;
 
+        bool const bossTarget = s.target->GetTypeId() == TYPEID_UNIT
+            && ai::bosshealing::IsBoss(static_cast<Creature*>(s.target));
+        if (bossTarget && canInstant && !ai->HasAura("scorpid sting", s.target)
+            && CastFirst(ai, m, s, { "scorpid sting" }))
+            st = State::Approach;
+
         switch (st)
         {
             case State::Approach:
@@ -5027,7 +5033,7 @@ namespace
                 if (CastFirst(ai, m, s, { "kill command" })) break;
                 if (canInstant && AuraStacks(ai, s.bot, m, "hunter's mark", s.target) == 0
                     && CastFirst(ai, m, s, { "hunter's mark" })) break;
-                if (canInstant && AuraStacks(ai, s.bot, m, "serpent sting", s.target) == 0
+                if (!bossTarget && canInstant && AuraStacks(ai, s.bot, m, "serpent sting", s.target) == 0
                     && CastFirst(ai, m, s, { "serpent sting" })) break;
                 if (canAimed && CastFirst(ai, m, s, { "aimed shot" })) break;
                 if (canSteady && CastFirst(ai, m, s, { "steady shot" })) break;
@@ -16860,6 +16866,18 @@ namespace ai
         if (cfg->hotModel)
             HealLogHot(ai, m, s, cfg, list, now);
         if (s.casting && HealRescueOther(ai, m, s, cfg, list)) return TickResult::Acted;
+        if (!s.casting && strategy.maintainTankHot && duty.tank)
+            for (HealTgt const& patient : list)
+            {
+                if (patient.u != duty.tank || patient.hpPct < patient.emergencyHp) continue;
+                if (cfg->tankHot && (AuraStacks(ai, s.bot, m, cfg->tankHot, patient.u) < std::max(1, cfg->tankHotStack)
+                    || TargetAuraRemain(ai, s.bot, m, cfg->tankHot, patient.u) < 2500)
+                    && HealCastNamed(ai, m, s, cfg->tankHot, patient, State::Tank))
+                    return TickResult::Acted;
+                if (cfg->renew && TargetAuraRemain(ai, s.bot, m, cfg->renew, patient.u) < 1500
+                    && HealCastNamed(ai, m, s, cfg->renew, patient, State::Tank))
+                    return TickResult::Acted;
+            }
 
         if (role != 3 && zuljin::Eagle(s.bot)) return HealZuljinEagle(ai, m, s, cfg, list);
 

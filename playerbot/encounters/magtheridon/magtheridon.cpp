@@ -1695,6 +1695,51 @@ namespace ai::magtheridon
             if (duty.spline == bot->movespline->GetId())
                 bot->GetMotionMaster()->StopOwnedBotMovement(PositionOwner);
             return false;
+        bool PositionRangedOutsideVolley(Player* bot, Raid& raid, Duty& duty)
+        {
+            if (!duty.ranged || raid.focusAdd < 0) return false;
+            Creature* focus = AliveCreature(bot, raid.adds[unsigned(raid.focusAdd)]);
+            SpellEntry const* volley = sSpellTemplate.LookupEntry<SpellEntry>(30510);
+            if (!focus || !volley) return false;
+            float const radius = GetSpellRadius(sSpellRadiusStore.LookupEntry(volley->EffectRadiusIndex[EFFECT_INDEX_0]));
+            if (radius <= 0.f) return false;
+
+            Point const here = Position(bot);
+            Point best = here;
+            std::array<Creature*, 5> adds{};
+            for (unsigned i = 0; i < adds.size(); ++i)
+                adds[i] = AliveCreature(bot, raid.adds[i]);
+            auto exposure = [&](Point const& point)
+            {
+                unsigned count = 0;
+                for (unsigned i = 0; i < adds.size(); ++i)
+                    if (adds[i] && (Position(adds[i]) - point).squaredLength() < (radius + 1.f) * (radius + 1.f))
+                        count += TankForAdd[i] == unsigned(raid.focusGroup) ? 1 : unsigned(adds.size()) + 1;
+                return count;
+            };
+            unsigned const currentExposure = exposure(here);
+            if (!currentExposure) return false;
+            unsigned fewest = currentExposure;
+            float bestDistance = std::numeric_limits<float>::max();
+            for (unsigned i = 0; i < raid.ringCount; ++i)
+            {
+                Point const& p = raid.ring[i];
+                float const targetDistance = (p - Position(focus)).squaredLength();
+                if (targetDistance < 9.f * 9.f || targetDistance > 28.f * 28.f) continue;
+                unsigned const hit = exposure(p);
+                float const travel = (p - here).squaredLength();
+                if (hit > fewest || (hit == fewest && travel >= bestDistance)
+                    || hit >= currentExposure || !SafeAt(bot, raid, p)
+                    || !bot->GetMap()->IsInLineOfSight(p.x, p.y, p.z + bot->GetCollisionHeight(),
+                        focus->GetPositionX(), focus->GetPositionY(), focus->GetPositionZ() + focus->GetCollisionHeight(), true))
+                    continue;
+                best = p;
+                fewest = hit;
+                bestDistance = travel;
+            }
+            return bestDistance != std::numeric_limits<float>::max() && Settle(bot, raid, duty, best, focus);
+        }
+
         }
 
     }
@@ -1988,6 +2033,12 @@ namespace ai::magtheridon
         GameObject* door = instance->GetSingleGameObjectFromStorage(GO_DOODAD_HF_MAG_DOOR01, true);
         if (!door) return false;
         bool const inside = Inside(bot, door);
+    bool IsBossHealer(Player* bot)
+    {
+        auto raid = Find(bot);
+        return raid && BossHealSlot(*raid, bot->GetGUIDLow()) >= 0;
+    }
+
         if (!inside && InProgress(bot))
         {
             HoldOutside(bot, raid ? &*raid : nullptr, *door);
@@ -2155,6 +2206,16 @@ namespace ai::magtheridon
         }
         if (!boss && PositionInterrupter(bot, *raid, *duty)) return true;
         if (duty->tank >= 0)
+        if (boss && duty->tank == 0 && bot->getClass() == CLASS_WARRIOR && boss->GetVictim() == bot)
+        {
+            uint32 quakeRemaining = 0;
+            auto const* script = dynamic_cast<CreatureAI const*>(boss->AI());
+            if (script && script->GetSpellCastForecast(30657, quakeRemaining) && quakeRemaining > 0
+                && quakeRemaining <= 1500 && !ai->HasAura("shield wall", bot)
+                && !ai->HasAura("last stand", bot)
+                && (ai->CastSpell("shield wall", bot) || ai->CastSpell("last stand", bot)))
+                return true;
+        }
         {
             Creature* target = Focus(bot, *raid, *duty);
             if (!target)
@@ -2227,6 +2288,7 @@ namespace ai::magtheridon
             }
             // Let the targets follow naturally. A bossCarry hold would also
             // stop the raid from attacking the other channeler groups.
+        if (!boss && PositionRangedOutsideVolley(bot, *raid, *duty)) return true;
             if (SafeAt(bot, *raid, goal) && (!boss || KnockbackSafe(bot, *raid, boss, goal)))
                 Settle(bot, *raid, *duty, goal, target);
         }

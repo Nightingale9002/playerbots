@@ -36,3 +36,4 @@ namespace ai::magtheridon
     Player* AssignedPatient(Player* healer);
     uint32 AppendHazards(Player* player, std::list<hazard::Hazard>& hazards, uint8 kinds);
 }
+    bool IsBossHealer(Player* bot);

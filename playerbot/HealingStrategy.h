@@ -16,6 +16,7 @@ namespace ai::healing
         bool raidHealing = false;
         float healthGoal = 0.0f;
         bool fixedDuty = false;
+        bool maintainTankHot = false;
     };
 
     Strategy For(Player* bot);
