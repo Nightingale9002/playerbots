@@ -8,6 +8,7 @@
 #include <iterator>
 #include <map>
 #include <mutex>
+#include <set>
 #include <vector>
 
 // Shared by manual pulls, combat push and boss positioning. Route stages and
@@ -52,10 +53,9 @@ namespace ai::combatmovement
         botmove::HazardPathCache pointHazards, escapeHazards;
         uint32 threatHolds = 0;
         uint32 threatLogAt = 0;
-        // [2026-12-11 站长口径] 仇恨门迟滞：同一目标 ≥100% 进停手、<100% 才恢复，
-
-        ObjectGuid threatGateTarget;
-        bool threatGateHolding = false;
+        // Preserve the resume threshold for each enemy while considering other targets.
+        std::set<ObjectGuid> heldThreatTargets;
+        uint32 threatMap = 0, threatInstance = 0;
         // First raid-opening request starts the shared countdown; reset for the next pull.
         uint32 openingCountdownAt = 0;
         uint32 lastSeenAt = 0;

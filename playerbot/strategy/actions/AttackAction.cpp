@@ -1109,12 +1109,15 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
         float const line = eliteArea ? selfThreat + extra : selfThreat;
 
         ai::combatmovement::BotState& state=ai::combatmovement::StateOf(bot);
-        if (state.threatGateTarget != target->GetObjectGuid())
+        if (!bot->IsInCombat() || state.threatMap != bot->GetMapId()
+            || state.threatInstance != bot->GetInstanceId())
         {
-            state.threatGateTarget = target->GetObjectGuid();
-            state.threatGateHolding = false;
+            state.heldThreatTargets.clear();
+            state.threatMap = bot->GetMapId();
+            state.threatInstance = bot->GetInstanceId();
         }
-        bool hold = state.threatGateHolding;
+        ObjectGuid const guid = target->GetObjectGuid();
+        bool hold = false;
 
         if (eliteArea)
         {
@@ -1125,18 +1128,25 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
             bool const overdraw = AreaThreatWouldOverdraw(ai, bot, target, damageSpell, seedExplosions);
             bool const openingHold = selfThreat <= 0.0f
                 && dpsfsm::policy::TankThreatOpeningHolds(tankThreat, line, float(absLead));
-            hold = state.threatGateHolding = overdraw || openingHold;
+            hold = overdraw || openingHold;
         }
         else
         {
             // ① 起手门槛：还没在这只怪身上产生过仇恨 ⇒ 坦克必须领先 lead。
+            auto const held = state.heldThreatTargets.find(guid);
             if (selfThreat <= 0.0f)
+            {
+                if (held != state.heldThreatTargets.end()) state.heldThreatTargets.erase(held);
                 return dpsfsm::policy::TankThreatOpeningHolds(tankThreat, line, float(absLead))
                     || dpsfsm::policy::TankThreatHoldLine(tankThreat, line, holdPct);
-            if (hold)
-                hold = state.threatGateHolding = !dpsfsm::policy::TankThreatResumeLine(tankThreat, line, resumePct);
-            else if (dpsfsm::policy::TankThreatHoldLine(tankThreat, line, holdPct))
-                hold = state.threatGateHolding = true;
+            }
+            if (held != state.heldThreatTargets.end())
+            {
+                hold = !dpsfsm::policy::TankThreatResumeLine(tankThreat, line, resumePct);
+                if (!hold) state.heldThreatTargets.erase(held);
+            }
+            else if ((hold = dpsfsm::policy::TankThreatHoldLine(tankThreat, line, holdPct)))
+                state.heldThreatTargets.insert(guid);
         }
 
         // 收尾阀：剩余生命能压在坦克剩下的空间里 ⇒ 放行（不改锁存，下一 tick 重新判）。
@@ -1164,7 +1174,7 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
         {
             state.threatLogAt=now?now:1;
             sLog.outError("[THREAT-GATE] bot=%u entry=%u tank=%.3f self=%.3f lead=%u hold=%u latch=%u melee=%u elite_area=%u spell=%u extra=%.3f projected=%.3f",
-                bot->GetGUIDLow(),target->GetEntry(),tankThreat,selfThreat,absLead,uint32(hold),uint32(state.threatGateHolding),
+                bot->GetGUIDLow(),target->GetEntry(),tankThreat,selfThreat,absLead,uint32(hold),uint32(state.heldThreatTargets.count(guid)),
                 uint32(partypos::RoleOf(bot,target)==partypos::ROLE_MELEE),
                 uint32(eliteArea),damageSpell?damageSpell->Id:0u,extra,line);
         }

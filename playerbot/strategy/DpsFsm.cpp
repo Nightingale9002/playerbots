@@ -1089,6 +1089,19 @@ namespace
     }
 
     int   AoEPack(BotMem* m)  { return int(TP(m, "aoe_pack", 3.0)); }
+    std::array<ObjectGuid, 2> GroupDamageTargets(Player* bot)
+    {
+        return bot && bot->IsInWorld() && bot->GetMapId() == magtheridon::MapId
+            ? magtheridon::DamageFocus(bot) : std::array<ObjectGuid, 2>{};
+    }
+
+    bool AllowsGroupDamage(Player* bot, Unit* target, std::array<ObjectGuid, 2> const& targets)
+    {
+        return targets.front().IsEmpty()
+            || (std::find(targets.begin(), targets.end(), target->GetObjectGuid()) != targets.end()
+                && magtheridon::AllowsAttack(bot, target));
+    }
+
     bool KargathSingleTarget(Player* bot)
     {
         return ai::kargath::Active(bot) && !PlayerbotAI::IsTank(bot) && !PlayerbotAI::IsHeal(bot);
@@ -1887,6 +1900,10 @@ namespace
             return;
         std::vector<Unit*> list;
         CountHostilesNear(ai, s.bot, float(TP(m, "nearby_range", 30.0)), &list, true);
+        auto const groupTargets = GroupDamageTargets(s.bot);
+        if (!groupTargets.front().IsEmpty())
+            list.erase(std::remove_if(list.begin(), list.end(), [&](Unit* target)
+                { return !AllowsGroupDamage(s.bot, target, groupTargets); }), list.end());
         if (list.empty())
             return;
         std::sort(list.begin(), list.end(), [](Unit* a, Unit* b)
@@ -2243,9 +2260,10 @@ namespace
             float const radius10 = AoeRadiusForSpec(bot, m, false, 10.0f);
             float const radius30 = AoeRadiusForSpec(bot, m, true, 30.0f);
             int pack10 = 0, pack30 = 0, eng10 = 0, eng30 = 0, aoe10 = 0, aoe30 = 0;
+            auto const groupTargets = GroupDamageTargets(bot);
             for (Unit* u : nearUnits)
             {
-                if (!u) continue;
+                if (!u || !AllowsGroupDamage(bot, u, groupTargets)) continue;
                 bool const engaged = IsEngagedHostile(u);
                 float const toBot = bot->GetDistance(u);
                 if (toBot <= 10.0f) { ++pack10; if (engaged) ++eng10; }
@@ -2946,6 +2964,7 @@ namespace
             }
             return false;
         };
+        auto const groupTargets = GroupDamageTargets(bot);
         for (Unit* enemy : units)
             if (enemy && enemy->IsAlive() && enemy->IsInMap(bot) && bot->CanAttack(enemy)
                 && !enemy->GetCombatManager().IsInEvadeMode()
@@ -2958,6 +2977,7 @@ namespace
                     && !JanalaiAoeReady(bot)) return reject(7, enemy);
                 if (damage && !defensive && enemy == primary && !JanalaiDamageReady(bot, enemy)) return reject(6, enemy);
                 if (!damage) return true;
+                if (!AllowsGroupDamage(bot, enemy, groupTargets)) return reject(1, enemy);
                 bool const elite = AttackAction::IsEliteThreatTarget(enemy);
                 // Protection and the ordinary 50% allowance cannot spend an
                 // elite's threat margin, including during channel rechecks.
@@ -9079,9 +9099,11 @@ namespace ai
         if (std::any_of(blast.begin(), blast.end(), [](Unit* victim)
             { return victim->GetEntry() == NPC_HATCHLING; }) && !JanalaiAoeReady(s.bot)) return false;
         unsigned passed = 0;
+        auto const groupTargets = GroupDamageTargets(s.bot);
         for (Unit* victim : blast)
         {
-            if (!PossibleAttackTargetsValue::AllowsTarget(victim, s.bot)
+            if (!AllowsGroupDamage(s.bot, victim, groupTargets)
+                || !PossibleAttackTargetsValue::AllowsTarget(victim, s.bot)
                 || victim->HasBreakableByDamageCrowdControlAura()) return false;
             if (akilzon::GauntletActive(s.bot) && !partypos::EngagedByParty(s.bot, victim)) return false;
             bool const elite = AttackAction::IsEliteThreatTarget(victim);
@@ -23559,6 +23581,18 @@ namespace ai
         CountHostilesNear(ai, bot, 60.0f, &candidates, true);
         int const probeMax = int(TP(m, "aoe_probe_max", 6.0));
         if (probeMax <= 0) return false;
+        auto const groupTargets = GroupDamageTargets(bot);
+        if (!groupTargets.front().IsEmpty())
+        {
+            candidates.erase(std::remove_if(candidates.begin(), candidates.end(), [&](Unit* target)
+                { return !AllowsGroupDamage(bot, target, groupTargets); }), candidates.end());
+            // Cleave buffs do not carry damage targets until the next swing.
+            // Start group cleave only when both targets can take direct damage.
+            if (candidates.size() < groupTargets.size()
+                || std::any_of(candidates.begin(), candidates.end(), [&](Unit* target)
+                    { return AttackAction::WaitingForTankThreat(ai, bot, target); })) return false;
+        }
+        int const pack = groupTargets.front().IsEmpty() ? AoEPack(m) : 2;
         std::vector<Snapshot> areas;
         for (Unit* target : candidates)
         {
@@ -23604,7 +23638,7 @@ namespace ai
                 || (focus && illhoof::IsChain(focus))) continue;
             bool const gauntlet = akilzon::GauntletActive(bot)
                 && GauntletAoeCount(bot) >= size_t(AoEPack(m));
-            if (!gauntlet && AoeCount30(s, m) < AoEPack(m) && AoeCount10(s, m) < AoEPack(m)) continue;
+            if (!gauntlet && AoeCount30(s, m) < pack && AoeCount10(s, m) < pack) continue;
             if (TryRotationAoe(ai, m, s)) return true;
         }
         // 法师 AoE 兜底：1 级暴风雪铺减速覆盖（不算伤害阈值、不需要仇恨）。
@@ -23626,6 +23660,18 @@ namespace ai
         // An explicit skull/prio5 focus owns this cast even when the encounter
         // planner holds its own focus target.
         if (required) return admitted(required) ? required : nullptr;
+        auto const groupTargets = GroupDamageTargets(bot);
+        if (!groupTargets.front().IsEmpty())
+        {
+            auto const groupAdmitted = [&](Unit* target)
+            {
+                return target && AllowsGroupDamage(bot, target, groupTargets) && admitted(target);
+            };
+            if (Unit* victim = bot->GetVictim(); groupAdmitted(victim)) return victim;
+            for (ObjectGuid const& guid : groupTargets)
+                if (Unit* target = ai->GetUnit(guid); groupAdmitted(target)) return target;
+            return nullptr;
+        }
         if (encountergroup::Active(bot))
         {
             Unit* target = encountergroup::Focus(bot);
@@ -23655,6 +23701,9 @@ namespace ai
         Unit* previous = bot->GetVictim();
         while (Unit* target = SelectSingleDamageTarget(ai, m, encounterFocus, &refused, required))
         {
+            bool const switchedOnThreat = PlayerbotAI::PullAdmissionTraceEnabled()
+                && previous && previous != target && previous->IsAlive()
+                && AttackAction::WaitingForTankThreat(ai, bot, previous);
             // Suspension preserves the victim. Once the single-target layer admits
             // it again, restore melee swings without bypassing the threat gate.
             bool const resumeMelee = previous == target && IsMeleeSpec(m->spec)
@@ -23675,6 +23724,9 @@ namespace ai
                 ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(), "old target",
                     previous ? previous->GetObjectGuid() : ObjectGuid());
                 m->scanCacheValid = false;
+                if (switchedOnThreat)
+                    sLog.outError("[DPS-THREAT-SWITCH] bot=%u from=%u to=%u", bot->GetGUIDLow(),
+                        previous->GetGUIDLow(), target->GetGUIDLow());
             }
             bot->SetSelectionGuid(target->GetObjectGuid());
             ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(), "current target", target->GetObjectGuid());
@@ -25630,11 +25682,12 @@ namespace ai
         if (!bot || !m || !bot->IsInWorld()) return nullptr;
         Unit* focused = ai->GetUnit(m->priorityFocus);
         if (focused && focused->IsAlive() && focused->IsInWorld() && focused->IsInMap(bot)
-            && bot->CanAttack(focused) && PossibleAttackTargetsValue::IsOrderedFocus(focused, bot))
+            && bot->CanAttack(focused) && PossibleAttackTargetsValue::IsOrderedFocus(focused, bot)
+            && !AttackAction::WaitingForTankThreat(ai, bot, focused))
             return focused;
         Unit* victim = bot->GetVictim();
-        if (victim && victim->IsAlive() && PossibleAttackTargetsValue::IsOrderedFocus(victim, bot))
-            return victim;
+        if (victim && victim->IsAlive() && PossibleAttackTargetsValue::IsOrderedFocus(victim, bot)
+            && !AttackAction::WaitingForTankThreat(ai, bot, victim)) return victim;
         if (!rescan) return nullptr;
         Unit* best = nullptr;
         for (ObjectGuid const& guid : ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>("attackers")->Get())
@@ -25685,6 +25738,12 @@ namespace ai
         if (bot->IsNonMeleeSpellCasted(false, false, true) || bot->HasGCD(nullptr)
             || ai->SkillIssuedThisTick()) return DamageLayerResult::Deferred;
         m->scanCacheValid = false;
+        if (!GroupDamageTargets(bot).front().IsEmpty())
+        {
+            if (TryThreatAllowedAoe(ai, m) || TryMultiDotLayer(ai, m)) return DamageLayerResult::Acted;
+            return SelectSingleDamageLayer(ai, m, true)
+                ? DamageLayerResult::Single : DamageLayerResult::NoTarget;
+        }
         if (encounterFocus)
         {
             // [2026-12-12 站长口径] 群战/遭遇焦点也必须先点杀骷髅/prio5：

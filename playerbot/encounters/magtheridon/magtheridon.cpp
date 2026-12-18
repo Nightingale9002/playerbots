@@ -531,12 +531,14 @@ namespace ai::magtheridon
             raid.hazards = std::move(next);
         }
 
-        Player* AvailableCubeUser(Player* scope, Raid const& raid, uint32 guid)
+        Player* AvailableCubeUser(Player* scope, Raid const& raid, uint32 guid, bool allowPropelled = false)
         {
             Player* player = Member(scope, guid);
             if (!player || !Inside(player, scope->GetMap()->GetGameObject(raid.door))
                 || player->HasAura(Exhaustion) || player->HasAura(Grasp)
-                || player->hasUnitState(UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL | UNIT_STAT_PROPELLED))
+                || player->HasAuraType(SPELL_AURA_SPIRIT_OF_REDEMPTION)
+                || player->hasUnitState(UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL)
+                || (!allowPropelled && player->hasUnitState(UNIT_STAT_PROPELLED)))
                 return nullptr;
             Duty const* duty = Role(raid, guid);
             return duty && (duty->tank < 0 || !raid.tankHasAdds[unsigned(duty->tank)]) ? player : nullptr;
@@ -742,15 +744,6 @@ namespace ai::magtheridon
             // not churn cube selections every tick; only real unavailability (death /
             // outside / Exhaustion / Grasp / loss of control / tank still holding adds)
             // replaces them.
-            auto softAvailable = [&](uint32 guid) -> Player*
-            {
-                Player* player = Member(scope, guid);
-                if (!player || !Inside(player, scope->GetMap()->GetGameObject(raid.door))
-                    || player->HasAura(Exhaustion) || player->HasAura(Grasp)
-                    || player->hasUnitState(UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL)) return nullptr;
-                Duty const* d = Role(raid, guid);
-                return d && (d->tank < 0 || !raid.tankHasAdds[unsigned(d->tank)]) ? player : nullptr;
-            };
             // Pass 1: reserve every already-selected user before any cube takes a
             // replacement, so a fallback for cube N can never steal the retained user
             // of a later cube (live-32 round0: cube0 stole cube2's selection).
@@ -761,8 +754,7 @@ namespace ai::magtheridon
                 // Pre-nova retention ignores transient knockback; once Nova is channeling
                 // the selected user must be strictly usable or be replaced immediately
                 // (live-33 round0: soft-retained Aurole could not click, cube0 stayed empty).
-                Player* selected = raid.nova ? AvailableCubeUser(scope, raid, cube.selected)
-                    : softAvailable(cube.selected);
+                Player* selected = AvailableCubeUser(scope, raid, cube.selected, !raid.nova);
                 if (!selected || std::find(picked.begin(), picked.end(), cube.selected) != picked.end()) continue;
                 picked.push_back(cube.selected);
                 kept[ci] = true;
@@ -1753,6 +1745,23 @@ namespace ai::magtheridon
         return index >= 0 && IsFocusGroupAdd(*raid, unsigned(index));
     }
 
+    std::array<ObjectGuid, 2> DamageFocus(Player* player)
+    {
+        auto raid = Find(player);
+        if (!raid || !raid->started || raid->ended || raid->focusAdd < 0) return {};
+        Duty* duty = Role(*raid, player->GetGUIDLow());
+        if (!duty || duty->tank >= 0 || duty->healer) return {};
+        if (duty->hunter >= 0)
+        {
+            unsigned const add = HunterAdd[unsigned(duty->hunter)];
+            if (Redirecting(player, Member(player, raid->tanks[TankForAdd[add]]))) return {};
+        }
+        unsigned const first = FirstAdd[unsigned(raid->focusGroup)];
+        unsigned const preferred = unsigned(raid->focusAdd);
+        if (raid->focusGroup == 0) return {raid->adds[preferred], ObjectGuid()};
+        return {raid->adds[preferred], raid->adds[preferred == first ? first + 1 : first]};
+    }
+
     void ReadyCheck(Player* leader, std::vector<encountergroup::ReadyMember> const& roster)
     {
         if (!Eligible(leader) || InProgress(leader)) return;
@@ -1953,6 +1962,14 @@ namespace ai::magtheridon
         if (!raid || !raid->started || raid->ended) return false;
         Duty* duty = Role(*raid, bot->GetGUIDLow());
         if (!duty || duty->healer) return false;
+        auto const group = DamageFocus(bot);
+        if (!group.back().IsEmpty())
+        {
+            Unit* victim = bot->GetVictim();
+            if (victim && std::find(group.begin(), group.end(), victim->GetObjectGuid()) == group.end())
+                Select(ai, nullptr, &*raid);
+            return true;
+        }
         Creature* target = Focus(bot, *raid, *duty);
         Select(ai, target && MayDamage(bot, *raid, *duty, target, false, false) ? target : nullptr, &*raid);
         return true;

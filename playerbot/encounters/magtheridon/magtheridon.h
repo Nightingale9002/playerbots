@@ -1,6 +1,7 @@
 #pragma once
 
 #include "playerbot/HazardModel.h"
+#include <array>
 #include <vector>
 
 class PlayerbotAI;
@@ -31,6 +32,7 @@ namespace ai::magtheridon
     bool IsDarkMendingWarden(Player* player);
     // True when the unit belongs to the current 1/2/2 channeler focus group.
     bool IsFocusAdd(Player* player, Unit* enemy);
+    std::array<ObjectGuid, 2> DamageFocus(Player* player);
     Player* AssignedPatient(Player* healer);
     uint32 AppendHazards(Player* player, std::list<hazard::Hazard>& hazards, uint8 kinds);
 }
