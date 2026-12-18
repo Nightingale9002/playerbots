@@ -520,6 +520,31 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     if (sPlayerbotAIConfig.simMode && scenarioPreparationUntil > time(nullptr))
         return;
 
+    if (!bot->IsAlive() && !IsRealPlayer() && !bot->IsBeingTeleported()
+        && !bot->GetSession()->isLogingOut() && !bot->HasCharmer() && bot->GetGroup()
+        && bot->GetMap()->IsDungeon() && !sPlayerbotAIConfig.simMode)
+    {
+        // Give the party time to use normal resurrection, then check periodically on this map thread.
+        auto* recovery = aiObjectContext->GetValue<time_t>("manual time", "dungeon resurrection check");
+        time_t const now = time(nullptr);
+        time_t const next = recovery->Get();
+        if (!next)
+            recovery->Set(now + MINUTE);
+        else if (now >= next)
+        {
+            recovery->Set(now + 5);
+            auto* instance = bot->GetMap()->GetInstanceData();
+            if (!bot->isRessurectRequested() && !ai::summonrevive::PartyInCombat(bot)
+                && (!instance || !instance->IsEncounterInProgress()))
+            {
+                bot->ResurrectPlayer(0.5f, false);
+                bot->SpawnCorpseBones();
+                OnResurrected();
+                return;
+            }
+        }
+    }
+
     if (bot->GetMapId() == 532 && ai::chess::Tick(this))
         return;
 
@@ -2048,6 +2073,7 @@ void PlayerbotAI::OnDeath()
         SET_AI_VALUE(ObjectGuid, "attack target", ObjectGuid());
         SET_AI_VALUE(LootObject, "loot target", LootObject());
         SET_AI_VALUE(time_t, "combat start time", 0);
+        SET_AI_VALUE2(time_t, "manual time", "dungeon resurrection check", 0);
         SET_AI_VALUE2(bool, "manual bool", "enemies near corpse", false);
         SET_AI_VALUE2(bool, "manual bool", "enemies near graveyard", false);
         ChangeEngine(BotState::BOT_STATE_DEAD);
