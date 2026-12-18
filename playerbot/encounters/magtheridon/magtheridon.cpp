@@ -28,6 +28,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <string_view>
 
 namespace ai::magtheridon
 {
@@ -65,6 +66,7 @@ namespace ai::magtheridon
             uint32 spline = 0;
             Point goal;
             unsigned approach = 0, failedApproaches = 0, standbyApproach = 0;
+            int approachCube = -1;
             float interruptRange = 0.f;
             uint32 hazardVersion = 0;
             uint32 coverUntil = 0, nextControl = 0, nextTaunt = 0;
@@ -77,8 +79,13 @@ namespace ai::magtheridon
             Point station;
             std::array<uint32, 2> users{};
             uint32 selected = 0, lastClick = 0;
+            std::vector<uint32> blockedUsers;
 
             uint32 Partner(uint32 user) const { return users[users[0] == user ? 1 : 0]; }
+            bool RouteBlocked(uint32 user) const
+            {
+                return std::find(blockedUsers.begin(), blockedUsers.end(), user) != blockedUsers.end();
+            }
         };
 
         struct Raid
@@ -735,11 +742,14 @@ namespace ai::magtheridon
                     });
             }
             bool const window = !raid.caged && raid.novaRemaining <= 18000;
+            std::lock_guard<std::mutex> cubeSelectionLock(CubeSelectionMutex());
             if (window && !raid.window)
+            {
                 for (Duty& duty : raid.duties) duty.failedApproaches = 0;
+                for (Cube& cube : raid.cubes) cube.blockedUsers.clear();
+            }
             std::vector<uint32> picked;
             std::array<bool, 5> kept{};
-            std::lock_guard<std::mutex> cubeSelectionLock(CubeSelectionMutex());
             // Retain a selected user across transient knockback (PROPELLED) so Quake does
             // not churn cube selections every tick; only real unavailability (death /
             // outside / Exhaustion / Grasp / loss of control / tank still holding adds)
@@ -755,13 +765,15 @@ namespace ai::magtheridon
                 // the selected user must be strictly usable or be replaced immediately
                 // (live-33 round0: soft-retained Aurole could not click, cube0 stayed empty).
                 Player* selected = AvailableCubeUser(scope, raid, cube.selected, !raid.nova);
-                if (!selected || std::find(picked.begin(), picked.end(), cube.selected) != picked.end()) continue;
+                if (!selected || cube.RouteBlocked(cube.selected)
+                    || std::find(picked.begin(), picked.end(), cube.selected) != picked.end()) continue;
                 picked.push_back(cube.selected);
                 kept[ci] = true;
                 if (!raid.nova || !selected->isRealPlayer() || now - raid.novaAt < HumanCubeGraceMs) continue;
                 uint32 const partner = cube.Partner(cube.selected);
                 if (Player* backup = AvailableCubeUser(scope, raid, partner); backup && !backup->isRealPlayer()
-                    && Role(raid, partner)->failedApproaches < CubeRouteFailureLimit)
+                    && !cube.RouteBlocked(partner) && std::none_of(raid.cubes.begin(), raid.cubes.end(),
+                        [&cube, partner](Cube const& other) { return &cube != &other && other.selected == partner; }))
                 {
                     if (partner != cube.selected)
                         sLog.outError("[MAG-CUBE-SELECT] cube=%u round=%u old=%u new=%u window=%u novaRemaining=%u",
@@ -793,7 +805,8 @@ namespace ai::magtheridon
                     preferred = 1 - preferred;
                 uint32 pick = 0;
                 for (uint32 candidate : {cube.users[preferred], cube.users[1 - preferred]})
-                    if (candidate && std::find(picked.begin(), picked.end(), candidate) == picked.end()
+                    if (candidate && !cube.RouteBlocked(candidate)
+                        && std::find(picked.begin(), picked.end(), candidate) == picked.end()
                         && AvailableCubeUser(scope, raid, candidate))
                     {
                         pick = candidate;
@@ -809,6 +822,7 @@ namespace ai::magtheridon
                     for (Duty const& d : raid.duties)
                     {
                         if (d.guid == cube.users[0] || d.guid == cube.users[1]) continue;
+                        if (cube.RouteBlocked(d.guid)) continue;
                         if (std::find(picked.begin(), picked.end(), d.guid) != picked.end()) continue;
                         Player* candidate = AvailableCubeUser(scope, raid, d.guid);
                         if (!candidate || candidate->isRealPlayer()) continue;
@@ -1245,6 +1259,7 @@ namespace ai::magtheridon
             Player* bot = ai->GetBot();
             if (!AvailableCubeUser(bot, raid, duty.guid)) return CubeAction::None;
             Cube& cube = raid.cubes[unsigned(cubeIndex)];
+            if (cube.RouteBlocked(duty.guid)) return CubeAction::None;
             GameObject* go = bot->GetMap()->GetGameObject(cube.guid);
             if (!go) return CubeAction::None;
             // A previous round's user may still be channeling Shadow Grasp (30410)
@@ -1260,6 +1275,12 @@ namespace ai::magtheridon
             {
                 Player* primary = Member(bot, cube.selected);
                 if (!primary || !primary->isRealPlayer()) return CubeAction::None;
+            }
+            if (duty.approachCube != cubeIndex)
+            {
+                duty.approachCube = cubeIndex;
+                duty.approach = 0;
+                duty.failedApproaches = 0;
             }
             if (go->IsAtInteractDistance(bot) && SafeAt(bot, raid, here) && KnockbackSafe(bot, raid, boss, here))
             {
@@ -1308,7 +1329,8 @@ namespace ai::magtheridon
                     duty.approach = candidate;
                     duty.failedApproaches = 0;
                 }
-                else if (duty.retryAt != retry)
+                else if (duty.retryAt != retry && failure && std::string_view(failure) != "movement-owner"
+                    && std::string_view(failure) != "planning-deferred" && std::string_view(failure) != "spline-launch")
                 {
                     if (ThrottleLog("cubeapproach:" + std::to_string(duty.guid), now, 1000))
                         sLog.outError("[MAG-CUBE-ROUTE] bot=%s cube=%u reason=%s goal=%.2f,%.2f,%.2f",
@@ -1320,17 +1342,12 @@ namespace ai::magtheridon
                 if (raid.nova) dpsfsm::SuspendOffense(bot);
                 return CubeAction::Busy;
             }
-            duty.failedApproaches = CubeRouteFailureLimit;
-            if (cube.selected == duty.guid)
             {
-                uint32 const partner = cube.Partner(duty.guid);
-                if (AvailableCubeUser(bot, raid, partner) && Role(raid, partner)->failedApproaches < CubeRouteFailureLimit)
-                {
-                    cube.selected = partner;
-                    return CubeAction::None;
-                }
+                std::lock_guard<std::mutex> cubeSelectionLock(CubeSelectionMutex());
+                cube.blockedUsers.push_back(duty.guid);
             }
-            return CubeAction::Busy;
+            // Refresh reuses the raid-wide assignment, preserving other cubes' users.
+            return CubeAction::None;
         }
 
         bool Redirecting(Player* hunter, Player* tank)
