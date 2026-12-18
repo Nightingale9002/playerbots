@@ -1,5 +1,7 @@
 # PlayerBots 角色库 SQL 索引
 
+115 档狂暴战与物理输出宝石：[20261219_fury_physical_gems.sql](20261219_fury_physical_gems.sql)。目标角色库，需已有固定装备与固定宝石表。115 档狂暴战改用愚者之灾主手、怨恨副手、罗密欧的毒药瓶，并复算四档物理输出宝石。逐组匹配完整旧装备和旧宝石后写入；手调配装和宝石保留，复跑零变更。愚者之灾的插槽计划随武器移动到主手。角色脱战后按既有换装流程读取。
+
 马瑟里顿深渊火魔：[20261218_magtheridon_abyssal_damage_ignore.sql](manual/20261218_magtheridon_abyssal_damage_ignore.sql)。本地角色库手动补丁，要求已有 `ai_playerbot_priority_target.ignore_mode`。只清除已有 17454 行的全员忽略位，复跑零变更。
 
 鹰道风行者集火：[20261215_gauntlet_wind_walker_priority.sql](20261215_gauntlet_wind_walker_priority.sql)。目标角色库；仅将 `24179` 的 `priority` 对齐云端值 `5`，保留来源、原因、ignore 位及其他行。云端已为5，重放为零变更。
