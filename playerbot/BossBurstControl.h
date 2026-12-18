@@ -1,5 +1,6 @@
 #pragma once
 #include "playerbot/BossBurstPolicy.h"
+#include "Spells/BotCastTrace.h"
 #include "playerbot/CombatCooldowns.h"
 #include "playerbot/DispelPolicy.h"
 #include "playerbot/TargetCastAdmission.h"
@@ -114,23 +115,28 @@ namespace ai { namespace bossburst {
         if (!caster || caster->GetTypeId() != TYPEID_PLAYER) return true;
         Player* bot = static_cast<Player*>(caster);
         if (!bot->GetPlayerbotAI()) return true;
+        auto reject = [&](char const* stage)
+        {
+            botcasttrace::Record(bot, spell ? spell->Id : 0, target ? target->GetGUIDLow() : 0, stage);
+            return false;
+        };
         bool const itemCast = item || itemId != 0;
         if (!targetadmission::AllowsDispelTarget(bot, spell, target,
-            uint8((1u << MAX_EFFECT_INDEX) - 1))) return false;
-        if (!itemCast && !zuljin::AllowsEagleSpell(bot, spell)) return false;
-        if (!targetadmission::AllowsAoePrimary(bot, spell, target)) return false;
-        if (!dispelpolicy::AllowsCast(bot, spell, target)) return false;
+            uint8((1u << MAX_EFFECT_INDEX) - 1))) return reject("policy-dispel-target");
+        if (!itemCast && !zuljin::AllowsEagleSpell(bot, spell)) return reject("policy-zuljin");
+        if (!targetadmission::AllowsAoePrimary(bot, spell, target)) return reject("policy-aoe-primary");
+        if (!dispelpolicy::AllowsCast(bot, spell, target)) return reject("policy-dispel");
         // Native cooldown, power, range, LOS and target validity still run after
         // this gate. Explicit pull commands do not inherit rotation restrictions.
         if (!itemCast && (targetadmission::IsManualOpening(bot, caster, spell, target)
             || maulgaropening::Reserved(bot, caster, spell, target))) return true;
         bool const manualHaste = ManualPartyHasteCast::Applies(bot, spell, target, itemCast);
-        if (!manualHaste && !LongBurstAllowed(bot, spell, itemCast)) return false;
-        if (!chaincc::Allows(caster, spell, target)) return false;
-        if (target && bot->IsFriend(target) && !vexallus::AllowsHealing(bot, target)) return false;
+        if (!manualHaste && !LongBurstAllowed(bot, spell, itemCast)) return reject("policy-long-burst");
+        if (!chaincc::Allows(caster, spell, target)) return reject("policy-chain-control");
+        if (target && bot->IsFriend(target) && !vexallus::AllowsHealing(bot, target)) return reject("policy-vexallus-healing");
         // This gate also runs before cast-time startup, unlike resolved-target admission.
         if (!targetadmission::AllowsVexallusSpell(bot, caster, spell, target,
-            uint8((1u << MAX_EFFECT_INDEX) - 1))) return false;
+            uint8((1u << MAX_EFFECT_INDEX) - 1))) return reject("policy-vexallus-spell");
         if (target && !IsPositiveSpell(spell, bot, target)
             && !targetadmission::AssignedControl(bot, caster, spell, target))
         {
@@ -138,19 +144,23 @@ namespace ai { namespace bossburst {
             // also protects casts in progress, including this spell's target.
             if (partycontrol::IsLongControl(spell))
             {
-                if (!targetadmission::AllowsUtility(bot, spell, target, EFFECT_MASK_ALL)
-                    || !targetadmission::AllowsPriorityControl(bot, caster, spell, target, EFFECT_MASK_ALL)
-                    || !PossibleAttackTargetsValue::AllowsTargetWithoutControl(target, bot)
-                    || !targetadmission::AllowsLongControl(bot, caster, spell, target, true, false))
-                    return false;
+                if (!targetadmission::AllowsUtility(bot, spell, target, EFFECT_MASK_ALL))
+                    return reject("policy-control-utility");
+                if (!targetadmission::AllowsPriorityControl(bot, caster, spell, target, EFFECT_MASK_ALL))
+                    return reject("policy-control-priority");
+                if (!PossibleAttackTargetsValue::AllowsTargetWithoutControl(target, bot))
+                    return reject("policy-control-target");
+                if (!targetadmission::AllowsLongControl(bot, caster, spell, target, true, false))
+                    return reject("policy-control-reservation");
             }
-            else if (!PossibleAttackTargetsValue::AllowsTarget(target, bot)) return false;
+            else if (!PossibleAttackTargetsValue::AllowsTarget(target, bot)) return reject("policy-attack-target");
         }
         if (!spelladmission::CanAffect(bot, spell, target)
-            && !targetadmission::CanPrecastBanish(bot, caster, spell, target)) return false;
+            && !targetadmission::CanPrecastBanish(bot, caster, spell, target)) return reject("policy-cannot-affect-target");
         if (manualHaste) return true;
-        if (!combatcooldowns::AllowCast(bot, spell, itemCast, target)) return false;
+        if (!combatcooldowns::AllowCast(bot, spell, itemCast, target)) return reject("policy-combat-cooldown");
         if (!OffensiveSpell(spell, itemCast)) return true;
-        return Allows(ForEncounter(bot), true);
+        if (!Allows(ForEncounter(bot), true)) return reject("policy-encounter-offense");
+        return true;
     }
 } }

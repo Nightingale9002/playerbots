@@ -71,6 +71,7 @@
 #include "Entities/Pet.h"
 #include "AI/BaseAI/PetAI.h"
 #include "Spells/SpellAuras.h"
+#include "Spells/BotCastTrace.h"
 #include "Spells/SpellMgr.h"
 #include "PlayerbotDbStore.h"
 #include "strategy/values/PositionValue.h"
@@ -7085,9 +7086,14 @@ bool PlayerbotAI::CastSpell(std::string name, Unit* target, Item* itemTarget, bo
 bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget, bool waitForSpell, uint32* outSpellDuration)
 {
     MotionMaster::MovementScope spellMovement(*bot->GetMotionMaster(), MovementOwner::Combat, true);
-    if (m_skillTick.Issued()) return false;
+    if (m_skillTick.Issued())
+    {
+        botcasttrace::Record(bot, spellId, target ? target->GetGUIDLow() : 0, "ai-skill-already-issued");
+        return false;
+    }
     if (ai::dpsfsm::DeferEngineShortPreparation(this, spellId))
     {
+        botcasttrace::Record(bot, spellId, target ? target->GetGUIDLow() : 0, "ai-defer-engine-preparation");
         NotePreparationDeferred(bot, "spell=" + std::to_string(spellId));
         return false;
     }
@@ -7100,29 +7106,34 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget, bool
 
 bool PlayerbotAI::CastSpellBody(uint32 spellId, Unit* target, Item* itemTarget, bool waitForSpell, uint32* outSpellDuration)
 {
+    auto reject = [&](char const* reason, int32 result = -1, Spell const* cast = nullptr)
+    {
+        botcasttrace::Record(bot, spellId, target ? target->GetGUIDLow() : 0, reason, result, cast);
+        return false;
+    };
     if (!spellId)
         return false;
 
     if (!IsRealPlayer() && dpsfsm::IsForbiddenRankOneHeal(spellId))
-        return false;
+        return reject("ai-forbidden-spell-rank");
 
     if (!target)
         target = bot;
 
     const SpellEntry* pSpellInfo = sServerFacade.LookupSpellInfo(spellId);
     if (!pSpellInfo || !ai::targetadmission::AllowsDispelTarget(bot, pSpellInfo, target,
-        uint8((1u << MAX_EFFECT_INDEX) - 1))) return false;
+        uint8((1u << MAX_EFFECT_INDEX) - 1))) return reject("ai-spell-or-target-admission");
 
     if (!IsRealPlayer() && !targetadmission::IsManualOpening(bot, bot, sServerFacade.LookupSpellInfo(spellId), target)
         && !interrupts::AllowsSpellUse(this, spellId, target))
-        return false;
+        return reject("ai-interrupt-policy");
 
     if (!IsRealPlayer() && !dpsfsm::CanStartDamageArea(bot, sServerFacade.LookupSpellInfo(spellId), target))
-        return false;
+        return reject("ai-damage-area-policy");
 
     if (BotSpellReflectionRisk(bot, target, sServerFacade.LookupSpellInfo(spellId))
         || BotDispelBacklashRisk(bot, target, sServerFacade.LookupSpellInfo(spellId)))
-        return false;
+        return reject("ai-reflection-or-backlash-risk");
 
     Pet* pet = bot->GetPet();
     if (pet && pet->HasSpell(spellId))
@@ -7136,7 +7147,7 @@ bool PlayerbotAI::CastSpellBody(uint32 spellId, Unit* target, Item* itemTarget, 
     MotionMaster &mm = *bot->GetMotionMaster();
 
     if (bot->IsTaxiFlying() || (bot->IsFlying() && !ai::kaelthas::GravityFlight(bot)))
-        return false;
+        return reject("ai-in-flight");
 
 	//bot->clearUnitState(UNIT_STAT_CHASE);
 	//bot->clearUnitState(UNIT_STAT_FOLLOW);
@@ -7144,6 +7155,7 @@ bool PlayerbotAI::CastSpellBody(uint32 spellId, Unit* target, Item* itemTarget, 
 	bool failWithDelay = false;
     if (!bot->IsStandState())
     {
+        botcasttrace::Record(bot, spellId, target->GetGUIDLow(), "ai-standing-up");
         bot->SetStandState(UNIT_STAND_STATE_STAND);
         failWithDelay = true;
     }
@@ -7156,7 +7168,11 @@ bool PlayerbotAI::CastSpellBody(uint32 spellId, Unit* target, Item* itemTarget, 
         && !dpsfsm::KeepTankFacing(bot, target))
     {
         sServerFacade.SetFacingTo(bot, faceTo);
-        if (!HasRealPlayerMaster()) failWithDelay = true;
+        if (!HasRealPlayerMaster())
+        {
+            botcasttrace::Record(bot, spellId, target->GetGUIDLow(), "ai-facing-correction");
+            failWithDelay = true;
+        }
     }
 
     if (failWithDelay)
@@ -7171,7 +7187,7 @@ bool PlayerbotAI::CastSpellBody(uint32 spellId, Unit* target, Item* itemTarget, 
             *outSpellDuration = sPlayerbotAIConfig.globalCoolDown;
         }
 
-        return false;
+        return reject("ai-wait-for-posture");
     }
 
     Spell *spell = new Spell(bot, pSpellInfo, false);
@@ -7252,6 +7268,7 @@ bool PlayerbotAI::CastSpellBody(uint32 spellId, Unit* target, Item* itemTarget, 
         // always fail when jumping
         if (IsJumping() || bot->IsFalling())
         {
+            reject("ai-jumping-or-falling", -1, spell);
             spell->cancel();
             return false;
         }
@@ -7263,6 +7280,7 @@ bool PlayerbotAI::CastSpellBody(uint32 spellId, Unit* target, Item* itemTarget, 
         // do not inject a synthetic GCD or count this as a successful skill.
         if (sServerFacade.isMoving(bot))
         {
+            reject("ai-still-moving", -1, spell);
             spell->cancel();
             return false;
         }
@@ -7320,7 +7338,7 @@ bool PlayerbotAI::CastSpellBody(uint32 spellId, Unit* target, Item* itemTarget, 
     }
 
     if (spellSuccess != SPELL_CAST_OK)
-        return false;
+        return reject("ai-native-rejected", spellSuccess, spell);
 
     PlayAttackEmote(6);
 

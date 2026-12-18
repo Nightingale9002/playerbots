@@ -19,6 +19,7 @@
 #include "Movement/BotKnockbackCollision.h"
 #include "Server/WorldPacket.h"
 #include "Spells/SpellAuras.h"
+#include "Spells/BotCastTrace.h"
 #include "Spells/SpellMgr.h"
 #include "Util/Timer.h"
 #include <array>
@@ -1479,16 +1480,27 @@ namespace ai::magtheridon
                 || ai->CastSpell("distracting shot", add, nullptr, false);
         }
 
-        bool PrepareAbyssalCast(PlayerbotAI* ai, Creature* target)
+        bool PrepareAbyssalCast(PlayerbotAI* ai, Creature* target, uint32 spellId)
         {
             Player* bot = ai->GetBot();
-            if (ai->IsJumping() || bot->IsFalling() || !botmove::Hold(bot, PositionOwner)) return false;
+            if (ai->IsJumping() || bot->IsFalling())
+            {
+                botcasttrace::Record(bot, spellId, target->GetGUIDLow(), "prepare-jumping-or-falling");
+                return false;
+            }
+            if (!botmove::Hold(bot, PositionOwner))
+            {
+                botcasttrace::Record(bot, spellId, target->GetGUIDLow(), "prepare-movement-owner");
+                return false;
+            }
             if (sServerFacade.isMoving(bot))
             {
+                botcasttrace::Record(bot, spellId, target->GetGUIDLow(), "prepare-stop-moving");
                 ai->StopMoving();
                 return false;
             }
             if (sServerFacade.IsInFront(bot, target, sPlayerbotAIConfig.sightDistance, CAST_ANGLE_IN_FRONT)) return true;
+            botcasttrace::Record(bot, spellId, target->GetGUIDLow(), "prepare-face-target");
             botmove::Face(bot, target);
             return false;
         }
@@ -1548,7 +1560,8 @@ namespace ai::magtheridon
 
             if (banishTarget)
             {
-                if (!PrepareAbyssalCast(ai, banishTarget)) return true;
+                botcasttrace::Record(bot, banishSpell, banishTarget->GetGUIDLow(), "selected");
+                if (!PrepareAbyssalCast(ai, banishTarget, banishSpell)) return true;
                 duty.nextControl = now + 500;
                 ObjectGuid const previous = duty.controlling;
                 bool const refresh = banishTarget->HasAura(banishSpell);
@@ -1609,7 +1622,7 @@ namespace ai::magtheridon
             }
             if (!fearTarget) return false;
 
-            if (!PrepareAbyssalCast(ai, fearTarget)) return true;
+            if (!PrepareAbyssalCast(ai, fearTarget, fearSpell)) return true;
             duty.nextControl = now + 500;
             ObjectGuid const previous = duty.fearing;
             duty.fearing = fearTarget->GetObjectGuid();
