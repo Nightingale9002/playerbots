@@ -1962,8 +1962,7 @@ namespace ai::magtheridon
     {
         if (!bot || bot != caster || !IgnoresFlee(target) || !spell || bot->IsFriend(target)
             || !target->IsAlive() || target->GetCombatManager().IsInEvadeMode()
-            || sSpellMgr.GetFirstSpellInChain(spell->Id) != 710
-            || targetpolicy::IgnoresAll(PossibleAttackTargetsValue::IgnoreModeOf(target))) return false;
+            || sSpellMgr.GetFirstSpellInChain(spell->Id) != 710) return false;
         auto raid = Find(bot);
         Duty* duty = raid && !raid->ended ? Role(*raid, bot->GetGUIDLow()) : nullptr;
         return duty && duty->controlling == target->GetObjectGuid();
@@ -1972,8 +1971,7 @@ namespace ai::magtheridon
     bool AssignedAbyssalFear(Player* bot, Unit* caster, Unit* target, SpellEntry const* spell)
     {
         if (!bot || bot != caster || bot->getClass() != CLASS_WARLOCK || !IgnoresFlee(target) || !spell
-            || bot->IsFriend(target) || !target->IsAlive() || target->GetCombatManager().IsInEvadeMode()
-            || targetpolicy::IgnoresAll(PossibleAttackTargetsValue::IgnoreModeOf(target))) return false;
+            || bot->IsFriend(target) || !target->IsAlive() || target->GetCombatManager().IsInEvadeMode()) return false;
         bool fear = false;
         for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
             fear |= spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_FEAR;

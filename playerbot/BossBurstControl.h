@@ -137,9 +137,12 @@ namespace ai { namespace bossburst {
         // This gate also runs before cast-time startup, unlike resolved-target admission.
         if (!targetadmission::AllowsVexallusSpell(bot, caster, spell, target,
             uint8((1u << MAX_EFFECT_INDEX) - 1))) return reject("policy-vexallus-spell");
-        if (target && !IsPositiveSpell(spell, bot, target)
-            && !targetadmission::AssignedControl(bot, caster, spell, target))
+        if (target && !IsPositiveSpell(spell, bot, target))
         {
+            bool const assigned = targetadmission::AssignedControl(bot, caster, spell, target);
+            bool const utility = !targetpolicy::Allows(PossibleAttackTargetsValue::IgnoreModeOf(target),
+                PlayerbotAI::IsTank(bot))
+                && targetadmission::UtilityOverridesDamageIgnore(bot, caster, spell, target, EFFECT_MASK_ALL);
             // Check the long-control slot at startup. The damage target gate
             // also protects casts in progress, including this spell's target.
             if (partycontrol::IsLongControl(spell))
@@ -148,12 +151,19 @@ namespace ai { namespace bossburst {
                     return reject("policy-control-utility");
                 if (!targetadmission::AllowsPriorityControl(bot, caster, spell, target, EFFECT_MASK_ALL))
                     return reject("policy-control-priority");
-                if (!PossibleAttackTargetsValue::AllowsTargetWithoutControl(target, bot))
+                if (!assigned && !PossibleAttackTargetsValue::AllowsTargetWithoutControl(target, bot, false, utility))
                     return reject("policy-control-target");
-                if (!targetadmission::AllowsLongControl(bot, caster, spell, target, true, false))
+                if (!targetadmission::AllowsLongControl(bot, caster, spell, target, true, assigned))
                     return reject("policy-control-reservation");
             }
-            else if (!PossibleAttackTargetsValue::AllowsTarget(target, bot)) return reject("policy-attack-target");
+            else if (utility)
+            {
+                if (!targetadmission::AllowsUtility(bot, spell, target, EFFECT_MASK_ALL))
+                    return reject("policy-control-utility");
+                if (!PossibleAttackTargetsValue::AllowsTargetWithoutControl(target, bot, false, utility))
+                    return reject("policy-attack-target");
+            }
+            else if (!assigned && !PossibleAttackTargetsValue::AllowsTarget(target, bot)) return reject("policy-attack-target");
         }
         if (!spelladmission::CanAffect(bot, spell, target)
             && !targetadmission::CanPrecastBanish(bot, caster, spell, target)) return reject("policy-cannot-affect-target");

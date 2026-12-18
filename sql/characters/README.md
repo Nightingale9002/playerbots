@@ -1,5 +1,7 @@
 # PlayerBots 角色库 SQL 索引
 
+马瑟里顿深渊火魔：[20261218_magtheridon_abyssal_damage_ignore.sql](manual/20261218_magtheridon_abyssal_damage_ignore.sql)。本地角色库手动补丁，要求已有 `ai_playerbot_priority_target.ignore_mode`。只清除已有 17454 行的全员忽略位，复跑零变更。
+
 鹰道风行者集火：[20261215_gauntlet_wind_walker_priority.sql](20261215_gauntlet_wind_walker_priority.sql)。目标角色库；仅将 `24179` 的 `priority` 对齐云端值 `5`，保留来源、原因、ignore 位及其他行。云端已为5，重放为零变更。
 
 顺劈死亡学习：[20261212_cleave_learning.sql](20261212_cleave_learning.sql)。目标角色库，无额外前置；先建表再加载配套程序。空表起步，真人或机器人被怪物正面顺劈实际击杀时，按精确地图/怪物模板/技能自动追加，`map=0` 是东部王国而非通配。启动加载，运行时学习立即共享；非坦克近战、远程和治疗通过公共正面危险模型避让。复跑保留全部学习记录，不改 ignore/prio；禁止用本地空表覆盖已有学习记录。

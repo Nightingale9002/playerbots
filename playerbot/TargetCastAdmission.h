@@ -253,6 +253,24 @@ namespace ai { namespace targetadmission {
             && !target->HasBreakableByDamageCrowdControlAura();
     }
 
+    inline bool UtilityOverridesDamageIgnore(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target,
+        uint8 mask)
+    {
+        if (partycontrol::Effects(spell, mask) == partycontrol::None) return false;
+        bool damage = false;
+        for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+            if (mask & (1u << i))
+            {
+                if (spell->Effect[i] == SPELL_EFFECT_ATTACK_ME
+                    || spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_TAUNT) return false;
+                damage |= IsSpellEffectDamage(*spell, SpellEffectIndex(i));
+            }
+        return !damage || AllowsEmergencyControl(bot, caster, spell, target)
+            || interrupts::IsPlanningProbe(caster, spell, target)
+            || (interrupts::IsInterruptSpell(bot, spell->Id)
+                && bot->GetPlayerbotAI()->IsInterruptableSpellCasting(target, spell->Id, mask));
+    }
+
     inline bool AllowsElementalRescue(Player* bot, Unit* caster, Unit* target)
     {
         return partycontrol::IsEarthElemental(bot, caster) && partycontrol::PartyAttackVictim(bot, target)
@@ -483,7 +501,10 @@ namespace ai { namespace targetadmission {
         if (star && (damage || taunt)) return false;
         PullStrategy* pull = PullStrategy::Get(bot->GetPlayerbotAI());
         bool const manualTarget = direct && pull && pull->IsManualPullTarget(target);
-        if (!manualTarget && !targetpolicy::Allows(ignore, PlayerbotAI::IsTank(bot))
+        bool const damageIgnored = !manualTarget && !targetpolicy::Allows(ignore, PlayerbotAI::IsTank(bot));
+        bool const admittedUtility = damageIgnored && !taunt
+            && UtilityOverridesDamageIgnore(bot, caster, spell, target, mask);
+        if (damageIgnored && !admittedUtility
             && !(star && !damage && !taunt && !targetpolicy::IgnoresAll(ignore))) return false;
         if (wizardofoz::ReservedLion(bot, target))
             return wizardofoz::AssignedFear(bot, caster, spell, target);
@@ -496,9 +517,9 @@ namespace ai { namespace targetadmission {
         // before the interrupt/control shortcuts and ordinary AOE allowance.
         if (AttackAction::IsDamageArea(spell) && AttackAction::IsEliteThreatTarget(target)
             && AttackAction::WaitingForTankThreat(bot->GetPlayerbotAI(), bot, target, spell)) return false;
-        // Admitted control is not a damage filler. It must still pass every
-        // target, encounter, ignore and protected-control gate above.
-        if (star || assignedControl || emergencyFear || (IsEmergencyStun(spell)
+        // Utility admitted despite damage ignore still passes its own
+        // effect, encounter and protected-control checks above.
+        if (admittedUtility || star || assignedControl || emergencyFear || (IsEmergencyStun(spell)
             && AllowsEmergencyControl(bot, caster, spell, target))
             || (spell->Id == partycontrol::AngeredEarth && AllowsElementalRescue(bot, caster, target))
             || (longControl && !damage) || (interrupt

@@ -25293,8 +25293,7 @@ namespace ai
         {
             return enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot)
                 && bot->CanAttack(enemy) && partypos::EngagedByParty(bot, enemy)
-                && bot->GetDistance(enemy) <= 60.0f
-                && !targetpolicy::IgnoresAll(PossibleAttackTargetsValue::IgnoreModeOf(enemy));
+                && bot->GetDistance(enemy) <= 60.0f;
         };
         for (auto it = m->ccTargets.begin(); it != m->ccTargets.end();)
             if (!valid(ai->GetUnit(*it))) it = m->ccTargets.erase(it);

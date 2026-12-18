@@ -77,7 +77,7 @@ namespace ai
         // Does not grant priority or bypass role, threat, CC or attackability rules.
         static bool AllowsIdleTarget(Unit* target, Player* bot);
         static bool AllowsTarget(Unit* target, Player* bot, bool manualPull = false);
-        static bool AllowsTargetWithoutControl(Unit* target, Player* bot, bool manualPull = false);
+        static bool AllowsTargetWithoutControl(Unit* target, Player* bot, bool manualPull = false, bool utility = false);
         // AllowsDamageTarget also carries the manual-pull exemption so a player's
         // explicit `pull` can take an idle ignore-threat mechanic target.
         static bool AllowsDamageTarget(Unit* target, Player* bot, bool manualPull = false);

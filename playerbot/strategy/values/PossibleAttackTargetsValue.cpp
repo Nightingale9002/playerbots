@@ -783,7 +783,7 @@ bool PossibleAttackTargetsValue::AllowsTarget(Unit* target, Player* bot, bool ma
         && (manualPull || (!ProtectStar(target, bot) && !ProtectBreakableCC(target, bot)));
 }
 
-bool PossibleAttackTargetsValue::AllowsTargetWithoutControl(Unit* target, Player* bot, bool manualPull)
+bool PossibleAttackTargetsValue::AllowsTargetWithoutControl(Unit* target, Player* bot, bool manualPull, bool utility)
 {
     if (!target || !bot || target->GetTypeId() != TYPEID_UNIT) return true;
     // [2026-12-11 站长口径] **设计上不可选中/不可交互的怪永远不是攻击目标**。
@@ -831,7 +831,7 @@ bool PossibleAttackTargetsValue::AllowsTargetWithoutControl(Unit* target, Player
             && (!pull || !pull->IsManualPullTarget(target))) return false;
     }
     if (!kargath::AllowsTarget(bot, target)
-        || (!manualPull && !targetpolicy::Allows(ignore, PlayerbotAI::IsTank(bot))))
+        || (!manualPull && !utility && !targetpolicy::Allows(ignore, PlayerbotAI::IsTank(bot))))
         return false;
 
     return true;
@@ -902,7 +902,6 @@ bool PossibleAttackTargetsValue::IsControlEligible(Unit* target, Player* bot, bo
     if (!target || !bot || !target->IsAlive() || !target->IsInWorld()
         || !target->IsInMap(bot) || !bot->CanAttack(target)
         || target->GetCombatManager().IsInEvadeMode()) return false;
-    auto const ignore = IgnoreModeOf(target);
     // Damage ignore modes (including `all`) do not veto crowd control. The separate
     // `cc` bit is checked against each spell's actual effect by TargetCastAdmission.
     return IsCcMarked(target, bot) || PriorityRankOf(target) == 4 || PriorityRankOf(target) == 3

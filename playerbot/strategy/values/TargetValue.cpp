@@ -441,8 +441,7 @@ namespace ai { namespace interrupts {
         return target && target->IsAlive() && target->IsInWorld() && target->IsInMap(bot)
             && ai->IsSafe(target) && bot->CanAttack(target)
             && partypos::EngagedByParty(bot, target)
-            && !target->IsCrowdControlled() && !target->HasBreakableByDamageCrowdControlAura()
-            && !targetpolicy::IgnoresAll(PossibleAttackTargetsValue::IgnoreModeOf(target));
+            && !target->IsCrowdControlled() && !target->HasBreakableByDamageCrowdControlAura();
     }
 
     static uint8 StopMask(Unit* caster, Unit* target, SpellEntry const* spell, bool execute)
