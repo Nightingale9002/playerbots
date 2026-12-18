@@ -8567,7 +8567,19 @@ namespace ai
         //     实测 fury 120 秒 berserker stance 51 次 + battle stance 50 次（101 个 GCD）而
         //     嗜血只有 4 次、dps=335.8。Recover（怒气 < enter）正是引擎最常插手的档位，
         //     所以这里必须把 Recover 也包进来，纠姿态才能收敛。
-        if ((m->spec == Spec::Fury) && s.target && st != State::Idle
+        bool berserkerStance = m->spec == Spec::Fury;
+#ifdef MANGOSBOT_ONE
+        berserkerStance = berserkerStance || m->spec == Spec::Arms;
+        // An available Overpower can finish a Battle Stance opener.
+        if (m->spec == Spec::Arms && st == State::Maintain
+            && s.bot->GetShapeshiftForm() == FORM_BATTLESTANCE
+            && TryCast(ai, m, s, "overpower", s.target))
+        {
+            MeleeLogTick(m, s, st);
+            return TickResult::Acted;
+        }
+#endif
+        if (berserkerStance && s.target && st != State::Idle
             && s.bot->GetShapeshiftForm() != FORM_BERSERKERSTANCE)
         {
             if (TryCastSelf(ai, m, s, "berserker stance"))
@@ -8600,7 +8612,7 @@ namespace ai
                 break;
 
             case State::Aoe:
-                // 横扫（战斗姿态）→ 旋风斩（狂暴姿态，武器战放不出就往下落）→ 顺劈（怒气够才用）
+                // 横扫 → 旋风斩 → 顺劈，姿态与怒气由核心检查。
                 if (CastFirst(ai, m, s, { "sweeping strikes" }))
                     result = TickResult::Acted;
                 else if (CastFirst(ai, m, s, { "whirlwind" }))
@@ -20741,10 +20753,13 @@ namespace ai
                 }
                 else
                 {
-                    char const* const stanceName = (m->spec == Spec::Fury)
-                        ? "berserker stance" : "battle stance";
-                    ShapeshiftForm const want = (m->spec == Spec::Fury)
-                        ? FORM_BERSERKERSTANCE : FORM_BATTLESTANCE;
+                    bool berserkerStance = m->spec == Spec::Fury;
+#ifdef MANGOSBOT_ONE
+                    if (m->spec == Spec::Arms)
+                        berserkerStance = learned("berserker stance");
+#endif
+                    char const* const stanceName = berserkerStance ? "berserker stance" : "battle stance";
+                    ShapeshiftForm const want = berserkerStance ? FORM_BERSERKERSTANCE : FORM_BATTLESTANCE;
                     if (bot->GetShapeshiftForm() == want)
                         prepLog(stanceName, "aura");
                     else if (learned(stanceName) && prepSelf(stanceName))

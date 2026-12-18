@@ -16,11 +16,22 @@ public:
         creators["mocking blow"] = &mocking_blow;
         creators["heroic strike"] = &heroic_strike;
         creators["whirlwind"] = &whirlwind;
+#ifndef MANGOSBOT_ONE
         creators["sweeping strikes"] = &sweeping_strikes;
+#endif
     }
 
 private:
+#ifdef MANGOSBOT_ONE
+    static ActionNode* charge(PlayerbotAI* ai)
+    {
+        return new ActionNode("charge",
+            ai->GetBot()->IsInCombat() ? nullptr : NextAction::array(0, new NextAction("battle stance"), nullptr),
+            NextAction::array(0, new NextAction("reach melee"), nullptr), nullptr);
+    }
+#else
     ACTION_NODE_A(charge, "charge", "reach melee");
+#endif
 
     ACTION_NODE_A(death_wish, "death wish", "bloodrage");
 
@@ -34,7 +45,9 @@ private:
 
     ACTION_NODE_P(whirlwind, "whirlwind", "berserker stance");
 
+#ifndef MANGOSBOT_ONE
     ACTION_NODE_P(sweeping_strikes, "sweeping strikes", "battle stance");
+#endif
 };
 
 ArmsWarriorStrategy::ArmsWarriorStrategy(PlayerbotAI* ai) : WarriorStrategy(ai)
@@ -1109,7 +1122,9 @@ public:
 
 void ArmsWarriorAoeStrategy::InitCombatMultipliers(std::list<Multiplier*>& multipliers)
 {
+#ifndef MANGOSBOT_ONE
     multipliers.push_back(new WarriorSweepingStrikesPveMultiplier(ai));
     multipliers.push_back(new WarriorSweepingStrikesRaidMultiplier(ai));
     multipliers.push_back(new WarriorSweepingStrikesPvpMultiplier(ai));
+#endif
 }
