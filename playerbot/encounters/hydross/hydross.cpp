@@ -379,10 +379,8 @@ namespace ai::hydross
         Player* active = nature ? tanks.nature : tanks.ice;
         if (bot == tanks.adds)
             return !Engaged(boss) || target->GetVictim() == bot || BossTankHasThreat(boss, active);
-        if (!Engaged(boss) || bot != (nature ? tanks.ice : tanks.nature)
-            || boss->GetVictim() == bot) return false;
-        return !PreparingTransition(CurrentMark(boss, bot->GetGroup(), nature), nature)
-            && (target->GetVictim() == bot || BossTankHasThreat(boss, active));
+        if (!Engaged(boss) || bot != (nature ? tanks.ice : tanks.nature)) return false;
+        return !PreparingTransition(CurrentMark(boss, bot->GetGroup(), nature), nature);
     }
 
     bool AllowsSpell(Player* bot, Unit* caster, Unit* target, SpellEntry const* spell, uint8 mask)
@@ -479,16 +477,15 @@ namespace ai::hydross
         }
         if (bot != active && bot != incoming) return false;
 
-        if (bot == incoming && !preparing && boss->GetVictim() != bot)
+        if (bot == incoming && !preparing)
         {
             Unit* current = bot->GetVictim();
-            if (BossTankHasThreat(boss, active))
-                if (Unit* spawn = PickupSpawn(bot, tanks.adds))
-                {
-                    botmove::StopOwned(bot, MovementOwner::BossMechanic);
-                    if (Engage(ai, spawn)) return false;
-                }
-            if (current && current->IsAlive() && Spawn(current) && AllowsTarget(bot, current))
+            if (Unit* spawn = PickupSpawn(bot, tanks.adds))
+            {
+                botmove::StopOwned(bot, MovementOwner::BossMechanic);
+                if (Engage(ai, spawn)) return false;
+            }
+            if (current && current->IsAlive() && Spawn(current))
                 return false;
         }
 
