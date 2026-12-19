@@ -77,11 +77,19 @@ namespace ai::hydross
             });
 
             Tanks tanks;
+            auto const paladin = std::find_if(candidates.begin(), candidates.end(), [](Player* tank)
+            { return tank->getClass() == CLASS_PALADIN; });
+            if (paladin != candidates.end()) tanks.adds = *paladin;
+            bool const twoBears = std::count_if(candidates.begin(), candidates.end(), [](Player* tank)
+            { return tank->getClass() == CLASS_DRUID; }) >= 2;
+            auto bossTank = [&](Player* tank)
+            { return tank != tanks.adds && (!twoBears || tank->getClass() == CLASS_DRUID); };
+
             int bestScore = -1;
             for (Player* ice : candidates)
                 for (Player* nature : candidates)
                 {
-                    if (ice == nature) continue;
+                    if (ice == nature || !bossTank(ice) || !bossTank(nature)) continue;
                     int const score = ice->GetResistance(SPELL_SCHOOL_FROST)
                         + nature->GetResistance(SPELL_SCHOOL_NATURE);
                     if (score <= bestScore) continue;
@@ -89,12 +97,13 @@ namespace ai::hydross
                     tanks.ice = ice;
                     tanks.nature = nature;
                 }
-            for (Player* candidate : candidates)
-                if (candidate != tanks.ice && candidate != tanks.nature)
-                {
-                    tanks.adds = candidate;
-                    break;
-                }
+            if (!tanks.adds)
+                for (Player* candidate : candidates)
+                    if (candidate != tanks.ice && candidate != tanks.nature)
+                    {
+                        tanks.adds = candidate;
+                        break;
+                    }
             return tanks;
         }
 
@@ -103,16 +112,24 @@ namespace ai::hydross
             return boss->HasAura(Corruption);
         }
 
-        // Read the live mark on the current tank. The phase-specific spell
-        // IDs prevent a lingering mark from the other form arming a switch.
-        unsigned MarkStage(Creature* boss, Player* tank, bool nature)
+        // A tank can miss the raid-wide mark when Hydross chases another player.
+        // Read the current form's marks from the raid, including in that case.
+        unsigned MarkStage(Creature* boss, Group* group, bool nature)
         {
-            if (!tank) return 0;
             auto const& marks = nature ? NatureMarks : IceMarks;
-            for (std::size_t i = marks.size(); i > 0; --i)
-                if (tank->GetSpellAuraHolder(marks[i - 1], boss->GetObjectGuid()))
-                    return static_cast<unsigned>(i + 2);
-            return 0;
+            std::size_t stage = 0;
+            for (GroupReference* ref = group->GetFirstMember(); ref && stage < marks.size(); ref = ref->next())
+            {
+                Player* member = ref->getSource();
+                if (!member || !member->IsAlive() || !member->IsInMap(boss)) continue;
+                for (std::size_t i = marks.size(); i > stage; --i)
+                    if (member->GetSpellAuraHolder(marks[i - 1], boss->GetObjectGuid()))
+                    {
+                        stage = i;
+                        break;
+                    }
+            }
+            return stage ? static_cast<unsigned>(stage + 2) : 0;
         }
 
         bool Spawn(Unit const* target)
@@ -165,14 +182,20 @@ namespace ai::hydross
         }
     }
 
+    Player* ResistanceTank(Player* member, bool frost)
+    {
+        if (!EncounterBoss(member)) return nullptr;
+        Tanks const tanks = AssignTanks(member);
+        Player* tank = frost ? tanks.ice : tanks.nature;
+        return tank && tank->GetSubGroup() == member->GetSubGroup() ? tank : nullptr;
+    }
+
     bool HoldingDamage(Player* bot)
     {
         if (!InArena(bot) || PlayerbotAI::IsTank(bot)) return false;
         Creature* boss = EncounterBoss(bot);
         if (!Engaged(boss)) return false;
-        Tanks const tanks = AssignTanks(bot);
-        bool const nature = NatureForm(boss);
-        return tanks.ice && MarkStage(boss, nature ? tanks.nature : tanks.ice, nature) >= 3;
+        return MarkStage(boss, bot->GetGroup(), NatureForm(boss)) >= 3;
     }
 
     bool AllowsTarget(Player* bot, Unit* target)
@@ -180,15 +203,22 @@ namespace ai::hydross
         if (!target || !InArena(bot) || target->GetMapId() != MapId) return true;
         if (HoldingDamage(bot)) return false;
         bool const bossTarget = target->GetEntry() == BossEntry;
-        if (!bossTarget && !Patrol(target) && !Spawn(target)) return true;
+        bool const patrol = Patrol(target);
+        if (!bossTarget && !patrol && !Spawn(target)) return true;
         Creature* boss = EncounterBoss(bot);
         if (!boss) return true;
         bool const tank = PlayerbotAI::IsTank(bot);
-        if (!tank) return true;
+        if (!tank && !bossTarget && !patrol) return true;
         Tanks const tanks = AssignTanks(bot);
         if (!tanks.ice) return true;
+        // The configured threat/engagement exemptions must not bypass the
+        // patrol tank's initial pickup.
         if (bossTarget)
-            return bot == (NatureForm(boss) ? tanks.nature : tanks.ice);
+        {
+            Player* active = NatureForm(boss) ? tanks.nature : tanks.ice;
+            return tank ? bot == active : !Engaged(boss) || boss->GetVictim() == active;
+        }
+        if (patrol) return tank ? bot == tanks.adds : target->GetVictim() == tanks.adds;
         return !Engaged(boss) || bot == tanks.adds;
     }
 
@@ -218,7 +248,7 @@ namespace ai::hydross
         if (!PlayerbotAI::IsTank(bot))
         {
             if (HoldingDamage(bot)
-                || (bot->GetVictim() == boss && AttackAction::WaitingForTankThreat(ai, bot, boss)))
+                || (bot->GetVictim() == boss && !AllowsAttack(bot, boss)))
                 dpsfsm::SuspendOffense(bot);
             return false;
         }
@@ -228,7 +258,7 @@ namespace ai::hydross
         bool const nature = NatureForm(boss);
         Player* active = nature ? tanks.nature : tanks.ice;
         Player* incoming = nature ? tanks.ice : tanks.nature;
-        unsigned const mark = MarkStage(boss, active, nature);
+        unsigned const mark = MarkStage(boss, bot->GetGroup(), nature);
         spread::Point const seat = nature ? NatureSeat : IceSeat;
         spread::Point const nextSeat = nature ? IceSeat : NatureSeat;
         if (bot == tanks.adds)

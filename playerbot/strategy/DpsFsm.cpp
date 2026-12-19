@@ -5,6 +5,7 @@
 #include "playerbot/strategy/FsmPullActions.h"
 #include "playerbot/KargathArena.h"
 #include "playerbot/encounters/kaelthas/kaelthas.h"
+#include "playerbot/encounters/hydross/hydross.h"
 #include "playerbot/encounters/illhoof/illhoof.h"
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/EncounterGroupRuntime.h"
@@ -8287,6 +8288,14 @@ namespace ai
         return target && TryCast(ai, m, s, spell.c_str(), target);
     }
 
+    static Player* ResistanceProvider(Player* member, uint8 playerClass, uint32 firstRank, float range);
+
+    static bool HunterProvidesHydrossNatureResistance(Player* hunter)
+    {
+        Player* tank = ai::hydross::ResistanceTank(hunter, false);
+        return tank && ResistanceProvider(tank, CLASS_HUNTER, 20043, 30.0f) == hunter;
+    }
+
     ai::dpsfsm::TickResult TickHunterFsm(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         using ai::dpsfsm::TickResult;
@@ -8320,7 +8329,12 @@ namespace ai
         }
         m->state = st;
 
-        if (st != State::Recover && AuraStacks(ai, s.bot, m, "aspect of the viper", s.bot) > 0
+        bool const natureResistance = HunterProvidesHydrossNatureResistance(s.bot);
+        if (natureResistance && !AuraStacks(ai, s.bot, m, "aspect of the wild", s.bot)
+            && TryCastSelf(ai, m, s, "aspect of the wild"))
+            return TickResult::Acted;
+
+        if (!natureResistance && st != State::Recover && AuraStacks(ai, s.bot, m, "aspect of the viper", s.bot) > 0
             && TryCastSelf(ai, m, s, m->spec == Spec::Survival ? "aspect of the monkey" : "aspect of the hawk"))
         {
             HunterEnsureAutoShot(ai, m, s);
@@ -8332,7 +8346,7 @@ namespace ai
         {
             case State::Recover:
                 // 蝰蛇守护回蓝（没有该光环才挂）；否则用普通攻击，放不出就空着
-                if (AuraStacks(ai, s.bot, m, "aspect of the viper", s.bot) == 0
+                if (!natureResistance && AuraStacks(ai, s.bot, m, "aspect of the viper", s.bot) == 0
                     && TryCastSelf(ai, m, s, "aspect of the viper"))
                     result = TickResult::Acted;
                 else if (TryCast(ai, m, s, "shoot", s.target))
@@ -11699,8 +11713,16 @@ namespace ai
         return provider;
     }
 
+    static bool ShProvidesHydrossFrostResistance(Player* shaman)
+    {
+        Player* tank = ai::hydross::ResistanceTank(shaman, true);
+        return tank && ResistanceProvider(tank, CLASS_SHAMAN, 8181, 30.0f) == shaman;
+    }
+
     char const* ShDesiredTotem(PlayerbotAI* ai, BotMem* m, Snapshot& s, ShTotemCtx const& c, int slot)
     {
+        if (slot == TOTEM_SLOT_FIRE && ShProvidesHydrossFrostResistance(s.bot))
+            return "frost resistance totem";
         if (slot == TOTEM_SLOT_WATER && partypos::EncounterPoisonTotem(s.bot)
             && ShHasTotem(ai, m, s, "poison cleansing totem"))
             return "poison cleansing totem";
@@ -11898,6 +11920,20 @@ namespace ai
         if (slot == TOTEM_SLOT_FIRE && strcmp(name, "fire nova totem") == 0)
             m->shAoeNova = true;                // AOE 起手只放一次
         return true;
+    }
+
+    static bool ShTickHydrossFrostResistance(PlayerbotAI* ai, BotMem* m, Player* bot)
+    {
+        if (bot->getClass() != CLASS_SHAMAN || m->castThisTick || bot->HasGCD(nullptr)
+            || bot->IsNonMeleeSpellCasted(false, false, true)
+            || !ShProvidesHydrossFrostResistance(bot)) return false;
+        constexpr char name[] = "frost resistance totem";
+        Snapshot s;
+        BuildSnapshot(ai, m, s);
+        uint32 const now = std::max(1u, WorldTimer::getMSTime());
+        uint32 const id = SpellId(ai, bot, m, name, false);
+        return ShTotemNeed(ai, m, s, TOTEM_SLOT_FIRE, id, now)
+            && ShCastTotem(ai, m, s, TOTEM_SLOT_FIRE, name, now);
     }
 
     static bool ShTickEarthRescue(PlayerbotAI* ai, BotMem* m, Snapshot& s, uint32 now)
@@ -20924,17 +20960,19 @@ namespace ai
                 {
                     prepLog("pet", "aura");
                 }
-                char const* const aspect = (m->spec == Spec::Survival)
+                bool const natureResistance = HunterProvidesHydrossNatureResistance(bot);
+                char const* const aspect = natureResistance ? "aspect of the wild" : (m->spec == Spec::Survival)
                     ? "aspect of the monkey" : "aspect of the hawk";
-                char const* const aspectAlt = (m->spec == Spec::Survival)
+                char const* const aspectAlt = natureResistance ? aspect : (m->spec == Spec::Survival)
                     ? "aspect of the hawk" : "aspect of the monkey";
                 static char const* const kAspects[] = {
                     "aspect of the hawk", "aspect of the monkey", "aspect of the viper",
-                    "aspect of the cheetah", "aspect of the wolf", "aspect of the pack"
+                    "aspect of the cheetah", "aspect of the wolf", "aspect of the pack", "aspect of the wild"
                 };
-                bool aspectUp = false;
-                for (char const* n : kAspects)
-                    if (AuraStacks(ai, bot, m, n, bot) > 0) { aspectUp = true; break; }
+                bool aspectUp = natureResistance && AuraStacks(ai, bot, m, aspect, bot) > 0;
+                if (!natureResistance)
+                    for (char const* n : kAspects)
+                        if (AuraStacks(ai, bot, m, n, bot) > 0) { aspectUp = true; break; }
                 if (aspectUp)
                 {
                     prepLog(aspect, "aura");
@@ -20943,7 +20981,7 @@ namespace ai
                 {
                     return TickResult::Acted;
                 }
-                else if (learned(aspectAlt) && prepSelf(aspectAlt))
+                else if (aspectAlt != aspect && learned(aspectAlt) && prepSelf(aspectAlt))
                 {
                     return TickResult::Acted;
                 }
@@ -26342,6 +26380,7 @@ namespace ai
             }
             if (healSpec && !healDispatched && bot->getClass() == CLASS_SHAMAN && bot->IsInCombat()
                 && TickInterrupt(ai, m)) return true;
+            if (!healDispatched && ShTickHydrossFrostResistance(ai, m, bot)) return true;
             if (!spreadAssigned && healSpec && CorrectHealerWorkingPosition(ai, m, bot))
             {
                 m->holdThisTick = true;

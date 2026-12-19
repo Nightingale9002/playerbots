@@ -10,4 +10,5 @@ namespace ai::hydross
     bool AllowsTarget(Player* bot, Unit* target);
     bool AllowsAttack(Player* bot, Unit* target);
     bool PriorityAdd(Player* bot, Unit* target);
+    Player* ResistanceTank(Player* member, bool frost);
 }
