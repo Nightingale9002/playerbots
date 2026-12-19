@@ -588,8 +588,8 @@ namespace ai::magtheridon
                 || player->HasAuraType(SPELL_AURA_SPIRIT_OF_REDEMPTION))
                 return nullptr;
             uint32 unavailable = UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL | UNIT_STAT_PROPELLED;
-            // 三阶段转场击倒(36449)会与 Blast Nova 的魔方窗口重叠；击倒不移动玩家，
-            // 服务端点魔方并引导只受施法状态限制，不能因此把值守者从本轮选中删掉。
+            // 三阶段转场 Debris Knockdown(36449) 的昏迷不移动玩家：保持本轮选中，
+            // 不绕过核心施法规则；昏迷结束后 ClickReadyCubes() 继续尝试直到引导成功。
             if (player->HasAura(DebrisKnockdown))
                 unavailable &= ~UNIT_STAT_STUNNED;
             if (retainDuringPreparation)
