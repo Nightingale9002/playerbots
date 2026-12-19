@@ -2923,6 +2923,17 @@ namespace
         if (jumpTarget)
             radius = SpellTargetMgr::GetJumpRadius(spell->Id);
         bot->ApplySpellMod(spell->Id, SPELLMOD_RADIUS, radius, false);
+        bool const needsBlizzardSlow = checkPack && bot->getClass() == CLASS_MAGE && spell->Id == 10;
+        SpellEntry const* blizzardSlow = nullptr;
+        if (needsBlizzardSlow)
+        {
+            // Use the same Improved Blizzard effects as the core hit script.
+            uint32 const slowId = bot->HasOverrideScript(989) ? 12486
+                : bot->HasOverrideScript(988) ? 12485
+                : bot->HasOverrideScript(836) ? 12484 : 0;
+            blizzardSlow = slowId ? sServerFacade.LookupSpellInfo(slowId) : nullptr;
+            if (!blizzardSlow || radius <= 0.0f) return false;
+        }
         if (radius <= 0.0f) return true; // No footprint metadata: leave native targeting authoritative.
         std::list<Unit*> units;
         float const scan = std::sqrt(bot->GetDistance(x, y, z, DIST_CALC_NONE)) + radius + 5.0f;
@@ -2931,6 +2942,7 @@ namespace
         Cell::VisitAllObjects(bot, searcher, scan);
         unsigned hits = 0, actualHits = 0;
         unsigned threatTargets = 0, threatPassed = 0;
+        bool blizzardCanSlow = false;
         bool openingTargetFound = false;
         PlayerbotAI* const ai = bot->GetPlayerbotAI();
         bool const scenario = dpsfsm::SkipEngine(bot->GetGUIDLow());
@@ -2989,9 +3001,15 @@ namespace
                 {
                     ++actualHits;
                     if (!targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(enemy))) ++hits;
+                    if (blizzardSlow && !blizzardCanSlow && spelladmission::CanAffect(bot, blizzardSlow, enemy))
+                        for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
+                            if (blizzardSlow->EffectApplyAuraName[effect] == SPELL_AURA_MOD_DECREASE_SPEED
+                                && !enemy->IsImmuneToSpellEffect(blizzardSlow, SpellEffectIndex(effect), false))
+                                blizzardCanSlow = true;
                 }
             }
         if (!checkPack) return hits > 0;
+        if (needsBlizzardSlow && !blizzardCanSlow) return reject(8);
         // At least half the actual valid footprint must fit the shared budget.
         // Elites have already passed individually; ordinary targets may OT.
         if (threatTargets && threatPassed * 2 < threatTargets) return reject(3);
