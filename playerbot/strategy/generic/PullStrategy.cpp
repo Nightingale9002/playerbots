@@ -1,6 +1,7 @@
 
 #include "playerbot/playerbot.h"
 #include "playerbot/EncounterPullCountdown.h"
+#include "playerbot/encounters/hydross/hydross.h"
 #include "playerbot/strategy/PassiveMultiplier.h"
 #include "playerbot/PullbackSafety.h"
 #include "playerbot/strategy/DpsFsm.h"
@@ -63,6 +64,7 @@ bool PullStrategy::IsBossOpening(Unit* target) const
 
 std::string PullStrategy::GetPullActionName() const
 {
+    if (hydross::WalkInOpening(ai->GetBot(), GetTarget())) return "melee";
     if (openingMode == OpeningMode::Push)
     {
         switch (ai->GetBot()->getClass())
@@ -386,7 +388,8 @@ void PullStrategy::AllowManualPull(Unit* target, Player* requester, OpeningMode 
         ++playerPullCommandId;
         manualPullTarget = target->GetObjectGuid();
         manualPullAt = time(0);
-        openingMode = mode;
+        // Hydross must be engaged inside his current phase boundary.
+        openingMode = hydross::WalkInOpening(bot, target) ? OpeningMode::Automatic : mode;
         if (requester)
             manualPullRequester = requester->GetObjectGuid();
     }

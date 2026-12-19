@@ -14,6 +14,7 @@ namespace ai::hydross
     void OnReadyCheck(Player* requester);
     ResistanceGear GearFor(Player* member);
     bool ReadyForPull(Player* tank, Unit* target);
+    bool WalkInOpening(Player* tank, Unit* target);
     bool Tick(PlayerbotAI* ai);
     Player* AssignedBossTank(Player* bot, Unit* target);
     bool AllowsTarget(Player* bot, Unit* target);

@@ -339,6 +339,12 @@ namespace ai::hydross
         return PreparingTransition(CurrentMark(boss, bot->GetGroup(), nature), nature);
     }
 
+    bool WalkInOpening(Player* tank, Unit* target)
+    {
+        return tank && tank->getClass() == CLASS_DRUID && PlayerbotAI::IsTank(tank)
+            && target && target->GetMapId() == MapId && target->GetEntry() == BossEntry;
+    }
+
     Player* AssignedBossTank(Player* bot, Unit* target)
     {
         if (!target || target->GetMapId() != MapId || target->GetEntry() != BossEntry) return nullptr;
