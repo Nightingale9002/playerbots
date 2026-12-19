@@ -80,6 +80,7 @@ namespace ai::magtheridon
             uint32 coverUntil = 0, nextControl = 0, nextTaunt = 0;
             uint32 approachRound = std::numeric_limits<uint32>::max(), approachHazardVersion = 0;
             uint32 escapeSpline = 0;
+            uint32 emergencyCubeRound = std::numeric_limits<uint32>::max();
             ObjectGuid controlling, fearing;
         };
 
@@ -1123,12 +1124,22 @@ namespace ai::magtheridon
             return Move(bot, raid, duty, goal, face);
         }
 
-        hazard::Hazard const* BlockingHazard(Player* bot, Raid const& raid, Point const& point)
+        bool EmergencyCubeClick(Player* bot, Raid const& raid)
+        {
+            if (!raid.nova || raid.stopCubeChannels) return false;
+            auto const* duty = Role(raid, bot->GetGUIDLow());
+            return duty && duty->emergencyCubeRound == raid.round
+                && std::any_of(raid.cubes.begin(), raid.cubes.end(),
+                    [&](Cube const& cube) { return cube.selected == duty->guid; });
+        }
+
+        hazard::Hazard const* BlockingHazard(Player* bot, Raid const& raid, Point const& point, bool ignoreDebris = false)
         {
             // The zone snapshot is shared. Actor body width is applied by the
             // shared hazard collector when solving or admitting actual paths.
             for (hazard::Hazard const& hazard : raid.hazards)
             {
+                if (ignoreDebris && hazard.spell == DebrisWarning) continue;
                 if (std::abs(point.z - hazard.z) <= 3.f
                     && std::hypot(point.x - hazard.x, point.y - hazard.y) <= hazard::Reach(hazard) + bot->GetObjectBoundingRadius())
                     return &hazard;
@@ -1358,7 +1369,8 @@ namespace ai::magtheridon
                     || go->GetSpellForLock(user) || !go->CanUseNow(user) || !go->IsAtInteractDistance(user))
                     return false;
                 Point const here = Position(user);
-                if (!SafeAt(user, raid, here) || !KnockbackSafe(user, raid, boss, here)) return false;
+                if (BlockingHazard(user, raid, here, EmergencyCubeClick(user, raid))
+                    || !KnockbackSafe(user, raid, boss, here)) return false;
                 clicks[i] = {user, go};
             }
 
@@ -1415,7 +1427,9 @@ namespace ai::magtheridon
                 duty.approach = 0;
                 duty.failedApproaches = 0;
             }
-            if (go->IsAtInteractDistance(bot) && SafeAt(bot, raid, here) && KnockbackSafe(bot, raid, boss, here))
+            if (go->IsAtInteractDistance(bot)
+                && !BlockingHazard(bot, raid, here, EmergencyCubeClick(bot, raid))
+                && KnockbackSafe(bot, raid, boss, here))
             {
                 duty.failedApproaches = 0;
                 Hold(bot);
@@ -1427,16 +1441,43 @@ namespace ai::magtheridon
             // Cube runners use the whole preparation window and the shared obstacle planner.
             movementplanning::Frame planning(true);
             std::vector<Point> candidates;
+            std::vector<Point> debrisCandidates;
             bool covered = false;
             for (Point goal : CubeInteractionPoints(go))
             {
                 if (!partypos::TerrainOK(bot->GetMap(), cube.station.z, goal.x, goal.y, goal.z)
                     || !go->IsAtInteractDistance(::Position(goal.x, goal.y, goal.z), go->GetInteractionDistance()))
                     continue;
-                if (!SafeAt(bot, raid, goal) || !KnockbackSafe(bot, raid, boss, goal))
+                if (!KnockbackSafe(bot, raid, boss, goal))
+                {
                     covered = true;
+                    continue;
+                }
+                if (auto const* hazard = BlockingHazard(bot, raid, goal))
+                {
+                    covered = true;
+                    if (hazard->spell == DebrisWarning && !BlockingHazard(bot, raid, goal, true))
+                        debrisCandidates.push_back(goal);
+                }
                 else
                     candidates.push_back(goal);
+            }
+            // Only an active Nova justifies taking the debris risk.
+            if (candidates.empty() && !debrisCandidates.empty() && raid.nova && cube.selected == duty.guid)
+            {
+                if (duty.emergencyCubeRound != raid.round)
+                {
+                    duty.emergencyCubeRound = raid.round;
+                    duty.approach = duty.failedApproaches = 0;
+                    sLog.outError("[MAG-CUBE-EMERGENCY] bot=%s cube=%u round=%u safePoints=0",
+                        bot->GetName(), unsigned(cubeIndex), raid.round);
+                }
+                candidates = std::move(debrisCandidates);
+            }
+            else if (duty.emergencyCubeRound == raid.round)
+            {
+                duty.emergencyCubeRound = std::numeric_limits<uint32>::max();
+                duty.approach = duty.failedApproaches = 0;
             }
             if (candidates.empty() && covered)
             {
@@ -2138,6 +2179,7 @@ namespace ai::magtheridon
         for (auto hazard : raid->hazards)
         {
             if (!(kinds & hazard::KindBit(hazard.kind))) continue;
+            if (hazard.spell == DebrisWarning && EmergencyCubeClick(bot, *raid)) continue;
             hazard.radius += bot->GetObjectBoundingRadius();
             hazards.push_back(hazard);
             ++count;
@@ -2261,7 +2303,7 @@ namespace ai::magtheridon
             }
             st.fire = fireNow;
         }
-        auto const* hazard = BlockingHazard(bot, *raid, here);
+        auto const* hazard = BlockingHazard(bot, *raid, here, EmergencyCubeClick(bot, *raid));
         bool const escaping = duty->escapeSpline == bot->movespline->GetId() && !bot->movespline->Finalized();
         if (hazard || escaping)
         {
