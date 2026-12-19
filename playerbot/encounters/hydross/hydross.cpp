@@ -361,11 +361,15 @@ namespace ai::hydross
         }
         if (bot == incoming)
         {
-            // If Hydross is still following the old tank after the change,
-            // keep that tank on the new side until the other tank takes over.
             if (bot->GetVictim() == boss)
                 dpsfsm::SuspendOffense(bot);
-            MoveToSeat(bot, boss->GetVictim() == bot ? seat : nextSeat);
+            Unit* const victim = boss->GetVictim();
+            if (victim == bot)
+                MoveToSeat(bot, seat);
+            else if (victim == active)
+                MoveToSeat(bot, nextSeat);
+            else
+                botmove::Hold(bot, MovementOwner::BossMechanic);
             return true;
         }
         if (bot != active) return false;

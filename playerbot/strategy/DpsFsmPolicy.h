@@ -53,7 +53,7 @@ namespace ai
 
             inline double TankThreatMultiplier(bool ranged)
             {
-                return ranged ? 1.2 : 1.0;
+                return ranged ? 1.08 : 0.90;
             }
 
             inline double TankThreatCeiling(double tankThreat, double multiplier, double reserve)
