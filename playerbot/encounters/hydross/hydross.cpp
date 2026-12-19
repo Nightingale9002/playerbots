@@ -237,13 +237,15 @@ namespace ai::hydross
             return botmove::MoveTo(bot, seat.x, seat.y, seat.z, {false, Arrival});
         }
 
-        Unit* PickupSpawn(Player* bot)
+        Unit* PickupSpawn(Player* bot, Player* partner)
         {
             Unit* nearest = nullptr;
             for (Unit* target : partypos::ScanHostiles(bot, SpawnSearchRadius))
             {
                 if (!target->IsAlive() || !bot->CanAttack(target) || !Spawn(target)) continue;
                 if (target->GetVictim() == bot
+                    || (partner && partner->IsAlive()
+                        && (target->GetVictim() == partner || partner->GetVictim() == target))
                     || (!target->IsInCombat() && target->getThreatManager().getThreat(bot) > 0.0f)) continue;
                 if (!nearest || bot->GetDistance(target) < bot->GetDistance(nearest)
                     || (bot->GetDistance(target) == bot->GetDistance(nearest)
@@ -358,9 +360,10 @@ namespace ai::hydross
     bool AllowsTarget(Player* bot, Unit* target)
     {
         if (!target || !InArena(bot) || target->GetMapId() != MapId) return true;
-        if (HoldingDamage(bot)) return false;
+        bool const spawn = Spawn(target);
+        if (!spawn && HoldingDamage(bot)) return false;
         bool const bossTarget = target->GetEntry() == BossEntry;
-        if (!bossTarget && !Spawn(target)) return true;
+        if (!bossTarget && !spawn) return true;
         Creature* boss = EncounterBoss(bot);
         if (!boss) return true;
         bool const tank = PlayerbotAI::IsTank(bot);
@@ -372,8 +375,14 @@ namespace ai::hydross
             Player* active = ActiveTank(tanks, boss);
             return tank ? bot == active : !Engaged(boss) || boss->GetVictim() == active;
         }
-        return bot == tanks.adds && (!Engaged(boss) || target->GetVictim() == bot
-            || BossTankHasThreat(boss, ActiveTank(tanks, boss)));
+        bool const nature = NatureForm(boss);
+        Player* active = nature ? tanks.nature : tanks.ice;
+        if (bot == tanks.adds)
+            return !Engaged(boss) || target->GetVictim() == bot || BossTankHasThreat(boss, active);
+        if (!Engaged(boss) || bot != (nature ? tanks.ice : tanks.nature)
+            || boss->GetVictim() == bot) return false;
+        return !PreparingTransition(CurrentMark(boss, bot->GetGroup(), nature), nature)
+            && (target->GetVictim() == bot || BossTankHasThreat(boss, active));
     }
 
     bool AllowsSpell(Player* bot, Unit* caster, Unit* target, SpellEntry const* spell, uint8 mask)
@@ -429,7 +438,8 @@ namespace ai::hydross
                 }
             }
         if (!AllowsTarget(bot, target)) return false;
-        return !bot || !target || target->GetMapId() != MapId || target->GetEntry() != BossEntry
+        return !bot || !target || target->GetMapId() != MapId
+            || (target->GetEntry() != BossEntry && !Spawn(target))
             || !AttackAction::WaitingForTankThreat(bot->GetPlayerbotAI(), bot, target);
     }
 
@@ -437,10 +447,7 @@ namespace ai::hydross
     {
         if (!target || target->GetMapId() != MapId || !Spawn(target)
             || !target->IsInCombat()) return false;
-        Creature* boss = EncounterBoss(bot);
-        if (!Engaged(boss)) return false;
-        Tanks const tanks = AssignTanks(bot);
-        return tanks.adds && target->GetVictim() == tanks.adds;
+        return Engaged(EncounterBoss(bot));
     }
 
     bool Tick(PlayerbotAI* ai)
@@ -451,8 +458,7 @@ namespace ai::hydross
         if (!Engaged(boss)) return false;
         if (!PlayerbotAI::IsTank(bot))
         {
-            if (HoldingDamage(bot)
-                || (bot->GetVictim() == boss && !AllowsAttack(bot, boss)))
+            if (bot->GetVictim() == boss && !AllowsAttack(bot, boss))
                 dpsfsm::SuspendOffense(bot);
             return false;
         }
@@ -468,10 +474,23 @@ namespace ai::hydross
         if (bot == tanks.adds)
         {
             if (!BossTankHasThreat(boss, active)) return false;
-            if (Unit* spawn = PickupSpawn(bot)) return Engage(ai, spawn);
+            if (Unit* spawn = PickupSpawn(bot, preparing ? nullptr : incoming)) return Engage(ai, spawn);
             return false;
         }
         if (bot != active && bot != incoming) return false;
+
+        if (bot == incoming && !preparing && boss->GetVictim() != bot)
+        {
+            Unit* current = bot->GetVictim();
+            if (BossTankHasThreat(boss, active))
+                if (Unit* spawn = PickupSpawn(bot, tanks.adds))
+                {
+                    botmove::StopOwned(bot, MovementOwner::BossMechanic);
+                    if (Engage(ai, spawn)) return false;
+                }
+            if (current && current->IsAlive() && Spawn(current) && AllowsTarget(bot, current))
+                return false;
+        }
 
         // Selection survives the handoff independently of melee and spell admission.
         ObjectGuid const bossGuid = boss->GetObjectGuid();
@@ -487,7 +506,7 @@ namespace ai::hydross
                 BuildRage(bot, boss);
                 return true;
             }
-            if (bot->GetVictim() == boss)
+            if (bot->GetVictim())
                 dpsfsm::SuspendOffense(bot);
             if (ChasingBoss(bot, boss))
                 botmove::StopOwned(bot, MovementOwner::BossMechanic);
