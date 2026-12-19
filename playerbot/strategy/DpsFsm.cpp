@@ -20090,8 +20090,19 @@ namespace ai
                 break;
         }
 
-        if (!acted && !survivalNeeded && !needPrep && rescue && tankPickupAdds >= 1.0
-            && TankApproach(ai, m, s, rescue, true))
+        Unit* const rescueTarget = tankPickupAdds >= 1.0 ? rescue : nullptr;
+        Unit* const approachTarget = rescueTarget ? rescueTarget : (lost ? lost : (lowThreat ? lowThreat : s.target));
+        Unit* const approachVictim = approachTarget ? approachTarget->GetVictim() : nullptr;
+        // A target fighting someone else will not close the gap to this tank.
+        // Keep pursuit eligible after an instant pickup spell or a failed taunt.
+        bool const needsPursuit = approachVictim && approachVictim != bot
+            && (!bot->CanReachWithMeleeAttack(approachTarget) || !bot->IsWithinLOSInMap(approachTarget, true));
+        if (needsPursuit && !survivalNeeded && !needPrep && (st != State::Idle || bot->IsInCombat())
+            && TankApproach(ai, m, s, approachTarget, true))
+            return acted ? TickResult::Acted : HoldWait(m, "tank-pursuit");
+
+        if (!needsPursuit && !acted && !survivalNeeded && !needPrep && rescueTarget
+            && TankApproach(ai, m, s, rescueTarget, true))
             return HoldWait(m, "tank-rescue-approach");
 
         if (!acted && kind == TankKind::WarriorProt && bot->IsInCombat())
@@ -20161,10 +20172,9 @@ namespace ai
         if (!pullPlan.handoff && st == State::Maintain && !rescue && !ai::combatmovement::StateOf(bot).combatPushTarget
             && TankChargeOpener(ai, m, s, s.target))
             return TickResult::Acted;
-        // 嘲讽失败时保留当前焦点，坦克仍需走近已丢失仇恨的目标。
-        Unit* const approachTarget = lost ? lost : (lowThreat ? lowThreat : s.target);
         bool const interceptingTarget = lowThreat != nullptr || lost != nullptr;
-        if (st == State::Maintain && !rescue && TankApproach(ai, m, s, approachTarget, interceptingTarget))
+        if (st == State::Maintain && !needsPursuit && !rescue
+            && TankApproach(ai, m, s, approachTarget, interceptingTarget))
             return acted ? TickResult::Acted : HoldWait(m, "tank-approach");
 
         // [2026-11-01 实测] **已在近战位、这一手没技能可放**时，把这一手留给状态机（Hold）而不是
