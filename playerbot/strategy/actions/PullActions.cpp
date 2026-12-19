@@ -67,7 +67,8 @@ namespace
         Player* bot = ai->GetBot();
         if (!bot->IsWithinLOSInMap(target, true))
             return true;
-        if (pull->GetOpeningMode() == PullStrategy::OpeningMode::Push || pull->UsesMeleeFallback(target))
+        if (pull->GetOpeningMode() == PullStrategy::OpeningMode::Push || pull->GetPullActionName() == "melee"
+            || pull->UsesMeleeFallback(target))
             return !bot->CanReachWithMeleeAttack(target);
         if (pull->IsCloseBossPull(target))
             return bot->GetDistance(target) > pull->GetRange();
@@ -107,7 +108,7 @@ bool ReachPullAction::Execute(Event& event)
     if (!target) return false;
     bool const push = pull->GetOpeningMode() == PullStrategy::OpeningMode::Push;
     bool const meleeFallback = pull->UsesMeleeFallback(target);
-    bool const melee = push || meleeFallback;
+    bool const melee = push || pull->GetPullActionName() == "melee" || meleeFallback;
     float maximum = melee ? 0.0f : pull->GetRange();
     float minimum = 0.0f, spellMaximum = 0.0f;
     bool const explicitOpening = pull->GetOpeningMode() != PullStrategy::OpeningMode::Automatic;
@@ -489,7 +490,7 @@ bool PullRequestAction::Execute(Event& event)
         strategy->AllowManualPull(target, requester, push ? OpeningMode::Push
             : ranged ? OpeningMode::Ranged : OpeningMode::Automatic);
         response.strategy = strategy;
-        if (ranged)
+        if (ranged && strategy->GetPullActionName() != "melee")
         {
             float range = 0.0f;
             if (!ai->GetSpellRange(strategy->GetSpellName(), &range, nullptr, target) || range <= 0.0f)
@@ -606,7 +607,7 @@ bool PullRequestAction::Execute(Event& event)
     response.keepManualTarget = true;
     // [2026-11-25 站长口径] 准备开怪 ⇒ 立刻停止吃喝（摘光环 + 站起来）。
     ai::StopFoodDrink(bot);
-    reply(push || strategy->UsesMeleeFallback(target) ? "我走到目标身边，近战接怪。" : manualTank && NeedsPullPosition(ai, strategy, target)
+    reply(push || strategy->GetPullActionName() == "melee" || strategy->UsesMeleeFallback(target) ? "我走到目标身边，近战接怪。" : manualTank && NeedsPullPosition(ai, strategy, target)
         ? "我先靠近一点，到位后远程开怪。"
         : "收到，我来开怪。");
     bot->GetMotionMaster()->Clear(false);
@@ -738,7 +739,8 @@ bool PullAction::Execute(Event& event)
             return false;
         if (!ai::magtheridon::ReadyToPull(bot, target)) return false;
         bool const meleeFallback = strategy->UsesMeleeFallback(target);
-        bool const melee = strategy->GetOpeningMode() == PullStrategy::OpeningMode::Push || meleeFallback;
+        bool const melee = strategy->GetOpeningMode() == PullStrategy::OpeningMode::Push
+            || strategy->GetPullActionName() == "melee" || meleeFallback;
         if (strategy->GetOpeningMode() == PullStrategy::OpeningMode::Push && bot->getClass() == CLASS_DRUID)
         {
             std::string const preAction = strategy->GetPreActionName();
@@ -781,7 +783,7 @@ bool PullAction::Execute(Event& event)
             strategy->RequestPull(target);
             strategy->OnPullStarted();
             tankorders::MarkPullOrigin(ai->GetBot());
-            if (!meleeFallback)
+            if (!meleeFallback || strategy->GetPullActionName() == "melee")
             {
                 PullEndAction end(ai);
                 end.Execute(event);

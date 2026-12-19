@@ -64,7 +64,10 @@ bool PullStrategy::IsBossOpening(Unit* target) const
 
 std::string PullStrategy::GetPullActionName() const
 {
-    if (hydross::WalkInOpening(ai->GetBot(), GetTarget())) return "melee";
+    Player* bot = ai->GetBot();
+    Unit* target = GetTarget();
+    if (!target && manualPullTarget) target = ai->GetUnit(manualPullTarget);
+    if (hydross::WalkInOpening(bot, target)) return "melee";
     if (openingMode == OpeningMode::Push)
     {
         switch (ai->GetBot()->getClass())
@@ -97,9 +100,6 @@ std::string PullStrategy::GetPullActionName() const
 
     // Select without CheckCast: target admission calls GetSpellName itself.
     // Once emission starts, keep the chosen spell despite its new cooldown.
-    Player* bot = ai->GetBot();
-    Unit* target = GetTarget();
-    if (!target && manualPullTarget) target = ai->GetUnit(manualPullTarget);
     if (target && target->GetObjectGuid() == openingSpellTarget && !openingSpell.empty())
         return openingSpell;
     if (bot->getClass() == CLASS_PALADIN && ai->IsTank(bot) && target
@@ -388,8 +388,7 @@ void PullStrategy::AllowManualPull(Unit* target, Player* requester, OpeningMode 
         ++playerPullCommandId;
         manualPullTarget = target->GetObjectGuid();
         manualPullAt = time(0);
-        // Hydross must be engaged inside his current phase boundary.
-        openingMode = hydross::WalkInOpening(bot, target) ? OpeningMode::Automatic : mode;
+        openingMode = mode;
         if (requester)
             manualPullRequester = requester->GetObjectGuid();
     }
