@@ -941,6 +941,8 @@ namespace encounterpull
                 Player* member = ref->getSource();
                 if (!member || !member->IsInWorld() || !member->IsInMap(scope) || member->IsGameMaster())
                     continue;
+                if (PlayerbotAI* ai = member->GetPlayerbotAI(); ai && ai->IsRaidReadyPreparing())
+                    return false;
                 if (!member->IsAlive() || member->GetHealth() < member->GetMaxHealth()
                     || member->GetPower(POWER_MANA) < member->GetMaxPower(POWER_MANA))
                     return false;

@@ -5,6 +5,7 @@
 #include "playerbot/ServerFacade.h"
 #include "playerbot/EncounterGroupRuntime.h"
 #include "Groups/Group.h"
+#include "Maps/Map.h"
 
 using namespace ai;
 
@@ -90,14 +91,17 @@ bool ReadyCheckAction::Execute(Event& event)
             return false;
     }
 
-	return ReadyCheck(requester);
+    ReadyCheck(requester);
+    return true;
 }
 
 bool ReadyCheckAction::ReplyToRequest(ObjectGuid requester)
 {
     Group const* group = bot->GetGroup();
-    return group && requester != bot->GetObjectGuid() && group->IsMember(requester)
-        && ReadyCheck(GetMaster());
+    if (!group || requester == bot->GetObjectGuid() || !group->IsMember(requester))
+        return false;
+    ReadyCheck(GetMaster());
+    return true;
 }
 
 bool ReadyCheckAction::ReadyCheck(Player* requester)
@@ -116,17 +120,30 @@ bool ReadyCheckAction::ReadyCheck(Player* requester)
         result = result && ok;
     }
 
+    return SendReply(result);
+}
+
+bool ReadyCheckAction::ReplyToRaidPreparation(Player* requester, bool ready)
+{
+    return ready ? ReadyCheck(requester) : SendReply(false);
+}
+
+bool ReadyCheckAction::SendReply(bool result)
+{
     WorldPacket packet(MSG_RAID_READY_CHECK);
     packet << uint8(result ? 1 : 0);
     bot->GetSession()->HandleRaidReadyCheckOpcode(packet);
 
     ai->ChangeStrategy("-ready check", BotState::BOT_STATE_NON_COMBAT);
 
-    return true;
+    return result;
 }
 
 bool FinishReadyCheckAction::Execute(Event& event)
 {
+    if (bot->GetMap()->IsRaid() && bot->GetMap()->GetMaxPlayers() == 25)
+        return false; // The native finish packet is handled by PlayerbotAI.
     Player* requester = event.getOwner() ? event.getOwner() : GetMaster();
-    return ReadyCheck(requester);
+    ReadyCheck(requester);
+    return true;
 }

@@ -499,6 +499,7 @@ namespace ai
     float HealingTargetRange(Player* bot);
     bool HasPendingEmergencyHeal(PlayerbotAI* ai);
     bool IsNonCombatRecovery(PlayerbotAI* ai);
+    bool RaidReadyResources(PlayerbotAI* ai);
     bool NeedsManaRecovery(PlayerbotAI* ai);
     bool NeedsNonCombatRecovery(PlayerbotAI* ai);
     bool TickNonCombatRecovery(PlayerbotAI* ai);

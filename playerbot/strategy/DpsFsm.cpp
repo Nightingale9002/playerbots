@@ -21178,6 +21178,9 @@ namespace ai
             m->prepDrinking = m->prepRecovering = false;
             return false;
         }
+        if (ai->IsRaidReadyHolding())
+            return !encounterpull::Active(bot)
+                && bot->GetPower(POWER_MANA) < bot->GetMaxPower(POWER_MANA);
         return ManaNeedsRecovery(bot, m);
     }
 
@@ -21428,6 +21431,21 @@ namespace ai
     static bool HealAnyPatientHurt(PlayerbotAI* ai, BotMem* m, Player* bot);
     static bool DispatchHealFsm(PlayerbotAI* ai, BotMem* m, Player* bot);
 
+    bool RaidReadyResources(PlayerbotAI* ai)
+    {
+        if (!IsNonCombatRecovery(ai)) return false;
+        Player* const bot = ai->GetBot();
+        if (bot->GetHealth() < bot->GetMaxHealth()
+            || bot->GetPower(POWER_MANA) < bot->GetMaxPower(POWER_MANA)
+            || bot->IsNonMeleeSpellCasted(false, false, true) || bot->HasGCD(nullptr))
+            return false;
+        if (bot->getClass() != CLASS_DRUID) return true;
+        BotMem* const m = Mem(bot->GetGUIDLow());
+        if (m->spec == Spec::Unknown) m->spec = DetectSpec(ai);
+        ShapeshiftForm const want = DrWantedForm(ai, m);
+        return want == FORM_NONE || DrInRoleForm(want, bot->GetShapeshiftForm());
+    }
+
     // Own the entire safe recovery tick, including native approach/form actions.
     // Returning to the ordinary engine here would stand up to heal/buff/follow.
     bool TickNonCombatRecovery(PlayerbotAI* ai)
@@ -21451,6 +21469,8 @@ namespace ai
             ~RestoreOrigin() { mem->insideFsm = previous; }
         } restore{m, previous};
 
+        bool const raidReady = ai->IsRaidReadyHolding();
+        if (raidReady && encounterpull::Active(bot)) return false;
         char const* rez = bot->getClass() == CLASS_PRIEST ? "resurrection"
             : bot->getClass() == CLASS_PALADIN ? "redemption"
             : bot->getClass() == CLASS_SHAMAN ? "ancestral spirit"
@@ -21459,7 +21479,7 @@ namespace ai
         SpellEntry const* entry = id ? sServerFacade.LookupSpellInfo(id) : nullptr;
         Unit* corpse = entry ? ai->GetUnit(ai->GetAiObjectContext()
             ->GetValue<ObjectGuid>("party member to resurrect")->Get()) : nullptr;
-        if (corpse && corpse->IsInWorld() && corpse->IsInMap(bot)
+        if ((!raidReady || ai->IsRaidReadyPreparing()) && corpse && corpse->IsInWorld() && corpse->IsInMap(bot)
             && corpse->GetDeathState() == CORPSE && bot->IsInGroup(corpse)
             && Ready(bot, id) && Spell::CalculatePowerCost(entry, bot) <= bot->GetPower(POWER_MANA))
         {
@@ -21493,25 +21513,41 @@ namespace ai
 
         // Resurrection stays first; give living patients the ordinary HealCore
         // before self food/drink. A failed heal must still allow mana recovery.
-        if (PlayerbotAI::IsHeal(bot) && HealAnyPatientHurt(ai, m, bot))
+        if ((!raidReady || ai->IsRaidReadyPreparing()) && PlayerbotAI::IsHeal(bot) && HealAnyPatientHurt(ai, m, bot))
         {
             if (m->spec == Spec::Unknown) m->spec = DetectSpec(ai);
             (void)DispatchHealFsm(ai, m, bot);
             if (m->castThisTick || ai->SkillIssuedThisTick()
                 || bot->IsNonMeleeSpellCasted(false, false, true)) return true;
         }
-        if (!NeedsNonCombatRecovery(ai)) return false;
+        bool const mana = raidReady ? bot->GetPower(POWER_MANA) < bot->GetMaxPower(POWER_MANA)
+            : ManaNeedsRecovery(bot, m);
+        bool const health = bot->GetHealth() < bot->GetMaxHealth();
+        if (!raidReady && !NeedsNonCombatRecovery(ai)) return false;
         if (bot->IsNonMeleeSpellCasted(false, false, true) || ai->SkillIssuedThisTick())
             return true;
+        if (raidReady && ai->IsRaidReadyPreparing() && !mana && bot->getClass() == CLASS_DRUID)
+        {
+            if (m->spec == Spec::Unknown) m->spec = DetectSpec(ai);
+            ShapeshiftForm const want = DrWantedForm(ai, m);
+            if (want != FORM_NONE && !DrInRoleForm(want, bot->GetShapeshiftForm()))
+            {
+                Snapshot snapshot;
+                BuildSnapshot(ai, m, snapshot);
+                TryCastSelf(ai, m, snapshot, DrFormSpellName(want));
+                return true;
+            }
+        }
+        if (!mana && !health) return false;
         if (bot->getClass() == CLASS_DRUID && bot->GetShapeshiftForm() != FORM_NONE)
         {
+            // Shifting back spends mana. Once in the role form, finish by passive regeneration.
+            if (raidReady) return false;
             ShapeshiftForm const want = DrWantedForm(ai, m);
             if (DrInRoleForm(want, bot->GetShapeshiftForm())) m->prepOrigForm = uint8(want);
             bot->RemoveSpellsCausingAura(SPELL_AURA_MOD_SHAPESHIFT);
             return true;
         }
-        bool const mana = ManaNeedsRecovery(bot, m);
-        bool const health = bot->GetHealth() < bot->GetMaxHealth();
         bool const sitting = !bot->IsStandState();
         Event recovery("post-combat refreshment");
         if (mana && (!sitting || !refreshment::Drinking(bot)))
@@ -21644,6 +21680,8 @@ namespace ai
             if (!ai)
                 return;
             if (!FsmAdmissionEligible(member, m))
+                return;
+            if (ai->IsRaidReadyHolding() && !ai->IsRaidReadyPreparing())
                 return;
             if (ai::partysupply::PendingSupply(ai))
             {
@@ -26282,9 +26320,11 @@ namespace ai
             if (TickPull(ai))
             {
                 m->holdThisTick = m->openingHoldThisTick = true;
-                (void)TickTankMovingInstants(ai, m, bot);
+                if (!ai->IsRaidReadyHolding()) (void)TickTankMovingInstants(ai, m, bot);
                 return true;
             }
+            if (ai->IsRaidReadyHolding())
+                return true;
             if (PullStrategy* pull = PullStrategy::Get(ai); !pull || !pull->IsPullPendingToStart())
             {
                 m->bossPullAdmitted.Clear();

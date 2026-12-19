@@ -3,6 +3,7 @@
 #include "playerbot/GruulStrategy.h"
 #include "playerbot/EncounterMovementLock.h"
 #include "playerbot/EncounterGroupRuntime.h"
+#include "playerbot/EncounterPullCountdown.h"
 #include "playerbot/encounters/magtheridon/magtheridon.h"
 #include "playerbot/encounters/chess/chess.h"
 #include "playerbot/encounters/maulgar/maulgar.h"
@@ -37,6 +38,7 @@
 #include "playerbot/GearScoreLite.h"
 #include <stdarg.h>
 #include <iomanip>
+#include <limits>
 
 #include "playerbot/AiFactory.h"
 #include "playerbot/CombatMovementState.h"
@@ -503,13 +505,65 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         if (bot->IsBeingTeleported() || !bot->IsInWorld())
             return;
 
-        // Ready replies belong to the group protocol, even while encounter
-        // positioning owns every AI update.
-        if (pendingReadyCheckRequester.load(std::memory_order_relaxed))
+        // The native request and finish packets are consumed on the bot's map thread.
+        uint64 const readyEvent = pendingReadyCheckRequester.exchange(0, std::memory_order_relaxed);
+        Group* const group = bot->GetGroup();
+        uint32 const now = WorldTimer::getMSTime();
+        if (IsRaidReadyHolding() && (!group || group->GetId() != raidReadyGroup
+            || bot->GetMapId() != raidReadyMap || bot->GetInstanceId() != raidReadyInstance))
         {
-            ObjectGuid requester(pendingReadyCheckRequester.exchange(0, std::memory_order_relaxed));
-            ReadyCheckAction(this).ReplyToRequest(requester);
+            raidReadyRequester.Clear();
+            raidReadyGroup = 0;
         }
+        if (readyEvent == (std::numeric_limits<uint64>::max)())
+        {
+            if (IsRaidReadyPreparing()) raidReadyGroup = 0;
+            raidReadyRequester.Clear();
+        }
+        else if (readyEvent)
+        {
+            ObjectGuid const requester(readyEvent);
+            if (group && group->IsRaidGroup() && bot->GetMap()->IsRaid()
+                && bot->GetMap()->GetMaxPlayers() == 25 && !IsRealPlayer()
+                && requester != bot->GetObjectGuid() && group->IsMember(requester))
+            {
+                raidReadyGroup = group->GetId();
+                raidReadyMap = bot->GetMapId();
+                raidReadyInstance = bot->GetInstanceId();
+                raidReadyRequester = requester;
+                raidReadyRetry = now;
+                ResetAIInternalUpdateDelay();
+            }
+            else
+                ReadyCheckAction(this).ReplyToRequest(requester);
+        }
+        if (IsRaidReadyPreparing() && int32(now - raidReadyRetry) >= 0)
+        {
+            raidReadyRetry = now + 500;
+            Player* const requester = bot->GetMap()->GetPlayer(raidReadyRequester);
+            if (!requester || requester->GetGroup() != group || !requester->IsInMap(bot))
+            {
+                ReadyCheckAction(this).ReplyToRaidPreparation(nullptr, false);
+                raidReadyRequester.Clear();
+                raidReadyGroup = 0;
+            }
+            else
+            {
+                bool const combat = dpsfsm::PartyInCombat(bot, false);
+                bool const ready = !combat && dpsfsm::RaidReadyResources(this)
+                    && encountergroup::ReadyForCheck(bot) && dpsfsm::RaidReadyResources(this);
+                if (ready || combat)
+                {
+                    if (!ReadyCheckAction(this).ReplyToRaidPreparation(requester, ready))
+                        raidReadyGroup = 0;
+                    else if (!bot->IsStandState())
+                        bot->SetStandState(UNIT_STAND_STATE_STAND);
+                    raidReadyRequester.Clear();
+                }
+            }
+        }
+        if (IsRaidReadyHolding() && !IsRaidReadyPreparing() && dpsfsm::PartyInCombat(bot, false))
+            raidReadyGroup = 0;
     }
 
     UpdateGroupInvitation(elapsed);
@@ -552,7 +606,11 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     // The map event owns the shared countdown; independent engine delays must
     // not add several seconds between the assigned ranged openers.
     if (!bot->IsBeingTeleported() && !bot->HasCharmer() && ai::maulgaropening::OwnsAI(this))
+    {
+        if (encounterpull::WaitingForResources(bot))
+            dpsfsm::TickNonCombatRecovery(this);
         return;
+    }
 
     // Personal bot lockouts must not prevent a later run with another party.
     // Unbind only this character, never reset/delete the shared dungeon state.
@@ -2701,12 +2759,12 @@ bool PlayerbotAI::PrepareDecision(uint32 elapsed, bool minimal)
         return false;
     }
 
-    if (partysupply::TickRitual(this))
+    if (!IsRaidReadyHolding() && partysupply::TickRitual(this))
     {
         SetAIInternalUpdateDelay(200);
         return false;
     }
-    if (dpsfsm::TickNonCombatRecovery(this))
+    if (!IsRaidReadyHolding() && dpsfsm::TickNonCombatRecovery(this))
     {
         // [2026-12-09 站长口径] 喝水/进食时掉队超过 30 码：先跟上团长/坦克，再继续恢复。
         UpdatePartyCatchUp();
@@ -2717,6 +2775,15 @@ bool PlayerbotAI::PrepareDecision(uint32 elapsed, bool minimal)
     // [2026-12-09 站长口径] 平时掉队 >30 码就跟团长；手动拉怪则跟坦克。
     UpdatePartyCatchUp();
     CheckInstanceFollow();
+    if (IsRaidReadyHolding())
+    {
+        PullStrategy* const pull = PullStrategy::Get(this);
+        if (IsRaidReadyPreparing() || !pull || (!pull->IsPullPendingToStart() && !pull->HasPullStarted()))
+        {
+            SetAIInternalUpdateDelay(250);
+            return false;
+        }
+    }
 
     // Resolve the requester on this map thread; never retain a Player pointer
     // from chat. A tank taking hits must not leave bear form for this request.
@@ -2874,6 +2941,12 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
         return;
     }
     BeginFrame(ai);
+    // Ready-check recovery runs before out-of-combat encounter staging can own the tick.
+    if (ai->IsRaidReadyHolding() && TickNonCombatRecovery(ai))
+    {
+        ai->SetAIInternalUpdateDelay(500);
+        return;
+    }
     if (TickGauntletTravel(ai))
     {
         ai->ResetAIInternalUpdateDelay();
@@ -3071,7 +3144,7 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
         if (ai->PrepareDecision(elapsed, minimal))
         {
             if (!ai::kargath::Active(bot)) bossarena::Tick(ai);
-            if (!minimal && ai->AllowActivity() && ai->TryAutoAttack())
+            if (!minimal && !ai->IsRaidReadyHolding() && ai->AllowActivity() && ai->TryAutoAttack())
                 return;
             UpdateKargathTankPosition(ai);
             Creature* akilzon = ai::akilzon::ActiveBoss(bot);
@@ -3757,6 +3830,9 @@ void PlayerbotAI::HandleBotOutgoingPacket(const WorldPacket& packet)
     case MSG_RAID_READY_CHECK:
         if (packet.size() == sizeof(uint64))
             pendingReadyCheckRequester.store(packet.read<uint64>(0), std::memory_order_relaxed);
+        return;
+    case MSG_RAID_READY_CHECK_FINISHED:
+        pendingReadyCheckRequester.store((std::numeric_limits<uint64>::max)(), std::memory_order_relaxed);
         return;
 	case SMSG_SPELL_FAILURE:
 	{

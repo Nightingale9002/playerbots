@@ -508,6 +508,8 @@ public:
     void UnstickForFollow();
     // 队伍里是否有人正在执行"手动拉怪"（已接受、且不是 pullback）。
     bool GroupPullInProgress();
+    bool IsRaidReadyPreparing() const { return !raidReadyRequester.IsEmpty(); }
+    bool IsRaidReadyHolding() const { return raidReadyGroup != 0; }
     void QueueChatResponse(uint32 msgType, ObjectGuid guid1, ObjectGuid guid2, std::string message, std::string chanName, std::string name, bool noDelay = false);
 	void HandleBotOutgoingPacket(const WorldPacket& packet);
     void HandleMasterIncomingPacket(const WorldPacket& packet);
@@ -894,6 +896,9 @@ protected:
     PacketHandlingHelper masterIncomingPacketHandlers;
     PacketHandlingHelper masterOutgoingPacketHandlers;
     std::atomic<uint64> pendingReadyCheckRequester{0};
+    ObjectGuid raidReadyRequester;
+    uint32 raidReadyGroup = 0, raidReadyMap = 0, raidReadyInstance = 0;
+    uint32 raidReadyRetry = 0;
     CompositeChatFilter chatFilter;
     PlayerbotSecurity security;
     std::map<std::string, time_t> whispers;

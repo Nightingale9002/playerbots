@@ -9,9 +9,11 @@ namespace ai
         ReadyCheckAction(PlayerbotAI* ai, std::string name = "ready check") : Action(ai, name) {}
         virtual bool Execute(Event& event) override;
         bool ReplyToRequest(ObjectGuid requester);
+        bool ReplyToRaidPreparation(Player* requester, bool ready);
 
     protected:
         bool ReadyCheck(Player* requester);
+        bool SendReply(bool ready);
     };
 
     class FinishReadyCheckAction : public ReadyCheckAction
