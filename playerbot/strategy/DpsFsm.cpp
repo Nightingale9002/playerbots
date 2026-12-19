@@ -2923,7 +2923,8 @@ namespace
         if (jumpTarget)
             radius = SpellTargetMgr::GetJumpRadius(spell->Id);
         bot->ApplySpellMod(spell->Id, SPELLMOD_RADIUS, radius, false);
-        bool const needsBlizzardSlow = checkPack && bot->getClass() == CLASS_MAGE && spell->Id == 10;
+        bool const needsBlizzardSlow = checkPack && bot->getClass() == CLASS_MAGE
+            && sSpellMgr.GetFirstSpellInChain(spell->Id) == 10;
         SpellEntry const* blizzardSlow = nullptr;
         if (needsBlizzardSlow)
         {
