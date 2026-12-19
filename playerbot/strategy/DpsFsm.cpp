@@ -15026,7 +15026,7 @@ namespace ai
     static bool HealOpeningCancel(PlayerbotAI* ai, BotMem* m, Player* bot, uint32 now)
     {
         HealPending& p = m->healPending;
-        if (!p.active || !p.opening)
+        if (!p.active || !p.opening || !PartyInCombat(bot, false))
             return false;
         Spell* cur = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
         if (!cur || !cur->m_spellInfo || cur->m_spellInfo->Id != p.spellId)
@@ -16665,6 +16665,7 @@ namespace ai
     static bool HealCancelRedundantCast(PlayerbotAI* ai, BotMem* m, Snapshot& s,
         HealCfg const* cfg, std::vector<HealTgt> const& patients)
     {
+        if (!PartyInCombat(s.bot, false)) return false;
         HealPending& p = m->healPending;
         Spell* cur = s.bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
         if (!cur || !cur->m_spellInfo || !PlayerbotAI::IsHealSpell(cur->m_spellInfo)
@@ -21128,6 +21129,8 @@ namespace ai
         PlayerbotAI* ai = bot ? bot->GetPlayerbotAI() : nullptr;
         if (!ai)
             return false;
+        if (encounterpull::WaitingForResources(bot))
+            return false;
         if (ai::PullStrategy* pull = ai::PullStrategy::Get(ai))
             if (pull->IsPullPendingToStart() || pull->HasPullStarted())
                 return true;
@@ -21862,6 +21865,8 @@ namespace ai
             if(!maulgaropening::Current(bot) && bot->IsAlive() && target->IsAlive()
                 && target->IsInWorld() && target->IsInMap(bot) && !PartyInCombat(bot,false)
                 && PrepareForPull(ai,target,m->prepStage))maulgaropening::Start(bot);
+            if(encounterpull::WaitingForResources(bot))
+                return TraceAdmissionDecision(ai,target,"execute-raid-resources",false,1);
             return TraceAdmissionDecision(ai,target,"execute-maulgar-timed-opening",false);
         }
         if (!bot->IsAlive() || !target->IsAlive() || !target->IsInWorld() || !target->IsInMap(bot))
@@ -21871,7 +21876,8 @@ namespace ai
             if (!hydross::ReadyForPull(bot, target) || !magtheridon::ReadyToPull(bot, target))
                 return TraceAdmissionDecision(ai, target, "execute-encounter-prep", false, managed);
             if (!encounterpull::CanOpen(bot, target))
-                return TraceAdmissionDecision(ai, target, "execute-raid-countdown", false, managed);
+                return TraceAdmissionDecision(ai, target, encounterpull::WaitingForResources(bot)
+                    ? "execute-raid-resources" : "execute-raid-countdown", false, managed);
             return TraceAdmissionDecision(ai, target, reason, true, managed);
         };
         if (!PullAdmissionGate(bot, m))

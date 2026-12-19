@@ -97,6 +97,9 @@ bool AoeHealTrigger::IsActive()
 
 bool HealTargetFullHealthTrigger::IsActive()
 {
+    if (!dpsfsm::PartyInCombat(bot, false))
+        return false;
+
     // [2026-11-08] FSM 的开场预读**必须**在满血时起手并读满（它算的就是"落地时坦克
     //   正好开始承伤"）。旧触发器见到满血就返回 true ⇒ interrupt current spell 会在
     //   第一个 tick 把预读掐掉。这里只放行这一种有意的预读；普通治疗/急救的满血

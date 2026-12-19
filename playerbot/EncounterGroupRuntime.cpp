@@ -923,6 +923,7 @@ namespace encounterpull
             uint32 end = 0, announced = 10;
             uint32 map = 0, instance = 0;
             ObjectGuid target, owner;
+            bool waitingForResources = false;
         };
         std::mutex countdownMutex;
         std::map<uint32,Countdown> countdowns; // groupId
@@ -932,18 +933,41 @@ namespace encounterpull
             auto it=countdowns.find(scope->GetGroup()->GetId());
             return it==countdowns.end()?nullptr:&it->second;
         }
+
+        bool FullResources(Player* scope)
+        {
+            for (GroupReference* ref = scope->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* member = ref->getSource();
+                if (!member || !member->IsInWorld() || !member->IsInMap(scope) || member->IsGameMaster())
+                    continue;
+                if (!member->IsAlive() || member->GetHealth() < member->GetMaxHealth()
+                    || member->GetPower(POWER_MANA) < member->GetMaxPower(POWER_MANA))
+                    return false;
+            }
+            return true;
+        }
     }
-    void Begin(Player* scope,uint32 durationMs)
+    bool Begin(Player* scope,uint32 durationMs)
     {
-        if(!scope || !scope->GetGroup())return;
+        if(!scope || !scope->GetGroup())return false;
         {
             std::lock_guard<std::mutex> lock(countdownMutex);
             auto& clock=countdowns[scope->GetGroup()->GetId()];
             clock = {};
+            clock.map = scope->GetMapId();
+            clock.instance = scope->GetInstanceId();
+            clock.owner = scope->GetObjectGuid();
+            if (!FullResources(scope))
+            {
+                clock.waitingForResources = true;
+                return false;
+            }
             clock.end = WorldTimer::getMSTime() + durationMs;
             clock.announced = (durationMs + 999) / 1000;
         }
         ai::encountergroup::AnnounceCountdown(scope,(durationMs+999)/1000);
+        return true;
     }
     namespace
     {
@@ -976,13 +1000,20 @@ namespace encounterpull
         {
             std::lock_guard<std::mutex> lock(countdownMutex);
             auto& clock = countdowns[scope->GetGroup()->GetId()];
-            if (!Matches(clock, scope, target))
+            if (!Matches(clock, scope, target) || clock.waitingForResources)
             {
                 // Only one opening can run per raid. The owner may retarget it.
                 if (clock.target && clock.map == scope->GetMapId()
                     && clock.instance == scope->GetInstanceId() && clock.owner != scope->GetObjectGuid()
-                    && int32(clock.end - now) > 0)
+                    && !clock.waitingForResources && int32(clock.end - now) > 0)
                     return false;
+                if (!FullResources(scope))
+                {
+                    if (!Matches(clock, scope, target))
+                        clock = {0, 0, scope->GetMapId(), scope->GetInstanceId(),
+                            target->GetObjectGuid(), scope->GetObjectGuid(), true};
+                    return false;
+                }
                 clock = {now + OpeningDurationMs, OpeningDurationMs / 1000, scope->GetMapId(),
                     scope->GetInstanceId(), target->GetObjectGuid(), scope->GetObjectGuid()};
                 started = true;
@@ -994,6 +1025,17 @@ namespace encounterpull
         return !held;
     }
 
+    bool WaitingForResources(Player* scope)
+    {
+        if (!scope || !scope->GetGroup() || !scope->GetMap() || !scope->GetMap()->IsRaid()
+            || scope->GetMap()->GetMaxPlayers() != 25)
+            return false;
+        std::lock_guard<std::mutex> lock(countdownMutex);
+        auto const clock = Find(scope);
+        return clock && clock->waitingForResources && clock->map == scope->GetMapId()
+            && clock->instance == scope->GetInstanceId();
+    }
+
     bool HoldsOpening(Player* scope, Unit* target)
     {
         if (!scope || !target || !scope->GetGroup() || partypos::EngagedByParty(scope, target)) return false;
@@ -1001,7 +1043,7 @@ namespace encounterpull
         {
             std::lock_guard<std::mutex> lock(countdownMutex);
             auto const clock = Find(scope);
-            if (!clock || !Matches(*clock, scope, target)) return false;
+            if (!clock || clock->waitingForResources || !Matches(*clock, scope, target)) return false;
             held = int32(clock->end - WorldTimer::getMSTime()) > 0;
         }
         Tick(scope);

@@ -9,10 +9,12 @@ class Unit;
 // 终点语义由使用者决定（莫加尔把它对齐到第一个技能进战时刻）。
 namespace encounterpull
 {
-    void Begin(Player* scope, std::uint32_t durationMs = 10000);
+    // Returns false while the raid is still restoring health or mana.
+    bool Begin(Player* scope, std::uint32_t durationMs = 10000);
     void Cancel(Player* scope);
     bool CanOpen(Player* scope, Unit* target);
     bool HoldsOpening(Player* scope, Unit* target);
+    bool WaitingForResources(Player* scope);
     void CancelOpening(Player* scope);
     bool Active(Player* scope);
     std::uint32_t EndsAt(Player* scope);

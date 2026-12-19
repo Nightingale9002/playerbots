@@ -922,11 +922,11 @@ void Pulse(Unit& owner, std::uint64_t token) {
                 if(SpellAuraHolder* aura=hunter->GetSpellAuraHolder(34477);
                     aura && hunter->getHostileRefManager().GetThreatRedirectionTarget()==tank)
                 {
-                    if(!state->mdExpires.count(md.first))
-                    {
-                        state->mdExpires[md.first]=now+uint32(std::max(0,aura->GetAuraDuration()));
-                        state->mdCharges[md.first]=aura->GetAuraCharges();
-                    }
+                    // A resource wait can outlast the useful part of the aura.
+                    if(aura->GetAuraDuration()<15000 && encounterpull::WaitingForResources(driver))
+                        ready=false;
+                    state->mdExpires[md.first]=now+uint32(std::max(0,aura->GetAuraDuration()));
+                    state->mdCharges[md.first]=aura->GetAuraCharges();
                     continue;
                 }
                 ready=false;
@@ -941,7 +941,12 @@ void Pulse(Unit& owner, std::uint64_t token) {
                 :state->steps.at(state->mage).moveMs+state->steps.at(state->mage).castMs;
             if (std::max(lead, mageLead) > 9750)
             {state->failed=true;Finish(driver,*state,"opening-lead-exceeds-countdown");return;}
-            encounterpull::Begin(driver);
+            if(!encounterpull::Begin(driver))
+            {
+                state->started=now;
+                Schedule(driver,token);
+                return;
+            }
             state->countdownUntil=encounterpull::EndsAt(driver);
             state->mageCombatAt=state->countdownUntil;
             for(auto const& md:state->mdExpires)

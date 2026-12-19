@@ -621,6 +621,8 @@ void PullStrategy::ReportPreparationWait(Unit* target, char const* reason, std::
         text = "自身或目标已失效，无法起手";
     else if (key == "execute-prep-pending")
         text = "队伍尚未完成开怪准备";
+    else if (key == "execute-raid-resources")
+        text = "等待团员补满生命值和法力值后开始倒数";
     else return;
     std::string const who = member == "offline" ? "离线队员" : member;
     ReportStatus((who.empty() ? "暂未起手：" : "暂未起手，等待 " + who + "：") + text + "。");
