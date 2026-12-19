@@ -2,8 +2,11 @@
 
 #include "playerbot/BotMovement.h"
 #include "playerbot/BotSpecialization.h"
+#include "playerbot/TankPullOrders.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/strategy/actions/AttackAction.h"
+#include "playerbot/strategy/actions/PullActions.h"
+#include "playerbot/strategy/generic/PullStrategy.h"
 #include "AI/ScriptDevAI/include/sc_instance.h"
 #include "Spells/SpellAuras.h"
 #include "Spells/SpellMgr.h"
@@ -503,6 +506,17 @@ namespace ai::hydross
             if (!attacking) Engage(ai, boss);
             // Run the tank rotation on this update to establish threat.
             return false;
+        }
+        // Hydross can engage through proximity before the queued opener is emitted.
+        // Complete that opener before the encounter claims movement for the tank seat.
+        if (PullStrategy* pull = PullStrategy::Get(ai);
+            pull && pull->IsPullPendingToStart() && pull->GetTarget() == boss && !pull->IsPlayerPullback())
+        {
+            pull->OnPullStarted();
+            tankorders::MarkPullOrigin(bot);
+            Event event("hydross engaged");
+            PullEndAction finish(ai);
+            finish.Execute(event);
         }
         if (preparing)
         {

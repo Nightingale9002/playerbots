@@ -1409,34 +1409,29 @@ void PlayerbotAI::UpdateFaceTarget(uint32 elapsed, bool minimal)
                     anchor = nullptr;
                 if(anchor)
                 {
-                    // Do not update the facing while pulling
-                    Unit* pullTarget = bot->GetPlayerbotAI()->GetUnit(AI_VALUE(ObjectGuid, "pull target"));
-                    if (pullTarget == nullptr)
+                    bool const facing = victimUsable || anchor != target
+                        ? sServerFacade.IsInFront(bot, anchor, sPlayerbotAIConfig.sightDistance, CAST_ANGLE_IN_FRONT)
+                        : AI_VALUE2(bool, "facing", "current target");
+                    if (!facing && !dpsfsm::KeepTankFacing(bot, anchor))
                     {
-                        bool const facing = victimUsable || anchor != target
-                            ? sServerFacade.IsInFront(bot, anchor, sPlayerbotAIConfig.sightDistance, CAST_ANGLE_IN_FRONT)
-                            : AI_VALUE2(bool, "facing", "current target");
-                        if (!facing && !dpsfsm::KeepTankFacing(bot, anchor))
+                        if (!sServerFacade.UnitIsDead(bot) &&
+                            !sServerFacade.IsFrozen(bot) &&
+                            !sServerFacade.IsCharmed(bot) &&
+                            !bot->IsPolymorphed() &&
+                            !bot->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_GHOST) &&
+                            !bot->IsBeingTeleported() &&
+                            !bot->HasAuraType(SPELL_AURA_MOD_CONFUSE) &&
+                            !bot->HasAuraType(SPELL_AURA_MOD_STUN) &&
+                            !bot->IsTaxiFlying() &&
+                            !bot->hasUnitState(UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL))
                         {
-                            if (!sServerFacade.UnitIsDead(bot) &&
-                                !sServerFacade.IsFrozen(bot) &&
-                                !sServerFacade.IsCharmed(bot) &&
-                                !bot->IsPolymorphed() &&
-                                !bot->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_GHOST) &&
-                                !bot->IsBeingTeleported() &&
-                                !bot->HasAuraType(SPELL_AURA_MOD_CONFUSE) &&
-                                !bot->HasAuraType(SPELL_AURA_MOD_STUN) &&
-                                !bot->IsTaxiFlying() &&
-                                !bot->hasUnitState(UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL))
-                            {
-                                sServerFacade.SetFacingTo(bot, anchor);
-                                bot->SetInFront(anchor);
-                                WorldPacket data(MSG_MOVE_SET_FACING);
-                                data << bot->GetPackGUID();
-                                data << bot->m_movementInfo;
-                                bot->GetMover()->SendMessageToSetExcept(data, bot);
-                                NoteTankFacing(bot, victimUsable, victim, target);
-                            }
+                            sServerFacade.SetFacingTo(bot, anchor);
+                            bot->SetInFront(anchor);
+                            WorldPacket data(MSG_MOVE_SET_FACING);
+                            data << bot->GetPackGUID();
+                            data << bot->m_movementInfo;
+                            bot->GetMover()->SendMessageToSetExcept(data, bot);
+                            NoteTankFacing(bot, victimUsable, victim, target);
                         }
                     }
                 }

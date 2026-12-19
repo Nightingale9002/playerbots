@@ -779,6 +779,7 @@ namespace ai::encountergroup
     bool HasAssignedOwner(Player* bot,Unit* target)
     {
         if(magtheridon::AssignedTank(bot,target))return true;
+        if(hydross::AssignedBossTank(bot,target))return true;
         if(nightbane::Handles(bot,target))return true;
         std::lock_guard<std::mutex> lock(mutex);Runtime const* state=Current(bot);
         if(target && GruulReady(bot,target))return true;
@@ -789,6 +790,7 @@ namespace ai::encountergroup
     Player* Owner(Player* bot,Unit* target)
     {
         if(Player* assigned=magtheridon::AssignedTank(bot,target))return assigned;
+        if(Player* assigned=hydross::AssignedBossTank(bot,target))return assigned;
         if(nightbane::Handles(bot,target))return nightbane::Owner(bot,target);
         std::lock_guard<std::mutex> lock(mutex);Runtime const* state=Current(bot);
         if(target)if(ReadyState const* ready=GruulReady(bot,target))
@@ -805,6 +807,7 @@ namespace ai::encountergroup
     bool IsOwner(Player* bot,Unit* target)
     {
         if(Player* assigned=magtheridon::AssignedTank(bot,target))return assigned==bot;
+        if(Player* assigned=hydross::AssignedBossTank(bot,target))return assigned==bot;
         if(nightbane::Handles(bot,target))return nightbane::Owner(bot,target)==bot;
         std::lock_guard<std::mutex> lock(mutex);Runtime const* state=Current(bot);
         if(target)if(ReadyState const* ready=GruulReady(bot,target))
