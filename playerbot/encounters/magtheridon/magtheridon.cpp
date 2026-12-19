@@ -127,7 +127,7 @@ namespace ai::magtheridon
             std::array<bool, 3> tankHasAdds{};
             int focusAdd = -1;
             int focusGroup = -1;
-            uint32 cubeStopRound = std::numeric_limits<uint32>::max();
+            bool stopCubeChannels = false;
             botmove::HazardEscapeBudget budget;
         };
 
@@ -775,6 +775,9 @@ namespace ai::magtheridon
             {
                 raid.novaAt = now;
                 raid.novaMapTime = scope->GetMap()->GetCurrentMSTime();
+                // The rotation advances when the cage interrupts Nova, while the
+                // cube channels can continue until the cage is released.
+                raid.stopCubeChannels = false;
             }
             if (raid.nova && !nova) ++raid.round;
             raid.nova = nova;
@@ -1401,7 +1404,7 @@ namespace ai::magtheridon
                 }
             if (cubeIndex < 0) cubeIndex = duty.cube;
             if (cubeIndex < 0 || !raid.window) return CubeAction::None;
-            if (raid.cubeStopRound == raid.round) return CubeAction::None;
+            if (raid.nova && raid.stopCubeChannels) return CubeAction::None;
             Player* bot = ai->GetBot();
             if (!AvailableCubeUser(bot, raid, duty.guid)) return CubeAction::None;
             Cube& cube = raid.cubes[unsigned(cubeIndex)];
@@ -2285,15 +2288,15 @@ namespace ai::magtheridon
         }
         if (bot->HasAura(Grasp))
         {
-            bool const stop = raid->cubeStopRound == raid->round
+            bool const stop = raid->stopCubeChannels
                 || bot->GetHealthPercent() <= CubeStopHealth;
             if (stop)
             {
-                if (raid->cubeStopRound != raid->round)
+                if (!raid->stopCubeChannels)
                 {
-                    raid->cubeStopRound = raid->round;
-                    sLog.outError("[MAG-CUBE-STOP] bot=%s round=%u hp=%.0f",
-                        bot->GetName(), raid->round, bot->GetHealthPercent());
+                    raid->stopCubeChannels = true;
+                    sLog.outError("[MAG-CUBE-STOP] bot=%s rotation=%u novaAt=%u hp=%.0f",
+                        bot->GetName(), raid->round, raid->novaAt, bot->GetHealthPercent());
                 }
                 bot->InterruptNonMeleeSpells(false);
             }
