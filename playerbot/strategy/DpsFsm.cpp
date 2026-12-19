@@ -1,4 +1,5 @@
 #include "playerbot/GruulStrategy.h"
+#include "playerbot/EncounterPullCountdown.h"
 #include "playerbot/HealingPlan.h"
 #include "playerbot/BossOpening.h"
 #include <cctype>
@@ -14525,6 +14526,7 @@ namespace ai
         bool tank = false;      // 是不是"分配的主坦"
         bool priorityTank = false;
         float priorityHealGoal = 0.0f;
+        bool maintainBossTank = false;
         float emergencyHp = 35.0f;
         bool rescuePriority = false;
     };
@@ -15082,6 +15084,16 @@ namespace ai
             : bot->IsWithinDistInMap(patient, range);
     }
 
+    static bool HealHasActiveBoss(PlayerbotAI* ai)
+    {
+        auto const& attackers = ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>("attackers")->Get();
+        return std::any_of(attackers.begin(), attackers.end(), [&](ObjectGuid guid)
+        {
+            Creature* enemy = ai->GetCreature(guid);
+            return enemy && enemy->IsInCombat() && ai::bosshealing::IsBoss(enemy);
+        });
+    }
+
     // 采集"病人"：场景分配的（假人实测）优先；没有分配就扫队伍成员（副本里的正常路径）。
     //   去重 + 只要活着的、在同一个地图上、够得着的。
     static void HealCollectTargets(PlayerbotAI* ai, BotMem* m, Snapshot& s, std::vector<HealTgt>& out,
@@ -15094,6 +15106,8 @@ namespace ai
         Player* const strategyTank=s.healing.tank;
         Player* const fullHealthPatient=s.healing.focus;
         HealDuty const duty = HealDutyFor(bot, m, s.healing);
+        bool const maintainBossTank = !s.healing.active && duty.role == 1 && duty.tank
+            && PartyInCombat(bot, false) && HealHasActiveBoss(ai);
         uint32 const dutyTank = duty.tank ? duty.tank->GetGUIDLow() : 0;
         auto const priorityHealRules = ai::bosshealpriority::Rules();
         if (sPlayerbotAIConfig.simMode && (m->healDutyRole != duty.role || m->healDutyTank != dutyTank))
@@ -15242,6 +15256,8 @@ namespace ai
                 h.priorityHealGoal = std::max(h.priorityHealGoal, s.healing.healthGoal);
             if (fullHealthPatient==u) h.priorityHealGoal=100.0f;
             if (duty.tank == u && maulgarmovement::PrioritizeFullHealth(bot, u)) h.priorityHealGoal = 100.0f;
+            h.maintainBossTank = maintainBossTank && u == duty.tank;
+            if (h.maintainBossTank) h.priorityHealGoal = 100.0f;
             {
                 Player* mp = u->IsPlayer() ? static_cast<Player*>(u) : nullptr;
                 h.tank = mp && (encountergroup::IsAssignedTank(bot, u)
@@ -15473,15 +15489,7 @@ namespace ai
     //   `targetPct` = 这个目标的治疗阈值（主坦比团队更保守）；`hpGoalPct` = 治到多少算够。
     static bool HealWithoutHealthThreshold(PlayerbotAI* ai, Player* bot)
     {
-        if (!PartyInCombat(bot, false))
-            return false;
-
-        auto const& attackers = ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>("attackers")->Get();
-        return std::none_of(attackers.begin(), attackers.end(), [&](ObjectGuid guid)
-        {
-            Creature* enemy = ai->GetCreature(guid);
-            return enemy && enemy->IsInCombat() && ai::bosshealing::IsBoss(enemy);
-        });
+        return PartyInCombat(bot, false) && !HealHasActiveBoss(ai);
     }
 
     static bool HealOneTarget(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealCfg const* cfg,
@@ -16283,7 +16291,7 @@ namespace ai
             // 非指派坦克只在"血量进救援线或正在被怪盯"时才算需要治疗（与原过滤同口径）。
             if (!duty.tank || h.u != duty.tank)
                 if (h.hpPct >= 50.0f && h.u->getAttackers().empty()) continue;
-            if (h.hpPct < targetPct || h.hpPct < h.emergencyHp) return true;
+            if (h.hpPct < (h.maintainBossTank ? 100.0 : targetPct) || h.hpPct < h.emergencyHp) return true;
         }
         return false;
     }
@@ -16321,7 +16329,7 @@ namespace ai
                 h.emergencyHp = 50.0f;
                 h.rescuePriority = h.hpPct < h.emergencyHp;
             }
-            h.priorityTank = h.tank && h.hpPct < targetPct
+            h.priorityTank = h.tank && h.hpPct < (h.maintainBossTank ? 100.0 : targetPct)
                 && (!s.healing.raidHealing || (raidWithTankDuty && h.u == duty.tank));
         }
         unsigned highest = 0;
@@ -16629,7 +16637,10 @@ namespace ai
         if (Unit* patient = cur->m_targets.getUnitTarget(); patient
             && encountergroup::FullHealthPatient(s.bot) == patient
             && patient->GetHealth() < patient->GetMaxHealth()) return false;
-        (void)patients;
+        Unit* const target = cur->m_targets.getUnitTarget();
+        if (std::any_of(patients.begin(), patients.end(), [target](HealTgt const& patient)
+            { return patient.u == target && patient.maintainBossTank && patient.hp < patient.maxHp; }))
+            return false;
         auto const estimate = ai::healcast::Estimate(s.bot, cur);
         ai::dpsfsm::policy::DirectHealCancelInput in;
         // A group heal is one decision only after summing all native recipients.
@@ -17025,16 +17036,24 @@ namespace ai
         if (cfg->hotModel)
             HealLogHot(ai, m, s, cfg, list, now);
         if (s.casting && HealRescueOther(ai, m, s, cfg, list)) return TickResult::Acted;
-        if (!s.casting && strategy.maintainTankHot && duty.tank)
+        if (!s.casting && duty.tank)
             for (HealTgt const& patient : list)
             {
                 if (patient.u != duty.tank || patient.hpPct < patient.emergencyHp) continue;
-                if (cfg->tankHot && (AuraStacks(ai, s.bot, m, cfg->tankHot, patient.u) < std::max(1, cfg->tankHotStack)
-                    || TargetAuraRemain(ai, s.bot, m, cfg->tankHot, patient.u) < 2500)
+                if (!strategy.maintainTankHot && !patient.maintainBossTank) continue;
+                bool const tankHotDue = cfg->tankHot && (patient.maintainBossTank && cfg == &kHealShamanResto
+                    ? HealEarthShieldLeft(patient.u) <= 0
+                    : AuraStacks(ai, s.bot, m, cfg->tankHot, patient.u) < std::max(1, cfg->tankHotStack)
+                        || TargetAuraRemain(ai, s.bot, m, cfg->tankHot, patient.u) < 2500);
+                if (tankHotDue
                     && HealCastNamed(ai, m, s, cfg->tankHot, patient, State::Tank))
                     return TickResult::Acted;
                 if (cfg->renew && TargetAuraRemain(ai, s.bot, m, cfg->renew, patient.u) < 1500
                     && HealCastNamed(ai, m, s, cfg->renew, patient, State::Tank))
+                    return TickResult::Acted;
+                if (patient.maintainBossTank && cfg->hotFill
+                    && TargetAuraRemain(ai, s.bot, m, cfg->hotFill, patient.u) < 1500
+                    && HealCastNamed(ai, m, s, cfg->hotFill, patient, State::Tank))
                     return TickResult::Acted;
             }
 
@@ -21686,17 +21705,25 @@ namespace ai
         Player* bot = ai ? ai->GetBot() : nullptr;
         if (!bot || !bot->IsAlive() || !bot->IsInWorld() || !bot->GetMap())
             return TraceAdmissionDecision(ai, target, "waiting-invalid-bot", false);
+        if (encounterpull::HoldsOpening(bot, target))
+            return TraceAdmissionDecision(ai, target, "waiting-raid-countdown", true);
         ai::PullStrategy* command = ai::PullStrategy::Get(ai);
         if (command && command->IsPullPendingToStart() && command->GetTarget() == target
             && (command->IsPlayerPushTarget(target) || command->UsesMeleeFallback(target)))
-            return TraceAdmissionDecision(ai, target, "waiting-manual-push", false);
+            return TraceAdmissionDecision(ai, target, "waiting-manual-push", !CanExecutePreparedPull(ai, target));
+        auto openingHeld = [&]()
+        {
+            return target && (!hydross::ReadyForPull(bot, target) || !magtheridon::ReadyToPull(bot, target)
+                || !encounterpull::CanOpen(bot, target));
+        };
         BotMem* m = Mem(bot->GetGUIDLow());
         uint32 const now = WorldTimer::getMSTime();
         if (!FsmAdmissionEligible(bot, m))
-            return TraceAdmissionDecision(ai, target, "waiting-unmanaged", false, -1, -1, -1, 0);
-        // An existing fight takes precedence over admission for a fresh opening.
+            return TraceAdmissionDecision(ai, target, "waiting-unmanaged", openingHeld(), -1, -1, -1, 0);
+        // An existing fight takes precedence over preparation. An unengaged
+        // raid boss still needs its own countdown if the party is fighting trash.
         if (PartyInCombat(bot))
-            return TraceAdmissionDecision(ai, target, "waiting-existing-party-combat", false, -1, 1, -1, 1);
+            return TraceAdmissionDecision(ai, target, "waiting-existing-party-combat", openingHeld(), -1, 1, -1, 1);
         Player* driver = bot->GetMap()->GetPlayer(m->prepDriver);
         PlayerbotAI* driverAi = driver ? driver->GetPlayerbotAI() : nullptr;
         bool prepActive = CombatPrepActive(bot, m, now ? now : 1);
@@ -21722,7 +21749,7 @@ namespace ai
         if (!prepActive)
         {
             bool const gate = PullAdmissionGate(bot, m);
-            return TraceAdmissionDecision(ai, target, "waiting-no-active-prep", gate, int(gate), 0, 0, 1);
+            return TraceAdmissionDecision(ai, target, "waiting-no-active-prep", gate || openingHeld(), int(gate), 0, 0, 1);
         }
         if (!target || target->GetObjectGuid() != m->prepTarget)
             return TraceAdmissionDecision(ai, target, "waiting-target-mismatch", true, -1, 0, 1, 1);
@@ -21736,7 +21763,7 @@ namespace ai
         // A genuinely inapplicable pull path may still use the route's melee fallback.
         bool const reserve = !encountertactics::IgnoresThreat(target)
             && pull && (pull->IsPullPendingToStart() || pull->CanDoPullAction(target));
-        return TraceAdmissionDecision(ai, target, "waiting-prepared-pull-reservation", reserve, -1, 0, 1, 1);
+        return TraceAdmissionDecision(ai, target, "waiting-prepared-pull-reservation", reserve || openingHeld(), -1, 0, 1, 1);
     }
 
     bool CanRequestPreparedPull(PlayerbotAI* ai, Unit* target)
@@ -21796,10 +21823,18 @@ namespace ai
                 && PrepareForPull(ai,target,m->prepStage))maulgaropening::Start(bot);
             return TraceAdmissionDecision(ai,target,"execute-maulgar-timed-opening",false);
         }
-        if (!PullAdmissionGate(bot, m))
-            return TraceAdmissionDecision(ai, target, "execute-unmanaged", true, 0);
         if (!bot->IsAlive() || !target->IsAlive() || !target->IsInWorld() || !target->IsInMap(bot))
             return TraceAdmissionDecision(ai, target, "execute-invalid-local-target", false, 1);
+        auto admitOpening = [&](char const* reason, int managed)
+        {
+            if (!hydross::ReadyForPull(bot, target) || !magtheridon::ReadyToPull(bot, target))
+                return TraceAdmissionDecision(ai, target, "execute-encounter-prep", false, managed);
+            if (!encounterpull::CanOpen(bot, target))
+                return TraceAdmissionDecision(ai, target, "execute-raid-countdown", false, managed);
+            return TraceAdmissionDecision(ai, target, reason, true, managed);
+        };
+        if (!PullAdmissionGate(bot, m))
+            return admitOpening("execute-unmanaged", 0);
         bool const malacrassTarget = target->GetMapId() == malacrass::MapId && target->GetEntry() == malacrass::Boss;
         bool const malacrassReady = !malacrassTarget || malacrass::PreparationReady(bot);
         if (maulgarmovement::PreparationTarget(target) && !PartyInCombat(bot, false)
@@ -21812,12 +21847,12 @@ namespace ai
         }
         ai::PullStrategy* pull = ai::PullStrategy::Get(ai);
         if (malacrassReady && pull && pull->IsPullPendingToStart() && pull->GetTarget() == target && pull->IsPlayerRangedPullTarget(target))
-            return TraceAdmissionDecision(ai, target, "execute-player-ranged-pull", true, 1);
+            return admitOpening("execute-player-ranged-pull", 1);
         if (malacrassReady && pull && pull->IsPullPendingToStart() && pull->GetTarget() == target && pull->IsPlayerPushTarget(target))
-            return TraceAdmissionDecision(ai, target, "execute-manual-push", true, 1);
+            return admitOpening("execute-manual-push", 1);
         // Victim selection and engine state are not evidence of an existing fight.
         if (PartyInCombat(bot, false))
-            return TraceAdmissionDecision(ai, target, "execute-existing-party-combat", true, 1, 1);
+            return admitOpening("execute-existing-party-combat", 1);
         uint32 const now = WorldTimer::getMSTime();
         if (!CombatPrepActive(bot,m,now ? now : 1) && pull
             && (pull->IsBossOpening(target) || pull->HasPendingManualPull()))
@@ -21868,7 +21903,7 @@ namespace ai
         }
         if (malacrassReady && closeBoss && entryReady && plannedReady && m->bossPullAdmitted == target->GetObjectGuid()
             && m->bossPullAdmittedRequest == pull->GetPullStartTime())
-            return TraceAdmissionDecision(ai, target, "execute-close-prepared", true, 1, 0, 1);
+            return admitOpening("execute-close-prepared", 1);
         bool const ready = PrepareForPull(ai, target, m->prepStage) && entryReady && plannedReady && malacrassReady;
         if (!ready && !entryReady)
             pull->ReportStatus("暂未起手：正在等待队伍完成 Boss 区域进场。");
@@ -21879,7 +21914,8 @@ namespace ai
             m->bossPullAdmitted=target->GetObjectGuid();
             m->bossPullAdmittedRequest=pull->GetPullStartTime();
         }
-        return TraceAdmissionDecision(ai, target, ready ? "execute-prepared" : "execute-prep-pending", ready, 1, 0, 1);
+        if (ready) return admitOpening("execute-prepared", 1);
+        return TraceAdmissionDecision(ai, target, "execute-prep-pending", false, 1, 0, 1);
     }
 
     float HealingTargetRange(Player* bot)

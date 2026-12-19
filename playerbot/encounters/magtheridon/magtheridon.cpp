@@ -1,4 +1,5 @@
 #include "playerbot/encounters/magtheridon/magtheridon.h"
+#include "playerbot/EncounterPullCountdown.h"
 #include "playerbot/BotHazardEscape.h"
 #include "playerbot/BotMovement.h"
 #include "playerbot/EncounterPositioning.h"
@@ -1736,7 +1737,8 @@ namespace ai::magtheridon
             {
                 PullStrategy* pull = PullStrategy::Get(bot->GetPlayerbotAI());
                 if (index == 0 && duty.tank == 0 && pull && pull->IsManualPullTarget(target)
-                    && (pull->IsPullPendingToStart() || pull->HasPullStarted()) && OpeningReady(bot, raid)) return true;
+                    && (pull->IsPullPendingToStart() || pull->HasPullStarted()) && OpeningReady(bot, raid)
+                    && encounterpull::CanOpen(bot, target)) return true;
                 return deny(BlockNotStarted);
             }
             if (!Inside(bot, bot->GetMap()->GetGameObject(raid.door))) return deny(BlockInside);

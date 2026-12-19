@@ -4,6 +4,8 @@
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/encounters/magtheridon/magtheridon.h"
 #include "playerbot/EncounterPullCountdown.h"
+#include "playerbot/encounters/hydross/hydross.h"
+#include "playerbot/encounters/maulgar/maulgar.h"
 #include "playerbot/EncounterGroupPlan.h"
 #include "playerbot/EncounterReadyPlan.h"
 #include "playerbot/GruulStrategy.h"
@@ -442,6 +444,7 @@ namespace ai::encountergroup
             magtheridon::ReadyCheck(requester,ReadyRoster(requester));
             return;
         }
+        hydross::OnReadyCheck(requester);
         if(!UsesPrepullReadyPlan(requester)){refreshGear();return;}
         bool const ten=requester->GetMapId()!=565;
         (void)spread::Profiles();
@@ -605,6 +608,15 @@ namespace ai::encountergroup
     {
         if(!Eligible(member))return true;
         if(member->GetMapId()==magtheridon::MapId)return magtheridon::ReadyForCheck(member);
+        if(!playerbot::HydrossResistanceGearReady(member))
+        {
+            if(!playerbot::IsFixedGearUpdateTemporarilyBlocked(member))
+            {
+                std::string error;
+                playerbot::UpdateFixedBotGear(member,error);
+            }
+            if(!playerbot::HydrossResistanceGearReady(member))return false;
+        }
         // Combat discovery also creates state for raids without a pre-pull plan.
         if(!UsesPrepullReadyPlan(member))return true;
         {
@@ -904,7 +916,13 @@ namespace encounterpull
 {
     namespace
     {
-        struct Countdown { uint32 started=0,end=0,announced=10; };
+        constexpr uint32 OpeningDurationMs = 10000;
+        struct Countdown
+        {
+            uint32 end = 0, announced = 10;
+            uint32 map = 0, instance = 0;
+            ObjectGuid target, owner;
+        };
         std::mutex countdownMutex;
         std::map<uint32,Countdown> countdowns; // groupId
         Countdown* Find(Player* scope)
@@ -920,12 +938,82 @@ namespace encounterpull
         {
             std::lock_guard<std::mutex> lock(countdownMutex);
             auto& clock=countdowns[scope->GetGroup()->GetId()];
-            clock.started=WorldTimer::getMSTime();
-            clock.end=clock.started+durationMs;
-            clock.announced=(durationMs+999)/1000;
+            clock = {};
+            clock.end = WorldTimer::getMSTime() + durationMs;
+            clock.announced = (durationMs + 999) / 1000;
         }
         ai::encountergroup::AnnounceCountdown(scope,(durationMs+999)/1000);
     }
+    namespace
+    {
+        bool Matches(Countdown const& clock, Player* scope, Unit* target)
+        {
+            return clock.map == scope->GetMapId() && clock.instance == scope->GetInstanceId()
+                && clock.target == target->GetObjectGuid();
+        }
+    }
+
+    bool CanOpen(Player* scope, Unit* target)
+    {
+        if (!scope || !target || !scope->GetGroup() || !scope->GetGroup()->IsRaidGroup()
+            || !scope->IsInMap(target) || !scope->GetMap()->IsRaid()
+            || scope->GetMap()->GetMaxPlayers() != 25 || ai::maulgarmovement::PreparationTarget(target))
+            return true;
+        if (!partypos::IsBossLike(target) && !ai::magtheridon::IsChanneler(target))
+            return true;
+        if (partypos::EngagedByParty(scope, target))
+        {
+            std::lock_guard<std::mutex> lock(countdownMutex);
+            if (auto const clock = Find(scope); clock && Matches(*clock, scope, target))
+                countdowns.erase(scope->GetGroup()->GetId());
+            return true;
+        }
+
+        uint32 const now = WorldTimer::getMSTime();
+        bool started = false;
+        bool held;
+        {
+            std::lock_guard<std::mutex> lock(countdownMutex);
+            auto& clock = countdowns[scope->GetGroup()->GetId()];
+            if (!Matches(clock, scope, target))
+            {
+                // Only one opening can run per raid. The owner may retarget it.
+                if (clock.target && clock.map == scope->GetMapId()
+                    && clock.instance == scope->GetInstanceId() && clock.owner != scope->GetObjectGuid()
+                    && int32(clock.end - now) > 0)
+                    return false;
+                clock = {now + OpeningDurationMs, OpeningDurationMs / 1000, scope->GetMapId(),
+                    scope->GetInstanceId(), target->GetObjectGuid(), scope->GetObjectGuid()};
+                started = true;
+            }
+            held = int32(clock.end - now) > 0;
+        }
+        if (started) ai::encountergroup::AnnounceCountdown(scope, OpeningDurationMs / 1000);
+        else Tick(scope);
+        return !held;
+    }
+
+    bool HoldsOpening(Player* scope, Unit* target)
+    {
+        if (!scope || !target || !scope->GetGroup() || partypos::EngagedByParty(scope, target)) return false;
+        bool held;
+        {
+            std::lock_guard<std::mutex> lock(countdownMutex);
+            auto const clock = Find(scope);
+            if (!clock || !Matches(*clock, scope, target)) return false;
+            held = int32(clock->end - WorldTimer::getMSTime()) > 0;
+        }
+        Tick(scope);
+        return held;
+    }
+
+    void CancelOpening(Player* scope)
+    {
+        std::lock_guard<std::mutex> lock(countdownMutex);
+        if (auto const clock = Find(scope); clock && clock->owner == scope->GetObjectGuid())
+            countdowns.erase(scope->GetGroup()->GetId());
+    }
+
     void Cancel(Player* scope)
     {
         if(!scope || !scope->GetGroup())return;

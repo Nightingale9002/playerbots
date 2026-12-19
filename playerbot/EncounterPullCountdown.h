@@ -2,6 +2,7 @@
 #include <cstdint>
 
 class Player;
+class Unit;
 
 // 25 人团通用的开怪倒数：按队伍存一个共享时钟，任何遭遇都可复用，
 // 不再让每个 boss 各写一份 10 秒倒计时与播报。
@@ -10,6 +11,9 @@ namespace encounterpull
 {
     void Begin(Player* scope, std::uint32_t durationMs = 10000);
     void Cancel(Player* scope);
+    bool CanOpen(Player* scope, Unit* target);
+    bool HoldsOpening(Player* scope, Unit* target);
+    void CancelOpening(Player* scope);
     bool Active(Player* scope);
     std::uint32_t EndsAt(Player* scope);
     std::uint32_t Remaining(Player* scope);

@@ -1,12 +1,15 @@
 #include "playerbot/encounters/hydross/hydross.h"
 
 #include "playerbot/BotMovement.h"
+#include "playerbot/BotSpecialization.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "AI/ScriptDevAI/include/sc_instance.h"
 
 #include <algorithm>
 #include <array>
+#include <map>
+#include <mutex>
 #include <vector>
 
 namespace ai::hydross
@@ -64,8 +67,40 @@ namespace ai::hydross
             return boss && boss->IsInCombat() && !boss->GetCombatManager().IsInEvadeMode();
         }
 
-        Tanks AssignTanks(Player* bot)
+        struct ReadyTanks
         {
+            uint32 instance;
+            ObjectGuid ice, nature, adds;
+        };
+        std::mutex readyMutex;
+        std::map<uint32, ReadyTanks> readyByGroup;
+
+        Tanks LockedTanks(Player* bot)
+        {
+            if (!bot->GetGroup()) return {};
+            ReadyTanks ready{};
+            {
+                std::lock_guard<std::mutex> lock(readyMutex);
+                auto const found = readyByGroup.find(bot->GetGroup()->GetId());
+                if (found == readyByGroup.end() || found->second.instance != bot->GetInstanceId()) return {};
+                ready = found->second;
+            }
+            auto member = [&](ObjectGuid guid) -> Player*
+            {
+                Player* player = bot->GetMap()->GetPlayer(guid);
+                return player && player->GetGroup() == bot->GetGroup() && PlayerbotAI::IsTank(player)
+                    ? player : nullptr;
+            };
+            return {member(ready.ice), member(ready.nature), member(ready.adds)};
+        }
+
+        Tanks AssignTanks(Player* bot, bool useReady = true)
+        {
+            if (useReady)
+            {
+                Tanks const ready = LockedTanks(bot);
+                if (ready.ice && ready.nature && ready.adds) return ready;
+            }
             std::vector<Player*> candidates;
             for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
                 if (Player* member = ref->getSource(); member && member->IsInMap(bot)
@@ -180,6 +215,42 @@ namespace ai::hydross
             AttackAction attack(ai, "hydross pickup");
             return attack.AttackOrdered(ai->GetBot(), target);
         }
+    }
+
+    void OnReadyCheck(Player* requester)
+    {
+        if (requester->GetMapId() != MapId) return;
+        Creature* boss = EncounterBoss(requester);
+        ObjectGuid const selected = requester->GetSelectionGuid();
+        Tanks const tanks = boss && !Engaged(boss) && (!selected.IsCreature() || selected == boss->GetObjectGuid())
+            ? AssignTanks(requester, false) : Tanks{};
+        std::lock_guard<std::mutex> lock(readyMutex);
+        uint32 const group = requester->GetGroup()->GetId();
+        if (!tanks.ice || !tanks.nature || !tanks.adds)
+        {
+            readyByGroup.erase(group);
+            return;
+        }
+        readyByGroup[group] = {requester->GetInstanceId(), tanks.ice->GetObjectGuid(),
+            tanks.nature->GetObjectGuid(), tanks.adds->GetObjectGuid()};
+    }
+
+    ResistanceGear GearFor(Player* member)
+    {
+        if (member->getClass() != CLASS_DRUID || !EncounterBoss(member)) return ResistanceGear::None;
+        Tanks const tanks = LockedTanks(member);
+        if (member == tanks.ice) return ResistanceGear::Frost;
+        if (member == tanks.nature) return ResistanceGear::Nature;
+        return ResistanceGear::None;
+    }
+
+    bool ReadyForPull(Player* tank, Unit* target)
+    {
+        if (target->GetMapId() != MapId || target->GetEntry() != BossEntry || target->IsInCombat())
+            return true;
+        Tanks const tanks = LockedTanks(tank);
+        return (!tanks.ice || playerbot::HydrossResistanceGearReady(tanks.ice))
+            && (!tanks.nature || playerbot::HydrossResistanceGearReady(tanks.nature));
     }
 
     Player* ResistanceTank(Player* member, bool frost)

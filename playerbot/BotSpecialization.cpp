@@ -1,4 +1,5 @@
 #include "playerbot/EncounterGroupRuntime.h"
+#include "playerbot/encounters/hydross/hydross.h"
 #include "playerbot/playerbot.h"
 #include "BotSpecialization.h"
 #include "FixedGearLoadouts.h"
@@ -286,6 +287,9 @@ void EnforceBotSpecializationStrategies(Player* bot)
 
 // Equipment role is separate from talents. The advertised ready-check duties
 // also select Krosh's stamina set; never rebuild the retired bot-only roster.
+static constexpr uint8 HydrossFrostTab = 4;
+static constexpr uint8 HydrossNatureTab = 5;
+
 static uint8 FixedEquipmentTab(Player* bot, BotSpecialization const& spec)
 {
     ai::encountergroup::Plan ready;
@@ -306,7 +310,16 @@ static uint8 FixedEquipmentTab(Player* bot, BotSpecialization const& spec)
         auto const owner = ready.owners.find(18832);
         if (owner != ready.owners.end() && owner->second == bot->GetGUIDLow()) return 3;
     }
-    return spec.classId == CLASS_DRUID && spec.role == Tank ? 3 : spec.talentTab;
+    if (spec.classId == CLASS_DRUID && spec.role == Tank)
+    {
+        switch (ai::hydross::GearFor(bot))
+        {
+            case ai::hydross::ResistanceGear::Frost: return HydrossFrostTab;
+            case ai::hydross::ResistanceGear::Nature: return HydrossNatureTab;
+            default: return 3;
+        }
+    }
+    return spec.talentTab;
 }
 
 class SpecializationTransaction
@@ -1279,10 +1292,42 @@ std::optional<FixedGearLoadout> FindFixedGearLoadout(unsigned phase, unsigned cl
 {
     std::scoped_lock lock(fixedGearDbMutex);
     RefreshFixedGearFromDb();
-    auto const found = fixedGearDb.loadouts.find(FixedGearCacheKey(phase, classId, tab));
-    if (found != fixedGearDb.loadouts.end())
-        return found->second;
-    return std::nullopt;
+    bool const resistance = classId == CLASS_DRUID && (tab == HydrossFrostTab || tab == HydrossNatureTab);
+    auto const found = fixedGearDb.loadouts.find(FixedGearCacheKey(phase, classId, resistance ? 3 : tab));
+    if (found == fixedGearDb.loadouts.end()) return std::nullopt;
+    FixedGearLoadout loadout = found->second;
+    if (!resistance) return loadout;
+
+    // Preserve the phase's bear set in the slots without resistance gear.
+    // Every replacement is unsocketed, so the remaining fixed gem rows still apply.
+    using SlotItem = std::pair<uint8, uint32>;
+    static constexpr SlotItem frost[] = {
+        {EQUIPMENT_SLOT_HEAD, 23020}, {EQUIPMENT_SLOT_NECK, 24093},
+        {EQUIPMENT_SLOT_CHEST, 22661}, {EQUIPMENT_SLOT_LEGS, 22701},
+        {EQUIPMENT_SLOT_WRISTS, 22663}, {EQUIPMENT_SLOT_HANDS, 22662},
+        {EQUIPMENT_SLOT_FINGER1, 31398}, {EQUIPMENT_SLOT_FINGER2, 22707},
+        {EQUIPMENT_SLOT_BACK, 22658}
+    };
+    static constexpr SlotItem nature[] = {
+        {EQUIPMENT_SLOT_HEAD, 22759}, {EQUIPMENT_SLOT_NECK, 24095},
+        {EQUIPMENT_SLOT_SHOULDERS, 20633}, {EQUIPMENT_SLOT_CHEST, 15075},
+        {EQUIPMENT_SLOT_WAIST, 22761}, {EQUIPMENT_SLOT_LEGS, 20703},
+        {EQUIPMENT_SLOT_FEET, 22760}, {EQUIPMENT_SLOT_WRISTS, 21708},
+        {EQUIPMENT_SLOT_HANDS, 21682}, {EQUIPMENT_SLOT_FINGER1, 31399},
+        {EQUIPMENT_SLOT_FINGER2, 20600}, {EQUIPMENT_SLOT_BACK, 22660}
+    };
+    auto apply = [&](auto const& slots)
+    {
+        for (auto const& [slot, entry] : slots)
+        {
+            loadout.items[slot] = entry;
+            std::fill(std::begin(loadout.gems[slot]), std::end(loadout.gems[slot]), 0);
+        }
+    };
+    if (tab == HydrossFrostTab) apply(frost);
+    else apply(nature);
+    loadout.tab = tab;
+    return loadout;
 }
 
 std::optional<FixedGearLoadout> FindFixedGearGemLoadout(Player* bot, unsigned weight)
@@ -1503,6 +1548,24 @@ bool IsFixedGearUpdateTemporarilyBlocked(Player const* bot)
 {
     return !bot->IsAlive() || bot->IsInCombat() || bot->IsTaxiFlying() ||
         bot->IsBeingTeleported() || bot->IsNonMeleeSpellCasted(false);
+}
+
+bool HydrossResistanceGearReady(Player* bot)
+{
+    if (!UsesFixedBotGear(bot) || bot->GetLevel() < DEFAULT_MAX_LEVEL) return true;
+    auto const* spec = GearSpecialization(bot);
+    if (!spec) return true;
+    uint8 const tab = FixedEquipmentTab(bot, *spec);
+    if (tab != HydrossFrostTab && tab != HydrossNatureTab) return true;
+    auto const loadout = FindFixedGearLoadout(FixedBotGearPhase(bot), spec->classId, tab);
+    if (!loadout) return false;
+    for (uint8 slot = 0; slot < EQUIPMENT_SLOT_END; ++slot)
+    {
+        if (slot == EQUIPMENT_SLOT_BODY || slot == EQUIPMENT_SLOT_TABARD) continue;
+        Item const* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        if ((item ? item->GetEntry() : 0) != uint32(loadout->items[slot])) return false;
+    }
+    return true;
 }
 
 bool UpdateFixedBotGear(Player* bot, std::string& error)

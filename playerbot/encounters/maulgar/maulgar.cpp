@@ -939,7 +939,9 @@ void Pulse(Unit& owner, std::uint64_t token) {
             for(auto const& item:state->steps)lead=std::max(lead,item.second.contactMs);
             uint32 const mageLead=state->mageExternal?0u
                 :state->steps.at(state->mage).moveMs+state->steps.at(state->mage).castMs;
-            encounterpull::Begin(driver,std::max(10000u,std::max(lead,mageLead)+250));
+            if (std::max(lead, mageLead) > 9750)
+            {state->failed=true;Finish(driver,*state,"opening-lead-exceeds-countdown");return;}
+            encounterpull::Begin(driver);
             state->countdownUntil=encounterpull::EndsAt(driver);
             state->mageCombatAt=state->countdownUntil;
             for(auto const& md:state->mdExpires)

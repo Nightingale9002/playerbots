@@ -6,6 +6,11 @@ class Unit;
 
 namespace ai::hydross
 {
+    enum class ResistanceGear { None, Frost, Nature };
+
+    void OnReadyCheck(Player* requester);
+    ResistanceGear GearFor(Player* member);
+    bool ReadyForPull(Player* tank, Unit* target);
     bool Tick(PlayerbotAI* ai);
     bool AllowsTarget(Player* bot, Unit* target);
     bool AllowsAttack(Player* bot, Unit* target);
