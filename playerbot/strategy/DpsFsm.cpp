@@ -8512,13 +8512,15 @@ namespace ai
     }
 
     // --------------------------------------------------------------------------
-    // 战士：Idle → Recover（怒气 < enter，回到 exit）→ Aoe（pack10 + 近身）
-    //       → Burst（仇恨 Open + 间隔到）→ Execute（目标血 <= execute_hp）→ Approach → Maintain。
+    // 战士：Idle → Approach（未进近战范围）→ Recover（怒气 < enter，回到 exit）
+    //       → Aoe → Burst → Execute → Maintain。
     // --------------------------------------------------------------------------
     State EvalWarrior(BotMem* m, Snapshot& s, ThreatLevel threat)
     {
         if (!s.target)
             return State::Idle;
+        if (!s.bot->CanReachWithMeleeAttack(s.target))
+            return State::Approach;
 
         // 怒气滞回：没滞回时会在 10 怒这条线上反复进出 Recover（每 tick 抖一次）
         //   ⚠️ 单位：RageReal() 是真实怒气，TP 的 10/30 也是真实怒气（见 RageReal 的说明）
@@ -8551,9 +8553,6 @@ namespace ai
 
         if (s.targetHp <= float(TP(m, "execute_hp", 20.0)))
             return State::Execute;
-
-        if (s.dist > meleeRange)
-            return State::Approach;
 
         return State::Maintain;
     }
@@ -8721,14 +8720,8 @@ namespace ai
         else switch (st)
         {
             case State::Recover:
-                // 等怒气：什么都不放，而且**不让引擎插**（否则它会把怒气换成自己的技能）。
-                //   唯一例外是"没怒又够不着"：那就先让引擎把位置带过去，否则永远空等（0 怒 + 远距离 = 死锁）。
-                //   [2026-11-01 站长口径] 登记为有意等资源（战士每 tick 都 `SetFacingToObject`，
-                //   Hold 期间朝向不会冻住）；这一 tick 引擎插一手只会把怒气花在低价值技能上。
-                if (s.dist > float(TP(m, "range_melee", 6.5)))
-                    result = TickResult::Decline;
-                else
-                    result = HoldWait(m, "rage-wait");
+                // 已进入近战范围，等普攻回怒。
+                result = HoldWait(m, "rage-wait");
                 break;
 
             case State::Aoe:
@@ -8769,7 +8762,8 @@ namespace ai
                 break;
 
             case State::Approach:
-                result = TickResult::Decline;   // 走位归引擎
+                if (CloseToMelee(ai, m, s))
+                    result = TickResult::Acted;
                 break;
 
             case State::Maintain:
