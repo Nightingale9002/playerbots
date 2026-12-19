@@ -19509,7 +19509,7 @@ namespace ai
         return false;
     }
 
-    ai::dpsfsm::TickResult TickTankFsm(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    ai::dpsfsm::TickResult TickTankFsm(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* assignedHydross)
     {
         Player* bot = s.bot;
         TankKind const kind = TankKindOf(ai, m);
@@ -19553,7 +19553,10 @@ namespace ai
         //   副本里退回"附近可攻击目标"（不改变原行为）。
         std::vector<Unit*> adds;
         float const pickupRange = float(TP(m, "tank_scan_range", 30.0));
-        CountHostilesNear(ai, bot, pickupRange, &adds, true);
+        if (assignedHydross)
+            adds.push_back(assignedHydross);
+        else
+            CountHostilesNear(ai, bot, pickupRange, &adds, true);
         // Scheduled road pulls can be idle when the tank reaches its approach point.
         akilzon::GauntletAppendPullTargets(bot, pickupRange, adds);
         Unit* sharedBoss = curator::FocusTarget(bot);
@@ -26791,8 +26794,11 @@ namespace ai
                             EngageScenarioTarget(ai);
                         ++m->tickCount;
                         Snapshot ts;
-                        BuildSnapshot(ai, m, ts);
-                        ai::dpsfsm::TickResult const tr = TickTankFsm(ai, m, ts);
+                        Unit* const selected = ai->GetUnit(ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get());
+                        Unit* const assignedHydross = selected && selected->IsInCombat()
+                            && hydross::AssignedBossTank(bot, selected) == bot ? selected : nullptr;
+                        BuildSnapshot(ai, m, ts, assignedHydross);
+                        ai::dpsfsm::TickResult const tr = TickTankFsm(ai, m, ts, assignedHydross);
                         ManaLogTick(m, bot);
                         switch (tr)
                         {

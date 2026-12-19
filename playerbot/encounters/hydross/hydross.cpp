@@ -468,6 +468,14 @@ namespace ai::hydross
             if (Unit* spawn = PickupSpawn(bot)) return Engage(ai, spawn);
             return false;
         }
+        if (bot != active && bot != incoming) return false;
+
+        // Selection survives the handoff independently of melee and spell admission.
+        ObjectGuid const bossGuid = boss->GetObjectGuid();
+        auto* currentTarget = ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target");
+        if (currentTarget->Get() != bossGuid) currentTarget->Set(bossGuid);
+        if (bot->GetSelectionGuid() != bossGuid) bot->SetSelectionGuid(bossGuid);
+
         if (bot == incoming)
         {
             Unit* const victim = boss->GetVictim();
@@ -488,7 +496,6 @@ namespace ai::hydross
                 botmove::Hold(bot, MovementOwner::BossMechanic);
             return true;
         }
-        if (bot != active) return false;
         bool const attacking = bot->GetVictim() == boss && bot->hasUnitState(UNIT_STAT_MELEE_ATTACKING);
         if (boss->GetVictim() != bot || !attacking)
         {
