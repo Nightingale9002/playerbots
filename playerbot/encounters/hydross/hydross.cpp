@@ -25,6 +25,7 @@ namespace ai::hydross
         constexpr uint32 Corruption = 37961;
         constexpr std::array<uint32, 4> IceMarks = {38217, 38218, 38231, 40584};
         constexpr std::array<uint32, 4> NatureMarks = {38221, 38222, 38230, 40583};
+        constexpr unsigned TransitionMark = 3;
 
         // Cleansing Field helper (21934), radius 20. Both seats lie on the
         // approach side of the helper, toward the water elemental route.
@@ -271,7 +272,7 @@ namespace ai::hydross
         if (!InArena(bot) || PlayerbotAI::IsTank(bot)) return false;
         Creature* boss = EncounterBoss(bot);
         if (!Engaged(boss)) return false;
-        return MarkStage(boss, bot->GetGroup(), NatureForm(boss)) >= 3;
+        return MarkStage(boss, bot->GetGroup(), NatureForm(boss)) >= TransitionMark;
     }
 
     Player* AssignedBossTank(Player* bot, Unit* target)
@@ -347,7 +348,7 @@ namespace ai::hydross
         if (bot == tanks.adds)
         {
             if (Unit* spawn = Pickup(bot, false)) return Engage(ai, spawn);
-            if (boss->GetSpellList().Id == OpeningSpellList && mark < 3)
+            if (boss->GetSpellList().Id == OpeningSpellList && mark < TransitionMark)
             {
                 if (Unit* patrol = Pickup(bot, true))
                 {
@@ -362,11 +363,11 @@ namespace ai::hydross
         {
             // If Hydross is still following the old tank after the change,
             // keep that tank on the new side until the other tank takes over.
-            MoveToSeat(bot, boss->GetVictim() == bot && mark < 3 ? seat : nextSeat);
+            MoveToSeat(bot, boss->GetVictim() == bot && mark < TransitionMark ? seat : nextSeat);
             return true;
         }
         if (bot != active) return false;
-        if (mark >= 4 && boss->GetVictim() == bot)
+        if (mark >= TransitionMark && boss->GetVictim() == bot)
         {
             MoveToSeat(bot, nextSeat);
             return true;

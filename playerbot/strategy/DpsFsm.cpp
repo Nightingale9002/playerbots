@@ -15,6 +15,7 @@
 #include "playerbot/strategy/actions/PullActions.h"
 #include "playerbot/strategy/triggers/PullTriggers.h"
 #include "playerbot/strategy/paladin/PaladinActions.h"
+#include "playerbot/BotMovement.h"
 #include "playerbot/BotMovementPrimitives.h"   // 公共移动框架 ai::botmove
 #include "Server/DBCStores.h"   // [2026-11-23] AOE 半径取 spellradius.dbc（sSpellRadiusStore）
 #include "playerbot/playerbot.h"
@@ -11733,15 +11734,16 @@ namespace ai
         return provider;
     }
 
-    static bool ShProvidesHydrossFrostResistance(Player* shaman)
+    static Player* ShHydrossFrostTank(Player* shaman)
     {
         Player* tank = ai::hydross::ResistanceTank(shaman, true);
-        return tank && ResistanceProvider(tank, CLASS_SHAMAN, 8181, 30.0f) == shaman;
+        return tank && tank->IsAlive()
+            && ResistanceProvider(tank, CLASS_SHAMAN, 8181, 90.0f) == shaman ? tank : nullptr;
     }
 
     char const* ShDesiredTotem(PlayerbotAI* ai, BotMem* m, Snapshot& s, ShTotemCtx const& c, int slot)
     {
-        if (slot == TOTEM_SLOT_FIRE && ShProvidesHydrossFrostResistance(s.bot))
+        if (slot == TOTEM_SLOT_FIRE && ShHydrossFrostTank(s.bot))
             return "frost resistance totem";
         if (slot == TOTEM_SLOT_WATER && partypos::EncounterPoisonTotem(s.bot)
             && ShHasTotem(ai, m, s, "poison cleansing totem"))
@@ -11944,15 +11946,35 @@ namespace ai
 
     static bool ShTickHydrossFrostResistance(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
-        if (bot->getClass() != CLASS_SHAMAN || m->castThisTick || bot->HasGCD(nullptr)
-            || bot->IsNonMeleeSpellCasted(false, false, true)
-            || !ShProvidesHydrossFrostResistance(bot)) return false;
+        if (bot->getClass() != CLASS_SHAMAN || m->castThisTick
+            || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+        Player* tank = ShHydrossFrostTank(bot);
+        if (!tank) return false;
         constexpr char name[] = "frost resistance totem";
+        uint32 const id = SpellId(ai, bot, m, name, false);
+        Totem* totem = bot->GetTotem(TOTEM_SLOT_FIRE);
+        bool const frostTotem = totem && totem->IsAlive() && totem->GetCreatedBySpellId() == id;
+        uint32 const auraId = frostTotem ? totem->GetSpell() : 8182;
+        SpellEntry const* aura = sSpellTemplate.LookupEntry<SpellEntry>(auraId);
+        if (!id || !aura) return false;
+        float range = GetSpellRadius(sSpellRadiusStore.LookupEntry(aura->EffectRadiusIndex[EFFECT_INDEX_0]));
+        bot->ApplySpellMod(auraId, SPELLMOD_RADIUS, range, false);
+        if (range <= 0.0f) return false;
+        bool const covered = frostTotem && tank->IsWithinDistInMap(totem, range);
+        // Keep the replacement within the aura even with the totem's offset
+        // from the caster. Leave ordinary healer positioning in charge within range.
+        float const dropRange = range - 3.0f;
+        if (!covered && tank->IsInCombat() && !bot->IsWithinDistInMap(tank, dropRange))
+        {
+            MotionMaster::MovementScope movement(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
+            return ai::botmove::MoveTo(bot, tank, range * 0.5f);
+        }
+        ai::botmove::StopOwned(bot, MovementOwner::BossMechanic);
+        if (bot->HasGCD(nullptr)) return false;
         Snapshot s;
         BuildSnapshot(ai, m, s);
         uint32 const now = std::max(1u, WorldTimer::getMSTime());
-        uint32 const id = SpellId(ai, bot, m, name, false);
-        return ShTotemNeed(ai, m, s, TOTEM_SLOT_FIRE, id, now)
+        return ((frostTotem && !covered) || ShTotemNeed(ai, m, s, TOTEM_SLOT_FIRE, id, now))
             && ShCastTotem(ai, m, s, TOTEM_SLOT_FIRE, name, now);
     }
 
