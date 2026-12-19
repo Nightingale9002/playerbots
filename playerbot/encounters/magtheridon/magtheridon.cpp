@@ -47,7 +47,6 @@ namespace ai::magtheridon
         // Banish 读条约 1.5 秒；剩余不足 1.5 秒就预刷新，避免 aura 断档期间火魔自由行动。
         constexpr int32 BanishRefreshMs = 1500;
         constexpr MovementOwner PositionOwner = MovementOwner::BossMechanic;
-        constexpr unsigned CubeRouteFailureLimit = 2;
         constexpr uint32 HumanCubeGraceMs = 700;
         constexpr uint32 BossPreparationMs = 15000;
         constexpr float SeatTolerance = 1.8f;
@@ -79,7 +78,8 @@ namespace ai::magtheridon
             bool bossCarry = false;
             uint32 hazardVersion = 0;
             uint32 coverUntil = 0, nextControl = 0, nextTaunt = 0;
-            uint32 debrisFallbackRound = std::numeric_limits<uint32>::max();
+            uint32 approachRound = std::numeric_limits<uint32>::max(), approachHazardVersion = 0;
+            uint32 escapeSpline = 0;
             ObjectGuid controlling, fearing;
         };
 
@@ -1123,24 +1123,12 @@ namespace ai::magtheridon
             return Move(bot, raid, duty, goal, face);
         }
 
-        bool IgnoresDebris(Player* bot, Raid const& raid)
-        {
-            if (!raid.window) return false;
-            auto const* duty = Role(raid, bot->GetGUIDLow());
-            if (!duty || duty->debrisFallbackRound != raid.round) return false;
-            return std::any_of(raid.cubes.begin(), raid.cubes.end(), [&](Cube const& cube)
-            {
-                return cube.selected == duty->guid;
-            });
-        }
-
         hazard::Hazard const* BlockingHazard(Player* bot, Raid const& raid, Point const& point)
         {
             // The zone snapshot is shared. Actor body width is applied by the
             // shared hazard collector when solving or admitting actual paths.
             for (hazard::Hazard const& hazard : raid.hazards)
             {
-                if (hazard.spell == DebrisWarning && IgnoresDebris(bot, raid)) continue;
                 if (std::abs(point.z - hazard.z) <= 3.f
                     && std::hypot(point.x - hazard.x, point.y - hazard.y) <= hazard::Reach(hazard) + bot->GetObjectBoundingRadius())
                     return &hazard;
@@ -1292,24 +1280,18 @@ namespace ai::magtheridon
             float const radius = go->GetInteractionDistance();
             QuaternionData const rotation = go->GetWorldRotation();
             G3D::Quat const quat(rotation.x, rotation.y, rotation.z, rotation.w);
-            G3D::Box const box = G3D::CoordinateFrame{{quat},
-                {go->GetPositionX(), go->GetPositionY(), go->GetPositionZ()}}
-                .toWorldSpace(G3D::Box{
-                    {display->minX * scale - radius, display->minY * scale - radius, display->minZ * scale - radius},
-                    {display->maxX * scale + radius, display->maxY * scale + radius, display->maxZ * scale + radius}});
-            G3D::Vector3 const center = box.center();
-            for (int i = 0; i < 8; ++i)
-            {
-                G3D::Vector3 corner = box.corner(i);
-                G3D::Vector3 inward = center - corner;
-                float const len = inward.length();
-                if (len > 0.001f) corner += inward * std::min(0.15f / len, 1.0f);
-                Point const point{corner.x, corner.y, go->GetPositionZ()};
-                if (!go->IsAtInteractDistance(::Position(point.x, point.y, point.z), radius)) continue;
-                if (std::none_of(out.begin(), out.end(), [&](Point const& q)
-                    { return std::hypot(q.x - point.x, q.y - point.y) < 0.05f; }))
-                    out.push_back(point);
-            }
+            G3D::CoordinateFrame const frame{{quat}, {go->GetPositionX(), go->GetPositionY(), go->GetPositionZ()}};
+            float const minX = display->minX * scale - radius + 0.15f, maxX = display->maxX * scale + radius - 0.15f;
+            float const minY = display->minY * scale - radius + 0.15f, maxY = display->maxY * scale + radius - 0.15f;
+            float const z = (display->minZ + display->maxZ) * scale * 0.5f;
+            for (float x : {minX, maxX, (minX + maxX) * 0.5f})
+                for (float y : {minY, maxY, (minY + maxY) * 0.5f})
+                {
+                    Point point = frame.pointToWorldSpace({x, y, z});
+                    point.z = go->GetPositionZ();
+                    if (go->IsAtInteractDistance(::Position(point.x, point.y, point.z), radius))
+                        out.push_back(point);
+                }
             return out;
         }
 
@@ -1424,9 +1406,12 @@ namespace ai::magtheridon
                 Player* primary = Member(bot, cube.selected);
                 if (!primary || !primary->isRealPlayer()) return CubeAction::None;
             }
-            if (duty.approachCube != cubeIndex)
+            if (duty.approachCube != cubeIndex || duty.approachRound != raid.round
+                || duty.approachHazardVersion != raid.hazardVersion)
             {
                 duty.approachCube = cubeIndex;
+                duty.approachRound = raid.round;
+                duty.approachHazardVersion = raid.hazardVersion;
                 duty.approach = 0;
                 duty.failedApproaches = 0;
             }
@@ -1441,58 +1426,49 @@ namespace ai::magtheridon
 
             // Cube runners use the whole preparation window and the shared obstacle planner.
             movementplanning::Frame planning(true);
-            std::vector<Point> const candidates = CubeInteractionPoints(go);
-            unsigned const approaches = unsigned(candidates.size());
-            if (!approaches) return CubeAction::None;
-            for (unsigned offset = 0; offset < approaches; ++offset)
+            std::vector<Point> candidates;
+            bool covered = false;
+            for (Point goal : CubeInteractionPoints(go))
             {
-                unsigned const candidate = (duty.approach + offset) % approaches;
-                Point goal = candidates[candidate];
                 if (!partypos::TerrainOK(bot->GetMap(), cube.station.z, goal.x, goal.y, goal.z)
-                    || !go->IsAtInteractDistance(::Position(goal.x, goal.y, goal.z), go->GetInteractionDistance())
-                    || !SafeAt(bot, raid, goal) || !KnockbackSafe(bot, raid, boss, goal)) continue;
+                    || !go->IsAtInteractDistance(::Position(goal.x, goal.y, goal.z), go->GetInteractionDistance()))
+                    continue;
+                if (!SafeAt(bot, raid, goal) || !KnockbackSafe(bot, raid, boss, goal))
+                    covered = true;
+                else
+                    candidates.push_back(goal);
+            }
+            if (candidates.empty() && covered)
+            {
+                Hold(bot);
+                if (ThrottleLog("cubecovered:" + std::to_string(duty.guid), now, 1000))
+                    sLog.outError("[MAG-CUBE-COVERED] bot=%s cube=%u round=%u",
+                        bot->GetName(), unsigned(cubeIndex), raid.round);
+                return CubeAction::Waiting;
+            }
+            unsigned const approaches = unsigned(candidates.size());
+            if (approaches)
+            {
+                unsigned const candidate = duty.approach % approaches;
+                Point const& goal = candidates[candidate];
                 uint32 const retry = duty.retryAt;
                 char const* failure = nullptr;
                 if (Move(bot, raid, duty, goal, nullptr, false, &failure))
-                {
-                    duty.approach = candidate;
                     duty.failedApproaches = 0;
-                }
                 else if (duty.retryAt != retry && failure && std::string_view(failure) != "movement-owner"
                     && std::string_view(failure) != "planning-deferred" && std::string_view(failure) != "spline-launch")
                 {
                     if (ThrottleLog("cubeapproach:" + std::to_string(duty.guid), now, 1000))
                         sLog.outError("[MAG-CUBE-ROUTE] bot=%s cube=%u reason=%s goal=%.2f,%.2f,%.2f",
-                            bot->GetName(), unsigned(cubeIndex), failure ? failure : "route", goal.x, goal.y, goal.z);
+                            bot->GetName(), unsigned(cubeIndex), failure, goal.x, goal.y, goal.z);
                     duty.approach = (candidate + 1) % approaches;
                     ++duty.failedApproaches;
-                    if (duty.failedApproaches >= CubeRouteFailureLimit)
-                    {
-                        if (duty.debrisFallbackRound != raid.round)
-                        {
-                            duty.debrisFallbackRound = raid.round;
-                            duty.approach = 0;
-                            duty.failedApproaches = 0;
-                            if (ThrottleLog("cubefallback:" + std::to_string(duty.guid), now, 1000))
-                                sLog.outError("[MAG-CUBE-FALLBACK] bot=%s cube=%u round=%u",
-                                    bot->GetName(), unsigned(cubeIndex), raid.round);
-                            return CubeAction::Busy;
-                        }
-                        break;
-                    }
                 }
-                if (raid.nova) dpsfsm::SuspendOffense(bot);
-                return CubeAction::Busy;
-            }
-            if (duty.debrisFallbackRound != raid.round)
-            {
-                duty.debrisFallbackRound = raid.round;
-                duty.approach = 0;
-                duty.failedApproaches = 0;
-                if (ThrottleLog("cubefallback:" + std::to_string(duty.guid), now, 1000))
-                    sLog.outError("[MAG-CUBE-FALLBACK] bot=%s cube=%u round=%u",
-                        bot->GetName(), unsigned(cubeIndex), raid.round);
-                return CubeAction::Busy;
+                if (duty.failedApproaches < approaches)
+                {
+                    if (raid.nova) dpsfsm::SuspendOffense(bot);
+                    return CubeAction::Busy;
+                }
             }
             {
                 std::lock_guard<std::mutex> cubeSelectionLock(CubeSelectionMutex());
@@ -2162,7 +2138,6 @@ namespace ai::magtheridon
         for (auto hazard : raid->hazards)
         {
             if (!(kinds & hazard::KindBit(hazard.kind))) continue;
-            if (hazard.spell == DebrisWarning && IgnoresDebris(bot, *raid)) continue;
             hazard.radius += bot->GetObjectBoundingRadius();
             hazards.push_back(hazard);
             ++count;
@@ -2286,16 +2261,20 @@ namespace ai::magtheridon
             }
             st.fire = fireNow;
         }
-        if (auto const* hazard = BlockingHazard(bot, *raid, here))
+        auto const* hazard = BlockingHazard(bot, *raid, here);
+        bool const escaping = duty->escapeSpline == bot->movespline->GetId() && !bot->movespline->Finalized();
+        if (hazard || escaping)
         {
-            if (bot->HasAura(Grasp)) bot->InterruptSpell(CURRENT_CHANNELED_SPELL);
+            bool const insideHazard = hazard != nullptr;
+            if (insideHazard && bot->HasAura(Grasp)) bot->InterruptSpell(CURRENT_CHANNELED_SPELL);
             if (bot->movespline->IsFalling() || bot->hasUnitState(UNIT_STAT_PROPELLED)) return true;
-            uint32 const spell = hazard->spell;
-            ObjectGuid const source = hazard->source;
+            uint32 const spell = hazard ? hazard->spell : 0;
+            ObjectGuid const source = hazard ? hazard->source : ObjectGuid();
             // Replace our own unsafe station route as soon as native movement allows it.
             botmove::HazardEscapeSearch search;
             search.owner = PositionOwner;
             auto const escape = botmove::EscapeFromHazards(bot, botmove::RouteHazards(bot), raid->budget, {}, search);
+            duty->escapeSpline = escape == botmove::HazardEscape::Moving ? bot->movespline->GetId() : 0;
             if (spell == DebrisWarning && ThrottleLog("debrisescape:" + std::to_string(duty->guid), now, 1000))
             {
                 char const* result = "not-needed";
@@ -2309,7 +2288,7 @@ namespace ai::magtheridon
                 sLog.outError("[MAG-DEBRIS-ESCAPE] bot=%s source=%u at=%.2f,%.2f,%.2f result=%s",
                     bot->GetName(), source.GetCounter(), here.x, here.y, here.z, result);
             }
-            return true;
+            if (insideHazard || escape == botmove::HazardEscape::Moving) return true;
         }
         if (bot->HasAura(Grasp))
         {
