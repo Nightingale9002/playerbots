@@ -5,9 +5,12 @@
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "AI/ScriptDevAI/include/sc_instance.h"
+#include "Spells/SpellAuras.h"
+#include "Spells/SpellMgr.h"
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <map>
 #include <mutex>
 #include <vector>
@@ -21,9 +24,12 @@ namespace ai::hydross
         constexpr uint32 PureSpawn = 22035;
         constexpr uint32 TaintedSpawn = 22036;
         constexpr uint32 Corruption = 37961;
-        constexpr std::array<uint32, 4> IceMarks = {38217, 38218, 38231, 40584};
-        constexpr std::array<uint32, 4> NatureMarks = {38221, 38222, 38230, 40583};
+        constexpr std::array<uint32, 6> IceMarks = {38215, 38216, 38217, 38218, 38231, 40584};
+        constexpr std::array<uint32, 6> NatureMarks = {38219, 38220, 38221, 38222, 38230, 40583};
+        constexpr uint32 MarkIntervalMs = 15000;
+        constexpr unsigned StopDotMark = 2;
         constexpr unsigned TransitionMark = 3;
+        constexpr float NominalRunSpeed = 7.0f;
 
         // Cleansing Field helper (21934), radius 20. Both seats lie on the
         // approach side of the helper, toward the water elemental route.
@@ -155,30 +161,55 @@ namespace ai::hydross
                 && boss->getThreatManager().getThreat(active) > 0.0f;
         }
 
-        // A tank can miss the raid-wide mark when Hydross chases another player.
-        // Read the current form's marks from the raid, including in that case.
-        unsigned MarkStage(Creature* boss, Group* group, bool nature)
+        struct Mark
+        {
+            unsigned stage = 0;
+            uint32 age = 0;
+        };
+
+        // Tank and raid members may not all be within the boss's mark radius.
+        Mark CurrentMark(Creature* boss, Group* group, bool nature)
         {
             auto const& marks = nature ? NatureMarks : IceMarks;
-            std::size_t stage = 0;
-            for (GroupReference* ref = group->GetFirstMember(); ref && stage < marks.size(); ref = ref->next())
+            uint32 const now = boss->GetMap()->GetCurrentMSTime();
+            Mark result;
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
             {
                 Player* member = ref->getSource();
                 if (!member || !member->IsAlive() || !member->IsInMap(boss)) continue;
-                for (std::size_t i = marks.size(); i > stage; --i)
-                    if (member->GetSpellAuraHolder(marks[i - 1], boss->GetObjectGuid()))
+                for (unsigned i = marks.size(); i > 0 && i >= result.stage; --i)
+                    if (SpellAuraHolder const* aura = member->GetSpellAuraHolder(marks[i - 1], boss->GetObjectGuid()))
                     {
-                        stage = i;
+                        uint32 const age = now - aura->GetAuraApplyMSTime();
+                        if (i > result.stage || age > result.age)
+                            result = {i, age};
                         break;
                     }
             }
-            return stage ? static_cast<unsigned>(stage + 2) : 0;
+            return result;
         }
 
-        bool CanBuildRage(Player* bot, Creature* boss, Player* active, unsigned mark)
+        uint32 DelayAfterThirdMark(bool nature)
+        {
+            spread::Point const start = nature ? NatureSeat : IceSeat;
+            spread::Point const end = nature ? IceSeat : IceExit;
+            float const distance = std::hypot(end.x - start.x, end.y - start.y);
+            // Leave two seconds for the boss to follow the tank across the field boundary.
+            float const lead = std::clamp(distance / NominalRunSpeed + 2.0f, 5.0f, 10.0f);
+            return MarkIntervalMs - uint32(lead * 1000.0f);
+        }
+
+        bool PreparingTransition(Mark mark, bool nature)
+        {
+            return mark.stage > TransitionMark
+                || (mark.stage == TransitionMark && mark.age >= DelayAfterThirdMark(nature));
+        }
+
+        bool CanBuildRage(Player* bot, Creature* boss, Player* active, bool preparing)
         {
             ShapeshiftForm const form = bot->GetShapeshiftForm();
-            if ((form != FORM_BEAR && form != FORM_DIREBEAR) || mark >= TransitionMark
+            if ((form != FORM_BEAR && form != FORM_DIREBEAR) || preparing
+                || bot->GetPower(POWER_RAGE) >= bot->GetMaxPower(POWER_RAGE)
                 || !BossTankHasThreat(boss, active))
                 return false;
             auto& threat = boss->getThreatManager();
@@ -304,7 +335,8 @@ namespace ai::hydross
         if (!InArena(bot) || PlayerbotAI::IsTank(bot)) return false;
         Creature* boss = EncounterBoss(bot);
         if (!Engaged(boss)) return false;
-        return MarkStage(boss, bot->GetGroup(), NatureForm(boss)) >= TransitionMark;
+        bool const nature = NatureForm(boss);
+        return PreparingTransition(CurrentMark(boss, bot->GetGroup(), nature), nature);
     }
 
     Player* AssignedBossTank(Player* bot, Unit* target)
@@ -335,6 +367,42 @@ namespace ai::hydross
             || BossTankHasThreat(boss, ActiveTank(tanks, boss)));
     }
 
+    bool AllowsSpell(Player* bot, Unit* caster, Unit* target, SpellEntry const* spell, uint8 mask)
+    {
+        if (target->GetEntry() != BossEntry || target->GetMapId() != MapId)
+            return true;
+
+        for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+        {
+            if (!(mask & (1 << i)) || !IsAuraApplyEffect(spell, SpellEffectIndex(i)))
+                continue;
+            uint32 const aura = spell->EffectApplyAuraName[i];
+            if (aura != SPELL_AURA_PERIODIC_DAMAGE && aura != SPELL_AURA_PERIODIC_DAMAGE_PERCENT
+                && aura != SPELL_AURA_PERIODIC_LEECH)
+                continue;
+
+            Creature* boss = EncounterBoss(bot);
+            if (boss != target)
+                return true;
+            bool const nature = NatureForm(boss);
+            Mark const mark = Engaged(boss) ? CurrentMark(boss, bot->GetGroup(), nature) : Mark{};
+            if (mark.stage >= StopDotMark)
+                return false;
+            int32 const baseDuration = GetSpellDuration(spell);
+            int32 const maxDuration = GetSpellMaxDuration(spell);
+            if (baseDuration <= 0 || maxDuration < 0)
+                return false;
+            int32 duration = std::max(baseDuration, maxDuration);
+            if (!spell->HasAttribute(SPELL_ATTR_EX3_IGNORE_CASTER_MODIFIERS))
+                if (Player* owner = caster->GetSpellModOwner())
+                    owner->ApplySpellMod(spell->Id, SPELLMOD_DURATION, duration, false);
+            // Before the first mark, budget as if that mark were about to land.
+            uint32 const remaining = (TransitionMark - 1) * MarkIntervalMs + DelayAfterThirdMark(nature);
+            return duration > 0 && uint32(duration) + mark.age <= remaining;
+        }
+        return true;
+    }
+
     bool AllowsAttack(Player* bot, Unit* target)
     {
         // The off-tank has native white swings only. Harmful spells and taunts
@@ -345,8 +413,11 @@ namespace ai::hydross
                 Tanks const tanks = AssignTanks(bot);
                 bool const nature = NatureForm(boss);
                 if (bot == (nature ? tanks.ice : tanks.nature))
-                    return CanBuildRage(bot, boss, ActiveTank(tanks, boss),
-                        MarkStage(boss, bot->GetGroup(), nature));
+                {
+                    Player* active = ActiveTank(tanks, boss);
+                    return CanBuildRage(bot, boss, active,
+                        PreparingTransition(CurrentMark(boss, bot->GetGroup(), nature), nature));
+                }
             }
         if (!AllowsTarget(bot, target)) return false;
         return !bot || !target || target->GetMapId() != MapId || target->GetEntry() != BossEntry
@@ -382,7 +453,7 @@ namespace ai::hydross
         bool const nature = NatureForm(boss);
         Player* active = nature ? tanks.nature : tanks.ice;
         Player* incoming = nature ? tanks.ice : tanks.nature;
-        unsigned const mark = MarkStage(boss, bot->GetGroup(), nature);
+        bool const preparing = PreparingTransition(CurrentMark(boss, bot->GetGroup(), nature), nature);
         spread::Point const seat = nature ? NatureSeat : IceSeat;
         spread::Point const nextSeat = nature ? IceSeat : NatureSeat;
         if (bot == tanks.adds)
@@ -394,7 +465,7 @@ namespace ai::hydross
         if (bot == incoming)
         {
             Unit* const victim = boss->GetVictim();
-            if (CanBuildRage(bot, boss, active, mark))
+            if (CanBuildRage(bot, boss, active, preparing))
             {
                 BuildRage(bot, boss);
                 return true;
@@ -405,7 +476,7 @@ namespace ai::hydross
                 botmove::StopOwned(bot, MovementOwner::BossMechanic);
             if (victim == bot)
                 MoveToSeat(bot, nature ? IceExit : seat);
-            else if (victim == active && mark >= TransitionMark)
+            else if (victim == active && preparing)
                 MoveToSeat(bot, nextSeat);
             else
                 botmove::Hold(bot, MovementOwner::BossMechanic);
@@ -420,7 +491,7 @@ namespace ai::hydross
             // Run the tank rotation on this update to establish threat.
             return false;
         }
-        if (mark >= TransitionMark)
+        if (preparing)
         {
             MoveToSeat(bot, nature ? nextSeat : IceExit);
             return true;

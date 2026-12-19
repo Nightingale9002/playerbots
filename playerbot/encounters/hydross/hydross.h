@@ -1,8 +1,11 @@
 #pragma once
 
+#include "Common.h"
+
 class Player;
 class PlayerbotAI;
 class Unit;
+struct SpellEntry;
 
 namespace ai::hydross
 {
@@ -14,6 +17,7 @@ namespace ai::hydross
     bool Tick(PlayerbotAI* ai);
     Player* AssignedBossTank(Player* bot, Unit* target);
     bool AllowsTarget(Player* bot, Unit* target);
+    bool AllowsSpell(Player* bot, Unit* caster, Unit* target, SpellEntry const* spell, uint8 mask);
     bool AllowsAttack(Player* bot, Unit* target);
     bool PriorityAdd(Player* bot, Unit* target);
     Player* ResistanceTank(Player* member, bool frost);

@@ -299,6 +299,7 @@ namespace ai { namespace targetadmission {
     {
         Player* bot = Controller(caster);
         if (!bot || !spell || !target) return true;
+        if (!hydross::AllowsSpell(bot, caster, target, spell, mask)) return false;
         if (caster == bot && !nightbane::AllowsSpell(bot, spell)) return false;
         // Before opener shortcuts and for native secondary targets as well.
         if (!AllowsMaulgarTarget(bot, caster, target)) return false;

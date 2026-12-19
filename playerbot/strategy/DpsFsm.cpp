@@ -332,7 +332,6 @@ namespace
         ai::debuff_recovery::Candidate debuffRecovery;
         uint32 debuffRecoveryAt = 0;
         bool debuffRecoveryPending = false, debuffRecoveryObserved = false;
-        uint32 rescueSkipAt = 0;    // [TANK-RESCUE-SKIP]（第四种情况）诊断节流
         bool policyLogged = false;
         bool behindWarned = false;
         bool coverageLogged = false;    // 覆盖率断言只打一次
@@ -18915,26 +18914,6 @@ namespace ai
         return true;
     }
 
-    // [2026-11-23 站长口径·救场第四种情况] "OT 的怪 → 它正在打的目标"这条连线的
-    //   水平最近点离坦克有多远（2D；垂直差由调用方的距离判据把关）。
-    //   用途：连线从坦克身边擦过 ⇒ 这只怪本来就会走到坦克跟前，坦克**不追**
-    //   （追过去会把队伍拉散，还会把身上挂着的近战怪放给近战 DPS）。
-    static float SegmentDistanceTo(Unit* from, Unit* to, Unit* point)
-    {
-        if (!from || !to || !point) return 1.0e9f;
-        float const ax = from->GetPositionX(), ay = from->GetPositionY();
-        float const bx = to->GetPositionX(), by = to->GetPositionY();
-        float const px = point->GetPositionX(), py = point->GetPositionY();
-        float const dx = bx - ax, dy = by - ay;
-        float const len2 = dx * dx + dy * dy;
-        if (len2 < 0.0001f)
-            return std::sqrt((px - ax) * (px - ax) + (py - ay) * (py - ay));
-        float t = ((px - ax) * dx + (py - ay) * dy) / len2;
-        t = std::max(0.0f, std::min(1.0f, t));
-        float const cx = ax + dx * t, cy = ay + dy * t;
-        return std::sqrt((px - cx) * (px - cx) + (py - cy) * (py - cy));
-    }
-
     bool PalRecoveryCheckCast(Player* bot, uint32 id, Unit* target)
     {
         SpellEntry const* entry = sServerFacade.LookupSpellInfo(id);
@@ -19611,23 +19590,6 @@ namespace ai
                     && enemy->GetVictim() == bot
                     && !tanksplit::HasSecuredMob(*enemy, *bot, tanksplit::ThreatLead(*enemy, *bot));
             });
-        // [2026-11-23 站长口径·救场第四种情况] **连线过坦克身边 ⇒ 不追**。
-        //   "这只怪 → 它正在打的人"的连线水平最近点 ≤ `tank_rescue_path`（默认 10 码）
-        //   ⇒ 它本来就会路过坦克跟前，追出去反而拉散队伍、把身上挂着的近战怪放给近战 DPS。
-        //   两种例外照旧要接：队友血已 ≤ `tank_rescue_hp`（急症），或怪就在
-        //   `tank_rescue_range`（默认 8 码）内（贴身，接一下不用位移）。
-        auto const rescueAdmitted = [urgentPickup, rescueHp, rescueRange, bot, m](Unit* enemy, Unit* victim,
-            float distance, bool melee)
-        {
-            if (!urgentPickup(victim, distance, melee))
-                return false;
-            bool const victimFalling = victim && victim->GetTypeId() == TYPEID_PLAYER
-                && victim->GetHealthPercent() <= rescueHp;
-            if (victimFalling || distance <= rescueRange)
-                return true;
-            return !(enemy && victim
-                && SegmentDistanceTo(enemy, victim, bot) <= float(TP(m, "tank_rescue_path", 10.0)));
-        };
         int onMe = 0;
         Unit* lost = nullptr;       // 已经有我的仇恨、但 victim 确实在打别人（丢仇恨）
         Unit* fresh = nullptr;      // 全新目标：我还没有任何威胁（加怪接管）
@@ -19660,26 +19622,7 @@ namespace ai
             float const d = bot->GetDistance(u);
             // The creature template can list melee damage while its AI stays at range.
             bool const melee = friendlyVictim && TankRescueMelee(u, victim);
-            bool const urgent = friendlyVictim && rescueAdmitted(u, victim, d, melee);
-            // [TANK-RESCUE-SKIP] 第四种情况的留痕：本来该救（近战/贴身/血低），
-            //   但因为"怪→队友"的连线从坦克身边擦过而**不追**。5 秒最多一条。
-            if (friendlyVictim && victim && !urgent && urgentPickup(victim, d, melee))
-            {
-                float const passDist = SegmentDistanceTo(u, victim, bot);
-                if (passDist <= float(TP(m, "tank_rescue_path", 10.0)))
-                {
-                    uint32 const nowMs = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
-                    if (!m->rescueSkipAt || WorldTimer::getMSTimeDiff(m->rescueSkipAt, nowMs) >= 5000)
-                    {
-                        m->rescueSkipAt = nowMs;
-                        sLog.outError("[TANK-RESCUE-SKIP] %s enemy=%s(entry=%u) victim=%s hp=%.0f dist=%.1f line=%.1f reason=line-passes-tank",
-                            bot->GetName(), u->GetName(), u->GetEntry(),
-                            victim->GetName(),
-                            (victim->GetTypeId() == TYPEID_PLAYER) ? victim->GetHealthPercent() : -1.0f,
-                            d, passDist);
-                    }
-                }
-            }
+            bool const urgent = friendlyVictim && urgentPickup(victim, d, melee);
             if (friendlyVictim && !urgent && !heldThreatStable)
                 continue;
             float const mine = u->getThreatManager().getThreat(bot);
@@ -19837,7 +19780,7 @@ namespace ai
             {
                 Unit* const victim = pending->GetVictim();
                 if ((phoenixFocus && pending != phoenixFocus) || (!heldThreatStable
-                    && !rescueAdmitted(pending, victim, bot->GetDistance(pending), TankRescueMelee(pending, victim))))
+                    && !urgentPickup(victim, bot->GetDistance(pending), TankRescueMelee(pending, victim))))
                 {
                     m->tankInterceptStartedAt = 0;
                     m->tankInterceptTarget = ObjectGuid();
