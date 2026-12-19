@@ -239,10 +239,15 @@ namespace ai::hydross
             return result;
         }
 
+        spread::Point TransitionPullPoint(bool nature)
+        {
+            return nature ? IceSeat : IceExit;
+        }
+
         uint32 DelayAfterThirdMark(bool nature)
         {
             spread::Point const start = nature ? NatureSeat : IceSeat;
-            spread::Point const end = nature ? IceSeat : IceExit;
+            spread::Point const end = TransitionPullPoint(nature);
             float const distance = std::hypot(end.x - start.x, end.y - start.y);
             // Leave two seconds for the boss to follow the tank across the field boundary.
             float const lead = std::clamp(distance / NominalRunSpeed + 2.0f, 5.0f, 10.0f);
@@ -404,6 +409,23 @@ namespace ai::hydross
         return boss == target ? ActiveTank(AssignTanks(bot), boss) : nullptr;
     }
 
+    PullRoute PlannedPullRoute(Player* bot, Unit* target)
+    {
+        Creature* boss = static_cast<Creature*>(target);
+        bool const nature = NatureForm(boss);
+        Group* group = bot->GetGroup();
+        bool const preparing = group && PreparingTransition(CurrentMark(boss, group, nature), nature);
+        spread::Point const destination = nature != preparing ? NatureSeat : IceSeat;
+        return {preparing ? TransitionPullPoint(nature) : destination, destination};
+    }
+
+    float RangedMeleeClearance(Player const* bot, Unit const* target)
+    {
+        if (!target || target->GetTypeId() != TYPEID_UNIT || target->GetMapId() != MapId || target->GetEntry() != BossEntry)
+            return 0.0f;
+        return target->GetCombinedCombatReach(bot, true) + MELEE_LEEWAY;
+    }
+
     bool AllowsTarget(Player* bot, Unit* target)
     {
         if (!target || !InArena(bot) || target->GetMapId() != MapId) return true;
@@ -510,7 +532,7 @@ namespace ai::hydross
         UpdatePhaseHealing(bot, boss, nature);
 
         // The formation leader can be the bear whose encounter movement ends this update.
-        partypos::ComputeIfLeader(bot);
+        partypos::ComputeIfLeader(bot, boss);
         if (!PlayerbotAI::IsTank(bot))
         {
             if (bot->GetVictim() == boss && !AllowsAttack(bot, boss))
@@ -611,7 +633,7 @@ namespace ai::hydross
         }
         if (preparing)
         {
-            MoveToSeat(bot, nature ? nextSeat : IceExit);
+            MoveToSeat(bot, TransitionPullPoint(nature));
             return true;
         }
         if (MoveToSeat(bot, seat)) return true;

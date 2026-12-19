@@ -7,6 +7,7 @@
 #include "playerbot/GruulStrategy.h"
 #include "playerbot/EncounterSpreadPolicy.h"
 #include "playerbot/PartyEscort.h"
+#include "playerbot/encounters/hydross/hydross.h"
 #include <cstdlib>
 #include <functional>
 
@@ -175,8 +176,8 @@ namespace partypos
     std::map<uint8, std::set<uint32>>& ModeEntries();     // mode -> 触发 entry
     void SetModeEntries(std::map<uint8, std::set<uint32>> const& entries);
     bool SlotFor(Player* bot, Slot& out, char const** reason = nullptr);
-    bool Compute(Player* leader);
-    void ComputeIfLeader(Player* bot);
+    bool Compute(Player* leader, Unit* encounterBoss = nullptr);
+    void ComputeIfLeader(Player* bot, Unit* encounterBoss = nullptr);
 
     // ===== 实现（header-only）=======================
     inline std::mutex& PlanMutex() { static std::mutex m; return m; }
@@ -3407,8 +3408,32 @@ namespace partypos
         return false;
     }
 
+    struct RangedBossClearance
+    {
+        float radius = 0.0f;
+        ai::pullback::Point current, turn, destination;
+
+        bool Allows(float x, float y) const
+        {
+            ai::pullback::Point const point{x, y, 0.0f};
+            return radius <= 0.0f
+                || (ai::pullback::SegmentDistance(point, current, turn) >= radius
+                    && ai::pullback::SegmentDistance(point, turn, destination) >= radius);
+        }
+    };
+
+    inline RangedBossClearance BossClearanceFor(Player* member, Unit* boss, ai::hydross::PullRoute const* plan = nullptr)
+    {
+        float const radius = hydross::RangedMeleeClearance(member, boss);
+        if (radius <= 0.0f) return {};
+        auto const route = plan ? *plan : hydross::PlannedPullRoute(member, boss);
+        return {radius, {boss->GetPositionX(), boss->GetPositionY(), 0.0f},
+            {route.turn.x, route.turn.y, 0.0f}, {route.destination.x, route.destination.y, 0.0f}};
+    }
+
     inline bool ApplyTacticalSpread(Player* leader, Unit* boss, Player* tank,
-        std::vector<Player*> members, Plan& plan, encountertactics::Rule const& rule)
+        std::vector<Player*> members, Plan& plan, encountertactics::Rule const& rule,
+        ai::spread::Point const& center, ai::hydross::PullRoute const* route)
     {
         if (rule.separation <= 0.0f) return true;
         Plan previous;
@@ -3437,13 +3462,18 @@ namespace partypos
             { return pending.count(s.guid) != 0; }),plan.slots.end());
         auto position = [&](Player* member) -> Slot
         {
+            if (route && member == tank)
+            {
+                Slot slot;
+                slot.x = route->turn.x; slot.y = route->turn.y; slot.z = route->turn.z;
+                return slot;
+            }
             for (Slot const& slot : plan.slots)
                 if (slot.guid == member->GetGUIDLow()) return slot;
             Slot slot; slot.guid = member->GetGUIDLow(); slot.role = RoleOf(member, boss);
             slot.x = member->GetPositionX(); slot.y = member->GetPositionY(); slot.z = member->GetPositionZ();
             return slot;
         };
-        ai::spread::Point const center{boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ()};
         ai::spread::LatticeConfig lattice;
         lattice.radiusMax = LEASH_DIST;
         lattice.spacing = rule.separation+0.1f;
@@ -3455,25 +3485,33 @@ namespace partypos
             if (branches >= 64) return false;
             Player* member = movable[index];
             uint8 const role = RoleOf(member,boss);
+            bool const preferFar = route && role != ROLE_HEALER;
+            auto const clearance = preferFar ? BossClearanceFor(member, boss, route) : RangedBossClearance{};
+            Unit* target = role == ROLE_HEALER ? static_cast<Unit*>(tank)
+                : (route ? boss : CombatRangeTarget(member, boss));
+            float const range = target ? UsableCombatCenterRange(member, target, role) : 0.0f;
+            float const minimum = preferFar && member->getClass() == CLASS_HUNTER
+                ? HunterMinimumShotCenterRange(member, target) : 0.0f;
             float const cx = member->GetPositionX(), cy = member->GetPositionY(), cz = member->GetPositionZ();
             uint32 rejected[6] = {};
             auto reject = [&](uint32 reason) -> bool { ++rejected[reason]; return false; };
             auto valid = [&](float x, float y, float& z) -> bool
             {
-                float const bd = Dist2d(x, y, boss->GetPositionX(), boss->GetPositionY());
-                if (bd < rule.rangedBossDistance || bd > LEASH_DIST) return reject(0);
+                float const bd = Dist2d(x, y, center.x, center.y);
+                if (bd < rule.rangedBossDistance || bd > LEASH_DIST || !clearance.Allows(x, y)) return reject(0);
+                if (!target || (route && bd > range)) return reject(2);
                 if (!TerrainOK(map, cz, x, y, z)
                     || !SafeFromIdleHostiles(leader, x, y, hostiles) || !SafeFromHazards(member, x, y)
                     || !PathLooksWalkable(map, cx, cy, cz, x, y, z)
                     || !PathSafeFromHazards(member, cx, cy, cz, x, y, z)) return reject(1);
-                Unit* target = role == ROLE_HEALER ? static_cast<Unit*>(tank) : CombatRangeTarget(member, boss);
-                if (!target) return reject(2);
                 float tx = target->GetPositionX(), ty = target->GetPositionY(), tz = target->GetPositionZ();
-                if (role == ROLE_HEALER && tank)
+                if (route)
+                { tx = center.x; ty = center.y; tz = center.z; }
+                else if (role == ROLE_HEALER && tank)
                 { Slot const s = position(tank); tx = s.x; ty = s.y; tz = s.z; }
-                float const range = UsableCombatCenterRange(member, target, role);
                 float const dx = x-tx, dy = y-ty, dz = z-tz;
-                if (dx*dx+dy*dy+dz*dz > range*range
+                float const distanceSq = dx*dx+dy*dy+dz*dz;
+                if (distanceSq > range*range || distanceSq < minimum*minimum
                     || !map->IsInLineOfSight(x,y,z+1.5f,tx,ty,tz+1.5f,false)) return reject(2);
                 for (Player* other : members)
                 {
@@ -3532,21 +3570,32 @@ namespace partypos
                 return false;
             };
             add(cx,cy,cz);
-            if (!candidates.empty() && tryCandidate(candidates.back())) return true;
+            if (!preferFar && !candidates.empty() && tryCandidate(candidates.back())) return true;
             size_t const currentCount=candidates.size();
             for (Slot const& old : previous.slots)
                 if (old.guid == member->GetGUIDLow()) { add(old.x,old.y,old.z); break; }
-            if (candidates.size()>currentCount && tryCandidate(candidates.back())) return true;
-            size_t const checked=candidates.size();
+            if (!preferFar && candidates.size()>currentCount && tryCandidate(candidates.back())) return true;
+            size_t const checked = preferFar ? 0 : candidates.size();
+            auto preferred = [&](auto const& a, auto const& b)
+            {
+                if (preferFar)
+                {
+                    float const bandA = std::floor(Dist2d(center.x,center.y,a.x,a.y) / 2.0f);
+                    float const bandB = std::floor(Dist2d(center.x,center.y,b.x,b.y) / 2.0f);
+                    if (bandA != bandB) return bandA > bandB;
+                }
+                return Dist2d(cx,cy,a.x,a.y) < Dist2d(cx,cy,b.x,b.y);
+            };
             auto nearest = grid;
-            std::stable_sort(nearest.begin(),nearest.end(),[&](auto const& a,auto const& b)
-            { return Dist2d(cx,cy,a.x,a.y)<Dist2d(cx,cy,b.x,b.y); });
+            std::stable_sort(nearest.begin(),nearest.end(),preferred);
             for (auto const& point : nearest)
             {
                 add(point.x,point.y,point.z);
                 if (candidates.size()>=12) break;
             }
-            if (rule.preferWall)
+            if (preferFar)
+                std::stable_sort(candidates.begin(), candidates.end(), preferred);
+            else if (rule.preferWall)
                 std::stable_sort(candidates.begin()+checked,candidates.end(),[&](Slot const& a,Slot const& b)
                 {
                     auto backed=[&](Slot const& s)
@@ -3582,7 +3631,7 @@ namespace partypos
         return true;
     }
 
-    inline bool Compute(Player* leader)
+    inline bool Compute(Player* leader, Unit* encounterBoss)
     {        if (!leader || !leader->IsInWorld())
             return false;
         Group* group = leader->GetGroup();
@@ -3599,8 +3648,8 @@ namespace partypos
         EnsureRegisteredBosses();
 
         // 1) 危险怪：队里任何人正在被它打，且 entry 命中某模式（按优先级 los > frontal > knockback > stack > spread）
-        Unit* danger = nullptr;
-        uint8 mode = MODE_NONE;
+        Unit* danger = encounterBoss;
+        uint8 mode = danger ? MODE_ROLE_BANDS : MODE_NONE;
         for (GroupReference* ref = group->GetFirstMember(); ref && !danger; ref = ref->next())
         {
             Player* member = ref->getSource();
@@ -3668,9 +3717,6 @@ namespace partypos
             return false;
         }
 
-        const float bx = danger->GetPositionX();
-        const float by = danger->GetPositionY();
-        const float bz = danger->GetPositionZ();
         const float facing = danger->GetOrientation();
         const float fx = cosf(facing), fy = sinf(facing);   // BOSS 正面方向
 
@@ -3695,6 +3741,29 @@ namespace partypos
         if (members.size() < 2)
             return false;
         if(Player* assigned=ai::encountergroup::PlannedOwner(leader,danger->GetEntry()))tank=assigned;
+
+        ai::spread::Point center{danger->GetPositionX(), danger->GetPositionY(), danger->GetPositionZ()};
+        Player* const projectedTank = mode == MODE_ROLE_BANDS
+            ? hydross::AssignedBossTank(leader, danger) : nullptr;
+        ai::hydross::PullRoute route;
+        if (projectedTank)
+        {
+            tank = projectedTank;
+            route = hydross::PlannedPullRoute(leader, danger);
+            center = route.destination;
+        }
+        float const bx = center.x, by = center.y, bz = center.z;
+        auto rangeDistanceSq = [&](Unit* anchor, float x, float y, float z)
+        {
+            if (!projectedTank) return anchor->GetDistance(x, y, z, DIST_CALC_NONE);
+            float const dx = x - bx, dy = y - by, dz = z - bz;
+            return dx * dx + dy * dy + dz * dz;
+        };
+        auto hasRangeLos = [&](Unit* anchor, float x, float y, float z)
+        {
+            return projectedTank ? map->IsInLineOfSight(x, y, z + 1.5f, bx, by, bz + 1.5f, false)
+                : SlotHasLosTo(anchor, map, x, y, z);
+        };
 
         Plan plan;
         plan.groupId = groupId;
@@ -3813,7 +3882,11 @@ namespace partypos
 
             float x = member->GetPositionX(), y = member->GetPositionY(), z = member->GetPositionZ();
 
-            if (member == tank && mode != MODE_LOS_PULL)
+            if (member == projectedTank)
+            {
+                x = route.turn.x; y = route.turn.y; z = route.turn.z;
+            }
+            else if (member == tank && mode != MODE_LOS_PULL)
             {
                 // [2026-11-16] 坦克被点名（引导技能以它为目标，例如夸格米拉酸液喷射 38153）时不重排：
                 //   坦克一挪，怪跟着转，引导的正面锥就扫到远程；点名结束以后恢复原来的"能不能近战 +
@@ -3931,23 +4004,26 @@ namespace partypos
                 || ((mode == MODE_SPREAD || mode == MODE_KNOCKBACK || ordinaryPosition)
                     && (role == ROLE_HEALER || member->getClass() == CLASS_WARLOCK));
             Unit* const rangeAnchor = role == ROLE_HEALER ? static_cast<Unit*>(tank)
-                : CombatRangeTarget(member, danger, useSpellReach);
+                : (projectedTank ? danger : CombatRangeTarget(member, danger, useSpellReach));
+            auto const clearance = rangedDps && projectedTank
+                ? BossClearanceFor(member, danger, &route) : RangedBossClearance{};
             float const workingRange = checkWorkingRange && rangeAnchor
                 ? UsableCombatCenterRange(member, rangeAnchor, role) : 0.0f;
             float const shotMinimum = rangedDps && member->getClass() == CLASS_HUNTER
                 ? HunterMinimumShotCenterRange(member, rangeAnchor) : 0.0f;
             auto withinWorkingRange = [&](float px, float py, float pz) -> bool
             {
+                if (!clearance.Allows(px, py)) return false;
                 if (!checkWorkingRange || !rangeAnchor) return true;
-                float const distanceSq = rangeAnchor->GetDistance(px, py, pz, DIST_CALC_NONE);
+                float const distanceSq = rangeDistanceSq(rangeAnchor, px, py, pz);
                 return distanceSq <= workingRange * workingRange && distanceSq >= shotMinimum * shotMinimum
                     && (mode != MODE_KNOCKBACK || Dist2d(px, py, bx, by) >= RoleMinDistance(role, danger->GetEntry()))
-                    && SlotHasLosTo(rangeAnchor, map, px, py, pz);
+                    && hasRangeLos(rangeAnchor, px, py, pz);
             };
 
             // Ordinary combat positioning minimizes displacement. A safe usable
             // position is already a solution; fixed offsets are only a fallback.
-            if (ordinaryPosition || checkWorkingRange)
+            if (member != projectedTank && (ordinaryPosition || checkWorkingRange))
             {
                 float const currentX = member->GetPositionX();
                 float const currentY = member->GetPositionY();
@@ -3986,7 +4062,7 @@ namespace partypos
                         && SafeFromHazards(member, px, py)
                         && TerrainOK(map, currentZ, px, py, pz)
                         && withinWorkingRange(px, py, pz)
-                        && (role == ROLE_HEALER || checkWorkingRange || SlotHasLosTo(danger, map, px, py, pz))
+                        && (role == ROLE_HEALER || checkWorkingRange || hasRangeLos(danger, px, py, pz))
                         && PathLooksWalkable(map, currentX, currentY, currentZ, px, py, pz);
                 };
                 float candidateZ = currentZ;
@@ -4042,7 +4118,7 @@ namespace partypos
             // [2026-11-16] 正面/分带阵型**也夹**：以前只有 spread 夹距离带，任何路径算出来的近点
             //   （坦克重排、绕后扇区、阵型锚点）都会原样下发 ⇒ 远程被摆到 boss 脚下。
             //   通用远程站位已经过主技能射程校验，距离带只限制它的最小站位距离。
-            if (mode == MODE_SPREAD || mode == MODE_FRONTAL || mode == MODE_ROLE_BANDS)
+            if (member != projectedTank && (mode == MODE_SPREAD || mode == MODE_FRONTAL || mode == MODE_ROLE_BANDS))
                 FitRoleBand(role, danger->GetEntry(), bx, by, x, y, !useSpellReach);
 
             if (mode != MODE_ROLE_BANDS && mode != MODE_FRONTAL)
@@ -4068,7 +4144,7 @@ namespace partypos
                 continue;
 
             // [LOS 2026-10-19] 远程/治疗/中距离：槽位必须能看见 BOSS（LOS 专属模式除外）
-            if (!losMode && (role == ROLE_RANGED || role == ROLE_MID))
+            if (!projectedTank && !losMode && (role == ROLE_RANGED || role == ROLE_MID))
             {
                 if (!AdjustForLos(member, map, rangeAnchor, x, y, z))
                 {
@@ -4155,7 +4231,8 @@ namespace partypos
             bool const ordinaryPosition = mode == MODE_ROLE_BANDS || mode == MODE_FRONTAL;
             Unit* anchor = nullptr;
             if (member)
-                anchor = s.role == ROLE_HEALER ? static_cast<Unit*>(tank) : CombatRangeTarget(member, danger, ordinaryPosition);
+                anchor = s.role == ROLE_HEALER ? static_cast<Unit*>(tank)
+                    : (projectedTank ? danger : CombatRangeTarget(member, danger, ordinaryPosition));
             bool workingRangeOK = true;
             if (anchor && !losMode
                 && (ordinaryPosition || mode == MODE_SPREAD || mode == MODE_KNOCKBACK))
@@ -4163,16 +4240,19 @@ namespace partypos
                 if (!TerrainOK(map, bz, s.x, s.y, gz)) { plan.slots[i] = beforeSpacing[i]; continue; }
                 float const range = UsableCombatCenterRange(member, anchor, s.role);
                 float const minimum = member->getClass() == CLASS_HUNTER ? HunterMinimumShotCenterRange(member, anchor) : 0.0f;
-                float const distanceSq = anchor->GetDistance(s.x, s.y, gz, DIST_CALC_NONE);
+                float const distanceSq = rangeDistanceSq(anchor, s.x, s.y, gz);
+                auto const clearance = s.role == ROLE_RANGED && projectedTank
+                    ? BossClearanceFor(member, danger, &route) : RangedBossClearance{};
                 workingRangeOK = distanceSq <= range * range && distanceSq >= minimum * minimum
+                    && clearance.Allows(s.x, s.y)
                     && (mode != MODE_KNOCKBACK || Dist2d(s.x, s.y, bx, by) >= RoleMinDistance(s.role, danger->GetEntry()))
-                    && SlotHasLosTo(anchor, map, s.x, s.y, gz);
+                    && hasRangeLos(anchor, s.x, s.y, gz);
             }
             if (member && workingRangeOK && TerrainOK(map, bz, s.x, s.y, gz)
                 && Dist2d(s.x, s.y, sectorX, sectorY) <= 0.05f
                 && SafeFromIdleHostiles(leader, s.x, s.y, hostiles)
                 && SafeFromHazards(member, s.x, s.y)
-                && (losMode || s.role == ROLE_HEALER || SlotHasLosTo(anchor, map, s.x, s.y, gz))
+                && (losMode || s.role == ROLE_HEALER || hasRangeLos(anchor, s.x, s.y, gz))
                 && PathLooksWalkable(map, member->GetPositionX(), member->GetPositionY(), member->GetPositionZ(), s.x, s.y, gz)
                 && PathSafeFromHazards(member, member->GetPositionX(), member->GetPositionY(), member->GetPositionZ(), s.x, s.y, gz))
                 s.z = gz;
@@ -4321,7 +4401,7 @@ namespace partypos
         }
 
         encountertactics::Rule const tactics = encountertactics::For(map->GetId(), danger->GetEntry());
-        if (!ApplyTacticalSpread(leader, danger, tank, members, plan, tactics))
+        if (!ApplyTacticalSpread(leader, danger, tank, members, plan, tactics, center, projectedTank ? &route : nullptr))
         {
             std::scoped_lock lock(PlanMutex());
             Plans().erase(groupId);
@@ -4344,7 +4424,7 @@ namespace partypos
         return true;
     }
 
-    inline void ComputeIfLeader(Player* bot)
+    inline void ComputeIfLeader(Player* bot, Unit* encounterBoss)
     {
         if (!bot || !bot->IsInWorld())
             return;
@@ -4383,6 +4463,6 @@ namespace partypos
 
         EnsureModeEntries();
         EnsureRegisteredBosses();
-        Compute(bot);
+        Compute(bot, encounterBoss);
     }
 }

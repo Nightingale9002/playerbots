@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Common.h"
+#include "playerbot/SpreadGeometry.h"
 
 class Player;
 class PlayerbotAI;
@@ -17,6 +18,13 @@ namespace ai::hydross
     bool WalkInOpening(Player* tank, Unit* target);
     bool Tick(PlayerbotAI* ai);
     Player* AssignedBossTank(Player* bot, Unit* target);
+    struct PullRoute
+    {
+        spread::Point turn;
+        spread::Point destination;
+    };
+    PullRoute PlannedPullRoute(Player* bot, Unit* target);
+    float RangedMeleeClearance(Player const* bot, Unit const* target);
     bool AllowsTarget(Player* bot, Unit* target);
     bool AllowsSpell(Player* bot, Unit* caster, Unit* target, SpellEntry const* spell, uint8 mask);
     bool AllowsAttack(Player* bot, Unit* target);
