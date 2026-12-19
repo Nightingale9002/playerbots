@@ -60,6 +60,10 @@ namespace ai::encountergroup
             return bot && bot->IsInWorld() && bot->GetMap() && bot->GetGroup()
                 && !bot->IsBeingTeleported();
         }
+        bool UsesPrepullReadyPlan(Player* member)
+        {
+            return member->GetMapId()==565 || member->GetGroup()->GetMembersCount()==10;
+        }
         bool Human(Player* player)
         { return !player->GetPlayerbotAI() || player->GetPlayerbotAI()->IsRealPlayer(); }
         spread::GroupMember DescribeGroupMember(Player* player)
@@ -414,7 +418,6 @@ namespace ai::encountergroup
         if(!Eligible(requester) || (!Human(requester) && !(nativeScenario && sPlayerbotAIConfig.simMode))
             || !requester->GetGroup()->IsRaidGroup())return;
         Group* group=requester->GetGroup();
-        bool const ten=requester->GetMapId()!=565 && group->GetMembersCount()==10;
         if(!group->IsLeader(requester->GetObjectGuid()) && !group->IsAssistant(requester->GetObjectGuid()))return;
         for(GroupReference* ref=group->GetFirstMember();ref;ref=ref->next())
             if(Player* p=ref->getSource();p && p->IsInCombat())
@@ -426,6 +429,8 @@ namespace ai::encountergroup
             for(GroupReference* ref=group->GetFirstMember();ref;ref=ref->next())
                 if(Player* member=ref->getSource();Eligible(member) && member->IsInMap(requester) && !Human(member))
                 {
+                    // Gear maintenance retries once the bot can safely equip.
+                    if(playerbot::IsFixedGearUpdateTemporarilyBlocked(member))continue;
                     std::string error;
                     playerbot::UpdateFixedBotGear(member,error);
                     if(!error.empty())RaidSay(requester,MemberName(requester,member->GetGUIDLow())+"换装未完成："+error);
@@ -437,7 +442,8 @@ namespace ai::encountergroup
             magtheridon::ReadyCheck(requester,ReadyRoster(requester));
             return;
         }
-        if(!ten && requester->GetMapId()!=565){refreshGear();return;}
+        if(!UsesPrepullReadyPlan(requester)){refreshGear();return;}
+        bool const ten=requester->GetMapId()!=565;
         (void)spread::Profiles();
         ReadyState next;
         next.single=ten;
@@ -599,6 +605,8 @@ namespace ai::encountergroup
     {
         if(!Eligible(member))return true;
         if(member->GetMapId()==magtheridon::MapId)return magtheridon::ReadyForCheck(member);
+        // Combat discovery also creates state for raids without a pre-pull plan.
+        if(!UsesPrepullReadyPlan(member))return true;
         {
             std::lock_guard<std::mutex> lock(mutex);
             if(readyStates.find(Scope(member))==readyStates.end())return true;

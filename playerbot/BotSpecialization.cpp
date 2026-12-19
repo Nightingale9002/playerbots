@@ -1499,13 +1499,20 @@ namespace
     }
 }
 
+bool IsFixedGearUpdateTemporarilyBlocked(Player const* bot)
+{
+    return !bot->IsAlive() || bot->IsInCombat() || bot->IsTaxiFlying() ||
+        bot->IsBeingTeleported() || bot->IsNonMeleeSpellCasted(false);
+}
+
 bool UpdateFixedBotGear(Player* bot, std::string& error)
 {
     error.clear();
     if (!UsesFixedBotGear(bot) || bot->GetLevel() < DEFAULT_MAX_LEVEL) return false;
-    if (!bot->IsAlive() || bot->IsInCombat() || bot->IsTaxiFlying() || bot->IsBeingTeleported() ||
-        bot->IsNonMeleeSpellCasted(false) || sRandomPlayerbotMgr.GetValue(bot,"specQuarantine"))
+    if (IsFixedGearUpdateTemporarilyBlocked(bot))
     { error = "固定换装需存活、脱战且未施法/传送"; return false; }
+    if (sRandomPlayerbotMgr.GetValue(bot,"specQuarantine"))
+    { error = "角色处于专精隔离，无法应用固定装备"; return false; }
     bool talentsChanged = false;
     if (!SyncRogueExposeTalents(bot, error, talentsChanged)) return false;
     BotSpecialization const* spec = GearSpecialization(bot);

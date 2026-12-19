@@ -41,6 +41,7 @@ namespace playerbot
     BotSpecialization const* GearSpecialization(Player* bot);
     // Read-only inference from the player's class, talents and current role; no gear/profile writes.
     BotSpecialization const* PlayerSpecialization(Player* player);
+    bool IsFixedGearUpdateTemporarilyBlocked(Player const* bot);
     bool UpdateFixedBotGear(Player* bot, std::string& error);
     class SpecializationTransaction;
 }

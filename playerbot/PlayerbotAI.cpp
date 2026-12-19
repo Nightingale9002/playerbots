@@ -631,8 +631,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
             nextFixedGearCheck = 0;
         }
         time_t const now = time(nullptr);
-        if (now >= nextFixedGearCheck && bot->IsAlive() && !bot->IsInCombat() &&
-            !bot->IsTaxiFlying() && !bot->IsBeingTeleported() && !bot->IsNonMeleeSpellCasted(false))
+        if (now >= nextFixedGearCheck && !playerbot::IsFixedGearUpdateTemporarilyBlocked(bot))
         {
             std::string error;
             playerbot::UpdateFixedBotGear(bot,error);
