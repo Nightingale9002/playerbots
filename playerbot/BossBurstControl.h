@@ -167,6 +167,7 @@ namespace ai { namespace bossburst {
         }
         if (!spelladmission::CanAffect(bot, spell, target)
             && !targetadmission::CanPrecastBanish(bot, caster, spell, target)) return reject("policy-cannot-affect-target");
+        if (AttackAction::WaitingForCastThreat(bot, target, spell)) return reject("policy-crit-threat");
         if (manualHaste) return true;
         if (!combatcooldowns::AllowCast(bot, spell, itemCast, target)) return reject("policy-combat-cooldown");
         if (!OffensiveSpell(spell, itemCast)) return true;

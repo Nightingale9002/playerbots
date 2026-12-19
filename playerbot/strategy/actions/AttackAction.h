@@ -34,6 +34,7 @@ namespace ai
         static double ThreatCeiling(Player* bot, double tankThreat);
         static bool WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target);
         static bool WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target, SpellEntry const* damageSpell, unsigned seedExplosions = 1);
+        static bool WaitingForCastThreat(Player* bot, Unit* target, SpellEntry const* spell);
         // Damage-bearing area/chain effects, including triggered damage branches.
         static bool IsDamageArea(SpellEntry const* spell);
         // Static full damage / max(cast occupancy, GCD); unknown damage returns zero.

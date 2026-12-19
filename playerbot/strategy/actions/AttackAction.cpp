@@ -591,18 +591,65 @@ namespace
         return damage;
     }
 
-    double CompleteAreaThreat(Player* bot, Unit* target, SpellEntry const* spell,
-        std::set<uint32>& path, unsigned seedExplosions)
+    bool IsWeaponDamageEffect(uint32 effect)
+    {
+        return effect == SPELL_EFFECT_WEAPON_DAMAGE || effect == SPELL_EFFECT_WEAPON_DAMAGE_NOSCHOOL
+            || effect == SPELL_EFFECT_NORMALIZED_WEAPON_DMG || effect == SPELL_EFFECT_WEAPON_PERCENT_DAMAGE;
+    }
+
+    int32 MaxWeaponSpellDamage(Player* bot, Unit* target, SpellEntry const* spell, WeaponAttackType attackType)
+    {
+        // EffectWeaponDmg groups the weapon effects into one hit.
+        int32 fixed = 0;
+        float weaponPercent = 1.0f;
+        bool const ambush = spell->IsFitToFamily(SPELLFAMILY_ROGUE, uint64(0x00000200));
+        for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+        {
+            if (!IsWeaponDamageEffect(spell->Effect[i])) continue;
+            int32 const points = bot->CalculateSpellEffectValue(target, spell, SpellEffectIndex(i), nullptr, true, false);
+            if (spell->Effect[i] == SPELL_EFFECT_WEAPON_PERCENT_DAMAGE)
+            {
+                weaponPercent *= float(points) / 100.0f;
+                fixed = int32(fixed * (ambush ? 2.5f : weaponPercent));
+            }
+            else fixed += points;
+        }
+        float minimum, maximum;
+        bot->CalculateMinMaxDamage(attackType, IsSpellHaveEffect(spell, SPELL_EFFECT_NORMALIZED_WEAPON_DMG),
+            minimum, maximum);
+        float const weapon = std::max(minimum, maximum);
+        UnitMods const mod = attackType == RANGED_ATTACK ? UNIT_MOD_DAMAGE_RANGED
+            : attackType == OFF_ATTACK ? UNIT_MOD_DAMAGE_OFFHAND : UNIT_MOD_DAMAGE_MAINHAND;
+        int32 result = int32(fixed * bot->GetModifierValue(mod, TOTAL_PCT))
+            + int32((weapon != 0.0f ? weapon : 5.0f) * weaponPercent);
+        if (spell->IsFitToFamily(SPELLFAMILY_ROGUE, uint64(0x600000000)))
+        {
+            if (target->HasAuraState(AURA_STATE_DEADLY_POISON)) return int32(result * 1.5f);
+            for (auto const& aura : target->GetSpellAuraHolderMap())
+                if (aura.second->GetSpellProto()->Dispel == DISPEL_POISON)
+                    return int32(result * 1.5f);
+        }
+        return result;
+    }
+
+    double CompleteSpellThreat(Player* bot, Unit* target, SpellEntry const* spell,
+        std::set<uint32>& path, unsigned seedExplosions, bool firstTickOnly = false)
     {
         double const invalid = std::numeric_limits<double>::quiet_NaN();
         if (!spell || !path.insert(spell->Id).second) return invalid;
         SpellThreatEntry const* fixed = sSpellMgr.GetSpellThreatEntry(spell->Id);
-        if (fixed && (fixed->threat || fixed->ap_bonus != 0.0f)) return invalid;
         double threat = 0.0;
+        if (fixed && (fixed->threat || fixed->ap_bonus != 0.0f))
+        {
+            if (!firstTickOnly) return invalid;
+            float extra = fixed->threat + fixed->ap_bonus * bot->GetTotalAttackPowerValue(GetWeaponAttackType(spell));
+            bot->ApplySpellMod(spell->Id, SPELLMOD_THREAT, extra, false);
+            threat = ThreatCalcHelper::CalcThreat(bot, target, std::max(0.0f, extra), false,
+                GetSpellSchoolMask(spell), nullptr, false);
+        }
         for (uint32 e = 0; e < MAX_EFFECT_INDEX; ++e)
         {
-            // Script effects may add damage outside SpellEntry. This preview is
-            // only used for damaging elite AOE, so ordinary control stays out.
+            // Script effects may add damage outside SpellEntry.
             if (spell->Effect[e] == SPELL_EFFECT_DUMMY || spell->Effect[e] == SPELL_EFFECT_SCRIPT_EFFECT) return invalid;
             bool const periodic = spell->EffectApplyAuraName[e] == SPELL_AURA_PERIODIC_DAMAGE
                 || spell->EffectApplyAuraName[e] == SPELL_AURA_PERIODIC_LEECH;
@@ -612,31 +659,61 @@ namespace
             {
                 int32 const duration = GetSpellDuration(spell);
                 if (duration <= 0 || !spell->EffectAmplitude[e]) return invalid;
-                repeats = duration / spell->EffectAmplitude[e];
-                if (repeats < 1.0) return invalid;
+                double const ticks = duration / spell->EffectAmplitude[e];
+                if (ticks < 1.0) return invalid;
+                repeats = firstTickOnly ? 1.0 : ticks;
             }
             if (spell->Effect[e] == SPELL_EFFECT_THREAT || spell->Effect[e] == SPELL_EFFECT_THREAT_ALL) return invalid;
             if (IsThreatDamageEffect(spell, e) && !target->IsImmuneToSpellEffect(spell, SpellEffectIndex(e), false))
             {
-                // Use the same core previews as FillExpectedDamage, retaining
-                // maximum rolls and crits and every tick rather than a mean.
-                // Weapon/proc/percentage/mana damage needs a different model.
+                bool const weapon = firstTickOnly && IsWeaponDamageEffect(spell->Effect[e]);
+                if (weapon)
+                {
+                    bool laterWeaponEffect = false;
+                    for (uint32 next = e + 1; next < MAX_EFFECT_INDEX; ++next)
+                        laterWeaponEffect |= IsWeaponDamageEffect(spell->Effect[next]);
+                    if (laterWeaponEffect) continue;
+                }
                 if (!periodic && spell->Effect[e] != SPELL_EFFECT_SCHOOL_DAMAGE
                     && spell->Effect[e] != SPELL_EFFECT_ENVIRONMENTAL_DAMAGE
-                    && spell->Effect[e] != SPELL_EFFECT_HEALTH_LEECH) return invalid;
+                    && spell->Effect[e] != SPELL_EFFECT_HEALTH_LEECH && !weapon) return invalid;
                 SpellEffectIndex const effect = SpellEffectIndex(e);
                 SpellSchoolMask const school = GetSpellSchoolMask(spell);
-                int32 const base = bot->CalculateSpellEffectValue(target, spell, effect, nullptr, true, false);
-                uint32 damage = bot->SpellDamageBonusDone(target, school, spell, effect,
-                    uint32(std::max(0, base)), periodic ? DOT : SPELL_DIRECT_DAMAGE, 1, false);
-                damage = target->SpellDamageBonusTaken(bot, school, spell, effect, damage,
-                    periodic ? DOT : SPELL_DIRECT_DAMAGE, 1, false);
-                float worst = AttackAction::DamageThreat(bot, target, spell, float(damage), false);
+                WeaponAttackType const attackType = GetWeaponAttackType(spell);
+                bool const meleeOrRanged = spell->DmgClass == SPELL_DAMAGE_CLASS_MELEE
+                    || spell->DmgClass == SPELL_DAMAGE_CLASS_RANGED;
+                if (weapon && !meleeOrRanged) return invalid;
+                int32 base = weapon ? MaxWeaponSpellDamage(bot, target, spell, attackType)
+                    : bot->CalculateSpellEffectValue(target, spell, effect, nullptr, true, false);
+                // EffectSchoolDMG applies Incinerate's Immolate bonus before spell power.
+                if (spell->Effect[e] == SPELL_EFFECT_SCHOOL_DAMAGE && spell->SpellIconID == 2128
+                    && spell->IsFitToFamily(SPELLFAMILY_WARLOCK, uint64(0x00004000000000))
+                    && target->HasAuraState(AURA_STATE_CONFLAGRATE))
+                    base += int32(base * 0.25f);
+                DamageEffectType const damageType = periodic ? DOT : SPELL_DIRECT_DAMAGE;
+                uint32 damage = uint32(std::max(0, base));
+                if (firstTickOnly && meleeOrRanged)
+                {
+                    damage = bot->MeleeDamageBonusDone(target, damage, attackType, school, spell,
+                        effect, damageType, 1, true, false);
+                    damage = target->MeleeDamageBonusTaken(bot, damage, attackType, school, spell, effect, damageType);
+                }
+                else
+                {
+                    damage = bot->SpellDamageBonusDone(target, school, spell, effect, damage, damageType, 1, false);
+                    damage = target->SpellDamageBonusTaken(bot, school, spell, effect, damage, damageType, 1, false);
+                }
+                auto const mitigated = [&](float amount)
+                {
+                    uint32 const rounded = uint32(amount);
+                    return firstTickOnly && !periodic && (school & SPELL_SCHOOL_MASK_NORMAL)
+                        ? Unit::CalcArmorReducedDamage(bot, target, float(rounded)) : float(rounded);
+                };
+                float worst = AttackAction::DamageThreat(bot, target, spell, mitigated(float(damage)), false);
                 if (!periodic && !spell->HasAttribute(SPELL_ATTR_EX2_CANT_CRIT)
                     && !spell->HasAttribute(SPELL_ATTR_EX3_IGNORE_CASTER_MODIFIERS))
                 {
-                    float const baseMultiplier = spell->DmgClass == SPELL_DAMAGE_CLASS_MELEE
-                        || spell->DmgClass == SPELL_DAMAGE_CLASS_RANGED ? 2.0f : 1.5f;
+                    float const baseMultiplier = meleeOrRanged ? 2.0f : 1.5f;
                     float multiplier = baseMultiplier * (1.0f + 0.01f * (
                         bot->GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_CRIT_DAMAGE_BONUS, school)
                         + bot->GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_CRIT_PERCENT_VERSUS, target->GetCreatureTypeMask())));
@@ -644,7 +721,8 @@ namespace
                     bot->ApplySpellMod(spell->Id, SPELLMOD_CRIT_DAMAGE_BONUS, bonus, false);
                     multiplier = std::max(1.0f, (bonus + 1.0f)
                         * target->GetCritTakenMultiplier(school, SpellDmgClass(spell->DmgClass), 0.0f, false));
-                    float const critical = AttackAction::DamageThreat(bot, target, spell, float(damage) * multiplier, true);
+                    float const critical = AttackAction::DamageThreat(bot, target, spell,
+                        mitigated(float(damage) * multiplier), true);
                     if (!std::isfinite(critical)) return invalid;
                     worst = std::max(worst, critical);
                 }
@@ -654,12 +732,14 @@ namespace
             if (spell->EffectTriggerSpell[e])
             {
                 if (!periodicTrigger && spell->Effect[e] != SPELL_EFFECT_TRIGGER_SPELL) return invalid;
-                threat += CompleteAreaThreat(bot, target, sServerFacade.LookupSpellInfo(spell->EffectTriggerSpell[e]), path, seedExplosions) * repeats;
+                threat += CompleteSpellThreat(bot, target, sServerFacade.LookupSpellInfo(spell->EffectTriggerSpell[e]),
+                    path, seedExplosions, firstTickOnly) * repeats;
             }
         }
         // Seed's script adds an explosion that is absent from DBC triggers.
         if (sSpellMgr.GetFirstSpellInChain(spell->Id) == dpsfsm::policy::kSeedLearnedSpell)
-            threat += CompleteAreaThreat(bot, target, sServerFacade.LookupSpellInfo(dpsfsm::policy::kSeedExplosionSpell), path, seedExplosions)
+            threat += CompleteSpellThreat(bot, target, sServerFacade.LookupSpellInfo(dpsfsm::policy::kSeedExplosionSpell),
+                path, seedExplosions, firstTickOnly)
                 * seedExplosions;
         path.erase(spell->Id);
         return threat;
@@ -837,7 +917,7 @@ float AttackAction::AreaDamageThreat(Player* bot, Unit* target, SpellEntry const
             if (mod && mod->op == SPELLMOD_THREAT && mod->isFinite) return std::numeric_limits<float>::quiet_NaN();
         }
     std::set<uint32> path;
-    double const threat = CompleteAreaThreat(bot, target, spell, path, seedExplosions)
+    double const threat = CompleteSpellThreat(bot, target, spell, path, seedExplosions)
         * (spell->Id == dpsfsm::policy::kSeedExplosionSpell ? seedExplosions : 1u);
     return float(threat);
 }
@@ -937,6 +1017,11 @@ bool AttackAction::CanFinishWithinTankThreat(PlayerbotAI* ai, Player* bot, Unit*
 
 namespace
 {
+    bool CastThreatReachesCeiling(Player* bot, double current, double extra, double tank)
+    {
+        return tank <= 0.0 || current + extra >= tank * AttackAction::ThreatMultiplier(bot);
+    }
+
     // 面积伤害的足迹半径：与 `AttackAction::AreaCastCanHit()` 同一套口径，
     // 取触发链上最大 EffectRadiusIndex（不含目标/落点判定，这里只用来圈范围）。
     float AreaFootprintRadius(SpellEntry const* root)
@@ -993,11 +1078,12 @@ namespace
             float const selfThreat = unit->getThreatManager().getThreat(bot);
             float const tankThreat = ThreatValue::GetTankThreat(ai, unit, 0);
             if (!(selfThreat > 0.0f) && !(tankThreat > 0.0f)) continue; // 没人接的怪不算 OT
-            float const extra = AttackAction::AreaDamageThreat(bot, unit, spell, seedExplosions);
+            std::set<uint32> path;
+            double const extra = CompleteSpellThreat(bot, unit, spell, path, seedExplosions, true)
+                * (spell->Id == dpsfsm::policy::kSeedExplosionSpell ? seedExplosions : 1u);
             // 投影无法界定 ⇒ 保守按停手处理（沿用旧口径）。
             if (!std::isfinite(extra) || extra < 0.0f || !std::isfinite(selfThreat)) return true;
-            if (!(tankThreat > 0.0f)) return true; // 只有自己有仇恨 ⇒ 放出去必然由自己顶住
-            if (double(selfThreat) + extra > AttackAction::ThreatCeiling(bot, tankThreat)) return true;
+            if (CastThreatReachesCeiling(bot, selfThreat, extra, tankThreat)) return true;
         }
         return false;
     }
@@ -1018,6 +1104,25 @@ double AttackAction::ThreatCeiling(Player* bot, double tankThreat)
 bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target)
 {
     return WaitingForTankThreat(ai, bot, target, nullptr);
+}
+
+bool AttackAction::WaitingForCastThreat(Player* bot, Unit* target, SpellEntry const* spell)
+{
+    if (!bot || !target || !spell || !bot->CanAttack(target) || janalai::LooseHatchling(bot, target)
+        || !ShouldControlThreat(bot->GetPlayerbotAI(), bot, target) || IsDamageArea(spell)
+        || bot->GetPlayerbotAI()->IsInterruptableSpellCasting(target, spell->Id, EFFECT_MASK_ALL))
+        return false;
+    if (PossibleAttackTargetsValue::IsOrderedFocus(target, bot)
+        && !target->IsInCombat() && !target->getThreatManager().getCurrentVictim()) return false;
+    bool gruulHold = false;
+    if (gruul::ThreatHold(bot, target, gruulHold)) return gruulHold;
+
+    std::set<uint32> path;
+    double const extra = CompleteSpellThreat(bot, target, spell, path, 1, true);
+    if (!std::isfinite(extra) || extra <= 0.0) return false;
+    float const tank = ThreatValue::GetTankThreat(bot->GetPlayerbotAI(), target);
+    float const self = target->getThreatManager().getThreat(bot);
+    return CastThreatReachesCeiling(bot, self, extra, tank);
 }
 
 bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target, SpellEntry const* damageSpell, unsigned seedExplosions)

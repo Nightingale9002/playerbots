@@ -532,6 +532,7 @@ namespace ai { namespace targetadmission {
         // Target/CC/mechanic restrictions above still apply.
         if (AttackAction::IsDamageArea(spell) && !AttackAction::UsesRankedTankCeiling(target, bot)
             && !creaturecombat::GetThreatRule(target->GetMapId(), target->GetEntry()).Enabled()) return true;
-        return !AttackAction::WaitingForTankThreat(bot->GetPlayerbotAI(), bot, target, spell);
+        return !AttackAction::WaitingForTankThreat(bot->GetPlayerbotAI(), bot, target, spell)
+            && (!direct || caster != bot || !AttackAction::WaitingForCastThreat(bot, target, spell));
     }
 } }
