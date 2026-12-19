@@ -363,20 +363,23 @@ namespace ai::hydross
         {
             // If Hydross is still following the old tank after the change,
             // keep that tank on the new side until the other tank takes over.
-            MoveToSeat(bot, boss->GetVictim() == bot && mark < TransitionMark ? seat : nextSeat);
+            if (bot->GetVictim() == boss)
+                dpsfsm::SuspendOffense(bot);
+            MoveToSeat(bot, boss->GetVictim() == bot ? seat : nextSeat);
             return true;
         }
         if (bot != active) return false;
-        if (mark >= TransitionMark && boss->GetVictim() == bot)
+        if (boss->GetVictim() != bot || bot->GetVictim() != boss)
+        {
+            botmove::StopOwned(bot, MovementOwner::BossMechanic);
+            if (bot->GetVictim() != boss) Engage(ai, boss);
+            // Run the tank rotation on this update to establish threat.
+            return false;
+        }
+        if (mark >= TransitionMark)
         {
             MoveToSeat(bot, nextSeat);
             return true;
-        }
-        if (boss->GetVictim() != bot)
-        {
-            botmove::StopOwned(bot, MovementOwner::BossMechanic);
-            if (bot->GetVictim() != boss) return Engage(ai, boss);
-            return false;
         }
         if (MoveToSeat(bot, seat)) return true;
         return false;
