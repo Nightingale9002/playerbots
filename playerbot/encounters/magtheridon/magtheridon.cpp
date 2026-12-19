@@ -597,8 +597,6 @@ namespace ai::magtheridon
                 unavailable &= ~UNIT_STAT_PROPELLED;
             }
             if (player->hasUnitState(unavailable)) return nullptr;
-            if (raid.nova && !player->isRealPlayer() && player->GetHealthPercent() <= CubeStopHealth)
-                return nullptr;
             Duty const* duty = Role(raid, guid);
             return duty && (duty->tank < 0 || !raid.tankHasAdds[unsigned(duty->tank)]) ? player : nullptr;
         }
@@ -2355,6 +2353,17 @@ namespace ai::magtheridon
             {
                 dpsfsm::TickStationaryEncounterHealing(ai, true);
                 return true;
+            }
+            if (duty->tank < 0)
+            {
+                Creature* focus = raid->focusGroup >= 0 ? AliveCreature(bot, raid->adds[unsigned(raid->focusAdd)]) : nullptr;
+                Unit* target = focus ? focus : boss;
+                bool const canDamage = target && (duty->ranged
+                    ? bot->GetDistance(target, true, DIST_CALC_COMBAT_REACH)
+                        <= partypos::UsableCombatRange(bot, target, partypos::ROLE_RANGED)
+                        && bot->IsWithinLOSInMap(target, true)
+                    : bot->CanReachWithMeleeAttack(target));
+                if (canDamage) return false;   // 在准备点也能输出，交给 DPS 状态机
             }
             dpsfsm::SuspendOffense(bot);
             return true;

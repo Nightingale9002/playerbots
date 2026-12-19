@@ -4696,6 +4696,10 @@ namespace
         auto& motion = *s.bot->GetMotionMaster();
         bool const chaseCurrent = motion.GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE
             && motion.GetCurrent() && motion.GetCurrent()->GetCurrentTarget() == s.target;
+        // 共享地面路线(非 CHASE)正在走时不要下个 tick 又 MoveChase 覆盖掉；
+        // 以前每次 stall 的 MoveToPoint 路线一启动就被重新覆盖，近战永远到不了 Boss。
+        if (!s.bot->movespline->Finalized() && !chaseCurrent)
+            return true;
         uint32 const rawNow = WorldTimer::getMSTime();
         uint32 const nowMs = rawNow ? rawNow : 1;
         float const distance = s.bot->GetDistance(s.target);
