@@ -14,7 +14,7 @@ namespace playerbot
         std::uint32_t gemRevision = 0;
     };
 
-    std::optional<FixedGearLoadout> FindFixedGearLoadout(unsigned phase, unsigned classId, unsigned tab);
+    std::optional<FixedGearLoadout> FindFixedGearLoadout(unsigned phase, unsigned classId, unsigned tab, Player const& bot);
     // Uses the active SpecScope, including an uncommitted specialization change.
     std::optional<FixedGearLoadout> FindFixedGearGemLoadout(Player* bot, unsigned weight);
 }

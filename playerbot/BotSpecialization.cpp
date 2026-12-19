@@ -290,6 +290,33 @@ void EnforceBotSpecializationStrategies(Player* bot)
 static constexpr uint8 HydrossFrostTab = 4;
 static constexpr uint8 HydrossNatureTab = 5;
 
+static bool IsHydrossResistanceTab(unsigned tab)
+{
+    return tab == HydrossFrostTab || tab == HydrossNatureTab;
+}
+
+struct HydrossGearEnchant
+{
+    uint32 spell;
+    uint32 enchant;
+};
+
+static HydrossGearEnchant HydrossResistanceEnchant(uint8 slot)
+{
+    switch (slot)
+    {
+        case EQUIPMENT_SLOT_HEAD: return {35453, 3004}; // Glyph of the Gladiator
+        case EQUIPMENT_SLOT_CHEST: return {33992, 2933}; // Major Resilience
+        default: return {};
+    }
+}
+
+static bool HasHydrossResistanceEnchant(Item const* item, uint8 slot)
+{
+    uint32 const expected = HydrossResistanceEnchant(slot).enchant;
+    return !expected || (item && item->GetEnchantmentId(PERM_ENCHANTMENT_SLOT) == expected);
+}
+
 static uint8 FixedEquipmentTab(Player* bot, BotSpecialization const& spec)
 {
     ai::encountergroup::Plan ready;
@@ -441,8 +468,9 @@ private:
     {
         uint8 const phase = FixedBotGearPhase(bot);
         uint8 const tab = FixedEquipmentTab(bot, spec);
-        auto const loadout = FindFixedGearLoadout(phase,spec.classId,tab);
+        auto const loadout = FindFixedGearLoadout(phase,spec.classId,tab,*bot);
         if (!loadout) { error = "缺少已审核的固定装备套装"; return false; }
+        hydrossResistanceGear = IsHydrossResistanceTab(loadout->tab) && spec.classId == CLASS_DRUID;
         std::set<uint32> unique;
         for (uint8 slot = 0; slot < EQUIPMENT_SLOT_END; ++slot)
         {
@@ -753,6 +781,19 @@ private:
     }
     bool EnchantForWeight(Item* item, uint8 slot, std::string& error)
     {
+        if (hydrossResistanceGear)
+        {
+            HydrossGearEnchant const required = HydrossResistanceEnchant(slot);
+            if (required.spell)
+            {
+                if (!HasHydrossResistanceEnchant(item, slot))
+                    ai->EnchantItemT(required.spell, slot, item);
+                if (HasHydrossResistanceEnchant(item, slot))
+                    return true;
+                error = "海度丝抗性装韧性附魔未能应用，部位=" + std::to_string(slot);
+                return false;
+            }
+        }
         if (bot->GetLevel() < sPlayerbotAIConfig.minEnchantingBotLevel) return true;
         bool const fixed = UsesFixedBotGear(bot) && bot->GetLevel() >= DEFAULT_MAX_LEVEL;
         RandomItemMgr::WeightPlayerScope const stableWeights(fixed ? nullptr : bot);
@@ -1129,6 +1170,7 @@ private:
     std::array<uint32,MAX_POWERS> oldPowers{};
     uint32 oldHealth;
     bool oldFury=false,mutated=false;
+    bool hydrossResistanceGear = false;
 };
 
 bool UsesFixedBotGear(Player* bot)
@@ -1288,11 +1330,11 @@ namespace
     }
 }
 
-std::optional<FixedGearLoadout> FindFixedGearLoadout(unsigned phase, unsigned classId, unsigned tab)
+std::optional<FixedGearLoadout> FindFixedGearLoadout(unsigned phase, unsigned classId, unsigned tab, Player const& bot)
 {
     std::scoped_lock lock(fixedGearDbMutex);
     RefreshFixedGearFromDb();
-    bool const resistance = classId == CLASS_DRUID && (tab == HydrossFrostTab || tab == HydrossNatureTab);
+    bool const resistance = classId == CLASS_DRUID && IsHydrossResistanceTab(tab);
     auto const found = fixedGearDb.loadouts.find(FixedGearCacheKey(phase, classId, resistance ? 3 : tab));
     if (found == fixedGearDb.loadouts.end()) return std::nullopt;
     FixedGearLoadout loadout = found->second;
@@ -1326,6 +1368,14 @@ std::optional<FixedGearLoadout> FindFixedGearLoadout(unsigned phase, unsigned cl
     };
     if (tab == HydrossFrostTab) apply(frost);
     else apply(nature);
+
+    // These trinkets and the head/chest enchants supply 104 resilience. With
+    // Survival of the Fittest this covers a level 73 boss at base defense skill.
+    SlotItem const trinkets[] = {
+        {EQUIPMENT_SLOT_TRINKET1, bot.GetTeam() == ALLIANCE ? 37864u : 37865u},
+        {EQUIPMENT_SLOT_TRINKET2, 29181} // Timelapse Shard
+    };
+    apply(trinkets);
     loadout.tab = tab;
     return loadout;
 }
@@ -1335,7 +1385,7 @@ std::optional<FixedGearLoadout> FindFixedGearGemLoadout(Player* bot, unsigned we
     if (!UsesFixedBotGear(bot) || bot->GetLevel() < DEFAULT_MAX_LEVEL) return std::nullopt;
     for (auto const& spec : specs)
         if (spec.classId == bot->getClass() && sRandomItemMgr.GetSpecId(spec.classId, spec.gearName) == weight)
-            return FindFixedGearLoadout(FixedBotGearPhase(bot), spec.classId, FixedEquipmentTab(bot, spec));
+            return FindFixedGearLoadout(FixedBotGearPhase(bot), spec.classId, FixedEquipmentTab(bot, spec), *bot);
     return std::nullopt;
 }
 
@@ -1556,14 +1606,15 @@ bool HydrossResistanceGearReady(Player* bot)
     auto const* spec = GearSpecialization(bot);
     if (!spec) return true;
     uint8 const tab = FixedEquipmentTab(bot, *spec);
-    if (tab != HydrossFrostTab && tab != HydrossNatureTab) return true;
-    auto const loadout = FindFixedGearLoadout(FixedBotGearPhase(bot), spec->classId, tab);
+    if (!IsHydrossResistanceTab(tab)) return true;
+    auto const loadout = FindFixedGearLoadout(FixedBotGearPhase(bot), spec->classId, tab, *bot);
     if (!loadout) return false;
     for (uint8 slot = 0; slot < EQUIPMENT_SLOT_END; ++slot)
     {
         if (slot == EQUIPMENT_SLOT_BODY || slot == EQUIPMENT_SLOT_TABARD) continue;
         Item const* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
         if ((item ? item->GetEntry() : 0) != uint32(loadout->items[slot])) return false;
+        if (!HasHydrossResistanceEnchant(item, slot)) return false;
     }
     return true;
 }
@@ -1582,7 +1633,7 @@ bool UpdateFixedBotGear(Player* bot, std::string& error)
     if (!spec) { error = "无法确定固定装备专精"; return false; }
     uint8 const phase = FixedBotGearPhase(bot);
     uint8 const tab = FixedEquipmentTab(bot, *spec);
-    auto const loadout=FindFixedGearLoadout(phase,spec->classId,tab);
+    auto const loadout=FindFixedGearLoadout(phase,spec->classId,tab,*bot);
     if (!loadout) { error="缺少固定装备套装"; return false; }
     uint32 const weight=sRandomItemMgr.GetSpecId(spec->classId,spec->gearName);
     if (!weight) { error="缺少固定专精权重"; return false; }
@@ -1590,12 +1641,15 @@ bool UpdateFixedBotGear(Player* bot, std::string& error)
     bool const replanMeta=!sRandomPlayerbotMgr.GetValue(bot,"metaGemColorsPlanned");
     FixedGearRefreshStamp stamp;
     bool const complete=FixedGearRefreshSnapshot(bot,weight,key,stamp,loadout->gemRevision);
+    bool const resistance = spec->classId == CLASS_DRUID && IsHydrossResistanceTab(tab);
     bool matches = true;
     for (uint8 slot=0;slot<EQUIPMENT_SLOT_END;++slot)
     {
         if (slot==EQUIPMENT_SLOT_BODY || slot==EQUIPMENT_SLOT_TABARD) continue;
         int32 const entry=loadout->items[slot];
         if (entry < 0 || uint32(entry) != stamp[4+slot*(MAX_GEM_SOCKETS+2)]) matches=false;
+        if (resistance && !HasHydrossResistanceEnchant(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot), slot))
+            matches = false;
     }
     if(matches && complete && !replanMeta)
     {
