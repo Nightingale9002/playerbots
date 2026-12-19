@@ -11076,7 +11076,7 @@ namespace ai
             return State::Idle;
 
         // 近战范围用核心判定（与 legacy TickPaladin 同一口径：表面距离会把"中心 5.0 码"误判成在范围内）。
-        //   放在最前：够不着就先让引擎把位置带过去，任何自身中心 AoE / 审判都别对着空地放。
+        // 超出近战范围时，先尝试接近再执行输出循环。
         if (!s.bot->CanReachWithMeleeAttack(s.target))
             return State::Approach;
 
@@ -11168,6 +11168,12 @@ namespace ai
 
         ThreatLevel const threat = EvalThreat(m, s);
         State const st = EvalRet(m, s, threat, ids);
+        if (st == State::Approach && CloseToMelee(ai, m, s))
+        {
+            LogTransition(ai, m, s, st);
+            RetLogTick(m, s, ids, swingMs);
+            return TickResult::Acted;
+        }
 
         TickResult result = TickResult::Decline;
 
@@ -12590,6 +12596,9 @@ namespace ai
         }
 
         // ---------------- 增强萨 ----------------
+        if (enhance && st == State::Approach && CloseToMelee(ai, m, s))
+            result = TickResult::Acted;
+
         if (result == TickResult::Decline && enhance
             && (st == State::Maintain || st == State::Aoe || st == State::Burst))
         {
