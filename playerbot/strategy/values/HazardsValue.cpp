@@ -1218,9 +1218,9 @@ namespace ai::botmove
     }
 
     HazardEscape EscapeFromHazards(Player* bot,std::vector<hazard::Hazard> const& hazards,
-        HazardEscapeBudget& budget,HazardPathAdmission const& admits)
+        HazardEscapeBudget& budget,HazardPathAdmission const& admits,HazardEscapeSearch const& search)
     {
-        return EscapeFromHazardsImpl(bot,hazards,admits,{},&budget);
+        return EscapeFromHazardsImpl(bot,hazards,admits,search,&budget);
     }
     std::vector<hazard::Hazard> RouteHazards(Player* bot)
     {

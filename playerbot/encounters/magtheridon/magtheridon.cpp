@@ -1133,7 +1133,7 @@ namespace ai::magtheridon
             });
         }
 
-        bool SafeAt(Player* bot, Raid const& raid, Point const& point)
+        hazard::Hazard const* BlockingHazard(Player* bot, Raid const& raid, Point const& point)
         {
             // The zone snapshot is shared. Actor body width is applied by the
             // shared hazard collector when solving or admitting actual paths.
@@ -1142,9 +1142,14 @@ namespace ai::magtheridon
                 if (hazard.spell == DebrisWarning && IgnoresDebris(bot, raid)) continue;
                 if (std::abs(point.z - hazard.z) <= 3.f
                     && std::hypot(point.x - hazard.x, point.y - hazard.y) <= hazard::Reach(hazard) + bot->GetObjectBoundingRadius())
-                    return false;
+                    return &hazard;
             }
-            return true;
+            return nullptr;
+        }
+
+        bool SafeAt(Player* bot, Raid const& raid, Point const& point)
+        {
+            return !BlockingHazard(bot, raid, point);
         }
 
         bool PositionInterrupter(Player* bot, Raid& raid, Duty& duty)
@@ -2279,11 +2284,29 @@ namespace ai::magtheridon
             }
             st.fire = fireNow;
         }
-        if (!SafeAt(bot, *raid, here))
+        if (auto const* hazard = BlockingHazard(bot, *raid, here))
         {
             if (bot->HasAura(Grasp)) bot->InterruptSpell(CURRENT_CHANNELED_SPELL);
             if (bot->movespline->IsFalling() || bot->hasUnitState(UNIT_STAT_PROPELLED)) return true;
-            botmove::EscapeFromHazards(bot, botmove::RouteHazards(bot), raid->budget);
+            uint32 const spell = hazard->spell;
+            ObjectGuid const source = hazard->source;
+            // Replace our own unsafe station route as soon as native movement allows it.
+            botmove::HazardEscapeSearch search;
+            search.owner = PositionOwner;
+            auto const escape = botmove::EscapeFromHazards(bot, botmove::RouteHazards(bot), raid->budget, {}, search);
+            if (spell == DebrisWarning && ThrottleLog("debrisescape:" + std::to_string(duty->guid), now, 1000))
+            {
+                char const* result = "not-needed";
+                switch (escape)
+                {
+                    case botmove::HazardEscape::Moving: result = "moving"; break;
+                    case botmove::HazardEscape::Blocked: result = "blocked"; break;
+                    case botmove::HazardEscape::Deferred: result = "deferred"; break;
+                    case botmove::HazardEscape::NotNeeded: break;
+                }
+                sLog.outError("[MAG-DEBRIS-ESCAPE] bot=%s source=%u at=%.2f,%.2f,%.2f result=%s",
+                    bot->GetName(), source.GetCounter(), here.x, here.y, here.z, result);
+            }
             return true;
         }
         if (bot->HasAura(Grasp))

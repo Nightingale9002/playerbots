@@ -73,5 +73,6 @@ namespace ai::botmove
     };
 
     HazardEscape EscapeFromHazards(Player* bot, std::vector<hazard::Hazard> const& hazards,
-        HazardEscapeBudget& budget, HazardPathAdmission const& admits = {});
+        HazardEscapeBudget& budget, HazardPathAdmission const& admits = {},
+        HazardEscapeSearch const& search = {});
 }
