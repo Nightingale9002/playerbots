@@ -120,6 +120,23 @@ namespace
             && botmove::IsGroundObstacle(bot, zone);
     }
 
+    std::list<HazardPosition> GroundEscapeHazards(PlayerbotAI* ai)
+    {
+        auto hazards = ::AiValueOr<std::list<HazardPosition>>(ai->GetAiObjectContext(), "hazards");
+        if (nightbane::SoaksCharredEarth(ai->GetBot()))
+            hazards.remove_if([](HazardPosition const& zone)
+            {
+                return zone.info.kind == hazard::HazardKind::GroundAoe && zone.info.spell == 30129;
+            });
+        return hazards;
+    }
+
+    bool HazardCoversPoint(Player* bot, HazardPosition const& zone, WorldPosition const& point)
+    {
+        return zone.first.getMapId() == point.getMapId()
+            && hazard::HazardBlocks(bot, zone.info, point.getX(), point.getY(), point.getZ());
+    }
+
 }
 
 void MoveAwayFromHazard::StopObsoleteAuraEscape()
@@ -146,30 +163,24 @@ void MoveAwayFromHazard::StopObsoleteAuraEscape()
 
 bool MoveAwayFromHazard::Execute(Event& event)
 {
-        MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Escape);
-        if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
+    MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Escape);
+    if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
     // Ordinary splines publish the unit position every 400ms. Safety checks
     // must start at the spline's current progress, otherwise the remaining
     // route keeps travelled distance while the explosion deadline decreases.
     if (!bot->GetTransport() && !bot->movespline->Finalized())
         bot->UpdateSplinePosition();
-    std::list<HazardPosition> hazards = AI_VALUE(std::list<HazardPosition>, "hazards");
-    if (nightbane::SoaksCharredEarth(bot))
-        hazards.remove_if([](HazardPosition const& zone)
-            {return zone.info.kind==hazard::HazardKind::GroundAoe && zone.info.spell==30129;});
+    auto const hazards = GroundEscapeHazards(ai);
+    WorldPosition const feet(bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
 
     // Get the closest hazard to move away from
     const HazardPosition* closestHazard = nullptr;
     float closestHazardDistance = 9999.0f;
     for (const HazardPosition& hazard : hazards)
     {
-        const WorldPosition& hazardPosition = hazard.first;
-        if (hazardPosition.getMapId() != bot->GetMapId()) continue;
-        // [统一危险模型 2026-11-20] "我是否站在这个危险里"改由模型判定：
-        //   几何（2D 距离 <= 有效半径 + 余量）等价于旧 HazardAvoidanceRadius 比较，
-        //   另外套用角色豁免（坦克 soak 之后这里就不会再把它当成要躲的地板）。
-        if (!hazard::HazardBlocks(bot, hazard.info, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()))
+        if (!HazardCoversPoint(bot, hazard, feet))
             continue;
+        const WorldPosition& hazardPosition = hazard.first;
         const float distance = partypos::Dist2d(bot->GetPositionX(), bot->GetPositionY(), hazardPosition.getX(), hazardPosition.getY());
         if (distance < closestHazardDistance)
         {
@@ -461,27 +472,24 @@ bool MoveAwayFromHazard::Execute(Event& event)
 
 bool MoveAwayFromHazard::isPossible()
 {
-    if (MovementAction::isPossible())
-    {
-        return ai->CanMove();
-    }
+    if (!MovementAction::isPossible())
+        return false;
 
-    return false;
+    auto const hazards = GroundEscapeHazards(ai);
+    // Reactions can stop a cast before Execute. Sample the live spline without
+    // relocating the bot, then use the same coverage and exemptions as Execute.
+    if (!bot->GetTransport() && !bot->movespline->Finalized())
+    {
+        auto const position = bot->movespline->ComputePosition();
+        return IsHazardNearby(WorldPosition(bot->GetMapId(), position.x, position.y, position.z), hazards);
+    }
+    return IsHazardNearby(WorldPosition(bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()), hazards);
 }
 
 bool MoveAwayFromHazard::IsHazardNearby(const WorldPosition& point, const std::list<HazardPosition>& hazards) const
 {
-    for (const HazardPosition& hazard : hazards)
-    {
-        if (hazard.first.getMapId() != point.getMapId()) continue;
-        // [统一危险模型 2026-11-20] 单点判定统一走 HazardBlocks（含角色豁免）。
-        if (hazard::HazardBlocks(bot, hazard.info, point.getX(), point.getY(), point.getZ()))
-        {
-            return true;
-        }
-    }
-
-    return false;
+    return std::any_of(hazards.begin(), hazards.end(),
+        [&](HazardPosition const& zone) { return HazardCoversPoint(bot, zone, point); });
 }
 
 bool MoveAwayFromCreature::CreatureSearchHelperFunction(Event& event, uint32 creatureId)
