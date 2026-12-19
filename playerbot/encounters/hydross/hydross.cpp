@@ -5,6 +5,7 @@
 #include "playerbot/TankPullOrders.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/strategy/actions/AttackAction.h"
+#include "playerbot/strategy/actions/PartyPositionActions.h"
 #include "playerbot/strategy/actions/PullActions.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
 #include "AI/ScriptDevAI/include/sc_instance.h"
@@ -16,6 +17,7 @@
 #include <cmath>
 #include <map>
 #include <mutex>
+#include <set>
 #include <vector>
 
 namespace ai::hydross
@@ -151,6 +153,51 @@ namespace ai::hydross
         bool NatureForm(Creature const* boss)
         {
             return boss->HasAura(Corruption);
+        }
+
+        void UpdatePhaseHealing(Player* bot, Creature* boss, bool nature)
+        {
+            struct Phase
+            {
+                uint32 instance;
+                ObjectGuid boss;
+                bool nature;
+            };
+            static std::mutex phaseMutex;
+            static std::map<uint32, Phase> phases;
+
+            Group* group = bot->GetGroup();
+            {
+                std::lock_guard<std::mutex> lock(phaseMutex);
+                if (!boss)
+                {
+                    auto const found = phases.find(group->GetId());
+                    if (found != phases.end() && found->second.instance == bot->GetInstanceId())
+                        phases.erase(found);
+                    return;
+                }
+
+                Phase const next{bot->GetInstanceId(), boss->GetObjectGuid(), nature};
+                auto [it, inserted] = phases.try_emplace(group->GetId(), next);
+                Phase const previous = it->second;
+                it->second = next;
+                if (inserted || previous.instance != next.instance || previous.boss != next.boss
+                    || previous.nature == next.nature) return;
+            }
+
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* member = ref->getSource();
+                if (!member || !member->IsAlive() || !member->IsInMap(boss)
+                    || !member->GetPlayerbotAI() || member->isRealPlayer()) continue;
+
+                // Snapshot the spell IDs before cancelling holders. Cancel does not bloom Lifebloom.
+                std::set<uint32> spells;
+                for (Aura const* aura : member->GetAurasByType(SPELL_AURA_PERIODIC_HEAL))
+                    if (aura->IsPositive() && !aura->GetHolder()->IsPassive()) spells.insert(aura->GetId());
+                for (uint32 spell : spells)
+                    member->RemoveAurasDueToSpellByCancel(spell);
+            }
         }
 
         Player* ActiveTank(Tanks const& tanks, Creature const* boss)
@@ -451,19 +498,47 @@ namespace ai::hydross
     bool Tick(PlayerbotAI* ai)
     {
         Player* bot = ai->GetBot();
-        if (!InArena(bot) || bot->isRealPlayer() || !bot->IsAlive()) return false;
+        if (!InArena(bot) || bot->isRealPlayer()) return false;
         Creature* boss = EncounterBoss(bot);
-        if (!Engaged(boss)) return false;
+        if (!Engaged(boss))
+        {
+            UpdatePhaseHealing(bot, nullptr, false);
+            return false;
+        }
+        if (!bot->IsAlive()) return false;
+        bool const nature = NatureForm(boss);
+        UpdatePhaseHealing(bot, boss, nature);
+
+        // The formation leader can be the bear whose encounter movement ends this update.
+        partypos::ComputeIfLeader(bot);
         if (!PlayerbotAI::IsTank(bot))
         {
             if (bot->GetVictim() == boss && !AllowsAttack(bot, boss))
                 dpsfsm::SuspendOffense(bot);
+
+            if (!PlayerbotAI::IsHeal(bot) && !bot->GetVictim() && bot->CanAttack(boss))
+            {
+                Player* active = ActiveTank(AssignTanks(bot), boss);
+                if (active && active->IsAlive() && boss->getThreatManager().getThreat(active) > 0.0f)
+                {
+                    // Range recovery reads this target even outside the normal damage scan.
+                    ObjectGuid const guid = boss->GetObjectGuid();
+                    ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Set(guid);
+                    bot->SetSelectionGuid(guid);
+                }
+            }
+
+            if (!bot->IsInCombat() && partypos::TacticalSpreadAssigned(bot))
+            {
+                Event event;
+                MoveToPartySlotAction move(ai);
+                return move.ExecuteForFsm(event) == PartySlotMoveResult::HoldRotation;
+            }
             return false;
         }
 
         Tanks const tanks = AssignTanks(bot);
         if (!tanks.ice) return false;
-        bool const nature = NatureForm(boss);
         Player* active = nature ? tanks.nature : tanks.ice;
         Player* incoming = nature ? tanks.ice : tanks.nature;
         bool const preparing = PreparingTransition(CurrentMark(boss, bot->GetGroup(), nature), nature);
