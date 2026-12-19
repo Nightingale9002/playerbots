@@ -18,8 +18,6 @@ namespace ai::hydross
     {
         constexpr uint32 MapId = 548;
         constexpr uint32 BossEntry = 21216;
-        constexpr uint32 TaintedWaterElemental = 21253;
-        constexpr uint32 PurifiedWaterElemental = 21260;
         constexpr uint32 PureSpawn = 22035;
         constexpr uint32 TaintedSpawn = 22036;
         constexpr uint32 Corruption = 37961;
@@ -34,13 +32,11 @@ namespace ai::hydross
         constexpr float FloorZ = -0.745f;
         constexpr spread::Point IceSeat{FieldX + 4.0f, FieldY + 12.0f, FloorZ};
         constexpr spread::Point NatureSeat{FieldX + 9.0f, FieldY + 28.0f, FloorZ};
+        // Lead past the Nature seat so Hydross clears the field before stopping in melee range.
+        constexpr spread::Point IceExit{-227.79f, -328.83f, -3.88f};
         constexpr float Arrival = 1.5f;
         constexpr float ArenaRadius = 90.0f;
         constexpr float SpawnSearchRadius = 36.0f;
-        constexpr float PatrolSearchRadius = 55.0f;
-        constexpr uint32 OpeningSpellList = 2121601;
-        // Waypoint 18 is where the scripted elemental stops to be purified.
-        constexpr spread::Point PatrolIntercept{-232.533f, -345.108f, -0.850228f};
 
         struct Tanks
         {
@@ -194,12 +190,6 @@ namespace ai::hydross
             return target->GetEntry() == PureSpawn || target->GetEntry() == TaintedSpawn;
         }
 
-        bool Patrol(Unit const* target)
-        {
-            return (target->GetEntry() == TaintedWaterElemental || target->GetEntry() == PurifiedWaterElemental)
-                && partypos::ReachedPoint2d(target, FieldX, FieldY, ArenaRadius);
-        }
-
         bool MoveToSeat(Player* bot, spread::Point seat)
         {
             MotionMaster::MovementScope owner(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
@@ -213,17 +203,14 @@ namespace ai::hydross
             return botmove::MoveTo(bot, seat.x, seat.y, seat.z, {false, Arrival});
         }
 
-        Unit* Pickup(Player* bot, bool patrol)
+        Unit* PickupSpawn(Player* bot)
         {
             Unit* nearest = nullptr;
-            for (Unit* target : partypos::ScanHostiles(bot, patrol ? PatrolSearchRadius : SpawnSearchRadius))
+            for (Unit* target : partypos::ScanHostiles(bot, SpawnSearchRadius))
             {
-                if (!target->IsAlive() || !bot->CanAttack(target)
-                    || (patrol ? !Patrol(target) : !Spawn(target))) continue;
-                if (patrol && !target->IsInCombat()
-                    && !partypos::ReachedPoint2d(target, PatrolIntercept.x, PatrolIntercept.y, 18.0f)) continue;
-                if (!patrol && (target->GetVictim() == bot
-                    || (!target->IsInCombat() && target->getThreatManager().getThreat(bot) > 0.0f))) continue;
+                if (!target->IsAlive() || !bot->CanAttack(target) || !Spawn(target)) continue;
+                if (target->GetVictim() == bot
+                    || (!target->IsInCombat() && target->getThreatManager().getThreat(bot) > 0.0f)) continue;
                 if (!nearest || bot->GetDistance(target) < bot->GetDistance(nearest)
                     || (bot->GetDistance(target) == bot->GetDistance(nearest)
                         && target->GetObjectGuid() < nearest->GetObjectGuid()))
@@ -332,22 +319,18 @@ namespace ai::hydross
         if (!target || !InArena(bot) || target->GetMapId() != MapId) return true;
         if (HoldingDamage(bot)) return false;
         bool const bossTarget = target->GetEntry() == BossEntry;
-        bool const patrol = Patrol(target);
-        if (!bossTarget && !patrol && !Spawn(target)) return true;
+        if (!bossTarget && !Spawn(target)) return true;
         Creature* boss = EncounterBoss(bot);
         if (!boss) return true;
         bool const tank = PlayerbotAI::IsTank(bot);
-        if (!tank && !bossTarget && !patrol) return true;
+        if (!tank && !bossTarget) return true;
         Tanks const tanks = AssignTanks(bot);
         if (!tanks.ice) return true;
-        // The configured threat/engagement exemptions must not bypass the
-        // patrol tank's initial pickup.
         if (bossTarget)
         {
             Player* active = ActiveTank(tanks, boss);
             return tank ? bot == active : !Engaged(boss) || boss->GetVictim() == active;
         }
-        if (!tank) return target->GetVictim() == tanks.adds;
         return bot == tanks.adds && (!Engaged(boss) || target->GetVictim() == bot
             || BossTankHasThreat(boss, ActiveTank(tanks, boss)));
     }
@@ -372,7 +355,7 @@ namespace ai::hydross
 
     bool PriorityAdd(Player* bot, Unit* target)
     {
-        if (!target || target->GetMapId() != MapId || (!Spawn(target) && !Patrol(target))
+        if (!target || target->GetMapId() != MapId || !Spawn(target)
             || !target->IsInCombat()) return false;
         Creature* boss = EncounterBoss(bot);
         if (!Engaged(boss)) return false;
@@ -405,16 +388,7 @@ namespace ai::hydross
         if (bot == tanks.adds)
         {
             if (!BossTankHasThreat(boss, active)) return false;
-            if (Unit* spawn = Pickup(bot, false)) return Engage(ai, spawn);
-            if (boss->GetSpellList().Id == OpeningSpellList && mark < TransitionMark)
-            {
-                if (Unit* patrol = Pickup(bot, true))
-                {
-                    if (patrol->GetVictim() != bot) return Engage(ai, patrol);
-                    return false;
-                }
-                return MoveToSeat(bot, PatrolIntercept);
-            }
+            if (Unit* spawn = PickupSpawn(bot)) return Engage(ai, spawn);
             return false;
         }
         if (bot == incoming)
@@ -430,7 +404,7 @@ namespace ai::hydross
             if (ChasingBoss(bot, boss))
                 botmove::StopOwned(bot, MovementOwner::BossMechanic);
             if (victim == bot)
-                MoveToSeat(bot, seat);
+                MoveToSeat(bot, nature ? IceExit : seat);
             else if (victim == active && mark >= TransitionMark)
                 MoveToSeat(bot, nextSeat);
             else
@@ -448,7 +422,7 @@ namespace ai::hydross
         }
         if (mark >= TransitionMark)
         {
-            MoveToSeat(bot, nextSeat);
+            MoveToSeat(bot, nature ? nextSeat : IceExit);
             return true;
         }
         if (MoveToSeat(bot, seat)) return true;
