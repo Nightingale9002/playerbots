@@ -153,6 +153,12 @@ namespace ai::hydross
             return NatureForm(boss) ? tanks.nature : tanks.ice;
         }
 
+        bool BossTankHasThreat(Creature* boss, Player* active)
+        {
+            return active && active->IsAlive() && boss->GetVictim() == active
+                && boss->getThreatManager().getThreat(active) > 0.0f;
+        }
+
         // A tank can miss the raid-wide mark when Hydross chases another player.
         // Read the current form's marks from the raid, including in that case.
         unsigned MarkStage(Creature* boss, Group* group, bool nature)
@@ -171,6 +177,16 @@ namespace ai::hydross
                     }
             }
             return stage ? static_cast<unsigned>(stage + 2) : 0;
+        }
+
+        bool CanBuildRage(Player* bot, Creature* boss, Player* active, unsigned mark)
+        {
+            ShapeshiftForm const form = bot->GetShapeshiftForm();
+            if ((form != FORM_BEAR && form != FORM_DIREBEAR) || mark >= TransitionMark
+                || !BossTankHasThreat(boss, active))
+                return false;
+            auto& threat = boss->getThreatManager();
+            return threat.getThreat(bot) < AttackAction::ThreatCeiling(bot, threat.getThreat(active));
         }
 
         bool Spawn(Unit const* target)
@@ -220,6 +236,35 @@ namespace ai::hydross
         {
             AttackAction attack(ai, "hydross pickup");
             return attack.AttackOrdered(ai->GetBot(), target);
+        }
+
+        bool ChasingBoss(Player* bot, Creature* boss)
+        {
+            auto& motion = *bot->GetMotionMaster();
+            return motion.GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE
+                && motion.GetCurrent() && motion.GetCurrent()->GetCurrentTarget() == boss;
+        }
+
+        void BuildRage(Player* bot, Creature* boss)
+        {
+            // A Maul queued while tanking must not spend rage on the next white swing.
+            if (bot->GetCurrentSpell(CURRENT_MELEE_SPELL))
+                bot->InterruptSpell(CURRENT_MELEE_SPELL, false);
+            if (!bot->CanAttack(boss)) return;
+            if ((bot->GetVictim() != boss || !bot->hasUnitState(UNIT_STAT_MELEE_ATTACKING))
+                && !bot->Attack(boss, true))
+                return;
+            if (bot->CanReachWithMeleeAttack(boss) && bot->IsWithinLOSInMap(boss, true))
+            {
+                if (!bot->HasInArc(boss)) botmove::Face(bot, boss);
+            }
+            else if (!ChasingBoss(bot, boss)
+                && partypos::SafeFromHazards(bot, boss->GetPositionX(), boss->GetPositionY()))
+            {
+                auto& motion = *bot->GetMotionMaster();
+                MotionMaster::MovementScope owner(motion, MovementOwner::BossMechanic);
+                motion.MoveChase(boss, 0.0f, M_PI_F);
+            }
         }
     }
 
@@ -302,12 +347,24 @@ namespace ai::hydross
             Player* active = ActiveTank(tanks, boss);
             return tank ? bot == active : !Engaged(boss) || boss->GetVictim() == active;
         }
-        if (patrol) return tank ? bot == tanks.adds : target->GetVictim() == tanks.adds;
-        return !Engaged(boss) || bot == tanks.adds;
+        if (!tank) return target->GetVictim() == tanks.adds;
+        return bot == tanks.adds && (!Engaged(boss) || target->GetVictim() == bot
+            || BossTankHasThreat(boss, ActiveTank(tanks, boss)));
     }
 
     bool AllowsAttack(Player* bot, Unit* target)
     {
+        // The off-tank has native white swings only. Harmful spells and taunts
+        // still go through AllowsTarget and remain assigned to the active tank.
+        if (target && target->GetEntry() == BossEntry && InArena(bot) && PlayerbotAI::IsTank(bot))
+            if (Creature* boss = EncounterBoss(bot); boss == target && Engaged(boss))
+            {
+                Tanks const tanks = AssignTanks(bot);
+                bool const nature = NatureForm(boss);
+                if (bot == (nature ? tanks.ice : tanks.nature))
+                    return CanBuildRage(bot, boss, ActiveTank(tanks, boss),
+                        MarkStage(boss, bot->GetGroup(), nature));
+            }
         if (!AllowsTarget(bot, target)) return false;
         return !bot || !target || target->GetMapId() != MapId || target->GetEntry() != BossEntry
             || !AttackAction::WaitingForTankThreat(bot->GetPlayerbotAI(), bot, target);
@@ -326,7 +383,7 @@ namespace ai::hydross
     bool Tick(PlayerbotAI* ai)
     {
         Player* bot = ai->GetBot();
-        if (!InArena(bot) || bot->isRealPlayer()) return false;
+        if (!InArena(bot) || bot->isRealPlayer() || !bot->IsAlive()) return false;
         Creature* boss = EncounterBoss(bot);
         if (!Engaged(boss)) return false;
         if (!PlayerbotAI::IsTank(bot))
@@ -347,6 +404,7 @@ namespace ai::hydross
         spread::Point const nextSeat = nature ? IceSeat : NatureSeat;
         if (bot == tanks.adds)
         {
+            if (!BossTankHasThreat(boss, active)) return false;
             if (Unit* spawn = Pickup(bot, false)) return Engage(ai, spawn);
             if (boss->GetSpellList().Id == OpeningSpellList && mark < TransitionMark)
             {
@@ -361,22 +419,30 @@ namespace ai::hydross
         }
         if (bot == incoming)
         {
+            Unit* const victim = boss->GetVictim();
+            if (CanBuildRage(bot, boss, active, mark))
+            {
+                BuildRage(bot, boss);
+                return true;
+            }
             if (bot->GetVictim() == boss)
                 dpsfsm::SuspendOffense(bot);
-            Unit* const victim = boss->GetVictim();
+            if (ChasingBoss(bot, boss))
+                botmove::StopOwned(bot, MovementOwner::BossMechanic);
             if (victim == bot)
                 MoveToSeat(bot, seat);
-            else if (victim == active)
+            else if (victim == active && mark >= TransitionMark)
                 MoveToSeat(bot, nextSeat);
             else
                 botmove::Hold(bot, MovementOwner::BossMechanic);
             return true;
         }
         if (bot != active) return false;
-        if (boss->GetVictim() != bot || bot->GetVictim() != boss)
+        bool const attacking = bot->GetVictim() == boss && bot->hasUnitState(UNIT_STAT_MELEE_ATTACKING);
+        if (boss->GetVictim() != bot || !attacking)
         {
             botmove::StopOwned(bot, MovementOwner::BossMechanic);
-            if (bot->GetVictim() != boss) Engage(ai, boss);
+            if (!attacking) Engage(ai, boss);
             // Run the tank rotation on this update to establish threat.
             return false;
         }
