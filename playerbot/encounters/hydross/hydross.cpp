@@ -147,6 +147,11 @@ namespace ai::hydross
             return boss->HasAura(Corruption);
         }
 
+        Player* ActiveTank(Tanks const& tanks, Creature const* boss)
+        {
+            return NatureForm(boss) ? tanks.nature : tanks.ice;
+        }
+
         // A tank can miss the raid-wide mark when Hydross chases another player.
         // Read the current form's marks from the raid, including in that case.
         unsigned MarkStage(Creature* boss, Group* group, bool nature)
@@ -269,6 +274,13 @@ namespace ai::hydross
         return MarkStage(boss, bot->GetGroup(), NatureForm(boss)) >= 3;
     }
 
+    Player* AssignedBossTank(Player* bot, Unit* target)
+    {
+        if (!target || target->GetMapId() != MapId || target->GetEntry() != BossEntry) return nullptr;
+        Creature* boss = EncounterBoss(bot);
+        return boss == target ? ActiveTank(AssignTanks(bot), boss) : nullptr;
+    }
+
     bool AllowsTarget(Player* bot, Unit* target)
     {
         if (!target || !InArena(bot) || target->GetMapId() != MapId) return true;
@@ -286,7 +298,7 @@ namespace ai::hydross
         // patrol tank's initial pickup.
         if (bossTarget)
         {
-            Player* active = NatureForm(boss) ? tanks.nature : tanks.ice;
+            Player* active = ActiveTank(tanks, boss);
             return tank ? bot == active : !Engaged(boss) || boss->GetVictim() == active;
         }
         if (patrol) return tank ? bot == tanks.adds : target->GetVictim() == tanks.adds;

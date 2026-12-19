@@ -12,6 +12,7 @@ namespace ai::hydross
     ResistanceGear GearFor(Player* member);
     bool ReadyForPull(Player* tank, Unit* target);
     bool Tick(PlayerbotAI* ai);
+    Player* AssignedBossTank(Player* bot, Unit* target);
     bool AllowsTarget(Player* bot, Unit* target);
     bool AllowsAttack(Player* bot, Unit* target);
     bool PriorityAdd(Player* bot, Unit* target);

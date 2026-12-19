@@ -861,6 +861,7 @@ namespace ai::encountergroup
     {
         if (!target) return nullptr;
         if (Player* assigned = magtheridon::AssignedTank(bot, target)) return assigned;
+        if (Player* assigned = hydross::AssignedBossTank(bot, target)) return assigned;
         return PlannedOwner(bot, target->GetEntry());
     }
     // [2026-12-12 站长口径] 玩家主T：议会 18831 的职责坦克锁定为真人。真人不能执行 bot 的
