@@ -3490,9 +3490,47 @@ namespace partypos
         std::vector<ai::spread::Point> sharedGrid;
         if (formation)
             sharedGrid = ai::spread::LatticePhase(formation->RangedGridCenter(), lattice, 0.0f);
+        auto pairRejection = [&](Player* member, uint8 role, ai::spread::Point const& p,
+            Player* other, Slot const& s) -> uint32
+        {
+            float const x = p.x, y = p.y, z = p.z;
+            if (Dist2d(x,y,s.x,s.y) < rule.separation) return 3;
+            float const dx=x-s.x,dy=y-s.y,dz=z-s.z;
+            if (rule.subgroupRange > 0.0f
+                && member->GetGroup()->GetMemberGroup(member->GetObjectGuid())
+                    == other->GetGroup()->GetMemberGroup(other->GetObjectGuid())
+                && dx*dx+dy*dy+dz*dz > rule.subgroupRange*rule.subgroupRange) return 4;
+            // Every candidate preserves actual healing coverage, including
+            // both final support slots and still-unmoved party members.
+            Player* healer = role == ROLE_HEALER ? member : (PlayerbotAI::IsHeal(other) ? other : nullptr);
+            if (!healer) return 0;
+            // A cohesive raid party retains its own healing coverage;
+            // requiring every healer to cover all 25 players makes a
+            // nearest-position raid packing needlessly infeasible.
+            if (rule.subgroupRange > 0.0f
+                && member->GetGroup()->GetMemberGroup(member->GetObjectGuid())
+                    != other->GetGroup()->GetMemberGroup(other->GetObjectGuid())) return 0;
+            float const hr = UsableCombatRange(healer, role == ROLE_HEALER ? other : member, ROLE_HEALER);
+            float const hx = x-s.x, hy = y-s.y, hz = z-s.z;
+            if (hx*hx+hy*hy+hz*hz > hr*hr
+                || !map->IsInLineOfSight(x,y,z+1.5f,s.x,s.y,s.z+1.5f,false)) return 4;
+            return 0;
+        };
+        auto routeAllowed = [&](Player* member, float x, float y, float z)
+        {
+            float const cx = member->GetPositionX(), cy = member->GetPositionY(), cz = member->GetPositionZ();
+            if (!PathLooksWalkable(map, cx, cy, cz, x, y, z)
+                || !PathSafeFromHazards(member, cx, cy, cz, x, y, z)) return false;
+            if (Dist2d(cx, cy, x, y) <= 0.1f) return true;
+            PathFinder path(member);
+            if (!path.calculate(x, y, z) || (path.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE))) return false;
+            auto const& points = path.getPath();
+            if (points.size() < 2 || (points.back() - G3D::Vector3(x, y, z)).squaredLength() > 0.0625f) return false;
+            auto const& end = points.back();
+            return SafeFromHazards(member, end.x, end.y) && SafeFromIdleHostiles(leader, end.x, end.y, hostiles);
+        };
         constexpr size_t branchLimit = 64;
-        bool const solved = ai::spread::AssignGeneratedSlots(movable.size(), branchLimit,
-            [&](size_t index, size_t const& remaining, auto const& advance) -> bool
+        auto enumerate = [&](size_t index, size_t const& remaining, auto const& tryCandidate) -> bool
         {
             Player* member = movable[index];
             uint8 const role = RoleOf(member,boss);
@@ -3511,9 +3549,7 @@ namespace partypos
                     || (preferFar && !formation->OutsideMeleeCorridors(x, y, clearance))) return reject(0);
                 if (!target || (formation && bd > range)) return reject(2);
                 if (!TerrainOK(map, cz, x, y, z)
-                    || !SafeFromIdleHostiles(leader, x, y, hostiles) || !SafeFromHazards(member, x, y)
-                    || !PathLooksWalkable(map, cx, cy, cz, x, y, z)
-                    || !PathSafeFromHazards(member, cx, cy, cz, x, y, z)) return reject(1);
+                    || !SafeFromIdleHostiles(leader, x, y, hostiles) || !SafeFromHazards(member, x, y)) return reject(1);
                 ai::spread::Point anchor{target->GetPositionX(), target->GetPositionY(), target->GetPositionZ()};
                 if (formation)
                     anchor = center;
@@ -3526,37 +3562,10 @@ namespace partypos
                 {
                     if (other == member || pending.count(other->GetGUIDLow())) continue;
                     Slot const s = position(other);
-                    if (Dist2d(x,y,s.x,s.y) < rule.separation) return reject(3);
-                    float const dx=x-s.x,dy=y-s.y,dz=z-s.z;
-                    if (rule.subgroupRange > 0.0f
-                        && member->GetGroup()->GetMemberGroup(member->GetObjectGuid())
-                            == other->GetGroup()->GetMemberGroup(other->GetObjectGuid())
-                        && dx*dx+dy*dy+dz*dz > rule.subgroupRange*rule.subgroupRange) return reject(4);
-                    // Every candidate preserves actual healing coverage, including
-                    // both final support slots and still-unmoved party members.
-                    Player* healer = role == ROLE_HEALER ? member : (PlayerbotAI::IsHeal(other) ? other : nullptr);
-                    if (!healer) continue;
-                    // A cohesive raid party retains its own healing coverage;
-                    // requiring every healer to cover all 25 players makes a
-                    // nearest-position raid packing needlessly infeasible.
-                    if (rule.subgroupRange > 0.0f
-                        && member->GetGroup()->GetMemberGroup(member->GetObjectGuid())
-                            != other->GetGroup()->GetMemberGroup(other->GetObjectGuid())) continue;
-                    float const hr = UsableCombatRange(healer, role == ROLE_HEALER ? other : member, ROLE_HEALER);
-                    float const hx = x-s.x, hy = y-s.y, hz = z-s.z;
-                    if (hx*hx+hy*hy+hz*hz > hr*hr
-                        || !map->IsInLineOfSight(x,y,z+1.5f,s.x,s.y,s.z+1.5f,false)) return reject(4);
+                    if (uint32 const reason = pairRejection(member, role, {x, y, z}, other, s))
+                        return reject(reason);
                 }
-                if (Dist2d(cx,cy,x,y) > 0.1f)
-                {
-                    PathFinder path(member);
-                    if (!path.calculate(x,y,z) || (path.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE))) return reject(5);
-                    auto const& points = path.getPath();
-                    if (points.size() < 2 || (points.back()-G3D::Vector3(x,y,z)).squaredLength() > 0.0625f) return reject(5);
-                    auto const& end = points.back();
-                    if (!SafeFromHazards(member,end.x,end.y)
-                        || !SafeFromIdleHostiles(leader,end.x,end.y,hostiles)) return false;
-                }
+                if (!formation && !routeAllowed(member, x, y, z)) return reject(5);
                 return true;
             };
             std::vector<Slot> candidates;
@@ -3565,17 +3574,9 @@ namespace partypos
                 if (!remaining || !valid(x,y,z)) return;
                 Slot slot; slot.guid=member->GetGUIDLow(); slot.role=role; slot.x=x; slot.y=y; slot.z=z;
                 for (Slot const& old : candidates)
-                    if (Dist2d(x,y,old.x,old.y) < 2.0f) return;
+                    if (formation ? (x == old.x && y == old.y && z == old.z) : Dist2d(x,y,old.x,old.y) < 2.0f)
+                        return;
                 candidates.push_back(slot);
-            };
-            auto tryCandidate = [&](Slot const& candidate) -> bool
-            {
-                pending.erase(member->GetGUIDLow());
-                plan.slots.push_back(candidate);
-                if (advance()) return true;
-                plan.slots.pop_back();
-                pending.insert(member->GetGUIDLow());
-                return false;
             };
             if (!preferFar)
             {
@@ -3606,7 +3607,7 @@ namespace partypos
             for (auto const& point : nearest)
             {
                 add(point.x,point.y,point.z);
-                if (candidates.size()>=12) break;
+                if (!formation && candidates.size() >= 12) break;
             }
             if (preferFar)
                 std::stable_sort(candidates.begin() + checked, candidates.end(), preferred);
@@ -3625,12 +3626,80 @@ namespace partypos
                 if (!remaining) break;
                 if (tryCandidate(candidates[i])) return true;
             }
-            if (std::getenv("PB_TACTIC_TRACE"))
+            if (std::getenv("PB_TACTIC_TRACE") && (!formation || candidates.empty()))
                 sLog.outError("[TACTICAL-SPREAD] bot=%s guid=%u role=%u found=0 candidates=%u branches=%u reject=%u/%u/%u/%u/%u/%u",
                     member->GetName(),member->GetGUIDLow(),uint32(role),uint32(candidates.size()),uint32(branchLimit-remaining),
                     rejected[0],rejected[1],rejected[2],rejected[3],rejected[4],rejected[5]);
             return false;
-        });
+        };
+        bool solved;
+        if (formation)
+        {
+            namespace spread = ai::spread;
+            std::vector<std::vector<spread::Candidate>> domains(movable.size());
+            std::vector<Slot> seats;
+            std::vector<size_t> owners;
+            for (size_t index = 0; index < movable.size(); ++index)
+                enumerate(index, branchLimit, [&](Slot const& slot)
+                {
+                    domains[index].push_back({{slot.x, slot.y, slot.z, 0.0f, uint32(seats.size())}});
+                    seats.push_back(slot);
+                    owners.push_back(index);
+                    return false;
+                });
+            enum class Route { Unchecked, Allowed, Blocked };
+            std::vector<Route> routes(seats.size(), Route::Unchecked);
+            // Candidate tags identify slots and owners throughout the search. A blocked
+            // route is cached and rejected even when a different assignment uses it.
+            auto const result = spread::SolveCandidateDomains(domains, {},
+                [&](spread::Point const& p, std::vector<spread::Point> const& chosen)
+                {
+                    if (routes[p.tag] == Route::Blocked) return false;
+                    for (spread::Point const& q : chosen)
+                    {
+                        spread::Point const* later = &p;
+                        spread::Point const* earlier = &q;
+                        if (owners[p.tag] < owners[q.tag]) std::swap(later, earlier);
+                        Slot const& a = seats[later->tag];
+                        if (pairRejection(movable[owners[later->tag]], a.role, *later,
+                            movable[owners[earlier->tag]], seats[earlier->tag])) return false;
+                    }
+                    return true;
+                }, spread::DefaultBudget, [&](std::vector<spread::Point> const& assignment)
+                {
+                    for (spread::Point const& p : assignment)
+                    {
+                        Route& route = routes[p.tag];
+                        if (route == Route::Unchecked)
+                            route = routeAllowed(movable[owners[p.tag]], p.x, p.y, p.z)
+                                ? Route::Allowed : Route::Blocked;
+                        if (route == Route::Blocked) return false;
+                    }
+                    return true;
+                });
+            solved = result.status == spread::Status::Solved;
+            if (solved)
+                for (spread::Point const& point : result.slots)
+                    plan.slots.push_back(seats[point.tag]);
+            else if (std::getenv("PB_TACTIC_TRACE"))
+                sLog.outError("[TACTICAL-SPREAD] boss=%u members=%u status=%u probes=%u",
+                    boss->GetEntry(), uint32(movable.size()), uint32(result.status), uint32(result.visited));
+        }
+        else
+            solved = ai::spread::AssignGeneratedSlots(movable.size(), branchLimit,
+                [&](size_t index, size_t const& remaining, auto const& advance)
+                {
+                    Player* member = movable[index];
+                    return enumerate(index, remaining, [&](Slot const& candidate)
+                    {
+                        pending.erase(member->GetGUIDLow());
+                        plan.slots.push_back(candidate);
+                        if (advance()) return true;
+                        plan.slots.pop_back();
+                        pending.insert(member->GetGUIDLow());
+                        return false;
+                    });
+                });
         if (rule.subgroupRange > 0.0f && !solved) return false;
         if (rule.subgroupRange > 0.0f)
             for (size_t i=0;i<members.size();++i)for (size_t j=i+1;j<members.size();++j)

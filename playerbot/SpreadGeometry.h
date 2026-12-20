@@ -123,38 +123,13 @@ namespace ai { namespace spread {
     // still counts every surviving-domain probe.
     constexpr std::size_t DefaultBudget = 200000;
     struct AcceptComplete { bool operator()(std::vector<Point> const&) const { return true; } };
-    template<class PairAllowed,class CompleteAllowed=AcceptComplete>
-    Result Solve(std::vector<std::vector<Candidate>> candidates, Point center, Rule const& rule,
-        std::vector<Point> const& fixed, PairAllowed pairAllowed, std::size_t budget=DefaultBudget,
-        CompleteAllowed completeAllowed=CompleteAllowed())
+    template<class Compatible, class CompleteAllowed=AcceptComplete>
+    Result SolveCandidateDomains(std::vector<std::vector<Candidate>> const& candidates, std::vector<Point> chosen,
+        Compatible compatible, std::size_t budget=DefaultBudget, CompleteAllowed completeAllowed=CompleteAllowed())
     {
         Result result;
-        if (!ValidRule(rule)) { result.status=Status::InvalidRule; return result; }
-        std::vector<Point> chosen=fixed;
-        // Fixed participants count towards separation and angular capacity, but
-        // their radial/compactness constraints are owned by their position rule.
-        auto compatible=[&](Point const& p)
-        {
-            if (!InRange(p,center,rule)) return false;
-            for (Point const& q:chosen)
-            {
-                float const d=Distance(p,q);
-                if (rule.distanceMode && d-2*rule.arrivalTolerance < rule.separation) return false;
-                if (rule.pairDistanceMax > 0 && d+2*rule.arrivalTolerance >= rule.pairDistanceMax) return false;
-                if (!pairAllowed(p,q)) return false;
-            }
-            chosen.push_back(p);
-            bool const ok=!rule.angularMode || MaxConeHits(chosen,center,rule)<=rule.maxAffected;
-            chosen.pop_back(); return ok;
-        };
-        for (auto& member:candidates)
-        {
-            member.erase(std::remove_if(member.begin(),member.end(),[](Candidate const& c)
-                { return !std::isfinite(c.cost); }),member.end());
-            if (member.empty()) { result.status=Status::NoCandidate; return result; }
-            std::stable_sort(member.begin(),member.end(),[](Candidate const& a,Candidate const& b){return a.cost<b.cost;});
-        }
-        if (rule.angularMode && MaxConeHits(fixed,center,rule)>rule.maxAffected) return result;
+        if (std::any_of(candidates.begin(), candidates.end(), [](auto const& domain) { return domain.empty(); }))
+        { result.status=Status::NoCandidate; return result; }
         bool exhausted=false;
         std::vector<bool> assigned(candidates.size(),false);
         std::vector<Point> assignment(candidates.size());
@@ -174,7 +149,7 @@ namespace ai { namespace spread {
                 {
                     if(result.visited>=budget){exhausted=true;return false;}
                     ++result.visited;
-                    if(compatible(candidates[member][i].point))viable.push_back(i);
+                    if(compatible(candidates[member][i].point, chosen))viable.push_back(i);
                 }
                 if(viable.empty())return false;
                 if(next==candidates.size() || viable.size()<domain.size())
@@ -200,4 +175,38 @@ namespace ai { namespace spread {
         else result.status=exhausted ? Status::BudgetExceeded : Status::NoSolution;
         return result;
     }
+    template<class PairAllowed,class CompleteAllowed=AcceptComplete>
+    Result Solve(std::vector<std::vector<Candidate>> candidates, Point center, Rule const& rule,
+        std::vector<Point> const& fixed, PairAllowed pairAllowed, std::size_t budget=DefaultBudget,
+        CompleteAllowed completeAllowed=CompleteAllowed())
+    {
+        Result result;
+        if (!ValidRule(rule)) { result.status=Status::InvalidRule; return result; }
+        // Fixed participants count towards separation and angular capacity, but
+        // their radial/compactness constraints are owned by their position rule.
+        auto compatible=[&](Point const& p, std::vector<Point>& chosen)
+        {
+            if (!InRange(p,center,rule)) return false;
+            for (Point const& q:chosen)
+            {
+                float const d=Distance(p,q);
+                if (rule.distanceMode && d-2*rule.arrivalTolerance < rule.separation) return false;
+                if (rule.pairDistanceMax > 0 && d+2*rule.arrivalTolerance >= rule.pairDistanceMax) return false;
+                if (!pairAllowed(p,q)) return false;
+            }
+            chosen.push_back(p);
+            bool const ok=!rule.angularMode || MaxConeHits(chosen,center,rule)<=rule.maxAffected;
+            chosen.pop_back(); return ok;
+        };
+        for (auto& member:candidates)
+        {
+            member.erase(std::remove_if(member.begin(),member.end(),[](Candidate const& c)
+                { return !std::isfinite(c.cost); }),member.end());
+            if (member.empty()) { result.status=Status::NoCandidate; return result; }
+            std::stable_sort(member.begin(),member.end(),[](Candidate const& a,Candidate const& b){return a.cost<b.cost;});
+        }
+        if (rule.angularMode && MaxConeHits(fixed,center,rule)>rule.maxAffected) return result;
+        return SolveCandidateDomains(candidates, fixed, compatible, budget, completeAllowed);
+    }
+
 } }
