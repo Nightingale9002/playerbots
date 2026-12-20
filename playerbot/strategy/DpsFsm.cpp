@@ -7745,19 +7745,18 @@ namespace ai
             maximum = partypos::RangedRotationRange(bot, 30.0f) + bot->GetCombinedCombatReach(target, false);
         float const keep = area || RangedOpeningWindow(bot, WorldTimer::getMSTime()) ? 15.0f : 8.0f;
         float const minimum = keep + bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius();
-        float const meleeClearance = hydross::RangedMeleeClearance(bot, target);
+        float const meleeClearance = encountertactics::FormationMeleeClearance(bot, target);
         if (meleeClearance > 0.0f && meleeClearance >= maximum) return {};
         return {std::max(meleeClearance, std::min(minimum, std::max(0.0f, maximum - 1.0f))), maximum};
     }
 
     bool MoveIntoAttackRange(PlayerbotAI* ai, BotMem* m, Player* bot, Unit* target,
-        float minimum, float maximum, partypos::RangedBossClearance const& clearance = {})
+        float minimum, float maximum, encountertactics::FormationGeometry const& formation = {}, float clearance = 0.0f)
     {
         float const distanceSq = bot->GetDistance(target, true, DIST_CALC_NONE);
         auto const stablePosition = [&](float x, float y, float z)
         {
-            return clearance.Allows(x, y)
-                && clearance.CoversBothSeats(bot->GetMap(), x, y, z, minimum, maximum);
+            return formation.AllowsRangedPosition(bot->GetMap(), x, y, z, clearance, minimum, maximum);
         };
         if (distanceSq >= minimum * minimum && distanceSq <= maximum * maximum
             && stablePosition(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ())
@@ -7845,8 +7844,9 @@ namespace ai
         // A cone hold protects the assigned safe spot until the cast ends.
         bool const coneOwns = partypos::TcHoldsSlot(bot);
         bool const melee = ai->IsMelee(bot);
-        auto const clearance = melee ? partypos::RangedBossClearance{} : partypos::BossClearanceFor(bot, target);
-        if (clearance.radius <= 0.0f && encountertactics::UsesDirectRangeRecovery(bot, target))
+        auto const formation = melee ? encountertactics::FormationGeometry{} : encountertactics::FormationFor(bot, target);
+        float const clearance = melee ? 0.0f : encountertactics::FormationMeleeClearance(bot, target);
+        if (formation.rangedAnchors.empty() && encountertactics::UsesDirectRangeRecovery(bot, target))
         {
             float const reach = melee ? bot->GetCombinedCombatReach(target, true)
                 : partypos::RangedRotationRange(bot, 30.0f) + bot->GetCombatReach() + target->GetCombatReach();
@@ -7865,8 +7865,7 @@ namespace ai
         }
         auto const stablePosition = [&](float x, float y, float z)
         {
-            return clearance.Allows(x, y)
-                && clearance.CoversBothSeats(bot->GetMap(), x, y, z, minimum, maximum);
+            return formation.AllowsRangedPosition(bot->GetMap(), x, y, z, clearance, minimum, maximum);
         };
         bool const reposition = !stablePosition(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ())
             || (minimum > 0.0f
@@ -7882,7 +7881,7 @@ namespace ai
         if (!inRange || !bot->IsWithinLOSInMap(target, true))
         {
             m->offensivePositionSweep = {};
-            return MoveIntoAttackRange(ai, m, bot, target, minimum, maximum, clearance);
+            return MoveIntoAttackRange(ai, m, bot, target, minimum, maximum, formation, clearance);
         }
         if (melee)
         {
@@ -7914,7 +7913,7 @@ namespace ai
         if (!found && sweep->Pending()) return bot->IsMoving();
         if (!found)
         {
-            if (clearance.radius > 0.0f) return false;
+            if (!formation.rangedAnchors.empty()) return false;
             // 最后一级：连路径上和目标四周都没有可用点 ⇒ 直接朝目标挪到"够得着"的内侧。
             float const reach = bot->GetCombinedCombatReach(target, true);
             float const want = (reach > 1.0f) ? reach * 0.8f : 2.0f;
@@ -7964,8 +7963,9 @@ namespace ai
             return false;
         float const distanceSq = bot->GetDistance(target, true, DIST_CALC_NONE);
         uint32 const nowWindow = WorldTimer::getMSTime();
-        auto const clearance = partypos::BossClearanceFor(bot, target);
-        float const shotMinimum = std::max(partypos::HunterMinimumShotCenterRange(bot, target), clearance.radius);
+        auto const formation = encountertactics::FormationFor(bot, target);
+        float const clearance = encountertactics::FormationMeleeClearance(bot, target);
+        float const shotMinimum = std::max(partypos::HunterMinimumShotCenterRange(bot, target), clearance);
         float const maximum = partypos::RangedRotationRange(bot, float(TP(m, "hunter_range", 35.0)))
             + bot->GetCombinedCombatReach(target, false);
         float const openingDistance = 15.0f + bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius();
@@ -7980,13 +7980,12 @@ namespace ai
         if (encountertactics::UsesDirectRangeRecovery(bot, target))
         {
             *aroundSweep = {};
-            return MoveIntoAttackRange(ai, m, bot, target, minimum, maximum, clearance);
+            return MoveIntoAttackRange(ai, m, bot, target, minimum, maximum, formation, clearance);
         }
         bool const inMeleeFront = partypos::MeleeFrontUnsafe(bot, target, bot->GetPositionX(), bot->GetPositionY());
         auto const stablePosition = [&](float x, float y, float z)
         {
-            return clearance.Allows(x, y)
-                && clearance.CoversBothSeats(bot->GetMap(), x, y, z, shotMinimum, maximum);
+            return formation.AllowsRangedPosition(bot->GetMap(), x, y, z, clearance, shotMinimum, maximum);
         };
         bool const staysInRange = stablePosition(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
         if (coneOwns && staysInRange && distanceSq >= minimum * minimum && !inMeleeFront)
@@ -7998,7 +7997,7 @@ namespace ai
         if (distanceSq > maximum * maximum || !bot->IsWithinLOSInMap(target, true))
         {
             *aroundSweep = {};
-            return MoveIntoAttackRange(ai, m, bot, target, minimum, maximum, clearance);
+            return MoveIntoAttackRange(ai, m, bot, target, minimum, maximum, formation, clearance);
         }
         if (staysInRange && !inMeleeFront && distanceSq >= minimum * minimum && distanceSq <= maximum * maximum
             && bot->IsWithinLOSInMap(target, true))

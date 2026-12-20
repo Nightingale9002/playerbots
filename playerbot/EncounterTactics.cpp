@@ -2,16 +2,95 @@
 #include "playerbot/EncounterAddRange.h"
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/PullbackSafety.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/encounters/curator/curator.h"
+#include "playerbot/encounters/hydross/hydross.h"
 #include "playerbot/encounters/magtheridon/magtheridon.h"
 #include "playerbot/encounters/malacrass/malacrass.h"
 #include "Grids/CellImpl.h"
 #include "Grids/GridNotifiers.h"
 #include "Grids/GridNotifiersImpl.h"
+#include <limits>
+
+namespace
+{
+    using FormationProvider = encountertactics::FormationGeometry (*)(Player*, Unit*);
+
+    FormationProvider FindFormationProvider(Unit const* boss)
+    {
+        if (ai::hydross::HasFormation(boss)) return ai::hydross::FormationFor;
+        return nullptr;
+    }
+}
 
 namespace encountertactics
 {
+    FormationGeometry FormationFor(Player* member, Unit* boss)
+    {
+        auto const provider = FindFormationProvider(boss);
+        return provider ? provider(member, boss) : FormationGeometry{};
+    }
+
+    float FormationMeleeClearance(Player const* member, Unit const* boss)
+    {
+        return FindFormationProvider(boss) ? boss->GetCombinedCombatReach(member, true) + MELEE_LEEWAY : 0.0f;
+    }
+
+    ai::spread::Point FormationGeometry::RangedGridCenter() const
+    {
+        if (rangedAnchors.empty()) return bossDestination;
+        ai::spread::Point center{};
+        for (auto const& anchor : rangedAnchors)
+        {
+            center.x += anchor.x;
+            center.y += anchor.y;
+            center.z += anchor.z;
+        }
+        float const count = float(rangedAnchors.size());
+        center.x /= count;
+        center.y /= count;
+        center.z /= count;
+        return center;
+    }
+
+    float FormationGeometry::ClosestRangedAnchor(float x, float y) const
+    {
+        float nearest = std::numeric_limits<float>::infinity();
+        for (auto const& anchor : rangedAnchors)
+            nearest = std::min(nearest, partypos::Dist2d(x, y, anchor.x, anchor.y));
+        return nearest;
+    }
+
+    bool FormationGeometry::OutsideMeleeCorridors(float x, float y, float radius) const
+    {
+        if (radius <= 0.0f) return true;
+        for (auto const& segment : meleeCorridors)
+            if (ai::pullback::SegmentDistance({x, y, 0.0f}, {segment.start.x, segment.start.y, 0.0f},
+                    {segment.end.x, segment.end.y, 0.0f}) < radius)
+                return false;
+        return true;
+    }
+
+    bool FormationGeometry::InRangeOfAnchors(Map* map, float x, float y, float z, float minimum, float maximum) const
+    {
+        for (auto const& anchor : rangedAnchors)
+        {
+            float const dx = x - anchor.x, dy = y - anchor.y, dz = z - anchor.z;
+            float const distanceSq = dx * dx + dy * dy + dz * dz;
+            if (distanceSq < minimum * minimum || distanceSq > maximum * maximum
+                || !map->IsInLineOfSight(x, y, z + 1.5f, anchor.x, anchor.y, anchor.z + 1.5f, false))
+                return false;
+        }
+        return true;
+    }
+
+    bool FormationGeometry::AllowsRangedPosition(Map* map, float x, float y, float z,
+        float clearance, float minimum, float maximum) const
+    {
+        return OutsideMeleeCorridors(x, y, clearance) && InRangeOfAnchors(map, x, y, z, minimum, maximum);
+    }
+
     Creature* FindCreature(Player* bot, uint32 entry, float radius, bool engaged)
     {
         if (!bot || !bot->IsInWorld() || !bot->GetMap()) return nullptr;

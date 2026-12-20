@@ -1,12 +1,12 @@
 #pragma once
 
 #include "Common.h"
-#include "playerbot/SpreadGeometry.h"
 
 class Player;
 class PlayerbotAI;
 class Unit;
 struct SpellEntry;
+namespace encountertactics { struct FormationGeometry; }
 
 namespace ai::hydross
 {
@@ -18,16 +18,8 @@ namespace ai::hydross
     bool WalkInOpening(Player* tank, Unit* target);
     bool Tick(PlayerbotAI* ai);
     Player* AssignedBossTank(Player* bot, Unit* target);
-    struct PullRoute
-    {
-        spread::Point turn;
-        spread::Point destination;
-        spread::Point ice;
-        spread::Point nature;
-        spread::Point iceExit;
-    };
-    PullRoute PlannedPullRoute(Player* bot, Unit* target);
-    float RangedMeleeClearance(Player const* bot, Unit const* target);
+    bool HasFormation(Unit const* target);
+    encountertactics::FormationGeometry FormationFor(Player* bot, Unit* target);
     bool AllowsTarget(Player* bot, Unit* target);
     bool AllowsSpell(Player* bot, Unit* caster, Unit* target, SpellEntry const* spell, uint8 mask);
     bool AllowsAttack(Player* bot, Unit* target);

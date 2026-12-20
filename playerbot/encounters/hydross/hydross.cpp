@@ -2,6 +2,7 @@
 
 #include "playerbot/BotMovement.h"
 #include "playerbot/BotSpecialization.h"
+#include "playerbot/EncounterTactics.h"
 #include "playerbot/TankPullOrders.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/strategy/actions/AttackAction.h"
@@ -409,21 +410,23 @@ namespace ai::hydross
         return boss == target ? ActiveTank(AssignTanks(bot), boss) : nullptr;
     }
 
-    PullRoute PlannedPullRoute(Player* bot, Unit* target)
+    bool HasFormation(Unit const* target)
+    {
+        return target && target->GetTypeId() == TYPEID_UNIT
+            && target->GetMapId() == MapId && target->GetEntry() == BossEntry;
+    }
+
+    encountertactics::FormationGeometry FormationFor(Player* bot, Unit* target)
     {
         Creature* boss = static_cast<Creature*>(target);
         bool const nature = NatureForm(boss);
         Group* group = bot->GetGroup();
         bool const preparing = group && PreparingTransition(CurrentMark(boss, group, nature), nature);
         spread::Point const destination = nature != preparing ? NatureSeat : IceSeat;
-        return {preparing ? TransitionPullPoint(nature) : destination, destination, IceSeat, NatureSeat, IceExit};
-    }
-
-    float RangedMeleeClearance(Player const* bot, Unit const* target)
-    {
-        if (!target || target->GetTypeId() != TYPEID_UNIT || target->GetMapId() != MapId || target->GetEntry() != BossEntry)
-            return 0.0f;
-        return target->GetCombinedCombatReach(bot, true) + MELEE_LEEWAY;
+        spread::Point const turn = preparing ? TransitionPullPoint(nature) : destination;
+        spread::Point const current{boss->GetPositionX(), boss->GetPositionY(), boss->GetPositionZ()};
+        return {destination, turn, {IceSeat, NatureSeat},
+            {{current, turn}, {turn, destination}, {IceSeat, IceExit}, {IceExit, NatureSeat}, {NatureSeat, IceSeat}}};
     }
 
     bool AllowsTarget(Player* bot, Unit* target)

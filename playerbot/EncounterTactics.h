@@ -6,6 +6,7 @@
 #include "Groups/Group.h"
 #include "Maps/Map.h"
 #include "playerbot/EncounterSpreadPolicy.h"
+#include "playerbot/SpreadGeometry.h"
 #include "playerbot/encounters/delrissa/delrissa.h"
 #include "playerbot/encounters/vexallus/vexallus.h"
 #include "playerbot/encounters/kaelthas/kaelthas.h"
@@ -22,6 +23,23 @@
 namespace encountertactics
 {
     bool UsesDirectRangeRecovery(Player* bot, Unit* target);
+
+    struct FormationGeometry
+    {
+        struct Segment { ai::spread::Point start, end; };
+        ai::spread::Point bossDestination, tankDestination;
+        std::vector<ai::spread::Point> rangedAnchors;
+        std::vector<Segment> meleeCorridors;
+
+        ai::spread::Point RangedGridCenter() const;
+        float ClosestRangedAnchor(float x, float y) const;
+        bool OutsideMeleeCorridors(float x, float y, float radius) const;
+        bool InRangeOfAnchors(Map* map, float x, float y, float z, float minimum, float maximum) const;
+        bool AllowsRangedPosition(Map* map, float x, float y, float z,
+            float clearance, float minimum, float maximum) const;
+    };
+    FormationGeometry FormationFor(Player* member, Unit* boss);
+    float FormationMeleeClearance(Player const* member, Unit const* boss);
 
     struct FocusDecision
     {
