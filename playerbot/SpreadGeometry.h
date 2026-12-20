@@ -97,6 +97,24 @@ namespace ai { namespace spread {
         std::vector<Point> slots;
         std::size_t visited=0;
     };
+    // Ordered candidates can defer path checks until needed. The visitor owns
+    // tentative seats and restores them when advancing fails.
+    template<class Visit>
+    bool AssignGeneratedSlots(std::size_t count, std::size_t budget, Visit visit)
+    {
+        auto assign = [&](auto const& self, std::size_t index) -> bool
+        {
+            if (index == count) return true;
+            if (!budget) return false;
+            return visit(index, budget, [&]()
+            {
+                if (!budget) return false;
+                --budget;
+                return self(self, index + 1);
+            });
+        };
+        return assign(assign, 0);
+    }
     // Candidate order encodes movement preference. Backtracking avoids greedy
     // assignment failures; budget exhaustion is explicitly distinct from no solution.
     // Default budget: the earlier 20000 exhausted on 8-9 member Karazhan rosters

@@ -749,12 +749,12 @@ namespace partypos
         return false;
     }
 
-    // [跑位分带 2026-10-19 站长口径 v2]
     inline bool IsBotSlotMember(Player* member)
     {
         return member->GetPlayerbotAI() && !member->isRealPlayer();
     }
 
+    // [跑位分带 2026-10-19 站长口径 v2]
     //   中距离 = 只有暗牧 / 奥法（上限 20 码）
     //   远程   = 其余远程输出 + 治疗（上限 30 码）
     //   下限统一 12 码；有近战 AOE 的 BOSS 再抬高最近距离
@@ -2299,6 +2299,20 @@ namespace partypos
         return 8.0f + member->GetObjectBoundingRadius() + target->GetObjectBoundingRadius();
     }
 
+    template<class RangeFor>
+    void OrderRangedSlotMembers(std::vector<Player*>::iterator first, std::vector<Player*>::iterator last, RangeFor rangeFor)
+    {
+        std::map<Player*, std::pair<float, float>> limits;
+        for (auto it = first; it != last; ++it)
+            limits.emplace(*it, rangeFor(*it));
+        std::stable_sort(first, last, [&](Player* a, Player* b)
+        {
+            auto const& [minA, maxA] = limits.at(a);
+            auto const& [minB, maxB] = limits.at(b);
+            return maxA != maxB ? maxA < maxB : minA > minB;
+        });
+    }
+
     // =======================================================================
     // [2026-11-17 锥容量] 有界 beam 分配（DESIGN.md §4）
     //
@@ -3427,9 +3441,6 @@ namespace partypos
         }
         Map* map = leader->GetMap();
         auto const hostiles = ScanHostiles(leader, 80.0f);
-        // Reserve healer coverage first. Existing tank-wall slots remain anchors.
-        std::stable_sort(members.begin(), members.end(), [](Player* a, Player* b)
-        { return PlayerbotAI::IsHeal(a) && !PlayerbotAI::IsHeal(b); });
         std::vector<Player*> movable;
         std::set<uint32> pending;
         for (Player* member : members)
@@ -3439,6 +3450,22 @@ namespace partypos
                 && (role == ROLE_MID || role == ROLE_RANGED || role == ROLE_HEALER))
             { movable.push_back(member); pending.insert(member->GetGUIDLow()); }
         }
+        // Reserve healer coverage first. Existing tank-wall slots remain anchors.
+        auto const rangedBegin = std::stable_partition(movable.begin(), movable.end(), [&](Player* member)
+        {
+            return RoleOf(member, boss) == ROLE_HEALER;
+        });
+        auto rangedTarget = [&](Player* member) { return formation ? boss : CombatRangeTarget(member, boss); };
+        auto rangedMinimum = [&](Player* member, Unit* target)
+        {
+            return formation && member->getClass() == CLASS_HUNTER
+                ? HunterMinimumShotCenterRange(member, target) : 0.0f;
+        };
+        OrderRangedSlotMembers(rangedBegin, movable.end(), [&](Player* member)
+        {
+            Unit* target = rangedTarget(member);
+            return std::make_pair(rangedMinimum(member, target), UsableCombatCenterRange(member, target, RoleOf(member, boss)));
+        });
         plan.slots.erase(std::remove_if(plan.slots.begin(),plan.slots.end(),[&](Slot const& s)
             { return pending.count(s.guid) != 0; }),plan.slots.end());
         auto position = [&](Player* member) -> Slot
@@ -3463,20 +3490,17 @@ namespace partypos
         std::vector<ai::spread::Point> sharedGrid;
         if (formation)
             sharedGrid = ai::spread::LatticePhase(formation->RangedGridCenter(), lattice, 0.0f);
-        uint32 branches = 0;
-        std::function<bool(size_t)> place = [&](size_t index) -> bool
+        constexpr size_t branchLimit = 64;
+        bool const solved = ai::spread::AssignGeneratedSlots(movable.size(), branchLimit,
+            [&](size_t index, size_t const& remaining, auto const& advance) -> bool
         {
-            if (index == movable.size()) return true;
-            if (branches >= 64) return false;
             Player* member = movable[index];
             uint8 const role = RoleOf(member,boss);
             bool const preferFar = formation && role != ROLE_HEALER;
             float const clearance = preferFar ? encountertactics::FormationMeleeClearance(member, boss) : 0.0f;
-            Unit* target = role == ROLE_HEALER ? static_cast<Unit*>(tank)
-                : (formation ? boss : CombatRangeTarget(member, boss));
+            Unit* target = role == ROLE_HEALER ? static_cast<Unit*>(tank) : rangedTarget(member);
             float const range = target ? UsableCombatCenterRange(member, target, role) : 0.0f;
-            float const minimum = preferFar && member->getClass() == CLASS_HUNTER
-                ? HunterMinimumShotCenterRange(member, target) : 0.0f;
+            float const minimum = preferFar ? rangedMinimum(member, target) : 0.0f;
             float const cx = member->GetPositionX(), cy = member->GetPositionY(), cz = member->GetPositionZ();
             uint32 rejected[6] = {};
             auto reject = [&](uint32 reason) -> bool { ++rejected[reason]; return false; };
@@ -3490,15 +3514,13 @@ namespace partypos
                     || !SafeFromIdleHostiles(leader, x, y, hostiles) || !SafeFromHazards(member, x, y)
                     || !PathLooksWalkable(map, cx, cy, cz, x, y, z)
                     || !PathSafeFromHazards(member, cx, cy, cz, x, y, z)) return reject(1);
-                float tx = target->GetPositionX(), ty = target->GetPositionY(), tz = target->GetPositionZ();
+                ai::spread::Point anchor{target->GetPositionX(), target->GetPositionY(), target->GetPositionZ()};
                 if (formation)
-                { tx = center.x; ty = center.y; tz = center.z; }
+                    anchor = center;
                 else if (role == ROLE_HEALER && tank)
-                { Slot const s = position(tank); tx = s.x; ty = s.y; tz = s.z; }
-                float const dx = x-tx, dy = y-ty, dz = z-tz;
-                float const distanceSq = dx*dx+dy*dy+dz*dz;
+                { Slot const s = position(tank); anchor = {s.x, s.y, s.z}; }
                 if (preferFar ? !formation->InRangeOfAnchors(map, x, y, z, minimum, range)
-                    : distanceSq > range*range || !map->IsInLineOfSight(x,y,z+1.5f,tx,ty,tz+1.5f,false))
+                    : !encountertactics::InRangeOfAnchor(map, x, y, z, anchor, 0.0f, range))
                     return reject(2);
                 for (Player* other : members)
                 {
@@ -3540,7 +3562,7 @@ namespace partypos
             std::vector<Slot> candidates;
             auto add = [&](float x,float y,float z)
             {
-                if (!valid(x,y,z)) return;
+                if (!remaining || !valid(x,y,z)) return;
                 Slot slot; slot.guid=member->GetGUIDLow(); slot.role=role; slot.x=x; slot.y=y; slot.z=z;
                 for (Slot const& old : candidates)
                     if (Dist2d(x,y,old.x,old.y) < 2.0f) return;
@@ -3548,10 +3570,9 @@ namespace partypos
             };
             auto tryCandidate = [&](Slot const& candidate) -> bool
             {
-                if (++branches > 64) return false;
                 pending.erase(member->GetGUIDLow());
                 plan.slots.push_back(candidate);
-                if (place(index+1)) return true;
+                if (advance()) return true;
                 plan.slots.pop_back();
                 pending.insert(member->GetGUIDLow());
                 return false;
@@ -3601,16 +3622,15 @@ namespace partypos
                 });
             for (size_t i=checked;i<candidates.size();++i)
             {
-                if (branches>=64) break;
+                if (!remaining) break;
                 if (tryCandidate(candidates[i])) return true;
             }
             if (std::getenv("PB_TACTIC_TRACE"))
                 sLog.outError("[TACTICAL-SPREAD] bot=%s guid=%u role=%u found=0 candidates=%u branches=%u reject=%u/%u/%u/%u/%u/%u",
-                    member->GetName(),member->GetGUIDLow(),uint32(role),uint32(candidates.size()),branches,
+                    member->GetName(),member->GetGUIDLow(),uint32(role),uint32(candidates.size()),uint32(branchLimit-remaining),
                     rejected[0],rejected[1],rejected[2],rejected[3],rejected[4],rejected[5]);
             return false;
-        };
-        bool const solved=place(0);
+        });
         if (rule.subgroupRange > 0.0f && !solved) return false;
         if (rule.subgroupRange > 0.0f)
             for (size_t i=0;i<members.size();++i)for (size_t j=i+1;j<members.size();++j)

@@ -72,17 +72,21 @@ namespace encountertactics
         return true;
     }
 
+    bool InRangeOfAnchor(Map* map, float x, float y, float z, ai::spread::Point const& anchor,
+        float minimum, float maximum)
+    {
+        float const dx = x - anchor.x, dy = y - anchor.y, dz = z - anchor.z;
+        float const distanceSq = dx * dx + dy * dy + dz * dz;
+        return minimum <= maximum && distanceSq >= minimum * minimum && distanceSq <= maximum * maximum
+            && map->IsInLineOfSight(x, y, z + 1.5f, anchor.x, anchor.y, anchor.z + 1.5f, false);
+    }
+
     bool FormationGeometry::InRangeOfAnchors(Map* map, float x, float y, float z, float minimum, float maximum) const
     {
-        for (auto const& anchor : rangedAnchors)
+        return std::all_of(rangedAnchors.begin(), rangedAnchors.end(), [&](auto const& anchor)
         {
-            float const dx = x - anchor.x, dy = y - anchor.y, dz = z - anchor.z;
-            float const distanceSq = dx * dx + dy * dy + dz * dz;
-            if (distanceSq < minimum * minimum || distanceSq > maximum * maximum
-                || !map->IsInLineOfSight(x, y, z + 1.5f, anchor.x, anchor.y, anchor.z + 1.5f, false))
-                return false;
-        }
-        return true;
+            return InRangeOfAnchor(map, x, y, z, anchor, minimum, maximum);
+        });
     }
 
     bool FormationGeometry::AllowsRangedPosition(Map* map, float x, float y, float z,

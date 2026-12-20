@@ -23,6 +23,8 @@
 namespace encountertactics
 {
     bool UsesDirectRangeRecovery(Player* bot, Unit* target);
+    bool InRangeOfAnchor(Map* map, float x, float y, float z, ai::spread::Point const& anchor,
+        float minimum, float maximum);
 
     struct FormationGeometry
     {

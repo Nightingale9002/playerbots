@@ -210,11 +210,10 @@ namespace ai { namespace spread {
             Point const& center=profile.center;
             float const d=Distance(p,center);
             if(!inner && profile.dpsBossRangeMax>0 && d+profile.geometry.arrivalTolerance>=profile.dpsBossRangeMax)return 5;
-            if(member->getClass()==CLASS_HUNTER
-                && d-profile.geometry.arrivalTolerance<partypos::HunterMinimumShotCenterRange(member,boss))return 5;
-            float const range=partypos::UsableCombatCenterRange(member,boss,role);
-            return d+profile.geometry.arrivalTolerance<=range
-                && map->IsInLineOfSight(p.x,p.y,p.z+1.5f,center.x,center.y,center.z+1.5f,false) ? 0u : 5u;
+            float const minimum=member->getClass()==CLASS_HUNTER
+                ? partypos::HunterMinimumShotCenterRange(member,boss)+profile.geometry.arrivalTolerance : 0.0f;
+            float const maximum=partypos::UsableCombatCenterRange(member,boss,role)-profile.geometry.arrivalTolerance;
+            return encountertactics::InRangeOfAnchor(map,p.x,p.y,p.z,center,minimum,maximum) ? 0u : 5u;
         }
         if(profile.layout.liveMelee)return 0; // Validate shared coverage after placing healers.
         for(Player* patient:patients)
@@ -464,6 +463,14 @@ namespace ai { namespace spread {
             else if(role==partypos::ROLE_HEALER)healers.push_back(member);
             else ranged.push_back(member);
         }
+        partypos::OrderRangedSlotMembers(ranged.begin(),ranged.end(),[&](Player* member)
+        {
+            float const minimum=member->getClass()==CLASS_HUNTER
+                ? partypos::HunterMinimumShotCenterRange(member,boss) : 0.0f;
+            float maximum=partypos::UsableCombatCenterRange(member,boss,partypos::RoleOf(member,boss));
+            if(profile.dpsBossRangeMax>0)maximum=std::min(maximum,profile.dpsBossRangeMax);
+            return std::make_pair(minimum,maximum);
+        });
         auto const mainTank=[&](Player* member){return member->GetGUIDLow()==profile.mainTank;};
         auto const frontPriority=[&](Player* member)
         {
@@ -734,13 +741,35 @@ namespace ai { namespace spread {
             auto ordered=grid;
             std::stable_sort(ordered.begin(),ordered.end(),[&](Point const& a,Point const& b)
                 {return Distance(a,profile.center)<Distance(b,profile.center);});
-            for(Player* member:ranged)
-                for(Point point:ordered)
-                    if(admit(member,point) && covered(point) && routeTo(member,point))
+            std::vector<std::map<std::size_t,std::optional<Movement::PointsArray>>> rangedRoutes(ranged.size());
+            auto placeRanged=[&](std::size_t index,std::size_t const& remaining,auto const& advance)
+            {
+                Player* member=ranged[index];
+                for(std::size_t seat=0;seat<ordered.size() && remaining;++seat)
+                {
+                    Point point=ordered[seat];
+                    if(!admit(member,point) || !covered(point))continue;
+                    auto [route,inserted]=rangedRoutes[index].try_emplace(seat);
+                    if(inserted)
                     {
-                        assign(point,back);
-                        break;
+                        Movement::PointsArray path;
+                        if(pathTo(member,point,path))route->second=std::move(path);
                     }
+                    if(!route->second)continue;
+                    routes.emplace(point.tag,*route->second);
+                    assign(point,back);
+                    if(advance())return true;
+                    back.pop_back();
+                    occupied.pop_back();
+                    seats.erase(point.tag);
+                    routes.erase(point.tag);
+                }
+                return false;
+            };
+            bool const rangedSolved=AssignGeneratedSlots(ranged.size(),64,placeRanged);
+            if(!rangedSolved)
+                for(std::size_t index=0;index<ranged.size();++index)
+                    placeRanged(index,1,[](){return true;});
 
             std::vector<Point> positions=occupied;
             bool const complete=seats.size()==movable.size();
