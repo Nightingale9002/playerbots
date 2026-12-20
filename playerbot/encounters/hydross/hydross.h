@@ -3,6 +3,7 @@
 #include "Common.h"
 
 class Player;
+class Creature;
 class PlayerbotAI;
 class Unit;
 struct SpellEntry;
@@ -17,6 +18,7 @@ namespace ai::hydross
     bool ReadyForPull(Player* tank, Unit* target);
     bool WalkInOpening(Player* tank, Unit* target);
     bool Tick(PlayerbotAI* ai);
+    Creature* CollectorRecoveryBoss(Player* bot);
     Player* AssignedBossTank(Player* bot, Unit* target);
     bool HasFormation(Unit const* target);
     encountertactics::FormationGeometry FormationFor(Player* bot, Unit* target);

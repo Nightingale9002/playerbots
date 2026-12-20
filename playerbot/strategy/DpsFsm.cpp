@@ -18216,7 +18216,7 @@ namespace ai
         (void)JanalaiAoeReady(s.bot);
         // The outer survival hook reaches this before the collector recovery
         // tick. Apply the same ground/add-tank gate at the shared spell entry.
-        if (nightbane::CollectorRecoveryBoss(s.bot)
+        if (nightbane::CollectorRecoveryBoss(s.bot) || hydross::CollectorRecoveryBoss(s.bot)
             || (s.bot->IsMounted() && akilzon::GauntletWantsMount(s.bot))) return false;
         if (s.casting) return false;
         bool const campOpening = akilzon::GauntletCampOpening(s.bot);
@@ -18487,7 +18487,8 @@ namespace ai
     // Wisdom judgement and white swings. Nightbane keeps Righteousness after
     // the judgement lands; Jan'alai retains its Wisdom seal recovery.
     static bool TickCollectorManaRecovery(PlayerbotAI* ai, BotMem* m, Player* bot,
-        Creature* boss, char const* intent, double manaGoal = -1.0, bool righteousness = false)
+        Creature* boss, char const* intent, double manaGoal = -1.0, bool righteousness = false,
+        bool encounterFocus = false)
     {
         m->holdThisTick = true;
         m->holdIntent = intent;
@@ -18497,7 +18498,8 @@ namespace ai
 
         Snapshot s;
         BuildSnapshot(ai, m, s, boss);
-        if (!TankFocusTarget(ai, m, s, boss) || s.casting || ai->SkillIssuedThisTick()) return true;
+        if (encounterFocus ? bot->GetVictim() != boss : !TankFocusTarget(ai, m, s, boss)) return true;
+        if (s.casting || ai->SkillIssuedThisTick()) return true;
         if (UseManaPotion(m, s, manaGoal)) return true;
         bool const needsJudgement = !PalProtJudgementUp(boss, true);
         char const* seal = righteousness && !needsJudgement ? "seal of righteousness" : "seal of wisdom";
@@ -19459,7 +19461,7 @@ namespace ai
         return acted;
     }
 
-    // [2026-12-10 站长口径] **坦克 boss 战全程喝铁盾药水**（22849 / 光环 28515，+2500 护甲 2 分钟）：
+    // 团队副本中正在承受首领物理近战的坦克维持铁盾药水（22849 / 光环 28515）。
     //   · 药水与其它药水共用 2 分钟冷却、光环也是 2 分钟 ⇒ 掉了就补，等于全程覆盖；
     //   · 背包没有就 item cheat 补一瓶（与 party supply 同一口径）；
     //   · **熊形态用物品会脱形**：喝完立刻补回巨熊形态（形态掉 = 坦克图丢、减伤全没）。
@@ -19470,6 +19472,14 @@ namespace ai
     {
         Player* bot = s.bot;
         if (!bot || !bot->IsAlive() || !bot->IsInWorld() || !bot->IsInCombat())
+            return false;
+        if (!bot->GetMap()->IsRaid()
+            || std::none_of(bot->getAttackers().begin(), bot->getAttackers().end(), [bot](Unit* enemy)
+            {
+                return enemy && enemy->GetTypeId() == TYPEID_UNIT && enemy->IsAlive()
+                    && enemy->GetVictim() == bot && ai::bosshealing::IsBoss(static_cast<Creature*>(enemy))
+                    && (enemy->GetAttackDamageSchoolMask(BASE_ATTACK) & SPELL_SCHOOL_MASK_NORMAL);
+            }))
             return false;
         // [2026-12-10 站长口径] 为铁盾药水**保留公共 CD**：光环快到期时如果当前正卡在 GCD/读条里，
         //   本 tick 就不要再起手任何技能（返回 true = 占用本 tick），让下一 tick GCD 空出来先喝药。
@@ -19569,7 +19579,6 @@ namespace ai
         uint32 const nowMs = WorldTimer::getMSTime();
         uint32 const now = nowMs ? nowMs : 1;
         TankSampleTaken(m, bot, now);
-        // [2026-12-10 站长口径] 铁盾药水：boss 战全程保持（熊喝完立刻补形态）
         if (UseTankArmorPotion(ai, m, s))
             return TickResult::Acted;
         // Evaluate rescue/pickup before optional upkeep; required tank form is
@@ -26361,6 +26370,7 @@ namespace ai
                 && TickJanalaiWarlockRecovery(ai, m, bot)) return true;
             if (!playerPullMovement && (!mechanic.ownsPosition || mechanic.allowsSupport)
                 && !janalai::CollectorAwaitingHatchlings(bot) && !nightbane::CollectorRecoveryBoss(bot)
+                && !hydross::CollectorRecoveryBoss(bot)
                 && TryBossMechanicDecision(ai, m))
                 return true;
 
@@ -26444,6 +26454,9 @@ namespace ai
 
             // Survival and encounter positioning above retain priority. This
             // owns the quiet collector tick before upkeep or the tank rotation.
+            if (!mechanic.ownsPosition || mechanic.allowsSupport)
+                if (Creature* boss = hydross::CollectorRecoveryBoss(bot))
+                    return TickCollectorManaRecovery(ai, m, bot, boss, "hydross-collector-recovery", -1.0, false, true);
             if ((!mechanic.ownsPosition || mechanic.allowsSupport)
                 && (TickJanalaiCollectorRecovery(ai, m, bot)
                     || TickNightbaneCollectorRecovery(ai, m, bot))) return true;
@@ -27499,7 +27512,8 @@ namespace ai
         if (UseBossManaPotion(ai, m, bot)) return true;
         if (TickNightbaneSupport(ai,m,bot)) return true;
         if ((mechanic.ownsPosition && !mechanic.allowsSupport)
-            || janalai::CollectorAwaitingHatchlings(bot) || nightbane::CollectorRecoveryBoss(bot)) return false;
+            || janalai::CollectorAwaitingHatchlings(bot) || nightbane::CollectorRecoveryBoss(bot)
+            || hydross::CollectorRecoveryBoss(bot)) return false;
         // Reuse the reaction movement priority for Boss reaches so a prior ordinary
         // reaction/formation cannot pin them. An owned mechanic slot still constrains
         // support movement; tracked hazards and explicit commands remain higher.

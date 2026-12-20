@@ -277,6 +277,42 @@ namespace ai::hydross
             return target->GetEntry() == PureSpawn || target->GetEntry() == TaintedSpawn;
         }
 
+        bool WaveAlive(Player* collector, bool nature)
+        {
+            struct WaveScan
+            {
+                Map const* map = nullptr;
+                ObjectGuid collector;
+                uint32 tick = 0;
+                bool nature = false;
+                bool alive = false;
+            };
+            // Recovery decisions and native swings share one area scan per map update.
+            static thread_local WaveScan last;
+            Map const* map = collector->GetMap();
+            uint32 const tick = map->GetCurrentMSTime();
+            ObjectGuid const guid = collector->GetObjectGuid();
+            if (last.map == map && last.collector == guid && last.tick == tick && last.nature == nature)
+                return last.alive;
+
+            auto const hostiles = partypos::ScanHostiles(collector, ArenaRadius);
+            bool const alive = std::any_of(hostiles.begin(), hostiles.end(), [](Unit* unit)
+            {
+                return Spawn(unit) && unit->IsAlive() && partypos::ReachedPoint2d(unit, FieldX, FieldY, ArenaRadius);
+            });
+            last = {map, guid, tick, nature, alive};
+            return alive;
+        }
+
+        bool CanRecoverMana(Player* bot, Creature* boss, Player* active, bool nature, bool preparing)
+        {
+            if (bot->getClass() != CLASS_PALADIN || preparing || !BossTankHasThreat(boss, active))
+                return false;
+            auto& threat = boss->getThreatManager();
+            return threat.getThreat(bot) < AttackAction::ThreatCeiling(bot, threat.getThreat(active))
+                && !WaveAlive(bot, nature);
+        }
+
         bool MoveToSeat(Player* bot, spread::Point seat)
         {
             MotionMaster::MovementScope owner(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
@@ -321,11 +357,8 @@ namespace ai::hydross
                 && motion.GetCurrent() && motion.GetCurrent()->GetCurrentTarget() == boss;
         }
 
-        void BuildRage(Player* bot, Creature* boss)
+        void MeleeBoss(Player* bot, Creature* boss)
         {
-            // A Maul queued while tanking must not spend rage on the next white swing.
-            if (bot->GetCurrentSpell(CURRENT_MELEE_SPELL))
-                bot->InterruptSpell(CURRENT_MELEE_SPELL, false);
             if (!bot->CanAttack(boss)) return;
             if ((bot->GetVictim() != boss || !bot->hasUnitState(UNIT_STAT_MELEE_ATTACKING))
                 && !bot->Attack(boss, true))
@@ -342,6 +375,18 @@ namespace ai::hydross
                 motion.MoveChase(boss, 0.0f, M_PI_F);
             }
         }
+    }
+
+    Creature* CollectorRecoveryBoss(Player* bot)
+    {
+        if (!bot || bot->getClass() != CLASS_PALADIN || bot->GetMapId() != MapId) return nullptr;
+        Creature* boss = EncounterBoss(bot);
+        if (!Engaged(boss)) return nullptr;
+        Tanks const tanks = AssignTanks(bot);
+        if (bot != tanks.adds) return nullptr;
+        bool const nature = NatureForm(boss);
+        bool const preparing = PreparingTransition(CurrentMark(boss, bot->GetGroup(), nature), nature);
+        return CanRecoverMana(bot, boss, ActiveTank(tanks, boss), nature, preparing) ? boss : nullptr;
     }
 
     void OnReadyCheck(Player* requester)
@@ -500,6 +545,9 @@ namespace ai::hydross
             {
                 Tanks const tanks = AssignTanks(bot);
                 bool const nature = NatureForm(boss);
+                if (bot == tanks.adds)
+                    return CanRecoverMana(bot, boss, ActiveTank(tanks, boss), nature,
+                        PreparingTransition(CurrentMark(boss, bot->GetGroup(), nature), nature));
                 if (bot == (nature ? tanks.ice : tanks.nature))
                 {
                     Player* active = ActiveTank(tanks, boss);
@@ -571,6 +619,17 @@ namespace ai::hydross
         spread::Point const pickupSeat = nature ? IceSeat : NaturePickupSeat;
         if (bot == tanks.adds)
         {
+            if (CanRecoverMana(bot, boss, active, nature, preparing))
+            {
+                if (!ChasingBoss(bot, boss)) botmove::StopOwned(bot, MovementOwner::BossMechanic);
+                MeleeBoss(bot, boss);
+                return false;
+            }
+            if (bot->GetVictim() == boss)
+            {
+                dpsfsm::SuspendOffense(bot);
+                if (ChasingBoss(bot, boss)) botmove::StopOwned(bot, MovementOwner::BossMechanic);
+            }
             // A threat-reset pickup must not lead Hydross back out of the field.
             if ((nature && preparing) || (!nature && boss->GetVictim() == bot))
                 return MoveToSeat(bot, IceAddSeat);
@@ -604,7 +663,10 @@ namespace ai::hydross
         {
             if (CanBuildRage(bot, boss, active, preparing))
             {
-                BuildRage(bot, boss);
+                // A Maul queued while tanking must not spend rage on the next white swing.
+                if (bot->GetCurrentSpell(CURRENT_MELEE_SPELL))
+                    bot->InterruptSpell(CURRENT_MELEE_SPELL, false);
+                MeleeBoss(bot, boss);
                 return true;
             }
             if (bot->GetVictim())
