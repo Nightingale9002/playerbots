@@ -47,6 +47,8 @@ namespace ai::hydross
         constexpr spread::Point NatureSeat{-227.79f, -328.83f, -3.88f};
         constexpr spread::Point NaturePickupSeat{-229.14f, -333.19f, -3.53f};
         constexpr spread::Point IceAddSeat{-227.70f, -357.80f, -1.04f};
+        constexpr spread::Point NatureAddSeat{-236.00f, -332.00f, -2.43f};
+        constexpr float SwitchRadius = 20.0f;
         constexpr float Arrival = 1.5f;
         constexpr float ArenaRadius = 90.0f;
         constexpr float SpawnSearchRadius = 36.0f;
@@ -222,8 +224,23 @@ namespace ai::hydross
         // Tank and raid members may not all be within the boss's mark radius.
         Mark CurrentMark(Creature* boss, Group* group, bool nature)
         {
+            struct MarkSample
+            {
+                Map* map = nullptr;
+                ObjectGuid boss;
+                uint32 group = 0;
+                uint32 tick = 0;
+                bool nature = false;
+                Mark mark;
+            };
+            static thread_local MarkSample last;
+            Map* const map = boss->GetMap();
+            uint32 const now = map->GetCurrentMSTime();
+            if (last.map == map && last.boss == boss->GetObjectGuid() && last.group == group->GetId()
+                && last.tick == now && last.nature == nature)
+                return last.mark;
+
             auto const& marks = nature ? NatureMarks : IceMarks;
-            uint32 const now = boss->GetMap()->GetCurrentMSTime();
             Mark result;
             for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
             {
@@ -238,6 +255,7 @@ namespace ai::hydross
                         break;
                     }
             }
+            last = {map, boss->GetObjectGuid(), group->GetId(), now, nature, result};
             return result;
         }
 
@@ -305,9 +323,19 @@ namespace ai::hydross
             return alive;
         }
 
+        bool InPhaseSide(Unit const* unit, Creature const* boss, bool nature)
+        {
+            Position const& center = boss->GetCombatStartPosition();
+            float const radius = SwitchRadius + boss->GetCombatReach();
+            bool const inside = unit->GetDistance2d(center.GetPositionX(), center.GetPositionY(), DIST_CALC_NONE)
+                < radius * radius;
+            return nature != inside;
+        }
+
         bool CanRecoverMana(Player* bot, Creature* boss, Player* active, bool nature, bool preparing)
         {
-            if (bot->getClass() != CLASS_PALADIN || preparing || !BossTankHasThreat(boss, active))
+            if (bot->getClass() != CLASS_PALADIN || preparing || !BossTankHasThreat(boss, active)
+                || !InPhaseSide(bot, boss, nature) || !InPhaseSide(boss, boss, nature))
                 return false;
             auto& threat = boss->getThreatManager();
             return threat.getThreat(bot) < AttackAction::ThreatCeiling(bot, threat.getThreat(active))
@@ -436,7 +464,7 @@ namespace ai::hydross
 
     bool HoldingDamage(Player* bot)
     {
-        if (!InArena(bot) || PlayerbotAI::IsTank(bot)) return false;
+        if (!InArena(bot)) return false;
         Creature* boss = EncounterBoss(bot);
         if (!Engaged(boss)) return false;
         bool const nature = NatureForm(boss);
@@ -479,7 +507,7 @@ namespace ai::hydross
     {
         if (!target || !InArena(bot) || target->GetMapId() != MapId) return true;
         bool const spawn = Spawn(target);
-        if (!spawn && HoldingDamage(bot)) return false;
+        if (HoldingDamage(bot)) return false;
         bool const bossTarget = target->GetEntry() == BossEntry;
         if (!bossTarget && !spawn) return true;
         Creature* boss = EncounterBoss(bot);
@@ -498,7 +526,7 @@ namespace ai::hydross
         if (bot == tanks.adds)
             return !Engaged(boss) || target->GetVictim() == bot || BossTankHasThreat(boss, active);
         if (!Engaged(boss) || bot != (nature ? tanks.ice : tanks.nature)) return false;
-        return !PreparingTransition(CurrentMark(boss, bot->GetGroup(), nature), nature);
+        return true;
     }
 
     bool AllowsSpell(Player* bot, Unit* caster, Unit* target, SpellEntry const* spell, uint8 mask)
@@ -584,16 +612,23 @@ namespace ai::hydross
         }
         if (!bot->IsAlive()) return false;
         bool const nature = NatureForm(boss);
+        bool const preparing = PreparingTransition(CurrentMark(boss, bot->GetGroup(), nature), nature);
         UpdatePhaseHealing(bot, boss, nature);
+        if (preparing)
+        {
+            dpsfsm::SuspendOffense(bot);
+            if (bot->GetCurrentSpell(CURRENT_MELEE_SPELL))
+                bot->InterruptSpell(CURRENT_MELEE_SPELL, false);
+        }
 
         // The formation leader can be the bear whose encounter movement ends this update.
         partypos::ComputeIfLeader(bot, boss);
         if (!PlayerbotAI::IsTank(bot))
         {
-            if (bot->GetVictim() == boss && !AllowsAttack(bot, boss))
+            if (!preparing && bot->GetVictim() == boss && !AllowsAttack(bot, boss))
                 dpsfsm::SuspendOffense(bot);
 
-            if (!PlayerbotAI::IsHeal(bot) && !bot->GetVictim() && bot->CanAttack(boss))
+            if (!preparing && !PlayerbotAI::IsHeal(bot) && !bot->GetVictim() && bot->CanAttack(boss))
             {
                 Player* active = ActiveTank(AssignTanks(bot), boss);
                 if (active && active->IsAlive() && boss->getThreatManager().getThreat(active) > 0.0f)
@@ -618,11 +653,18 @@ namespace ai::hydross
         if (!tanks.ice) return false;
         Player* active = nature ? tanks.nature : tanks.ice;
         Player* incoming = nature ? tanks.ice : tanks.nature;
-        bool const preparing = PreparingTransition(CurrentMark(boss, bot->GetGroup(), nature), nature);
         spread::Point const seat = nature ? NatureSeat : IceSeat;
         spread::Point const pickupSeat = nature ? IceSeat : NaturePickupSeat;
         if (bot == tanks.adds)
         {
+            if (preparing || !InPhaseSide(bot, boss, nature) || boss->GetVictim() == bot)
+            {
+                if (!preparing && bot->GetVictim())
+                    dpsfsm::SuspendOffense(bot);
+                bool const nextSide = preparing ? !nature : nature;
+                MoveToSeat(bot, nextSide ? NatureAddSeat : IceAddSeat);
+                return true;
+            }
             if (CanRecoverMana(bot, boss, active, nature, preparing))
             {
                 if (!ChasingBoss(bot, boss)) botmove::StopOwned(bot, MovementOwner::BossMechanic);
@@ -634,12 +676,9 @@ namespace ai::hydross
                 dpsfsm::SuspendOffense(bot);
                 if (ChasingBoss(bot, boss)) botmove::StopOwned(bot, MovementOwner::BossMechanic);
             }
-            // A threat-reset pickup must not lead Hydross back out of the field.
-            if ((nature && preparing) || (!nature && boss->GetVictim() == bot))
-                return MoveToSeat(bot, IceAddSeat);
             if (!BossTankHasThreat(boss, active)) return false;
             botmove::StopOwned(bot, MovementOwner::BossMechanic);
-            if (Unit* spawn = PickupSpawn(bot, preparing ? nullptr : incoming)) return Engage(ai, spawn);
+            if (Unit* spawn = PickupSpawn(bot, incoming)) return Engage(ai, spawn);
             return false;
         }
         if (bot != active && bot != incoming) return false;
@@ -673,7 +712,7 @@ namespace ai::hydross
                 MeleeBoss(bot, boss);
                 return true;
             }
-            if (bot->GetVictim())
+            if (!preparing && bot->GetVictim())
                 dpsfsm::SuspendOffense(bot);
             if (ChasingBoss(bot, boss))
                 botmove::StopOwned(bot, MovementOwner::BossMechanic);
@@ -685,6 +724,11 @@ namespace ai::hydross
                 MoveToSeat(bot, pickupSeat);
             else
                 botmove::Hold(bot, MovementOwner::BossMechanic);
+            return true;
+        }
+        if (preparing)
+        {
+            MoveToSeat(bot, TransitionPullPoint(nature));
             return true;
         }
         bool const attacking = bot->GetVictim() == boss && bot->hasUnitState(UNIT_STAT_MELEE_ATTACKING);
@@ -705,11 +749,6 @@ namespace ai::hydross
             Event event("hydross engaged");
             PullEndAction finish(ai);
             finish.Execute(event);
-        }
-        if (preparing)
-        {
-            MoveToSeat(bot, TransitionPullPoint(nature));
-            return true;
         }
         if (MoveToSeat(bot, seat)) return true;
         return false;

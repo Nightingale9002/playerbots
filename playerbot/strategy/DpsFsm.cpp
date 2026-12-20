@@ -134,10 +134,8 @@ bool ai::paladinaura::AllowsCollectorRecoverySpell(Player* bot, Unit const* boss
         return true;
 
     uint32 const first = sSpellMgr.GetFirstSpellInChain(spell->Id);
-    bool const wisdom = JudgementUp(boss, true);
-    if (first == 20166) return !wisdom;
-    if (first == 20154) return true;
-    if (first != 20271 || wisdom) return false;
+    if (first == 20166) return true;
+    if (first != 20271 || JudgementUp(boss, true)) return false;
     for (auto const& aura : bot->GetSpellAuraHolderMap())
         if (sSpellMgr.GetFirstSpellInChain(aura.first) == 20166) return true;
     return false;
@@ -18504,8 +18502,7 @@ namespace ai
     // Wisdom judgement and white swings. Nightbane keeps Righteousness after
     // the judgement lands; Jan'alai retains its Wisdom seal recovery.
     static bool TickCollectorManaRecovery(PlayerbotAI* ai, BotMem* m, Player* bot,
-        Creature* boss, char const* intent, double manaGoal = -1.0, bool righteousness = false,
-        bool encounterFocus = false)
+        Creature* boss, char const* intent, double manaGoal = -1.0, bool encounterFocus = false)
     {
         m->holdThisTick = true;
         m->holdIntent = intent;
@@ -18519,8 +18516,7 @@ namespace ai
         if (s.casting || ai->SkillIssuedThisTick()) return true;
         if (UseManaPotion(m, s, manaGoal)) return true;
         bool const needsJudgement = !PalProtJudgementUp(boss, true);
-        char const* seal = righteousness && !needsJudgement ? "seal of righteousness" : "seal of wisdom";
-        if (PalKeepBuff(ai, m, s, seal)) return true;
+        if (PalKeepBuff(ai, m, s, "seal of wisdom")) return true;
         if (needsJudgement && PalBuffUp(ai, bot, m, "seal of wisdom"))
             (void)TryCast(ai, m, s, "judgement", boss);
         return true; // Existing Wisdom is refreshed by melee, without another judgement.
@@ -18537,7 +18533,7 @@ namespace ai
     static bool TickNightbaneCollectorRecovery(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
         Creature* boss = nightbane::CollectorRecoveryBoss(bot);
-        return boss && TickCollectorManaRecovery(ai, m, bot, boss, "nightbane-collector-recovery", 70.0, true);
+        return boss && TickCollectorManaRecovery(ai, m, bot, boss, "nightbane-collector-recovery", 70.0);
     }
 
 #ifdef MANGOSBOT_TWO
@@ -26476,7 +26472,7 @@ namespace ai
             // owns the quiet collector tick before upkeep or the tank rotation.
             if (!mechanic.ownsPosition || mechanic.allowsSupport)
                 if (Creature* boss = hydross::CollectorRecoveryBoss(bot))
-                    return TickCollectorManaRecovery(ai, m, bot, boss, "hydross-collector-recovery", 70.0, true, true);
+                    return TickCollectorManaRecovery(ai, m, bot, boss, "hydross-collector-recovery", 70.0, true);
             if ((!mechanic.ownsPosition || mechanic.allowsSupport)
                 && (TickJanalaiCollectorRecovery(ai, m, bot)
                     || TickNightbaneCollectorRecovery(ai, m, bot))) return true;

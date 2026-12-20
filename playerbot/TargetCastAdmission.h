@@ -7,6 +7,7 @@
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "playerbot/CreatureThreatRules.h"
+#include "playerbot/CombatControl.h"
 #include "Spells/SpellMgr.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
@@ -398,6 +399,9 @@ namespace ai { namespace targetadmission {
         if (!hostile) return true;
         if ((damage || taunt) && !hydross::AllowsTarget(bot, target)) return false;
         if ((damage || taunt) && pullback::HoldDps(bot, caster)) return false;
+        bool const predictsImmune = caster == bot && damage && target->GetTypeId() == TYPEID_UNIT
+            && ai::combatcontrol::IsImmuneToTaunt(target);
+        if (predictsImmune && AttackAction::WaitingForCastThreat(bot, target, spell)) return false;
         if(taunt && !gruul::AllowsTaunt(bot,target))return false;
         // Interrupt-bearing attacks (including Earth Shock) are not fillers.
         if (interrupt && (!target->IsInterruptible() || !encountertactics::InterruptWindowOpen(target)
@@ -534,6 +538,6 @@ namespace ai { namespace targetadmission {
         if (AttackAction::IsDamageArea(spell) && !AttackAction::UsesRankedTankCeiling(target, bot)
             && !creaturecombat::GetThreatRule(target->GetMapId(), target->GetEntry()).Enabled()) return true;
         return !AttackAction::WaitingForTankThreat(bot->GetPlayerbotAI(), bot, target, spell)
-            && (!direct || caster != bot || !AttackAction::WaitingForCastThreat(bot, target, spell));
+            && (predictsImmune || !direct || caster != bot || !AttackAction::WaitingForCastThreat(bot, target, spell));
     }
 } }

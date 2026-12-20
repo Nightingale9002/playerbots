@@ -420,6 +420,22 @@ bool AttackAction::IsEliteThreatTarget(Unit const* target)
     return target && target->GetTypeId() == TYPEID_UNIT && static_cast<Creature const*>(target)->IsElite();
 }
 
+namespace
+{
+    bool HasThreatTank(PlayerbotAI* ai, Player* bot)
+    {
+        Group* group = bot->GetGroup();
+        if (!group) return false;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (member && member != bot && member->IsInWorld() && !member->IsBeingTeleported()
+                && member->IsInMap(bot) && member->IsAlive() && ai->IsTank(member)) return true;
+        }
+        return false;
+    }
+}
+
 bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* target, bool strictEliteArea)
 {
     if (akilzon::GauntletBurstTarget(bot, target) || nightbane::IgnoresThreat(bot, target)
@@ -446,15 +462,7 @@ bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* targe
         && curator::BurnPhase(bot, target)) return false;
     if (!strictEliteArea && targetpolicy::IgnoresThreat(PossibleAttackTargetsValue::IgnoreModeOf(target))) return false;
     // [2026-12-11 站长口径] 治疗不再豁免：同样走 100% 停手 / 90% 继续。
-    Group* group = bot->GetGroup();
-    if (!group) return false;
-    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-    {
-        Player* member = ref->getSource();
-        if (member && member != bot && member->IsInWorld() && !member->IsBeingTeleported()
-            && member->IsInMap(bot) && member->IsAlive() && ai->IsTank(member)) return true;
-    }
-    return false;
+    return HasThreatTank(ai, bot);
 }
 
 bool AttackAction::RedirectingThreatToTank(Player* bot)
@@ -1022,6 +1030,18 @@ namespace
         return tank <= 0.0 || current + extra >= tank * AttackAction::ThreatMultiplier(bot);
     }
 
+    uint32 OpeningThreatLead(Unit* target)
+    {
+        if (target->GetTypeId() != TYPEID_UNIT)
+            return sPlayerbotAIConfig.waitForAttackThreatLead;
+        auto const* creature = static_cast<Creature const*>(target);
+        if (ai::combatcontrol::IsImmuneToTaunt(target))
+            return sPlayerbotAIConfig.waitForAttackThreatLeadImmune;
+        if (creature->IsWorldBoss())
+            return sPlayerbotAIConfig.waitForAttackThreatLeadBoss;
+        return std::min(sPlayerbotAIConfig.waitForAttackThreatLead, creature->IsElite() ? 500u : 200u);
+    }
+
     // 面积伤害的足迹半径：与 `AttackAction::AreaCastCanHit()` 同一套口径，
     // 取触发链上最大 EffectRadiusIndex（不含目标/落点判定，这里只用来圈范围）。
     float AreaFootprintRadius(SpellEntry const* root)
@@ -1108,21 +1128,35 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
 
 bool AttackAction::WaitingForCastThreat(Player* bot, Unit* target, SpellEntry const* spell)
 {
-    if (!bot || !target || !spell || !bot->CanAttack(target) || janalai::LooseHatchling(bot, target)
-        || !ShouldControlThreat(bot->GetPlayerbotAI(), bot, target) || IsDamageArea(spell)
-        || bot->GetPlayerbotAI()->IsInterruptableSpellCasting(target, spell->Id, EFFECT_MASK_ALL))
-        return false;
-    if (PossibleAttackTargetsValue::IsOrderedFocus(target, bot)
+    if (!bot || !target || !spell || !bot->CanAttack(target)) return false;
+    PlayerbotAI* ai = bot->GetPlayerbotAI();
+    if (!ai) return false;
+    bool const immune = target->GetTypeId() == TYPEID_UNIT && ai::combatcontrol::IsImmuneToTaunt(target);
+    if (immune)
+    {
+        if (ai->IsTank(bot) || !HasThreatTank(ai, bot)) return false;
+    }
+    else if (IsDamageArea(spell) || janalai::LooseHatchling(bot, target) || !ShouldControlThreat(ai, bot, target)
+        || ai->IsInterruptableSpellCasting(target, spell->Id, EFFECT_MASK_ALL)) return false;
+    if (!immune && PossibleAttackTargetsValue::IsOrderedFocus(target, bot)
         && !target->IsInCombat() && !target->getThreatManager().getCurrentVictim()) return false;
     bool gruulHold = false;
-    if (gruul::ThreatHold(bot, target, gruulHold)) return gruulHold;
+    if (gruul::ThreatHold(bot, target, gruulHold) && (gruulHold || !immune)) return gruulHold;
 
     std::set<uint32> path;
     double const extra = CompleteSpellThreat(bot, target, spell, path, 1, true);
-    if (!std::isfinite(extra) || extra <= 0.0) return false;
-    float const tank = ThreatValue::GetTankThreat(bot->GetPlayerbotAI(), target);
+    if (!std::isfinite(extra))
+    {
+        if (!immune) return false;
+        for (uint32 e = 0; e < MAX_EFFECT_INDEX; ++e)
+            if (IsThreatDamageEffect(spell, e) || spell->EffectTriggerSpell[e])
+                return true;
+        return false;
+    }
+    if (extra <= 0.0) return false;
+    float const tank = ThreatValue::GetTankThreat(ai, target);
     float const self = target->getThreatManager().getThreat(bot);
-    return CastThreatReachesCeiling(bot, self, extra, tank);
+    return tank < OpeningThreatLead(target) || CastThreatReachesCeiling(bot, self, extra, tank);
 }
 
 bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target, SpellEntry const* damageSpell, unsigned seedExplosions)
@@ -1146,8 +1180,10 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
 
     float const selfThreat = target->getThreatManager().getThreat(bot);
     float const tankThreat = ThreatValue::GetTankThreat(ai, target);
-    double const ceiling = ThreatCeiling(bot, tankThreat);
-    bool const hold = tankThreat <= 0.0f || selfThreat > ceiling
+    uint32 const openingLead = OpeningThreatLead(target);
+    double const ceiling = dpsfsm::policy::TankThreatCeiling(tankThreat, ThreatMultiplier(bot),
+        std::min(openingLead, sPlayerbotAIConfig.waitForAttackThreatLead));
+    bool const hold = tankThreat <= 0.0f || tankThreat < openingLead || selfThreat > ceiling
         || (eliteArea && AreaThreatWouldOverdraw(ai, bot, target, damageSpell, seedExplosions));
 
     auto& state = ai::combatmovement::StateOf(bot);
@@ -1158,8 +1194,8 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
         || WorldTimer::getMSTimeDiff(state.threatLogAt, now ? now : 1) >= (audit ? 1000u : 30000u)))
     {
         state.threatLogAt = now ? now : 1;
-        sLog.outError("[THREAT-GATE] bot=%u entry=%u tank=%.3f self=%.3f ceiling=%.3f hold=%u elite_area=%u spell=%u",
-            bot->GetGUIDLow(), target->GetEntry(), tankThreat, selfThreat, ceiling, uint32(hold),
+        sLog.outError("[THREAT-GATE] bot=%u entry=%u tank=%.3f self=%.3f ceiling=%.3f opening_lead=%u hold=%u elite_area=%u spell=%u",
+            bot->GetGUIDLow(), target->GetEntry(), tankThreat, selfThreat, ceiling, openingLead, uint32(hold),
             uint32(eliteArea), damageSpell ? damageSpell->Id : 0u);
     }
     return hold;
