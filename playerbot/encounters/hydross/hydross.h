@@ -21,10 +21,15 @@ namespace ai::hydross
     Creature* CollectorRecoveryBoss(Player* bot);
     double DamageWindowSeconds(Player* bot, Unit* target);
     Player* HealingAnchor(Player* member);
-    Player* AssignedBossTank(Player* bot, Unit* target);
+    Player* AssignedBossTank(Player* bot, Unit* target, Player** scheduled = nullptr);
+    bool IsCollector(Player* bot);
     bool HasFormation(Unit const* target);
     encountertactics::FormationGeometry FormationFor(Player* bot, Unit* target);
     bool AllowsTarget(Player* bot, Unit* target);
+    bool CollectorWave(Player* bot);
+    Player* FrostTotemAnchor(Player* shaman);
+    Player* SpawnRescueTarget(Player* collector, bool& allowProtection);
+    bool AllowsCollectorSplash(Player* bot, Unit* target, SpellEntry const* spell);
     bool AllowsSpell(Player* bot, Unit* caster, Unit* target, SpellEntry const* spell, uint8 mask);
     bool AllowsAttack(Player* bot, Unit* target);
     bool PriorityAdd(Player* bot, Unit* target);

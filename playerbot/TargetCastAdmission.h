@@ -397,7 +397,9 @@ namespace ai { namespace targetadmission {
                     || spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_TAUNT;
             }
         if (!hostile) return true;
-        if ((damage || taunt) && !hydross::AllowsTarget(bot, target)) return false;
+        if ((damage || taunt) && !hydross::AllowsTarget(bot, target)
+            && (direct || taunt || caster != bot || !hydross::AllowsCollectorSplash(bot, target, spell)))
+            return false;
         if ((damage || taunt) && pullback::HoldDps(bot, caster)) return false;
         bool const predictsImmune = caster == bot && damage && target->GetTypeId() == TYPEID_UNIT
             && ai::combatcontrol::IsImmuneToTaunt(target);

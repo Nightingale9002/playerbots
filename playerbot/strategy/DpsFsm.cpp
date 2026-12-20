@@ -3070,6 +3070,17 @@ namespace
     {
         auto traceResult = [&](SpellCastResult value, char const* stage)
         {
+            if (value != SPELL_CAST_OK && id == 27173 && bot->GetMapId() == 548 && std::getenv("PB_TACTIC_TRACE"))
+            {
+                static thread_local uint32 last = 0;
+                uint32 const now = WorldTimer::getMSTime();
+                if (!last || WorldTimer::getMSTimeDiff(last, now) >= 5000)
+                {
+                    last = now;
+                    sLog.outError("[HYDROSS-CONSECRATION] bot=%u stage=%s wave=%u result=%u",
+                        bot->GetGUIDLow(), stage, uint32(hydross::CollectorWave(bot)), uint32(value));
+                }
+            }
             if (PlayerbotAI::PullAdmissionTraceEnabled() && janalai::ActiveInstance(bot)
                 && bot->getClass() == CLASS_WARLOCK
                 && (sSpellMgr.GetFirstSpellInChain(id) == dpsfsm::policy::kSeedLearnedSpell
@@ -9404,6 +9415,11 @@ namespace ai
     bool CanStartDamageArea(Player* bot, SpellEntry const* spell, Unit* target)
     {
         if (!spell || !DungeonFrostNovaAllowed(bot, spell)) return false;
+        // The core checks every actual ground target, including CC and
+        // unrelated enemies. Do not require an already engaged pack at cast time.
+        if (target == bot && bot->getClass() == CLASS_PALADIN
+            && sSpellMgr.GetFirstSpellInChain(spell->Id) == 26573 && hydross::CollectorWave(bot))
+            return true;
         if (maulgaropening::Reserved(bot,bot,spell,target)) return true;
         if (targetadmission::IsManualOpening(bot, bot, spell, target)) return true;
         if (AttackAction::IsDamageArea(spell)
@@ -11798,16 +11814,9 @@ namespace ai
         return provider;
     }
 
-    static Player* ShHydrossFrostTank(Player* shaman)
-    {
-        Player* tank = ai::hydross::ResistanceTank(shaman, true);
-        return tank && tank->IsAlive()
-            && ResistanceProvider(tank, CLASS_SHAMAN, 8181, 90.0f) == shaman ? tank : nullptr;
-    }
-
     char const* ShDesiredTotem(PlayerbotAI* ai, BotMem* m, Snapshot& s, ShTotemCtx const& c, int slot)
     {
-        if (slot == TOTEM_SLOT_FIRE && ShHydrossFrostTank(s.bot))
+        if (slot == TOTEM_SLOT_FIRE && hydross::FrostTotemAnchor(s.bot))
             return "frost resistance totem";
         if (slot == TOTEM_SLOT_WATER && partypos::EncounterPoisonTotem(s.bot)
             && ShHasTotem(ai, m, s, "poison cleansing totem"))
@@ -12012,8 +12021,8 @@ namespace ai
     {
         if (bot->getClass() != CLASS_SHAMAN || m->castThisTick
             || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
-        Player* tank = ShHydrossFrostTank(bot);
-        if (!tank) return false;
+        Player* anchor = hydross::FrostTotemAnchor(bot);
+        if (!anchor) return false;
         constexpr char name[] = "frost resistance totem";
         uint32 const id = SpellId(ai, bot, m, name, false);
         Totem* totem = bot->GetTotem(TOTEM_SLOT_FIRE);
@@ -12024,16 +12033,16 @@ namespace ai
         float range = GetSpellRadius(sSpellRadiusStore.LookupEntry(aura->EffectRadiusIndex[EFFECT_INDEX_0]));
         bot->ApplySpellMod(auraId, SPELLMOD_RADIUS, range, false);
         if (range <= 0.0f) return false;
-        bool const covered = frostTotem && tank->IsWithinDistInMap(totem, range);
+        bool const covered = frostTotem && anchor->IsWithinDistInMap(totem, range);
         // Keep the replacement within the aura even with the totem's offset
         // from the caster. Leave ordinary healer positioning in charge within range.
         float const dropRange = range - 3.0f;
-        if (!covered && tank->IsInCombat() && !bot->IsWithinDistInMap(tank, dropRange))
+        if (anchor != bot && !covered && anchor->IsInCombat() && !bot->IsWithinDistInMap(anchor, dropRange))
         {
             MotionMaster::MovementScope movement(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
-            return ai::botmove::MoveTo(bot, tank, range * 0.5f);
+            return ai::botmove::MoveTo(bot, anchor, range * 0.5f);
         }
-        ai::botmove::StopOwned(bot, MovementOwner::BossMechanic);
+        if (anchor != bot) ai::botmove::StopOwned(bot, MovementOwner::BossMechanic);
         if (bot->HasGCD(nullptr)) return false;
         Snapshot s;
         BuildSnapshot(ai, m, s);
@@ -18258,7 +18267,7 @@ namespace ai
         if (nightbane::CollectorRecoveryBoss(s.bot) || hydross::CollectorRecoveryBoss(s.bot)
             || (s.bot->IsMounted() && akilzon::GauntletWantsMount(s.bot))) return false;
         if (s.casting) return false;
-        bool const campOpening = akilzon::GauntletCampOpening(s.bot);
+        bool const campOpening = akilzon::GauntletCampOpening(s.bot) || hydross::CollectorWave(s.bot);
         bool const collecting = janalai::CollectingHatchlings(s.bot);
         if (janalai::CollectorBossTarget(s.bot, s.target) && !collecting) return false;
         bool const lowMana = double(s.power) < TP(m, "prot_mana_low", 25.0);
@@ -23051,7 +23060,9 @@ namespace ai
             || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
 
         char const* aura = nullptr;
-        if (Player* tank = FireResistanceTank(bot, 30.0f))
+        if (hydross::IsCollector(bot))
+            aura = "frost resistance aura";
+        else if (Player* tank = FireResistanceTank(bot, 30.0f))
         {
             if (ResistanceProvider(tank, CLASS_PALADIN, 19891, 30.0f) == bot)
                 aura = "fire resistance aura";
@@ -24650,8 +24661,16 @@ namespace ai
         // Ground escape has already run in TickSurvival. The first nearby
         // enemy must get Consecration before rescue, taunts, seals or Boss buffs.
         support.casting = bot->IsNonMeleeSpellCasted(false, false, true);
-        if (bot->getClass() == CLASS_PALADIN && m->spec == Spec::Protection
-            && PalConsecrate(ai, m, support)) return true;
+        if (bot->getClass() == CLASS_PALADIN && m->spec == Spec::Protection)
+        {
+            if (PalConsecrate(ai, m, support)) return true;
+            bool protect = false;
+            if (!support.casting && !bot->HasGCD(nullptr))
+                if (Player* member = hydross::SpawnRescueTarget(bot, protect))
+                    if (EmergencyCast(ai, m, support, "righteous defense", member, true)
+                        || (protect && EmergencyCast(ai, m, support, "blessing of protection", member, true)))
+                        return true;
+        }
         uint32 const now = WorldTimer::getMSTime();
         // Existing tank mitigation also needs to run before cast-time sleeps.
         if (nalorakk::TryProtection(ai, m->nalorakkBop,
@@ -25630,7 +25649,8 @@ namespace ai
         bool const engaged = boss && boss->IsAlive() && boss->IsInCombat()
             && !boss->GetCombatManager().IsInEvadeMode();
         bool const rotating = engaged && hydross::HasFormation(boss);
-        Player* tank = rotating ? hydross::AssignedBossTank(bot, boss) : bot->GetMap()->GetPlayer(p.tank);
+        Player* scheduled = nullptr;
+        Player* tank = rotating ? hydross::AssignedBossTank(bot, boss, &scheduled) : bot->GetMap()->GetPlayer(p.tank);
         ObjectGuid secured;
         if (tank && tank->IsAlive() && tank->GetGroup() == bot->GetGroup() && tank->GetPlayerbotAI()
             && boss && boss->IsAlive() && !boss->GetCombatManager().IsInEvadeMode())
@@ -25643,10 +25663,13 @@ namespace ai
             }
             else
             {
-                if (p.secured == tank->GetObjectGuid()) return nullptr;
+                // A temporary holder may be the previous phase's tank. Key
+                // the latch by phase assignment, verify threat on the holder.
+                ObjectGuid const assignment = scheduled ? scheduled->GetObjectGuid() : tank->GetObjectGuid();
+                if (p.secured == assignment) return nullptr;
                 float const threat = boss->getThreatManager().getThreat(tank);
                 if (boss->GetVictim() != tank || threat <= 0.0f) return bot == tank ? nullptr : tank;
-                secured = tank->GetObjectGuid();
+                secured = assignment;
                 if (std::getenv("PB_TACTIC_TRACE"))
                     sLog.outString("[BOSS-PICKUP] boss=%u tank=%s threat=%.1f", boss->GetEntry(), tank->GetName(), threat);
             }
@@ -25677,6 +25700,8 @@ namespace ai
         Player* tank = PendingPickup(bot);
         if (!tank) return true;
         if (spell->Id == 34477 && target == tank) return true;
+        if (bot->getClass() == CLASS_PALADIN && sSpellMgr.GetFirstSpellInChain(spell->Id) == 26573
+            && hydross::CollectorWave(bot)) return true;
         // Native resolved-target admission runs once before emission, including
         // casts started before the threat reset and instant-cast procs.
         if (!resolving && PrecastHeal(bot, spell)) return true;
@@ -25700,6 +25725,13 @@ namespace ai
         if (bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL)) bot->InterruptSpell(CURRENT_CHANNELED_SPELL, false);
         if (bot->getClass() == CLASS_HUNTER)
             TryOpeningMisdirection(ai, Mem(bot->GetGUIDLow()), bot, tank);
+        else if (hydross::CollectorWave(bot))
+        {
+            BotMem* m = Mem(bot->GetGUIDLow());
+            Snapshot opening;
+            BuildSnapshot(ai, m, opening);
+            PalConsecrate(ai, m, opening);
+        }
         else if (PlayerbotAI::IsHeal(bot))
             TickStationaryEncounterHealingOwned(ai, true);
         return true;

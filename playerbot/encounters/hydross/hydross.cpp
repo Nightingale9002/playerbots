@@ -163,9 +163,17 @@ namespace ai::hydross
             return boss->HasAura(Corruption);
         }
 
+        constexpr uint32 WaterTomb = 38235;
+
         Player* ActiveTank(Tanks const& tanks, Creature const* boss)
         {
-            return NatureForm(boss) ? tanks.nature : tanks.ice;
+            bool const nature = NatureForm(boss);
+            Player* scheduled = nature ? tanks.nature : tanks.ice;
+            Player* other = nature ? tanks.ice : tanks.nature;
+            if (scheduled && (!scheduled->IsAlive() || scheduled->HasAura(WaterTomb))
+                && other && other->IsAlive() && !other->HasAura(WaterTomb))
+                return other;
+            return scheduled;
         }
 
         bool BossTankHasThreat(Creature* boss, Player* active)
@@ -464,15 +472,27 @@ namespace ai::hydross
     {
         Creature* boss = EncounterBoss(member);
         if (!Engaged(boss)) return nullptr;
-        Player* tank = ActiveTank(AssignTanks(member), boss);
+        Tanks const tanks = AssignTanks(member);
+        // Keep the healer in range of the actual holder during handback.
+        for (Player* holder : {tanks.ice, tanks.nature})
+            if (BossTankHasThreat(boss, holder)) return holder;
+        Player* tank = ActiveTank(tanks, boss);
         return tank && tank->IsAlive() ? tank : nullptr;
     }
 
-    Player* AssignedBossTank(Player* bot, Unit* target)
+    Player* AssignedBossTank(Player* bot, Unit* target, Player** scheduled)
     {
         if (!target || target->GetMapId() != MapId || target->GetEntry() != BossEntry) return nullptr;
         Creature* boss = EncounterBoss(bot);
-        return boss == target ? ActiveTank(AssignTanks(bot), boss) : nullptr;
+        if (boss != target) return nullptr;
+        Tanks const tanks = AssignTanks(bot);
+        if (scheduled) *scheduled = NatureForm(boss) ? tanks.nature : tanks.ice;
+        return ActiveTank(tanks, boss);
+    }
+
+    bool IsCollector(Player* bot)
+    {
+        return bot && bot->getClass() == CLASS_PALADIN && EncounterBoss(bot) && AssignTanks(bot).adds == bot;
     }
 
     bool HasFormation(Unit const* target)
@@ -486,12 +506,69 @@ namespace ai::hydross
         Creature* boss = static_cast<Creature*>(target);
         bool const nature = NatureForm(boss);
         Group* group = bot->GetGroup();
-        bool const preparing = group && PreparingTransition(CurrentMark(boss, group, nature), nature);
+        bool preparing = group && PreparingTransition(CurrentMark(boss, group, nature), nature);
+        if (preparing)
+        {
+            Tanks const tanks = AssignTanks(bot);
+            Player* next = nature ? tanks.ice : tanks.nature;
+            if (next && next->HasAura(WaterTomb)) preparing = false;
+        }
         spread::Point const destination = nature != preparing ? NatureSeat : IceSeat;
         spread::Point const current{boss->GetPositionX(), boss->GetPositionY(), boss->GetPositionZ()};
         return {destination, destination, {IceSeat, NatureSeat},
             {{current, destination}, {IceSeat, NatureSeat}},
             {IceSeat, NatureSeat}};
+    }
+
+    Player* FrostTotemAnchor(Player* shaman)
+    {
+        if (!shaman || shaman->getClass() != CLASS_SHAMAN || !EncounterBoss(shaman)) return nullptr;
+        Player* ice = AssignTanks(shaman).ice;
+        return ice && ice->IsAlive() && ice->GetSubGroup() == shaman->GetSubGroup() ? ice : shaman;
+    }
+
+    Player* SpawnRescueTarget(Player* collector, bool& allowProtection)
+    {
+        allowProtection = false;
+        if (!CollectorWave(collector)) return nullptr;
+        Creature* boss = EncounterBoss(collector);
+        Player* active = ActiveTank(AssignTanks(collector), boss);
+        Player* best = nullptr;
+        unsigned pressure = 0;
+        for (GroupReference* ref = collector->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (!member || member == collector || member == active || member == boss->GetVictim()
+                || !member->IsAlive() || !member->IsInMap(collector)
+                || !collector->IsWithinDistInMap(member, 40.0f)) continue;
+            unsigned count = 0;
+            for (Unit* attacker : member->getAttackers())
+                if (Spawn(attacker) && attacker->IsAlive() && attacker->GetVictim() == member) ++count;
+            if (count && (!best || count > pressure
+                || (count == pressure && member->GetHealthPercent() < best->GetHealthPercent())))
+            {
+                best = member;
+                pressure = count;
+            }
+        }
+        allowProtection = best && best->GetHealthPercent() < 35.0f;
+        return best;
+    }
+
+    bool CollectorWave(Player* bot)
+    {
+        if (!bot || bot->getClass() != CLASS_PALADIN || !InArena(bot)) return false;
+        Creature* boss = EncounterBoss(bot);
+        if (!Engaged(boss) || HoldingDamage(bot)) return false;
+        // Place the ground effect as soon as a wave spawns. Its first pulse
+        // is delayed and the collector never selects or taunts the boss.
+        return AssignTanks(bot).adds == bot && WaveAlive(bot, NatureForm(boss));
+    }
+
+    bool AllowsCollectorSplash(Player* bot, Unit* target, SpellEntry const* spell)
+    {
+        return target && target->GetMapId() == MapId && (HasFormation(target) || Spawn(target))
+            && spell && sSpellMgr.GetFirstSpellInChain(spell->Id) == 26573 && CollectorWave(bot);
     }
 
     bool AllowsTarget(Player* bot, Unit* target)
@@ -513,10 +590,10 @@ namespace ai::hydross
             return tank ? bot == active : !Engaged(boss) || boss->GetVictim() == active;
         }
         bool const nature = NatureForm(boss);
-        Player* active = nature ? tanks.nature : tanks.ice;
+        Player* active = ActiveTank(tanks, boss);
         if (bot == tanks.adds)
             return !Engaged(boss) || target->GetVictim() == bot || BossTankHasThreat(boss, active);
-        if (!Engaged(boss) || bot != (nature ? tanks.ice : tanks.nature)) return false;
+        if (!Engaged(boss) || bot == active || bot != (nature ? tanks.ice : tanks.nature)) return false;
         return true;
     }
 
@@ -525,6 +602,21 @@ namespace ai::hydross
         if (caster == bot
             && !paladinaura::AllowsCollectorRecoverySpell(bot, CollectorRecoveryBoss(bot), spell))
             return false;
+        if (caster == bot && bot->GetMapId() == MapId && bot->getClass() == CLASS_PALADIN
+            && (spell->Id == 31789 || spell->Id == 31790 || sSpellMgr.GetFirstSpellInChain(spell->Id) == 1022))
+        {
+            Creature* boss = EncounterBoss(bot);
+            if (Engaged(boss))
+            {
+                Unit* rescued = target->IsPlayer() ? target : target->GetVictim();
+                Tanks const tanks = AssignTanks(bot);
+                if (rescued && (rescued == boss->GetVictim() || rescued == ActiveTank(tanks, boss)))
+                    return false;
+                if (rescued && (rescued == tanks.ice || rescued == tanks.nature)
+                    && sSpellMgr.GetFirstSpellInChain(spell->Id) == 1022 && HoldingDamage(bot))
+                    return false;
+            }
+        }
         if (caster == bot && !bot->isRealPlayer() && target->GetTypeId() == TYPEID_PLAYER
             && bot->GetMapId() == MapId)
         {
@@ -538,6 +630,8 @@ namespace ai::hydross
         }
         if (target->GetEntry() != BossEntry || target->GetMapId() != MapId)
             return true;
+        // Ground damage stays on the floor, unlike a DoT carried across the line.
+        if (caster == bot && AllowsCollectorSplash(bot, target, spell)) return true;
 
         for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
         {
@@ -582,7 +676,7 @@ namespace ai::hydross
                 if (bot == tanks.adds)
                     return CanRecoverMana(bot, boss, ActiveTank(tanks, boss), nature,
                         PreparingTransition(CurrentMark(boss, bot->GetGroup(), nature), nature));
-                if (bot == (nature ? tanks.ice : tanks.nature))
+                if (bot == (nature ? tanks.ice : tanks.nature) && bot != ActiveTank(tanks, boss))
                 {
                     Player* active = ActiveTank(tanks, boss);
                     return CanBuildRage(bot, boss, active,
@@ -652,8 +746,13 @@ namespace ai::hydross
 
         Tanks const tanks = AssignTanks(bot);
         if (!tanks.ice) return false;
-        Player* active = nature ? tanks.nature : tanks.ice;
-        Player* incoming = nature ? tanks.ice : tanks.nature;
+        Player* active = ActiveTank(tanks, boss);
+        Player* incoming = active == tanks.ice ? tanks.nature : tanks.ice;
+        // Cancel only the physical protection blessing, never Forbearance.
+        // The active check also covers a transition that occurred early.
+        if (bot == active || (preparing && bot == incoming))
+            for (uint32 id : {1022u, 5599u, 10278u})
+                if (bot->HasAura(id)) bot->RemoveAurasDueToSpellByCancel(id);
         spread::Point const seat = nature ? NatureSeat : IceSeat;
         spread::Point const pickupSeat = nature ? IcePickupSeat : NaturePickupSeat;
         if (bot == tanks.adds)
@@ -728,6 +827,14 @@ namespace ai::hydross
         }
         if (preparing)
         {
+            // Tomb can land after the crossing spline has already started.
+            // Return to the current seat until the next bear can act.
+            Player* next = nature ? tanks.ice : tanks.nature;
+            if (next && next->HasAura(WaterTomb))
+            {
+                MoveToSeat(bot, seat);
+                return true;
+            }
             MoveToSeat(bot, TransitionPullPoint(nature));
             return true;
         }
