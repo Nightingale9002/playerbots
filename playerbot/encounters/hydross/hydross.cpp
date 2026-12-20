@@ -3,6 +3,7 @@
 #include "playerbot/BotMovement.h"
 #include "playerbot/BotSpecialization.h"
 #include "playerbot/EncounterTactics.h"
+#include "playerbot/HealingThreatPause.h"
 #include "playerbot/TankPullOrders.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/strategy/paladin/PaladinAuraPolicy.h"
@@ -46,6 +47,8 @@ namespace ai::hydross
         constexpr float FloorZ = -0.745f;
         constexpr spread::Point IceSeat{FieldX + 4.0f, FieldY + 12.0f, FloorZ};
         constexpr spread::Point NatureSeat{-227.79f, -328.83f, -3.88f};
+        // Wait just inside the field along the returning bear's route, then pull to IceSeat.
+        constexpr spread::Point IcePickupSeat{-234.26f, -349.73f, -0.83f};
         constexpr spread::Point NaturePickupSeat{-229.14f, -333.19f, -3.53f};
         constexpr spread::Point IceAddSeat{-227.70f, -357.80f, -1.04f};
         constexpr spread::Point NatureAddSeat{-236.00f, -332.00f, -2.43f};
@@ -158,51 +161,6 @@ namespace ai::hydross
         bool NatureForm(Creature const* boss)
         {
             return boss->HasAura(Corruption);
-        }
-
-        void UpdatePhaseHealing(Player* bot, Creature* boss, bool nature)
-        {
-            struct Phase
-            {
-                uint32 instance;
-                ObjectGuid boss;
-                bool nature;
-            };
-            static std::mutex phaseMutex;
-            static std::map<uint32, Phase> phases;
-
-            Group* group = bot->GetGroup();
-            {
-                std::lock_guard<std::mutex> lock(phaseMutex);
-                if (!boss)
-                {
-                    auto const found = phases.find(group->GetId());
-                    if (found != phases.end() && found->second.instance == bot->GetInstanceId())
-                        phases.erase(found);
-                    return;
-                }
-
-                Phase const next{bot->GetInstanceId(), boss->GetObjectGuid(), nature};
-                auto [it, inserted] = phases.try_emplace(group->GetId(), next);
-                Phase const previous = it->second;
-                it->second = next;
-                if (inserted || previous.instance != next.instance || previous.boss != next.boss
-                    || previous.nature == next.nature) return;
-            }
-
-            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-            {
-                Player* member = ref->getSource();
-                if (!member || !member->IsAlive() || !member->IsInMap(boss)
-                    || !member->GetPlayerbotAI() || member->isRealPlayer()) continue;
-
-                // Snapshot the spell IDs before cancelling holders. Cancel does not bloom Lifebloom.
-                std::set<uint32> spells;
-                for (Aura const* aura : member->GetAurasByType(SPELL_AURA_PERIODIC_HEAL))
-                    if (aura->IsPositive() && !aura->GetHolder()->IsPassive()) spells.insert(aura->GetId());
-                for (uint32 spell : spells)
-                    member->RemoveAurasDueToSpellByCancel(spell);
-            }
         }
 
         Player* ActiveTank(Tanks const& tanks, Creature const* boss)
@@ -562,6 +520,17 @@ namespace ai::hydross
         if (caster == bot
             && !paladinaura::AllowsCollectorRecoverySpell(bot, CollectorRecoveryBoss(bot), spell))
             return false;
+        if (caster == bot && !bot->isRealPlayer() && target->GetTypeId() == TYPEID_PLAYER
+            && bot->GetMapId() == MapId)
+        {
+            for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+            {
+                if (!(mask & (1 << i)) || !IsAuraApplyEffect(spell, SpellEffectIndex(i))) continue;
+                uint32 const aura = spell->EffectApplyAuraName[i];
+                if (aura == SPELL_AURA_PERIODIC_HEAL || aura == SPELL_AURA_RAID_PROC_FROM_CHARGE_WITH_VALUE)
+                    return !HoldingDamage(bot);
+            }
+        }
         if (target->GetEntry() != BossEntry || target->GetMapId() != MapId)
             return true;
 
@@ -633,18 +602,16 @@ namespace ai::hydross
         Player* bot = ai->GetBot();
         if (!InArena(bot) || bot->isRealPlayer()) return false;
         Creature* boss = EncounterBoss(bot);
-        if (!Engaged(boss))
-        {
-            UpdatePhaseHealing(bot, nullptr, false);
-            return false;
-        }
+        if (!Engaged(boss)) return false;
         if (!bot->IsAlive()) return false;
         bool const nature = NatureForm(boss);
         Mark const mark = CurrentMark(boss, bot->GetGroup(), nature);
         bool const preparing = PreparingTransition(mark, nature);
-        UpdatePhaseHealing(bot, boss, nature);
         if (preparing)
         {
+            // Cancel before the reset, including Prayer of Mending which credits
+            // the player receiving the bounce. Never cancel a human's auras.
+            healingpause::CancelPeriodicHealing(bot, true);
             dpsfsm::SuspendOffense(bot);
             if (bot->GetCurrentSpell(CURRENT_MELEE_SPELL))
                 bot->InterruptSpell(CURRENT_MELEE_SPELL, false);
@@ -683,7 +650,7 @@ namespace ai::hydross
         Player* active = nature ? tanks.nature : tanks.ice;
         Player* incoming = nature ? tanks.ice : tanks.nature;
         spread::Point const seat = nature ? NatureSeat : IceSeat;
-        spread::Point const pickupSeat = nature ? IceSeat : NaturePickupSeat;
+        spread::Point const pickupSeat = nature ? IcePickupSeat : NaturePickupSeat;
         if (bot == tanks.adds)
         {
             if (preparing || !InPhaseSide(bot, boss, nature) || boss->GetVictim() == bot)
@@ -749,7 +716,6 @@ namespace ai::hydross
             if (bossVictim == bot)
                 MoveToSeat(bot, seat);
             else if (movingToPickup)
-                // The ice bear goes directly to its tank seat.
                 MoveToSeat(bot, pickupSeat);
             else
                 botmove::Hold(bot, MovementOwner::BossMechanic);
@@ -760,11 +726,16 @@ namespace ai::hydross
             MoveToSeat(bot, TransitionPullPoint(nature));
             return true;
         }
+        if (!BossTankHasThreat(boss, bot))
+        {
+            MeleeBoss(bot, boss);
+            return !bot->CanReachWithMeleeAttack(boss);
+        }
         bool const attacking = bot->GetVictim() == boss && bot->hasUnitState(UNIT_STAT_MELEE_ATTACKING);
-        if (boss->GetVictim() != bot || !attacking)
+        if (!attacking)
         {
             botmove::StopOwned(bot, MovementOwner::BossMechanic);
-            if (!attacking) Engage(ai, boss);
+            Engage(ai, boss);
             // Run the tank rotation on this update to establish threat.
             return false;
         }

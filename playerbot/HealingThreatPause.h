@@ -2,17 +2,34 @@
 
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/EncounterSpreadPolicy.h"
+#include "Spells/SpellAuras.h"
 #include <algorithm>
 #include <map>
 #include <memory>
+#include <set>
 #include <mutex>
 #include <set>
 #include <vector>
 
 // 免疫/清仇恨阶段的治疗停手规则；数据在代码里（EncounterSpreadPolicy.h → AbilityRules()）。
-// This owns spell admission only; cast avoidance keeps movement ownership.
+// Spell admission and cancellable healing effects. Movement stays with cast avoidance.
 namespace healingpause
 {
+    // Snapshot before cancellation: removing one holder may erase multiple aura entries.
+    inline void CancelPeriodicHealing(Player* bot, bool includeMending = false)
+    {
+        std::set<uint32> spells;
+        auto collect = [&](AuraType type)
+        {
+            for (Aura const* aura : bot->GetAurasByType(type))
+                if (aura->IsPositive() && !aura->GetHolder()->IsPassive())
+                    spells.insert(aura->GetId());
+        };
+        collect(SPELL_AURA_PERIODIC_HEAL);
+        if (includeMending) collect(SPELL_AURA_RAID_PROC_FROM_CHARGE_WITH_VALUE);
+        for (uint32 spell : spells) bot->RemoveAurasDueToSpellByCancel(spell);
+    }
+
     inline bool RestoresHealth(SpellEntry const* spell)
     {
         if (!spell) return false;

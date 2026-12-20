@@ -19567,6 +19567,13 @@ namespace ai
         TankKind const kind = TankKindOf(ai, m);
         if (kind == TankKind::None)
             return TickResult::Decline;
+        if (assignedHydross && kind == TankKind::Bear && TankIsBearForm(bot)
+            && (assignedHydross->GetVictim() != bot || assignedHydross->getThreatManager().getThreat(bot) <= 0.0f))
+        {
+            // The encounter moves into reach. Reserve the first GCD for Mangle.
+            BearPickupMelee(ai, m, s, assignedHydross);
+            return TickResult::Acted;
+        }
         if (encountergroup::Active(bot))
             if (Unit* focus = encountergroup::Focus(bot))
                 if (s.target != focus) TankFocusTarget(ai, m, s, focus);
@@ -22687,12 +22694,7 @@ namespace ai
         m->holdIntent=landing?"nightbane-landing-reserve":"nightbane-landing-pickup";
         if (landing)
         {
-            // Cancel our HoTs before the native landing threat reset. Snapshot
-            // IDs first: cancelling a holder can erase several aura entries.
-            std::set<uint32> hots;
-            for (Aura* aura:bot->GetAurasByType(SPELL_AURA_PERIODIC_HEAL))
-                if (aura->IsPositive() && !aura->GetHolder()->IsPassive()) hots.insert(aura->GetId());
-            for (uint32 spell:hots) bot->RemoveAurasDueToSpellByCancel(spell);
+            healingpause::CancelPeriodicHealing(bot);
             bot->AttackStop();
             return true; // Reserve pickup cooldowns, resources and the next GCD.
         }
