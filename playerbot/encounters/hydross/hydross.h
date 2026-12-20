@@ -19,6 +19,7 @@ namespace ai::hydross
     bool WalkInOpening(Player* tank, Unit* target);
     bool Tick(PlayerbotAI* ai);
     Creature* CollectorRecoveryBoss(Player* bot);
+    double DamageWindowSeconds(Player* bot, Unit* target);
     Player* HealingAnchor(Player* member);
     Player* AssignedBossTank(Player* bot, Unit* target);
     bool HasFormation(Unit const* target);

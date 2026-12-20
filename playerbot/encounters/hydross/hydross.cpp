@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <set>
@@ -481,6 +482,19 @@ namespace ai::hydross
     {
         return tank && tank->getClass() == CLASS_DRUID && PlayerbotAI::IsTank(tank)
             && target && target->GetMapId() == MapId && target->GetEntry() == BossEntry;
+    }
+
+    double DamageWindowSeconds(Player* bot, Unit* target)
+    {
+        if (!HasFormation(target) || !bot->GetGroup()) return std::numeric_limits<double>::infinity();
+        Creature* boss = static_cast<Creature*>(target);
+        bool const nature = NatureForm(boss);
+        Mark const mark = CurrentMark(boss, bot->GetGroup(), nature);
+        if (mark.stage > TransitionMark) return 0.0;
+        // Before the first mark, assume it could land immediately.
+        unsigned const intervals = TransitionMark - std::max(1u, mark.stage);
+        uint32 const budget = intervals * MarkIntervalMs + DelayAfterThirdMark(nature);
+        return mark.age < budget ? (budget - mark.age) / 1000.0 : 0.0;
     }
 
     Player* HealingAnchor(Player* member)

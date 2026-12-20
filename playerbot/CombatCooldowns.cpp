@@ -2,6 +2,7 @@
 #include "playerbot/CombatCooldowns.h"
 #include "playerbot/CombatCooldownPolicy.h"
 #include "playerbot/BossBurstControl.h"
+#include "playerbot/encounters/hydross/hydross.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "playerbot/strategy/values/ThreatValues.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
@@ -25,6 +26,7 @@ namespace {
     {
         uint32 seen = 0;
         bool faded = false;
+        uint32 burstSpell = 0, burstAt = 0;
     };
     struct Runtime
     {
@@ -118,7 +120,6 @@ namespace {
         f.mine=target->getThreatManager().getThreat(bot);
         f.tank=ThreatValue::GetTankThreat(ai,target);
         f.hold=AttackAction::ThreatMultiplier(bot);
-        f.reserve=sPlayerbotAIConfig.waitForAttackThreatLead;
         f.action=std::max(.1,double(sPlayerbotAIConfig.globalCoolDown)/1000.0);
         uint32 const now=Now();
         std::lock_guard<std::mutex> guard(runtimeMutex);
@@ -170,6 +171,7 @@ namespace {
     policy::Burst BurstOf(Player* bot, SpellEntry const* spell, policy::Skill const& skill)
     {
         policy::Burst b;
+        b.group=skill.group;
         b.gain=skill.gain>0?skill.gain:.20;
         b.duration=std::max(0,GetSpellDuration(spell))/1000.0;
         b.cost=Cost(bot,spell);
@@ -272,7 +274,26 @@ Action PlanRelief(PlayerbotAI* ai, Unit* target)
     policy::Fight f=Inspect(ai,target);
     NextAction(ai,target,f);
     policy::Relief const remedy=Remedy(ai);
-    bool const due=(Danger(bot,target) && remedy.available && f.tank>0) || policy::ReliefDue(f,remedy);
+    bool due=(Danger(bot,target) && remedy.available && f.tank>0) || policy::ReliefDue(f,remedy);
+    if (!due && remedy.available && f.valid && f.controlled)
+    {
+        uint32 id=0;
+        {
+            std::lock_guard<std::mutex> guard(runtimeMutex);
+            uint32 const now=Now();
+            auto const& tracked=Track(runtime[bot->GetObjectGuid().GetRawValue()],target,now);
+            if (tracked.burstAt && WorldTimer::getMSTimeDiff(tracked.burstAt,now)<=f.action*1000)
+                id=tracked.burstSpell;
+        }
+        if (id)
+            if (SpellEntry const* spell=sSpellTemplate.LookupEntry<SpellEntry>(id);
+                spell && !bot->HasAura(id) && bot->IsSpellReady(id))
+            {
+                policy::Burst burst=BurstOf(bot,spell,policy::Classify(Name(spell)));
+                burst.window=hydross::DamageWindowSeconds(bot,target);
+                due=policy::ReliefBeforeBurst(f,burst,remedy);
+            }
+    }
     bool const meleeFade=bot->getClass()==CLASS_MAGE && target && target->GetVictim()==bot
         && target->CanReachWithMeleeAttack(bot) && remedy.delay>0;
     if (due && !meleeFade) return Action::Relief;
@@ -383,17 +404,21 @@ bool AllowCast(Player* bot, SpellEntry const* spell, bool item, Unit* target)
     policy::Fight f=Inspect(ai,enemy);
     NextAction(ai,enemy,f);
     if (f.controlled && (!enemy || AttackAction::WaitingForTankThreat(ai,bot,enemy))) return false;
-    policy::Burst const burst=BurstOf(bot,spell,skill);
-    bool allowed=policy::BurstAllowed(f,burst,Remedy(ai));
-    if (skill.group && f.valid)
+    policy::Burst burst=BurstOf(bot,spell,skill);
+    burst.window=hydross::DamageWindowSeconds(bot,enemy);
+    if (policy::BurstAllowed(f,burst)) return true;
+    // Request relief only for a ready burst that can actually use the freed
+    // headroom. The next cast rechecks live threat after the native effect.
+    if (f.valid && f.controlled && bot->IsSpellReady(spell->Id) && !bot->HasAura(spell->Id)
+        && policy::ReliefBeforeBurst(f,burst,Remedy(ai)))
     {
-        policy::Forecast const p=policy::Predict(f);
-        bool const ownSafe=!f.controlled || (f.tank>0
-            && p.margin>=std::max(f.nextThreat,f.ownTps*f.action)*(1+burst.gain));
-        f.ownDps=f.teamDps;f.controlled=false;
-        allowed=ownSafe && policy::BurstAllowed(f,burst);
+        std::lock_guard<std::mutex> guard(runtimeMutex);
+        uint32 const now=Now();
+        auto& tracked=Track(runtime[bot->GetObjectGuid().GetRawValue()],enemy,now);
+        tracked.burstSpell=spell->Id;
+        tracked.burstAt=now;
     }
-    return allowed;
+    return false;
 }
 
 bool HasBurstCandidate(PlayerbotAI* ai, Unit* target)

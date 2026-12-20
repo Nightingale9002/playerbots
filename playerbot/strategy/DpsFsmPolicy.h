@@ -51,14 +51,9 @@ namespace ai
 
 
 
-            inline double TankThreatMultiplier(bool ranged)
+            inline double TankThreatMultiplier()
             {
-                return ranged ? 1.20 : 1.00;
-            }
-
-            inline double TankThreatCeiling(double tankThreat, double multiplier, double reserve)
-            {
-                return tankThreat * multiplier - reserve;
+                return 1.00;
             }
 
             // Reserve ten percent more room for a damage area, including its

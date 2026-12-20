@@ -48,7 +48,7 @@ namespace ai { namespace combatcooldowns { namespace policy {
     {
         double health = 0, teamDps = 0, ownDps = 0;
         double mine = 0, tank = 0, ownTps = 0, tankTps = 0;
-        double hold = 1.0, reserve = 0.0, action = 1.5, nextThreat = 0;
+        double hold = 1.0, action = 1.5, nextThreat = 0;
         double residualDps = 0, residualTps = 0;
         bool controlled = true;
         bool paused = false;
@@ -56,7 +56,7 @@ namespace ai { namespace combatcooldowns { namespace policy {
     };
     inline double Ceiling(Fight const& f, double tankThreat)
     {
-        return f.hold * tankThreat - f.reserve;
+        return f.hold * tankThreat;
     }
     struct Forecast
     {
@@ -81,7 +81,7 @@ namespace ai { namespace combatcooldowns { namespace policy {
             if (!rebased)
             {
                 double const team=(t.health-f.health)/dt;
-                bool const holding=f.controlled && f.mine>Ceiling(f, f.tank);
+                bool const holding=f.controlled && f.mine>=Ceiling(f, f.tank);
                 if (team>0 || !holding)
                     t.teamDps=team+((holding || f.paused) ? std::max(0.0,t.dps-damage/dt) : 0);
                 if (damage>0 && !holding && !f.paused)
@@ -202,57 +202,45 @@ namespace ai { namespace combatcooldowns { namespace policy {
         double const spent = wait.seconds + Finish(after);
         return spent + .05 < Finish(f);
     }
-    struct Burst { double gain = 0, duration = 0, cost = 0, utilization = .5; };
-    inline bool OutputFits(Fight const& f, double seconds, double scale)
+    struct Burst
     {
-        if (!f.controlled || seconds<=0 || f.health<=0) return true;
-        double const rate=std::max(0.0,f.teamDps-f.ownDps)+f.ownDps*scale;
-        if (rate>0) seconds=std::min(seconds,f.health/rate);
-        double const margin=Ceiling(f, f.tank)-f.mine;
-        return margin>=0 && margin+(f.hold*f.tankTps-f.ownTps*scale)*seconds>=-.001;
+        double gain = 0, duration = 0, cost = 0;
+        bool group = false;
+        double window = std::numeric_limits<double>::infinity();
+    };
+
+    // A short buff still needs 15 seconds of uninterrupted work. Only its
+    // real duration gets the damage multiplier. Never count a future threat drop.
+    inline bool BurstAllowed(Fight const& f, Burst const& b)
+    {
+        if (!f.valid || f.paused || b.gain <= 0 || b.duration <= 0 || f.teamDps <= 0) return false;
+        double const horizon = std::max(15.0, b.duration);
+        if (b.cost + horizon > b.window) return false;
+        double const boostedDps = b.group ? f.teamDps : f.ownDps;
+        if (boostedDps <= 0 || boostedDps * b.gain * b.duration <=
+            std::max(0.0, f.ownDps - f.residualDps) * b.cost) return false;
+        Fight const active = After(f, Advance(f, b.cost, 1.0, true));
+        if (active.health < f.teamDps * horizon + boostedDps * b.gain * b.duration) return false;
+        if (!f.controlled) return true;
+        if (f.tank <= 0 || (f.ownDps > 0 && f.ownTps <= 0)) return false;
+        double const scale = 1.0 + b.gain;
+        double const first = std::max(f.nextThreat, f.ownTps * f.action) * scale;
+        double const margin = Ceiling(active, active.tank) - active.mine;
+        double const slope = f.hold * f.tankTps - f.ownTps;
+        double const end = margin + (slope - f.ownTps * b.gain) * b.duration;
+        return margin > first && end > 0 && end + slope * (horizon - b.duration) > 0;
     }
-    inline bool BurstAllowed(Fight const& f, Burst const& b, Relief const& r = {})
+
+    inline bool ReliefBeforeBurst(Fight const& f, Burst b, Relief const& r)
     {
-        if (!f.valid || b.gain <= 0 || b.duration <= 0 || f.teamDps <= 0) return false;
-        Forecast const p = Predict(f);
-        // The first offensive action must fit without assuming a future rescue.
-        double const safety = std::max(f.nextThreat, f.ownTps * f.action) * (1.0 + b.gain);
-        if (f.controlled && (f.tank <= 0 || p.margin < safety)) return false;
-        Segment const start = Advance(f, b.cost, 1.0, true);
-        Fight active = After(f, start);
-        Segment enhanced = Advance(active, b.duration, 1.0 + b.gain);
-        bool executable=OutputFits(active,b.duration,1.0+b.gain);
-        // A ready, unused relief is one event on the SAME burst timeline. Its
-        // pause removes our damage from team DPS and extends the kill time.
-        if (f.controlled && r.available && r.keep < 1)
-        {
-            Fight boosted = active; boosted.ownTps *= 1.0 + b.gain;
-            double const hit = Predict(boosted).hit;
-            double const at = std::max(0.0, hit - r.delay - f.action);
-            if (at < b.duration)
-            {
-                bool fits=OutputFits(active,at,1.0+b.gain);
-                Segment const first = Advance(active, at, 1.0 + b.gain);
-                Fight next = After(active, first);
-                Segment const stopped = Advance(next, std::min(b.duration-at, r.delay+r.cost), 1.0, true);
-                next = After(next, stopped); next.mine *= r.keep;
-                double const tailTime=std::max(0.0,b.duration-first.seconds-stopped.seconds);
-                fits=fits && OutputFits(next,tailTime,1.0+b.gain);
-                Segment const tail = Advance(next, tailTime, 1.0+b.gain);
-                double const damage = first.damage + stopped.damage + tail.damage;
-                if (fits && (!executable || damage > enhanced.damage))
-                {
-                    executable=true;
-                    enhanced=tail;
-                    enhanced.damage=damage;
-                    enhanced.seconds=first.seconds+stopped.seconds+tail.seconds;
-                }
-            }
-        }
-        Segment const plain = Advance(active, enhanced.seconds);
-        double const useful = enhanced.damage - plain.damage - std::max(0.0,f.ownDps-f.residualDps) * b.cost;
-        double const potential = f.ownDps * b.gain * b.duration;
-        return executable && useful > 0 && useful >= potential * std::max(0.0, std::min(1.0, b.utilization));
+        if (!f.controlled || !r.available || r.keep >= 1 || f.mine <= 0 || BurstAllowed(f, b)) return false;
+        double const delay = r.delay + r.cost;
+        Fight after = After(f, Advance(f, delay, 1.0, true));
+        b.window -= delay;
+        // Waiting for the same time without using a cooldown may already suffice.
+        if (BurstAllowed(after, b)) return false;
+        after.mine *= std::max(0.0, r.keep);
+        return BurstAllowed(after, b);
     }
     // Immunity does not erase threat. Cancel only when a real next action fits.
     inline bool CanLeaveBlock(Fight const& f, double nextAction)

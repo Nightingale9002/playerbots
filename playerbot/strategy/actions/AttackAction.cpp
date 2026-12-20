@@ -1027,7 +1027,7 @@ namespace
 {
     bool CastThreatReachesCeiling(Player* bot, double current, double extra, double tank)
     {
-        return tank <= 0.0 || current + extra >= tank * AttackAction::ThreatMultiplier(bot);
+        return tank <= 0.0 || current + extra >= AttackAction::ThreatCeiling(bot, tank);
     }
 
     uint32 OpeningThreatLead(Unit* target)
@@ -1109,16 +1109,14 @@ namespace
     }
 }
 
-double AttackAction::ThreatMultiplier(Player* bot)
+double AttackAction::ThreatMultiplier(Player* /*bot*/)
 {
-    PlayerbotAI* ai = bot ? bot->GetPlayerbotAI() : nullptr;
-    return dpsfsm::policy::TankThreatMultiplier(ai && !PlayerbotAI::IsHeal(bot) && ai->IsRanged(bot));
+    return dpsfsm::policy::TankThreatMultiplier();
 }
 
 double AttackAction::ThreatCeiling(Player* bot, double tankThreat)
 {
-    return dpsfsm::policy::TankThreatCeiling(tankThreat, ThreatMultiplier(bot),
-        sPlayerbotAIConfig.waitForAttackThreatLead);
+    return tankThreat * ThreatMultiplier(bot);
 }
 
 bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target)
@@ -1181,9 +1179,8 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
     float const selfThreat = target->getThreatManager().getThreat(bot);
     float const tankThreat = ThreatValue::GetTankThreat(ai, target);
     uint32 const openingLead = OpeningThreatLead(target);
-    double const ceiling = dpsfsm::policy::TankThreatCeiling(tankThreat, ThreatMultiplier(bot),
-        std::min(openingLead, sPlayerbotAIConfig.waitForAttackThreatLead));
-    bool const hold = tankThreat <= 0.0f || tankThreat < openingLead || selfThreat > ceiling
+    double const ceiling = ThreatCeiling(bot, tankThreat);
+    bool const hold = tankThreat <= 0.0f || tankThreat < openingLead || selfThreat >= ceiling
         || (eliteArea && AreaThreatWouldOverdraw(ai, bot, target, damageSpell, seedExplosions));
 
     auto& state = ai::combatmovement::StateOf(bot);
