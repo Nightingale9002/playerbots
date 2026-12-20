@@ -44,6 +44,7 @@ namespace ai::hydross
         constexpr float FloorZ = -0.745f;
         constexpr spread::Point IceSeat{FieldX + 4.0f, FieldY + 12.0f, FloorZ};
         constexpr spread::Point NatureSeat{-227.79f, -328.83f, -3.88f};
+        constexpr spread::Point NaturePickupSeat{-229.14f, -333.19f, -3.53f};
         constexpr spread::Point IceAddSeat{-227.70f, -357.80f, -1.04f};
         constexpr float Arrival = 1.5f;
         constexpr float ArenaRadius = 90.0f;
@@ -567,7 +568,7 @@ namespace ai::hydross
         Player* incoming = nature ? tanks.ice : tanks.nature;
         bool const preparing = PreparingTransition(CurrentMark(boss, bot->GetGroup(), nature), nature);
         spread::Point const seat = nature ? NatureSeat : IceSeat;
-        spread::Point const nextSeat = nature ? IceSeat : NatureSeat;
+        spread::Point const pickupSeat = nature ? IceSeat : NaturePickupSeat;
         if (bot == tanks.adds)
         {
             // A threat-reset pickup must not lead Hydross back out of the field.
@@ -613,7 +614,9 @@ namespace ai::hydross
             if (bossVictim == bot)
                 MoveToSeat(bot, seat);
             else if (preparing)
-                MoveToSeat(bot, nextSeat);
+                // Meet Hydross as it leaves the field, then use the deeper tank
+                // seat once threat is established.
+                MoveToSeat(bot, pickupSeat);
             else
                 botmove::Hold(bot, MovementOwner::BossMechanic);
             return true;
