@@ -1,6 +1,8 @@
 #include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/EncounterTerrainGrid.h"
 
 #include <chrono>
+#include <memory>
 #include <tuple>
 
 namespace
@@ -12,9 +14,24 @@ namespace
             float x = 0, y = 0, z = 0;
             std::map<std::tuple<float, float, float>, bool> checked;
         };
-        uint32 instance = 0, boss = 0, lastUsed = 0;
+        uint32 lastUsed = 0;
         std::map<uint32, MemberRoutes> members;
         size_t firstMember = 0;
+        std::map<uint32, partypos::Slot> assigned;
+        // Complete per-member domains survive a budget yield, never a solve.
+        std::map<uint32, std::vector<partypos::Slot>> prepared;
+    };
+
+    // Geometry belongs to a room. A role assignment only belongs to one group.
+    struct TacticalGrid
+    {
+        uint32 lastUsed = 0;
+        std::vector<ai::spread::Point> lattice;
+        std::vector<ai::spread::Point> reachable;
+        ai::spread::Point origin{}, center{};
+        size_t nextPoint = 0;
+        float spacing = 0.0f;
+        std::map<uint32, TacticalRouteSweep> groups;
     };
 }
 
@@ -89,30 +106,70 @@ namespace partypos
         ai::spread::LatticeConfig lattice;
         lattice.radiusMax = LEASH_DIST;
         lattice.spacing = rule.separation+0.1f;
-        auto const grid = ai::spread::LatticePhase(center,lattice,boss->GetOrientation());
-        std::vector<ai::spread::Point> sharedGrid;
-        if (formation)
-            sharedGrid = ai::spread::LatticePhase(formation->RangedGridCenter(), lattice, 0.0f);
         bool const collectiveHealing = formation && !formation->healerTankAnchors.empty();
+        std::vector<ai::spread::Point> grid;
+        if (!collectiveHealing) grid = ai::spread::LatticePhase(center,lattice,boss->GetOrientation());
         using Clock = std::chrono::steady_clock;
-        auto const routeDeadline = Clock::now() + std::chrono::milliseconds(4);
-        // Compute runs on the map thread. Cache only navigation results from the
-        // same origin; position, LOS and hazard checks still use current data.
-        static thread_local std::map<uint32, TacticalRouteSweep> routeSweeps;
+        // The world loop targets 50 ms. Share the remaining frame with other
+        // maps and services, and resume incomplete screening on the next update.
+        auto const started = Clock::now();
+        uint32 const elapsed = WorldTimer::getMSTimeDiff(map->GetCurrentMSTime(), WorldTimer::getMSTime());
+        uint32 const available = elapsed < 50 ? 50 - elapsed : 0;
+        auto const routeDeadline = started + std::chrono::milliseconds(std::max(1u, available / 2));
+        // Map updates are serialized per instance but can migrate across
+        // workers. Only the registry is shared across simultaneous map updates.
+        using GridKey = std::tuple<uint32,uint32,uint32>;
+        static std::map<GridKey, std::shared_ptr<TacticalGrid>> grids;
+        static std::mutex gridMutex;
+        std::shared_ptr<TacticalGrid> room;
         TacticalRouteSweep* sweep = nullptr;
         if (formation)
         {
             uint32 const now = WorldTimer::getMSTime();
-            for (auto it = routeSweeps.begin(); it != routeSweeps.end();)
+            {
+                std::lock_guard<std::mutex> lock(gridMutex);
+                for (auto it = grids.begin(); it != grids.end();)
+                    if (it->second.use_count() == 1 && WorldTimer::getMSTimeDiff(it->second->lastUsed, now) > 60000)
+                        it = grids.erase(it);
+                    else
+                        ++it;
+                auto& entry = grids[{plan.mapId, plan.instanceId, plan.bossEntry}];
+                if (!entry) entry = std::make_shared<TacticalGrid>();
+                room = entry;
+                room->lastUsed = now;
+            }
+            auto const mid = formation->RangedGridCenter();
+            if (room->spacing != lattice.spacing || room->center.x != mid.x
+                || room->center.y != mid.y || room->center.z != mid.z)
+            {
+                room->spacing = lattice.spacing;
+                room->center = mid;
+                room->nextPoint = 0;
+                room->reachable.clear();
+                room->groups.clear();
+                auto const* stored = encountertactics::FindTerrainGrid(plan.mapId,plan.bossEntry,mid,lattice.spacing,lattice.radiusMax);
+                if (collectiveHealing && stored)
+                {
+                    room->origin = stored->origin;
+                    room->lattice.clear();
+                    room->reachable.reserve(stored->count);
+                    for (size_t i = 0; i < stored->count; ++i)
+                    {
+                        auto point = stored->points[i];
+                        if (TerrainOK(map, point.z, point.x, point.y, point.z))
+                            room->reachable.push_back(point);
+                    }
+                    if (std::getenv("PB_TACTIC_TRACE"))
+                        sLog.outString("[TACTICAL-GRID] boss=%u instance=%u source=header reachable=%u",
+                            plan.bossEntry,plan.instanceId,uint32(room->reachable.size()));
+                }
+                else room->lattice = ai::spread::LatticePhase(mid,lattice,0.0f);
+            }
+            for (auto it = room->groups.begin(); it != room->groups.end();)
                 if (WorldTimer::getMSTimeDiff(it->second.lastUsed, now) > 10000)
-                    it = routeSweeps.erase(it);
-                else
-                    ++it;
-            sweep = &routeSweeps[plan.groupId];
-            if (sweep->instance != plan.instanceId || sweep->boss != plan.bossEntry)
-                *sweep = TacticalRouteSweep{};
-            sweep->instance = plan.instanceId;
-            sweep->boss = plan.bossEntry;
+                    it = room->groups.erase(it);
+                else ++it;
+            sweep = &room->groups[plan.groupId];
             sweep->lastUsed = now;
         }
         bool routesDeferred = false;
@@ -144,15 +201,17 @@ namespace partypos
                 || !map->IsInLineOfSight(x,y,z+1.5f,s.x,s.y,s.z+1.5f,false)) return 4;
             return 0;
         };
-        auto routeAllowed = [&](Player* member, float x, float y, float z)
+        auto routeAllowed = [&](Player* member, float x, float y, float z, ai::spread::Point const* from = nullptr)
         {
             float const cx = member->GetPositionX(), cy = member->GetPositionY(), cz = member->GetPositionZ();
             if (!formation && (!PathLooksWalkable(map, cx, cy, cz, x, y, z)
                 || !PathSafeFromHazards(member, cx, cy, cz, x, y, z))) return false;
-            if (ReachedPoint2d(member, x, y, 0.1f)) return true;
+            if (!from && ReachedPoint2d(member, x, y, 0.1f)) return true;
             ai::updateperf::Scope::PositionRoute();
             PathFinder path(member);
-            if (!path.calculate(x, y, z) || (path.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE))) return false;
+            bool const found = from ? path.calculate(G3D::Vector3(from->x,from->y,from->z), G3D::Vector3(x,y,z))
+                : path.calculate(x, y, z);
+            if (!found || (path.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE))) return false;
             if (formation && !path.IsPathComplete()) return false;
             auto const& points = path.getPath();
             if (points.size() < 2 || (points.back() - G3D::Vector3(x, y, z)).squaredLength() > 0.0625f) return false;
@@ -160,8 +219,41 @@ namespace partypos
             auto const& end = points.back();
             return SafeFromHazards(member, end.x, end.y) && SafeFromIdleHostiles(leader, end.x, end.y, hostiles);
         };
+        if (collectiveHealing && !movable.empty())
+        {
+            // Prove connectivity before assigning any seats. A shared walkable
+            // origin lets each player check one connection instead of N routes.
+            // It is a navigation query only, never an intermediate waypoint.
+            if (room->nextPoint == 0 && !room->lattice.empty())
+            {
+                Player* first = movable.front();
+                room->origin = {first->GetPositionX(), first->GetPositionY(), first->GetPositionZ()};
+            }
+            size_t const startPoint = room->nextPoint;
+            bool const screening = startPoint < room->lattice.size();
+            while (room->nextPoint < room->lattice.size())
+            {
+                if (Clock::now() >= routeDeadline)
+                {
+                    if (std::getenv("PB_TACTIC_TRACE") && (startPoint == 0 || startPoint / 32 != room->nextPoint / 32))
+                        sLog.outString("[TACTICAL-GRID] boss=%u instance=%u screened=%u/%u reachable=%u",
+                            plan.bossEntry,plan.instanceId,uint32(room->nextPoint),uint32(room->lattice.size()),uint32(room->reachable.size()));
+                    return false;
+                }
+                auto point = room->lattice[room->nextPoint++];
+                if (!TerrainOK(map, room->center.z, point.x, point.y, point.z)
+                    || !routeAllowed(movable.front(), point.x, point.y, point.z, &room->origin)) continue;
+                room->reachable.push_back(point);
+            }
+            if (screening && std::getenv("PB_TACTIC_TRACE"))
+                sLog.outString("[TACTICAL-GRID] boss=%u instance=%u checked=%u reachable=%u",
+                    plan.bossEntry,plan.instanceId,uint32(room->nextPoint),uint32(room->reachable.size()));
+        }
+        auto const& sharedGrid = !formation ? grid : collectiveHealing ? room->reachable : room->lattice;
+        bool const reuse = collectiveHealing && !movable.empty() && sweep->assigned.size() == movable.size();
         constexpr size_t branchLimit = 64;
-        auto enumerate = [&](size_t index, size_t const& remaining, auto const& tryCandidate) -> bool
+        auto enumerate = [&](size_t index, size_t const& remaining, auto const& tryCandidate,
+            Slot const* verify = nullptr) -> bool
         {
             Player* member = movable[index];
             uint8 const role = RoleOf(member,boss);
@@ -175,6 +267,25 @@ namespace partypos
             auto* memberRoutes = sweep ? &sweep->members[member->GetGUIDLow()] : nullptr;
             if (memberRoutes && (memberRoutes->x != cx || memberRoutes->y != cy || memberRoutes->z != cz))
                 *memberRoutes = {cx, cy, cz, {}};
+            if (collectiveHealing && !verify)
+            {
+                auto const& origin = room->origin;
+                auto const key = std::make_tuple(origin.x,origin.y,origin.z);
+                auto it = memberRoutes->checked.find(key);
+                if (it == memberRoutes->checked.end())
+                {
+                    // The origin identifies a connected floor, not a movement
+                    // destination. Require a complete navmesh path to that floor.
+                    ai::updateperf::Scope::PositionRoute();
+                    bool const connected = ReachedPoint2d(member, origin.x, origin.y, 0.1f)
+                        || PathLooksWalkable(map, cx, cy, cz, origin.x, origin.y, origin.z, true);
+                    it = memberRoutes->checked.emplace(key, connected).first;
+                    if (!connected && std::getenv("PB_TACTIC_TRACE"))
+                        sLog.outError("[TACTICAL-GRID] disconnected guid=%u from=%.2f,%.2f,%.2f origin=%.2f,%.2f,%.2f",
+                            member->GetGUIDLow(),cx,cy,cz,origin.x,origin.y,origin.z);
+                }
+                if (!it->second) return false;
+            }
             bool checkedNewRoute = false, stopSampling = false;
             uint32 rejected[6] = {};
             auto reject = [&](uint32 reason) -> bool { ++rejected[reason]; return false; };
@@ -186,7 +297,7 @@ namespace partypos
                 if (collectiveHealing && !OutsideTacticalTankSpace(tank, *formation, rule.separation, x, y))
                     return reject(3);
                 if (!target || (formation && !useTankAnchors && bd > range)) return reject(2);
-                if (!TerrainOK(map, cz, x, y, z)
+                if ((!collectiveHealing && !TerrainOK(map, cz, x, y, z))
                     || !SafeFromIdleHostiles(leader, x, y, hostiles) || !SafeFromHazards(member, x, y)) return reject(1);
                 ai::spread::Point anchor{target->GetPositionX(), target->GetPositionY(), target->GetPositionZ()};
                 if (formation)
@@ -211,6 +322,12 @@ namespace partypos
                 if (!formation && !routeAllowed(member, x, y, z)) return reject(5);
                 return true;
             };
+            if (verify)
+            {
+                float z = verify->z;
+                return verify->guid == member->GetGUIDLow() && verify->role == role
+                    && valid(verify->x,verify->y,z);
+            }
             std::vector<Slot> candidates;
             auto add = [&](float x,float y,float z)
             {
@@ -222,7 +339,7 @@ namespace partypos
                 for (Slot const& old : candidates)
                     if (formation ? (x == old.x && y == old.y && z == old.z) : Dist2d(x,y,old.x,old.y) < 2.0f)
                         return;
-                if (memberRoutes)
+                if (memberRoutes && !collectiveHealing)
                 {
                     auto const key = std::make_tuple(x, y, z);
                     auto it = memberRoutes->checked.find(key);
@@ -244,11 +361,17 @@ namespace partypos
                 if (!candidates.empty() && tryCandidate(candidates.back())) return true;
             }
             size_t const currentCount = candidates.size();
-            for (Slot const& old : previous.slots)
+            if (collectiveHealing)
+            {
+                auto it = sweep->assigned.find(member->GetGUIDLow());
+                if (it != sweep->assigned.end()) add(it->second.x,it->second.y,it->second.z);
+            }
+            else for (Slot const& old : previous.slots)
                 if (old.guid == member->GetGUIDLow()) { add(old.x,old.y,old.z); break; }
             if (candidates.size() > currentCount && tryCandidate(candidates.back())) return true;
+            if (reuse) return false;
             size_t const checked = candidates.size();
-            if (preferFar || collectiveHealing) add(cx,cy,cz);
+            if (preferFar && !collectiveHealing) add(cx,cy,cz);
             auto preferred = [&](auto const& a, auto const& b)
             {
                 if (preferFar)
@@ -259,6 +382,11 @@ namespace partypos
                     };
                     float const bandA = band(a), bandB = band(b);
                     if (bandA != bandB) return bandA > bandB;
+                }
+                if (collectiveHealing)
+                {
+                    auto const& mid = room->center;
+                    return Dist2d(mid.x,mid.y,a.x,a.y) < Dist2d(mid.x,mid.y,b.x,b.y);
                 }
                 return Dist2d(cx,cy,a.x,a.y) < Dist2d(cx,cy,b.x,b.y);
             };
@@ -300,24 +428,53 @@ namespace partypos
             std::vector<Slot> seats;
             std::vector<size_t> owners;
             size_t const first = sweep->firstMember;
+            auto record = [&](size_t index, Slot const& slot)
+            {
+                domains[index].push_back({{slot.x, slot.y, slot.z, 0.0f, uint32(seats.size())}});
+                seats.push_back(slot);
+                owners.push_back(index);
+                return false;
+            };
             for (size_t offset = 0; offset < movable.size(); ++offset)
             {
                 size_t const index = (first + offset) % movable.size();
+                uint32 const guid = movable[index]->GetGUIDLow();
+                bool const collecting = collectiveHealing && !reuse;
+                if (collecting)
+                {
+                    auto it = sweep->prepared.find(guid);
+                    if (it != sweep->prepared.end())
+                    {
+                        for (auto const& slot : it->second) record(index,slot);
+                        continue;
+                    }
+                }
                 if (Clock::now() >= routeDeadline)
                 {
                     routesDeferred = true;
                     sweep->firstMember = index;
                     break;
                 }
+                std::vector<Slot> batch;
                 enumerate(index, branchLimit, [&](Slot const& slot)
                 {
-                    domains[index].push_back({{slot.x, slot.y, slot.z, 0.0f, uint32(seats.size())}});
-                    seats.push_back(slot);
-                    owners.push_back(index);
-                    return false;
+                    if (collecting) batch.push_back(slot);
+                    return record(index,slot);
                 });
+                if (collecting)
+                {
+                    if (routesDeferred)
+                    {
+                        sweep->firstMember = index;
+                        break;
+                    }
+                    if (!batch.empty()) sweep->prepared[guid] = std::move(batch);
+                }
             }
-            auto const solveDeadline = Clock::now() + std::chrono::milliseconds(2);
+            if (collectiveHealing && routesDeferred) return false;
+            sweep->prepared.clear();
+            auto const solveDeadline = Clock::now() + std::chrono::milliseconds(
+                collectiveHealing ? std::max(2u, available / 4) : 2u);
             std::vector<Player*> fixedMembers;
             if (collectiveHealing)
                 for (GroupReference* ref = leader->GetGroup()->GetFirstMember(); ref; ref = ref->next())
@@ -381,12 +538,41 @@ namespace partypos
                     return true;
                 }, [&] { return Clock::now() < solveDeadline; });
             solved = result.status == spread::Status::Solved;
+            if (solved && collectiveHealing && !reuse)
+            {
+                // Previously screened points may have become unsafe during a
+                // multi-update solve. Revalidate only the final live constraints.
+                for (auto const& point : result.slots)
+                {
+                    auto const& slot = seats[point.tag];
+                    if (!enumerate(owners[point.tag], branchLimit, [](Slot const&) { return false; }, &slot))
+                    { solved = false; break; }
+                }
+            }
             if (solved)
+            {
+                if (collectiveHealing && !reuse && std::getenv("PB_TACTIC_TRACE"))
+                    sLog.outString("[TACTICAL-ASSIGN] boss=%u members=%u probes=%u elapsed_us=%u frame_ms=%u",
+                        plan.bossEntry,uint32(movable.size()),uint32(result.visited),
+                        uint32(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-started).count()),
+                        WorldTimer::getMSTimeDiff(map->GetCurrentMSTime(),WorldTimer::getMSTime()));
+                if (collectiveHealing) sweep->assigned.clear();
                 for (spread::Point const& point : result.slots)
-                    plan.slots.push_back(seats[point.tag]);
-            else if (!routesDeferred && std::getenv("PB_TACTIC_TRACE"))
-                sLog.outError("[TACTICAL-SPREAD] boss=%u members=%u status=%u probes=%u",
-                    boss->GetEntry(), uint32(movable.size()), uint32(result.status), uint32(result.visited));
+                {
+                    Slot const& slot = seats[point.tag];
+                    plan.slots.push_back(slot);
+                    if (collectiveHealing) sweep->assigned.emplace(slot.guid,slot);
+                }
+            }
+            else
+            {
+                if (reuse) sweep->assigned.clear();
+                if (std::getenv("PB_TACTIC_TRACE"))
+                    sLog.outError("[TACTICAL-SPREAD] boss=%u members=%u status=%u probes=%u reachable=%u domains=%u deferred=%u reuse=%u",
+                        boss->GetEntry(), uint32(movable.size()), uint32(result.status), uint32(result.visited),
+                        uint32(sharedGrid.size()), uint32(std::count_if(domains.begin(), domains.end(),
+                            [](auto const& domain) { return !domain.empty(); })), uint32(routesDeferred), uint32(reuse));
+            }
         }
         else
             solved = ai::spread::AssignGeneratedSlots(movable.size(), branchLimit,
@@ -403,7 +589,8 @@ namespace partypos
                         return false;
                     });
                 });
-        if (rule.subgroupRange > 0.0f && !solved) return false;
+        // A melee-only remainder is never a completed spread plan.
+        if (!solved) return false;
         if (rule.subgroupRange > 0.0f)
             for (size_t i=0;i<members.size();++i)for (size_t j=i+1;j<members.size();++j)
                 if (leader->GetGroup()->GetMemberGroup(members[i]->GetObjectGuid())
