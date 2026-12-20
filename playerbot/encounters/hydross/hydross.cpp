@@ -280,10 +280,16 @@ namespace ai::hydross
                 || (mark.stage == TransitionMark && mark.age >= DelayAfterThirdMark(nature));
         }
 
-        bool CanBuildRage(Player* bot, Creature* boss, Player* active, bool preparing)
+        bool MovingToPickup(Mark mark, bool nature)
+        {
+            // The ice bear needs the full third mark to return from the nature adds.
+            return nature ? mark.stage >= TransitionMark : PreparingTransition(mark, nature);
+        }
+
+        bool CanBuildRage(Player* bot, Creature* boss, Player* active, bool movingToPickup)
         {
             ShapeshiftForm const form = bot->GetShapeshiftForm();
-            if ((form != FORM_BEAR && form != FORM_DIREBEAR) || preparing
+            if ((form != FORM_BEAR && form != FORM_DIREBEAR) || movingToPickup
                 || bot->GetPower(POWER_RAGE) >= bot->GetMaxPower(POWER_RAGE)
                 || !BossTankHasThreat(boss, active))
                 return false;
@@ -584,7 +590,7 @@ namespace ai::hydross
                 {
                     Player* active = ActiveTank(tanks, boss);
                     return CanBuildRage(bot, boss, active,
-                        PreparingTransition(CurrentMark(boss, bot->GetGroup(), nature), nature));
+                        MovingToPickup(CurrentMark(boss, bot->GetGroup(), nature), nature));
                 }
             }
         if (!AllowsTarget(bot, target)) return false;
@@ -612,7 +618,8 @@ namespace ai::hydross
         }
         if (!bot->IsAlive()) return false;
         bool const nature = NatureForm(boss);
-        bool const preparing = PreparingTransition(CurrentMark(boss, bot->GetGroup(), nature), nature);
+        Mark const mark = CurrentMark(boss, bot->GetGroup(), nature);
+        bool const preparing = PreparingTransition(mark, nature);
         UpdatePhaseHealing(bot, boss, nature);
         if (preparing)
         {
@@ -684,7 +691,8 @@ namespace ai::hydross
         if (bot != active && bot != incoming) return false;
 
         Unit* const bossVictim = boss->GetVictim();
-        if (bot == incoming && !preparing && bossVictim != bot)
+        bool const movingToPickup = MovingToPickup(mark, nature);
+        if (bot == incoming && !movingToPickup && bossVictim != bot)
         {
             Unit* current = bot->GetVictim();
             if (Unit* spawn = PickupSpawn(bot, tanks.adds))
@@ -704,7 +712,7 @@ namespace ai::hydross
 
         if (bot == incoming)
         {
-            if (CanBuildRage(bot, boss, active, preparing))
+            if (CanBuildRage(bot, boss, active, movingToPickup))
             {
                 // A Maul queued while tanking must not spend rage on the next white swing.
                 if (bot->GetCurrentSpell(CURRENT_MELEE_SPELL))
@@ -718,9 +726,8 @@ namespace ai::hydross
                 botmove::StopOwned(bot, MovementOwner::BossMechanic);
             if (bossVictim == bot)
                 MoveToSeat(bot, seat);
-            else if (preparing)
-                // Meet Hydross as it leaves the field, then use the deeper tank
-                // seat once threat is established.
+            else if (movingToPickup)
+                // The ice bear goes directly to its tank seat.
                 MoveToSeat(bot, pickupSeat);
             else
                 botmove::Hold(bot, MovementOwner::BossMechanic);
