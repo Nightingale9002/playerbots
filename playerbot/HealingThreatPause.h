@@ -2,8 +2,7 @@
 
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/EncounterSpreadPolicy.h"
-#include "playerbot/encounters/magtheridon/magtheridon.h"
-#include "playerbot/strategy/actions/AttackAction.h"
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -121,6 +120,11 @@ namespace healingpause
             state->instance = bot->GetInstanceId();
         }
         auto const rules = Rules();
+        // Only configured encounter auras pause all heals. BossHealingThreat
+        // checks individual heals independently of the damage opening lead.
+        if (state->observed.empty() && std::none_of(rules.begin(), rules.end(),
+            [bot](Rule const& rule) { return rule.map == bot->GetMapId(); }))
+            return false;
         std::set<Unit*> candidates;
         candidates.insert(bot->GetVictim());
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
@@ -130,16 +134,9 @@ namespace healingpause
             candidates.insert(member->GetVictim());
             for (Unit* enemy : member->getAttackers()) candidates.insert(enemy);
         }
-        bool bossThreatHold = false;
-        bool const magtheridonHealing = ai::magtheridon::OwnsHealing(bot);
         for (Unit* source : candidates)
         {
             if (!partypos::EngagedByParty(bot, source)) continue;
-            // A loose channeler must not pause heals for every other target.
-            // BossHealingThreat still checks the threat of each proposed heal.
-            if (partypos::IsBossLike(source)
-                && !(magtheridonHealing && ai::magtheridon::IsChanneler(source))
-                && ai::AttackAction::WaitingForTankThreat(ai, bot, source)) bossThreatHold = true;
             for (Rule const& rule : rules)
                 if (rule.map == bot->GetMapId() && rule.entry == source->GetEntry() && source->HasAura(rule.aura))
                     state->observed[source->GetObjectGuid()] = rule;
@@ -159,7 +156,7 @@ namespace healingpause
                 it = state->observed.erase(it);
             else ++it;
         }
-        bool const paused = bossThreatHold || !state->observed.empty();
+        bool const paused = !state->observed.empty();
         if (paused != state->paused)
             sLog.outError("[HEAL-THREAT-PAUSE] bot=%s map=%u inst=%u paused=%u sources=%u",
                 bot->GetName(), bot->GetMapId(), bot->GetInstanceId(), uint32(paused), uint32(state->observed.size()));
