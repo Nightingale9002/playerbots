@@ -351,7 +351,7 @@ namespace ai::hydross
                 && motion.GetCurrent() && motion.GetCurrent()->GetCurrentTarget() == boss;
         }
 
-        void MeleeBoss(Player* bot, Creature* boss)
+        void MeleeBoss(Player* bot, Creature* boss, bool pickup = false)
         {
             if (!bot->CanAttack(boss)) return;
             if ((bot->GetVictim() != boss || !bot->hasUnitState(UNIT_STAT_MELEE_ATTACKING))
@@ -359,6 +359,8 @@ namespace ai::hydross
                 return;
             if (bot->CanReachWithMeleeAttack(boss) && bot->IsWithinLOSInMap(boss, true))
             {
+                if (pickup && ChasingBoss(bot, boss))
+                    botmove::StopOwned(bot, MovementOwner::BossMechanic);
                 if (!bot->HasInArc(boss)) botmove::Face(bot, boss);
             }
             else if (!ChasingBoss(bot, boss)
@@ -366,7 +368,10 @@ namespace ai::hydross
             {
                 auto& motion = *bot->GetMotionMaster();
                 MotionMaster::MovementScope owner(motion, MovementOwner::BossMechanic);
-                motion.MoveChase(boss, 0.0f, M_PI_F);
+                // A pickup must approach from the bear's side. Chasing the
+                // rear of the moving boss crosses the field before the first hit.
+                if (pickup) motion.MoveChase(boss);
+                else motion.MoveChase(boss, 0.0f, M_PI_F);
             }
         }
     }
@@ -728,16 +733,18 @@ namespace ai::hydross
         }
         if (!BossTankHasThreat(boss, bot))
         {
-            MeleeBoss(bot, boss);
+            MeleeBoss(bot, boss, true);
             return !bot->CanReachWithMeleeAttack(boss);
         }
+        if (ChasingBoss(bot, boss))
+            botmove::StopOwned(bot, MovementOwner::BossMechanic);
         bool const attacking = bot->GetVictim() == boss && bot->hasUnitState(UNIT_STAT_MELEE_ATTACKING);
         if (!attacking)
         {
             botmove::StopOwned(bot, MovementOwner::BossMechanic);
             Engage(ai, boss);
-            // Run the tank rotation on this update to establish threat.
-            return false;
+            // The boss is already secured. Start the return on this update.
+            return MoveToSeat(bot, seat);
         }
         // Hydross can engage through proximity before the queued opener is emitted.
         // Complete that opener before the encounter claims movement for the tank seat.

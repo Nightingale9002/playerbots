@@ -18783,7 +18783,7 @@ namespace ai
             if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true)
                 || !motion.CanChangeMovement() || aurahazard::Active(bot)) return false;
             float const want = std::max(0.0f, bot->GetCombinedCombatReach(target, true) * 0.8f);
-            motion.MoveChase(target, want, M_PI_F);
+            motion.MoveChase(target, want);
             bool const chasing = motion.OwnsBotMovement(moveOwner) && !bot->movespline->Finalized();
             if (chasing)
             {
