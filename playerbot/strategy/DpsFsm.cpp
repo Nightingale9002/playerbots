@@ -24394,6 +24394,8 @@ namespace ai
         HealPullContext const pull = HealPullAssignment(bot);
         Player* tank = pull.puller ? (pull.escort ? pull.puller : pull.holder) : nullptr;
         if (!tank)
+            tank = hydross::HealingAnchor(bot);
+        if (!tank)
             for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             {
                 Player* member = ref->getSource();

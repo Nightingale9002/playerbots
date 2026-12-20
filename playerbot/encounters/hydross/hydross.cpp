@@ -483,6 +483,14 @@ namespace ai::hydross
             && target && target->GetMapId() == MapId && target->GetEntry() == BossEntry;
     }
 
+    Player* HealingAnchor(Player* member)
+    {
+        Creature* boss = EncounterBoss(member);
+        if (!Engaged(boss)) return nullptr;
+        Player* tank = ActiveTank(AssignTanks(member), boss);
+        return tank && tank->IsAlive() ? tank : nullptr;
+    }
+
     Player* AssignedBossTank(Player* bot, Unit* target)
     {
         if (!target || target->GetMapId() != MapId || target->GetEntry() != BossEntry) return nullptr;
