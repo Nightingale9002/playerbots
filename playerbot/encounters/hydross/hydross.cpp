@@ -37,15 +37,14 @@ namespace ai::hydross
         constexpr unsigned TransitionMark = 3;
         constexpr float NominalRunSpeed = 7.0f;
 
-        // Cleansing Field helper (21934), radius 20. Both seats lie on the
-        // approach side of the helper, toward the water elemental route.
+        // Cleansing Field helper (21934). Keep tank seats clear of the field edge
+        // by more than Hydross's observed melee follow distance.
         constexpr float FieldX = -239.715f;
         constexpr float FieldY = -366.440f;
         constexpr float FloorZ = -0.745f;
         constexpr spread::Point IceSeat{FieldX + 4.0f, FieldY + 12.0f, FloorZ};
-        constexpr spread::Point NatureSeat{FieldX + 9.0f, FieldY + 28.0f, FloorZ};
-        // Lead past the Nature seat so Hydross clears the field before stopping in melee range.
-        constexpr spread::Point IceExit{-227.79f, -328.83f, -3.88f};
+        constexpr spread::Point NatureSeat{-227.79f, -328.83f, -3.88f};
+        constexpr spread::Point IceAddSeat{-227.70f, -357.80f, -1.04f};
         constexpr float Arrival = 1.5f;
         constexpr float ArenaRadius = 90.0f;
         constexpr float SpawnSearchRadius = 36.0f;
@@ -242,7 +241,7 @@ namespace ai::hydross
 
         spread::Point TransitionPullPoint(bool nature)
         {
-            return nature ? IceSeat : IceExit;
+            return nature ? IceSeat : NatureSeat;
         }
 
         uint32 DelayAfterThirdMark(bool nature)
@@ -423,10 +422,9 @@ namespace ai::hydross
         Group* group = bot->GetGroup();
         bool const preparing = group && PreparingTransition(CurrentMark(boss, group, nature), nature);
         spread::Point const destination = nature != preparing ? NatureSeat : IceSeat;
-        spread::Point const turn = preparing ? TransitionPullPoint(nature) : destination;
         spread::Point const current{boss->GetPositionX(), boss->GetPositionY(), boss->GetPositionZ()};
-        return {destination, turn, {IceSeat, NatureSeat},
-            {{current, turn}, {turn, destination}, {IceSeat, IceExit}, {IceExit, NatureSeat}, {NatureSeat, IceSeat}},
+        return {destination, destination, {IceSeat, NatureSeat},
+            {{current, destination}, {IceSeat, NatureSeat}},
             {IceSeat, NatureSeat}};
     }
 
@@ -572,13 +570,18 @@ namespace ai::hydross
         spread::Point const nextSeat = nature ? IceSeat : NatureSeat;
         if (bot == tanks.adds)
         {
+            // A threat-reset pickup must not lead Hydross back out of the field.
+            if ((nature && preparing) || (!nature && boss->GetVictim() == bot))
+                return MoveToSeat(bot, IceAddSeat);
             if (!BossTankHasThreat(boss, active)) return false;
+            botmove::StopOwned(bot, MovementOwner::BossMechanic);
             if (Unit* spawn = PickupSpawn(bot, preparing ? nullptr : incoming)) return Engage(ai, spawn);
             return false;
         }
         if (bot != active && bot != incoming) return false;
 
-        if (bot == incoming && !preparing)
+        Unit* const bossVictim = boss->GetVictim();
+        if (bot == incoming && !preparing && bossVictim != bot)
         {
             Unit* current = bot->GetVictim();
             if (Unit* spawn = PickupSpawn(bot, tanks.adds))
@@ -598,7 +601,6 @@ namespace ai::hydross
 
         if (bot == incoming)
         {
-            Unit* const victim = boss->GetVictim();
             if (CanBuildRage(bot, boss, active, preparing))
             {
                 BuildRage(bot, boss);
@@ -608,9 +610,9 @@ namespace ai::hydross
                 dpsfsm::SuspendOffense(bot);
             if (ChasingBoss(bot, boss))
                 botmove::StopOwned(bot, MovementOwner::BossMechanic);
-            if (victim == bot)
-                MoveToSeat(bot, nature ? IceExit : seat);
-            else if (victim == active && preparing)
+            if (bossVictim == bot)
+                MoveToSeat(bot, seat);
+            else if (preparing)
                 MoveToSeat(bot, nextSeat);
             else
                 botmove::Hold(bot, MovementOwner::BossMechanic);
