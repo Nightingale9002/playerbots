@@ -416,7 +416,7 @@ namespace ai::hydross
         Group* group = bot->GetGroup();
         bool const preparing = group && PreparingTransition(CurrentMark(boss, group, nature), nature);
         spread::Point const destination = nature != preparing ? NatureSeat : IceSeat;
-        return {preparing ? TransitionPullPoint(nature) : destination, destination};
+        return {preparing ? TransitionPullPoint(nature) : destination, destination, IceSeat, NatureSeat, IceExit};
     }
 
     float RangedMeleeClearance(Player const* bot, Unit const* target)

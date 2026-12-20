@@ -7754,8 +7754,13 @@ namespace ai
         float minimum, float maximum, partypos::RangedBossClearance const& clearance = {})
     {
         float const distanceSq = bot->GetDistance(target, true, DIST_CALC_NONE);
+        auto const stablePosition = [&](float x, float y, float z)
+        {
+            return clearance.Allows(x, y)
+                && clearance.CoversBothSeats(bot->GetMap(), x, y, z, minimum, maximum);
+        };
         if (distanceSq >= minimum * minimum && distanceSq <= maximum * maximum
-            && clearance.Allows(bot->GetPositionX(), bot->GetPositionY())
+            && stablePosition(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ())
             && !partypos::MeleeFrontUnsafe(bot, target, bot->GetPositionX(), bot->GetPositionY())
             && bot->IsWithinLOSInMap(target, true))
         {
@@ -7780,7 +7785,7 @@ namespace ai
         float const limit = std::max(minimum, maximum - 0.5f);
         auto castVisible = [&](float x, float y, float z)
         {
-            return clearance.Allows(x, y)
+            return stablePosition(x, y, z)
                 && bot->GetMap()->IsInLineOfSight(x, y, z + bot->GetCollisionHeight(),
                 target->GetPositionX(), target->GetPositionY(),
                 target->GetPositionZ() + target->GetCollisionHeight(), true);
@@ -7788,7 +7793,7 @@ namespace ai
         char const* failure = nullptr;
         bool const nearby = !visible && partypos::FindNearbyCastPosition(bot, target, minimum,
             limit, goal.x, goal.y, goal.z, &failure)
-            && clearance.Allows(goal.x, goal.y);
+            && stablePosition(goal.x, goal.y, goal.z);
         if (nearby && sweep) *sweep = {};
         bool const found = nearby || partypos::FindNearestCombatPosition(bot, target, minimum,
             limit, goal.x, goal.y, goal.z, false, true,
@@ -7858,11 +7863,16 @@ namespace ai
             minimum = working.minimum;
             maximum = working.maximum;
         }
-        bool const tooClose = !clearance.Allows(bot->GetPositionX(), bot->GetPositionY())
+        auto const stablePosition = [&](float x, float y, float z)
+        {
+            return clearance.Allows(x, y)
+                && clearance.CoversBothSeats(bot->GetMap(), x, y, z, minimum, maximum);
+        };
+        bool const reposition = !stablePosition(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ())
             || (minimum > 0.0f
                 && bot->GetDistance(target) + bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius() < minimum);
         bool const inMeleeFront = partypos::MeleeFrontUnsafe(bot, target, bot->GetPositionX(), bot->GetPositionY());
-        if (coneOwns && !tooClose && !inMeleeFront)
+        if (coneOwns && !reposition && !inMeleeFront)
         {
             m->offensivePositionSweep = {};
             return false;
@@ -7883,7 +7893,7 @@ namespace ai
             position.dist = bot->GetDistance(target);
             return GetBehind(ai, m, position);
         }
-        if (!tooClose && !inMeleeFront)
+        if (!reposition && !inMeleeFront)
         {
             m->offensivePositionSweep = {};
             return false;
@@ -7899,10 +7909,8 @@ namespace ai
         float x, y, z;
         // [2026-11-17 站长口径] 查找顺序由 `FindNearestCombatPosition()` 内部负责：
         //   原地 → 沿 mmap 路径由近到远 → 绕目标四周。仍然找不到才走上去（下一段）。
-        auto outsideMelee = [&](float px, float py, float)
-        { return clearance.Allows(px, py); };
         bool found = partypos::FindNearestCombatPosition(bot, target, minimum, maximum, x, y, z,
-            false, !melee, false, false, false, outsideMelee, sweep);
+            false, !melee, false, false, false, stablePosition, sweep);
         if (!found && sweep->Pending()) return bot->IsMoving();
         if (!found)
         {
@@ -7975,10 +7983,13 @@ namespace ai
             return MoveIntoAttackRange(ai, m, bot, target, minimum, maximum, clearance);
         }
         bool const inMeleeFront = partypos::MeleeFrontUnsafe(bot, target, bot->GetPositionX(), bot->GetPositionY());
-        auto outsideMelee = [&](float x, float y, float)
-        { return clearance.Allows(x, y); };
-        bool const outside = outsideMelee(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
-        if (coneOwns && outside && distanceSq >= minimum * minimum && !inMeleeFront)
+        auto const stablePosition = [&](float x, float y, float z)
+        {
+            return clearance.Allows(x, y)
+                && clearance.CoversBothSeats(bot->GetMap(), x, y, z, shotMinimum, maximum);
+        };
+        bool const staysInRange = stablePosition(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+        if (coneOwns && staysInRange && distanceSq >= minimum * minimum && !inMeleeFront)
         {
             *aroundSweep = {};
             return false;
@@ -7989,7 +8000,7 @@ namespace ai
             *aroundSweep = {};
             return MoveIntoAttackRange(ai, m, bot, target, minimum, maximum, clearance);
         }
-        if (outside && !inMeleeFront && distanceSq >= minimum * minimum && distanceSq <= maximum * maximum
+        if (staysInRange && !inMeleeFront && distanceSq >= minimum * minimum && distanceSq <= maximum * maximum
             && bot->IsWithinLOSInMap(target, true))
         {
             *aroundSweep = {};
@@ -8037,7 +8048,7 @@ namespace ai
                     float const candidateDistanceSq = target->GetDistance(x, y, z, DIST_CALC_NONE);
                     if (candidateDistanceSq < (minimum + margin) * (minimum + margin)
                         || candidateDistanceSq > (maximum - margin) * (maximum - margin)
-                        || !outsideMelee(x, y, z)) continue;
+                        || !stablePosition(x, y, z)) continue;
                     if (partypos::EpochBreathUnsafe(target, x, y)
                         || partypos::MeleeFrontUnsafe(bot, target, x, y)
                         || !partypos::SafeFromHazards(bot, x, y)
@@ -8075,7 +8086,7 @@ namespace ai
                     minimum, maximum, false, true, admittedPullTarget, false};
             float ax = 0.0f, ay = 0.0f, az = 0.0f;
             if (partypos::FindCombatPositionAroundTarget(bot, target, minimum, maximum, ax, ay, az,
-                    admittedPullTarget, true, false, false, false, nullptr, outsideMelee, aroundSweep)
+                    admittedPullTarget, true, false, false, false, nullptr, stablePosition, aroundSweep)
                 && partypos::TcMayMoveTo(bot, ax, ay, az)
                 && ai::pullback::MoveAllowed(bot, ax, ay, az))
             {
@@ -8100,7 +8111,7 @@ namespace ai
                 bot->UpdateGroundPositionZ(x, y, z);
                 float const candidateDistanceSq = target->GetDistance(x, y, z, DIST_CALC_NONE);
                 if (candidateDistanceSq >= minimum * minimum && candidateDistanceSq <= maximum * maximum
-                    && outsideMelee(x, y, z)
+                    && stablePosition(x, y, z)
                     && partypos::SlotHasLosTo(target, bot->GetMap(), x, y, z)
                     && !partypos::EpochBreathUnsafe(target, x, y)
                     && !partypos::MeleeFrontUnsafe(bot, target, x, y)

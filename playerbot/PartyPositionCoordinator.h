@@ -3412,13 +3412,33 @@ namespace partypos
     {
         float radius = 0.0f;
         ai::pullback::Point current, turn, destination;
+        ai::hydross::PullRoute route;
 
         bool Allows(float x, float y) const
         {
             ai::pullback::Point const point{x, y, 0.0f};
+            ai::pullback::Point const ice{route.ice.x, route.ice.y, 0.0f};
+            ai::pullback::Point const nature{route.nature.x, route.nature.y, 0.0f};
+            ai::pullback::Point const exit{route.iceExit.x, route.iceExit.y, 0.0f};
             return radius <= 0.0f
                 || (ai::pullback::SegmentDistance(point, current, turn) >= radius
-                    && ai::pullback::SegmentDistance(point, turn, destination) >= radius);
+                    && ai::pullback::SegmentDistance(point, turn, destination) >= radius
+                    && ai::pullback::SegmentDistance(point, ice, exit) >= radius
+                    && ai::pullback::SegmentDistance(point, exit, nature) >= radius
+                    && ai::pullback::SegmentDistance(point, nature, ice) >= radius);
+        }
+
+        bool CoversBothSeats(Map* map, float x, float y, float z, float minimum, float maximum) const
+        {
+            if (radius <= 0.0f) return true;
+            auto const covers = [&](ai::spread::Point const& seat)
+            {
+                float const dx = x - seat.x, dy = y - seat.y, dz = z - seat.z;
+                float const distanceSq = dx * dx + dy * dy + dz * dz;
+                return distanceSq >= minimum * minimum && distanceSq <= maximum * maximum
+                    && map->IsInLineOfSight(x, y, z + 1.5f, seat.x, seat.y, seat.z + 1.5f, false);
+            };
+            return covers(route.ice) && covers(route.nature);
         }
     };
 
@@ -3428,7 +3448,7 @@ namespace partypos
         if (radius <= 0.0f) return {};
         auto const route = plan ? *plan : hydross::PlannedPullRoute(member, boss);
         return {radius, {boss->GetPositionX(), boss->GetPositionY(), 0.0f},
-            {route.turn.x, route.turn.y, 0.0f}, {route.destination.x, route.destination.y, 0.0f}};
+            {route.turn.x, route.turn.y, 0.0f}, {route.destination.x, route.destination.y, 0.0f}, route};
     }
 
     inline bool ApplyTacticalSpread(Player* leader, Unit* boss, Player* tank,
@@ -3478,6 +3498,13 @@ namespace partypos
         lattice.radiusMax = LEASH_DIST;
         lattice.spacing = rule.separation+0.1f;
         auto const grid = ai::spread::LatticePhase(center,lattice,boss->GetOrientation());
+        std::vector<ai::spread::Point> sharedGrid;
+        if (route)
+        {
+            ai::spread::Point const midpoint{(route->ice.x + route->nature.x) * 0.5f,
+                (route->ice.y + route->nature.y) * 0.5f, (route->ice.z + route->nature.z) * 0.5f};
+            sharedGrid = ai::spread::LatticePhase(midpoint, lattice, 0.0f);
+        }
         uint32 branches = 0;
         std::function<bool(size_t)> place = [&](size_t index) -> bool
         {
@@ -3511,8 +3538,9 @@ namespace partypos
                 { Slot const s = position(tank); tx = s.x; ty = s.y; tz = s.z; }
                 float const dx = x-tx, dy = y-ty, dz = z-tz;
                 float const distanceSq = dx*dx+dy*dy+dz*dz;
-                if (distanceSq > range*range || distanceSq < minimum*minimum
-                    || !map->IsInLineOfSight(x,y,z+1.5f,tx,ty,tz+1.5f,false)) return reject(2);
+                if (preferFar ? !clearance.CoversBothSeats(map, x, y, z, minimum, range)
+                    : distanceSq > range*range || !map->IsInLineOfSight(x,y,z+1.5f,tx,ty,tz+1.5f,false))
+                    return reject(2);
                 for (Player* other : members)
                 {
                     if (other == member || pending.count(other->GetGUIDLow())) continue;
@@ -3569,24 +3597,33 @@ namespace partypos
                 pending.insert(member->GetGUIDLow());
                 return false;
             };
-            add(cx,cy,cz);
-            if (!preferFar && !candidates.empty() && tryCandidate(candidates.back())) return true;
-            size_t const currentCount=candidates.size();
+            if (!preferFar)
+            {
+                add(cx,cy,cz);
+                if (!candidates.empty() && tryCandidate(candidates.back())) return true;
+            }
+            size_t const currentCount = candidates.size();
             for (Slot const& old : previous.slots)
                 if (old.guid == member->GetGUIDLow()) { add(old.x,old.y,old.z); break; }
-            if (!preferFar && candidates.size()>currentCount && tryCandidate(candidates.back())) return true;
-            size_t const checked = preferFar ? 0 : candidates.size();
+            if (candidates.size() > currentCount && tryCandidate(candidates.back())) return true;
+            size_t const checked = candidates.size();
+            if (preferFar) add(cx,cy,cz);
             auto preferred = [&](auto const& a, auto const& b)
             {
                 if (preferFar)
                 {
-                    float const bandA = std::floor(Dist2d(center.x,center.y,a.x,a.y) / 2.0f);
-                    float const bandB = std::floor(Dist2d(center.x,center.y,b.x,b.y) / 2.0f);
+                    auto const band = [&](auto const& point)
+                    {
+                        float const ice = Dist2d(route->ice.x, route->ice.y, point.x, point.y);
+                        float const nature = Dist2d(route->nature.x, route->nature.y, point.x, point.y);
+                        return std::floor(std::min(ice, nature) / 2.0f);
+                    };
+                    float const bandA = band(a), bandB = band(b);
                     if (bandA != bandB) return bandA > bandB;
                 }
                 return Dist2d(cx,cy,a.x,a.y) < Dist2d(cx,cy,b.x,b.y);
             };
-            auto nearest = grid;
+            auto nearest = preferFar ? sharedGrid : grid;
             std::stable_sort(nearest.begin(),nearest.end(),preferred);
             for (auto const& point : nearest)
             {
@@ -3594,7 +3631,7 @@ namespace partypos
                 if (candidates.size()>=12) break;
             }
             if (preferFar)
-                std::stable_sort(candidates.begin(), candidates.end(), preferred);
+                std::stable_sort(candidates.begin() + checked, candidates.end(), preferred);
             else if (rule.preferWall)
                 std::stable_sort(candidates.begin()+checked,candidates.end(),[&](Slot const& a,Slot const& b)
                 {
@@ -4013,7 +4050,8 @@ namespace partypos
                 ? HunterMinimumShotCenterRange(member, rangeAnchor) : 0.0f;
             auto withinWorkingRange = [&](float px, float py, float pz) -> bool
             {
-                if (!clearance.Allows(px, py)) return false;
+                if (!clearance.Allows(px, py)
+                    || !clearance.CoversBothSeats(map, px, py, pz, shotMinimum, workingRange)) return false;
                 if (!checkWorkingRange || !rangeAnchor) return true;
                 float const distanceSq = rangeDistanceSq(rangeAnchor, px, py, pz);
                 return distanceSq <= workingRange * workingRange && distanceSq >= shotMinimum * shotMinimum
@@ -4245,6 +4283,7 @@ namespace partypos
                     ? BossClearanceFor(member, danger, &route) : RangedBossClearance{};
                 workingRangeOK = distanceSq <= range * range && distanceSq >= minimum * minimum
                     && clearance.Allows(s.x, s.y)
+                    && clearance.CoversBothSeats(map, s.x, s.y, gz, minimum, range)
                     && (mode != MODE_KNOCKBACK || Dist2d(s.x, s.y, bx, by) >= RoleMinDistance(s.role, danger->GetEntry()))
                     && hasRangeLos(anchor, s.x, s.y, gz);
             }

@@ -22,6 +22,9 @@ namespace ai::hydross
     {
         spread::Point turn;
         spread::Point destination;
+        spread::Point ice;
+        spread::Point nature;
+        spread::Point iceExit;
     };
     PullRoute PlannedPullRoute(Player* bot, Unit* target);
     float RangedMeleeClearance(Player const* bot, Unit const* target);
