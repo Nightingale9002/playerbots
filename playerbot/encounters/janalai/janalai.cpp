@@ -1,7 +1,9 @@
 // Migrated from playerbot/Janalai*.h (file-architecture move only; bombgrid static state is now single-instance).
 #include "playerbot/encounters/janalai/janalai.h"
+#include "playerbot/encounters/janalai/JanalaiBombPoints.h"
 
 #include "playerbot/playerbot.h"
+#include <iterator>
 
 namespace ai::janalai {
 
@@ -703,10 +705,9 @@ void Begin(Player* bot, State& state) {
         state.firewallReady = firewallReady && state.wallRadius <= previousWallRadius;
         if (state.points.empty())
         {
-            constexpr float spacing = 3.0f;
-            for (float x = -56.0f; x <= -9.0f; x += spacing)
-                for (float y = state.y - 30.0f; y <= state.y + 30.0f; y += spacing)
-                    state.points.push_back({x, y, state.z});
+            state.points.reserve(std::size(BombPoints));
+            for (auto const& point : BombPoints)
+                state.points.push_back({point.x, point.y, state.z});
         }
         else for (auto& point : state.points)
             point.safe = (!point.checked || point.terrainSafe) && point.arenaSafe;
@@ -746,10 +747,8 @@ void Update(Player* bot, Creature* boss, State& state, bool throwing,
                 }
             }
         }
-        // Bound navigation work across the throw ticks, once per map update,
-        // rather than rebuilding a hazard graph for every player every tick.
-        // Native navigation is charged with the map update time, so it runs
-        // outside the shared state lock.
+        // Center connectivity is baked into BombPoints. Resolve the actual
+        // floor height once per instance, outside the shared state lock.
         unsigned budget = 4;
         while (state.cursor < state.points.size() && budget)
         {
@@ -761,26 +760,17 @@ void Update(Player* bot, Creature* boss, State& state, bool throwing,
                 state.points[index].safe = current.terrainSafe;
                 continue;
             }
-            state.points[index].checked = true;
             --budget;
-            float const centerX = state.x, centerY = state.y, centerZ = state.z;
-            float x = current.x, y = current.y, z = current.z;
-            bool reachable = true;
+            float const centerZ = state.z;
+            float z = current.z;
             if (lock) lock->unlock();
-            if (!partypos::TerrainOK(bot->GetMap(), centerZ, x, y, z))
-                reachable = false;
-            else
-            {
-                PathFinder finder(bot, true);
-                reachable = finder.calculate(G3D::Vector3(centerX, centerY, centerZ),
-                    G3D::Vector3(x, y, z), false)
-                    && finder.IsPathExecutable() && finder.IsPathComplete();
-            }
+            bool const valid = partypos::TerrainOK(bot->GetMap(), centerZ, current.x, current.y, z);
             if (lock) lock->lock();
             if (index >= state.points.size()) continue;
             Point& point = state.points[index];
             if (point.x != current.x || point.y != current.y) continue;
-            if (!reachable) point.safe = point.terrainSafe = false;
+            point.checked = true;
+            if (!valid) point.safe = point.terrainSafe = false;
             else point.z = z;
         }
         if (state.throwing && !throwing)
@@ -868,8 +858,7 @@ bool Tick(PlayerbotAI* ai) {
                 }
             }
 
-            // Prepare the static grid before the next throw, spreading the
-            // native navigation work over the ordinary encounter ticks.
+            // Resolve grid heights before the next throw.
             if (state.points.empty()) Begin(bot, state);
             state.active = false;
             Update(bot, boss, state, false, &lock);

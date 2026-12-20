@@ -1,5 +1,6 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/encounters/nightbane/nightbane.h"
+#include "NightbaneTerraceGrid.h"
 #include "playerbot/EncounterPositioning.h"
 #include "playerbot/BotMovement.h"
 #include "playerbot/EncounterGroupRuntime.h"
@@ -16,6 +17,7 @@
 #include <mutex>
 #include <memory>
 #include <limits>
+#include <iterator>
 #include <set>
 #include <cstring>
 #include <tuple>
@@ -152,54 +154,6 @@ namespace ai::nightbane
         constexpr float TerraceX=-11126.0f,TerraceY=-1923.7f;
         constexpr int FirstAngle=1,LastAngle=95; // The two locked doors: 3..285 degrees.
         constexpr float InnerRadius=20.0f,OuterRadius=50.0f,GridStep=M_PI_F/60.0f;
-        struct TerraceGrid
-        {
-            ObjectGuid boss;
-            uint64 generation=0;
-            std::map<std::pair<unsigned,int>,G3D::Vector3> points;
-        };
-        std::shared_ptr<TerraceGrid const> FrozenGrid(Player* bot,Fight const& f)
-        {
-            static std::mutex mutex;
-            static std::map<std::pair<uint32,uint32>,std::shared_ptr<TerraceGrid>> grids;
-            std::lock_guard<std::mutex> lock(mutex);
-            auto& grid=grids[{bot->GetInstanceId(),bot->GetGroup()->GetId()}];
-            if (grid && grid->boss==f.boss->GetObjectGuid() && grid->generation==f.generation) return grid;
-            grid=std::make_shared<TerraceGrid>();grid->boss=f.boss->GetObjectGuid();grid->generation=f.generation;
-            // Static endpoints, not straight edges: core navigation may go around
-            // the concave wall. Freeze one connected floor component per pull.
-            float seedZ=91.47f;
-            if (!partypos::TerrainOK(bot->GetMap(),seedZ,-11142.7f,-1891.19f,seedZ)) return grid;
-            unsigned raw=0,terrain=0,navigation=0;
-            for (float radius=InnerRadius;radius<=OuterRadius;radius+=2.0f)
-                for (int angle=FirstAngle;angle<=LastAngle;++angle)
-                {
-                    G3D::Vector3 p(TerraceX+radius*std::cos(angle*GridStep),
-                        TerraceY+radius*std::sin(angle*GridStep),seedZ);
-                    // Both native landing endpoints belong to this same fixed pool.
-                    if (std::hypot(p.x+11142.7f,p.y+1891.19f)>LocalRadius
-                        || std::hypot(p.x-GroundX,p.y-GroundY)>LocalRadius) continue;
-                    ++raw;
-                    if (!partypos::TerrainOK(bot->GetMap(),seedZ,p.x,p.y,p.z) || std::fabs(p.z-seedZ)>1.5f)
-                    {++terrain;continue;}
-                    if (!partypos::PathLooksWalkable(bot->GetMap(),-11142.7f,-1891.19f,seedZ,p.x,p.y,p.z,true))
-                    {++navigation;continue;}
-                    grid->points.emplace(std::make_pair(unsigned(radius),angle),p);
-                }
-            // Keep the native landing coordinate itself in the shared pool so
-            // gathering does not depend on a nearby role seat or grid rounding.
-            G3D::Vector3 landing(GroundX,GroundY,seedZ);
-            ++raw;
-            if (!partypos::TerrainOK(bot->GetMap(),seedZ,landing.x,landing.y,landing.z) || std::fabs(landing.z-seedZ)>1.5f)
-                ++terrain;
-            else if (!partypos::PathLooksWalkable(bot->GetMap(),-11142.7f,-1891.19f,seedZ,landing.x,landing.y,landing.z,true))
-                ++navigation;
-            else grid->points.emplace(std::make_pair(0u,0),landing);
-            sLog.outError("[NIGHTBANE-NAV-GRID] inst=%u group=%u generation=%llu raw=%u terrain=%u navigation=%u points=%u angle=3..285 radius=20..50 frozen=1",
-                bot->GetInstanceId(),bot->GetGroup()->GetId(),static_cast<unsigned long long>(f.generation),
-                raw,terrain,navigation,unsigned(grid->points.size()));
-            return grid;
-        }
         std::shared_ptr<std::vector<G3D::Vector3> const> MeleePoints(Player* bot,Fight const& f)
         {
             struct Grid {ObjectGuid boss;uint64 generation=0;float x=0,y=0,reach=0;
@@ -250,11 +204,9 @@ namespace ai::nightbane
         bool GridPointNear(Player* bot,Fight const& f,G3D::Vector3 requested,G3D::Vector3& point,bool safe=false,
             RejectedPoints const* rejected=nullptr)
         {
-            auto const grid=FrozenGrid(bot,f);
             float best=std::numeric_limits<float>::max();bool found=false;
-            for (auto const& cell:grid->points)
+            for (auto const& p:TerraceGrid)
             {
-                auto const& p=cell.second;
                 if (rejected && rejected->count({p.x,p.y})) continue;
                 if (safe && !partypos::SafeFromHazards(bot,p.x,p.y)) continue;
                 float const score=(p-requested).squaredLength();
@@ -706,11 +658,9 @@ namespace ai::nightbane
         {
             // All waves gather at the same native landing endpoint. Only a
             // burning or rejected endpoint can require a nearby safe point.
-            auto const grid=FrozenGrid(bot,f);
             G3D::Vector3 point;float best=std::numeric_limits<float>::max();bool found=false;
-            for (auto const& cell:grid->points)
+            for (auto const& p:TerraceGrid)
             {
-                auto const& p=cell.second;
                 float const dx=p.x-GroundX,dy=p.y-GroundY;
                 float const score=dx*dx+dy*dy;
                 if (score>=best) continue;
@@ -750,9 +700,7 @@ namespace ai::nightbane
             unsigned raw=0,terrain=0,navigation=0;
             // Consume the frozen pool directly. atan2 wraps at the west side;
             // it must not clip away connected points on the other side of pi.
-            auto const grid=FrozenGrid(bot,f);
-            std::vector<G3D::Vector3> pool;
-            for (auto const& cell:grid->points) pool.push_back(cell.second);
+            std::vector<G3D::Vector3> pool(std::begin(TerraceGrid),std::end(TerraceGrid));
             if (melee) {auto const close=MeleePoints(bot,f);pool.insert(pool.end(),close->begin(),close->end());}
             float const meleeReach=bot->GetCombinedCombatReach(f.boss,true);
             for (auto const& p:pool)
@@ -924,7 +872,7 @@ namespace ai::nightbane
     Movement::PointsArray NavigationPoints(Player* bot)
     {
         Movement::PointsArray points;auto const f=Find(bot);if (!f.boss) return points;
-        for (auto const& cell:FrozenGrid(bot,f)->points) points.push_back(cell.second);
+        for (auto const& p:TerraceGrid) points.push_back(p);
         if (bot==f.main && !Air(f))
         {
             GroundLayout layout;
