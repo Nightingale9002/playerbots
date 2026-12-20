@@ -32,6 +32,7 @@ namespace encountertactics
         ai::spread::Point bossDestination, tankDestination;
         std::vector<ai::spread::Point> rangedAnchors;
         std::vector<Segment> meleeCorridors;
+        std::vector<ai::spread::Point> healerTankAnchors;
 
         ai::spread::Point RangedGridCenter() const;
         float ClosestRangedAnchor(float x, float y) const;

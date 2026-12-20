@@ -426,7 +426,8 @@ namespace ai::hydross
         spread::Point const turn = preparing ? TransitionPullPoint(nature) : destination;
         spread::Point const current{boss->GetPositionX(), boss->GetPositionY(), boss->GetPositionZ()};
         return {destination, turn, {IceSeat, NatureSeat},
-            {{current, turn}, {turn, destination}, {IceSeat, IceExit}, {IceExit, NatureSeat}, {NatureSeat, IceSeat}}};
+            {{current, turn}, {turn, destination}, {IceSeat, IceExit}, {IceExit, NatureSeat}, {NatureSeat, IceSeat}},
+            {IceSeat, NatureSeat}};
     }
 
     bool AllowsTarget(Player* bot, Unit* target)

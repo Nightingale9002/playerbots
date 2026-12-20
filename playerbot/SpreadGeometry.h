@@ -123,9 +123,11 @@ namespace ai { namespace spread {
     // still counts every surviving-domain probe.
     constexpr std::size_t DefaultBudget = 200000;
     struct AcceptComplete { bool operator()(std::vector<Point> const&) const { return true; } };
-    template<class Compatible, class CompleteAllowed=AcceptComplete>
+    struct ContinueSearch { bool operator()() const { return true; } };
+    template<class Compatible, class CompleteAllowed=AcceptComplete, class WithinTime=ContinueSearch>
     Result SolveCandidateDomains(std::vector<std::vector<Candidate>> const& candidates, std::vector<Point> chosen,
-        Compatible compatible, std::size_t budget=DefaultBudget, CompleteAllowed completeAllowed=CompleteAllowed())
+        Compatible compatible, std::size_t budget=DefaultBudget, CompleteAllowed completeAllowed=CompleteAllowed(),
+        WithinTime withinTime=WithinTime())
     {
         Result result;
         if (std::any_of(candidates.begin(), candidates.end(), [](auto const& domain) { return domain.empty(); }))
@@ -135,7 +137,13 @@ namespace ai { namespace spread {
         std::vector<Point> assignment(candidates.size());
         auto search=[&](auto&& self,std::size_t depth)->bool
         {
-            if (depth==candidates.size()) return completeAllowed(assignment);
+            if (depth==candidates.size())
+            {
+                if (!withinTime()) { exhausted=true; return false; }
+                bool const accepted=completeAllowed(assignment);
+                if (!withinTime()) { exhausted=true; return false; }
+                return accepted;
+            }
             std::size_t next=candidates.size();
             std::vector<std::size_t> domain;
             // Recompute surviving domains: an empty domain prunes immediately.
@@ -147,7 +155,8 @@ namespace ai { namespace spread {
                 std::vector<std::size_t> viable;
                 for(std::size_t i=0;i<candidates[member].size();++i)
                 {
-                    if(result.visited>=budget){exhausted=true;return false;}
+                    if(result.visited>=budget || (result.visited % 32 == 0 && !withinTime()))
+                    { exhausted=true; return false; }
                     ++result.visited;
                     if(compatible(candidates[member][i].point, chosen))viable.push_back(i);
                 }

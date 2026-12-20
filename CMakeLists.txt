@@ -22,7 +22,7 @@ set(LIBRARY_NAME playerbots)
 set(bots_PCH "${CMAKE_CURRENT_SOURCE_DIR}/botpch.h")
 
 #Base files
-file(GLOB Playerbot_Source ${CMAKE_CURRENT_SOURCE_DIR}/playerbot/*.cpp ${CMAKE_CURRENT_SOURCE_DIR}/playerbot/*.h)
+file(GLOB Playerbot_Source CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/playerbot/*.cpp ${CMAKE_CURRENT_SOURCE_DIR}/playerbot/*.h)
     source_group("Player Bot" FILES ${Playerbot_Source})
 
 file(GLOB AHbot_Source ${CMAKE_CURRENT_SOURCE_DIR}/ahbot/*.cpp ${CMAKE_CURRENT_SOURCE_DIR}/ahbot/*.h)
