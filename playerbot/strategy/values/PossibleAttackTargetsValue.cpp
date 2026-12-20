@@ -1194,7 +1194,11 @@ int PossibleAttackTargetsValue::ThreatTier(Unit* target, Player* bot)
     // the independent skull condition in CompareFocusPriority, not a new tier.
     if (IsSkullMarked(target, bot)) return 5;
     if (target && target->GetEntry()==17261 && nightbane::Handles(bot,target)) return 5;
-    if (hydross::PriorityAdd(bot, target)) return 5;
+    // Keep ordinary AoE selection ahead of single-target damage. The boss
+    // outranks unmarked spawns without turning into a forced single target.
+    if (hydross::PriorityAdd(bot, target) && PlayerbotAI::IsTank(bot)) return 5;
+    if (hydross::HasFormation(target) && target->IsInCombat() && bot
+        && !PlayerbotAI::IsTank(bot) && !PlayerbotAI::IsHeal(bot)) return 4;
     if (target && bot && (target->GetEntry() == NPC_HATCHLING || janalai::IsHatcher(target))
         && janalai::ActiveInstance(bot))
     {
