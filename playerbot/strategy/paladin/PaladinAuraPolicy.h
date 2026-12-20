@@ -3,6 +3,8 @@
 
 namespace ai::paladinaura
 {
+    bool AllowsCollectorRecoverySpell(Player* bot, Unit const* boss, SpellEntry const* spell);
+
     inline bool HasBlessingOfProtection(Unit const* unit)
     {
         return unit && (unit->HasAura(1022) || unit->HasAura(5599) || unit->HasAura(10278));

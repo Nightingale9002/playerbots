@@ -5,6 +5,7 @@
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/TankPullOrders.h"
 #include "playerbot/strategy/DpsFsm.h"
+#include "playerbot/strategy/paladin/PaladinAuraPolicy.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "playerbot/strategy/actions/PartyPositionActions.h"
 #include "playerbot/strategy/actions/PullActions.h"
@@ -502,6 +503,9 @@ namespace ai::hydross
 
     bool AllowsSpell(Player* bot, Unit* caster, Unit* target, SpellEntry const* spell, uint8 mask)
     {
+        if (caster == bot
+            && !paladinaura::AllowsCollectorRecoverySpell(bot, CollectorRecoveryBoss(bot), spell))
+            return false;
         if (target->GetEntry() != BossEntry || target->GetMapId() != MapId)
             return true;
 

@@ -7,6 +7,7 @@
 #include "playerbot/BotHazardPath.h"
 #include "playerbot/MovementPlanningTick.h"
 #include "playerbot/strategy/DpsFsm.h"
+#include "playerbot/strategy/paladin/PaladinAuraPolicy.h"
 #include "AI/ScriptDevAI/include/sc_instance.h"
 #include "AI/BaseAI/CreatureAI.h"
 #include "Groups/Group.h"
@@ -917,21 +918,7 @@ namespace ai::nightbane
             auto const f=Find(bot);
             if (f.boss && (bot==f.adds || bot==f.main)) return false;
         }
-        Creature* boss=CollectorRecoveryBoss(bot);
-        if (!boss) return true;
-        // Apply at native admission too: emergency heals, dispels and buff
-        // upkeep run before the collector's recovery branch in the FSM.
-        if (spell->powerType!=POWER_MANA) return true;
-        if (!spell->HasAttribute(SPELL_ATTR_EX_USE_ALL_MANA) && !Spell::CalculatePowerCost(spell,bot)) return true;
-        uint32 const first=sSpellMgr.GetFirstSpellInChain(spell->Id);
-        bool const wisdom=boss->HasAura(20186) || boss->HasAura(20354)
-            || boss->HasAura(20355) || boss->HasAura(27164);
-        if (first==20166) return !wisdom; // Stage Wisdom only for a missing judgement.
-        if (first==20154) return true; // Righteousness supplies the white-swing threat.
-        if (first!=20271 || wisdom) return false;
-        for (auto const& aura:bot->GetSpellAuraHolderMap())
-            if (sSpellMgr.GetFirstSpellInChain(aura.first)==20166) return true;
-        return false; // Never judge a damage seal during ground recovery.
+        return paladinaura::AllowsCollectorRecoverySpell(bot, CollectorRecoveryBoss(bot), spell);
     }
     bool Slot(Player* bot,partypos::Slot& out) { return MakeSlot(bot,Find(bot),out); }
     Movement::PointsArray NavigationPoints(Player* bot)

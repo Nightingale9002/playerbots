@@ -126,6 +126,23 @@
 #include <unordered_map>
 #include <vector>
 
+bool ai::paladinaura::AllowsCollectorRecoverySpell(Player* bot, Unit const* boss, SpellEntry const* spell)
+{
+    // Emergency support and upkeep also reach native admission before the recovery rotation.
+    if (!boss || spell->powerType != POWER_MANA
+        || (!spell->HasAttribute(SPELL_ATTR_EX_USE_ALL_MANA) && !Spell::CalculatePowerCost(spell, bot)))
+        return true;
+
+    uint32 const first = sSpellMgr.GetFirstSpellInChain(spell->Id);
+    bool const wisdom = JudgementUp(boss, true);
+    if (first == 20166) return !wisdom;
+    if (first == 20154) return true;
+    if (first != 20271 || wisdom) return false;
+    for (auto const& aura : bot->GetSpellAuraHolderMap())
+        if (sSpellMgr.GetFirstSpellInChain(aura.first) == 20166) return true;
+    return false;
+}
+
 namespace ai
 {
     namespace dpsfsm
@@ -4562,7 +4579,7 @@ namespace
 
     static bool UseBossManaPotion(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
-        bool const collectorRecovery = nightbane::CollectorRecoveryBoss(bot) != nullptr;
+        bool const collectorRecovery = nightbane::CollectorRecoveryBoss(bot) || hydross::CollectorRecoveryBoss(bot);
         if (!(PlayerbotAI::IsHeal(bot) || bot->getClass() == CLASS_HUNTER
             || (bot->getClass() == CLASS_PALADIN && m->spec == Spec::Protection))
             || !bot->GetMaxPower(POWER_MANA)
@@ -26159,7 +26176,10 @@ namespace ai
             {
                 bool const phoenixReserved = !kaelthas::MayFocusPhoenix(bot, victim);
                 bool const lionReserved = wizardofoz::ReservedLion(bot, victim);
-                if (!PossibleAttackTargetsValue::AllowsDamageTarget(victim, bot) || phoenixReserved || lionReserved)
+                // Keep the encounter's temporary recovery swings when ordinary damage selection excludes its collector.
+                bool const allowed = PossibleAttackTargetsValue::AllowsDamageTarget(victim, bot)
+                    || (victim == hydross::CollectorRecoveryBoss(bot) && targetadmission::AllowsAttack(bot, victim));
+                if (!allowed || phoenixReserved || lionReserved)
                 {
                     bool const deferringKaelTarget = phoenixReserved || !kaelthas::AllowsTarget(bot, victim);
                     bool const evading = victim->GetTypeId() == TYPEID_UNIT && victim->GetCombatManager().IsInEvadeMode();
@@ -26456,7 +26476,7 @@ namespace ai
             // owns the quiet collector tick before upkeep or the tank rotation.
             if (!mechanic.ownsPosition || mechanic.allowsSupport)
                 if (Creature* boss = hydross::CollectorRecoveryBoss(bot))
-                    return TickCollectorManaRecovery(ai, m, bot, boss, "hydross-collector-recovery", -1.0, false, true);
+                    return TickCollectorManaRecovery(ai, m, bot, boss, "hydross-collector-recovery", 70.0, true, true);
             if ((!mechanic.ownsPosition || mechanic.allowsSupport)
                 && (TickJanalaiCollectorRecovery(ai, m, bot)
                     || TickNightbaneCollectorRecovery(ai, m, bot))) return true;
