@@ -386,6 +386,7 @@ namespace
         // [2026-10-31] 猎人计时器窗口诊断（`hunter_diag=1` 才开，2 秒一条）：取证"为什么没读稳固"
         uint32 hunterDiagAt = 0;
         uint32 hunterRangeMoveAt = 0;
+        uint32 hunterRecoveryReserve = 0;
         partypos::CombatPositionSweep workingPositionSweep;
         partypos::CombatPositionSweep attackRangeSweep;
         partypos::CombatPositionSweep offensivePositionSweep;
@@ -4312,9 +4313,7 @@ namespace
     }
 
     // 法力药水（实现见下方 UseManaPotion）：法师的 Recover 也要用，先声明。
-    //   `pctOverride` >= 0 = 按**这个蓝量百分比**喝（猫德 `mana_potion_pct` 用），
-    //   不传 = 沿用旧口径（按 `potion_mana_deficit` 的蓝缺口）。
-    bool UseManaPotion(BotMem* m, Snapshot& s, double pctOverride = -1.0, int32 deficitOverride = -1);
+    bool UseManaPotion(BotMem* m, Snapshot& s);
 
     // ============================ 法师 ============================
     bool TickMage(PlayerbotAI* ai, BotMem* m)
@@ -4582,28 +4581,15 @@ namespace
 
     // Fixed Super Mana Potion; share native admission/item-cheat execution with reactions.
     // Bypass isUseful's combat trigger so the existing dummy/FSM entry remains usable.
-    bool UseManaPotion(BotMem* m, Snapshot& s, double pctOverride, int32 deficitOverride)
+    uint32 ManaDeficit(Player* bot)
     {
-        // [2026-10-31 站长口径] 改成按**蓝缺口**判断：缺得超过 `potion_mana_deficit`（默认 3000）就喝。
-        //   比按百分比准——不同职业/装备的蓝上限差很多，35% 对 8000 蓝的号是缺 5200、对 14000 蓝的号是缺 9100。
-        //   `potion_mana` 保留为兜底（没有蓝上限信息时按百分比）。
-        // [2026-11-01 站长口径] B. 猫德：`mana_potion_pct`(默认 40%) 这道新阈值经 `pctOverride` 传进来，
-        //   走同一固定药水入口，只换判据（不再看 3000 点的蓝缺口）。
-        uint32 const maxMana = s.bot->GetMaxPower(POWER_MANA);
-        int32 const deficit = int32(maxMana) - int32(s.bot->GetPower(POWER_MANA));
-        bool byDeficit = false;
-        bool byPct = false;
-        if (pctOverride >= 0.0)
-            byPct = (maxMana > 0 && s.power <= float(pctOverride));
-        else
-        {
-            byDeficit = maxMana > 0 && deficit > (deficitOverride >= 0 ? deficitOverride
-                : int32(TP(m, "potion_mana_deficit", 3000.0)));
-            byPct = maxMana == 0 && s.power <= float(TP(m, "potion_mana", 35.0));
-        }
-        if (!byDeficit && !byPct)
-            return false;
+        return bot->GetMaxPower(POWER_MANA) - bot->GetPower(POWER_MANA);
+    }
 
+    bool UseManaPotion(BotMem* m, Snapshot& s)
+    {
+        if (!s.bot->GetMaxPower(POWER_MANA) || ManaDeficit(s.bot) < TP(m, "potion_mana_deficit", 3000.0))
+            return false;
         time_t const now = time(nullptr);
         if (m->lastPotionTry && now - m->lastPotionTry < 3)
             return false;
@@ -4618,12 +4604,10 @@ namespace
 
     static bool UseBossManaPotion(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
-        bool const collectorRecovery = nightbane::CollectorRecoveryBoss(bot) || hydross::CollectorRecoveryBoss(bot);
         if (!(PlayerbotAI::IsHeal(bot) || bot->getClass() == CLASS_HUNTER
             || (bot->getClass() == CLASS_PALADIN && m->spec == Spec::Protection))
             || !bot->GetMaxPower(POWER_MANA)
-            || (collectorRecovery ? bot->GetPower(POWER_MANA) * 100u >= bot->GetMaxPower(POWER_MANA) * 70u
-                : bot->GetMaxPower(POWER_MANA) - bot->GetPower(POWER_MANA) <= 3000)
+            || ManaDeficit(bot) < TP(m, "potion_mana_deficit", 3000.0)
             || bot->IsNonMeleeSpellCasted(false, false, true)
             || ai->SkillIssuedThisTick() || m->castThisTick) return false;
         auto const& attackers = ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>("attackers")->Get();
@@ -4636,7 +4620,7 @@ namespace
         if (!bossFight) return false;
         Snapshot s;
         BuildSnapshot(ai, m, s);
-        return UseManaPotion(m, s, collectorRecovery ? 70.0 : -1.0, 3000);
+        return UseManaPotion(m, s);
     }
 
     // [2026-10-31 站长口径] **没有蓝的职业（战士/盗贼）用加速药水当爆发消耗品**：
@@ -5408,7 +5392,7 @@ namespace
             case State::Aoe:
                 if (CastFirst(ai, m, s, { "chain lightning" })) break;
                 if (CastFirst(ai, m, s, { "magma totem" })) break;
-                if (char const* shield = ai::PreferredShamanShield(ai, m->spec == Spec::Elemental))
+                if (char const* shield = ai::PreferredShamanShield(ai))
                     if (AuraStacks(ai, s.bot, m, shield, s.bot) == 0)
                         TryCastSelf(ai, m, s, shield);
                 break;
@@ -6929,13 +6913,8 @@ namespace ai
         switch (st)
         {
             case State::Recover:
-                // [2026-10-31 站长口径] 有蓝职业通用：蓝缺口 > potion_mana_deficit(3000) 就先喝法力药水
-                //   （瞬发、不打断输出），还缺再唤醒；都不行交回引擎喝水/魔杖。
-                if (UseManaPotion(m, s))
-                    return ai::dpsfsm::TickResult::Acted;
-                if (TryCastSelf(ai, m, s, "evocation"))
-                    return ai::dpsfsm::TickResult::Acted;
-                return ai::dpsfsm::TickResult::Decline;   // 剩下的（喝水/魔杖）交回引擎
+                // Instant refills and Evocation have already been tried before the rotation.
+                return FsmResult(TryCast(ai, m, s, "frostbolt", s.target));
 
             case State::Flee:
                 if (CastSelfCentered(ai, m, s, "frost nova"))
@@ -7327,21 +7306,6 @@ namespace ai
         return 6;
     }
 
-    // [2026-10-31 站长口径] **冰脉尾巴窗口按"还能不能放下下一发奥冲"动态算**：
-    //   tail = 当前急速下奥术冲击的实际读条 + `iv_tail_margin`（默认 0）；
-    //   冰脉剩余 `ivRemain > tail` ⇒ 还塞得下一发奥冲 ⇒ 先不放唤醒（继续吃冰脉）；
-    //   `ivRemain <= tail` ⇒ 已经放不完一发奥冲 ⇒ 就是开唤醒（拉满引导落在冰脉尾巴里）的时机。
-    //   固定的 `iv_tail_window`（2500ms）不再是主判据，只留作"查不到奥冲读条"时的兜底
-    //   （例如 bot 没学会奥冲 / SpellEntry 缺失）；正常路径一律用 `iv_tail_margin`。
-    //   [2026-10-31 站长口径] 读条本身走 `CastMsWithMod`（与 Maintain 的寒冰箭预算同一份实现），
-    //   两种异常（模板缺失 / 读条异常）统一回落到 `iv_tail_window`。
-    int IvTailMs(PlayerbotAI* ai, BotMem* m, Snapshot& s)
-    {
-        int const fallback = int(TP(m, "iv_tail_window", 2500.0));
-        return CastMsWithMod(ai, m, s, "arcane blast", fallback)
-            + int(TP(m, "iv_tail_margin", 0.0));
-    }
-
     int ArcaneFrostBudgetMs(PlayerbotAI* ai, BotMem* m, Snapshot& s, int* castMs = nullptr)
     {
         int const cast = CastMsWithMod(ai, m, s, "frostbolt", 2500);
@@ -7469,6 +7433,16 @@ namespace ai
             m->planStep = 0;
             m->arc33Stacking = false;
             m->arc33FrostCount = 0;
+        }
+
+        // A spent cooldown disappears from HasBurstCandidate while its aura is still active.
+        // Keep casting Blast during Arcane Power, but let an unaffordable cast use the normal filler path.
+        if (AuraRemain(ai, m, s, "arcane power") > 0 && TryCast(ai, m, s, "arcane blast", s.target))
+        {
+            m->planId = 0;
+            m->planStep = 0;
+            m->arcBranch = 'U';
+            return TickResult::Acted;
         }
 
         float const burnMana = float(TP(m, "burn_mana", 60.0));
@@ -7608,51 +7582,12 @@ namespace ai
             m->planStep = 0;
         }
 
-        // [2026-10-31 站长口径] 冰脉尾巴判据本 tick 只算一次：Recover 用它决定"放不放唤醒"，
-        //   [DPSFSM-ARC] 也用它解密 —— 日志里的 ivRemain/ivTail 必须就是刚才判据用的那两个数。
-        int const ivRemain = AuraRemain(ai, m, s, "icy veins");
-        int const ivTail = IvTailMs(ai, m, s);
-
         TickResult result = TickResult::Decline;
         m->arcBranch = '?';     // 分支取证（arc_diag）本 tick 重新记；非 Maintain 状态保持 '?'
         switch (st)
         {
             case State::Recover:
-                // [站长口径] 恢复顺序：宝石 → 大蓝（缺口 > potion_mana_deficit，默认 3000）→ 唤醒。
-                //   唤醒落地 = 切回 3+3 的节点（`EvalArcane` 下一 tick 就会给回 Maintain）。
-                //   三样都不行 ⇒ 交回引擎（喝水/魔杖）。
-                // [2026-10-31 站长口径] **唤醒要卡在冰脉的尾巴上**：尾巴窗口不再写死，
-                //   `ivTail = 当前急速下奥冲实际读条 + iv_tail_margin`（见 IvTailMs）；
-                //   `ivRemain > ivTail` ⇒ 还塞得下一发奥冲 ⇒ 先不放，继续吃冰脉；
-                //   `ivRemain <= ivTail` ⇒ 放不完一发奥冲了 ⇒ 现在开唤醒，让引导落在冰脉窗口里。
-                //   冰脉没开时 ivRemain=0 ⇒ 不等，蓝到阈值就放。
-                if (UseManaGem(ai, m, s))
-                    result = TickResult::Acted;
-                else if (UseManaPotion(m, s))
-                    result = TickResult::Acted;
-                else
-                {
-                    // [2026-10-31 站长口径] 冰脉尾巴判据是**预判**，不是"等"：
-                    //   `ivRemain > ivTail` ⇒ 这一发读下来还不会跨过冰脉结束 ⇒ **不开唤醒，回去继续打**；
-                    //   `ivRemain <= ivTail` ⇒ 再读一发就会跨过 ⇒ 现在开唤醒，让引导落在冰脉窗口里。
-                    //   旧口径在中段一律 Hold（"等尾巴"），实测就是冰脉尾巴那串空转的 GCD ——
-                    //   与 Maintain 里"等 debuff 掉到 500ms"是同一个病，这里一起改掉。
-                    bool const atIvTail = (ivRemain <= ivTail);
-                    if (!atIvTail)
-                    {
-                        TickResult const fill = TickArcaneMaintain(ai, m, s);
-                        if (fill != TickResult::Decline)
-                            result = fill;                       // 继续吃冰脉输出（填充逻辑与 Maintain 同一份）
-                        else if (TryCastSelf(ai, m, s, "evocation"))
-                            result = TickResult::Acted;          // 填窗也放不出（蓝空/技能全 CD）⇒ 别干等，唤醒
-                        else
-                            result = TickResult::Hold;
-                    }
-                    else if (TryCastSelf(ai, m, s, "evocation"))
-                        result = TickResult::Acted;
-                    else
-                        result = TickResult::Decline;
-                }
+                result = TickArcaneMaintain(ai, m, s);
                 break;
 
             case State::Aoe:
@@ -7723,8 +7658,6 @@ namespace ai
 
         // [2026-10-31 站长口径] 奥法诊断：10 秒一条，字段固定 plan/step/stacks/mana/abaRemain，
         //   便于脚本直接切（abaRemain = 奥冲叠层 debuff 剩余毫秒，没有该 debuff 时为 -1）；
-        //   [2026-10-31] 追加 ivRemain/ivTail：唤醒尾巴判据的两个原始数（ivTail 已含急速与 iv_tail_margin），
-        //   一眼能看出"这次为什么还在等 / 为什么现在开唤醒"。
         //   [2026-10-31 站长口径] 再追加 holds/casts（**本轮 10 秒窗口**的计数，打一条清一次）：
         //     holds = 本窗口 Hold 的 tick 数，casts = 本窗口成功施法数。
         //     这两个数是"空转 GCD"的直接证据 —— 旧口径的 27 次施法/60 秒就是 holds 堆出来的；
@@ -7741,9 +7674,8 @@ namespace ai
             int diagRemain = -1;
             if (SpellAuraHolder* holder = s.bot->GetSpellAuraHolder(kArcaneBlastDebuff))
                 diagRemain = holder->GetAuraDuration();
-            sLog.outError("[DPSFSM-ARC] %s plan=%d step=%d stacks=%d mana=%.0f abaRemain=%d ivRemain=%d ivTail=%d holds=%u casts=%u",
-                s.bot->GetName(), m->planId, m->planStep, diagStacks, s.power, diagRemain, ivRemain,
-                ivTail, m->arcHolds, m->arcCasts);
+            sLog.outError("[DPSFSM-ARC] %s plan=%d step=%d stacks=%d mana=%.0f abaRemain=%d holds=%u casts=%u",
+                s.bot->GetName(), m->planId, m->planStep, diagStacks, s.power, diagRemain, m->arcHolds, m->arcCasts);
             m->arcHolds = 0;            // 本轮窗口的计数打一条清一次（累计值看 [DPSFSM-HB] 的 casts=）
             m->arcCasts = 0;
         }
@@ -8189,16 +8121,19 @@ namespace ai
         return false;
     }
 
+    bool HunterRecovering(BotMem* m, float manaPct)
+    {
+        return manaPct < float(m->state == State::Recover
+            ? TP(m, "recover_exit", 30.0) : TP(m, "recover_enter", 10.0));
+    }
+
     State EvalHunter(BotMem* m, Snapshot& s, ThreatLevel threat)
     {
         if (!s.target)
             return State::Idle;
 
         // 资源：蓝 < recover_enter 进 Recover，回到 recover_exit 才出（滞回，避免抖动）
-        float const recoverEnter = float(TP(m, "recover_enter", 10.0));
-        float const recoverExit = float(TP(m, "recover_exit", 30.0));
-        bool const alreadyRecover = (m->state == State::Recover);
-        if (alreadyRecover ? (s.power < recoverExit) : (s.power < recoverEnter))
+        if (HunterRecovering(m, s.power))
             return State::Recover;
 
         if (AoeCount30(s, m) >= AoEPack(m))
@@ -8430,9 +8365,12 @@ namespace ai
             m->lastBurst = time(nullptr);
             m->burstUntil = m->lastBurst + time_t(TP(m, "burst_window", 6.0));
         }
+        if (st == State::Recover && m->state != State::Recover)
+            m->hunterRecoveryReserve = uint32(s.bot->GetMaxPower(POWER_MANA) * TP(m, "recover_enter", 10.0) / 100.0);
         m->state = st;
 
-        bool const natureResistance = HunterProvidesHydrossNatureResistance(s.bot);
+        bool const natureResistance = (st != State::Recover || !SpellId(ai, s.bot, m, "aspect of the viper", false))
+            && HunterProvidesHydrossNatureResistance(s.bot);
         if (natureResistance && !AuraStacks(ai, s.bot, m, "aspect of the wild", s.bot)
             && TryCastSelf(ai, m, s, "aspect of the wild"))
             return TickResult::Acted;
@@ -8448,15 +8386,34 @@ namespace ai
         switch (st)
         {
             case State::Recover:
-                // 蝰蛇守护回蓝（没有该光环才挂）；否则用普通攻击，放不出就空着
-                if (!natureResistance && AuraStacks(ai, s.bot, m, "aspect of the viper", s.bot) == 0
+            {
+                CommandPetAttack(s);
+                if (!natureResistance && !AuraStacks(ai, s.bot, m, "aspect of the viper", s.bot)
                     && TryCastSelf(ai, m, s, "aspect of the viper"))
+                {
                     result = TickResult::Acted;
-                else if (TryCast(ai, m, s, "shoot", s.target))
-                    result = TickResult::Acted;
-                else
-                    result = TickResult::Hold;
+                    break;
+                }
+
+                // Auto Shot is already running. Spend only mana above the recovery reserve.
+                if (!s.moving && s.autoRemainMs >= s.steadyCastMs + 50
+                    && AuraStacks(ai, s.bot, m, "aspect of the viper", s.bot))
+                {
+                    uint32 const id = SpellId(ai, s.bot, m, "steady shot", false);
+                    SpellEntry const* shot = id ? sServerFacade.LookupSpellInfo(id) : nullptr;
+                    uint32 const mana = s.bot->GetPower(POWER_MANA);
+                    if (shot && mana >= m->hunterRecoveryReserve + Spell::CalculatePowerCost(shot, s.bot)
+                        && TryCast(ai, m, s, "steady shot", s.target))
+                    {
+                        // Bank the pre-shot level so repeated shots cannot pin mana at the entry threshold.
+                        m->hunterRecoveryReserve = mana;
+                        result = TickResult::Acted;
+                    }
+                }
+                if (result != TickResult::Acted)
+                    result = HoldWait(m, "hunter-recover");
                 break;
+            }
 
             case State::Aoe:
                 CommandPetAttack(s);
@@ -10067,7 +10024,7 @@ namespace ai
         // ④ 资源填充：填充技都放不起时，用一个 GCD 换蓝（血够 + 蓝缺口 > 阈值）
         //   [2026-12-05 站长口径] 痛苦的填充技是暗影箭（不是吸取生命），两系同一条判据。
         if (!AffordSpell(ai, m, s, "shadow bolt")
-            && m->wlManaGap > float(TP(m, "lifetap_deficit", 2000.0))
+            && m->wlManaGap >= float(TP(m, "lifetap_deficit", 2000.0))
             && s.selfHp > float(TP(m, "lifetap_hp", 55.0))
             && TryCastSelf(ai, m, s, "life tap"))
             return TickResult::Acted;
@@ -10144,7 +10101,7 @@ namespace ai
             return TickResult::Acted;
 
         if (!AffordSpell(ai, m, s, fire ? "incinerate" : "shadow bolt")
-            && m->wlManaGap > float(TP(m, "lifetap_deficit", 2000.0))
+            && m->wlManaGap >= float(TP(m, "lifetap_deficit", 2000.0))
             && s.selfHp > float(TP(m, "lifetap_hp", 55.0))
             && TryCastSelf(ai, m, s, "life tap"))
             return TickResult::Acted;
@@ -10222,9 +10179,8 @@ namespace ai
         // Refill during the rotation instead of waiting until the next filler is
         // unaffordable. Keep both a health reserve and a meaningful mana deficit.
         if (janalai::WarlockWork(s.bot) != janalai::WarlockPhase::Boss
-            && s.power < float(TP(m, "lifetap_power", 60.0))
             && s.selfHp > float(TP(m, "lifetap_hp", 55.0))
-            && m->wlManaGap > float(TP(m, "lifetap_deficit", 2000.0))
+            && m->wlManaGap >= float(TP(m, "lifetap_deficit", 2000.0))
             && TryCastSelf(ai, m, s, "life tap"))
             return TickResult::Acted;
 
@@ -10263,7 +10219,7 @@ namespace ai
                 // [2026-11-01 站长口径] 生命分流 = 资源填充：血 > lifetap_hp 且蓝缺口 > lifetap_deficit
                 //   ⇒ 用一个 GCD 换蓝；血不够时先喝法力药水（有就喝），都没有才 Hold 等回蓝。
                 if (s.selfHp > float(TP(m, "lifetap_hp", 55.0))
-                    && m->wlManaGap > float(TP(m, "lifetap_deficit", 2000.0))
+                    && m->wlManaGap >= float(TP(m, "lifetap_deficit", 2000.0))
                     && TryCastSelf(ai, m, s, "life tap"))
                     result = TickResult::Acted;
                 else if (UseManaPotion(m, s))
@@ -10600,7 +10556,6 @@ namespace ai
             m->fireScorchPending = false;
             if (!stacksUp && !refreshed && !m->fireScorchResent)
             {
-                m->fireScorchResent = true;
                 m->fireScorchForce = true;      // 下一手就补，不再等 8 个火球
                 m->fireFbSinceScorch = 0;
                 sLog.outError("[DPSFSM-FIRE] %s recast-scorch(resist) scorch=%d before=%d remain=%d",
@@ -10654,6 +10609,37 @@ namespace ai
         if (remainMs >= 0 && remainMs < floorMs)
             return true;                                  // 兜底：剩余不足 6 秒
         return false;
+    }
+
+    // Match the next single-target cast, including the filler phase of Arcane's 3+3 rotation.
+    char const* NextMageFiller(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+        if (m->spec == Spec::Fire && s.target && FireWantScorch(ai, m, s,
+            FireScorchStacks(ai, m, s), int(TP(m, "scorch_stacks", 5.0))))
+            return "scorch";
+        if (m->spec == Spec::Arcane && s.power < float(TP(m, "burn_mana", 60.0))
+            && !AuraRemain(ai, m, s, "arcane power") && s.bot->GetAuraCount(kArcaneBlastDebuff) >= 3)
+        {
+            SpellAuraHolder* holder = s.bot->GetSpellAuraHolder(kArcaneBlastDebuff);
+            if (holder && holder->GetAuraDuration() > CastMsWithMod(ai, m, s, "arcane blast", 2500))
+                return "frostbolt";
+        }
+        return MagePrimarySpell(m);
+    }
+
+    bool ShouldEvocate(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+        Player* bot = s.bot;
+        // Four ticks of 15%. Instant refills are tried first; never wait for a particular haste timer.
+        if (bot->IsMoving() || ManaDeficit(bot) * 100u < bot->GetMaxPower(POWER_MANA) * 60u
+            || !Ready(bot, SpellId(ai, bot, m, "evocation", false)))
+            return false;
+        if (!AuraRemain(ai, m, s, "icy veins") && !AuraRemain(ai, m, s, "arcane power")
+            && !AuraRemain(ai, m, s, "combustion"))
+            return true;
+        uint32 const id = SpellId(ai, bot, m, NextMageFiller(ai, m, s), false);
+        SpellEntry const* next = id ? sServerFacade.LookupSpellInfo(id) : nullptr;
+        return !next || int(bot->GetPower(POWER_MANA)) < FillManaCost(bot, next);
     }
 
     // 该开哪一轮爆发（0 = 不开）。位掩码：1 起手轮 / 2 结尾轮 / 4 斩杀轮。
@@ -10835,10 +10821,10 @@ namespace ai
         if (FireWantScorch(ai, m, s, stacks, scorchFull)
             && TryCast(ai, m, s, "scorch", nullptr))
         {
+            m->fireScorchResent = m->fireScorchForce;
             m->fireScorchForce = false;      // 抵抗重补只补一次
             m->fireScorchPending = true;     // 下一 tick 核对（涨层 / 续时长）
             m->fireScorchBefore = stacks;
-            m->fireScorchResent = false;
             m->fireFbSinceScorch = 0;
             ++m->fireScorchTries;
             return TickResult::Acted;
@@ -10939,17 +10925,7 @@ namespace ai
         switch (st)
         {
             case State::Recover:
-                // [2026-11-01 站长口径] 恢复顺序：**宝石 → 大蓝 → 唤醒**。
-                //   唤醒是 8 秒引导 ⇒ 只在宝石/药水都不行时才用；它**不改变循环**
-                //   （与奥法不同：奥法的唤醒是 3+3 的排程起点，火法的唤醒只是回蓝）。
-                if (UseManaGem(ai, m, s))
-                    result = TickResult::Acted;
-                else if (UseManaPotion(m, s))
-                    result = TickResult::Acted;
-                else if (TryCastSelf(ai, m, s, "evocation"))
-                    result = TickResult::Acted;
-                else
-                    result = TickResult::Decline;      // 喝水/魔杖交回引擎
+                result = FsmResult(TryCast(ai, m, s, NextMageFiller(ai, m, s), s.target));
                 break;
 
             case State::Approach:
@@ -11730,7 +11706,7 @@ namespace ai
         (void)ai;
         if (!bot || !bot->IsInWorld())
             return false;
-        float const low = float(TP(m, "mana_tide_mana", 40.0));
+        // Four 6% pulses, only the totem owner's subgroup benefits.
         int const need = std::max(1, int(TP(m, "mana_tide_count", 2.0)));
         int lowCount = 0;
         auto check = [&](Player* p)
@@ -11739,7 +11715,7 @@ namespace ai
                 return;
             if (!p->GetMaxPower(POWER_MANA))
                 return;
-            if (p->GetPowerPercent(POWER_MANA) < low)
+            if (p->GetSubGroup() == bot->GetSubGroup() && ManaDeficit(p) * 100u >= p->GetMaxPower(POWER_MANA) * 24u)
                 ++lowCount;
         };
         check(bot);
@@ -12559,6 +12535,9 @@ namespace ai
         // ------------------------------------------------------------------
         // ② 状态转移（阈值全部走 TP()）
         // ------------------------------------------------------------------
+        // Upkeep owns the preferred shield. Only use the lightning fallback when Water Shield is unknown.
+        char const* shield = elemental ? ai::PreferredShamanShield(ai) : nullptr;
+        bool const lightning = shield && std::strcmp(shield, "lightning shield") == 0;
         State st = State::Maintain;
         if (elemental)
         {
@@ -12569,7 +12548,7 @@ namespace ai
                 st = State::Approach;
             else if (s.power < float(TP(m, "recover_power", 10.0)))
                 st = State::Recover;
-            else if (m->shLightningShield == 0)
+            else if (lightning && m->shLightningShield == 0)
                 st = State::Prep;
             else if (c.inAoe)
                 st = State::Aoe;
@@ -12596,7 +12575,7 @@ namespace ai
 
         LogTransition(ai, m, s, st);
 
-        if (lsOwn && m->shLightningShield <= 0 && st != State::Recover)
+        if (lsOwn && lightning && m->shLightningShield <= 0 && st != State::Recover)
         {
             if (TryCastSelf(ai, m, s, "lightning shield"))
             {
@@ -12680,13 +12659,13 @@ namespace ai
         if (enhance && st == State::Approach && CloseToMelee(ai, m, s))
             result = TickResult::Acted;
 
-        if (result == TickResult::Decline && enhance
-            && (st == State::Maintain || st == State::Aoe || st == State::Burst))
+        if (result == TickResult::Decline && enhance && st != State::Approach)
         {
-            // ① 空蓝 ⇒ 萨满之怒（这是**回蓝手段**，不是"减伤窗口"；不吃 GCD）
-            if (s.power < float(TP(m, "rage_power", 20.0)) && TryCastSelf(ai, m, s, "shamanistic rage"))
+            // Estimate ten successful procs at 30% of attack power. Recovery must be reachable here.
+            uint32 const rageGain = uint32(std::max(1.0f, 3.0f * bot->GetTotalAttackPowerValue(BASE_ATTACK)));
+            if ((ManaDeficit(bot) >= std::min(rageGain, bot->GetMaxPower(POWER_MANA)) || st == State::Recover)
+                && TryCastSelf(ai, m, s, "shamanistic rage"))
                 result = TickResult::Acted;
-            // ② 风暴打击卡 CD
             else if (CastFirst(ai, m, s, { "stormstrike" }))
                 result = TickResult::Acted;
             else
@@ -13066,7 +13045,8 @@ namespace ai
 
     bool TryPriestShadowfiend(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
-        if (s.power > 40.0f || s.casting || !s.bot->IsInCombat() || ai->SkillIssuedThisTick())
+        if (ManaDeficit(s.bot) < uint32(TP(m, "shadowfiend_deficit", 3000.0))
+            || s.casting || !s.bot->IsInCombat() || ai->SkillIssuedThisTick())
             return false;
 
         uint32 const id = SpellId(ai, s.bot, m, "shadowfiend", false);
@@ -13550,15 +13530,18 @@ namespace ai
         }
     }
 
+    static bool InnervateFits(Player* recipient)
+    {
+        // Twenty seconds at five times spirit regen. Keep a margin for low-mana casters.
+        float const spirit = std::sqrt(std::max(0.0f, recipient->GetStat(STAT_INTELLECT))) * recipient->OCTRegenMPPerSpirit();
+        return spirit > 0.0f && recipient->GetMaxPower(POWER_MANA)
+            && ManaDeficit(recipient) >= std::min(0.9f * recipient->GetMaxPower(POWER_MANA), spirit * 100.0f);
+    }
+
     // [2026-11-01 站长口径] B. 猫德**主动回蓝**（两条都做，顺序：药水 → 激活 → 等自然回能）。
     //   为什么需要：原实现只有"付不起变身费就等自然回能"——长局（150 秒）里蓝被变身抽干之后
     //   只能干等，撕碎/变身都停。这里在进入能量轮之前先试两个主动手段：
-    //     · 法力药水：`mana < mana_potion_pct`(默认 40%) 且药水 CD 可用 ⇒ 喝
-    //       （复用 `UseManaPotion()` 的扫包/施放逻辑，只把判据换成这个新键的百分比）；
-    //     · 激活给自己：`mana < innervate_pct`(默认 30%) 且学会了 `innervate` ⇒ `TryCastSelf()`
-    //       （⚠ 站长确认猫德有激活：不要因为"那是恢复系天赋"跳过，按 `SpellId()` 能否解析为准；
-    //        解析不到就静默跳过；已经在激活 buff 里就不重复放，否则每 tick 空吃 GCD）。
-    //   两个都做不了 ⇒ 返回 false，落回原来的"等自然回能"行为（一点没变）。
+    //   猫德和鸟德按法力缺口使用药水和激活，读条中不插入。
     bool DrManaRecover(PlayerbotAI* ai, BotMem* m, Snapshot& s, bool& potion, bool& innerv)
     {
         potion = false;
@@ -13568,16 +13551,14 @@ namespace ai
         if (!maxMana)
             return false;
 
-        double const potionPct = TP(m, "mana_potion_pct", 40.0);
-        if (potionPct > 0.0 && s.power < float(potionPct) && UseManaPotion(m, s, potionPct))
+        if (UseManaPotion(m, s))
         {
             potion = true;
             ++m->drPotions;
             return true;
         }
 
-        double const innervPct = TP(m, "innervate_pct", 30.0);
-        if (innervPct > 0.0 && s.power < float(innervPct))
+        if (InnervateFits(bot))
         {
             uint32 const id = SpellId(ai, bot, m, "innervate", false);
             if (!id || !bot->HasSpell(id))
@@ -13956,6 +13937,10 @@ namespace ai
             }
             return TickResult::Acted;
         }
+
+        bool potion = false, innerv = false;
+        if (DrManaRecover(ai, m, s, potion, innerv))
+            return TickResult::Acted;
 
         // ---- Prep：枭兽形态（没这个天赋的 bot 就在法师形态打，循环照旧） ----
         if (SpellId(ai, bot, m, "moonkin form", false) && bot->GetShapeshiftForm() != FORM_MOONKIN)
@@ -16465,7 +16450,7 @@ namespace ai
 
     static HealTgt const* HealLowestCurrent(std::vector<HealTgt> const& list, float& currentPct);
 
-    // [2026-12-10 站长口径] 奶德回蓝：**先把激活给"没蓝的治疗"**（其他治疗蓝量 < 20%、同图 30 码、
+    // [2026-12-10 站长口径] 奶德回蓝：**先把激活给"没蓝的治疗"**（其他治疗法力缺口可容纳激活、同图 30 码、
     //   身上没有激活），都不缺蓝才按原逻辑给自己。每个 bot 2 秒最多扫一次组员（组员扫描不便宜）。
     static Player* InnervateOomHealer(PlayerbotAI* ai, Player* bot, BotMem* m)
     {
@@ -16484,7 +16469,7 @@ namespace ai
                 || !bot->IsInMap(member) || !bot->IsWithinDistInMap(member, 30.0f)
                 || !PlayerbotAI::IsHeal(member) || !member->GetMaxPower(POWER_MANA)) continue;
             float const mana = member->GetPowerPercent(POWER_MANA);
-            if (mana >= 20.0f || mana >= bestMana) continue;
+            if (mana >= bestMana || !InnervateFits(member)) continue;
             if (TargetAuraRemain(ai, bot, m, "innervate", member) > 0) continue;
             best = member;
             bestMana = mana;
@@ -16526,7 +16511,7 @@ namespace ai
                     return TickResult::Acted;
                 }
             }
-            else if (s.power < TP(m, "innervate_mana", 15.0)
+            else if (InnervateFits(bot)
                 && TargetAuraRemain(ai, bot, m, cfg->selfDraw, bot) <= 0)
             {
                 if (TryCastSelf(ai, m, s, cfg->selfDraw))
@@ -17254,7 +17239,7 @@ namespace ai
             // 没有病人：先补图腾/形态/自身 HoT，再补 buff；蓝紧就喝药，然后交回引擎（喝水/魔杖归它）
             if (cfg->totems && HealTickTotems(ai, m, s))
                 return TickResult::Acted;
-            if (cfg->selfDraw && s.power < TP(m, "innervate_mana", 15.0)
+            if (cfg->selfDraw && InnervateFits(s.bot)
                 && TargetAuraRemain(ai, s.bot, m, cfg->selfDraw, s.bot) <= 0)
             {
                 if (TryCastSelf(ai, m, s, cfg->selfDraw))
@@ -18549,7 +18534,7 @@ namespace ai
     // Wisdom judgement and white swings. Nightbane keeps Righteousness after
     // the judgement lands; Jan'alai retains its Wisdom seal recovery.
     static bool TickCollectorManaRecovery(PlayerbotAI* ai, BotMem* m, Player* bot,
-        Creature* boss, char const* intent, double manaGoal = -1.0, bool encounterFocus = false)
+        Creature* boss, char const* intent, bool encounterFocus = false)
     {
         m->holdThisTick = true;
         m->holdIntent = intent;
@@ -18561,7 +18546,7 @@ namespace ai
         BuildSnapshot(ai, m, s, boss);
         if (encounterFocus ? bot->GetVictim() != boss : !TankFocusTarget(ai, m, s, boss)) return true;
         if (s.casting || ai->SkillIssuedThisTick()) return true;
-        if (UseManaPotion(m, s, manaGoal)) return true;
+        if (UseManaPotion(m, s)) return true;
         bool const needsJudgement = !PalProtJudgementUp(boss, true);
         if (PalKeepBuff(ai, m, s, "seal of wisdom")) return true;
         if (needsJudgement && PalBuffUp(ai, bot, m, "seal of wisdom"))
@@ -18580,7 +18565,7 @@ namespace ai
     static bool TickNightbaneCollectorRecovery(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
         Creature* boss = nightbane::CollectorRecoveryBoss(bot);
-        return boss && TickCollectorManaRecovery(ai, m, bot, boss, "nightbane-collector-recovery", 70.0);
+        return boss && TickCollectorManaRecovery(ai, m, bot, boss, "nightbane-collector-recovery");
     }
 
 #ifdef MANGOSBOT_TWO
@@ -20894,7 +20879,7 @@ namespace ai
                         prepLog("totems", "aura");
                     }
                 }
-                if (char const* shield = ai::PreferredShamanShield(ai, m->spec == Spec::Elemental))
+                if (char const* shield = ai::PreferredShamanShield(ai))
                 {
                     if (prepBuff(shield))
                         return TickResult::Acted;
@@ -21082,17 +21067,20 @@ namespace ai
                 {
                     prepLog("pet", "aura");
                 }
-                bool const natureResistance = HunterProvidesHydrossNatureResistance(bot);
-                char const* const aspect = natureResistance ? "aspect of the wild" : (m->spec == Spec::Survival)
+                bool const viper = inCombat && HunterRecovering(m, bot->GetPowerPercent(POWER_MANA))
+                    && learned("aspect of the viper");
+                bool const natureResistance = !viper && HunterProvidesHydrossNatureResistance(bot);
+                bool const requiredAspect = viper || natureResistance;
+                char const* const aspect = viper ? "aspect of the viper" : natureResistance ? "aspect of the wild" : (m->spec == Spec::Survival)
                     ? "aspect of the monkey" : "aspect of the hawk";
-                char const* const aspectAlt = natureResistance ? aspect : (m->spec == Spec::Survival)
+                char const* const aspectAlt = requiredAspect ? aspect : (m->spec == Spec::Survival)
                     ? "aspect of the hawk" : "aspect of the monkey";
                 static char const* const kAspects[] = {
                     "aspect of the hawk", "aspect of the monkey", "aspect of the viper",
                     "aspect of the cheetah", "aspect of the wolf", "aspect of the pack", "aspect of the wild"
                 };
-                bool aspectUp = natureResistance && AuraStacks(ai, bot, m, aspect, bot) > 0;
-                if (!natureResistance)
+                bool aspectUp = requiredAspect && AuraStacks(ai, bot, m, aspect, bot) > 0;
+                if (!requiredAspect)
                     for (char const* n : kAspects)
                         if (AuraStacks(ai, bot, m, n, bot) > 0) { aspectUp = true; break; }
                 if (aspectUp)
@@ -21227,6 +21215,103 @@ namespace ai
             && (m->prepDrinking || refreshment::Drinking(bot));
         m->prepRecovering = mana < enterMana || m->prepDrinking;
         return m->prepRecovering;
+    }
+
+    bool HasPersonalBurstMana(Player* bot, SpellEntry const* burst)
+    {
+        if (bot->GetPowerType() != POWER_MANA || !bot->GetMaxPower(POWER_MANA))
+            return true;
+        BotMem* m = Mem(bot->GetGUIDLow());
+        PlayerbotAI* ai = bot->GetPlayerbotAI();
+        Snapshot s;
+        s.bot = bot;
+        auto entry = [&](char const* name) -> SpellEntry const*
+        {
+            uint32 const id = SpellId(ai, bot, m, name, false);
+            return id ? sServerFacade.LookupSpellInfo(id) : nullptr;
+        };
+        auto cost = [&](char const* name)
+        {
+            SpellEntry const* e = entry(name);
+            if (!e) return 0;
+            int const price = FillManaCost(bot, e);
+            // A single free cast cannot fund the whole window.
+            return price > 0 ? price : int(e->manaCost);
+        };
+        auto available = [&](char const* name)
+        {
+            SpellEntry const* e = entry(name);
+            return e && !bot->HasAura(e->Id) && Ready(bot, e->Id);
+        };
+        int const mana = int(bot->GetPower(POWER_MANA));
+        int const upfront = burst && burst->powerType == POWER_MANA ? FillManaCost(bot, burst) : 0;
+        int const windowMs = 15000;
+        int const gcd = std::max(1000, int(1500 * bot->GetFloatValue(UNIT_MOD_CAST_SPEED)));
+        auto casts = [&](char const* name, int fallback, bool haste = false)
+        {
+            int const cast = CastMsWithMod(ai, m, s, name, fallback);
+            int const period = std::max(1000, std::max(cast, gcd) * 100 / (haste ? 120 : 100));
+            return (windowMs + period - 1) / period;
+        };
+        int need = 0;
+        switch (m->spec)
+        {
+            case Spec::Arcane:
+            {
+                SpellEntry const* ab = entry("arcane blast");
+                if (!ab) return false;
+                // Spell 36032 adds 75% of base cost per stack. FillManaCost already includes live stacks.
+                int const stacks = std::min(3, int(bot->GetAuraCount(kArcaneBlastDebuff)));
+                int const base = int(ab->manaCost);
+                bool const power = available("arcane power");
+                int const current = std::max(FillManaCost(bot, ab), base * (100 + stacks * 75) / 100);
+                int const speed = available("icy veins") ? 120 : 100;
+                int const fullCast = std::max(1000, gcd * 100 / speed);
+                for (int elapsed = 0, n = stacks; elapsed < windowMs; n = std::min(3, n + 1))
+                {
+                    need += current + base * ((n - stacks) * 75 + (power ? 30 : 0)) / 100;
+                    int const cast = (2500 - n * 334) * gcd / 1500;
+                    elapsed += std::max(fullCast, cast * 100 / speed);
+                }
+                break;
+            }
+            case Spec::Fire:
+            case Spec::Frost:
+            {
+                bool const fire = m->spec == Spec::Fire;
+                char const* name = fire ? "fireball" : "frostbolt";
+                need = casts(name, fire ? 3000 : 2500, available("icy veins")) * cost(name);
+                break;
+            }
+            case Spec::BeastMastery:
+            case Spec::Marksmanship:
+            case Spec::Survival:
+            {
+                if (HunterRecovering(m, bot->GetPowerPercent(POWER_MANA))) return false;
+                int const period = std::max(1500, int(bot->GetAttackTime(RANGED_ATTACK)
+                    * HunterRangedSpeedMod(bot) / (available("rapid fire") ? 1.4f : 1.0f)));
+                int const shots = (windowMs + period - 1) / period;
+                int const multi = cost("multi-shot");
+                int const multis = multi ? std::min(2, shots) : 0;
+                need = (shots - multis) * cost("steady shot") + multis * multi;
+                break;
+            }
+            case Spec::Destruction:
+            case Spec::Affliction:
+            case Spec::Demonology:
+            {
+                char const* name = WarlockDestructionUsesFire(ai, m, s) ? "incinerate" : "shadow bolt";
+                need = casts(name, 2500) * cost(name);
+                break;
+            }
+            case Spec::Balance: need = casts("starfire", 3000) * cost("starfire"); break;
+            case Spec::Elemental: need = casts("lightning bolt", 2000) * cost("lightning bolt"); break;
+            case Spec::Shadow: need = 2 * cost("mind blast") + 4 * cost("mind flay"); break;
+            case Spec::Enhancement: need = 2 * cost("stormstrike"); break;
+            case Spec::Retribution: need = 3 * cost("crusader strike") + 2 * cost("judgement"); break;
+            default: return true;
+        }
+        return mana >= upfront + need;
     }
 
     bool NeedsManaRecovery(PlayerbotAI* ai)
@@ -22821,7 +22906,7 @@ namespace ai
             Player* recipient=nullptr;
             for (GroupReference* ref=bot->GetGroup()->GetFirstMember();ref;ref=ref->next())
                 if (Player* p=ref->getSource();p && p->IsAlive() && p->IsInMap(bot) && PlayerbotAI::IsHeal(p)
-                    && p->GetPowerPercent(POWER_MANA)<25.0f
+                    && InnervateFits(p)
                     && (!recipient || p->GetPowerPercent(POWER_MANA)<recipient->GetPowerPercent(POWER_MANA))) recipient=p;
             uint32 const innervate=SpellId(ai,bot,m,"innervate",false);
             if (recipient && innervate && Ready(bot,innervate) && !recipient->HasAura(innervate)
@@ -23440,7 +23525,7 @@ namespace ai
         BuildSnapshot(ai, m, s);
         m->wlManaGap = float(bot->GetMaxPower(POWER_MANA)) - float(bot->GetPower(POWER_MANA));
         if (bot->GetHealthPercent() > float(TP(m, "lifetap_hp", 55.0))
-            && m->wlManaGap > float(TP(m, "lifetap_deficit", 2000.0)))
+            && m->wlManaGap >= float(TP(m, "lifetap_deficit", 2000.0)))
             (void)TryCastSelf(ai, m, s, "life tap");
         return true;
     }
@@ -24039,7 +24124,8 @@ namespace ai
         if (encounterFocus || SkipEngine(bot->GetGUIDLow()))
             return admitted(bot->GetVictim()) ? bot->GetVictim() : nullptr;
         std::vector<Unit*> candidates;
-        CountHostilesNear(ai, bot, 60.0f, &candidates, false, true);
+        constexpr float scanRange = 60.0f;
+        CountHostilesNear(ai, bot, scanRange, &candidates, false, true);
         FindDpsThreatTargetStrategy strategy(ai);
         for (Unit* target : candidates)
         {
@@ -24048,6 +24134,14 @@ namespace ai
                 && !PossibleAttackTargetsValue::AllowsIdleTarget(target, bot)
                 && !PossibleAttackTargetsValue::IsOrderedFocus(target, bot)) continue;
             strategy.CheckAttacker(target, &target->getThreatManager());
+        }
+        // Reacquire only an existing party fight beyond the local scan, never a new pull.
+        if (!strategy.GetResult() && !bot->GetVictim() && IsMeleeSpec(m->spec))
+        {
+            Unit* current = ai->GetUnit(ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get());
+            if (current && current->IsInMap(bot) && current->IsInCombat() && bot->GetDistance(current) > scanRange
+                && partypos::EngagedByParty(bot, current) && admitted(current) && !SkipImmuneDamageTarget(bot, m, current))
+                strategy.CheckAttacker(current, &current->getThreatManager());
         }
         return strategy.GetResult();
     }
@@ -26702,7 +26796,7 @@ namespace ai
             // owns the quiet collector tick before upkeep or the tank rotation.
             if (!mechanic.ownsPosition || mechanic.allowsSupport)
                 if (Creature* boss = hydross::CollectorRecoveryBoss(bot))
-                    return TickCollectorManaRecovery(ai, m, bot, boss, "hydross-collector-recovery", 70.0, true);
+                    return TickCollectorManaRecovery(ai, m, bot, boss, "hydross-collector-recovery", true);
             if ((!mechanic.ownsPosition || mechanic.allowsSupport)
                 && (TickJanalaiCollectorRecovery(ai, m, bot)
                     || TickNightbaneCollectorRecovery(ai, m, bot))) return true;
@@ -27220,6 +27314,24 @@ namespace ai
             cooldownSnapshot.bot = bot;
             cooldownSnapshot.target = bot->GetVictim();
             cooldownSnapshot.selfHp = bot->GetHealthPercent();
+            cooldownSnapshot.power = bot->GetPowerPercent();
+            if (bot->IsInCombat() && bot->GetPowerType() == POWER_MANA && bot->GetMaxPower(POWER_MANA)
+                && !ai->SkillIssuedThisTick()
+                && !bot->IsNonMeleeSpellCasted(false, false, true))
+            {
+                uint32 const gap = ManaDeficit(bot);
+                bool const mage = bot->getClass() == CLASS_MAGE;
+                if (mage)
+                {
+                    // Item spell 27103 restores 2340-2460. Lower ranks use their own upper bound.
+                    uint32 const level = bot->GetLevel();
+                    uint32 const gem = level >= 68 ? 2460 : level >= 58 ? 1127 : level >= 48 ? 871 : level >= 38 ? 615 : 410;
+                    if (level >= 28 && gap >= gem && UseManaGem(ai, m, cooldownSnapshot)) return true;
+                }
+                if (UseManaPotion(m, cooldownSnapshot)) return true;
+                if (mage && ShouldEvocate(ai, m, cooldownSnapshot)
+                    && TryCastSelf(ai, m, cooldownSnapshot, "evocation")) return true;
+            }
             cooldownSnapshot.targetHp = cooldownSnapshot.target ? cooldownSnapshot.target->GetHealthPercent() : 0.0f;
             if (TickPlannedBurst(ai, m, cooldownSnapshot)) return true;
 

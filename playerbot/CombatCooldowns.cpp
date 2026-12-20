@@ -1,5 +1,6 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/CombatCooldowns.h"
+#include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/CombatCooldownPolicy.h"
 #include "playerbot/BossBurstControl.h"
 #include "playerbot/BossHealingThreat.h"
@@ -377,7 +378,7 @@ bool AllowCast(Player* bot, SpellEntry const* spell, bool item, Unit* target)
     if (f.controlled && (!enemy || AttackAction::WaitingForTankThreat(ai,bot,enemy))) return false;
     policy::Burst burst=BurstOf(bot,spell,skill);
     burst.window=hydross::DamageWindowSeconds(bot,enemy);
-    return policy::BurstAllowed(f,burst);
+    return policy::BurstAllowed(f,burst) && (skill.group || dpsfsm::HasPersonalBurstMana(bot, item ? nullptr : spell));
 }
 
 bool HasBurstCandidate(PlayerbotAI* ai, Unit* target)
@@ -400,7 +401,8 @@ bool HasBurstCandidate(PlayerbotAI* ai, Unit* target)
     for (char const* name:names)
     {
         SpellEntry const* spell=Entry(ai,name);
-        if (Available(bot,spell) && !bot->HasAura(spell->Id) && AllowCast(bot,spell,false,target)) return true;
+        if (Available(bot,spell) && !bot->HasAura(spell->Id)
+            && bossburst::LongBurstAllowed(bot,spell,false) && AllowCast(bot,spell,false,target)) return true;
     }
     auto const trinkets=ai->GetAiObjectContext()->GetValue<std::list<Item*>>("trinkets on use")->Get();
     for(Item* item:trinkets)

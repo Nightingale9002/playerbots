@@ -1558,10 +1558,10 @@ namespace simscenario
                 if (pin)
                 {
                     bot = FindPlayerAny(pin);
-                    if (bot && (!bot->IsInWorld() || !bot->IsAlive() || used.count(bot->GetGUIDLow())))
+                    if (bot && (bot->getClass() != arm.spec->cls || !bot->GetPlayerbotAI() || !bot->IsInWorld() || !bot->IsAlive() || used.count(bot->GetGUIDLow())))
                         bot = nullptr;
                 }
-                if (!bot)
+                if (!bot && !pin)
                     bot = FindOnlineBotOfClass(arm.spec->cls, used);
                 uint32 loginGuid = 0;
                 if (!bot)
@@ -1569,7 +1569,7 @@ namespace simscenario
                     std::vector<Candidate> pool = LoadCandidates(60, {});
                     for (auto const& c : pool)
                     {
-                        if (c.cls != arm.spec->cls || used.count(c.guid))
+                        if ((pin && c.guid != pin) || c.cls != arm.spec->cls || used.count(c.guid))
                             continue;
                         loginGuid = c.guid;
                         break;
@@ -3099,6 +3099,8 @@ namespace simscenario
                                         d0->GetCombatManager().StopEvade();
                                     }
                                     bot->CombatStopWithPets(true);
+                                    // Idle ignore-threat targets need an explicit pull. Engage only this run's dummy.
+                                    d0->EngageInCombatWith(bot);
                                     bot->Attack(d0, d.meleeSpec);
                                     sLog.outError("[DUMMY] id=%u 召唤完成后强制接战：victim=%s",
                                         d.id, bot->GetVictim() ? bot->GetVictim()->GetName() : "-");
@@ -3150,9 +3152,14 @@ namespace simscenario
                 //   放在"每 1 秒拽回"之前、**每 tick** 做：只读一次 GetVictim + set 查表，零额外开销；
                 //   非场景 bot 里它第一行就返回 false（副本/线上一个字节不变）。
                 if (d.gearReady && !d.dummies.empty())
+                {
+                    if (!bot->GetVictim() && bot->GetMap())
+                        if (Creature* dummy = bot->GetMap()->GetCreature(d.dummies.front()))
+                            if (dummy->IsAlive() && !dummy->IsInCombat())
+                                dummy->EngageInCombatWith(bot);
                     dpsfsm::EnforceScenarioVictim(bot->GetPlayerbotAI());
+                }
 
-                // 每 2 秒把人拽回来 + 重新咬住假人（假人不还手，bot 自己容易脱战）
                 if (now - d.lastAttackMs > 1000)
                 {
                     d.lastAttackMs = now;
@@ -3198,7 +3205,7 @@ namespace simscenario
                         d.probed3s = true;
                         if (bot->botDamageDealt == d.dmg0)
                             sLog.outError("[ENGAGE-3S] id=%u spec=%s victim=%s dummies=%u "
-                                "casting=%d gcd_ready=%d inrange=%d moving=%d stunned=%d dead=%d",
+                                "casting=%d gcd_ready=%d inrange=%d moving=%d stunned=%d alive=%d",
                                 d.id, d.spec.c_str(),
                                 bot->GetVictim() ? bot->GetVictim()->GetName() : "-",
                                 uint32(d.dummies.size()),

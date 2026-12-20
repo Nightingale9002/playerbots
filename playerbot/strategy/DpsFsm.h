@@ -501,6 +501,7 @@ namespace ai
     bool HasPendingEmergencyHeal(PlayerbotAI* ai);
     bool IsNonCombatRecovery(PlayerbotAI* ai);
     bool RaidReadyResources(PlayerbotAI* ai);
+    bool HasPersonalBurstMana(Player* bot, SpellEntry const* burst);
     bool NeedsManaRecovery(PlayerbotAI* ai);
     bool NeedsNonCombatRecovery(PlayerbotAI* ai);
     bool TickNonCombatRecovery(PlayerbotAI* ai);

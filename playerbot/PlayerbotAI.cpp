@@ -1415,9 +1415,8 @@ void PlayerbotAI::UpdateFaceTarget(uint32 elapsed, bool minimal)
                     anchor = nullptr;
                 if(anchor)
                 {
-                    bool const facing = victimUsable || anchor != target
-                        ? sServerFacade.IsInFront(bot, anchor, sPlayerbotAIConfig.sightDistance, CAST_ANGLE_IN_FRONT)
-                        : AI_VALUE2(bool, "facing", "current target");
+                    // A distant target can already be in front. Range must not force another facing packet.
+                    bool const facing = bot->HasInArc(anchor, CAST_ANGLE_IN_FRONT);
                     if (!facing && !dpsfsm::KeepTankFacing(bot, anchor))
                     {
                         if (!sServerFacade.UnitIsDead(bot) &&
