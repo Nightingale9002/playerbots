@@ -1,6 +1,6 @@
 # PlayerBots 角色库 SQL 索引
 
-海度丝换相召唤怪：[20261220_hydross_spawn_target_rules.sql](manual/20261220_hydross_spawn_target_rules.sql)。本地角色库手动补丁，需已有目标规则表及 `ignore_mode`。2026-12-20 取消原 `prio 5`，仅将已有 22035、22036 的优先级置零，保留忽略位、来源和原因，不补行。复跑零变更。
+海度丝换相召唤怪：[20261220_hydross_spawn_target_rules.sql](manual/20261220_hydross_spawn_target_rules.sql)。本地角色库手动补丁，需已有目标规则表及 `ignore_mode`。2026-12-20 恢复已有 22035、22036 的 `prio 5`，替代同日置零方案，仇恨放行后优先清怪，保留忽略位、来源和原因，不补行。复跑零变更。
 
 115 档狂暴战与物理输出宝石：[20261219_fury_physical_gems.sql](20261219_fury_physical_gems.sql)。目标角色库，需已有固定装备与固定宝石表。115 档狂暴战改用愚者之灾主手、怨恨副手、罗密欧的毒药瓶，并复算四档物理输出宝石。逐组匹配完整旧装备和旧宝石后写入；手调配装和宝石保留，复跑零变更。愚者之灾的插槽计划随武器移动到主手。角色脱战后按既有换装流程读取。
 

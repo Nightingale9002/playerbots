@@ -1,5 +1,5 @@
--- Local characters database. Supersedes the former priority-5 rule.
+-- Local characters database. Focus Hydross spawns once tank threat permits.
 -- Keep existing ignore flags, provenance and unrelated targets unchanged.
 UPDATE ai_playerbot_priority_target
-SET priority = 0
-WHERE entry IN (22035, 22036) AND priority <> 0;
+SET priority = 5
+WHERE entry IN (22035, 22036) AND priority <> 5;
