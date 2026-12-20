@@ -2863,6 +2863,13 @@ namespace
             && !enemy->GetCombatManager().IsInEvadeMode();
     }
 
+    static bool MeleeOveraggro(Player* bot, Unit* enemy)
+    {
+        return enemy && enemy->GetTypeId() == TYPEID_UNIT && enemy->IsAlive()
+            && enemy->IsInMap(bot) && partycontrol::executiondetail::NeedsRescue(bot, enemy)
+            && enemy->CanReachWithMeleeAttack(enemy->GetVictim());
+    }
+
     static bool EmergencyControlAffects(Player* bot, Unit* enemy, SpellEntry const* spell, AuraType aura)
     {
         if (!ai::spelladmission::CanAffect(bot, spell, enemy)) return false;
@@ -16133,6 +16140,7 @@ namespace ai
                 continue;
             if (bot->GetDistance(member) > 30.0f)
                 continue;
+            if (paladinaura::HasBlessingOfProtection(member)) continue;
             char const* want = PalBlessingFor(ai, bot, m, member);
             if (!want)
                 continue;
@@ -16149,7 +16157,7 @@ namespace ai
                     || other->getClass() != member->getClass())
                     continue;
                 char const* otherBlessing = PalBlessingFor(ai, bot, m, other);
-                if (!otherBlessing || strcmp(want, otherBlessing) != 0)
+                if (paladinaura::HasBlessingOfProtection(other) || !otherBlessing || strcmp(want, otherBlessing) != 0)
                 {
                     classAgrees = false;
                     break;
@@ -22503,7 +22511,7 @@ namespace ai
             bool const partyVictim = EmergencyPartyMember(bot, enemy->GetVictim());
             bool const partyDanger = partyVictim && EmergencyMeleePursuit(bot, enemy)
                 && enemy->GetVictim()->GetHealthPercent() < sPlayerbotAIConfig.lowHealth;
-            if (stun && partyDanger
+            if (stun && partyVictim && MeleeOveraggro(bot, enemy)
                 && (!stunTarget || enemy->GetVictim()->GetHealthPercent() < stunTarget->GetVictim()->GetHealthPercent())
                 && !enemy->HasBreakableByDamageCrowdControlAura() && !enemy->HasAuraType(SPELL_AURA_MOD_STUN)
                 && EmergencyControlAffects(bot, enemy, sServerFacade.LookupSpellInfo(stun), SPELL_AURA_MOD_STUN)
@@ -24644,6 +24652,40 @@ namespace ai
         return false;
     }
 
+    static bool TryMeleeRescue(PlayerbotAI* ai, BotMem* m, Snapshot& support)
+    {
+        Player* bot = support.bot;
+        if (!bot->GetGroup() || support.casting || bot->HasGCD(nullptr)) return false;
+        bool const paladin = bot->getClass() == CLASS_PALADIN;
+        bool const bear = bot->getClass() == CLASS_DRUID && TankIsBearForm(bot);
+        bool const priest = bot->getClass() == CLASS_PRIEST && m->spec == Spec::Discipline;
+        if (!paladin && !bear && !priest) return false;
+
+        char const* stun = bear ? "bash" : "hammer of justice";
+        uint32 const id = priest ? 0 : SpellId(ai, bot, m, stun, false);
+        SpellEntry const* control = Ready(bot, id) ? sServerFacade.LookupSpellInfo(id) : nullptr;
+        char const* save = priest ? "pain suppression" : "blessing of protection";
+        bool const canSave = !bear && Ready(bot, SpellId(ai, bot, m, save, false));
+        if (!control && !canSave) return false;
+
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (!member || !member->IsInMap(bot) || member->getAttackers().empty()
+                || paladinaura::HasBlessingOfProtection(member)) continue;
+            for (Unit* enemy : member->getAttackers())
+            {
+                if (enemy->GetVictim() != member || !MeleeOveraggro(bot, enemy)) continue;
+                if (control && !enemy->HasAuraType(SPELL_AURA_MOD_STUN)
+                    && EmergencyControlAffects(bot, enemy, control, SPELL_AURA_MOD_STUN)
+                    && EmergencyCast(ai, m, support, stun, enemy, true)) return true;
+                if (canSave && !member->HasAura(33206) && (!paladin || !paladinaura::HasForbearance(member))
+                    && EmergencyCast(ai, m, support, save, member, true)) return true;
+            }
+        }
+        return false;
+    }
+
     static bool TickSurvivalInstants(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
         if (!bot->IsInCombat() || ai->SkillIssuedThisTick()) return false;
@@ -24664,13 +24706,11 @@ namespace ai
         if (bot->getClass() == CLASS_PALADIN && m->spec == Spec::Protection)
         {
             if (PalConsecrate(ai, m, support)) return true;
-            bool protect = false;
             if (!support.casting && !bot->HasGCD(nullptr))
-                if (Player* member = hydross::SpawnRescueTarget(bot, protect))
-                    if (EmergencyCast(ai, m, support, "righteous defense", member, true)
-                        || (protect && EmergencyCast(ai, m, support, "blessing of protection", member, true)))
-                        return true;
+                if (Player* member = hydross::SpawnRescueTarget(bot))
+                    if (EmergencyCast(ai, m, support, "righteous defense", member, true)) return true;
         }
+        if (TryMeleeRescue(ai, m, support)) return true;
         uint32 const now = WorldTimer::getMSTime();
         // Existing tank mitigation also needs to run before cast-time sleeps.
         if (nalorakk::TryProtection(ai, m->nalorakkBop,

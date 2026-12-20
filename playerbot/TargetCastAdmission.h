@@ -246,7 +246,9 @@ namespace ai { namespace targetadmission {
     }
     inline bool IsEmergencyStun(SpellEntry const* spell)
     {
-        return spell && sSpellMgr.GetFirstSpellInChain(spell->Id) == 853; // Hammer of Justice
+        if (!spell) return false;
+        uint32 const first = sSpellMgr.GetFirstSpellInChain(spell->Id);
+        return first == 853 || first == 5211; // Hammer of Justice, Bash
     }
 
     inline bool AllowsEmergencyControl(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target)

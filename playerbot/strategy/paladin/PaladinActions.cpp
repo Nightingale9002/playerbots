@@ -1,6 +1,7 @@
 
 #include "playerbot/playerbot.h"
 #include "PaladinActions.h"
+#include "PaladinAuraPolicy.h"
 #include "playerbot/EncounterGroupRuntime.h"
 #include <array>
 
@@ -170,7 +171,8 @@ std::vector<PaladinBlessingCast> ai::PlanPaladinBlessings(PlayerbotAI* ai)
     for (unsigned i = 0; i < 3; ++i)
         for (Recipient const& entry : recipients)
         {
-            if (entry.plan.casters[i] != bot || entry.existing[i] == bot->GetObjectGuid())
+            if (entry.plan.casters[i] != bot || entry.existing[i] == bot->GetObjectGuid()
+                || paladinaura::HasBlessingOfProtection(entry.member))
                 continue;
             Blessing const blessing = entry.priorities[i];
             // Greater blessings can replace this caster's blessing on every
@@ -179,6 +181,7 @@ std::vector<PaladinBlessingCast> ai::PlanPaladinBlessings(PlayerbotAI* ai)
             {
                 if (other.member->getClass() != entry.member->getClass())
                     return true;
+                if (paladinaura::HasBlessingOfProtection(other.member)) return false;
                 for (unsigned j = 0; j < other.priorities.size(); ++j)
                     if (other.priorities[j] == blessing && other.plan.casters[j] == bot)
                         return true;

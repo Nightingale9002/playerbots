@@ -28,7 +28,7 @@ namespace ai::hydross
     bool AllowsTarget(Player* bot, Unit* target);
     bool CollectorWave(Player* bot);
     Player* FrostTotemAnchor(Player* shaman);
-    Player* SpawnRescueTarget(Player* collector, bool& allowProtection);
+    Player* SpawnRescueTarget(Player* collector);
     bool AllowsCollectorSplash(Player* bot, Unit* target, SpellEntry const* spell);
     bool AllowsSpell(Player* bot, Unit* caster, Unit* target, SpellEntry const* spell, uint8 mask);
     bool AllowsAttack(Player* bot, Unit* target);

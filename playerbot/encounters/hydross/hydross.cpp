@@ -38,7 +38,7 @@ namespace ai::hydross
         constexpr uint32 MarkIntervalMs = 15000;
         constexpr unsigned StopDotMark = 2;
         constexpr unsigned TransitionMark = 3;
-        constexpr float NominalRunSpeed = 7.0f;
+        constexpr uint32 DelayAfterThirdMarkMs = MarkIntervalMs - 5000;
 
         // Cleansing Field helper (21934). Keep tank seats clear of the field edge
         // by more than Hydross's observed melee follow distance.
@@ -231,26 +231,16 @@ namespace ai::hydross
             return nature ? IceSeat : NatureSeat;
         }
 
-        uint32 DelayAfterThirdMark(bool nature)
-        {
-            spread::Point const start = nature ? NatureSeat : IceSeat;
-            spread::Point const end = TransitionPullPoint(nature);
-            float const distance = std::hypot(end.x - start.x, end.y - start.y);
-            // Leave two seconds for the boss to follow the tank across the field boundary.
-            float const lead = std::clamp(distance / NominalRunSpeed + 2.0f, 5.0f, 10.0f);
-            return MarkIntervalMs - uint32(lead * 1000.0f);
-        }
-
-        bool PreparingTransition(Mark mark, bool nature)
+        bool PreparingTransition(Mark mark)
         {
             return mark.stage > TransitionMark
-                || (mark.stage == TransitionMark && mark.age >= DelayAfterThirdMark(nature));
+                || (mark.stage == TransitionMark && mark.age >= DelayAfterThirdMarkMs);
         }
 
         bool MovingToPickup(Mark mark, bool nature)
         {
             // The ice bear needs the full third mark to return from the nature adds.
-            return nature ? mark.stage >= TransitionMark : PreparingTransition(mark, nature);
+            return nature ? mark.stage >= TransitionMark : PreparingTransition(mark);
         }
 
         bool CanBuildRage(Player* bot, Creature* boss, Player* active, bool movingToPickup)
@@ -392,7 +382,7 @@ namespace ai::hydross
         Tanks const tanks = AssignTanks(bot);
         if (bot != tanks.adds) return nullptr;
         bool const nature = NatureForm(boss);
-        bool const preparing = PreparingTransition(CurrentMark(boss, bot->GetGroup(), nature), nature);
+        bool const preparing = PreparingTransition(CurrentMark(boss, bot->GetGroup(), nature));
         return CanRecoverMana(bot, boss, ActiveTank(tanks, boss), nature, preparing) ? boss : nullptr;
     }
 
@@ -429,7 +419,8 @@ namespace ai::hydross
             return true;
         Tanks const tanks = LockedTanks(tank);
         return (!tanks.ice || playerbot::HydrossResistanceGearReady(tanks.ice))
-            && (!tanks.nature || playerbot::HydrossResistanceGearReady(tanks.nature));
+            && (!tanks.nature || playerbot::HydrossResistanceGearReady(tanks.nature))
+            && (!tanks.adds || playerbot::HydrossResistanceGearReady(tanks.adds));
     }
 
     Player* ResistanceTank(Player* member, bool frost)
@@ -446,7 +437,7 @@ namespace ai::hydross
         Creature* boss = EncounterBoss(bot);
         if (!Engaged(boss)) return false;
         bool const nature = NatureForm(boss);
-        return PreparingTransition(CurrentMark(boss, bot->GetGroup(), nature), nature);
+        return PreparingTransition(CurrentMark(boss, bot->GetGroup(), nature));
     }
 
     bool WalkInOpening(Player* tank, Unit* target)
@@ -464,7 +455,7 @@ namespace ai::hydross
         if (mark.stage > TransitionMark) return 0.0;
         // Before the first mark, assume it could land immediately.
         unsigned const intervals = TransitionMark - std::max(1u, mark.stage);
-        uint32 const budget = intervals * MarkIntervalMs + DelayAfterThirdMark(nature);
+        uint32 const budget = intervals * MarkIntervalMs + DelayAfterThirdMarkMs;
         return mark.age < budget ? (budget - mark.age) / 1000.0 : 0.0;
     }
 
@@ -506,7 +497,7 @@ namespace ai::hydross
         Creature* boss = static_cast<Creature*>(target);
         bool const nature = NatureForm(boss);
         Group* group = bot->GetGroup();
-        bool preparing = group && PreparingTransition(CurrentMark(boss, group, nature), nature);
+        bool preparing = group && PreparingTransition(CurrentMark(boss, group, nature));
         if (preparing)
         {
             Tanks const tanks = AssignTanks(bot);
@@ -527,9 +518,8 @@ namespace ai::hydross
         return ice && ice->IsAlive() && ice->GetSubGroup() == shaman->GetSubGroup() ? ice : shaman;
     }
 
-    Player* SpawnRescueTarget(Player* collector, bool& allowProtection)
+    Player* SpawnRescueTarget(Player* collector)
     {
-        allowProtection = false;
         if (!CollectorWave(collector)) return nullptr;
         Creature* boss = EncounterBoss(collector);
         Player* active = ActiveTank(AssignTanks(collector), boss);
@@ -551,7 +541,6 @@ namespace ai::hydross
                 pressure = count;
             }
         }
-        allowProtection = best && best->GetHealthPercent() < 35.0f;
         return best;
     }
 
@@ -658,7 +647,7 @@ namespace ai::hydross
                 if (Player* owner = caster->GetSpellModOwner())
                     owner->ApplySpellMod(spell->Id, SPELLMOD_DURATION, duration, false);
             // Before the first mark, budget as if that mark were about to land.
-            uint32 const remaining = (TransitionMark - 1) * MarkIntervalMs + DelayAfterThirdMark(nature);
+            uint32 const remaining = (TransitionMark - 1) * MarkIntervalMs + DelayAfterThirdMarkMs;
             return duration > 0 && uint32(duration) + mark.age <= remaining;
         }
         return true;
@@ -675,7 +664,7 @@ namespace ai::hydross
                 bool const nature = NatureForm(boss);
                 if (bot == tanks.adds)
                     return CanRecoverMana(bot, boss, ActiveTank(tanks, boss), nature,
-                        PreparingTransition(CurrentMark(boss, bot->GetGroup(), nature), nature));
+                        PreparingTransition(CurrentMark(boss, bot->GetGroup(), nature)));
                 if (bot == (nature ? tanks.ice : tanks.nature) && bot != ActiveTank(tanks, boss))
                 {
                     Player* active = ActiveTank(tanks, boss);
@@ -705,7 +694,7 @@ namespace ai::hydross
         if (!bot->IsAlive()) return false;
         bool const nature = NatureForm(boss);
         Mark const mark = CurrentMark(boss, bot->GetGroup(), nature);
-        bool const preparing = PreparingTransition(mark, nature);
+        bool const preparing = PreparingTransition(mark);
         if (preparing)
         {
             // Cancel before the reset, including Prayer of Mending which credits
