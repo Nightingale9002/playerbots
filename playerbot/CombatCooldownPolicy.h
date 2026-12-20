@@ -121,87 +121,19 @@ namespace ai { namespace combatcooldowns { namespace policy {
         return p;
     }
 
-    // Exact integration of a constant-rate segment, including ordinary threat
-    // waiting at the ceiling. Other members continue doing damage while we wait.
-    struct Segment { double seconds = 0, health = 0, mine = 0, tank = 0, damage = 0; };
-    inline Segment Advance(Fight const& f, double seconds, double scale = 1.0, bool pause = false)
-    {
-        Segment out;
-        out.health = f.health; out.mine = f.mine; out.tank = f.tank;
-        double const d = pause ? f.residualDps : f.ownDps * scale;
-        double const q = pause ? f.residualTps : f.ownTps * scale;
-        double const residualD=std::min(d,f.residualDps);
-        double const residualQ=std::min(q,f.residualTps);
-        double const others = std::max(0.0, f.teamDps - f.ownDps);
-        auto part = [&](double t, double fraction)
-        {
-            double const dealt=residualD+(d-residualD)*fraction;
-            double const threat=residualQ+(q-residualQ)*fraction;
-            double const rate = others + dealt;
-            if (rate > 0) t = std::min(t, out.health / rate);
-            t = std::max(0.0, t);
-            out.health = std::max(0.0, out.health - rate * t);
-            out.damage += dealt * t;
-            out.mine += threat * t;
-            out.tank += f.tankTps * t;
-            out.seconds += t;
-        };
-        if (!f.controlled || pause || q <= 0) { part(seconds, 1); return out; }
-        double const tankRate = f.hold * f.tankTps;
-        double const margin = Ceiling(f, f.tank) - f.mine;
-        if (margin < 0 && tankRate > residualQ)
-        {
-            part(std::min(seconds, -margin / (tankRate-residualQ)), 0);
-            if (out.seconds >= seconds || out.health <= 0) return out;
-        }
-        else if (margin < 0) { part(seconds, 0); return out; }
-        double const room = std::max(0.0, Ceiling(f, out.tank) - out.mine);
-        double const full = q > tankRate ? room / (q - tankRate) : seconds;
-        part(std::min(seconds - out.seconds, full), 1);
-        if (out.health > 0 && out.seconds < seconds)
-            part(seconds - out.seconds, q>residualQ
-                ?std::max(0.0,std::min(1.0,(tankRate-residualQ)/(q-residualQ))):0.0);
-        return out;
-    }
-    inline Fight After(Fight f, Segment const& s)
-    { f.health=s.health; f.mine=s.mine; f.tank=s.tank; return f; }
-    inline double Finish(Fight const& f)
-    {
-        if (f.health <= 0) return 0;
-        // No arbitrary fight-length cutoff. Zero progress is explicitly infinite.
-        double const others = std::max(0.0, f.teamDps - f.ownDps);
-        double const residualD=std::min(f.ownDps,f.residualDps);
-        double const residualQ=std::min(f.ownTps,f.residualTps);
-        double const available=f.hold*f.tankTps-residualQ;
-        double const fraction = !f.controlled || f.ownTps<=0 ? 1.0
-            : (f.ownTps>residualQ?std::max(0.0,std::min(1.0,available/(f.ownTps-residualQ))):0.0);
-        double const floor = others + residualD+(f.ownDps-residualD)*fraction;
-        double const catchup=f.controlled && available>0
-            ? std::max(0.0,(f.mine-Ceiling(f, f.tank))/available) : 0;
-        double const horizon = catchup + (floor > 0 ? f.health / floor + f.action :
-            (f.teamDps > 0 ? f.health / f.teamDps + f.action : 0));
-        Segment const end = Advance(f, horizon);
-        return end.health <= .001 ? end.seconds : std::numeric_limits<double>::infinity();
-    }
     struct Relief
     {
         bool available = false;
-        double keep = 1.0, delay = 0, cost = 0;
+        double delay = 0, cost = 0;
     };
-    // Compare preserving a major against spending it just before the next ceiling.
-    // A large deficit alone is insufficient if the target dies during the action.
-    inline bool ReliefDue(Fight const& f, Relief const& r)
+    // Gruul: a high-output caster generates about 5% of max HP as threat.
+    // Two trips to the same line cost 2x the line for a wipe, 1.5x for a half drop.
+    inline bool ReliefDue(Fight const& f, double maxHealth, bool halfDrop)
     {
-        Forecast const p = Predict(f);
-        if (!f.valid || !f.controlled || !r.available || r.keep >= 1
-            || p.deficit <= 0 || p.remaining <= r.delay + r.cost) return false;
-        if (p.hit > r.delay + f.action) return false;
-        Segment const wait = Advance(f, r.delay + r.cost, 1.0, true);
-        Fight after = After(f, wait);
-        after.mine *= std::max(0.0, r.keep);
-        double const spent = wait.seconds + Finish(after);
-        return spent + .05 < Finish(f);
+        return f.controlled && f.tank > 0 && maxHealth > 0
+            && f.mine >= maxHealth / (halfDrop ? 30.0 : 40.0);
     }
+
     struct Burst
     {
         double gain = 0, duration = 0, cost = 0;
@@ -214,33 +146,16 @@ namespace ai { namespace combatcooldowns { namespace policy {
     inline bool BurstAllowed(Fight const& f, Burst const& b)
     {
         if (!f.valid || f.paused || b.gain <= 0 || b.duration <= 0 || f.teamDps <= 0) return false;
+        // Keep the opening buffer for stacked damage cooldowns separate from ordinary casts.
+        constexpr double burstThreatLead = 15000.0;
+        if (f.controlled && f.ownDps > 0 && Ceiling(f, f.tank) - f.mine < burstThreatLead) return false;
         double const horizon = std::max(15.0, b.duration);
         if (b.cost + horizon > b.window) return false;
         double const boostedDps = b.group ? f.teamDps : f.ownDps;
         if (boostedDps <= 0 || boostedDps * b.gain * b.duration <=
             std::max(0.0, f.ownDps - f.residualDps) * b.cost) return false;
-        Fight const active = After(f, Advance(f, b.cost, 1.0, true));
-        if (active.health < f.teamDps * horizon + boostedDps * b.gain * b.duration) return false;
-        if (!f.controlled) return true;
-        if (f.tank <= 0 || (f.ownDps > 0 && f.ownTps <= 0)) return false;
-        double const scale = 1.0 + b.gain;
-        double const first = std::max(f.nextThreat, f.ownTps * f.action) * scale;
-        double const margin = Ceiling(active, active.tank) - active.mine;
-        double const slope = f.hold * f.tankTps - f.ownTps;
-        double const end = margin + (slope - f.ownTps * b.gain) * b.duration;
-        return margin > first && end > 0 && end + slope * (horizon - b.duration) > 0;
-    }
-
-    inline bool ReliefBeforeBurst(Fight const& f, Burst b, Relief const& r)
-    {
-        if (!f.controlled || !r.available || r.keep >= 1 || f.mine <= 0 || BurstAllowed(f, b)) return false;
-        double const delay = r.delay + r.cost;
-        Fight after = After(f, Advance(f, delay, 1.0, true));
-        b.window -= delay;
-        // Waiting for the same time without using a cooldown may already suffice.
-        if (BurstAllowed(after, b)) return false;
-        after.mine *= std::max(0.0, r.keep);
-        return BurstAllowed(after, b);
+        double const duringCast = std::max(0.0, f.teamDps - f.ownDps) + f.residualDps;
+        return f.health >= duringCast * b.cost + f.teamDps * horizon + boostedDps * b.gain * b.duration;
     }
     // Immunity does not erase threat. Cancel only when a real next action fits.
     inline bool CanLeaveBlock(Fight const& f, double nextAction)

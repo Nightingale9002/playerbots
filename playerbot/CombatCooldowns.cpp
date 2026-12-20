@@ -2,6 +2,7 @@
 #include "playerbot/CombatCooldowns.h"
 #include "playerbot/CombatCooldownPolicy.h"
 #include "playerbot/BossBurstControl.h"
+#include "playerbot/BossHealingThreat.h"
 #include "playerbot/encounters/hydross/hydross.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "playerbot/strategy/values/ThreatValues.h"
@@ -26,7 +27,6 @@ namespace {
     {
         uint32 seen = 0;
         bool faded = false;
-        uint32 burstSpell = 0, burstAt = 0;
     };
     struct Runtime
     {
@@ -147,19 +147,10 @@ namespace {
         SpellEntry const* spell=Entry(ai,name);
         r.available=Available(bot,spell);
         r.cost=Cost(bot,spell);
-        r.keep=0;
         if (bot->getClass()==CLASS_WARLOCK)
         {
             std::lock_guard<std::mutex> guard(runtimeMutex);
             r.available=r.available && !runtime[bot->GetObjectGuid().GetRawValue()].shatterUsed;
-            // Soulshatter's native dummy triggers 32835 (SpellEffects.cpp).
-            // Read the actual reduction instead of treating it as a full wipe.
-            SpellEntry const* effect=sSpellTemplate.LookupEntry<SpellEntry>(32835);
-            r.keep=1.0;
-            if (effect)
-                for (int i=0;i<MAX_EFFECT_INDEX;++i)
-                    if (effect->Effect[i]==SPELL_EFFECT_THREAT_ALL)
-                        r.keep=std::max(0.0,std::min(1.0,1.0+effect->CalculateSimpleValue(SpellEffectIndex(i))/100.0));
         }
         if (bot->getClass()==CLASS_MAGE && spell)
         {
@@ -272,28 +263,13 @@ Action PlanRelief(PlayerbotAI* ai, Unit* target)
 {
     Player* bot=ai->GetBot();
     policy::Fight f=Inspect(ai,target);
-    NextAction(ai,target,f);
+    bool const high = target && target->GetTypeId()==TYPEID_UNIT
+        && policy::ReliefDue(f,target->GetMaxHealth(),bot->getClass()==CLASS_WARLOCK)
+        && bosshealing::IsBoss(static_cast<Creature*>(target));
+    bool const emergency = f.tank > 0 && Danger(bot,target);
+    if (!high && !emergency) return Action::None;
     policy::Relief const remedy=Remedy(ai);
-    bool due=(Danger(bot,target) && remedy.available && f.tank>0) || policy::ReliefDue(f,remedy);
-    if (!due && remedy.available && f.valid && f.controlled)
-    {
-        uint32 id=0;
-        {
-            std::lock_guard<std::mutex> guard(runtimeMutex);
-            uint32 const now=Now();
-            auto const& tracked=Track(runtime[bot->GetObjectGuid().GetRawValue()],target,now);
-            if (tracked.burstAt && WorldTimer::getMSTimeDiff(tracked.burstAt,now)<=f.action*1000)
-                id=tracked.burstSpell;
-        }
-        if (id)
-            if (SpellEntry const* spell=sSpellTemplate.LookupEntry<SpellEntry>(id);
-                spell && !bot->HasAura(id) && bot->IsSpellReady(id))
-            {
-                policy::Burst burst=BurstOf(bot,spell,policy::Classify(Name(spell)));
-                burst.window=hydross::DamageWindowSeconds(bot,target);
-                due=policy::ReliefBeforeBurst(f,burst,remedy);
-            }
-    }
+    bool const due=remedy.available;
     bool const meleeFade=bot->getClass()==CLASS_MAGE && target && target->GetVictim()==bot
         && target->CanReachWithMeleeAttack(bot) && remedy.delay>0;
     if (due && !meleeFade) return Action::Relief;
@@ -303,18 +279,14 @@ Action PlanRelief(PlayerbotAI* ai, Unit* target)
         char const* resetName=hunter?"readiness":"preparation";
         SpellEntry const* refreshed=Entry(ai,hunter?"feign death":"vanish");
         SpellEntry const* reset=Entry(ai,resetName);
-        policy::Relief second=remedy;
-        second.available=Available(bot,reset) && refreshed && ResetAffects(resetName,refreshed)
-            && Cooldown(bot,refreshed)>0;
-        second.keep=0;second.cost+=Cost(bot,reset);
-        if (second.available && ((Danger(bot,target) && f.tank>0) || policy::ReliefDue(f,second)))
+        if (Available(bot,reset) && refreshed && ResetAffects(resetName,refreshed)
+            && Cooldown(bot,refreshed)>0)
             return hunter?Action::Readiness:Action::Preparation;
     }
     // Waiting in an Ice Block only buys safety, never a permanent threat reset.
     // Ordinary safe waiting has the same threat benefit and preserves this card.
-    policy::Forecast const p=policy::Predict(f);
     if (bot->getClass()!=CLASS_MAGE || !f.controlled || f.tank<=0
-        || !target || target->GetVictim()!=bot || (!Danger(bot,target) && (!f.valid || p.deficit<=0)))
+        || !target || target->GetVictim()!=bot)
         return due ? Action::Relief : Action::None;
     SpellEntry const* block=Entry(ai,"ice block");
     if (Available(bot,block) && !bot->HasAura(41425) && !bot->HasAura(30843))
@@ -402,23 +374,10 @@ bool AllowCast(Player* bot, SpellEntry const* spell, bool item, Unit* target)
         if (engaged<2) return false;
     }
     policy::Fight f=Inspect(ai,enemy);
-    NextAction(ai,enemy,f);
     if (f.controlled && (!enemy || AttackAction::WaitingForTankThreat(ai,bot,enemy))) return false;
     policy::Burst burst=BurstOf(bot,spell,skill);
     burst.window=hydross::DamageWindowSeconds(bot,enemy);
-    if (policy::BurstAllowed(f,burst)) return true;
-    // Request relief only for a ready burst that can actually use the freed
-    // headroom. The next cast rechecks live threat after the native effect.
-    if (f.valid && f.controlled && bot->IsSpellReady(spell->Id) && !bot->HasAura(spell->Id)
-        && policy::ReliefBeforeBurst(f,burst,Remedy(ai)))
-    {
-        std::lock_guard<std::mutex> guard(runtimeMutex);
-        uint32 const now=Now();
-        auto& tracked=Track(runtime[bot->GetObjectGuid().GetRawValue()],enemy,now);
-        tracked.burstSpell=spell->Id;
-        tracked.burstAt=now;
-    }
-    return false;
+    return policy::BurstAllowed(f,burst);
 }
 
 bool HasBurstCandidate(PlayerbotAI* ai, Unit* target)
