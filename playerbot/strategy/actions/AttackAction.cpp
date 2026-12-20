@@ -655,8 +655,13 @@ namespace
             threat = ThreatCalcHelper::CalcThreat(bot, target, std::max(0.0f, extra), false,
                 GetSpellSchoolMask(spell), nullptr, false);
         }
+        bool const steadyShot = spell->Id == 34120 && spell->Effect[0] == SPELL_EFFECT_SCHOOL_DAMAGE
+            && spell->Effect[1] == SPELL_EFFECT_DUMMY && !spell->EffectTriggerSpell[1];
         for (uint32 e = 0; e < MAX_EFFECT_INDEX; ++e)
         {
+            // Steady Shot's second effect is metadata. EffectSchoolDMG applies
+            // the entire hit in effect 0, including the conditional daze bonus.
+            if (steadyShot && e == EFFECT_INDEX_1) continue;
             // Script effects may add damage outside SpellEntry.
             if (spell->Effect[e] == SPELL_EFFECT_DUMMY || spell->Effect[e] == SPELL_EFFECT_SCRIPT_EFFECT) return invalid;
             bool const periodic = spell->EffectApplyAuraName[e] == SPELL_AURA_PERIODIC_DAMAGE
@@ -693,6 +698,14 @@ namespace
                 if (weapon && !meleeOrRanged) return invalid;
                 int32 base = weapon ? MaxWeaponSpellDamage(bot, target, spell, attackType)
                     : bot->CalculateSpellEffectValue(target, spell, effect, nullptr, true, false);
+                if (steadyShot && e == EFFECT_INDEX_0)
+                {
+                    uint32 const speed = bot->GetAttackTime(RANGED_ATTACK);
+                    if (!speed) return invalid;
+                    // Bound the roll and allow for daze landing during the cast.
+                    int32 const weaponMax = int32(bot->GetBaseWeaponDamage(RANGED_ATTACK, MAXDAMAGE));
+                    base += base + int32(float(weaponMax) / speed * 2800.0f);
+                }
                 // EffectSchoolDMG applies Incinerate's Immolate bonus before spell power.
                 if (spell->Effect[e] == SPELL_EFFECT_SCHOOL_DAMAGE && spell->SpellIconID == 2128
                     && spell->IsFitToFamily(SPELLFAMILY_WARLOCK, uint64(0x00004000000000))
