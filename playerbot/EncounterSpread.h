@@ -286,13 +286,14 @@ namespace ai { namespace spread {
         {
             Player* p=ref->getSource();
             if(!p || !p->IsAlive() || !p->IsInWorld() || !p->IsInMap(bot))continue;
+            if(profile.local && !partypos::IsBotSlotMember(p))continue;
             all.push_back(p);
             uint32 const mask=1u<<partypos::RoleOf(p,boss);
             // [2026-11-20] slotFirst（少女/馆长这类固定座位）必须把"真人带的 bot"也算可移动。
             //   原条件排除 HasRealPlayerMaster() 的 bot；真人带队时整队都是这种 bot ⇒ 可移动列表为空，
             //   内环取不到近战 reach（melee_radius=0.00、inner=0/0），外环算出 8 个座位也无人可分
             //   （outer=0/8），最终退回通用 plan=spread（云端 2026-11-20 02:22 实测）。
-            //   固定座位的几何是"从战斗点量出来"的，与谁在指挥无关；真人本人不是 bot，仍走 fixed。
+            //   真人带队的 bot 仍参与分槽；local 布局只为 bot 计算容量和间距。
             bool const seatable=profile.layout.slotFirst || profile.layout.liveMelee;
             if((profile.moveMask&mask) && p->GetPlayerbotAI()
                 && (seatable || !p->GetPlayerbotAI()->HasRealPlayerMaster()))movable.push_back(p);

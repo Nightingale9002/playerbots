@@ -750,6 +750,11 @@ namespace partypos
     }
 
     // [跑位分带 2026-10-19 站长口径 v2]
+    inline bool IsBotSlotMember(Player* member)
+    {
+        return member->GetPlayerbotAI() && !member->isRealPlayer();
+    }
+
     //   中距离 = 只有暗牧 / 奥法（上限 20 码）
     //   远程   = 其余远程输出 + 治疗（上限 30 码）
     //   下限统一 12 码；有近战 AOE 的 BOSS 再抬高最近距离
@@ -3713,6 +3718,8 @@ namespace partypos
 
         // 硬约束⑤的数据：这只怪禁站哪些扇区（攻略里"正面锥形 / 甩尾"等）
         const uint8 avoidMask = AvoidMaskFor(danger->GetEntry());
+        encountertactics::Rule const tactics = encountertactics::For(map->GetId(), danger->GetEntry());
+        bool const botSlotsOnly = mode == MODE_ROLE_BANDS || mode == MODE_SPREAD || tactics.separation > 0.0f;
 
         // 2) 成员 / 坦克
         Player* tank = nullptr;
@@ -3722,12 +3729,13 @@ namespace partypos
             Player* member = ref->getSource();
             if (!member || !member->IsInWorld() || !member->IsAlive() || !member->IsInMap(leader))
                 continue;
-            members.push_back(member);
+            if (!botSlotsOnly || IsBotSlotMember(member))
+                members.push_back(member);
             // Keep the tank anchor while picking up adds or temporarily losing aggro.
             if (PlayerbotAI::IsTank(member) && (!tank || danger->GetVictim() == member))
                 tank = member;
         }
-        if (members.size() < 2)
+        if (members.empty() || (!botSlotsOnly && members.size() < 2))
             return false;
         if(Player* assigned=ai::encountergroup::PlannedOwner(leader,danger->GetEntry()))tank=assigned;
 
@@ -4392,7 +4400,6 @@ namespace partypos
             plan.slots = dispersed;
         }
 
-        encountertactics::Rule const tactics = encountertactics::For(map->GetId(), danger->GetEntry());
         if (!ApplyTacticalSpread(leader, danger, tank, members, plan, tactics, center, projectedTank ? &formation : nullptr))
         {
             std::scoped_lock lock(PlanMutex());
