@@ -4,6 +4,7 @@
 #include "playerbot/EncounterMovementLock.h"
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/EncounterPullCountdown.h"
+#include "playerbot/BossOpening.h"
 #include "playerbot/encounters/magtheridon/magtheridon.h"
 #include "playerbot/encounters/chess/chess.h"
 #include "playerbot/encounters/maulgar/maulgar.h"
@@ -219,9 +220,14 @@ PlayerbotAI::PlayerbotAI(Player* bot) :
         MotionMaster::BotMovementLockProvider() = &ai::encounterlock::Active;
         ai::botmove::ExtraRouteHazards() = &ai::maulgarmovement::Hazards;
         Movement::MoveSplineInit::BotGroundRoutePlannerProvider() = &ai::botmove::PlanGroundRoute;
-        Spell::BotCastGateProvider() = &ai::bossburst::AllowCast;
+        Spell::BotCastGateProvider() = [](Unit* caster, SpellEntry const* spell, Item* item, Unit* target, uint32 itemId) {
+            return ai::dpsfsm::AllowsPickupCast(caster, spell, target, false)
+                && ai::bossburst::AllowCast(caster, spell, item, target, itemId);
+        };
         Spell::BotTargetGateProvider() = [](Unit* caster, SpellEntry const* spell, Unit* target,
             uint8 mask, bool direct, Unit* primary) {
+            if (PlayerbotAI::IsHealSpell(spell) && !ai::dpsfsm::AllowsPickupCast(caster, spell, primary, true))
+                return false;
             if (caster && caster->GetMapId() == ai::magtheridon::MapId)
             {
                 Player* bot = ai::targetadmission::Controller(caster);
@@ -2936,6 +2942,7 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
         return;
     }
     BeginFrame(ai);
+    if (WaitForOpeningPickup(ai)) { ai->ResetAIInternalUpdateDelay(); return; }
     // Ready-check recovery runs before out-of-combat encounter staging can own the tick.
     if (ai->IsRaidReadyHolding() && TickNonCombatRecovery(ai))
     {

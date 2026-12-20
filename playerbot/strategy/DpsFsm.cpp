@@ -119,6 +119,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <atomic>
 #include <set>
 #include <sstream>
 #include <string>
@@ -312,6 +313,8 @@ namespace
         time_t lastTrinketTry = 0;
         time_t sealAt = 0;       // 上一次成功挂圣印的时间（圣印 30 秒，不用每 tick 重挂）
         std::map<uint32, time_t> failUntil;   // 技能 id → 这个时间点之前别再试（施法被拒的退避）
+        uint32 rejectedThreatSpell = 0; // First ready single-target spell refused this decision.
+        std::map<ObjectGuid, uint32> threatRechecks;
         std::map<ObjectGuid, uint32> immuneDamageTargets; // Target GUID and the damage spell it rejected.
         std::map<uint32, time_t> lastOk;       // 技能 id → 上次成功时间
         uint32 hbLast = 0;                     // 这只 bot 上次打心跳的时间
@@ -999,6 +1002,19 @@ namespace
             slot->guid = guid;
         }
         return slot.get();
+    }
+
+    // A priority target may reclaim focus as soon as its tank can cover the
+    // spell which caused the switch. No timeout and no cached threat values.
+    static bool StillOverThreat(Player* bot, BotMem* m, Unit* target)
+    {
+        if (m->threatRechecks.empty()) return false;
+        auto const it = m->threatRechecks.find(target->GetObjectGuid());
+        if (it == m->threatRechecks.end()) return false;
+        SpellEntry const* spell = sServerFacade.LookupSpellInfo(it->second);
+        if (spell && AttackAction::WaitingForCastThreat(bot, target, spell)) return true;
+        m->threatRechecks.erase(it);
+        return false;
     }
 
     static bool SkipImmuneDamageTarget(Player* bot, BotMem* m, Unit* target)
@@ -3156,8 +3172,15 @@ namespace
 
         if (id == 33206 && !ai::nalorakk::AllowsPainSuppression(s.bot, tgt)) return false;
         SpellEntry const* info = sServerFacade.LookupSpellInfo(id);
-        if (!info || s.bot->HasGCD(info) || !TankMovingSpellAllowed(s.bot, info)
-            || !ai::bossburst::AllowCast(s.bot, info, nullptr, tgt)) return false;
+        if (!info || s.bot->HasGCD(info) || !TankMovingSpellAllowed(s.bot, info)) return false;
+        bool threatRejected;
+        if (!ai::bossburst::CheckCast(s.bot, info, nullptr, tgt, 0, threatRejected))
+        {
+            if (threatRejected && s.damageSpellFailures && !s.aoeLayer && !m->rejectedThreatSpell
+                && tgt && tgt == s.damageSpellFailures->target && !AttackAction::IsDamageArea(info))
+                m->rejectedThreatSpell = id;
+            return false;
+        }
         if (!ai::targetadmission::Allows(s.bot, info, tgt, EFFECT_MASK_ALL, true)) return false;
         bool channelPrepared = false;
         if (!PrepareHealingChannel(ai, m, s, id, channelPrepared)) return channelPrepared;
@@ -6038,6 +6061,7 @@ namespace ai
             m->holdThisTick = false;
             m->priorityFocus.Clear();
             m->immuneDamageTargets.clear();
+            m->threatRechecks.clear();
             // 诊断窗口计数一并归零：这样每一轮的 [DPSFSM-ARC] 只报**本轮**的 holds/casts
             //   （只影响日志，不影响任何决策；上一轮的窗口计数留着反而会把验收数字算串）。
             m->arcHolds = 0;
@@ -18487,14 +18511,20 @@ namespace ai
     }
 
     // Shared bear pickup/rescue after an unavailable or immune taunt. Engage
-    // white swings and reserve the next cast for Mangle, even through its GCD/CD.
+    // white swings and reserve the first cast for Mangle. A miss consumes
+    // its cooldown, so use subsequent free GCDs for physical threat.
     // Faerie Fire belongs to the ranged opener, not this melee pickup.
     static bool BearPickupMelee(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* target)
     {
         if (!target || !TankIsBearForm(s.bot) || !s.bot->CanReachWithMeleeAttack(target)
             || !TankFocusTarget(ai,m,s,target)) return false;
-        if (!ai->SkillIssuedThisTick() && !s.bot->IsNonMeleeSpellCasted(false,false,true)
-            && CastFirst(ai,m,s,{"mangle (bear)"},target)) ++m->tankPickups;
+        if (!ai->SkillIssuedThisTick() && !s.bot->IsNonMeleeSpellCasted(false,false,true))
+        {
+            uint32 const mangle = SpellId(ai, s.bot, m, "mangle (bear)", false);
+            if (mangle && !GcdActive(s.bot, mangle)
+                && TryCast(ai, m, s, Ready(s.bot, mangle) ? "mangle (bear)" : "lacerate", target))
+                ++m->tankPickups;
+        }
         return true;
     }
 
@@ -21902,6 +21932,31 @@ namespace ai
         return CombatPrepActive(bot, Mem(bot->GetGUIDLow()), now ? now : 1);
     }
 
+    // An admitted tank pull can end before the first swing lands. Keep its
+    // identity until pickup, independently of the countdown and pull action.
+    struct OpeningPickup
+    {
+        uint32 map, instance;
+        ObjectGuid tank, target, secured;
+    };
+    static std::mutex pickupMutex;
+    static std::map<uint32, OpeningPickup> pickups;
+    static std::atomic<bool> anyPickup{false};
+
+    static void TrackOpening(PlayerbotAI* ai, Unit* target)
+    {
+        Player* bot = ai->GetBot();
+        if (!bot->GetGroup() || bot->IsInCombat() || target->IsInCombat() || !target->IsCreature()
+            || magtheridon::IsChanneler(target)) return;
+        PullStrategy* pull = PullStrategy::Get(ai);
+        if (!pull || !pull->IsPullPendingToStart() || pull->GetTarget() != target
+            || pull->IsPlayerPullback() || !pull->IsBossOpening(target)) return;
+        std::lock_guard<std::mutex> lock(pickupMutex);
+        pickups[bot->GetGroup()->GetId()] = {bot->GetMapId(), bot->GetInstanceId(),
+            bot->GetObjectGuid(), target->GetObjectGuid(), ObjectGuid()};
+        anyPickup = true;
+    }
+
     bool CanExecutePreparedPull(PlayerbotAI* ai, Unit* target)
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
@@ -21930,6 +21985,7 @@ namespace ai
             if (!encounterpull::CanOpen(bot, target))
                 return TraceAdmissionDecision(ai, target, encounterpull::WaitingForResources(bot)
                     ? "execute-raid-resources" : "execute-raid-countdown", false, managed);
+            TrackOpening(ai, target);
             return TraceAdmissionDecision(ai, target, reason, true, managed);
         };
         if (!PullAdmissionGate(bot, m))
@@ -23926,7 +23982,8 @@ namespace ai
     }
 
     static Unit* SelectSingleDamageTarget(PlayerbotAI* ai, BotMem* m, bool encounterFocus,
-        std::vector<Unit*> const* refused = nullptr, Unit* required = nullptr)
+        std::vector<Unit*> const* refused = nullptr, Unit* required = nullptr,
+        SpellEntry const* probe = nullptr)
     {
         Player* bot = ai->GetBot();
         auto const admitted = [&](Unit* target)
@@ -23934,7 +23991,11 @@ namespace ai
             return target && (!refused || std::find(refused->begin(), refused->end(), target) == refused->end())
                 && target->IsAlive() && target->IsInWorld() && target->IsInMap(bot)
                 && bot->CanAttack(target) && PossibleAttackTargetsValue::AllowsDamageTarget(target, bot)
-                && !AttackAction::WaitingForTankThreat(ai, bot, target);
+                && !AttackAction::WaitingForTankThreat(ai, bot, target)
+                && (target == bot->GetVictim() || !StillOverThreat(bot, m, target))
+                && (!probe || (target != bot->GetVictim() && partypos::EngagedByParty(bot, target)
+                    && ai::spelladmission::CanAffect(bot, probe, target)
+                    && ai::targetadmission::Allows(bot, probe, target, EFFECT_MASK_ALL, true)));
         };
         // An explicit skull/prio5 focus owns this cast even when the encounter
         // planner holds its own focus target.
@@ -23973,12 +24034,12 @@ namespace ai
     }
 
     static bool SelectSingleDamageLayer(PlayerbotAI* ai, BotMem* m, bool encounterFocus,
-        Unit* required = nullptr)
+        Unit* required = nullptr, SpellEntry const* probe = nullptr)
     {
         Player* bot = ai->GetBot();
         std::vector<Unit*> refused;
         Unit* previous = bot->GetVictim();
-        while (Unit* target = SelectSingleDamageTarget(ai, m, encounterFocus, &refused, required))
+        while (Unit* target = SelectSingleDamageTarget(ai, m, encounterFocus, &refused, required, probe))
         {
             auto const group = GroupDamageTargets(bot);
             bool const sameDamageGroup = !group.back().IsEmpty() && previous
@@ -24095,7 +24156,7 @@ namespace ai
 
             bool const engaged = IsEngagedHostile(u)
                 || PossibleAttackTargetsValue::IsEngagedFocusSummon(u, bot);
-            if (!bot->CanAttack(u) || SkipImmuneDamageTarget(bot, m, u)) continue;
+            if (!bot->CanAttack(u) || SkipImmuneDamageTarget(bot, m, u) || StillOverThreat(bot, m, u)) continue;
 
             int const tier = PossibleAttackTargetsValue::ThreatTier(u, bot);
             bool const skull = PossibleAttackTargetsValue::IsSkullMarked(u, bot);
@@ -24131,7 +24192,7 @@ namespace ai
                 && focus->IsAlive() && focus->IsInWorld() && bot->CanAttack(focus)
                 && PossibleAttackTargetsValue::IsFocusEligible(focus, bot)
                 && focus != bot->GetVictim()
-                && !SkipImmuneDamageTarget(bot, m, focus)
+                && !SkipImmuneDamageTarget(bot, m, focus) && !StillOverThreat(bot, m, focus)
                 && PossibleAttackTargetsValue::ThreatTier(focus, bot) > 0
                 && (!victim || PossibleAttackTargetsValue::CompareFocusPriority(focus, victim, bot) > 0)
                 && bot->GetDistance(focus) <= kScanRange
@@ -25502,7 +25563,7 @@ namespace ai
         return TickSurvivalInstants(ai, m, bot);
     }
 
-    static bool TryOpeningMisdirection(PlayerbotAI* ai, BotMem* m, Player* bot)
+    static bool TryOpeningMisdirection(PlayerbotAI* ai, BotMem* m, Player* bot, Player* designated = nullptr)
     {
         if(gruul::OwnsMisdirection(bot))return false;
         if(maulgarmovement::Preparing(bot) || maulgaropening::Current(bot))return false;
@@ -25510,7 +25571,7 @@ namespace ai
         if (bot->getClass() != CLASS_HUNTER || !group || !bot->GetMap()->IsDungeon()) return false;
 
         bool const inCombat = bot->IsInCombat();
-        if (!RangedOpeningWindow(bot, WorldTimer::getMSTime()) && inCombat)
+        if (!designated && !RangedOpeningWindow(bot, WorldTimer::getMSTime()) && inCombat)
             return false;
         if (!inCombat)
             m->openingMisdirectionCast = false;
@@ -25527,7 +25588,7 @@ namespace ai
         Player* currentTank = enemy ? dynamic_cast<Player*>(enemy->GetVictim()) : nullptr;
         if (currentTank && currentTank->GetGroup() == group && PlayerbotAI::IsTank(currentTank))
             engaged = currentTank;
-        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        for (GroupReference* ref = designated ? nullptr : group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->getSource();
             if (!member || member == bot || !member->IsAlive() || !member->IsInWorld()
@@ -25541,7 +25602,7 @@ namespace ai
                         && pull->GetTarget() && pull->GetTarget()->IsAlive())
                         pulling = member;
         }
-        Player* tank = inCombat && engaged ? engaged : pulling;
+        Player* tank = designated ? designated : (inCombat && engaged ? engaged : pulling);
         if (!tank) return false;
 
         Snapshot opening;
@@ -25549,6 +25610,98 @@ namespace ai
         if (!TryCast(ai, m, opening, "misdirection", tank))
             return false;
         m->openingMisdirectionCast = true;
+        return true;
+    }
+
+    static Player* PendingPickup(Player* bot)
+    {
+        if (!anyPickup.load()) return nullptr;
+        if (!bot->GetGroup() || !bot->IsAlive() || bot->isRealPlayer() || !bot->IsInWorld()) return nullptr;
+        uint32 const group = bot->GetGroup()->GetId();
+        OpeningPickup p;
+        {
+            std::lock_guard<std::mutex> lock(pickupMutex);
+            auto it = pickups.find(group);
+            if (it == pickups.end() || it->second.map != bot->GetMapId()
+                || it->second.instance != bot->GetInstanceId()) return nullptr;
+            p = it->second;
+        }
+        Creature* boss = bot->GetMap()->GetCreature(p.target);
+        bool const engaged = boss && boss->IsAlive() && boss->IsInCombat()
+            && !boss->GetCombatManager().IsInEvadeMode();
+        bool const rotating = engaged && hydross::HasFormation(boss);
+        Player* tank = rotating ? hydross::AssignedBossTank(bot, boss) : bot->GetMap()->GetPlayer(p.tank);
+        ObjectGuid secured;
+        if (tank && tank->IsAlive() && tank->GetGroup() == bot->GetGroup() && tank->GetPlayerbotAI()
+            && boss && boss->IsAlive() && !boss->GetCombatManager().IsInEvadeMode())
+        {
+            if (!engaged)
+            {
+                PullStrategy* pull = PullStrategy::Get(tank->GetPlayerbotAI());
+                if (pull && pull->GetTarget() == boss && !pull->GetManualPullFailure()
+                    && (pull->IsPullPendingToStart() || pull->HasPullStarted())) return nullptr;
+            }
+            else
+            {
+                if (p.secured == tank->GetObjectGuid()) return nullptr;
+                float const threat = boss->getThreatManager().getThreat(tank);
+                if (boss->GetVictim() != tank || threat <= 0.0f) return bot == tank ? nullptr : tank;
+                secured = tank->GetObjectGuid();
+                if (std::getenv("PB_TACTIC_TRACE"))
+                    sLog.outString("[BOSS-PICKUP] boss=%u tank=%s threat=%.1f", boss->GetEntry(), tank->GetName(), threat);
+            }
+        }
+        // Only an explicit change of phase tank re-arms a secured opening.
+        std::lock_guard<std::mutex> lock(pickupMutex);
+        auto it = pickups.find(group);
+        if (it != pickups.end() && it->second.target == p.target && it->second.tank == p.tank
+            && it->second.map == p.map && it->second.instance == p.instance)
+        {
+            if (rotating && secured) it->second.secured = secured;
+            else pickups.erase(it);
+        }
+        anyPickup = !pickups.empty();
+        return nullptr;
+    }
+
+    static bool PrecastHeal(Player* bot, SpellEntry const* spell)
+    {
+        return PlayerbotAI::IsHealSpell(spell) && !IsChanneledSpell(spell) && GetSpellCastTime(spell, bot) > 0;
+    }
+
+    bool AllowsPickupCast(Unit* caster, SpellEntry const* spell, Unit* target, bool resolving)
+    {
+        if (!anyPickup.load() || !caster || !caster->IsPlayer() || !spell) return true;
+        Player* bot = static_cast<Player*>(caster);
+        if (!bot->GetPlayerbotAI()) return true;
+        Player* tank = PendingPickup(bot);
+        if (!tank) return true;
+        if (spell->Id == 34477 && target == tank) return true;
+        // Native resolved-target admission runs once before emission, including
+        // casts started before the threat reset and instant-cast procs.
+        if (!resolving && PrecastHeal(bot, spell)) return true;
+        if (resolving && std::getenv("PB_TACTIC_TRACE"))
+            sLog.outString("[BOSS-PICKUP-HOLD] bot=%s spell=%u tank=%s", bot->GetName(), spell->Id, tank->GetName());
+        return false;
+    }
+
+    bool WaitForOpeningPickup(PlayerbotAI* ai)
+    {
+        Player* bot = ai->GetBot();
+        Player* tank = PendingPickup(bot);
+        if (!tank) return false;
+        SuspendOffense(bot);
+        if (bot->GetCurrentSpell(CURRENT_MELEE_SPELL)) bot->InterruptSpell(CURRENT_MELEE_SPELL, false);
+        if (Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL))
+        {
+            if (PrecastHeal(bot, cast->m_spellInfo)) return true;
+            bot->InterruptSpell(CURRENT_GENERIC_SPELL, false);
+        }
+        if (bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL)) bot->InterruptSpell(CURRENT_CHANNELED_SPELL, false);
+        if (bot->getClass() == CLASS_HUNTER)
+            TryOpeningMisdirection(ai, Mem(bot->GetGUIDLow()), bot, tank);
+        else if (PlayerbotAI::IsHeal(bot))
+            TickStationaryEncounterHealingOwned(ai, true);
         return true;
     }
 
@@ -25971,7 +26124,7 @@ namespace ai
         Unit* focused = ai->GetUnit(m->priorityFocus);
         if (focused && focused->IsAlive() && focused->IsInWorld() && focused->IsInMap(bot)
             && bot->CanAttack(focused) && PossibleAttackTargetsValue::IsOrderedFocus(focused, bot)
-            && !AttackAction::WaitingForTankThreat(ai, bot, focused))
+            && !StillOverThreat(bot, m, focused) && !AttackAction::WaitingForTankThreat(ai, bot, focused))
             return focused;
         Unit* victim = bot->GetVictim();
         if (victim && victim->IsAlive() && PossibleAttackTargetsValue::IsOrderedFocus(victim, bot)
@@ -25984,7 +26137,7 @@ namespace ai
             if (!u || u == victim || !u->IsAlive() || !u->IsInWorld() || !u->IsInMap(bot)
                 || !bot->CanAttack(u) || !PossibleAttackTargetsValue::IsOrderedFocus(u, bot)
                 || !PossibleAttackTargetsValue::AllowsDamageTarget(u, bot)
-                || AttackAction::WaitingForTankThreat(ai, bot, u)) continue;
+                || StillOverThreat(bot, m, u) || AttackAction::WaitingForTankThreat(ai, bot, u)) continue;
             if (!best || PossibleAttackTargetsValue::CompareFocusPriority(u, best, bot) > 0) best = u;
         }
         return best;
@@ -26394,7 +26547,8 @@ namespace ai
                 && TryBossMechanicDecision(ai, m))
                 return true;
 
-            if (!healSpec && (!mechanic.ownsPosition || mechanic.allowsSupport)
+            // Raid DPS keep their cast and mana. Dedicated healers and personal survival run separately.
+            if (!healSpec && !bot->GetMap()->IsRaid() && (!mechanic.ownsPosition || mechanic.allowsSupport)
                 && partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY())
                 && TickHybridEmergencyHeal(ai, m, bot))
                 return true;
@@ -27074,6 +27228,7 @@ namespace ai
                 //   Decline=我不处理，交回引擎（走位/追击/开怪/喝水）。
                 //   改成 if/else 链而不是嵌套三元：专精越加越多，三元的括号已经很难数
                 //   （行为与原来的三元完全一致，逐个专精对应不变）。
+                m->rejectedThreatSpell = 0;
                 DamageSpellFailures damageSpellFailures{s.target};
                 s.damageSpellFailures = &damageSpellFailures;
                 ai::dpsfsm::TickResult fsmResult = ai::dpsfsm::TickResult::Decline;
@@ -27109,6 +27264,26 @@ namespace ai
                 ManaLogTick(m, bot);
                 // Let the rotation try its own alternatives before skipping a target.
                 if (RetargetAfterDamageImmunity(ai, m, s, damageSpellFailures, fsmResult, forcedFocus)) return true;
+                // Let the rotation try cheaper spells first. Only replace an idle
+                // decision; never interrupt a cast, break an assignment or start a pull.
+                if (m->rejectedThreatSpell && fsmResult != TickResult::Acted && !forcedFocus
+                    && !m->castThisTick && !GcdLocked(s) && !ai->SkillIssuedThisTick()
+                    && !bot->IsNonMeleeSpellCasted(false, false, true)
+                    && s.target && s.target == bot->GetVictim() && bot->IsInCombat()
+                    && !SkipEngine(bot->GetGUIDLow()) && !PlayerbotAI::IsTank(bot) && !healSpec)
+                {
+                    SpellEntry const* probe = sServerFacade.LookupSpellInfo(m->rejectedThreatSpell);
+                    ObjectGuid const from = s.target->GetObjectGuid();
+                    if (probe && SelectSingleDamageLayer(ai, m, false, nullptr, probe))
+                    {
+                        m->threatRechecks[from] = probe->Id;
+                        if (m->priorityFocus == from) m->priorityFocus.Clear();
+                        if (std::getenv("PB_TACTIC_TRACE") && bot->GetVictim())
+                            sLog.outString("[DPS-THREAT-RETARGET] bot=%s from=%u to=%u spell=%u",
+                                bot->GetName(), from.GetCounter(), bot->GetVictim()->GetGUIDLow(), probe->Id);
+                        return true;
+                    }
+                }
                 // [2026-11-01 站长口径] **Hold 的通用兜底（在派发层统一做，不再指望每个专精自己判）**：
                 //   只有 GCD 真被锁（`s.casting` 或 GCD 未转好）或专精**显式登记**了"有意等"
                 //   （`HoldWait()`）时 Hold 才成立；其余一律降级 Decline —— 让引擎继续走位/喝水/魔杖。
@@ -27556,8 +27731,12 @@ namespace ai
         ai::combatcooldowns::BeginFrame(ai);
         akilzon::GauntletBeginFrame(ai->GetBot());
         BotMem* m = Mem(ai->GetBot()->GetGUIDLow());
-        if (!m->immuneDamageTargets.empty() && !ai->GetBot()->IsInCombat() && !ai->GetBot()->GetVictim())
+        if ((!m->immuneDamageTargets.empty() || !m->threatRechecks.empty())
+            && !ai->GetBot()->IsInCombat() && !ai->GetBot()->GetVictim())
+        {
             m->immuneDamageTargets.clear();
+            m->threatRechecks.clear();
+        }
         ResetJanalaiAoeEntries(ai->GetBot(), m);
         m->priorityControlsChecked = false;
         m->priorityProtectionChecked = false;

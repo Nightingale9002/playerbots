@@ -2,6 +2,11 @@
 #include "playerbot/EncounterSpread.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
 
+namespace ai::dpsfsm
+{
+    bool AllowsPickupCast(Unit* caster, SpellEntry const* spell, Unit* target, bool resolving);
+}
+
 namespace bossopening
 {
     constexpr float FollowDistance = 15.0f;

@@ -20,7 +20,7 @@ namespace ai::bosshealing
         return data && data->id != enemy->GetEntry() && sObjectMgr.IsEncounter(data->id, enemy->GetMapId());
     }
 
-    inline float HealingThreat(Unit* caster, Unit* target, SpellEntry const* spell, uint8 mask)
+    inline float HealingThreat(Unit* caster, Unit* target, SpellEntry const* spell, uint8 mask, float scale = 1.0f)
     {
         float healing = 0;
         for (uint8 index = 0; index < MAX_EFFECT_INDEX; ++index)
@@ -54,9 +54,41 @@ namespace ai::bosshealing
                     break;
             }
         }
-        float const effective = std::min(healing, float(target->GetMaxHealth() - target->GetHealth()));
+        float const effective = std::min(healing * scale, float(target->GetMaxHealth() - target->GetHealth()));
         return caster->ApplyTotalThreatModifier(
             effective * 0.5f * sSpellMgr.GetSpellThreatMultiplier(spell), GetSpellSchoolMask(spell));
+    }
+
+    // CheckBotTargets runs after FillTargetMap. Each jump can have a different
+    // set of hostile references, and only effective healing generates threat.
+    inline float AdditionalChainThreat(Unit* caster, Unit* primary, Creature* boss, SpellEntry const* spell)
+    {
+        if (spell->EffectImplicitTargetA[0] != TARGET_UNIT_FRIEND_CHAIN_HEAL) return 0.0f;
+        Spell* cast = caster->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        if (!cast || cast->m_spellInfo != spell || cast->m_targets.getUnitTargetGuid() != primary->GetObjectGuid()
+            || cast->GetTargetList().size() < 2) return 0.0f;
+        float decay = spell->DmgMultiplier[0];
+        if (Player* owner = caster->GetSpellModOwner())
+            owner->ApplySpellMod(spell->Id, SPELLMOD_EFFECT_PAST_FIRST, decay);
+        float scale = 1.0f, extra = 0.0f;
+        for (auto const& hit : cast->GetTargetList())
+        {
+            if (!(hit.effectMask & 1) || hit.targetGUID == primary->GetObjectGuid()) continue;
+            scale *= decay;
+            Unit* patient = caster->GetMap()->GetUnit(hit.targetGUID);
+            if (!patient || !patient->IsAlive() || patient->GetHealth() >= patient->GetMaxHealth()) continue;
+            uint32 count = 0;
+            bool reachesBoss = false;
+            for (HostileReference* ref = patient->getHostileRefManager().getFirst(); ref; ref = ref->next())
+            {
+                Unit* enemy = ref->getSource()->getOwner();
+                if (enemy->IsCrowdControlled() || enemy == caster || !enemy->CanAttack(caster)) continue;
+                ++count;
+                if (enemy == boss) reachesBoss = true;
+            }
+            if (reachesBoss) extra += HealingThreat(caster, patient, spell, 1, scale) / count;
+        }
+        return extra;
     }
 
     inline bool Allows(Player* bot, Unit* caster, Unit* target, SpellEntry const* spell, uint8 mask)
@@ -112,8 +144,12 @@ namespace ai::bosshealing
             // [2026-12-11 站长口径] 治疗的基础仇恨要求就是 100%：不再给免嘲讽 Boss
             //   额外压到 70%，统一用坦克仇恨作为上限
             float const limit = tankThreat;
-            if (hasTank && current + projected > limit)
+            float const chain = AdditionalChainThreat(caster, target, boss, spell);
+            if (hasTank && current + projected + chain > limit)
             {
+                if (chain > 0.0f && current + projected <= limit && std::getenv("PB_TACTIC_TRACE"))
+                    sLog.outString("[CHAIN-HEAL-THREAT] bot=%s boss=%u current=%.1f first=%.1f jumps=%.1f tank=%.1f",
+                        bot->GetName(), boss->GetEntry(), current, projected, chain, limit);
                 if (bot->GetMapId() == 565 && std::getenv("BOT_KARA_AUDIT"))
                 {
                     Player* assigned = encountergroup::Owner(bot, boss);

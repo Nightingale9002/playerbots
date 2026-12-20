@@ -215,6 +215,7 @@ namespace ai
         bool CanRequestPreparedPull(PlayerbotAI* ai, Unit* target);
         // Revalidate the live party immediately before each native opening attempt.
         bool CanExecutePreparedPull(PlayerbotAI* ai, Unit* target);
+        bool WaitForOpeningPickup(PlayerbotAI* ai);
         // [2026-11-23 站长口径·熊 T pull 卡住] 准备窗口的只读快照，供拉怪层在
         //   "已接受但没起手"时把卡在哪一条打出来（`[PULLBLOCK]`）。
         uint16 PrepStageOf(Player* bot);

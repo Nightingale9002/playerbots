@@ -110,8 +110,10 @@ namespace ai { namespace bossburst {
             return true;
         return !OffensiveSpell(spell, false);
     }
-    inline bool AllowCast(Unit* caster, SpellEntry const* spell, Item* item, Unit* target, uint32 itemId = 0)
+    inline bool CheckCast(Unit* caster, SpellEntry const* spell, Item* item, Unit* target,
+        uint32 itemId, bool& threatRejected)
     {
+        threatRejected = false;
         if (!caster || caster->GetTypeId() != TYPEID_PLAYER) return true;
         Player* bot = static_cast<Player*>(caster);
         if (!bot->GetPlayerbotAI()) return true;
@@ -167,11 +169,22 @@ namespace ai { namespace bossburst {
         }
         if (!spelladmission::CanAffect(bot, spell, target)
             && !targetadmission::CanPrecastBanish(bot, caster, spell, target)) return reject("policy-cannot-affect-target");
-        if (AttackAction::WaitingForCastThreat(bot, target, spell)) return reject("policy-crit-threat");
+        if (AttackAction::WaitingForCastThreat(bot, target, spell))
+        {
+            threatRejected = true;
+            return reject("policy-crit-threat");
+        }
         if (manualHaste) return true;
         if (!combatcooldowns::AllowCast(bot, spell, itemCast, target)) return reject("policy-combat-cooldown");
         if (!OffensiveSpell(spell, itemCast)) return true;
         if (!Allows(ForEncounter(bot), true)) return reject("policy-encounter-offense");
         return true;
+    }
+
+    // Preserve the core cast-gate callback signature.
+    inline bool AllowCast(Unit* caster, SpellEntry const* spell, Item* item, Unit* target, uint32 itemId = 0)
+    {
+        bool threatRejected;
+        return CheckCast(caster, spell, item, target, itemId, threatRejected);
     }
 } }
