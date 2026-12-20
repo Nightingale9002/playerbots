@@ -11,6 +11,13 @@ using namespace ai;
 
 namespace
 {
+    float SlotArrivalTolerance(Player* bot)
+    {
+        // Use ordinary point tolerance for spread slots. Tank wall alignment
+        // keeps its tighter horizontal tolerance.
+        return partypos::TankWallAssigned(bot) ? 0.25f : 0.5f;
+    }
+
     void TraceMurmurMove(Player* bot, char const* reason)
     {
         using namespace encounterposition::mechanics;
@@ -59,9 +66,7 @@ bool MoveToPartySlotAction::isPossible()
     if ((partypos::TankWallAssigned(bot) || partypos::TacticalSpreadAssigned(bot))
         && bot->IsNonMeleeSpellCasted(false, false, true) && !encounterposition::SlotMayInterruptCast(ai))
         return false;
-    return ((partypos::TankWallAssigned(bot) || partypos::TacticalSpreadAssigned(bot))
-            ? !partypos::ReachedPoint2d(bot, slot.x, slot.y, 0.25f)
-            : !partypos::ReachedPoint2d(bot, slot.x, slot.y, 0.5f));
+    return !partypos::ReachedPoint2d(bot, slot.x, slot.y, SlotArrivalTolerance(bot));
 }
 
 bool MoveToPartySlotAction::Execute(Event& event)
@@ -136,7 +141,7 @@ bool MoveToPartySlotAction::Execute(Event& event)
         if (bot->IsNonMeleeSpellCasted(false, false, true) && !encounterposition::SlotMayInterruptCast(ai)) return false;
         if (!ai->CanMove() || bot->hasUnitState(UNIT_STAT_PROPELLED) || bot->movespline->IsFalling() || ai->IsJumping()) return false;
         G3D::Vector3 const destination(slot.x, slot.y, slot.z);
-        if ((destination - G3D::Vector3(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ())).squaredLength() <= 0.0625f)
+        if (partypos::ReachedPoint2d(bot, slot.x, slot.y, SlotArrivalTolerance(bot)))
         { bot->GetMotionMaster()->HoldBotPosition(owner); return false; }
         if (!bot->movespline->Finalized() && (bot->movespline->FinalDestination() - destination).squaredLength() <= 0.0625f) return true;
         Movement::PointsArray path;
@@ -146,10 +151,10 @@ bool MoveToPartySlotAction::Execute(Event& event)
         if (!ai::spread::Route(bot, goal, path, cost, 0.25f)) return false;
         auto const hostiles = partypos::ScanHostiles(bot, 80.0f);
         if (!partypos::SafeFromIdleHostiles(bot, path.back().x, path.back().y, hostiles)) return false;
-        bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
-        if (!bot->movespline->Finalized() && encounterposition::SlotMayInterruptCast(ai))
-            encounterposition::InterruptSlotCast(ai, bot);
-        return !bot->movespline->Finalized();
+        if (!encounterposition::ExecuteSlotRoute(bot, path, SlotArrivalTolerance(bot), Movement::PathOrigin::Navmesh))
+            return false;
+        if (encounterposition::SlotMayInterruptCast(ai)) encounterposition::InterruptSlotCast(ai, bot);
+        return true;
     }
 
     // 已到安全点（对机制槽位用 3D 中心距；其它保持原 bounding-radius 口径）。
@@ -226,13 +231,9 @@ bool MoveToPartySlotAction::Execute(Event& event)
                     return !rallyingOnFoot;
                 Movement::PointsArray path;
                 for (auto const& point : checked) path.emplace_back(point.x, point.y, point.z);
-                if (rallying)
-                {
-                    // GauntletRouteAllowed already admitted this navmesh route.
-                    if (!botmove::ExecutePath(bot, path, botmove::PathOptions{})) return false;
-                }
-                else
-                    bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
+                if (!encounterposition::ExecuteSlotRoute(bot, path, tolerance,
+                    rallying ? Movement::PathOrigin::Navmesh : Movement::PathOrigin::Unverified))
+                    return false;
                 if (!bot->movespline->Finalized() && interruptCast) encounterposition::InterruptSlotCast(ai, bot);
                 return !rallyingOnFoot && !bot->movespline->Finalized();
             }
@@ -282,8 +283,7 @@ bool MoveToPartySlotAction::Execute(Event& event)
     if (!ai::spread::Route(bot, goal, path, cost, 0.5f)) return false;
     std::list<Unit*> hostiles = partypos::ScanHostiles(bot, 40.0f);
     if (!castavoid::RemainingPathSafe(bot, path, nullptr, &hostiles)) return false;
-    bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
-    return !bot->movespline->Finalized();
+    return encounterposition::ExecuteSlotRoute(bot, path, 0.5f, Movement::PathOrigin::Navmesh);
 }
 
 PartySlotMoveResult MoveToPartySlotAction::ExecuteForFsm(Event& event, bool urgent)

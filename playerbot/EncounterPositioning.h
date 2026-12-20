@@ -2267,6 +2267,22 @@ namespace ai
                 }
         }
 
+        // A complete navigation query can project a requested point onto a
+        // nearby edge. Do not restart that finished leg or consume a cast tick.
+        inline bool ExecuteSlotRoute(Player* bot, Movement::PointsArray const& path, float tolerance,
+            Movement::PathOrigin origin)
+        {
+            if (path.size() < 2 || partypos::ReachedPoint2d(bot, path.back().x, path.back().y, tolerance))
+                return false;
+
+            // These routes already contain the current position. FixedPath adds
+            // a second start node and loses the route's navigation provenance.
+            botmove::PathOptions options;
+            options.origin = origin;
+            options.playerMovement = true;
+            return botmove::ExecutePath(bot, path, options) && !bot->movespline->Finalized();
+        }
+
         // The caller selects the movement intent; seating only supplies the route.
         inline bool ExecuteSeatMove(PlayerbotAI* ai, Player* bot, MovementOwner owner, bool* reserved = nullptr)
         {
@@ -2372,8 +2388,11 @@ namespace ai
             }
             else
             {
-                bot->GetMotionMaster()->MovePath(path,FORCED_MOVEMENT_RUN,false,false);
-                if (interruptCast && !bot->movespline->Finalized()) InterruptSlotCast(ai, bot);
+                // PreparedRoute can splice the current position into a cached
+                // segment. Keep full collision checks on that new connector.
+                if (!ExecuteSlotRoute(bot, path, profile.geometry.arrivalTolerance, Movement::PathOrigin::Unverified))
+                    return false;
+                if (interruptCast) InterruptSlotCast(ai, bot);
             }
             return !tank;
         }
@@ -2673,9 +2692,7 @@ namespace ai
                 char const* failure = "route";
                 if (ai::spread::Route(bot, target, path, cost, AddAvoidArrivalTolerance, &failure))
                 {
-                    bot->GetMotionMaster()->Clear(false);
-                    bot->GetMotionMaster()->MovePath(path, FORCED_MOVEMENT_RUN, false, false);
-                    moved = true;
+                    moved = ExecuteSlotRoute(bot, path, AddAvoidArrivalTolerance, Movement::PathOrigin::Navmesh);
                 }
             }
             bool log = moved;
