@@ -3590,6 +3590,42 @@ WorldPosition JumpAction::CalculateJumpParameters(const WorldPosition& src, Unit
             }
         }
 
+        // VMAP has solid faces but no liquid surface. End the descending
+        // arc on water before testing the seabed. A dry deck or a wall hit
+        // above the water still wins. Keep the ordinary landing safety gate.
+        if (!ascending && fz < oz && jumper->CanSwim() && !jumper->GetTransport()
+            && !jumper->m_movementInfo.HasMovementFlag(MOVEFLAG_WATERWALKING))
+        {
+            float floor = INVALID_HEIGHT;
+            float const level = jumper->GetTerrain()->GetWaterLevel(fx, fy, oz, &floor);
+            if (level > INVALID_HEIGHT && floor > INVALID_HEIGHT && level - floor > jumper->GetCollisionHeight()
+                && fz < level)
+            {
+                // For a jump starting below the surface the whole arc may
+                // be submerged. Finish at the descending launch elevation.
+                float const contact = std::min(level, src.getZ() + 0.5f);
+                if (fz <= contact)
+                {
+                    float const duration = CalculateJumpTime(contact - (src.getZ() + 0.5f), vSpeed, false);
+                    float const distance = duration * hSpeed;
+                    float const x = src.getX() + distance * vcos, y = src.getY() + distance * vsin;
+                    float bottom = INVALID_HEIGHT;
+                    float const surface = jumper->GetTerrain()->GetWaterLevel(x, y, contact, &bottom);
+                    if (duration > 0.f && surface > INVALID_HEIGHT && bottom > INVALID_HEIGHT &&
+                        surface - bottom > jumper->GetCollisionHeight() && contact <= surface + 0.01f)
+                    {
+                        float const swimZ = surface - jumper->GetSwimDepthForWaterDepth(surface - bottom);
+                        WorldPosition landing(src.getMapId(), x, y, swimZ);
+                        if (!IsJumpSafe(src, landing, jumper)) return WorldPosition();
+                        path.push_back(landing);
+                        distanceToLand = distance;
+                        timeToLand = duration;
+                        goodLanding = true;
+                        return landing;
+                    }
+                }
+            }
+        }
         path.push_back(WorldPosition(src.getMapId(), fx, fy, fz));
 
         // vmaps collision not found - check maps (terrain or water)
@@ -4228,6 +4264,9 @@ namespace ai
             if (!bot || !bot->IsInWorld() || !bot->IsAlive() || !bot->movespline->Finalized())
                 return false;
             PlayerbotAI* ai = bot->GetPlayerbotAI();
+            // Land recovery uses the next ground collision as its landing.
+            // From deep water that collision can be the seabed.
+            if (bot->IsInSwimmableWater() || bot->HasMovementFlag(MOVEFLAG_SWIMMING)) return false;
             if (!ai || ai->IsJumping() || !bot->GetMotionMaster()->CanChangeMovement())
                 return false;
 

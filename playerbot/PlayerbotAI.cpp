@@ -3,6 +3,7 @@
 #include "playerbot/GruulStrategy.h"
 #include "playerbot/EncounterMovementLock.h"
 #include "playerbot/EncounterGroupRuntime.h"
+#include "playerbot/encounters/lurker/lurker.h"
 #include "playerbot/EncounterPullCountdown.h"
 #include "playerbot/BossOpening.h"
 #include "playerbot/encounters/magtheridon/magtheridon.h"
@@ -512,6 +513,15 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         if (bot->IsBeingTeleported() || !bot->IsInWorld())
             return;
 
+        if (bot->GetMapId()==lurker::MapId)
+        {
+            if (bot->IsInCombat() || !lurker::Ended(bot) || !bot->GetGroup())
+                lurker::RestoreWeapons(bot);
+        }
+        else if (Item* weapon=bot->GetItemByPos(INVENTORY_SLOT_BAG_0,EQUIPMENT_SLOT_MAINHAND);
+                 weapon && weapon->GetProto()->SubClass==ITEM_SUBCLASS_WEAPON_FISHING_POLE)
+            lurker::RestoreWeapons(bot);
+
         // The native request and finish packets are consumed on the bot's map thread.
         uint64 const readyEvent = pendingReadyCheckRequester.exchange(0, std::memory_order_relaxed);
         Group* const group = bot->GetGroup();
@@ -696,7 +706,8 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
             nextFixedGearCheck = 0;
         }
         time_t const now = time(nullptr);
-        if (now >= nextFixedGearCheck && !playerbot::IsFixedGearUpdateTemporarilyBlocked(bot))
+        if (now >= nextFixedGearCheck && !playerbot::IsFixedGearUpdateTemporarilyBlocked(bot)
+            && !(gearMap->GetId() == lurker::MapId && lurker::HasFishingGear(bot)))
         {
             std::string error;
             playerbot::UpdateFixedBotGear(bot,error);
@@ -1058,9 +1069,31 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
             bot->Relocate(jumpDestination.getX(), jumpDestination.getY(), jumpDestination.getZ());
         }
 
-        // normal landing
-        if (!fallAfterJump)
+        // A jump that ends in deep water has no ground impact. Keep the
+        // swimming state in the stop packet instead of sending FALL_LAND
+        // and clearing all movement flags until the next map update.
+        if (GetJumpDestination() && bot->ShouldSwimAtCurrentPosition())
         {
+            bool const swimming = bot->HasMovementFlag(MOVEFLAG_SWIMMING);
+            bot->m_movementInfo.SetMovementFlags(swimming ? MOVEFLAG_SWIMMING : MOVEFLAG_NONE);
+            bot->m_movementInfo.jump = MovementInfo::JumpInfo();
+            bot->SetFallInformation(0, bot->GetPositionZ());
+            if (!swimming) bot->SetSwim(true);
+            WorldPacket stop(MSG_MOVE_STOP);
+#ifdef MANGOSBOT_TWO
+            stop << bot->GetObjectGuid().WriteAsPacked();
+#endif
+            stop << bot->m_movementInfo;
+            QueuePacket(stop);
+            jumpTime = 0;
+            fallAfterJump = false;
+            ResetJumpDestination();
+            bot->InterruptMoving();
+        }
+        // normal landing
+        else if (!fallAfterJump)
+        {
+            if (bot->HasMovementFlag(MOVEFLAG_SWIMMING)) bot->SetSwim(false);
             bot->m_movementInfo.AddMovementFlag(MOVEFLAG_FALLINGFAR);
 
             WorldPacket stop(MSG_MOVE_STOP);
@@ -2216,6 +2249,10 @@ void PlayerbotAI::HandleCommands()
                             : (started ? "正在召唤餐桌。" : "餐桌未能施放，请确认脱战、材料和冷却。"),
                         PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, true, false);
             }
+        }
+        else if (command == "pull" && bot->GetMapId() == 548 && encountergroup::BeginLurkerFishing(bot, owner))
+        {
+            // The pool has no hostile selection until a bobber summons the boss.
         }
         else if (command == "pull" || command.compare(0, 5, "pull ") == 0
             || command == "push" || command.compare(0, 5, "push ") == 0)

@@ -3,6 +3,8 @@
 #include <cstdint>
 
 class Player;
+class Creature;
+namespace ai::lurker { struct Post; }
 class Unit;
 class PlayerbotAI;
 
@@ -23,6 +25,8 @@ namespace ai::encountergroup
     // Refresh on the bot update thread. Admission queries below never load SQL.
     void Update(Player* bot);
     bool MoveLurker(Player* bot);
+    bool BeginLurkerFishing(Player* bot, Player* requester);
+    bool LurkerPost(Player* bot, lurker::Post& post, Creature*& boss);
     bool AtAssignedPost(Player* member, Player* requester);
     bool Active(Player* bot);
     Unit* Focus(Player* bot);

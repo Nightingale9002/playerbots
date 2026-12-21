@@ -10,6 +10,7 @@
 #include "playerbot/encounters/illhoof/illhoof.h"
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/EncounterGroupRuntime.h"
+#include "playerbot/encounters/lurker/targets.h"
 #include "playerbot/encounters/maulgar/maulgar.h"
 #include "playerbot/strategy/actions/ReachTargetActions.h"
 #include "playerbot/strategy/actions/PullActions.h"
@@ -8861,9 +8862,8 @@ namespace ai
             && ai::combatcooldowns::HasBurstCandidate(s.bot->GetPlayerbotAI(), s.target))
             return State::Burst;
 
-        if (s.dist > float(TP(m, "range_melee", 6.5)))
-            return State::Approach;
-
+        // The reach check above already includes both combat radii. A
+        // second fixed range strands rogues on large bosses in Approach.
         return State::Maintain;
     }
 
@@ -8880,12 +8880,15 @@ namespace ai
         return player->CalculateSpellEffectValue(target, spell, EFFECT_INDEX_0, &base, true, false);
     }
 
+    // Room for an interrupted builder or a missed finisher. The old
+    // three-second window was shorter than a single knockback recovery.
+    constexpr int RogueExposeRefreshMs = 7000;
     int RogueExposeLeadMs(PlayerbotAI* ai, BotMem* m, Unit* target)
     {
         Player* bot = ai->GetBot();
         int const combo = bot->GetComboTargetGuid() == target->GetObjectGuid() ? bot->GetComboPoints() : 0;
         int const needed = std::max(0, 5 - combo);
-        int lead = 3000;
+        int lead = RogueExposeRefreshMs;
         for (char const* name : {"sinister strike", "mutilate"})
         {
             uint32 const id = SpellId(ai, bot, m, name, false);
@@ -8901,7 +8904,7 @@ namespace ai
                 + SpellCost(ai, m, "expose armor") - int(bot->GetPower(POWER_ENERGY)));
             // Rogues regenerate 20 energy per 2s. Reserve an extra energy tick
             // and two seconds for decision timing, in addition to builder GCDs.
-            lead = std::max(lead, std::max(deficit * 100 + 4000, casts * 1000 + 3000));
+            lead = std::max(lead, RogueExposeRefreshMs + std::max(deficit * 100, casts * 1000));
         }
         return lead;
     }
@@ -8920,15 +8923,15 @@ namespace ai
             if ((otherFirst ? otherFirst : holder->GetId()) != (first ? first : id)) continue;
             Aura* aura = holder->GetAuraByEffectIndex(EFFECT_INDEX_0);
             if (aura && aura->GetModifier()->m_amount <= required
-                && (holder->GetAuraDuration() < 0 || holder->GetAuraDuration() > 3000)) return false;
+                && (holder->GetAuraDuration() < 0 || holder->GetAuraDuration() > RogueExposeRefreshMs)) return false;
         }
         return true;
     }
 
-    bool RogueExposeDuty(PlayerbotAI* ai, BotMem* m, Unit* target)
+    int RogueExposeRemaining(PlayerbotAI* ai, BotMem* m, Unit* target)
     {
         Player* bot = ai->GetBot();
-        if (!RaidDebuffTarget(bot, target)) return false;
+        if (!RaidDebuffTarget(bot, target)) return -1;
         Player* selected = nullptr;
         int32 required = 0;
         auto consider = [&](Player* player)
@@ -8947,16 +8950,10 @@ namespace ai
         if (Group* group = bot->GetGroup())
             for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next()) consider(ref->getSource());
         else consider(bot);
-        if (m->rogueExposeTarget != target->GetObjectGuid() || selected != bot)
-        {
-            m->rogueExposeTarget = target->GetObjectGuid();
-            m->rogueExposeSaving = false;
-            m->rogueExposeRemain = 0;
-        }
-        if (!selected || selected != bot) return false;
+        if (selected != bot) return -1;
         int remaining = 0;
         uint32 const id = SpellId(ai, bot, m, "expose armor", false);
-        if (!id) return false;
+        if (!id) return -1;
         uint32 const first = sSpellMgr.GetFirstSpellInChain(id);
         for (auto const& item : target->GetSpellAuraHolderMap())
         {
@@ -8967,12 +8964,71 @@ namespace ai
             if (aura && aura->GetModifier()->m_amount <= required)
                 remaining = std::max(remaining, holder->GetAuraDuration() < 0 ? 999999 : holder->GetAuraDuration());
         }
+        return remaining;
+    }
+
+    bool RogueExposeDuty(PlayerbotAI* ai, BotMem* m, Unit* target, int remaining)
+    {
+        if (m->rogueExposeTarget != target->GetObjectGuid() || remaining < 0)
+        {
+            m->rogueExposeTarget = target->GetObjectGuid();
+            m->rogueExposeSaving = false;
+            m->rogueExposeRemain = 0;
+        }
+        if (remaining < 0) return false;
         // Once saving starts it survives the shrinking estimate as points and
         // energy accumulate. A teammate's fresh application releases that hold.
         if (remaining > m->rogueExposeRemain + 1000) m->rogueExposeSaving = false;
         m->rogueExposeRemain = remaining;
         if (remaining <= RogueExposeLeadMs(ai, m, target)) m->rogueExposeSaving = true;
         return m->rogueExposeSaving;
+    }
+
+    ai::dpsfsm::TickResult TickCombatBoss(PlayerbotAI* ai, BotMem* m, Snapshot& s, int exposeMs)
+    {
+        using ai::dpsfsm::TickResult;
+        auto cost = [&](char const* name)
+        {
+            uint32 const id = SpellId(ai, s.bot, m, name, false);
+            auto const* spell = id ? sServerFacade.LookupSpellInfo(id) : nullptr;
+            return spell ? int(Spell::CalculatePowerCost(spell, s.bot)) : 0;
+        };
+        auto spend = [&](char const* name)
+        {
+            if (s.energy < cost(name)) return HoldWait(m, "rogue-energy-wait");
+            return TryCast(ai, m, s, name, nullptr) ? TickResult::Acted : TickResult::Decline;
+        };
+        int const slice = AuraRemain(ai, m, s, "slice and dice");
+        if (slice <= 1500)
+            return spend(s.combo ? "slice and dice" : "sinister strike");
+
+        // A different rogue owns Expose Armor. Keep our own bleed running
+        // without reserving any energy or combo points for their debuff.
+        int const bleed = TargetAuraRemain(ai, s.bot, m, "rupture", s.target, true);
+        if (exposeMs < 0)
+        {
+            if (s.combo < 5) return spend("sinister strike");
+            if (bleed <= 1000) return spend("rupture");
+            return s.energy >= 80 ? spend("eviscerate") : HoldWait(m, "rupture-refresh-wait");
+        }
+
+        // Budget only complete two-second energy ticks. Do not count random
+        // Combat Potency or Ruthlessness procs before they actually happen.
+        int const builder = cost("sinister strike");
+        int const finish = cost("expose armor");
+        int const ticks = std::max(0, exposeMs - 3000) / 2000;
+        int const reserve = (5 - s.combo) * builder + finish;
+        int const spare = s.energy + ticks * 20 - reserve;
+        // Rupture consumes ALL current points. Rebuild them and budget the
+        // next one-point Slice if it will expire before the refresh window.
+        int const replace = s.combo * builder + cost("rupture")
+            + (slice < exposeMs - RogueExposeRefreshMs ? builder + cost("slice and dice") : 0);
+        if (s.combo && bleed <= 1000 && exposeMs > RogueExposeRefreshMs && spare >= replace
+            && (s.combo == 5 || spare < replace + builder || slice <= 4000))
+            return spend("rupture");
+        if (s.combo < 5) return spend("sinister strike");
+        if (exposeMs <= RogueExposeRefreshMs) return spend("expose armor");
+        return HoldWait(m, "expose-armor-refresh-wait");
     }
 
     ai::dpsfsm::TickResult TickRogueMaintain(PlayerbotAI* ai, BotMem* m, Snapshot& s)
@@ -8990,7 +9046,10 @@ namespace ai
         //   unitTarget == GetComboTargetGuid()，对自己放会判 NO_COMBO_POINTS(73)（legacy 实测切割整场 0 次）。
         // The assigned rogue saves every point for the real five-point debuff.
         // Slice and Dice and low-health finishers must not spend those points.
-        if (RogueExposeDuty(ai, m, s.target))
+        int const exposeMs = RogueExposeRemaining(ai, m, s.target);
+        if (m->spec == Spec::Combat && RaidDebuffTarget(s.bot, s.target))
+            return TickCombatBoss(ai, m, s, exposeMs);
+        if (RogueExposeDuty(ai, m, s.target, exposeMs))
         {
             if (s.combo == 5 && s.bot->GetComboPoints() == 5
                 && s.bot->GetComboTargetGuid() == s.target->GetObjectGuid())
@@ -9084,10 +9143,7 @@ namespace ai
                 // 等能量：什么都不放、也不让引擎插（同战士的 Recover）；
                 //   够不着时例外（让引擎把位置带过去，别空等）。
                 //   [2026-11-01 站长口径] 登记为有意等资源（盗贼 tick 开头已 `SetFacingToObject`）。
-                if (s.dist > float(TP(m, "range_melee", 6.5)))
-                    result = TickResult::Decline;
-                else
-                    result = HoldWait(m, "energy-wait");
+                result = HoldWait(m, "energy-wait");
                 break;
 
             case State::Aoe:
@@ -19723,7 +19779,20 @@ namespace ai
         //   副本里退回"附近可攻击目标"（不改变原行为）。
         std::vector<Unit*> adds;
         float const pickupRange = float(TP(m, "tank_scan_range", 30.0));
-        if (assignedHydross)
+        lurker::Post post{};
+        Creature* lurkerBoss = nullptr;
+        if (lurker::SubmergedPost(bot, post, lurkerBoss))
+        {
+            if (post.pickup)
+                if (Creature* guardian = lurker::AddFocus(bot, lurkerBoss, post,
+                    [bot](Creature* add) { return PossibleAttackTargetsValue::AllowsTarget(add, bot); }))
+                {
+                    if (s.target != guardian || bot->GetVictim() != guardian)
+                        TankFocusTarget(ai, m, s, guardian);
+                    adds.push_back(guardian);
+                }
+        }
+        else if (assignedHydross)
             adds.push_back(assignedHydross);
         else
             CountHostilesNear(ai, bot, pickupRange, &adds, true);
@@ -25924,7 +25993,11 @@ namespace ai
         if (!targetpolicy::Allows(mode, true) || targetpolicy::IgnoresThreat(mode)
             || encountertactics::IgnoresThreat(enemy) || nightbane::IgnoresThreat(member, enemy)) return false;
         if (Player* owner = encountergroup::Owner(member, enemy))
-            if (owner->IsAlive() && enemy->getThreatManager().getThreat(owner) > 0.0f) return false;
+        {
+            bool const held = owner->IsAlive() && enemy->getThreatManager().getThreat(owner) > 0.0f;
+            if (lurker::GuardianRoute(enemy)) return !held;
+            if (held) return false;
+        }
         for (Player* tank : tanks)
             if (enemy->getThreatManager().getThreat(tank) > 0.0f) return false;
         return true;
@@ -26552,6 +26625,35 @@ namespace ai
             }
         if (bot->HasGCD(nullptr)) return DamageLayerResult::Deferred;
         m->scanCacheValid = false;
+        lurker::Post post{};
+        Creature* lurkerBoss = nullptr;
+        if (bot->GetMapId()==lurker::MapId && encountergroup::LurkerPost(bot,post,lurkerBoss)
+            && (lurkerBoss->HasAura(28819) || post.OnIsland()))
+        {
+            bool const submerged=lurkerBoss->HasAura(28819);
+            Unit* pick = PrioritySingleTarget(ai, m, true);
+            if (!pick)
+            {
+                bool const melee = IsMeleeSpec(m->spec);
+                float const range = melee ? 0.0f : partypos::RangedRotationRange(bot, 30.0f);
+                pick = lurker::AddFocus(bot, lurkerBoss, post, [&](Creature* add)
+                {
+                    if (!submerged && (add->GetEntry()!=21865 ||
+                        add->GetMotionMaster()->GetPathId()/2!=post.Island())) return false;
+                    return (!melee ? bot->GetDistance(add, true, DIST_CALC_COMBAT_REACH) <= range
+                        && bot->IsWithinLOSInMap(add, true) : add->GetEntry() == 21873)
+                        && PossibleAttackTargetsValue::AllowsDamageTarget(add, bot)
+                        && !AttackAction::WaitingForTankThreat(ai, bot, add);
+                });
+            }
+            if (pick)
+            {
+                m->encounterFocus = pick->GetObjectGuid();
+                return SelectSingleDamageLayer(ai, m, true, pick)
+                    ? DamageLayerResult::Single : DamageLayerResult::NoTarget;
+            }
+            if (submerged) return DamageLayerResult::NoTarget;
+        }
         if (!group.front().IsEmpty())
         {
             if (TryThreatAllowedAoe(ai, m) || TryMultiDotLayer(ai, m)) return DamageLayerResult::Acted;
@@ -26815,7 +26917,9 @@ namespace ai
                 PullStrategy* pull = PullStrategy::Get(ai);
                 bool const pendingPull = pull && pull->IsPullPendingToStart();
                 bool const focusOwned = groupFight || encounterFocus.ownsFocus || bool(m->encounterFocus);
-                if (!pendingPull && !focusOwned)
+                lurker::Post post{};
+                Creature* lurkerBoss = nullptr;
+                if (!pendingPull && !focusOwned && !lurker::SubmergedPost(bot, post, lurkerBoss))
                     (void)SelectSingleDamageLayer(ai, m, false);
             }
 
@@ -26926,7 +27030,7 @@ namespace ai
                 if (m->castThisTick || bot->IsNonMeleeSpellCasted(false,false,true)) return true;
             }
             bool damageTargetReady = true;
-            bool const forcedFocus = groupFight || encounterFocus.ownsFocus || bool(m->encounterFocus)
+            bool forcedFocus = groupFight || encounterFocus.ownsFocus || bool(m->encounterFocus)
                 || akilzon::IsEagle(bot->GetVictim());
             // The update has already offered control and interrupts. The ordinary
             // damage layers now consider AoE, multi-target DoT and single-target spells.
@@ -26937,6 +27041,8 @@ namespace ai
             {
                 if (TryEncounterBurst(ai, m, bossburst::Stage::Shield)) return true;
                 DamageLayerResult const layer = TryDamageLayers(ai, m, forcedFocus);
+                // The encounter layer can assign a target after the initial snapshot.
+                forcedFocus = forcedFocus || bool(m->encounterFocus);
                 if (layer == DamageLayerResult::Acted)
                 {
                     ManaLogTick(m, bot);

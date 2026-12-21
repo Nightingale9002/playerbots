@@ -5,7 +5,7 @@
 #include "playerbot/encounters/magtheridon/magtheridon.h"
 #include "playerbot/EncounterPullCountdown.h"
 #include "playerbot/encounters/hydross/hydross.h"
-#include "playerbot/encounters/lurker/lurker.h"
+#include "playerbot/encounters/lurker/targets.h"
 #include "playerbot/encounters/maulgar/maulgar.h"
 #include "playerbot/EncounterGroupPlan.h"
 #include "playerbot/EncounterReadyPlan.h"
@@ -47,6 +47,8 @@ namespace ai::encountergroup
         {
             ReadyDuties duties;
             lurker::Layout posts;
+            ObjectGuid westGuardian;
+            uint32 fishingRequested=0, fishingStarts=0;
             std::vector<ReadyMember> roster;
             std::map<uint32,ObjectGuid> actors;
             std::uint64_t generation=0;
@@ -472,7 +474,9 @@ namespace ai::encountergroup
                 spread::EncounterGroupSpec spec;
                 spec.map=lurker::MapId;spec.encounterEntry=lurker::Boss;
                 spec.name="raid";spec.targets={lurker::Boss};
-                next.duties=BuildRaidReadyDuties(spec,next.roster);
+                auto dutiesRoster = next.roster;
+                lurker::PreferMeleeTank(dutiesRoster);
+                next.duties=BuildRaidReadyDuties(spec,std::move(dutiesRoster));
                 if(next.duties.plan.valid)
                 {
                     next.posts=lurker::Assign(requester,next.roster,next.duties.plan.owners.at(lurker::Boss));
@@ -654,11 +658,63 @@ namespace ai::encountergroup
         Plan plan;
         return ReadyPlan(scope,plan,nullptr,nullptr,nullptr,true);
     }
+    bool BeginLurkerFishing(Player* bot, Player* requester)
+    {
+        if (!Eligible(bot) || !Eligible(requester) || bot->GetGroup()!=requester->GetGroup()
+            || !bot->IsInMap(requester) || !lurker::AtPool(requester)) return false;
+        Group* group=bot->GetGroup();
+        if (!group->IsLeader(requester->GetObjectGuid()) && !group->IsAssistant(requester->GetObjectGuid())) return false;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            auto raid=readyStates.find(Scope(bot));
+            if (raid==readyStates.end() || raid->second.posts.empty() || raid->second.started || raid->second.stale) return false;
+            auto& state=raid->second;
+            auto seat=state.posts.find(bot->GetGUIDLow());
+            if (seat==state.posts.end() || seat->second.home!=0 || state.fishingRequested) return true;
+            state.fishingRequested=WorldTimer::getMSTime();
+        }
+        RaidSay(bot,"鱼斯拉起手，整备完成后倒数，内环钓手一起抛竿。");
+        return true;
+    }
+
+    bool LurkerPost(Player* bot, lurker::Post& post, Creature*& boss)
+    {
+        if (!Eligible(bot) || bot->GetMapId()!=lurker::MapId) return false;
+        std::lock_guard<std::mutex> lock(mutex);
+        auto raid=readyStates.find(Scope(bot));
+        if (raid==readyStates.end()) return false;
+        auto const& state=raid->second;
+        if (!state.started || state.stale || state.posts.empty()) return false;
+        auto seat=state.posts.find(bot->GetGUIDLow());
+        auto actor=state.actors.find(lurker::Boss);
+        if (seat==state.posts.end() || actor==state.actors.end()) return false;
+        boss=bot->GetMap()->GetCreature(actor->second);
+        if (!boss || !boss->IsAlive() || lurker::Ended(bot)) return false;
+        post=seat->second;
+        return true;
+    }
+
+    static Player* GuardianOwner(Player* bot,Unit* target)
+    {
+        unsigned const route=lurker::GuardianRoute(target);
+        if (!route || !Eligible(bot)) return nullptr;
+        std::lock_guard<std::mutex> lock(mutex);
+        auto raid=readyStates.find(Scope(bot));
+        if (raid==readyStates.end() || !raid->second.started || raid->second.stale) return nullptr;
+        auto actor=raid->second.actors.find(lurker::Boss);
+        if (actor==raid->second.actors.end() || actor->second!=target->GetSpawnerGuid()) return nullptr;
+        for (auto const& seat:raid->second.posts)
+            if (seat.second.pickup==route)
+                return bot->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,seat.first));
+        return nullptr;
+    }
+
     bool MoveLurker(Player* bot)
     {
         if(!bot || bot->GetMapId()!=lurker::MapId || !Eligible(bot) || !bot->IsAlive() || Human(bot))return false;
         lurker::Post post{};
         Creature* boss=nullptr;
+        uint32 requested=0, starts=0;
         {
             std::lock_guard<std::mutex> lock(mutex);
             auto it=readyStates.find(Scope(bot));
@@ -673,10 +729,68 @@ namespace ai::encountergroup
                 if(actor!=state.actors.end())boss=bot->GetMap()->GetCreature(actor->second);
                 if(!boss || !boss->IsAlive() || lurker::Ended(bot)){state.stale=true;return false;}
             }
-            else if(bot->IsInCombat() || !lurker::Ended(bot)
-                || bot->GetDistance2d(38.4567f,-417.324f)>75.0f)return false;
+            else if(bot->GetDistance2d(38.4567f,-417.324f)>75.0f)return false;
+            else if(!lurker::Ended(bot))
+            {
+                // The pool has summoned the boss, but its scripted aggro is
+                // delayed. Do not release the posts to ordinary raid follow.
+                return !bot->IsInCombat();
+            }
+            else if(bot->IsInCombat())return false;
             post=seat->second;
+            if (boss && post.pickup == 3)
+            {
+                if (!boss->HasAura(28819))
+                    state.westGuardian.Clear();
+                else
+                {
+                    Unit* victim = bot->GetVictim();
+                    if (lurker::GuardianRoute(victim) == post.pickup)
+                        state.westGuardian = victim->GetObjectGuid();
+                    // Do not mistake the spawn delay for a completed pickup.
+                    if (state.westGuardian)
+                    {
+                        Creature* guard = bot->GetMap()->GetCreature(state.westGuardian);
+                        post.returnToWater = !guard || !guard->IsAlive();
+                    }
+                }
+            }
+            requested=state.fishingRequested;
+            starts=state.fishingStarts;
         }
+        if (requested && !boss)
+        {
+            uint32 const now=WorldTimer::getMSTime();
+            if (starts && int32(now-starts)<0) encounterpull::Tick(bot);
+            if (!post.home && !starts && encounterpull::Begin(bot))
+            {
+                uint32 const end=encounterpull::EndsAt(bot);
+                std::lock_guard<std::mutex> lock(mutex);
+                auto raid=readyStates.find(Scope(bot));
+                if (raid!=readyStates.end() && raid->second.fishingRequested==requested)
+                    raid->second.fishingStarts=end;
+            }
+            if (starts && int32(now-starts)>=0)
+            {
+                if (WorldTimer::getMSTimeDiff(starts,now)<300000)
+                {
+                    if (lurker::Fish(bot,post)) return true;
+                }
+                else
+                {
+                    lurker::RestoreWeapons(bot);
+                    if (!post.home)
+                    {
+                        RaidSay(bot,"鱼斯拉尚未出现，已停止钓鱼。请检查钓手状态后重新下达 pull。");
+                        std::lock_guard<std::mutex> lock(mutex);
+                        auto raid=readyStates.find(Scope(bot));
+                        if (raid!=readyStates.end() && raid->second.fishingRequested==requested)
+                            raid->second.fishingStarts=raid->second.fishingRequested=0;
+                    }
+                }
+            }
+        }
+        else if (!requested && !boss) lurker::RestoreWeapons(bot);
         return lurker::Move(bot,post,boss);
     }
 
@@ -712,8 +826,8 @@ namespace ai::encountergroup
             if(it!=readyStates.end() && !it->second.posts.empty())
             {
                 auto const seat=it->second.posts.find(member->GetGUIDLow());
-                return !it->second.stale && (seat==it->second.posts.end() || !lurker::Fixed(seat->second)
-                    || lurker::AtPost(member,seat->second));
+                return !it->second.stale && (seat==it->second.posts.end()
+                    || (!member->IsInWater() && lurker::AtPost(member,seat->second)));
             }
         }
         // Combat discovery also creates state for raids without a pre-pull plan.
@@ -898,6 +1012,7 @@ namespace ai::encountergroup
     }
     bool HasAssignedOwner(Player* bot,Unit* target)
     {
+        if(GuardianOwner(bot,target))return true;
         if(magtheridon::AssignedTank(bot,target))return true;
         if(hydross::AssignedBossTank(bot,target))return true;
         if(nightbane::Handles(bot,target))return true;
@@ -909,6 +1024,7 @@ namespace ai::encountergroup
     }
     Player* Owner(Player* bot,Unit* target)
     {
+        if(Player* assigned=GuardianOwner(bot,target))return assigned;
         if(Player* assigned=magtheridon::AssignedTank(bot,target))return assigned;
         if(Player* assigned=hydross::AssignedBossTank(bot,target))return assigned;
         if(nightbane::Handles(bot,target))return nightbane::Owner(bot,target);
@@ -926,6 +1042,7 @@ namespace ai::encountergroup
     }
     bool IsOwner(Player* bot,Unit* target)
     {
+        if(Player* assigned=GuardianOwner(bot,target))return assigned==bot;
         if(Player* assigned=magtheridon::AssignedTank(bot,target))return assigned==bot;
         if(Player* assigned=hydross::AssignedBossTank(bot,target))return assigned==bot;
         if(nightbane::Handles(bot,target))return nightbane::Owner(bot,target)==bot;

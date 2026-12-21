@@ -4,6 +4,10 @@
 #include "playerbot/EncounterGroupRuntime.h"
 #include "AI/ScriptDevAI/include/sc_instance.h"
 #include "Maps/GridMap.h"
+#include "Spells/SpellAuras.h"
+#include <cmath>
+#include "playerbot/playerbot.h"
+#include <mutex>
 #include <iterator>
 #include <limits>
 
@@ -19,19 +23,42 @@ namespace ai::lurker
             // Guardians at waypoint 6, path 0/1/2
             {63,-433,-19.275f,66,-435}, {40,-389,-19.229f,41,-386}, {10,-427,-19.749f,7,-427},
             // Outer platforms in rounds, nearest seats first. Ambusher paths 0/1, 2/3, 4/5.
-            {65,-381,-19.722f,64,-384}, {54,-456,-19.793f,57,-455}, {14,-456,-19.793f,15,-453},
-            {74,-383,-19.791f,74,-386}, {59,-458,-19.793f,58,-455}, {9,-458,-19.793f,9,-455},
-            {78,-383,-19.722f,81,-385}, {64,-458,-19.793f,66,-455}, {3,-457,-19.793f,3,-454},
-            // Inner ring. Healers cover the three platforms from the ring.
-            {48,-393,-18.901f,50,-389}, {50,-433,-19.357f,47,-430}, {20,-409,-19.843f,25,-409},
-            {30,-399,-19.566f,32,-402}, {55,-427,-19.098f,51,-425}, {23,-405,-19.577f,26,-407},
-            {40,-398,-19.387f,38,-402}, {26,-402,-19.444f,28,-405}, {33,-396,-19.370f,33,-401},
-            {65,-421,-19.438f,69,-419}, {65,-417,-19.435f,69,-417}
+            {74,-383,-19.791f,74,-386}, {54,-456,-19.793f,57,-455}, {14,-456,-19.793f,15,-453},
+            {74,-383,-19.791f,74,-386}, {59,-458,-19.793f,57,-455}, {9,-458,-19.793f,9,-455},
+            {76,-383,-19.722f,74,-386}, {64,-458,-19.793f,66,-455}, {12,-457,-19.793f,9,-455},
+            {64,-379,-19.722f,62,-377}, {55,-458,-19.793f,57,-455}, {12,-457,-19.793f,9,-455},
+            {72,-383,-19.791f,71,-385}, {62,-458,-19.793f,66,-455}, {7,-459,-19.793f,7,-455},
+            {66,-382,-19.722f,64,-384}, {54,-459,-19.793f,57,-455}, {11,-459,-19.793f,9,-455},
+            // Inner ring. Two tank healers cover the west and north, one the east.
+            {23,-405,-19.577f,26,-407}, {30,-399,-19.566f,32,-402}, {50,-433,-19.357f,47,-430},
+            {23,-405,-19.577f,26,-407}, {30,-399,-19.566f,32,-402}, {50,-433,-19.357f,47,-430},
+            {55,-427,-19.098f,47,-430} // dry rear bank nearest the 320.77 degree rear axis
         };
-        // serpent_shrine.h has global enumerators shared with other raid headers.
         constexpr uint32 Pool = 184956, LurkerEvent = 5;
+        constexpr unsigned rear = std::size(stations) - 1;
         constexpr unsigned mobile = std::size(stations);
-        constexpr float arrival = 0.75f;
+
+        // Initial aggro goes to the closest player. Keep melee behind the
+        // tank until the boss engages, then release them to normal melee.
+        unsigned StagingPost(Post post) { return post.home == mobile ? FirstRing : post.home; }
+
+        bool SpoutApproaching(Creature* boss, Player* bot, Station const& site, Station const& edge)
+        {
+            // SpoutTurning rotates 5 degrees every 200 ms. Allow 3.6 s
+            // to reach deep water and 0.8 s to clear the trailing edge.
+            Aura const* left = boss->GetAura(37429, EFFECT_INDEX_0);
+            Aura const* turn = left ? left : boss->GetAura(37430, EFFECT_INDEX_0);
+            auto threatened = [&](float angle)
+            {
+                float delta = std::remainder(angle - boss->GetOrientation(), 2.0f * M_PI_F);
+                // Direction is chosen only when the initial cast completes.
+                if (!turn) return std::abs(delta) <= M_PI_F / 3.0f;
+                if (!left) delta = -delta;
+                return delta >= -M_PI_F / 9.0f && delta <= M_PI_F / 2.0f;
+            };
+            return threatened(boss->GetAngle(bot)) || threatened(boss->GetAngle(site.x, site.y))
+                || threatened(boss->GetAngle(edge.waterX, edge.waterY));
+        }
     }
 
     bool AtPool(Player* player)
@@ -53,51 +80,236 @@ namespace ai::lurker
         return !instance || instance->GetData(LurkerEvent) != IN_PROGRESS;
     }
 
+    void PreferMeleeTank(std::vector<encountergroup::ReadyMember>& roster)
+    {
+        // Preserve an explicit raid assignment. Only the planning copy changes.
+        std::map<unsigned, unsigned> melee;
+        for (auto const& r : roster)
+        {
+            if (r.member.tank && r.mainTank) return;
+            if (!r.member.tank && encountergroup::GruulInnerRole(r)) ++melee[r.subgroup];
+        }
+        encountergroup::ReadyMember* best = nullptr;
+        for (auto& r : roster)
+            if (r.member.tank && melee[r.subgroup] && (!best || melee[r.subgroup] > melee[best->subgroup]))
+                best = &r;
+        if (best) best->mainTank = true;
+    }
+
     Layout Assign(Player* requester, std::vector<encountergroup::ReadyMember> const& roster, unsigned mainTank)
     {
         Layout layout;
-        unsigned tank = 1, outer = 4, ring = 13;
-        std::vector<unsigned> ranged, melee;
+        std::map<unsigned, unsigned> hunters, party;
+        std::vector<unsigned> tanks, healers;
+        std::map<unsigned, std::vector<unsigned>> ranged;
         for (auto const& r : roster)
         {
             unsigned const id = r.member.guid;
             Player* member = requester->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER, id));
             if (!member || !member->IsAlive()) return {};
+            party[id] = r.subgroup;
+            if (r.member.classId == CLASS_HUNTER) ++hunters[r.subgroup];
             if (id == mainTank) layout[id] = {0, 3};
-            else if (r.member.tank && tank <= 2) { layout[id] = {tank,tank}; ++tank; }
-            else if (r.member.healer && ring < std::size(stations)) layout[id] = {ring++,0};
-            else if (r.human ? (r.member.classId == CLASS_MAGE || r.member.classId == CLASS_WARLOCK
-                || r.member.classId == CLASS_HUNTER || r.member.classId == CLASS_PRIEST
-                || ((r.member.classId == CLASS_DRUID || r.member.classId == CLASS_SHAMAN) && r.talents[0] > r.talents[1]))
-                : member->GetPlayerbotAI()->IsRanged(member)) ranged.push_back(id);
-            else melee.push_back(id);
+            else if (r.member.tank) tanks.push_back(id);
+            else if (r.member.healer) healers.push_back(id);
+            else if (r.human ? !encountergroup::GruulInnerRole(r) : member->GetPlayerbotAI()->IsRanged(member))
+                ranged[r.subgroup].push_back(id);
+            else layout[id] = {mobile,0};
         }
-        for (unsigned id : ranged)
+        // The hunter tank stays in melee on the inner ring, within 30 yards
+        // of island 1. Only submerge sends it to guardian route 1.
+        auto hunterCount = [&](unsigned id) { return hunters[party[id]]; };
+        std::stable_sort(tanks.begin(), tanks.end(), [&](unsigned a, unsigned b) { return hunterCount(a)>hunterCount(b); });
+        for (unsigned i = 0; i < tanks.size(); ++i)
+            layout[tanks[i]] = i == 0 ? Post{FirstRing+5,1} : i == 1 ? Post{FirstRing+4,2} : Post{mobile,0};
+
+        // Keep the hunter party's healer and ranged together. Reserve the
+        // other two platforms for the largest remaining ranged parties.
+        std::array<unsigned,3> seats{FirstIsland, FirstIsland+1, FirstIsland+2};
+        unsigned ring = FirstRing;
+        unsigned const hunterParty = tanks.empty() ? party[mainTank] : party[tanks.front()];
+        std::stable_sort(healers.begin(), healers.end(), [&](unsigned a, unsigned b) {
+            return (party[a]==hunterParty) > (party[b]==hunterParty);
+        });
+        unsigned const outside = healers.size()>3 ? std::min(3u,unsigned(healers.size()-3)) : 0;
+        unsigned placed = 0;
+        for (unsigned id : healers)
         {
-            if (outer < 13) layout[id] = {outer++,0};
-            else if (ring < std::size(stations)) layout[id] = {ring++,0};
-            else melee.push_back(id);
+            if (placed < outside)
+            {
+                unsigned const island = (1 + placed++) % 3;
+                layout[id] = {seats[island],0};
+                seats[island] += 3;
+            }
+            else layout[id] = {ring < FirstRing+4 ? ring++ : FirstRing,0};
         }
-        // Melee normally use the shared melee position. Their water escape
-        // starts at the closest verified shore, not a distant reserved post.
-        for (unsigned id : melee) layout[id] = {mobile,0};
+        auto place = [&](unsigned id, unsigned island)
+        {
+            if (seats[island] >= FirstRing)
+                island = unsigned(std::min_element(seats.begin(), seats.end()) - seats.begin());
+            if (seats[island] >= FirstRing) { layout[id] = {FirstRing,0}; return; }
+            layout[id] = {seats[island],0};
+            seats[island] += 3;
+        };
+        // Keep each full ranged party together, even if an earlier party
+        // left a couple of free seats. Only fill spare seats after that.
+        for (unsigned id : ranged[hunterParty]) place(id,1);
+        ranged.erase(hunterParty);
+        unsigned nextIsland = 0;
+        while (!ranged.empty())
+        {
+            auto group = std::max_element(ranged.begin(),ranged.end(),[](auto const& a, auto const& b) {
+                return a.second.size() < b.second.size();
+            });
+            unsigned const island = nextIsland == 0 ? 0 : nextIsland == 1 ? 2 :
+                unsigned(std::min_element(seats.begin(), seats.end()) - seats.begin());
+            ++nextIsland;
+            for (unsigned id : group->second) place(id,island);
+            ranged.erase(group);
+        }
         for (auto const& item : layout)
         {
-            if (item.second.home == mobile) continue;
-            auto const& s = stations[item.second.home];
+            auto const& s = stations[StagingPost(item.second)];
             Player* member = requester->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,item.first));
             encountergroup::AnnouncePreparationPoint(requester, member, s.x,s.y,s.z);
         }
         return layout;
     }
 
-    bool Fixed(Post post) { return post.home != mobile; }
-
     bool AtPost(Player* bot, Post post)
     {
-        if (!Fixed(post)) return false;
-        auto const& s = stations[post.home];
-        return partypos::ReachedPoint2d(bot,s.x,s.y,arrival);
+        auto const& s = stations[StagingPost(post)];
+        return partypos::ReachedPoint2d(bot,s.x,s.y,botmove::MoveOptions{}.tolerance);
+    }
+
+    namespace
+    {
+        struct Gear { ObjectGuid main, off; uint32 nextCast; };
+        std::mutex gearLock;
+        std::map<ObjectGuid,Gear> gear;
+        // Map 548 requires 430 for the cast itself. The area skill (300)
+        // is only consulted later when reeling in the fish.
+        constexpr uint32 pole = 6367, lure = 6533;
+        constexpr uint16 castSkill = 430, poleBonus = 20, lureBonus = 100;
+
+        Item* Supply(Player* bot, uint32 entry)
+        {
+            if (Item* item=bot->GetItemByEntry(entry)) return item;
+            ItemPosCountVec dest;
+            if (bot->CanStoreNewItem(NULL_BAG,NULL_SLOT,dest,entry,1)!=EQUIP_ERR_OK) return nullptr;
+            return bot->StoreNewItem(dest,entry,true);
+        }
+
+        Item* Hand(Player* bot, uint8 slot)
+        {
+            return bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        }
+
+        void Equip(Player* bot, Item* item, uint8 slot)
+        {
+            if (item && !item->IsEquipped())
+                bot->SwapItem(item->GetPos(), uint16(INVENTORY_SLOT_BAG_0 << 8) | slot);
+        }
+    }
+
+    bool HasFishingGear(Player const* bot)
+    {
+        std::lock_guard<std::mutex> lock(gearLock);
+        return gear.count(bot->GetObjectGuid()) != 0;
+    }
+
+    void RestoreWeapons(Player* bot)
+    {
+        Gear old;
+        {
+            std::lock_guard<std::mutex> lock(gearLock);
+            auto it=gear.find(bot->GetObjectGuid());
+            if (it==gear.end()) return;
+            old=it->second;
+        }
+        if (WorldObject* channel=bot->GetChannelObject(); channel && channel->GetEntry()==35591)
+            bot->InterruptSpell(CURRENT_CHANNELED_SPELL);
+        Item* main=bot->GetItemByGuid(old.main);
+        if (!main) return;
+        Equip(bot,main,EQUIPMENT_SLOT_MAINHAND);
+        if (Hand(bot,EQUIPMENT_SLOT_MAINHAND)!=main) return;
+        if (old.off)
+        {
+            Item* off=bot->GetItemByGuid(old.off);
+            Equip(bot,off,EQUIPMENT_SLOT_OFFHAND);
+            if (!off || Hand(bot,EQUIPMENT_SLOT_OFFHAND)!=off) return;
+        }
+        std::lock_guard<std::mutex> lock(gearLock);
+        gear.erase(bot->GetObjectGuid());
+    }
+
+    bool Fish(Player* bot, Post post)
+    {
+        // Keep all three tanks armed. Cast from the inner ring, not across
+        // the outer decks. The core chooses the actual bobber position.
+        if (post.pickup || post.OnIsland() || !AtPost(bot,post)
+            || bot->IsInWater() || bot->GetSkillValuePure(SKILL_FISHING)+poleBonus+lureBonus<castSkill) return false;
+        auto* instance=dynamic_cast<ScriptedInstance*>(bot->GetInstanceData());
+        GameObject* pool=instance ? instance->GetSingleGameObjectFromStorage(Pool,true) : nullptr;
+        if (!pool || !pool->IsSpawned()) return false;
+        uint32 spell=0;
+        for (uint32 id : {33095u,18248u,7732u,7731u,7620u})
+            if (bot->HasSpell(id)) {spell=id;break;}
+        if (!spell) return false;
+        if (GameObject* bobber=bot->GetGameObject(spell))
+        {
+            if (bobber->GetEntry()==35591 && bobber->GetOwnerGuid()==bot->GetObjectGuid()
+                && bobber->GetLootState()==GO_READY)
+            {
+                WorldPacket use(CMSG_GAMEOBJ_USE,8);
+                use << bobber->GetObjectGuid();
+                bot->GetSession()->HandleGameObjectUseOpcode(use);
+                if (bot->GetLootGuid())
+                {
+                    WorldPacket close(CMSG_LOOT_RELEASE,8);
+                    close << bot->GetLootGuid();
+                    bot->GetSession()->HandleLootReleaseOpcode(close);
+                }
+            }
+            return true;
+        }
+        if (bot->IsNonMeleeSpellCasted(false)) return true;
+        Item* main=Hand(bot,EQUIPMENT_SLOT_MAINHAND);
+        if (!main) return false;
+        if (main->GetEntry()!=pole)
+        {
+            Item* rod=Supply(bot,pole);
+            if (!rod) return false;
+            Item* off=Hand(bot,EQUIPMENT_SLOT_OFFHAND);
+            Gear old{main->GetObjectGuid(),off ? off->GetObjectGuid() : ObjectGuid(),0};
+            Equip(bot,rod,EQUIPMENT_SLOT_MAINHAND);
+            if (Hand(bot,EQUIPMENT_SLOT_MAINHAND)!=rod) return false;
+            std::lock_guard<std::mutex> lock(gearLock);
+            gear.emplace(bot->GetObjectGuid(),old);
+            return true;
+        }
+        if (bot->IsMoving()) {bot->GetPlayerbotAI()->StopMoving();return true;}
+        {
+            std::lock_guard<std::mutex> lock(gearLock);
+            auto it=gear.find(bot->GetObjectGuid());
+            if (it==gear.end()) return false;
+            uint32 const now=WorldTimer::getMSTime();
+            if (it->second.nextCast && int32(now-it->second.nextCast)<0) return true;
+            it->second.nextCast=now+1500;
+        }
+        if (bot->GetSkillValue(SKILL_FISHING)<castSkill)
+        {
+            if (main->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT)) return false;
+            Item* bait=Supply(bot,lure);
+            if (!bait || bot->CanUseItem(bait)!=EQUIP_ERR_OK) return false;
+            SpellCastTargets targets;
+            targets.setItemTarget(main);
+            bot->CastItemUseSpell(bait,targets,0,0);
+            return true;
+        }
+        bot->SetFacingToObject(pool);
+        bot->CastSpell(bot,spell,TRIGGERED_NONE);
+        return true;
     }
 
     bool Move(Player* bot, Post post, Creature* boss)
@@ -106,6 +318,8 @@ namespace ai::lurker
         bool const spout = boss && (boss->HasAura(37429) || boss->HasAura(37430)
             || (boss->GetCurrentSpell(CURRENT_GENERIC_SPELL)
                 && boss->GetCurrentSpell(CURRENT_GENERIC_SPELL)->m_spellInfo->Id == 37431));
+        if (!boss) post.home = StagingPost(post);
+        if (post.home == mobile && !submerged) post.home = rear;
         if (post.home == mobile)
         {
             if (!spout && !bot->HasMovementFlag(MOVEFLAG_SWIMMING)) return false;
@@ -116,33 +330,90 @@ namespace ai::lurker
                 if (distance < best) { best = distance; post.home = i; }
             }
         }
-        bool const pickup = submerged && post.pickup;
-        if (pickup && bot->GetVictim() && bot->GetVictim()->GetEntry() == 21873)
+        bool const pickup = submerged && post.pickup && !post.returnToWater;
+        if (pickup && !bot->IsInWater() && bot->GetVictim() && bot->GetVictim()->GetEntry() == 21873)
         {
             botmove::StopOwned(bot,MovementOwner::BossMechanic);
             return false;
         }
-        auto const& site = stations[pickup ? post.pickup : post.home];
+        unsigned const home = post.home;
+        auto const& site = stations[pickup ? post.pickup : home];
         MotionMaster::MovementScope owner(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
-        if (spout)
+        constexpr unsigned exits[] = {13,5,9};
+        // Keep the main tank in front of the boss in deep water. From
+        // here Whirl still leaves the bear in melee range. On submerge
+        // the same bear leaves the water to intercept the west guardian.
+        bool const waterTank = boss && (!submerged || post.returnToWater) && post.pickup == 3;
+        auto const& edge = post.OnIsland() ? stations[exits[post.Island()]] : site;
+        if (waterTank || (spout && SpoutApproaching(boss, bot, site, edge)))
         {
-            if (bot->IsInWater() && bot->IsInHighLiquid() && bot->HasMovementFlag(MOVEFLAG_SWIMMING))
+            if (bot->GetPlayerbotAI()->IsJumping()) return true;
+            // Platform centers (paired ambusher endpoints) bear 48.15,
+            // 233.38 and 295.53 degrees. Face into the widest gap at
+            // 140.77 degrees from (38.4567, -417.324).
+            // 12.46 yd from center + 10.4 knockback + default 1 yd
+            // arrival tolerance stays inside the bear's 24.53 yd reach.
+            float const waterX = waterTank ? 28.806f : edge.waterX;
+            float const waterY = waterTank ? -409.443f : edge.waterY;
+            if (bot->IsInWater() && bot->IsInHighLiquid() && bot->HasMovementFlag(MOVEFLAG_SWIMMING)
+                && (!waterTank || partypos::ReachedPoint2d(bot,waterX,waterY,botmove::MoveOptions{}.tolerance)))
             {
                 botmove::Hold(bot,MovementOwner::BossMechanic);
                 return false;
             }
             float floor = INVALID_HEIGHT;
-            float const level = bot->GetTerrain()->GetWaterLevel(site.waterX,site.waterY,site.z,&floor);
+            float const level = bot->GetTerrain()->GetWaterLevel(waterX,waterY,edge.z,&floor);
             if (level <= INVALID_HEIGHT || floor <= INVALID_HEIGHT || level-floor <= bot->GetCollisionHeight()) return false;
             bot->InterruptNonMeleeSpells(false);
-            return botmove::MoveTo(bot,site.waterX,site.waterY,level-bot->GetSwimDepthForWaterDepth(level-floor),{false,arrival});
+            return botmove::MoveTo(bot,waterX,waterY,level-bot->GetSwimDepthForWaterDepth(level-floor));
         }
-        if (partypos::ReachedPoint2d(bot,site.x,site.y,arrival))
+        // Clear water before holding a post. A knockback can strand the
+        // swimmer under the lip of a platform even inside the XY tolerance.
+        if (bot->IsInWater() || bot->HasMovementFlag(MOVEFLAG_SWIMMING))
+        {
+            if (bot->GetPlayerbotAI()->IsJumping()) return true;
+            botmove::Reserve(bot,MovementOwner::BossMechanic);
+            if (!bot->movespline->Finalized()) return true;
+            auto climb = [&](Station const& bank)
+            {
+                if (partypos::ReachedPoint2d(bot,bank.x,bank.y,botmove::MoveOptions{}.tolerance)) return false;
+                if (botmove::MoveTo(bot,bank.x,bank.y,bank.z)) return true;
+                // A full jump can clear the edge and land beyond the
+                // chosen lip. Dry ground is the goal of this step.
+                return botmove::JumpTo(bot,bank.x,bank.y,bank.z,false,
+                    [bot](WorldPosition const& landing, std::vector<WorldPosition> const&)
+                    {
+                        float bed = INVALID_HEIGHT;
+                        float const water = bot->GetTerrain()->GetWaterLevel(landing.getX(),landing.getY(),landing.getZ(),&bed);
+                        return (water <= INVALID_HEIGHT || landing.getZ() >= water)
+                            && partypos::SafeFromHazards(bot,landing.getX(),landing.getY());
+                    });
+            };
+            if (climb(edge) || (&edge != &site && climb(site))) return true;
+            // A second shoreline on the same island, or the closest inner
+            // bank after a knockback. Never change the assigned combat post.
+            unsigned alternate = mobile;
+            float best = std::numeric_limits<float>::max();
+            for (unsigned i = 0; i < mobile; ++i)
+            {
+                Post const other{i,0};
+                if (other.OnIsland() != post.OnIsland() || (post.OnIsland() && other.Island()!=post.Island())) continue;
+                auto const& bank = stations[i];
+                if (&bank == &edge || &bank == &site || partypos::ReachedPoint2d(bot,bank.x,bank.y,botmove::MoveOptions{}.tolerance)) continue;
+                float const distance = bot->GetDistance2d(bank.x,bank.y);
+                if (distance < best) { best = distance; alternate = i; }
+            }
+            return alternate != mobile && climb(stations[alternate]);
+        }
+        if (partypos::ReachedPoint2d(bot,site.x,site.y,botmove::MoveOptions{}.tolerance))
         {
             botmove::Hold(bot,MovementOwner::BossMechanic);
             return false;
         }
-        if (bot->IsNonMeleeSpellCasted(false)) return false;
-        return botmove::MoveTo(bot,site.x,site.y,site.z,{false,arrival});
+        // A caster waiting for range must not start a lower-priority chase
+        // while finishing a cast or while the shared route planner is busy.
+        botmove::Reserve(bot,MovementOwner::BossMechanic);
+        if (bot->IsNonMeleeSpellCasted(false) && !bot->IsInHighLiquid()) return false;
+        return botmove::MoveTo(bot,site.x,site.y,site.z);
     }
 }

@@ -1,5 +1,7 @@
 # PlayerBots 角色库 SQL 索引
 
+鱼斯拉伏击者：[20261221_lurker_ambusher_threat.sql](20261221_lurker_ambusher_threat.sql)。角色库需有 ignore_mode 列，仅新增缺失的 21865 行，忽略仇恨。已有标记及守护者不变。
+
 海度丝换相小怪避让：[20261221_hydross_spawn_ignore_add.sql](20261221_hydross_spawn_ignore_add.sql)。目标角色库，要求已有目标规则行和支持 512 的 ignore_mode 列。仅给 22035、22036 追加 ignore add 位，保留仇恨规则、优先级和其余位。复跑零变更。
 
 海度丝换相召唤怪：[20261220_hydross_spawn_target_rules.sql](manual/20261220_hydross_spawn_target_rules.sql)。本地角色库手动补丁，需已有目标规则表及 `ignore_mode`。2026-12-20 恢复已有 22035、22036 的 `prio 5`，替代同日置零方案，仇恨放行后优先清怪，保留忽略位、来源和原因，不补行。复跑零变更。
