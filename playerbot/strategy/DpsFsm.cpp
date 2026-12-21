@@ -3062,6 +3062,11 @@ namespace
         // start a fight. The complete CC/target scan and primary threat gate still apply.
         bool const chainOpening = openingTargetFound
             && ai::targetadmission::IsReservedOpening(bot, bot, spell, jumpTarget);
+        // Multi-Shot and Whirlwind also belong to single-target rotations.
+        // Keep the full collateral scan and count only non-ignored targets.
+        if (minTargets == 2 && ((bot->getClass() == CLASS_HUNTER && sSpellMgr.GetFirstSpellInChain(spell->Id) == 2643)
+            || (bot->getClass() == CLASS_WARRIOR && spell->Id == 1680)))
+            minTargets = 1;
         if (damage) return chainOpening || ((tankConsecration || defensive) ? actualHits >= 1u : hits >= minTargets) || reject(5);
         return false;
     }
@@ -3900,7 +3905,7 @@ namespace
 #ifndef MANGOSBOT_TWO
         pet->SetLoyaltyLevel(BEST_FRIEND);
 #endif
-        pet->SetPower(POWER_HAPPINESS, HAPPINESS_LEVEL_SIZE * 2);
+        pet->SetPower(POWER_HAPPINESS, pet->GetMaxPower(POWER_HAPPINESS));
         pet->GetCharmInfo()->SetPetNumber(pet->GetObjectGuid().GetEntry(), true);
         // [2026-10-31 根因修] `UNIT_FLAG_PLAYER_CONTROLLED` 必须在 `AIM_Initialize()` **之前**设：
         //   `CreatureAISelector.cpp → FactorySelector::selectAI()` 正是用

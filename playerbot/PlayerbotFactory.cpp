@@ -685,7 +685,7 @@ void PlayerbotFactory::InitPet(bool prepareOnly)
 #ifndef MANGOSBOT_TWO
             pet->SetLoyaltyLevel(BEST_FRIEND);
 #endif
-            pet->SetPower(POWER_HAPPINESS, HAPPINESS_LEVEL_SIZE * 2);
+            pet->SetPower(POWER_HAPPINESS, pet->GetMaxPower(POWER_HAPPINESS));
             pet->GetCharmInfo()->SetPetNumber(pet->GetObjectGuid().GetEntry(), true);
             // [2026-10-31 根因修] `UNIT_FLAG_PLAYER_CONTROLLED` 必须在 `AIM_Initialize()` **之前**设：
             //   `CreatureAISelector.cpp → FactorySelector::selectAI()` 用它决定 HUNTER_PET 是
@@ -747,7 +747,7 @@ void PlayerbotFactory::InitPet(bool prepareOnly)
 #ifndef MANGOSBOT_TWO
         pet->SetLoyaltyLevel(BEST_FRIEND);
 #endif
-        pet->SetPower(POWER_HAPPINESS, HAPPINESS_LEVEL_SIZE * 2);
+        pet->SetPower(POWER_HAPPINESS, pet->GetMaxPower(POWER_HAPPINESS));
         pet->SetHealth(pet->GetMaxHealth());
         pet->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_PLAYER_CONTROLLED);
         pet->AI()->SetReactState(REACT_DEFENSIVE);
