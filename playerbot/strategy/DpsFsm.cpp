@@ -9389,8 +9389,11 @@ namespace ai
         // The core checks every actual ground target, including CC and
         // unrelated enemies. Do not require an already engaged pack at cast time.
         if (target == bot && bot->getClass() == CLASS_PALADIN
-            && sSpellMgr.GetFirstSpellInChain(spell->Id) == 26573 && hydross::CollectorWave(bot))
-            return true;
+            && sSpellMgr.GetFirstSpellInChain(spell->Id) == 26573)
+        {
+            if (hydross::HoldConsecration(bot)) return false;
+            if (hydross::CollectorWave(bot)) return true;
+        }
         if (maulgaropening::Reserved(bot,bot,spell,target)) return true;
         if (targetadmission::IsManualOpening(bot, bot, spell, target)) return true;
         if (AttackAction::IsDamageArea(spell)
@@ -18334,7 +18337,7 @@ namespace ai
         (void)JanalaiAoeReady(s.bot);
         // The outer survival hook reaches this before the collector recovery
         // tick. Apply the same ground/add-tank gate at the shared spell entry.
-        if (nightbane::CollectorRecoveryBoss(s.bot) || hydross::CollectorRecoveryBoss(s.bot)
+        if (nightbane::CollectorRecoveryBoss(s.bot) || hydross::HoldConsecration(s.bot)
             || (s.bot->IsMounted() && akilzon::GauntletWantsMount(s.bot))) return false;
         if (s.casting) return false;
         bool const campOpening = akilzon::GauntletCampOpening(s.bot) || hydross::CollectorWave(s.bot);

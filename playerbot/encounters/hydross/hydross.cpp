@@ -6,6 +6,7 @@
 #include "playerbot/HealingThreatPause.h"
 #include "playerbot/TankPullOrders.h"
 #include "playerbot/strategy/DpsFsm.h"
+#include "playerbot/strategy/TankSplit.h"
 #include "playerbot/strategy/paladin/PaladinAuraPolicy.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "playerbot/strategy/actions/PartyPositionActions.h"
@@ -259,7 +260,9 @@ namespace ai::hydross
             return target->GetEntry() == PureSpawn || target->GetEntry() == TaintedSpawn;
         }
 
-        bool WaveAlive(Player* collector, bool nature)
+        enum class WaveState { Empty, Unsecured, Secured };
+
+        WaveState CurrentWave(Player* collector, bool nature)
         {
             struct WaveScan
             {
@@ -267,23 +270,34 @@ namespace ai::hydross
                 ObjectGuid collector;
                 uint32 tick = 0;
                 bool nature = false;
-                bool alive = false;
+                WaveState state = WaveState::Empty;
             };
-            // Recovery decisions and native swings share one area scan per map update.
+            // Recovery, Consecration and native swings share one scan per map update.
             static thread_local WaveScan last;
             Map const* map = collector->GetMap();
             uint32 const tick = map->GetCurrentMSTime();
             ObjectGuid const guid = collector->GetObjectGuid();
             if (last.map == map && last.collector == guid && last.tick == tick && last.nature == nature)
-                return last.alive;
+                return last.state;
 
-            auto const hostiles = partypos::ScanHostiles(collector, ArenaRadius);
-            bool const alive = std::any_of(hostiles.begin(), hostiles.end(), [](Unit* unit)
+            WaveState state = WaveState::Empty;
+            for (Unit* unit : partypos::ScanHostiles(collector, ArenaRadius))
             {
-                return Spawn(unit) && unit->IsAlive() && partypos::ReachedPoint2d(unit, FieldX, FieldY, ArenaRadius);
-            });
-            last = {map, guid, tick, nature, alive};
-            return alive;
+                if (!Spawn(unit) || !unit->IsAlive()
+                    || !partypos::ReachedPoint2d(unit, FieldX, FieldY, ArenaRadius)) continue;
+                Unit* victim = unit->GetVictim();
+                Player* holder = victim && victim->IsPlayer() ? static_cast<Player*>(victim) : nullptr;
+                if (!holder || !holder->IsAlive() || holder->GetGroup() != collector->GetGroup()
+                    || !PlayerbotAI::IsTank(holder)
+                    || !tanksplit::HasSecuredMob(*unit, *holder, tanksplit::ThreatLead(*unit, *holder)))
+                {
+                    state = WaveState::Unsecured;
+                    break;
+                }
+                state = WaveState::Secured;
+            }
+            last = {map, guid, tick, nature, state};
+            return state;
         }
 
         bool InPhaseSide(Unit const* unit, Creature const* boss, bool nature)
@@ -302,7 +316,7 @@ namespace ai::hydross
                 return false;
             auto& threat = boss->getThreatManager();
             return threat.getThreat(bot) < AttackAction::ThreatCeiling(bot, threat.getThreat(active))
-                && !WaveAlive(bot, nature);
+                && CurrentWave(bot, nature) == WaveState::Empty;
         }
 
         bool MoveToSeat(Player* bot, spread::Point seat)
@@ -551,7 +565,15 @@ namespace ai::hydross
         if (!Engaged(boss) || HoldingDamage(bot)) return false;
         // Place the ground effect as soon as a wave spawns. Its first pulse
         // is delayed and the collector never selects or taunts the boss.
-        return AssignTanks(bot).adds == bot && WaveAlive(bot, NatureForm(boss));
+        return AssignTanks(bot).adds == bot && CurrentWave(bot, NatureForm(boss)) != WaveState::Empty;
+    }
+
+    bool HoldConsecration(Player* bot)
+    {
+        if (!bot || bot->getClass() != CLASS_PALADIN || bot->GetMapId() != MapId) return false;
+        Creature* boss = EncounterBoss(bot);
+        return Engaged(boss) && AssignTanks(bot).adds == bot
+            && CurrentWave(bot, NatureForm(boss)) != WaveState::Unsecured;
     }
 
     bool AllowsCollectorSplash(Player* bot, Unit* target, SpellEntry const* spell)

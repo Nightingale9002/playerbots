@@ -27,6 +27,7 @@ namespace ai::hydross
     encountertactics::FormationGeometry FormationFor(Player* bot, Unit* target);
     bool AllowsTarget(Player* bot, Unit* target);
     bool CollectorWave(Player* bot);
+    bool HoldConsecration(Player* bot);
     Player* FrostTotemAnchor(Player* shaman);
     Player* SpawnRescueTarget(Player* collector);
     bool AllowsCollectorSplash(Player* bot, Unit* target, SpellEntry const* spell);
