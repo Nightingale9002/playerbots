@@ -14395,7 +14395,7 @@ namespace ai
         {
             Player* p = ref->getSource();
             if (!p || !p->IsAlive() || !p->IsInWorld() || !p->IsInMap(bot) || p->HasCharmer()
-                || !encountergroup::AllowsHealing(bot, p)) continue;
+                || p->IsGameMaster() || !encountergroup::AllowsHealing(bot, p)) continue;
             if (strategyTank ? p == strategyTank : encountergroup::Active(bot)
                 ? encountergroup::IsAssignedTank(bot, p) : PlayerbotAI::IsTank(p)) tanks.push_back(p);
             if (!p->GetPlayerbotAI() || p->GetPlayerbotAI()->IsRealPlayer() || !PlayerbotAI::IsHeal(p)) continue;
@@ -14411,6 +14411,59 @@ namespace ai
         {
             if (duty.role == 1 && !tanks.empty()) duty.tank = tanks.front();
             return duty;
+        }
+        // Reserve two independent owners per boss tank before reserving raid healing.
+        // Hydross has two scheduled holders, even when only one is taking swings.
+        std::vector<Player*> holders;
+        if (!tanks.empty() && bot->GetGroup()->IsRaidGroup())
+        {
+            Player* active = hydross::HealingAnchor(bot);
+            for (Player* tank : tanks)
+            {
+                bool holding = tank == active;
+                for (Unit* enemy : tank->getAttackers())
+                    if (enemy->GetTypeId() == TYPEID_UNIT && enemy->GetVictim() == tank
+                        && ai::bosshealing::IsBoss(static_cast<Creature*>(enemy)))
+                    {
+                        holding = true;
+                        break;
+                    }
+                if (holding || (active && hydross::GearFor(tank) != hydross::ResistanceGear::None))
+                    holders.push_back(tank);
+            }
+            if (!holders.empty())
+            {
+                healers.erase(std::remove_if(healers.begin(), healers.end(),
+                    [](Healer const& h) { return h.role == 2; }), healers.end());
+                std::sort(healers.begin(), healers.end(), [](Healer const& a, Healer const& b)
+                {
+                    if (a.role != b.role) return a.role == 1;
+                    return a.tankRank != b.tankRank ? a.tankRank < b.tankRank
+                        : a.player->GetGUIDLow() < b.player->GetGUIDLow();
+                });
+                // Keep pairs stable through handovers unless coverage is short.
+                bool const shortHanded = healers.size() < 2 * holders.size();
+                std::sort(holders.begin(), holders.end(), [=](Player* a, Player* b)
+                {
+                    if (shortHanded && (a == active) != (b == active)) return a == active;
+                    return a->GetGUIDLow() < b->GetGUIDLow();
+                });
+                for (size_t i = 0; i < healers.size(); ++i)
+                {
+                    if (healers[i].player != bot) continue;
+                    if (i < 2 * holders.size())
+                        return {1, holders[shortHanded && active ? i / 2 : i % holders.size()]};
+                    size_t extra = i - 2 * holders.size();
+                    for (Player* tank : tanks)
+                    {
+                        if (std::find(holders.begin(), holders.end(), tank) != holders.end()) continue;
+                        if (!extra) return {1, tank};
+                        --extra;
+                    }
+                    return healers[i].role == 1 ? HealDuty{1, holders[i % holders.size()]} : HealDuty{2, nullptr};
+                }
+                return duty;
+            }
         }
         // [2026-12-09 站长口径] 10 人团：**至少 1 个看t + 1 个看团**，第三名及以后交给自动调整。
         //   看t 的蓝量交接仍走下方既有的 recover_mana 逻辑（primary 蓝低时换人，原 owner 转看团）。
@@ -14538,7 +14591,7 @@ namespace ai
                 Player* candidate = entry.second.first;
                 HealDuty const& candidateDuty = entry.second.second;
                 if (candidate == current.first || candidateDuty.role == 3
-                    || (candidateDuty.role == 1 && candidateDuty.tank != current.second.tank)
+                    || (candidateDuty.role == 1 && candidateDuty.tank)
                     || candidate->GetPowerPercent() < TP(Mem(entry.first), "recover_mana", 20.0)
                     || !encountergroup::AllowsHealing(candidate, current.second.tank)) continue;
                 if (!replacement || candidate->GetPowerPercent() > replacement->GetPowerPercent()
@@ -16331,6 +16384,14 @@ namespace ai
         Player* bot = s.bot;
         // Recovery healing must not spend combat rescue cooldowns.
         if (!PartyInCombat(bot, false)) return false;
+        if (patient.tank && patient.hpPct < 50.0f)
+        {
+            if (cfg->disc && !patient.u->HasAura(33206)
+                && EmergencyCast(ai, m, s, "pain suppression", patient.u, true)) return true;
+            if (bot->getClass() == CLASS_PALADIN && patient.hpPct < TP(m, "loh_save_hp", 25.0)
+                && TP(m, "tank_loh", 1.0) >= 1.0
+                && EmergencyCast(ai, m, s, "lay on hands", patient.u, true)) return true;
+        }
         if (bot->getClass() == CLASS_PALADIN)
         {
             for (char const* name : { cfg->instantHeal, cfg->filler, cfg->bigHeal })
@@ -16358,7 +16419,7 @@ namespace ai
             }
             return true;
         }
-        if (patient.hpPct >= TP(m, "hot_ns_hp", 20.0)
+        if (patient.hpPct >= std::max(50.0, TP(m, "hot_ns_hp", 20.0))
             || !Ready(bot, buff) || !Ready(bot, heal) || bot->HasGCD(entry)
             || Spell::CalculatePowerCost(entry, bot) > bot->GetPower(POWER_MANA)
             || !bot->IsWithinLOSInMap(patient.u, true)
@@ -17153,6 +17214,15 @@ namespace ai
         HealLogHps(m, s, now);
         if (cfg->hotModel)
             HealLogHot(ai, m, s, cfg, list, now);
+        // A tank rescue precedes maintenance HoTs, Swiftmend and ordinary fast heals.
+        if (!s.casting && role != 3)
+        {
+            float hp;
+            HealTgt const* patient = HealLowestCurrent(list, hp);
+            if (patient && patient->tank && hp < 50.0f
+                && (cfg->disc || cfg->bigCdInstant || (s.bot->getClass() == CLASS_PALADIN && hp < TP(m, "loh_save_hp", 25.0)))
+                && HealEmergencyCooldown(ai, m, s, cfg, *patient)) return TickResult::Acted;
+        }
         if (s.casting && HealRescueOther(ai, m, s, cfg, list)) return TickResult::Acted;
         if (!s.casting && duty.tank)
             for (HealTgt const& patient : list)

@@ -142,9 +142,15 @@ namespace ai { namespace bossburst {
         if (target && !IsPositiveSpell(spell, bot, target))
         {
             bool const assigned = targetadmission::AssignedControl(bot, caster, spell, target);
-            bool const utility = !targetpolicy::Allows(PossibleAttackTargetsValue::IgnoreModeOf(target),
+            // Only Wisdom may use the collector's white-swing window on Hydross.
+            // Native encounter admission checks the seal and existing judgement.
+            bool const wisdom = caster == bot && spell->Id == 20271 && hydross::HasFormation(target)
+                && hydross::CollectorRecoveryBoss(bot) == target
+                && !PossibleAttackTargetsValue::ProtectStar(target, bot)
+                && !PossibleAttackTargetsValue::ProtectBreakableCC(target, bot);
+            bool const utility = wisdom || (!targetpolicy::Allows(PossibleAttackTargetsValue::IgnoreModeOf(target),
                 PlayerbotAI::IsTank(bot))
-                && targetadmission::UtilityOverridesDamageIgnore(bot, caster, spell, target, EFFECT_MASK_ALL);
+                && targetadmission::UtilityOverridesDamageIgnore(bot, caster, spell, target, EFFECT_MASK_ALL));
             // Check the long-control slot at startup. The damage target gate
             // also protects casts in progress, including this spell's target.
             if (partycontrol::IsLongControl(spell))
