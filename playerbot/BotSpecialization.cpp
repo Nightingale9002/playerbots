@@ -303,9 +303,9 @@ struct HydrossGearEnchant
     uint32 enchant;
 };
 
-static HydrossGearEnchant HydrossResistanceEnchant(uint8 slot, bool collector)
+static HydrossGearEnchant HydrossResistanceEnchant(uint8 slot, uint8 tab, uint8 phase)
 {
-    if (collector)
+    if (tab == HydrossCollectorTab)
     {
         switch (slot)
         {
@@ -323,6 +323,19 @@ static HydrossGearEnchant HydrossResistanceEnchant(uint8 slot, bool collector)
             default: return {};
         }
     }
+    // The 128-tier bears trade the resistance neck for threat. Keep boot speed
+    // for crossings and preserve the head/chest crit immunity budget.
+    if (phase == 1 && (tab == HydrossFrostTab || tab == HydrossNatureTab))
+    {
+        bool const frost = tab == HydrossFrostTab;
+        switch (slot)
+        {
+            case EQUIPMENT_SLOT_SHOULDERS: return {35441, 2998};
+            case EQUIPMENT_SLOT_BACK: return frost ? HydrossGearEnchant{27962, 2664} : HydrossGearEnchant{25082, 2620};
+            case EQUIPMENT_SLOT_HANDS: return frost ? HydrossGearEnchant{35418, 2987} : HydrossGearEnchant{35419, 2988};
+            default: break;
+        }
+    }
     switch (slot)
     {
         case EQUIPMENT_SLOT_HEAD: return {35453, 3004}; // Glyph of the Gladiator
@@ -331,9 +344,9 @@ static HydrossGearEnchant HydrossResistanceEnchant(uint8 slot, bool collector)
     }
 }
 
-static bool HasHydrossResistanceEnchant(Item const* item, uint8 slot, bool collector)
+static bool HasHydrossResistanceEnchant(Item const* item, uint8 slot, uint8 tab, uint8 phase)
 {
-    uint32 const expected = HydrossResistanceEnchant(slot, collector).enchant;
+    uint32 const expected = HydrossResistanceEnchant(slot, tab, phase).enchant;
     return !expected || (item && item->GetEnchantmentId(PERM_ENCHANTMENT_SLOT) == expected);
 }
 
@@ -493,7 +506,8 @@ private:
         uint8 const tab = FixedEquipmentTab(bot, spec);
         auto const loadout = FindFixedGearLoadout(phase,spec.classId,tab,*bot);
         if (!loadout) { error = "缺少已审核的固定装备套装"; return false; }
-        hydrossResistanceGear = IsHydrossResistanceTab(loadout->tab);
+        hydrossTab = IsHydrossResistanceTab(loadout->tab) ? tab : 0;
+        hydrossPhase = phase;
         std::set<uint32> unique;
         for (uint8 slot = 0; slot < EQUIPMENT_SLOT_END; ++slot)
         {
@@ -804,16 +818,16 @@ private:
     }
     bool EnchantForWeight(Item* item, uint8 slot, std::string& error)
     {
-        if (hydrossResistanceGear)
+        if (hydrossTab)
         {
-            HydrossGearEnchant const required = HydrossResistanceEnchant(slot, spec.classId == CLASS_PALADIN);
+            HydrossGearEnchant const required = HydrossResistanceEnchant(slot, hydrossTab, hydrossPhase);
             if (required.spell)
             {
-                if (!HasHydrossResistanceEnchant(item, slot, spec.classId == CLASS_PALADIN))
+                if (!HasHydrossResistanceEnchant(item, slot, hydrossTab, hydrossPhase))
                     ai->EnchantItemT(required.spell, slot, item);
-                if (HasHydrossResistanceEnchant(item, slot, spec.classId == CLASS_PALADIN))
+                if (HasHydrossResistanceEnchant(item, slot, hydrossTab, hydrossPhase))
                     return true;
-                error = "海度丝抗性装韧性附魔未能应用，部位=" + std::to_string(slot);
+                error = "海度丝抗性装附魔未能应用，部位=" + std::to_string(slot);
                 return false;
             }
         }
@@ -1193,7 +1207,7 @@ private:
     std::array<uint32,MAX_POWERS> oldPowers{};
     uint32 oldHealth;
     bool oldFury=false,mutated=false;
-    bool hydrossResistanceGear = false;
+    uint8 hydrossTab = 0, hydrossPhase = 0;
 };
 
 bool UsesFixedBotGear(Player* bot)
@@ -1404,6 +1418,7 @@ std::optional<FixedGearLoadout> FindFixedGearLoadout(unsigned phase, unsigned cl
     }
     if (tab == HydrossFrostTab) apply(frost);
     else apply(nature);
+    if (phase == 1) loadout.items[EQUIPMENT_SLOT_NECK] = 33296; // Brooch of Deftness
 
     // These trinkets and the head/chest enchants supply 104 resilience. With
     // Survival of the Fittest this covers a level 73 boss at base defense skill.
@@ -1643,14 +1658,15 @@ bool HydrossResistanceGearReady(Player* bot)
     if (!spec) return true;
     uint8 const tab = FixedEquipmentTab(bot, *spec);
     if (!IsHydrossResistanceTab(tab)) return true;
-    auto const loadout = FindFixedGearLoadout(FixedBotGearPhase(bot), spec->classId, tab, *bot);
+    uint8 const phase = FixedBotGearPhase(bot);
+    auto const loadout = FindFixedGearLoadout(phase, spec->classId, tab, *bot);
     if (!loadout) return false;
     for (uint8 slot = 0; slot < EQUIPMENT_SLOT_END; ++slot)
     {
         if (slot == EQUIPMENT_SLOT_BODY || slot == EQUIPMENT_SLOT_TABARD) continue;
         Item const* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
         if ((item ? item->GetEntry() : 0) != uint32(loadout->items[slot])) return false;
-        if (!HasHydrossResistanceEnchant(item, slot, tab == HydrossCollectorTab)) return false;
+        if (!HasHydrossResistanceEnchant(item, slot, tab, phase)) return false;
     }
     return true;
 }
@@ -1684,7 +1700,7 @@ bool UpdateFixedBotGear(Player* bot, std::string& error)
         if (slot==EQUIPMENT_SLOT_BODY || slot==EQUIPMENT_SLOT_TABARD) continue;
         int32 const entry=loadout->items[slot];
         if (entry < 0 || uint32(entry) != stamp[4+slot*(MAX_GEM_SOCKETS+2)]) matches=false;
-        if (resistance && !HasHydrossResistanceEnchant(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot), slot, tab == HydrossCollectorTab))
+        if (resistance && !HasHydrossResistanceEnchant(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot), slot, tab, phase))
             matches = false;
     }
     if(matches && complete && !replanMeta)

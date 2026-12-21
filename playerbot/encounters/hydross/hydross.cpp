@@ -37,7 +37,6 @@ namespace ai::hydross
         constexpr std::array<uint32, 6> IceMarks = {38215, 38216, 38217, 38218, 38231, 40584};
         constexpr std::array<uint32, 6> NatureMarks = {38219, 38220, 38221, 38222, 38230, 40583};
         constexpr uint32 MarkIntervalMs = 15000;
-        constexpr unsigned StopDotMark = 2;
         constexpr unsigned TransitionMark = 3;
         constexpr uint32 DelayAfterThirdMarkMs = MarkIntervalMs - 10000;
 
@@ -685,39 +684,8 @@ namespace ai::hydross
                     return !HoldingDamage(bot);
             }
         }
-        if (target->GetEntry() != BossEntry || target->GetMapId() != MapId)
-            return true;
-        // Ground damage stays on the floor, unlike a DoT carried across the line.
-        if (caster == bot && AllowsCollectorSplash(bot, target, spell)) return true;
-
-        for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
-        {
-            if (!(mask & (1 << i)) || !IsAuraApplyEffect(spell, SpellEffectIndex(i)))
-                continue;
-            uint32 const aura = spell->EffectApplyAuraName[i];
-            if (aura != SPELL_AURA_PERIODIC_DAMAGE && aura != SPELL_AURA_PERIODIC_DAMAGE_PERCENT
-                && aura != SPELL_AURA_PERIODIC_LEECH)
-                continue;
-
-            Creature* boss = EncounterBoss(bot);
-            if (boss != target)
-                return true;
-            bool const nature = NatureForm(boss);
-            Mark const mark = Engaged(boss) ? CurrentMark(boss, bot->GetGroup(), nature) : Mark{};
-            if (mark.stage >= StopDotMark)
-                return false;
-            int32 const baseDuration = GetSpellDuration(spell);
-            int32 const maxDuration = GetSpellMaxDuration(spell);
-            if (baseDuration <= 0 || maxDuration < 0)
-                return false;
-            int32 duration = std::max(baseDuration, maxDuration);
-            if (!spell->HasAttribute(SPELL_ATTR_EX3_IGNORE_CASTER_MODIFIERS))
-                if (Player* owner = caster->GetSpellModOwner())
-                    owner->ApplySpellMod(spell->Id, SPELLMOD_DURATION, duration, false);
-            // Before the first mark, budget as if that mark were about to land.
-            uint32 const remaining = (TransitionMark - 1) * MarkIntervalMs + DelayAfterThirdMarkMs;
-            return duration > 0 && uint32(duration) + mark.age <= remaining;
-        }
+        // Damage over time follows normal attack admission. The transition
+        // still stops new casts, but existing damage auras can keep ticking.
         return true;
     }
 
@@ -814,7 +782,10 @@ namespace ai::hydross
         spread::Point const pickupSeat = nature ? IcePickupSeat : NaturePickupSeat;
         if (bot == tanks.adds)
         {
-            if (preparing || !InPhaseSide(bot, boss, nature) || boss->GetVictim() == bot)
+            // Only the boss triggers the phase boundary. Let the collector
+            // finish an unsecured pickup across it without oscillating home.
+            if (preparing || boss->GetVictim() == bot
+                || (!InPhaseSide(bot, boss, nature) && CurrentWave(bot, nature) != WaveState::Unsecured))
             {
                 if (!preparing && bot->GetVictim())
                     dpsfsm::SuspendOffense(bot);
@@ -835,7 +806,9 @@ namespace ai::hydross
             }
             if (!BossTankHasThreat(boss, active)) return false;
             botmove::StopOwned(bot, MovementOwner::BossMechanic);
-            if (Unit* spawn = PickupSpawn(bot, incoming)) return Engage(ai, spawn);
+            // AttackOrdered starts the chase. Do not consume the update that
+            // runs the paladin rotation, including ranged rescue and Consecration.
+            if (Unit* spawn = PickupSpawn(bot, incoming)) Engage(ai, spawn);
             return false;
         }
         if (bot != active && bot != incoming) return false;
