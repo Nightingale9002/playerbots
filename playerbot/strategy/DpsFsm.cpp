@@ -25901,6 +25901,99 @@ namespace ai
         return nullptr;
     }
 
+    bool IsBossSummon(Creature* enemy)
+    {
+        if (!enemy || !enemy->IsInWorld() || !enemy->IsTemporarySummon()) return false;
+        ObjectGuid const source = enemy->GetSpawnerGuid();
+        Creature* boss = source.IsCreature() ? enemy->GetMap()->GetCreature(source) : nullptr;
+        return boss && boss->IsInCombat() && ai::bosshealing::IsBoss(boss);
+    }
+
+    // A zero threat row, an assigned role or a selected victim alone is not a pickup.
+    static bool NeedsEncounterPickup(Player* member, Creature* enemy, std::vector<Player*> const& tanks)
+    {
+        if (!enemy || !enemy->IsAlive() || !enemy->IsInMap(member)
+            || enemy->GetCombatManager().IsInEvadeMode() || !enemy->CanHaveThreatList()
+            || !member->CanAttack(enemy) || enemy->IsCrowdControlled()) return false;
+        if (!enemy->IsInCombat() && PossibleAttackTargetsValue::PriorityRankOf(enemy) != 5) return false;
+        if (!ai::bosshealing::IsBoss(enemy) && !IsBossSummon(enemy)) return false;
+        auto const mode = PossibleAttackTargetsValue::IgnoreModeOf(enemy);
+        if (!targetpolicy::Allows(mode, true) || targetpolicy::IgnoresThreat(mode)
+            || encountertactics::IgnoresThreat(enemy) || nightbane::IgnoresThreat(member, enemy)) return false;
+        if (Player* owner = encountergroup::Owner(member, enemy))
+            if (owner->IsAlive() && enemy->getThreatManager().getThreat(owner) > 0.0f) return false;
+        for (Player* tank : tanks)
+            if (enemy->getThreatManager().getThreat(tank) > 0.0f) return false;
+        return true;
+    }
+
+    bool WaitingForEncounterThreat(Player* bot)
+    {
+        if (!bot || !bot->IsInWorld() || !bot->GetGroup() || !bot->IsAlive() || bot->isRealPlayer()
+            || !bot->GetMap()->IsDungeon() || PlayerbotAI::IsTank(bot)) return false;
+        struct Snapshot
+        {
+            Map* map = nullptr;
+            uint32 group = 0, tick = 0;
+            ObjectGuid pending;
+        };
+        static thread_local Snapshot last;
+        Map* map = bot->GetMap();
+        Group* group = bot->GetGroup();
+        uint32 const tick = map->GetCurrentMSTime();
+        if (last.map != map || last.group != group->GetId() || last.tick != tick)
+        {
+            ObjectGuid const previous = last.map == map && last.group == group->GetId() ? last.pending : ObjectGuid();
+            last = {map, group->GetId(), tick, ObjectGuid()};
+            std::vector<Player*> tanks;
+            std::set<Creature*> enemies;
+            for (GroupReference* it = group->GetFirstMember(); it; it = it->next())
+            {
+                Player* p = it->getSource();
+                if (!p || !p->IsInWorld() || !p->IsAlive() || p->IsGameMaster() || !p->IsInMap(bot)) continue;
+                if (PlayerbotAI::IsTank(p)) tanks.push_back(p);
+                if (auto* victim = dynamic_cast<Creature*>(p->GetVictim()); victim && victim->IsInCombat())
+                    enemies.insert(victim);
+                for (Unit* attacker : p->getAttackers())
+                    if (auto* enemy = dynamic_cast<Creature*>(attacker)) enemies.insert(enemy);
+                for (HostileReference* ref = p->getHostileRefManager().getFirst(); ref; ref = ref->next())
+                    if (auto* enemy = dynamic_cast<Creature*>(ref->getSource()->getOwner())) enemies.insert(enemy);
+            }
+            if (!tanks.empty())
+            {
+                // Priority summons may be passive for several seconds before
+                // combat links exist. Search only around our engaged bosses.
+                std::vector<Creature*> bosses;
+                for (Creature* enemy : enemies)
+                    if (enemy->IsAlive() && enemy->IsInCombat() && ai::bosshealing::IsBoss(enemy))
+                        bosses.push_back(enemy);
+                for (Creature* boss : bosses)
+                {
+                    CreatureList nearby;
+                    float const radius = sPlayerbotAIConfig.sightDistance;
+                    MaNGOS::AnyUnitInObjectRangeCheck check(boss, radius);
+                    MaNGOS::CreatureListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(nearby, check);
+                    Cell::VisitAllObjects(static_cast<WorldObject const*>(boss), searcher, radius);
+                    for (Creature* add : nearby)
+                        if (add->GetSpawnerGuid() == boss->GetObjectGuid() && add->IsTemporarySummon())
+                            enemies.insert(add);
+                }
+                for (Creature* enemy : enemies)
+                    if (NeedsEncounterPickup(bot, enemy, tanks))
+                    {
+                        last.pending = enemy->GetObjectGuid();
+                        break;
+                    }
+            }
+            if (last.pending != previous && std::getenv("PB_TACTIC_TRACE"))
+                sLog.outString("[ENCOUNTER-PICKUP] tick=%u group=%u previous=%u pending=%u",
+                    tick, last.group, previous.GetCounter(), last.pending.GetCounter());
+        }
+        if (!last.pending) return false;
+        Creature* enemy = map->GetCreature(last.pending);
+        return enemy && !encountergroup::IsOwner(bot, enemy);
+    }
+
     static bool PrecastHeal(Player* bot, SpellEntry const* spell)
     {
         return PlayerbotAI::IsHealSpell(spell) && !IsChanneledSpell(spell) && GetSpellCastTime(spell, bot) > 0;
@@ -25908,19 +26001,21 @@ namespace ai
 
     bool AllowsPickupCast(Unit* caster, SpellEntry const* spell, Unit* target, bool resolving)
     {
-        if (!anyPickup.load() || !caster || !caster->IsPlayer() || !spell) return true;
-        Player* bot = static_cast<Player*>(caster);
-        if (!bot->GetPlayerbotAI()) return true;
+        if (!caster || !spell) return true;
+        Player* bot = targetadmission::Controller(caster);
+        if (!bot || bot->isRealPlayer()) return true;
         Player* tank = PendingPickup(bot);
-        if (!tank) return true;
-        if (spell->Id == 34477 && target == tank) return true;
+        if (!tank && !WaitingForEncounterThreat(bot)) return true;
+        if (spell->HasAttribute(SPELL_ATTR_EX_NO_THREAT)) return true;
+        if (spell->Id == 34477 && target && target->IsPlayer()
+            && (tank ? target == tank : PlayerbotAI::IsTank(static_cast<Player*>(target)))) return true;
         if (bot->getClass() == CLASS_PALADIN && sSpellMgr.GetFirstSpellInChain(spell->Id) == 26573
             && hydross::CollectorWave(bot)) return true;
         // Native resolved-target admission runs once before emission, including
         // casts started before the threat reset and instant-cast procs.
         if (!resolving && PrecastHeal(bot, spell)) return true;
         if (resolving && std::getenv("PB_TACTIC_TRACE"))
-            sLog.outString("[BOSS-PICKUP-HOLD] bot=%s spell=%u tank=%s", bot->GetName(), spell->Id, tank->GetName());
+            sLog.outString("[BOSS-PICKUP-HOLD] bot=%s spell=%u tank=%s", bot->GetName(), spell->Id, tank ? tank->GetName() : "encounter");
         return false;
     }
 

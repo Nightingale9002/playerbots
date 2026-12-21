@@ -1,3 +1,4 @@
+#include "playerbot/BossOpening.h"
 #include "playerbot/encounters/nightbane/nightbane.h"
 #include "playerbot/encounters/hydross/hydross.h"
 #include "playerbot/TargetRulePolicy.h"
@@ -761,7 +762,13 @@ targetpolicy::IgnoreMode PossibleAttackTargetsValue::IgnoreModeOf(Unit* target)
     UnitAI const* targetAI = target->AI();
     if (targetAI && targetAI->HasReactState(REACT_PASSIVE)
         && !target->GetVictim() && !target->IsPlayerControlled())
+    {
+        // Explicit ignore flags above win. A priority boss summon can be
+        // attackable before its scripted passive spawn period ends.
+        if (ai::dpsfsm::IsBossSummon(static_cast<Creature*>(target)) && PriorityRankOf(target) == 5)
+            return targetpolicy::IgnoreMode::None;
         return targetpolicy::IgnoreMode::Tank;
+    }
     return targetpolicy::IgnoreMode::None;
 }
 

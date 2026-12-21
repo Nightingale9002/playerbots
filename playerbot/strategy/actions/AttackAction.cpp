@@ -766,6 +766,31 @@ namespace
         return threat;
     }
 
+    // SpellEvent remains on the caster until impact. Do not reserve a cast
+    // still in preparation or count a processed target twice on multi-shots.
+    double InFlightThreat(Player* bot, Unit* target)
+    {
+        double pending = 0.0;
+        for (auto const& queued : bot->m_events.GetEvents())
+        {
+            auto* event = dynamic_cast<SpellEvent*>(queued.second);
+            Spell* cast = event ? event->GetSpell() : nullptr;
+            if (!cast || cast->getState() != SPELL_STATE_TRAVELING || cast->GetCaster() != bot) continue;
+            for (auto const& hit : cast->GetTargetList())
+            {
+                if (hit.targetGUID != target->GetObjectGuid() || hit.processed
+                    || hit.missCondition != SPELL_MISS_NONE || !hit.effectHitMask) continue;
+                std::set<uint32> path;
+                double const extra = CompleteSpellThreat(bot, target, cast->m_spellInfo, path, 1, true);
+                if (std::isfinite(extra) && extra > 0.0) pending += extra;
+                else if (hit.damage)
+                    pending += AttackAction::DamageThreat(bot, target, cast->m_spellInfo, float(hit.damage), hit.isCrit);
+                break;
+            }
+        }
+        return pending;
+    }
+
     bool AreaSpellContains(SpellEntry const* root, uint32 id)
     {
         std::vector<SpellEntry const*> pending{root};
@@ -958,7 +983,7 @@ bool AttackAction::CanFinishWithinTankThreat(PlayerbotAI* ai, Player* bot, Unit*
 
     float const tank = ThreatValue::GetTankThreat(ai, target);
     float const mine = target->getThreatManager().getThreat(bot);
-    double const room = ThreatCeiling(bot, tank) - mine;
+    double const room = ThreatCeiling(bot, tank) - mine - InFlightThreat(bot, target);
     uint32 const health = target->GetHealth();
     if (!health || !std::isfinite(tank) || !std::isfinite(mine)
         || tank <= 0.0f || mine < 0.0f || !(room > 0.0)) return false;
@@ -1116,7 +1141,7 @@ namespace
                 * (spell->Id == dpsfsm::policy::kSeedExplosionSpell ? seedExplosions : 1u);
             // 投影无法界定 ⇒ 保守按停手处理（沿用旧口径）。
             if (!std::isfinite(extra) || extra < 0.0f || !std::isfinite(selfThreat)) return true;
-            if (CastThreatReachesCeiling(bot, selfThreat, extra, tankThreat)) return true;
+            if (CastThreatReachesCeiling(bot, selfThreat + InFlightThreat(bot, unit), extra, tankThreat)) return true;
         }
         return false;
     }
@@ -1167,7 +1192,7 @@ bool AttackAction::WaitingForCastThreat(Player* bot, Unit* target, SpellEntry co
     if (extra <= 0.0) return false;
     float const tank = ThreatValue::GetTankThreat(ai, target);
     float const self = target->getThreatManager().getThreat(bot);
-    return tank < OpeningThreatLead(target) || CastThreatReachesCeiling(bot, self, extra, tank);
+    return tank < OpeningThreatLead(target) || CastThreatReachesCeiling(bot, self + InFlightThreat(bot, target), extra, tank);
 }
 
 bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target, SpellEntry const* damageSpell, unsigned seedExplosions)

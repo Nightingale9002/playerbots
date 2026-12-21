@@ -251,6 +251,7 @@ PlayerbotAI::PlayerbotAI(Player* bot) :
                 && !(ai::magtheridon::IgnoresFlee(target) && ai::targetadmission::AllowsElementalRescue(bot, caster, target))
                 && !ai::magtheridon::AllowsAttack(bot, target))
                 return Unit::BotAttackResult::Block;
+            if (ai::dpsfsm::WaitingForEncounterThreat(bot)) return Unit::BotAttackResult::Hold;
             bool preserveTarget;
             if (ai::targetadmission::AllowsAttack(caster, target, &preserveTarget))
                 return Unit::BotAttackResult::Allow;
