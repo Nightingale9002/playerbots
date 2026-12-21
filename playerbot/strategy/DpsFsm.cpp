@@ -100,6 +100,7 @@
 #include "Entities/Bag.h"
 #include "Entities/Pet.h"           // [2026-10-31 站长口径] 猎人宠物生命周期守卫要现场建宠物（Pet::Create）
 #include "Entities/Totem.h"         // [2026-11-01 站长口径] 萨满图腾：GetTotem()/GetTotemDuration() 要完整类型
+#include "playerbot/HunterPetPolicy.h"
 #include "Server/SQLStorages.h"     // sCreatureStorage：按 entry 取 CreatureInfo（hunter_pet_entry）
 #include "Server/DBCStores.h"       // [2026-11-01 站长口径] sSpellRangeStore：填充候选的射程过滤
 // [2026-10-31 根因] 宠物 AI 的选择由 `FactorySelector::selectAI` 按 UNIT_FLAG_PLAYER_CONTROLLED 决定：
@@ -3864,7 +3865,7 @@ namespace
 
     // 假人场景专用：宠物"天生没有"时现场建一只。
     //   调用顺序照抄 `PlayerbotFactory::InitPet()`（那是本核心唯一被验证过的建宠路径），
-    //   区别只在 entry 由 `hunter_pet_entry` 指定（默认掠食者 Rip-Blade Ravager 22123）。
+    //   区别只在 entry 由 `hunter_pet_entry` 指定（公共猎人使用风蛇）。
     //   ⚠️ 本核心**没有** `Player::CreatePet` 这个 API（grep 全仓库无此符号），只有 `Pet::Create`，
     //      签名 `bool Pet::Create(uint32 guidlow, CreatureCreatePos&, CreatureInfo const*, uint32 pet_number)`；
     //      TBC 构建里 `MANGOSBOT_TWO` 未定义 ⇒ `CreatureCreatePos` 用 5 参构造（无 phase 形参）。
@@ -3919,8 +3920,6 @@ namespace
         // 反应状态保持 REACT_DEFENSIVE（不主动开视野里的怪/不算乱拉怪）；
         // "咬哪一只"由每 tick 的 CommandPetAttack 用 COMMAND_ATTACK 显式指定。
         pet->AI()->SetReactState(REACT_DEFENSIVE);
-        // InitPetCreateSpells 会按 DBC 的 CreatureSpellData（22123 → 11568）学家族技能：
-        //   角刺 Gore（还有低吼/撕咬），这也是"掠食者"作为目标宠物的理由。
         pet->InitPetCreateSpells();
 
         // [2026-10-31 站长口径] **学了 ≠ 会放**：InitPetCreateSpells 内部把动作条清零（ACT_DISABLED），
@@ -3957,6 +3956,8 @@ namespace
 #ifdef MANGOSBOT_TWO
         pet->SetUInt32Value(UNIT_CREATED_BY_SPELL, 13481);   // Tame Beast（WotLK 分支才需要）
 #endif
+        if (ai::hunterpet::WindSerpentEntry(bot))
+            ai::hunterpet::PrepareWindSerpent(pet);
         pet->SavePetToDB(PET_SAVE_AS_CURRENT, bot);
         bot->PetSpellInitialize();
 
@@ -4104,7 +4105,8 @@ namespace
                 }
                 else
                 {
-                    uint32 const entry = uint32(TP(m, "hunter_pet_entry", 22123.0) + 0.5);
+                    uint32 const fixedEntry = ai::hunterpet::WindSerpentEntry(s.bot);
+                    uint32 const entry = fixedEntry ? fixedEntry : uint32(TP(m, "hunter_pet_entry", 20749.0) + 0.5);
                     if (CreateScenarioHunterPet(s.bot, entry))
                     {
                         action = "create";

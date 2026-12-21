@@ -1,6 +1,7 @@
 
 #include "playerbot/playerbot.h"
 #include "playerbot/PlayerbotFactory.h"
+#include "playerbot/HunterPetPolicy.h"
 #include "playerbot/WeaponEnchantPolicy.h"
 
 #include <array>
@@ -613,9 +614,40 @@ static bool HasWorldSpawn(uint32 entry)
     return spawnedEntries.empty() || spawnedEntries.count(entry);
 }
 
+uint32 ai::hunterpet::WindSerpentEntry(Player* owner)
+{
+    if (!owner || owner->getClass() != CLASS_HUNTER || !owner->GetSession() || owner->isRealPlayer()
+        || !sPlayerbotAIConfig.IsInRandomAccountList(owner->GetSession()->GetAccountId()))
+        return 0;
+    return owner->GetLevel() >= 66 ? 20749u : 26038u;
+}
+
+void ai::hunterpet::PrepareWindSerpent(Pet* pet)
+{
+    if (!pet || pet->getPetType() != HUNTER_PET || pet->GetCreatureInfo()->Family != 27)
+        return;
+
+    uint32 const level = pet->GetLevel();
+    uint32 const breath = level >= 60 ? 25012 : level >= 48 ? 25011 : level >= 36 ? 25010
+        : level >= 24 ? 25009 : level >= 12 ? 25008 : 24844;
+    if (!pet->HasSpell(breath))
+        pet->learnSpell(breath);
+    if (!pet->HasSpell(breath))
+        return;
+
+    // Preserve learned spells and passives. Only Breath spends focus automatically.
+    for (auto const& pair : pet->m_spells)
+    {
+        if (pair.second.state == PETSPELL_REMOVED || !IsAutocastable(pair.first))
+            continue;
+        pet->ToggleAutocast(pair.first, pair.first == breath);
+        pet->GetCharmInfo()->SetSpellAutocast(pair.first, pair.first == breath);
+    }
+}
+
 void PlayerbotFactory::InitPet(bool prepareOnly)
 {
-    // Randomize a new pet (only for hunters)
+    // Public hunters use a wind serpent. Other owners retain normal selection.
     if (bot->getClass() != CLASS_HUNTER)
         return;
 
@@ -627,7 +659,10 @@ void PlayerbotFactory::InitPet(bool prepareOnly)
             return;
 
         std::vector<uint32> ids;
-        for (uint32 id = 0; id < sCreatureStorage.GetMaxEntry(); ++id)
+        uint32 const fixedEntry = ai::hunterpet::WindSerpentEntry(bot);
+        if (fixedEntry)
+            ids.push_back(fixedEntry);
+        for (uint32 id = 0; !fixedEntry && id < sCreatureStorage.GetMaxEntry(); ++id)
         {
             CreatureInfo const* co = sCreatureStorage.LookupEntry<CreatureInfo>(id);
 			if (!co)
@@ -732,6 +767,8 @@ void PlayerbotFactory::InitPet(bool prepareOnly)
 #endif
 
             sLog.outDebug(  "Bot %s: assign pet %d (%d level)", bot->GetName(), co->Entry, bot->GetLevel());
+            if (fixedEntry)
+                ai::hunterpet::PrepareWindSerpent(pet);
             if (!prepareOnly)
                 pet->SavePetToDB(PET_SAVE_AS_CURRENT, bot);
             bot->PetSpellInitialize();
@@ -769,6 +806,9 @@ void PlayerbotFactory::InitPet(bool prepareOnly)
 
         pet->ToggleAutocast(spellId, true);
     }
+
+    if (ai::hunterpet::WindSerpentEntry(bot))
+        ai::hunterpet::PrepareWindSerpent(pet);
 
     // Legacy randomization dismisses after creation; a specialization transaction
     // must validate a live companion before publishing its result.
@@ -2249,6 +2289,9 @@ void PlayerbotFactory::InitPetSpells()
                         pet->removeSpell(ranks[previous], false);
             }
         }
+
+        if (ai::hunterpet::WindSerpentEntry(bot))
+            ai::hunterpet::PrepareWindSerpent(pet);
     }
 #endif
 
