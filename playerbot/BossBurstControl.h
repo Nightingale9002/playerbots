@@ -143,8 +143,10 @@ namespace ai { namespace bossburst {
         {
             bool const assigned = targetadmission::AssignedControl(bot, caster, spell, target);
             // Only Wisdom may use the collector's white-swing window on Hydross.
-            // Native encounter admission checks the seal and existing judgement.
-            bool const wisdom = caster == bot && spell->Id == 20271 && hydross::HasFormation(target)
+            // The parent checks the seal. After consuming it, spell_judgement
+            // casts rank 4 Wisdom separately through this same startup gate.
+            bool const wisdom = caster == bot && (spell->Id == 20271 || spell->Id == 27164)
+                && hydross::HasFormation(target)
                 && hydross::CollectorRecoveryBoss(bot) == target
                 && !PossibleAttackTargetsValue::ProtectStar(target, bot)
                 && !PossibleAttackTargetsValue::ProtectBreakableCC(target, bot);
