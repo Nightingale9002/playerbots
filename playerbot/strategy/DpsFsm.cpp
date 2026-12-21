@@ -11,6 +11,7 @@
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/encounters/lurker/targets.h"
+#include "playerbot/encounters/morogrim/morogrim.h"
 #include "playerbot/encounters/maulgar/maulgar.h"
 #include "playerbot/strategy/actions/ReachTargetActions.h"
 #include "playerbot/strategy/actions/PullActions.h"
@@ -11865,6 +11866,19 @@ namespace ai
 
     char const* ShDesiredTotem(PlayerbotAI* ai, BotMem* m, Snapshot& s, ShTotemCtx const& c, int slot)
     {
+        if (slot == TOTEM_SLOT_FIRE && morogrim::Engaged(s.bot))
+        {
+            // Both totems occupy the fire slot. Check the actual party aura,
+            // not just whether a paladin was assigned at ready check.
+            if (!s.bot->HasAura(27152)) return "frost resistance totem";
+            if (ShElementalTotemActive(ai, m, s, slot, "fire elemental totem"))
+                return "fire elemental totem";
+            bool packed = false;
+            if (morogrim::DamageFocus(s.bot, packed) && packed &&
+                Ready(s.bot, SpellId(ai, s.bot, m, "fire elemental totem", false)))
+                return "fire elemental totem";
+            return ShHasTotem(ai, m, s, "totem of wrath") ? "totem of wrath" : nullptr;
+        }
         if (slot == TOTEM_SLOT_FIRE && hydross::FrostTotemAnchor(s.bot))
             return "frost resistance totem";
         if (slot == TOTEM_SLOT_WATER && partypos::EncounterPoisonTotem(s.bot)
@@ -12066,11 +12080,11 @@ namespace ai
         return true;
     }
 
-    static bool ShTickHydrossFrostResistance(PlayerbotAI* ai, BotMem* m, Player* bot)
+    static bool ShTickEncounterFrostResistance(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
         if (bot->getClass() != CLASS_SHAMAN || m->castThisTick
             || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
-        Player* anchor = hydross::FrostTotemAnchor(bot);
+        Player* anchor = morogrim::Engaged(bot) && !bot->HasAura(27152) ? bot : hydross::FrostTotemAnchor(bot);
         if (!anchor) return false;
         constexpr char name[] = "frost resistance totem";
         uint32 const id = SpellId(ai, bot, m, name, false);
@@ -19781,7 +19795,12 @@ namespace ai
         float const pickupRange = float(TP(m, "tank_scan_range", 30.0));
         lurker::Post post{};
         Creature* lurkerBoss = nullptr;
-        if (lurker::SubmergedPost(bot, post, lurkerBoss))
+        if (morogrim::TankTargets(bot, adds))
+        {
+            if (!adds.empty() && std::find(adds.begin(),adds.end(),s.target)==adds.end())
+                TankFocusTarget(ai,m,s,adds.front());
+        }
+        else if (lurker::SubmergedPost(bot, post, lurkerBoss))
         {
             if (post.pickup)
                 if (Creature* guardian = lurker::AddFocus(bot, lurkerBoss, post,
@@ -23302,7 +23321,7 @@ namespace ai
             || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
 
         char const* aura = nullptr;
-        if (hydross::IsCollector(bot))
+        if (hydross::IsCollector(bot) || morogrim::Engaged(bot))
             aura = "frost resistance aura";
         else if (Player* tank = FireResistanceTank(bot, 30.0f))
         {
@@ -25989,6 +26008,9 @@ namespace ai
             || !member->CanAttack(enemy) || enemy->IsCrowdControlled()) return false;
         if (!enemy->IsInCombat() && PossibleAttackTargetsValue::PriorityRankOf(enemy) != 5) return false;
         if (!ai::bosshealing::IsBoss(enemy) && !IsBossSummon(enemy)) return false;
+        // Tidewalker's distant summons gate pack AoE in DamageFocus.
+        // They must not suspend healing or single-target boss damage.
+        if (morogrim::ManagesSummon(member,enemy)) return false;
         auto const mode = PossibleAttackTargetsValue::IgnoreModeOf(enemy);
         if (!targetpolicy::Allows(mode, true) || targetpolicy::IgnoresThreat(mode)
             || encountertactics::IgnoresThreat(enemy) || nightbane::IgnoresThreat(member, enemy)) return false;
@@ -26625,6 +26647,13 @@ namespace ai
             }
         if (bot->HasGCD(nullptr)) return DamageLayerResult::Deferred;
         m->scanCacheValid = false;
+        bool areaReady=false;
+        if (Creature* tide=morogrim::DamageFocus(bot,areaReady))
+        {
+            if (areaReady && TryThreatAllowedAoe(ai,m)) return DamageLayerResult::Acted;
+            m->encounterFocus=tide->GetObjectGuid();
+            return SelectSingleDamageLayer(ai,m,true,tide) ? DamageLayerResult::Single : DamageLayerResult::NoTarget;
+        }
         lurker::Post post{};
         Creature* lurkerBoss = nullptr;
         if (bot->GetMapId()==lurker::MapId && encountergroup::LurkerPost(bot,post,lurkerBoss)
@@ -27143,7 +27172,7 @@ namespace ai
             }
             if (healSpec && !healDispatched && bot->getClass() == CLASS_SHAMAN && bot->IsInCombat()
                 && TickInterrupt(ai, m)) return true;
-            if (!healDispatched && ShTickHydrossFrostResistance(ai, m, bot)) return true;
+            if (!healDispatched && ShTickEncounterFrostResistance(ai, m, bot)) return true;
             if (!spreadAssigned && healSpec && CorrectHealerWorkingPosition(ai, m, bot))
             {
                 m->holdThisTick = true;

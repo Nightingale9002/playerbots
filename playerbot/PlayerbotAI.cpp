@@ -4,6 +4,7 @@
 #include "playerbot/EncounterMovementLock.h"
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/encounters/lurker/lurker.h"
+#include "playerbot/encounters/morogrim/morogrim.h"
 #include "playerbot/EncounterPullCountdown.h"
 #include "playerbot/BossOpening.h"
 #include "playerbot/encounters/magtheridon/magtheridon.h"
@@ -2994,6 +2995,7 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
         return;
     }
     ai::encountergroup::Update(bot);
+    if (ai::morogrim::Tick(ai)) { ai->ResetAIInternalUpdateDelay(); return; }
     if (ai::hydross::Tick(ai)) { ai->ResetAIInternalUpdateDelay(); return; }
     if(ai::magtheridon::Tick(ai)){ai->ResetAIInternalUpdateDelay();return;}
     if(ai::gruul::Tick(ai)){ai->ResetAIInternalUpdateDelay();return;}

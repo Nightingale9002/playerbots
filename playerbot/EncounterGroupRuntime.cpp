@@ -6,6 +6,7 @@
 #include "playerbot/EncounterPullCountdown.h"
 #include "playerbot/encounters/hydross/hydross.h"
 #include "playerbot/encounters/lurker/targets.h"
+#include "playerbot/encounters/morogrim/morogrim.h"
 #include "playerbot/encounters/maulgar/maulgar.h"
 #include "playerbot/EncounterGroupPlan.h"
 #include "playerbot/EncounterReadyPlan.h"
@@ -47,6 +48,7 @@ namespace ai::encountergroup
         {
             ReadyDuties duties;
             lurker::Layout posts;
+            std::shared_ptr<morogrim::State> tide;
             ObjectGuid westGuardian;
             uint32 fishingRequested=0, fishingStarts=0;
             std::vector<ReadyMember> roster;
@@ -499,7 +501,9 @@ namespace ai::encountergroup
             auto it=readyStates.find(Scope(requester));
             if(it!=readyStates.end() && !it->second.posts.empty())readyStates.erase(it);
         }
-        if(!UsesPrepullReadyPlan(requester)){refreshGear();return;}
+        Creature* const requestedBoss=requester->GetMap()->GetCreature(requester->GetSelectionGuid());
+        bool const tide=requester->GetMapId()==morogrim::Map && requestedBoss && requestedBoss->GetEntry()==morogrim::Boss;
+        if(!tide && !UsesPrepullReadyPlan(requester)){refreshGear();return;}
         bool const ten=requester->GetMapId()!=565;
         (void)spread::Profiles();
         ReadyState next;
@@ -560,7 +564,17 @@ namespace ai::encountergroup
                     spread::EncounterGroupSpec spec;
                     spec.map=requester->GetMapId();spec.encounterEntry=selected->GetEntry();
                     spec.name="raid";spec.targets={selected->GetEntry()};
-                    next.duties=BuildTenReadyDuties(spec,next.roster);
+                    if (tide)
+                    {
+                        auto roster=next.roster;
+                        if (std::none_of(roster.begin(),roster.end(),[](auto const& r){return r.member.tank && r.mainTank;}))
+                            for (auto& r:roster)
+                                if (r.member.tank && r.member.classId==CLASS_DRUID) {r.mainTank=true;break;}
+                        next.duties=BuildRaidReadyDuties(spec,roster);
+                        if (next.duties.plan.valid)
+                            next.tide=morogrim::Bind(selected,next.duties.plan.owners.at(morogrim::Boss),roster);
+                    }
+                    else next.duties=BuildTenReadyDuties(spec,next.roster);
                 }
                 else if(next.gruul)next.duties=BuildGruulReadyDuties(next.roster);
                 else next.duties=BuildReadyDuties(specs,next.roster);
@@ -707,6 +721,15 @@ namespace ai::encountergroup
             if (seat.second.pickup==route)
                 return bot->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,seat.first));
         return nullptr;
+    }
+
+    std::shared_ptr<morogrim::State> TideState(Player* bot)
+    {
+        if (!Eligible(bot) || bot->GetMapId()!=morogrim::Map) return {};
+        std::lock_guard<std::mutex> lock(mutex);
+        auto it=readyStates.find(Scope(bot));
+        if (it==readyStates.end() || it->second.stale || !it->second.duties.plan.valid) return {};
+        return it->second.tide;
     }
 
     bool MoveLurker(Player* bot)
@@ -1012,6 +1035,7 @@ namespace ai::encountergroup
     }
     bool HasAssignedOwner(Player* bot,Unit* target)
     {
+        if(morogrim::Owner(bot,target))return true;
         if(GuardianOwner(bot,target))return true;
         if(magtheridon::AssignedTank(bot,target))return true;
         if(hydross::AssignedBossTank(bot,target))return true;
@@ -1024,6 +1048,7 @@ namespace ai::encountergroup
     }
     Player* Owner(Player* bot,Unit* target)
     {
+        if(Player* assigned=morogrim::Owner(bot,target))return assigned;
         if(Player* assigned=GuardianOwner(bot,target))return assigned;
         if(Player* assigned=magtheridon::AssignedTank(bot,target))return assigned;
         if(Player* assigned=hydross::AssignedBossTank(bot,target))return assigned;
@@ -1042,6 +1067,7 @@ namespace ai::encountergroup
     }
     bool IsOwner(Player* bot,Unit* target)
     {
+        if(Player* assigned=morogrim::Owner(bot,target))return assigned==bot;
         if(Player* assigned=GuardianOwner(bot,target))return assigned==bot;
         if(Player* assigned=magtheridon::AssignedTank(bot,target))return assigned==bot;
         if(Player* assigned=hydross::AssignedBossTank(bot,target))return assigned==bot;
