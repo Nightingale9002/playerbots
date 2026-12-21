@@ -84,10 +84,16 @@ namespace ai::hydross
             return boss && boss->IsInCombat() && !boss->GetCombatManager().IsInEvadeMode();
         }
 
+        struct Hold
+        {
+            spread::Point boss, tank;
+        };
+
         struct ReadyTanks
         {
             uint32 instance;
             ObjectGuid ice, nature, adds;
+            Hold frostHold{IceSeat, IceSeat}, natureHold{NatureSeat, NatureSeat};
         };
         std::mutex readyMutex;
         std::map<uint32, ReadyTanks> readyByGroup;
@@ -518,14 +524,51 @@ namespace ai::hydross
             Player* next = nature ? tanks.ice : tanks.nature;
             if (next && next->HasAura(WaterTomb)) preparing = false;
         }
-        spread::Point const destination = nature != preparing ? NatureSeat : IceSeat;
-        // Reserve the pull, both handoffs and the collector's crossing in either phase.
+        Hold frost{IceSeat, IceSeat}, poison{NatureSeat, NatureSeat};
+        if (group)
+        {
+            // Learn only a settled, assigned human tank. Never learn a taunt,
+            // a temporary victim or the position halfway through a crossing.
+            Unit* victim = boss->GetVictim();
+            Player* player = victim && victim->GetTypeId() == TYPEID_PLAYER ? static_cast<Player*>(victim) : nullptr;
+            bool const settled = player && player->isRealPlayer() && player->GetGroup() == group
+                && Engaged(boss) && !preparing && !player->HasAura(WaterTomb)
+                && !player->IsMoving() && !boss->IsMoving() && boss->CanReachWithMeleeAttack(player);
+            std::lock_guard<std::mutex> lock(readyMutex);
+            auto it = readyByGroup.find(group->GetId());
+            if (it != readyByGroup.end() && it->second.instance == bot->GetInstanceId())
+            {
+                ReadyTanks& ready = it->second;
+                if (!Engaged(boss))
+                {
+                    ready.frostHold = frost;
+                    ready.natureHold = poison;
+                }
+                else if (settled && player->GetObjectGuid() == (nature ? ready.nature : ready.ice))
+                {
+                    Hold& hold = nature ? ready.natureHold : ready.frostHold;
+                    hold = {{boss->GetPositionX(), boss->GetPositionY(), boss->GetPositionZ()},
+                            {player->GetPositionX(), player->GetPositionY(), player->GetPositionZ()}};
+                }
+                frost = ready.frostHold;
+                poison = ready.natureHold;
+            }
+        }
+        Hold const& destination = nature != preparing ? poison : frost;
         constexpr spread::Point pull{FieldX, FieldY, FloorZ};
-        return {destination, destination, {IceSeat, NatureSeat},
-            {{pull, IceSeat}, {IceSeat, NatureSeat}, {IceSeat, NaturePickupSeat},
-             {NatureSeat, IcePickupSeat}, {IceAddSeat, NatureAddSeat},
-             {IceSeat, IceAddSeat}, {NatureSeat, NatureAddSeat}},
-            {IceSeat, NatureSeat}};
+        encountertactics::FormationGeometry geometry{destination.boss, destination.tank, {frost.boss, poison.boss},
+            {{pull, frost.boss}, {frost.boss, poison.boss}, {frost.tank, NaturePickupSeat},
+             {poison.tank, IcePickupSeat}, {IceAddSeat, NatureAddSeat},
+             {frost.tank, IceAddSeat}, {poison.tank, NatureAddSeat}},
+            {frost.tank, poison.tank}};
+        if (frost.boss.x != frost.tank.x || frost.boss.y != frost.tank.y
+            || poison.boss.x != poison.tank.x || poison.boss.y != poison.tank.y)
+        {
+            geometry.meleeCorridors.push_back({frost.tank, poison.tank});
+            geometry.meleeCorridors.push_back({frost.boss, frost.tank});
+            geometry.meleeCorridors.push_back({poison.boss, poison.tank});
+        }
+        return geometry;
     }
 
     Player* FrostTotemAnchor(Player* shaman)

@@ -142,7 +142,10 @@ namespace partypos
                 room = entry;
                 room->lastUsed = now;
             }
-            auto const mid = formation->RangedGridCenter();
+            // A tank may hold the boss elsewhere without changing the terrain lattice.
+            auto const* stored = collectiveHealing ? encountertactics::FindTerrainGrid(
+                plan.mapId, plan.bossEntry, lattice.spacing, lattice.radiusMax) : nullptr;
+            auto const mid = stored ? stored->center : formation->RangedGridCenter();
             if (room->spacing != lattice.spacing || room->center.x != mid.x
                 || room->center.y != mid.y || room->center.z != mid.z)
             {
@@ -151,8 +154,7 @@ namespace partypos
                 room->nextPoint = 0;
                 room->reachable.clear();
                 room->groups.clear();
-                auto const* stored = encountertactics::FindTerrainGrid(plan.mapId,plan.bossEntry,mid,lattice.spacing,lattice.radiusMax);
-                if (collectiveHealing && stored)
+                if (stored)
                 {
                     room->origin = stored->origin;
                     room->lattice.clear();
@@ -295,13 +297,23 @@ namespace partypos
             auto reject = [&](uint32 reason) -> bool { ++rejected[reason]; return false; };
             auto valid = [&](float x, float y, float& z) -> bool
             {
-                float const bd = Dist2d(x, y, center.x, center.y);
-                if ((!useTankAnchors && (bd < rule.rangedBossDistance || bd > LEASH_DIST))
-                    || (!collectiveHealing && preferFar && !formation->OutsideMeleeCorridors(x, y, clearance))) return reject(0);
+                // Apply the same horizontal limits at every planned boss position.
+                // Spell range may exceed the leash, even with both anchors in range.
+                auto outsideBand = [&](ai::spread::Point const& anchor)
+                {
+                    float const distance = Dist2d(x, y, anchor.x, anchor.y);
+                    return distance < rule.rangedBossDistance || distance > LEASH_DIST;
+                };
+                if (preferFar)
+                {
+                    if (std::any_of(formation->rangedAnchors.begin(), formation->rangedAnchors.end(), outsideBand)
+                        || (!collectiveHealing && !formation->OutsideMeleeCorridors(x, y, clearance))) return reject(0);
+                }
+                else if (!useTankAnchors && outsideBand(center)) return reject(0);
                 // Healers and ranged DPS must both stay outside melee along the entire route.
                 if (collectiveHealing && !OutsideTacticalTankSpace(tank, *formation, std::max(rule.separation, clearance), x, y))
                     return reject(3);
-                if (!target || (formation && !useTankAnchors && bd > range)) return reject(2);
+                if (!target) return reject(2);
                 if ((!collectiveHealing && !TerrainOK(map, cz, x, y, z))
                     || !SafeFromIdleHostiles(leader, x, y, hostiles) || !SafeFromHazards(member, x, y)) return reject(1);
                 ai::spread::Point anchor{target->GetPositionX(), target->GetPositionY(), target->GetPositionZ()};
