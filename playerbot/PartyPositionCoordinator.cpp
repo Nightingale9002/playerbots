@@ -41,6 +41,10 @@ namespace partypos
         float separation, float x, float y)
     {
         auto const& destination = formation.tankDestination;
+        // A moving tank is not a new anchor. Reserve the full planned route up front.
+        if (!formation.meleeCorridors.empty())
+            return formation.OutsideMeleeCorridors(x, y, separation)
+                && Dist2d(x, y, destination.x, destination.y) >= separation;
         return Dist2d(x, y, tank->GetPositionX(), tank->GetPositionY()) >= separation
             && Dist2d(x, y, destination.x, destination.y) >= separation;
     }
@@ -250,7 +254,7 @@ namespace partypos
                     plan.bossEntry,plan.instanceId,uint32(room->nextPoint),uint32(room->reachable.size()));
         }
         auto const& sharedGrid = !formation ? grid : collectiveHealing ? room->reachable : room->lattice;
-        bool const reuse = collectiveHealing && !movable.empty() && sweep->assigned.size() == movable.size();
+        size_t retained = 0;
         constexpr size_t branchLimit = 64;
         auto enumerate = [&](size_t index, size_t const& remaining, auto const& tryCandidate,
             Slot const* verify = nullptr) -> bool
@@ -259,7 +263,7 @@ namespace partypos
             uint8 const role = RoleOf(member,boss);
             bool const preferFar = formation && role != ROLE_HEALER;
             bool const useTankAnchors = collectiveHealing && role == ROLE_HEALER;
-            float const clearance = preferFar ? encountertactics::FormationMeleeClearance(member, boss) : 0.0f;
+            float const clearance = formation ? encountertactics::FormationMeleeClearance(member, boss) : 0.0f;
             Unit* target = role == ROLE_HEALER ? static_cast<Unit*>(tank) : rangedTarget(member);
             float const range = target ? UsableCombatCenterRange(member, target, role) : 0.0f;
             float const minimum = preferFar ? rangedMinimum(member, target) : 0.0f;
@@ -293,8 +297,9 @@ namespace partypos
             {
                 float const bd = Dist2d(x, y, center.x, center.y);
                 if ((!useTankAnchors && (bd < rule.rangedBossDistance || bd > LEASH_DIST))
-                    || (preferFar && !formation->OutsideMeleeCorridors(x, y, clearance))) return reject(0);
-                if (collectiveHealing && !OutsideTacticalTankSpace(tank, *formation, rule.separation, x, y))
+                    || (!collectiveHealing && preferFar && !formation->OutsideMeleeCorridors(x, y, clearance))) return reject(0);
+                // Healers and ranged DPS must both stay outside melee along the entire route.
+                if (collectiveHealing && !OutsideTacticalTankSpace(tank, *formation, std::max(rule.separation, clearance), x, y))
                     return reject(3);
                 if (!target || (formation && !useTankAnchors && bd > range)) return reject(2);
                 if ((!collectiveHealing && !TerrainOK(map, cz, x, y, z))
@@ -361,15 +366,10 @@ namespace partypos
                 if (!candidates.empty() && tryCandidate(candidates.back())) return true;
             }
             size_t const currentCount = candidates.size();
-            if (collectiveHealing)
-            {
-                auto it = sweep->assigned.find(member->GetGUIDLow());
-                if (it != sweep->assigned.end()) add(it->second.x,it->second.y,it->second.z);
-            }
-            else for (Slot const& old : previous.slots)
-                if (old.guid == member->GetGUIDLow()) { add(old.x,old.y,old.z); break; }
+            if (!collectiveHealing)
+                for (Slot const& old : previous.slots)
+                    if (old.guid == member->GetGUIDLow()) { add(old.x,old.y,old.z); break; }
             if (candidates.size() > currentCount && tryCandidate(candidates.back())) return true;
-            if (reuse) return false;
             size_t const checked = candidates.size();
             if (preferFar && !collectiveHealing) add(cx,cy,cz);
             auto preferred = [&](auto const& a, auto const& b)
@@ -439,9 +439,18 @@ namespace partypos
             {
                 size_t const index = (first + offset) % movable.size();
                 uint32 const guid = movable[index]->GetGUIDLow();
-                bool const collecting = collectiveHealing && !reuse;
-                if (collecting)
+                if (collectiveHealing)
                 {
+                    // A valid previous seat is the member's only candidate. A vacancy,
+                    // death or failed check cannot move the rest of the group.
+                    auto const old = sweep->assigned.find(guid);
+                    if (old != sweep->assigned.end()
+                        && enumerate(index, branchLimit, [](Slot const&) { return false; }, &old->second))
+                    {
+                        record(index, old->second);
+                        ++retained;
+                        continue;
+                    }
                     auto it = sweep->prepared.find(guid);
                     if (it != sweep->prepared.end())
                     {
@@ -458,10 +467,10 @@ namespace partypos
                 std::vector<Slot> batch;
                 enumerate(index, branchLimit, [&](Slot const& slot)
                 {
-                    if (collecting) batch.push_back(slot);
+                    if (collectiveHealing) batch.push_back(slot);
                     return record(index,slot);
                 });
-                if (collecting)
+                if (collectiveHealing)
                 {
                     if (routesDeferred)
                     {
@@ -472,6 +481,7 @@ namespace partypos
                 }
             }
             if (collectiveHealing && routesDeferred) return false;
+            bool const reuse = collectiveHealing && retained == movable.size();
             sweep->prepared.clear();
             auto const solveDeadline = Clock::now() + std::chrono::milliseconds(
                 collectiveHealing ? std::max(2u, available / 4) : 2u);
@@ -499,6 +509,37 @@ namespace partypos
                     if (PlayerbotAI::IsHeal(healer) && healerCovers(healer, position(healer))) return true;
                 return false;
             };
+            // Try healer seats covering fixed members before permuting unrelated DPS.
+            // Only reorder flexible domains. The final coverage check remains authoritative.
+            if (collectiveHealing && !reuse)
+            {
+                std::vector<spread::Point> preferred;
+                size_t const healers = size_t(rangedBegin - movable.begin());
+                for (size_t i = 0; i < healers; ++i)
+                    if (domains[i].size() == 1) preferred.push_back(domains[i].front().point);
+                size_t next = 0;
+                for (Player* member : fixedMembers)
+                {
+                    if (member == tank || Clock::now() >= solveDeadline) continue;
+                    Slot const destination = position(member);
+                    if (covered(member, destination, preferred)) continue;
+                    while (next < healers && domains[next].size() <= 1) ++next;
+                    if (next == healers) break;
+                    auto& domain = domains[next];
+                    auto best = std::find_if(domain.begin(), domain.end(), [&](spread::Candidate const& candidate)
+                    {
+                        if (Clock::now() >= solveDeadline) return false;
+                        preferred.push_back(candidate.point);
+                        bool const reaches = covered(member, destination, preferred);
+                        preferred.pop_back();
+                        return reaches;
+                    });
+                    if (best == domain.end()) continue;
+                    preferred.push_back(best->point);
+                    std::rotate(domain.begin(), best, best + 1);
+                    ++next;
+                }
+            }
             auto const result = spread::SolveCandidateDomains(domains, {},
                 [&](spread::Point const& p, std::vector<spread::Point> const& chosen)
                 {
@@ -552,8 +593,8 @@ namespace partypos
             if (solved)
             {
                 if (collectiveHealing && !reuse && std::getenv("PB_TACTIC_TRACE"))
-                    sLog.outString("[TACTICAL-ASSIGN] boss=%u members=%u probes=%u elapsed_us=%u frame_ms=%u",
-                        plan.bossEntry,uint32(movable.size()),uint32(result.visited),
+                    sLog.outString("[TACTICAL-ASSIGN] boss=%u members=%u retained=%u probes=%u elapsed_us=%u frame_ms=%u",
+                        plan.bossEntry,uint32(movable.size()),uint32(retained),uint32(result.visited),
                         uint32(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-started).count()),
                         WorldTimer::getMSTimeDiff(map->GetCurrentMSTime(),WorldTimer::getMSTime()));
                 if (collectiveHealing) sweep->assigned.clear();
@@ -566,7 +607,6 @@ namespace partypos
             }
             else
             {
-                if (reuse) sweep->assigned.clear();
                 if (std::getenv("PB_TACTIC_TRACE"))
                     sLog.outError("[TACTICAL-SPREAD] boss=%u members=%u status=%u probes=%u reachable=%u domains=%u deferred=%u reuse=%u",
                         boss->GetEntry(), uint32(movable.size()), uint32(result.status), uint32(result.visited),

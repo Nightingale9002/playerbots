@@ -39,7 +39,7 @@ namespace ai::hydross
         constexpr uint32 MarkIntervalMs = 15000;
         constexpr unsigned StopDotMark = 2;
         constexpr unsigned TransitionMark = 3;
-        constexpr uint32 DelayAfterThirdMarkMs = MarkIntervalMs - 5000;
+        constexpr uint32 DelayAfterThirdMarkMs = MarkIntervalMs - 10000;
 
         // Cleansing Field helper (21934). Keep tank seats clear of the field edge
         // by more than Hydross's observed melee follow distance.
@@ -519,9 +519,12 @@ namespace ai::hydross
             if (next && next->HasAura(WaterTomb)) preparing = false;
         }
         spread::Point const destination = nature != preparing ? NatureSeat : IceSeat;
-        spread::Point const current{boss->GetPositionX(), boss->GetPositionY(), boss->GetPositionZ()};
+        // Reserve the pull, both handoffs and the collector's crossing in either phase.
+        constexpr spread::Point pull{FieldX, FieldY, FloorZ};
         return {destination, destination, {IceSeat, NatureSeat},
-            {{current, destination}, {IceSeat, NatureSeat}},
+            {{pull, IceSeat}, {IceSeat, NatureSeat}, {IceSeat, NaturePickupSeat},
+             {NatureSeat, IcePickupSeat}, {IceAddSeat, NatureAddSeat},
+             {IceSeat, IceAddSeat}, {NatureSeat, NatureAddSeat}},
             {IceSeat, NatureSeat}};
     }
 

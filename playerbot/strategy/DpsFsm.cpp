@@ -5306,8 +5306,7 @@ namespace
                     {
                         if (CastFirst(ai, m, s, { "curse of elements" })) break;
                     }
-                    // [2026-12-10 站长口径] 常规输出的诅咒位不再用痛苦诅咒（CoA），统一改厄运诅咒（CoD）。
-                    if (CastFirst(ai, m, s, { "curse of doom" })) break;
+                    if (CastFirst(ai, m, s, { hydross::HasFormation(s.target) ? "curse of agony" : "curse of doom" })) break;
                 }
                 if (AuraStacks(ai, s.bot, m, "corruption", s.target) == 0 && CastFirst(ai, m, s, { "corruption" })) break;
                 if (affliction)
@@ -9878,7 +9877,8 @@ namespace ai
                     members.erase(std::remove_if(members.begin(), members.end(), [&](Warlock const& w)
                         { return w.guid == curse.caster; }), members.end());
                 }
-        auto const plan = Assign(members, curses);
+        // Doom can land a full minute later, after Hydross has reset threat.
+        auto const plan = Assign(members, curses, hydross::HasFormation(target) ? Agony : Doom);
         int assigned = -1;
         for (Assignment const& duty : plan) if (duty.guid == self) assigned = duty.slot;
         if (curator && !doomUp && CuratorDoomWindow(ai, m, target))
