@@ -24215,10 +24215,13 @@ namespace ai
                 && !PossibleAttackTargetsValue::IsOrderedFocus(target, bot)) continue;
             strategy.CheckAttacker(target, &target->getThreatManager());
         }
-        // Reacquire only an existing party fight beyond the local scan, never a new pull.
-        if (!strategy.GetResult() && !bot->GetVictim() && IsMeleeSpec(m->spec))
+        // A retained victim can also be outside the local scan. Keep the
+        // normal ranking and admission gates before letting melee close in.
+        if (!strategy.GetResult() && IsMeleeSpec(m->spec))
         {
-            Unit* current = ai->GetUnit(ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get());
+            Unit* current = bot->GetVictim();
+            if (!current)
+                current = ai->GetUnit(ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get());
             if (current && current->IsInMap(bot) && current->IsInCombat() && bot->GetDistance(current) > scanRange
                 && partypos::EngagedByParty(bot, current) && admitted(current) && !SkipImmuneDamageTarget(bot, m, current))
                 strategy.CheckAttacker(current, &current->getThreatManager());
