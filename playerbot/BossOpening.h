@@ -5,7 +5,7 @@
 namespace ai::dpsfsm
 {
     bool IsBossSummon(Creature* enemy);
-    bool WaitingForEncounterThreat(Player* bot);
+    bool WaitingForEncounterThreat(Player* bot, Unit* target, SpellEntry const* spell);
     bool AllowsPickupCast(Unit* caster, SpellEntry const* spell, Unit* target, bool resolving);
 }
 

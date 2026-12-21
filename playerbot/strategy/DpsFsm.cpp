@@ -25930,7 +25930,24 @@ namespace ai
         return true;
     }
 
-    bool WaitingForEncounterThreat(Player* bot)
+    static bool ExemptPickupAttack(Unit* target, SpellEntry const* spell)
+    {
+        if (!target || !target->IsCreature() || !target->IsInCombat()
+            || !targetpolicy::IgnoresThreat(PossibleAttackTargetsValue::IgnoreModeOf(target)))
+            return false;
+        if (!spell) return true; // White attack. Normal target admission still follows.
+        if (PlayerbotAI::IsHealSpell(spell) || IsAreaOfEffectSpell(spell) || AttackAction::IsDamageArea(spell))
+            return false;
+        bool damage = false;
+        for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+        {
+            if (spell->EffectChainTarget[i] > 1) return false;
+            damage |= IsSpellEffectDamage(*spell, SpellEffectIndex(i));
+        }
+        return damage;
+    }
+
+    bool WaitingForEncounterThreat(Player* bot, Unit* target, SpellEntry const* spell)
     {
         if (!bot || !bot->IsInWorld() || !bot->GetGroup() || !bot->IsAlive() || bot->isRealPlayer()
             || !bot->GetMap()->IsDungeon() || PlayerbotAI::IsTank(bot)) return false;
@@ -25994,7 +26011,8 @@ namespace ai
         }
         if (!last.pending) return false;
         Creature* enemy = map->GetCreature(last.pending);
-        return enemy && !encountergroup::IsOwner(bot, enemy);
+        // The pending enemy is shared by the raid. Exemption belongs only to this attack.
+        return enemy && !encountergroup::IsOwner(bot, enemy) && !ExemptPickupAttack(target, spell);
     }
 
     static bool PrecastHeal(Player* bot, SpellEntry const* spell)
@@ -26008,7 +26026,7 @@ namespace ai
         Player* bot = targetadmission::Controller(caster);
         if (!bot || bot->isRealPlayer()) return true;
         Player* tank = PendingPickup(bot);
-        if (!tank && !WaitingForEncounterThreat(bot)) return true;
+        if (!tank && !WaitingForEncounterThreat(bot, target, spell)) return true;
         if (spell->HasAttribute(SPELL_ATTR_EX_NO_THREAT)) return true;
         if (spell->Id == 34477 && target && target->IsPlayer()
             && (tank ? target == tank : PlayerbotAI::IsTank(static_cast<Player*>(target)))) return true;
