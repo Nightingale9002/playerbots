@@ -30,7 +30,7 @@ public:
         if (requester)
         {
             bool distance = sServerFacade.GetDistance2d(bot, requester) <= sPlayerbotAIConfig.sightDistance;
-            if (!distance)
+            if (!distance && !encountergroup::AtAssignedPost(bot, requester))
             {
                 return false;
             }

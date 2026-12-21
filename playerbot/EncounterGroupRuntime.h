@@ -22,6 +22,8 @@ namespace ai::encountergroup
     void AnnounceCountdown(Player* scope,unsigned seconds);
     // Refresh on the bot update thread. Admission queries below never load SQL.
     void Update(Player* bot);
+    bool MoveLurker(Player* bot);
+    bool AtAssignedPost(Player* member, Player* requester);
     bool Active(Player* bot);
     Unit* Focus(Player* bot);
     bool AllowsTarget(Player* bot,Unit* target);

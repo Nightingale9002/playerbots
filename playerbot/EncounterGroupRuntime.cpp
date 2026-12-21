@@ -5,6 +5,7 @@
 #include "playerbot/encounters/magtheridon/magtheridon.h"
 #include "playerbot/EncounterPullCountdown.h"
 #include "playerbot/encounters/hydross/hydross.h"
+#include "playerbot/encounters/lurker/lurker.h"
 #include "playerbot/encounters/maulgar/maulgar.h"
 #include "playerbot/EncounterGroupPlan.h"
 #include "playerbot/EncounterReadyPlan.h"
@@ -45,6 +46,7 @@ namespace ai::encountergroup
         struct ReadyState
         {
             ReadyDuties duties;
+            lurker::Layout posts;
             std::vector<ReadyMember> roster;
             std::map<uint32,ObjectGuid> actors;
             std::uint64_t generation=0;
@@ -126,6 +128,7 @@ namespace ai::encountergroup
         {
             auto const it=actors.find(entry);
             Creature* actor=it==actors.end()?nullptr:scope->GetMap()->GetCreature(it->second);
+            if(!actor && entry==lurker::Boss && scope->GetMapId()==lurker::MapId)return "鱼斯拉";
             return actor?actor->GetName():std::to_string(entry);
         }
         void PublishReady(Player* scope,ReadyState const& state)
@@ -225,6 +228,11 @@ namespace ai::encountergroup
             // The raid can lose all threat briefly between tank deaths and
             // reacquisition. Keep the locked Gruul duties until the native encounter ends.
             if(state.gruul && state.started && gruul::EncounterInProgress(scope))return;
+            if(!state.posts.empty() && state.started)
+            {
+                state.stale=lurker::Ended(scope);
+                return;
+            }
             uint32 const now=WorldTimer::getMSTime();
             if(!state.started && (!state.checked || WorldTimer::getMSTimeDiff(state.checked,now)>=250))
             {
@@ -282,6 +290,8 @@ namespace ai::encountergroup
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 ReadyState& state=readyStates[key];
+                if(!state.posts.empty() && !state.stale && boss->GetEntry()==lurker::Boss)
+                    state.actors.emplace(lurker::Boss,boss->GetObjectGuid());
                 auto const actor=state.actors.find(boss->GetEntry());
                 if(state.duties.plan.valid && !state.stale && actor!=state.actors.end()
                     && actor->second==boss->GetObjectGuid())
@@ -452,6 +462,39 @@ namespace ai::encountergroup
             return;
         }
         hydross::OnReadyCheck(requester);
+        if(requester->GetMapId()==lurker::MapId)
+        {
+            if(lurker::AtPool(requester))
+            {
+                ReadyState next;
+                next.single=true;
+                next.roster=ReadyRoster(requester);
+                spread::EncounterGroupSpec spec;
+                spec.map=lurker::MapId;spec.encounterEntry=lurker::Boss;
+                spec.name="raid";spec.targets={lurker::Boss};
+                next.duties=BuildRaidReadyDuties(spec,next.roster);
+                if(next.duties.plan.valid)
+                {
+                    next.posts=lurker::Assign(requester,next.roster,next.duties.plan.owners.at(lurker::Boss));
+                    if(next.posts.empty())
+                    {next.duties.plan.valid=false;next.duties.error="全员须存活并进入鱼斯拉场地。";}
+                }
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    next.generation=++readyGeneration;
+                    readyStates[Scope(requester)]=next;
+                    states.erase(Scope(requester));
+                }
+                spread::ResetPlan(requester);
+                refreshGear();
+                if(next.duties.plan.valid)PublishReady(requester,next);
+                else RaidSay(requester,"鱼斯拉职责未锁定："+next.duties.error);
+                return;
+            }
+            std::lock_guard<std::mutex> lock(mutex);
+            auto it=readyStates.find(Scope(requester));
+            if(it!=readyStates.end() && !it->second.posts.empty())readyStates.erase(it);
+        }
         if(!UsesPrepullReadyPlan(requester)){refreshGear();return;}
         bool const ten=requester->GetMapId()!=565;
         (void)spread::Profiles();
@@ -611,6 +654,44 @@ namespace ai::encountergroup
         Plan plan;
         return ReadyPlan(scope,plan,nullptr,nullptr,nullptr,true);
     }
+    bool MoveLurker(Player* bot)
+    {
+        if(!bot || bot->GetMapId()!=lurker::MapId || !Eligible(bot) || !bot->IsAlive() || Human(bot))return false;
+        lurker::Post post{};
+        Creature* boss=nullptr;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            auto it=readyStates.find(Scope(bot));
+            if(it==readyStates.end() || it->second.posts.empty())return false;
+            ReadyState& state=it->second;
+            if(state.stale)return false;
+            auto seat=state.posts.find(bot->GetGUIDLow());
+            if(seat==state.posts.end())return false;
+            if(state.started)
+            {
+                auto actor=state.actors.find(lurker::Boss);
+                if(actor!=state.actors.end())boss=bot->GetMap()->GetCreature(actor->second);
+                if(!boss || !boss->IsAlive() || lurker::Ended(bot)){state.stale=true;return false;}
+            }
+            else if(bot->IsInCombat() || !lurker::Ended(bot)
+                || bot->GetDistance2d(38.4567f,-417.324f)>75.0f)return false;
+            post=seat->second;
+        }
+        return lurker::Move(bot,post,boss);
+    }
+
+    bool AtAssignedPost(Player* member, Player* requester)
+    {
+        if(!Eligible(member) || member->GetMapId()!=lurker::MapId || !Eligible(requester)
+            || member->GetGroup()!=requester->GetGroup() || !member->IsInMap(requester)
+            || !lurker::AtPool(requester))return false;
+        std::lock_guard<std::mutex> lock(mutex);
+        auto raid=readyStates.find(Scope(member));
+        if(raid==readyStates.end() || raid->second.stale || raid->second.started)return false;
+        auto seat=raid->second.posts.find(member->GetGUIDLow());
+        return seat!=raid->second.posts.end() && lurker::AtPost(member,seat->second);
+    }
+
     bool ReadyForCheck(Player* member)
     {
         if(!Eligible(member))return true;
@@ -623,6 +704,17 @@ namespace ai::encountergroup
                 playerbot::UpdateFixedBotGear(member,error);
             }
             if(!playerbot::HydrossResistanceGearReady(member))return false;
+        }
+        if(member->GetMapId()==lurker::MapId)
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            auto it=readyStates.find(Scope(member));
+            if(it!=readyStates.end() && !it->second.posts.empty())
+            {
+                auto const seat=it->second.posts.find(member->GetGUIDLow());
+                return !it->second.stale && (seat==it->second.posts.end() || !lurker::Fixed(seat->second)
+                    || lurker::AtPost(member,seat->second));
+            }
         }
         // Combat discovery also creates state for raids without a pre-pull plan.
         if(!UsesPrepullReadyPlan(member))return true;

@@ -2943,7 +2943,9 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
     }
     BeginFrame(ai);
     if (WaitForOpeningPickup(ai)) { ai->ResetAIInternalUpdateDelay(); return; }
-    // Ready-check recovery runs before out-of-combat encounter staging can own the tick.
+    // Reach dry ground before sitting to eat or trying to heal the raid in boiling water.
+    if (ai::encountergroup::MoveLurker(bot)) { ai->ResetAIInternalUpdateDelay(); return; }
+    // Other encounters recover before staging.
     if (ai->IsRaidReadyHolding() && TickNonCombatRecovery(ai))
     {
         ai->SetAIInternalUpdateDelay(500);
@@ -11572,12 +11574,16 @@ void PlayerbotAI::StopMoving()
     {
 #ifndef MANGOSBOT_ZERO
         if (!bot->IsFlying())
+#endif
+        {
+            // Stopping propulsion does not end swimming. Unit::Update owns the
+            // actual shore transition, including its water-depth hysteresis.
+            bool const swimming = bot->HasMovementFlag(MOVEFLAG_SWIMMING);
             bot->m_movementInfo.SetMovementFlags(bot->IsRooted() ? MOVEFLAG_ROOT : MOVEFLAG_NONE);
-#else
-        bot->m_movementInfo.SetMovementFlags(bot->IsRooted() ? MOVEFLAG_ROOT : MOVEFLAG_NONE);
-#endif        
+            if (swimming) bot->m_movementInfo.AddMovementFlag(MOVEFLAG_SWIMMING);
+        }
     }
-    
+
     MovementInfo mInfo = bot->m_movementInfo;
     float x, y, z;
     bot->GetPosition(x, y, z);
