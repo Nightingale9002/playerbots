@@ -50,7 +50,9 @@ namespace ai::encountergroup
             std::uint64_t generation=0;
             uint32 checked=0,combatChecked=0;
             bool started=false,stale=false,notified=false;
-            bool single=false,gruul=false,temporary=false;
+            bool single=false,gruul=false,temporary=false,plannedPull=false;
+            ObjectGuid releasedTarget, releasedOwner;
+            uint32 releasedAt=0;
             std::string combatRejected;
         };
         std::map<Key,ReadyState> readyStates;
@@ -138,7 +140,8 @@ namespace ai::encountergroup
             }
             auto const& plan=state.duties.plan;
             std::string const encounter=(state.single || state.gruul)?ActorName(scope,state.actors,plan.specs.front().encounterEntry):"莫加尔议会";
-            RaidSay(scope,(state.temporary?"意外开怪：":"就位确认：")+encounter
+            char const* prefix=!state.temporary?"就位确认：":state.plannedPull?"正常开怪：":"意外开怪：";
+            RaidSay(scope,prefix+encounter
                 +(state.temporary?"本场临时职责已锁定，第":"职责已锁定，第")+std::to_string(state.generation)
                 +"版。真人和bot共"+std::to_string(plan.membership.size())+"人；换人、切天赋或调整小队后请重新就位确认。");
             if(state.gruul)
@@ -336,7 +339,11 @@ namespace ai::encountergroup
                 std::lock_guard<std::mutex> lock(mutex);
                 // A native ready request or another update may have published a
                 // newer generation while we were describing the roster.
-                if(readyStates[key].generation!=previous)return;
+                ReadyState const& current=readyStates[key];
+                if(current.generation!=previous)return;
+                // A 25-player raid may first bind duties in combat even after a normal countdown.
+                next.plannedPull=current.releasedTarget==boss->GetObjectGuid()
+                    && WorldTimer::getMSTimeDiff(current.releasedAt,now)<30000;
                 next.generation=++readyGeneration;
                 readyStates[key]=next;
                 states.erase(key);
@@ -633,6 +640,27 @@ namespace ai::encountergroup
         line<<MemberName(scope,member->GetGUIDLow())<<"：请手动预站位到副本坐标 "
             <<std::fixed<<std::setprecision(1)<<x<<", "<<y<<", "<<z<<"；到位后由团长继续开怪。";
         RaidSay(scope,line.str());
+    }
+
+    static void RecordOpening(Player* scope, Unit* target)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        ReadyState& state=readyStates[Scope(scope)];
+        state.releasedTarget=target->GetObjectGuid();
+        state.releasedOwner=scope->GetObjectGuid();
+        state.releasedAt=WorldTimer::getMSTime();
+    }
+
+    static void CancelUnengagedOpening(Player* scope)
+    {
+        if(!Eligible(scope))return;
+        std::lock_guard<std::mutex> lock(mutex);
+        auto it=readyStates.find(Scope(scope));
+        if(it==readyStates.end() || it->second.releasedOwner!=scope->GetObjectGuid())return;
+        // PullEnd can run before the first encounter update of a proximity pull.
+        Creature* boss=scope->GetMap()->GetCreature(it->second.releasedTarget);
+        if(!boss || !partypos::EngagedByParty(scope,boss))
+            it->second.releasedTarget.Clear();
     }
 
     void AnnounceCountdown(Player* scope,unsigned seconds)
@@ -1025,6 +1053,7 @@ namespace encounterpull
             }
             held = int32(clock.end - now) > 0;
         }
+        if (!held) ai::encountergroup::RecordOpening(scope, target);
         if (started) ai::encountergroup::AnnounceCountdown(scope, OpeningDurationMs / 1000);
         else Tick(scope);
         return !held;
@@ -1057,6 +1086,7 @@ namespace encounterpull
 
     void CancelOpening(Player* scope)
     {
+        ai::encountergroup::CancelUnengagedOpening(scope);
         std::lock_guard<std::mutex> lock(countdownMutex);
         if (auto const clock = Find(scope); clock && clock->owner == scope->GetObjectGuid())
             countdowns.erase(scope->GetGroup()->GetId());
