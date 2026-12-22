@@ -550,6 +550,22 @@ namespace ai::leotheras
         return boss;
     }
 
+    Creature* TankPickupBoss(Player* bot)
+    {
+        if (bot->GetMapId()!=MapId || !PlayerbotAI::IsTank(bot)) return nullptr;
+        Creature* boss=Active(bot);
+        if (!Humanoid(boss) || Whirling(boss) || !bot->CanAttack(boss)) return nullptr;
+        // All free tanks can intercept a loose human. Leave a secured
+        // holder in charge of the return to the centre.
+        if (Player* holder=Holder(bot,boss))
+        {
+            if (holder!=bot) return nullptr;
+            if (bot->GetVictim()==boss && bot->hasUnitState(UNIT_STAT_MELEE_ATTACKING)
+                && boss->getThreatManager().getThreat(bot)>0.f) return nullptr;
+        }
+        return boss;
+    }
+
     bool ReturnPoint(Player* bot, encounterposition::FixedBossPoint& point)
     {
         if (bot->GetMapId()!=MapId || !PlayerbotAI::IsTank(bot)) return false;
@@ -675,9 +691,9 @@ namespace ai::leotheras
             };
             if (dodge)
             {
-                auto* spin=boss->GetSpellAuraHolder(Spin);
-                bool const pickup=spin && spin->GetAuraDuration()<=StopBeforeResetMs && PlayerbotAI::IsTank(bot);
-                avoid(boss,pickup ? 12.f : 33.f);
+                // Do not send the interceptors on a 33 yd retreat they
+                // cannot finish before the next threat reset.
+                avoid(boss,PlayerbotAI::IsTank(bot) ? 12.f : 33.f);
             }
             if (tank && bot!=tank) avoid(tank,8.f);
             if (outer) avoid(boss,22.f);

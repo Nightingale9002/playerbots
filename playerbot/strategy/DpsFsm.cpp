@@ -19186,7 +19186,7 @@ namespace ai
         return target->GetSpeed(MOVE_RUN) <= 0.01f;
     }
 
-    bool TankApproach(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* target, bool rescue)
+    bool TankApproach(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* target, bool rescue, bool intercept = false)
     {
         Player* bot = s.bot;
         if (!tanksplit::AllowsPullAttack(bot, target)) return false;
@@ -19215,16 +19215,20 @@ namespace ai
         // threat upkeep must not turn a ranged hold into an autonomous chase.
         // [2026-12-10 站长口径] **先看目标属性**：定身/眩晕/被控制/移动速度为 0 的目标不会
         //   自己走过来 ⇒ 坦克改用原生追击（`MoveChase`）走上去；其余情况照旧等它过来。
-        if (ShouldWaitForTankContact(bot, target))
+        // A reset can send a fast boss after a healer. Chase the moving
+        // target until it turns back, without restarting the same chase.
+        if (intercept || ShouldWaitForTankContact(bot, target))
         {
-            if (!TargetCannotMove(target))
+            if (!intercept && !TargetCannotMove(target))
             {
                 motion.HoldBotPosition(moveOwner);
                 return false;
             }
             if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true)
                 || !motion.CanChangeMovement() || aurahazard::Active(bot)) return false;
-            float const want = std::max(0.0f, bot->GetCombinedCombatReach(target, true) * 0.8f);
+            if (intercept && motion.GetCurrentMovementGeneratorType()==CHASE_MOTION_TYPE
+                && motion.GetCurrent() && motion.GetCurrent()->GetCurrentTarget()==target) return true;
+            float const want = intercept ? 0.f : std::max(0.0f, bot->GetCombinedCombatReach(target, true) * 0.8f);
             motion.MoveChase(target, want);
             bool const chasing = motion.OwnsBotMovement(moveOwner) && !bot->movespline->Finalized();
             if (chasing)
@@ -23324,13 +23328,13 @@ namespace ai
         bool playerPull = false, bool skipSpread = false);
 
     static ai::encounterposition::Result MechanicPosition(PlayerbotAI*, BotMem*, bool playerPull);
-    static bool TickNightbaneTankPickup(PlayerbotAI* ai, BotMem* m, Player* bot)
+    static bool TickBossTankPickup(PlayerbotAI* ai, BotMem* m, Player* bot, Creature* released)
     {
         bool landing=false;
-        Creature* boss=nightbane::TankPickupBoss(bot,landing);
+        Creature* boss=released ? released : nightbane::TankPickupBoss(bot,landing);
         if (!boss) return false;
         m->holdThisTick=true;
-        m->holdIntent=landing?"nightbane-landing-reserve":"nightbane-landing-pickup";
+        m->holdIntent=released ? "leotheras-pickup" : landing ? "nightbane-landing-reserve" : "nightbane-landing-pickup";
         if (landing)
         {
             healingpause::CancelPeriodicHealing(bot);
@@ -23343,6 +23347,21 @@ namespace ai
         pickup.selfHp=bot->GetHealthPercent();pickup.dist=bot->GetDistance(boss);
         pickup.rage=int32(bot->GetPower(POWER_RAGE));
         TankKind const kind=TankKindOf(ai,m);
+        if (released)
+        {
+            if ((bot->GetVictim()!=boss || !bot->hasUnitState(UNIT_STAT_MELEE_ATTACKING))
+                && !TankFocusTarget(ai,m,pickup,boss))
+            {
+                m->holdThisTick=false;
+                return false;
+            }
+            if (!bot->CanReachWithMeleeAttack(boss) || !bot->IsWithinLOSInMap(boss,true))
+            {
+                TankApproach(ai,m,pickup,boss,true,boss->GetVictim()!=bot);
+                return true;
+            }
+            if (!bot->HasInArc(boss)) botmove::Face(bot,boss);
+        }
         if (kind==TankKind::Bear)
         {
             if (!TankIsBearForm(bot)) (void)TryCastSelf(ai,m,pickup,"dire bear form");
@@ -23351,7 +23370,7 @@ namespace ai
         }
         // Focus starts real white swings. The taunt-immune boss needs damage
         // threat before upkeep or residual skeleton rescue.
-        if (!TankFocusTarget(ai,m,pickup,boss) || ai->SkillIssuedThisTick()
+        if ((!released && !TankFocusTarget(ai,m,pickup,boss)) || ai->SkillIssuedThisTick()
             || bot->IsNonMeleeSpellCasted(false,false,true)) return true;
         if (kind==TankKind::WarriorProt)
         {
@@ -28602,10 +28621,11 @@ namespace ai
         if (leotheras::Whispered(bot)) return leotheras::Tick(ai);
         MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Combat, true);
         if (m->emergencyVanished || m->emergencyFeignSpell) return false;
+        if (Creature* released=leotheras::TankPickupBoss(bot))
+            if (TickBossTankPickup(ai,m,bot,released)) return true;
         auto const mechanic = MechanicPosition(ai, m, false);
-        // Picking up the landed boss uses instant threat without changing the
-        // mechanic's route, including a main tank still finishing its return.
-        if (TickNightbaneTankPickup(ai,m,bot)) return true;
+        // Nightbane's landing keeps the mechanic's own return route.
+        if (TickBossTankPickup(ai,m,bot,nullptr)) return true;
         if (Unit* boss = bot->GetVictim(); BearBossPickupPending(bot, boss))
         {
             Snapshot opening;

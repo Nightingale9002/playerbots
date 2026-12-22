@@ -1,5 +1,6 @@
 #pragma once
 
+class Creature;
 class Player;
 class PlayerbotAI;
 class Unit;
@@ -11,6 +12,7 @@ namespace ai::leotheras
     bool Humanoid(Unit const* boss);
     Unit* RedirectTarget(Player* hunter, Player*& receiver);
     Player* Holder(Player* member, Unit* boss);
+    Creature* TankPickupBoss(Player* bot);
     bool ReturnPoint(Player* bot, encounterposition::FixedBossPoint& point);
     bool Tick(PlayerbotAI* ai);
     bool Whirling(Unit* enemy);
