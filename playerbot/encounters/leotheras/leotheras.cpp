@@ -173,7 +173,8 @@ namespace ai::leotheras
         float SectorRadius(Player* p)
         {
             auto* ai=p->GetPlayerbotAI();
-            if (!ai || PlayerbotAI::IsHeal(p) || !ai->IsRanged(p) || p->getClass()==CLASS_HUNTER)
+            if (PlayerbotAI::IsHeal(p)) return 25.f;
+            if (!ai || !ai->IsRanged(p) || p->getClass()==CLASS_HUNTER)
                 return OpeningRadius;
             return std::clamp(partypos::RangedRotationRange(p,30.f)-2.f,OpeningRadius,33.f);
         }
@@ -194,10 +195,18 @@ namespace ai::leotheras
         // Map the full ring onto open bearings. Map 548 Detour rays from
         // RoomCenter reach 33 yd, then at least 15 yd outward within +/-60 deg.
         // Angles run from north towards west. Keep clear of the arc ends.
+        struct Arc { float start, span; };
+        constexpr Arc arcs[]={{-166,17},{-145,122},{-18,17},{24,37},{70,105}};
+        float RingAngle(float bearing)
+        {
+            float offset=0.f;
+            for (auto arc : arcs)
+                offset+=std::clamp(bearing*(180.f/M_PI_F)-arc.start,0.f,arc.span);
+            return offset*(2.f*M_PI_F/298.f)-M_PI_F;
+        }
+
         float OpenBearing(float angle)
         {
-            struct Arc { float start, span; };
-            constexpr Arc arcs[]={{-166,17},{-145,122},{-18,17},{24,37},{70,105}};
             float offset=(std::remainder(angle,2.f*M_PI_F)+M_PI_F)*(298.f/(2.f*M_PI_F));
             for (auto arc : arcs)
             {
@@ -242,9 +251,7 @@ namespace ai::leotheras
                 auto& group=PlayerbotAI::IsHeal(p) ? healers : ai && ai->IsRanged(p) ? ranged : melee;
                 group.emplace_back(std::atan2(p->GetPositionY()-center.y,p->GetPositionX()-center.x),p);
             }
-            if (ranged.empty()) ranged.swap(healers);
             if (ranged.empty()) ranged.swap(melee);
-            if (ranged.empty()) return;
             auto sortAngles=[](Order& group)
             {
                 std::sort(group.begin(),group.end(),[](auto const& a,auto const& b)
@@ -252,52 +259,61 @@ namespace ai::leotheras
                     return a.first==b.first ? a.second->GetGUIDLow()<b.second->GetGUIDLow() : a.first<b.first;
                 });
             };
-            sortAngles(ranged);
-            float const step=2.f*M_PI_F/float(ranged.size());
-            float x=0.f,y=0.f;
-            for (size_t i=0;i<ranged.size();++i)
+            // Give healers an independent inner ring. Rotate it to minimise
+            // travel while keeping adjacent healers in different sectors.
+            sortAngles(healers);
+            if (!healers.empty())
             {
-                float const delta=ranged[i].first-step*float(i);
-                x+=std::cos(delta);
-                y+=std::sin(delta);
-            }
-            float const base=std::atan2(y,x);
-            // Subdivide the gaps evenly. Prefer separate gaps for healers.
-            size_t const extra=healers.size()+melee.size();
-            std::vector<float> gaps;
-            // Keep a member's bearing within the middle third of its sector.
-            // Place the other roles in the actual gaps, including the wrap.
-            auto bearing=[&](size_t i)
-            {
-                float const angle=base+step*float(i);
-                float const delta=std::remainder(ranged[i%ranged.size()].first-angle,2.f*M_PI_F);
-                return angle+std::clamp(delta,-step/6.f,step/6.f);
-            };
-            size_t slot=0;
-            for (size_t i=0;i<ranged.size();++i)
-            {
-                float const angle=bearing(i);
-                float const gap=bearing(i+1)-angle;
-                PlaceSector(opening,center,angle,ranged[i].second);
-                size_t const count=(i+1)*extra/ranged.size()-slot;
-                for (size_t j=1;j<=count;++j,++slot)
+                float const step=2.f*M_PI_F/float(healers.size());
+                float x=0.f,y=0.f;
+                for (size_t i=0;i<healers.size();++i)
                 {
-                    gaps.push_back(std::remainder(angle+gap*float(j)/float(count+1),2.f*M_PI_F));
+                    float const delta=RingAngle(healers[i].first)-step*float(i);
+                    x+=std::cos(delta);
+                    y+=std::sin(delta);
                 }
+                float const base=std::atan2(y,x);
+                for (size_t i=0;i<healers.size();++i)
+                    PlaceSector(opening,center,base+step*float(i),healers[i].second);
+            }
+            if (ranged.empty()) return;
+
+            // Diffuse into the larger adjacent gap. Iterate only in memory,
+            // once per group formation. Submit just the final destination.
+            sortAngles(ranged);
+            std::vector<float> angles, next(ranged.size());
+            for (auto const& member : ranged) angles.push_back(RingAngle(member.first));
+            constexpr float turn=2.f*M_PI_F;
+            constexpr float limit=9.f*(turn/298.f), still=2.f*(turn/298.f);
+            for (unsigned pass=0;pass<7;++pass)
+            {
+                for (size_t i=0;i<angles.size();++i)
+                {
+                    float const prev=i ? angles[i-1] : angles.back()-turn;
+                    float const after=i+1<angles.size() ? angles[i+1] : angles.front()+turn;
+                    float const delta=std::clamp(.42f*(after+prev-2.f*angles[i]),-limit,limit);
+                    next[i]=angles[i]+(std::abs(delta)<still ? 0.f : delta);
+                }
+                angles.swap(next);
+            }
+            std::vector<float> gaps;
+            for (size_t i=0;i<angles.size();++i)
+            {
+                PlaceSector(opening,center,angles[i],ranged[i].second);
+                float const end=i+1<angles.size() ? angles[i+1] : angles.front()+turn;
+                size_t const count=(melee.size()+angles.size()-1)/angles.size();
+                for (size_t j=1;j<=count;++j)
+                    gaps.push_back(std::remainder(angles[i]+(end-angles[i])*float(j)/float(count+1),turn));
             }
             // The north-east wall is a better temporary refuge than a
             // permanent casting position. Reserve the nearest gaps for melee.
             auto corner=[](float a) { return std::abs(std::remainder(OpenBearing(a)+M_PI_F/4.f,2.f*M_PI_F)); };
             std::sort(gaps.begin(),gaps.end(),[&](float a,float b) { return corner(a)<corner(b); });
-            auto fill=[&](Order& group,size_t offset)
-            {
-                sortAngles(group);
-                std::sort(gaps.begin()+offset,gaps.begin()+offset+group.size());
-                for (size_t i=0;i<group.size();++i)
-                    PlaceSector(opening,center,gaps[offset+i],group[i].second);
-            };
-            fill(melee,0);
-            fill(healers,melee.size());
+            gaps.resize(melee.size());
+            sortAngles(melee);
+            std::sort(gaps.begin(),gaps.end());
+            for (size_t i=0;i<melee.size();++i)
+                PlaceSector(opening,center,gaps[i],melee[i].second);
         }
 
         bool TakeSector(PlayerbotAI* ai, Creature* boss)
@@ -323,8 +339,9 @@ namespace ai::leotheras
             if (now-state->released>=16000u) return false;
             auto it=state->destinations.find(bot->GetGUIDLow());
             if (it==state->destinations.end()) return false;
-            if (state->regroup && (boss->GetVictim()==bot || bot->IsNonMeleeSpellCasted(false,false,true)
-                || BleedingPlayer(bot) || (PlayerbotAI::IsHeal(bot) && bot->GetHealthPercent()<75.f))) return false;
+            if ((state->regroup || PlayerbotAI::IsHeal(bot)) && (boss->GetVictim()==bot
+                || bot->IsNonMeleeSpellCasted(false,false,true) || BleedingPlayer(bot)
+                || (PlayerbotAI::IsHeal(bot) && bot->GetHealthPercent()<75.f))) return false;
             auto goal=it->second.point;
             if (partypos::ReachedPoint2d(bot,goal.x,goal.y,botmove::MoveOptions{}.tolerance))
             {

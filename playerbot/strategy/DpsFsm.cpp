@@ -14898,7 +14898,7 @@ namespace ai
     //   复用 MeanBase 的骰均值及无消耗预览，再走 SpellHealingBonusDone（含治疗强度/天赋）。
     //   ⚠️ 这只是**理论值**：暴击、过疗、减益（降低受到治疗）都不在里面 ——
     //      `[DPSFSM-HEAL]` 的 eff 才是落地后的估算有效量。
-    static int32 HealTheory(Player* bot, Unit* tgt, uint32 spellId)
+    static int32 HealTheory(Player* bot, Unit* tgt, uint32 spellId, bool directOnly = false)
     {
         SpellEntry const* entry = spellId ? sServerFacade.LookupSpellInfo(spellId) : nullptr;
         if (!entry || !bot || !tgt)
@@ -14923,7 +14923,7 @@ namespace ai
             // HoT（神圣牧的恢复）：理论量 = 每跳 × 跳数（duration / amplitude）。
             //   ⚠️ 它**不是**落地瞬间的治疗量，而是整条 HoT 的累计值 —— 所以 `over`（溢出）
             //      对 HoT 只是粗略估计（HoF 会被后续治疗顶掉一部分），日志里按技能名可分辨。
-            if (entry->Effect[i] == SPELL_EFFECT_APPLY_AURA
+            if (!directOnly && entry->Effect[i] == SPELL_EFFECT_APPLY_AURA
                 && entry->EffectApplyAuraName[i] == SPELL_AURA_PERIODIC_HEAL)
             {
                 int32 const base = ai::healcast::MeanBase(bot, &probe, SpellEffectIndex(i));
@@ -15535,40 +15535,6 @@ namespace ai
                 units.push_back(bot);
         }
 
-        // 速率窗口要在**每个 tick** 都喂（哪怕这一 tick 不出手），否则"最近 3 秒掉血速率"
-        //   永远是启动时那一段的读数，预读会彻底失效。
-        // [2026-12-09 站长口径] 在团队里统一分配治疗量：先算全团缺口（这个块只喂计划，
-        //   不改施法选择），由主治疗按缺口派单，日志常开。
-        if (Group* planGroup = bot->GetGroup())
-        {
-            std::vector<ai::healplan::Need> planNeeds;
-            std::vector<std::pair<uint32, float>> planHealers;
-            for (Unit* u : units)
-            {
-                if (!u || !u->IsAlive() || u->GetMap() != bot->GetMap()) continue;
-                float const maxHp = float(u->GetMaxHealth() ? u->GetMaxHealth() : 1);
-                float const missing = maxHp - float(u->GetHealth());
-                if (missing <= 1.0f) continue;
-                ai::healplan::Need need;
-                need.guid = u->GetGUIDLow();
-                need.missing = missing;
-                need.hpPct = 100.0f * float(u->GetHealth()) / maxHp;
-                need.tank = (u == strategyTank)
-                    || (u->GetTypeId() == TYPEID_PLAYER && PlayerbotAI::IsTank(static_cast<Player*>(u)));
-                need.priority = missing * (1.0f + std::max(0.0f, 80.0f - need.hpPct) / 40.0f)
-                    + (need.tank ? 1500.0f : 0.0f);
-                planNeeds.push_back(need);
-            }
-            for (GroupReference* ref = planGroup->GetFirstMember(); ref; ref = ref->next())
-            {
-                Player* healer = ref->getSource();
-                if (!healer || !healer->IsAlive() || !healer->IsInWorld() || !healer->IsInMap(bot)
-                    || !PlayerbotAI::IsHeal(healer) || !healer->GetPlayerbotAI()
-                    || healer->GetPlayerbotAI()->IsRealPlayer()) continue;
-                planHealers.push_back({healer->GetGUIDLow(), healer->GetDistance(bot)});
-            }
-            ai::healplan::Refresh(planGroup->GetId(), bot->GetGUIDLow(), planNeeds, planHealers);
-        }
         for (Unit* u : units)
         {
             if (!u->IsAlive())
@@ -17386,6 +17352,70 @@ namespace ai
     // The list is already filtered for assignment, reachability and emergency tier.
     // Spread fast heals across simultaneous Whirlwind victims. An in-flight heal
     // affects selection only; never count it as health or exclude the patient.
+    static void BalanceRaidHealing(Snapshot& s, std::vector<HealTgt>& list, uint32 now)
+    {
+        Player* bot = s.bot;
+        Group* group = bot->GetGroup();
+        if (!group || !bot->IsInCombat() || s.casting || bot->HasGCD(nullptr)
+            || !bot->GetMaxPower(POWER_MANA)) return;
+        std::vector<healplan::Patient> needs;
+        for (auto const& h : list)
+        {
+            if (!h.u || !h.u->IsPlayer()) continue;
+            if (h.tank || h.priorityTank || h.maintainBossTank || h.rescuePriority
+                || h.hpPct<50.f || h.priorityHealGoal>0.f || leotheras::BleedingPlayer(h.u)) continue;
+            needs.push_back({h.u->GetGUIDLow(),bot->GetDistance(h.u),h.hpPct});
+        }
+        if (needs.empty()) return;
+        encounterstate::Key key{reinterpret_cast<std::uintptr_t>(bot->GetMap()),bot->GetInstanceId(),group->GetId()};
+        if (std::none_of(needs.begin(),needs.end(),[](auto const& n){return n.hpPct<100.f;}))
+        {
+            auto plan=encounterstate::SharedStore<healplan::Plan>().Get(key,now);
+            plan->offers[bot->GetGUIDLow()]={now,float(bot->GetPowerPercent()),std::move(needs),0};
+            return;
+        }
+        std::sort(needs.begin(),needs.end(),[](auto const& a,auto const& b){return a.hpPct<b.hpPct;});
+
+        std::vector<uint32> deferred;
+        std::vector<Player*> ready;
+        for (GroupReference* ref=group->GetFirstMember(); ref; ref=ref->next())
+        {
+            Player* p=ref->getSource();
+            if (!p || p==bot || !p->IsAlive() || !p->IsInMap(bot) || !PlayerbotAI::IsHeal(p)
+                || !p->GetPlayerbotAI() || p->GetPlayerbotAI()->IsRealPlayer() || p->HasCharmer()) continue;
+            Spell* cast=p->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            if (cast && cast->m_spellInfo && cast->GetCastedTime()<=1500
+                && PlayerbotAI::IsHealSpell(cast->m_spellInfo) && !IsAreaOfEffectSpell(cast->m_spellInfo))
+            {
+                Unit* target=cast->m_targets.getUnitTarget();
+                if (target && target->IsPlayer() && target->GetHealth()<target->GetMaxHealth()
+                    && std::any_of(needs.begin(),needs.end(),[&](auto const& n){return n.guid==target->GetGUIDLow();})
+                    && HealTheory(p,target,cast->m_spellInfo->Id,true)>=int32(target->GetMaxHealth()-target->GetHealth()))
+                    deferred.push_back(target->GetGUIDLow());
+            }
+            if (!cast && !p->HasGCD(nullptr) && !p->IsMoving() && !p->IsNonMeleeSpellCasted(false,false,true)
+                && !p->hasUnitState(UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL)) ready.push_back(p);
+        }
+        needs.erase(std::remove_if(needs.begin(),needs.end(),[&](auto const& n)
+            { return std::find(deferred.begin(),deferred.end(),n.guid)!=deferred.end(); }),needs.end());
+        {
+            auto plan=encounterstate::SharedStore<healplan::Plan>().Get(key,now);
+            plan->Balance(now,bot->GetGUIDLow(),bot->GetPowerPercent(),needs,[&](uint32 guid,uint32 patient)
+            {
+                auto peer=std::find_if(ready.begin(),ready.end(),[&](Player* p){return p->GetGUIDLow()==guid;});
+                if (peer==ready.end()) return false;
+                for (auto const& h : list)
+                    if (h.u && h.u->IsPlayer() && h.u->GetGUIDLow()==patient)
+                        return (*peer)->IsWithinDistInMap(h.u,HealingTargetRange(*peer))
+                            && (*peer)->IsWithinLOSInMap(h.u,true);
+                return false;
+            },deferred);
+        }
+        if (!deferred.empty())
+            list.erase(std::remove_if(list.begin(),list.end(),[&](HealTgt const& h)
+                { return h.u && h.u->IsPlayer() && std::find(deferred.begin(),deferred.end(),h.u->GetGUIDLow())!=deferred.end(); }),list.end());
+    }
+
     static bool HealWhirlwind(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealCfg const* cfg,
         std::vector<HealTgt> const& list)
     {
@@ -17463,6 +17493,7 @@ namespace ai
         bool const tankDutyIdle = role == 1 && !HealTankNeedsCare(ai, m, s, duty, list);
         HealPrioritizeTanks(ai, m, s, cfg, list, tankDutyIdle);
         if (duty.role == 1 && tankDutyIdle) role = 2;
+        if (role!=1 && role!=3 && !opening) BalanceRaidHealing(s,list,now);
         HealFlushPending(ai, m, s, now);
         HealLogHps(m, s, now);
         if (cfg->hotModel)
