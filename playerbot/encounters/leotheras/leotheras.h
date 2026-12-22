@@ -23,6 +23,7 @@ namespace ai::leotheras
     bool PreloadDot(Player* bot, Unit* boss, unsigned firstRank);
     bool RecallPet(Player* bot);
     bool BleedingPlayer(Unit* patient);
+    bool BleedDue(Unit* patient, unsigned withinMs);
     bool Whispered(Player* bot);
     bool PersonalTarget(Player* bot, Unit* enemy);
     bool AllowsTarget(Player* bot, Unit* caster, Unit* target);

@@ -13,6 +13,8 @@
 #include "AI/ScriptDevAI/include/sc_instance.h"
 #include "AI/ScriptDevAI/include/sc_grid_searchers.h"
 #include "Spells/SpellAuras.h"
+#include <chrono>
+#include "MotionGenerators/TargetedMovementGenerator.h"
 
 namespace ai::leotheras
 {
@@ -86,7 +88,68 @@ namespace ai::leotheras
             return result;
         }
 
-        constexpr float CenterRadius=6.f, OpeningRadius=26.f;
+        // Only observed aura edges set the origin. Use elapsed local time,
+        // never the server's private schedule, to predict the next transition.
+        uint32 LocalMs()
+        {
+            using namespace std::chrono;
+            return uint32(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
+        }
+
+        struct Phase
+        {
+            uint32 start=0, lastSpin=0;
+            bool known=false, demon=false, returning=false, spinning=false;
+        };
+
+        Phase Observe(Unit* boss, uint32 now)
+        {
+            encounterstate::Key const key{reinterpret_cast<std::uintptr_t>(boss->GetMap()),
+                boss->GetInstanceId(),boss->GetGUIDLow()};
+            auto state=encounterstate::SharedStore<Phase>().Get(key,now);
+            bool const demon=boss->HasAura(Demon);
+            if (boss->HasAura(37546) || !boss->IsInCombat())
+                *state=Phase{};
+            else
+            {
+                if (!state->known || state->demon!=demon)
+                {
+                    bool const returning=state->known && state->demon;
+                    *state=Phase{now,0,true,demon,returning,false};
+                }
+                bool const spin=Whirling(boss);
+                if (spin && !state->spinning) state->lastSpin=now;
+                state->spinning=spin;
+            }
+            return *state;
+        }
+
+        enum class Forecast { Form, Whirl };
+        bool Remaining(Unit* boss, Forecast event, uint32& ms)
+        {
+            if (!Humanoid(boss)) return false;
+            uint32 const now=LocalMs();
+            Phase const phase=Observe(boss,now);
+            if (!phase.known) return false;
+            uint32 elapsed=now-phase.start;
+            uint32 duration=60000u;
+            if (event==Forecast::Form)
+            {
+                if (boss->GetHealthPercent()<=15.f) return false;
+            }
+            else if (phase.lastSpin)
+            {
+                elapsed=now-phase.lastSpin;
+                duration=32000u;
+            }
+            else
+                // First spin after demon form is random. Prepare immediately.
+                duration=phase.returning ? 1000u : 18000u;
+            ms=elapsed>=duration ? 0u : duration-elapsed;
+            return true;
+        }
+
+        constexpr float CenterRadius=6.f, OpeningRadius=30.f;
         struct Sector
         {
             spread::Point point{};
@@ -94,7 +157,7 @@ namespace ai::leotheras
         };
         struct Opening
         {
-            bool armed=false;
+            bool armed=false, regroup=false;
             uint32 released=0;
             std::map<uint32,Sector> destinations;
             botmove::HazardEscapeBudget departures;
@@ -105,13 +168,13 @@ namespace ai::leotheras
             encounterstate::Key const key{reinterpret_cast<std::uintptr_t>(bot->GetMap()),
                 bot->GetInstanceId(),uint32(bot->GetGroup()->GetId())};
             auto& store=encounterstate::SharedStore<Opening>();
-            uint32 const now=WorldTimer::getMSTime();
+            uint32 const now=LocalMs();
             return create ? store.Get(key,now) : store.Find(key,now);
         }
 
         // The release leaves eighteen seconds before the first spin. Send
         // healers to different sectors, then interleave the other non-tanks.
-        // Only the first trip is assigned. A spin never resets the formation.
+        // Later spins use the current angular order instead of the opening seats.
         void OpenRing(Player* bot, Creature* boss, Opening& opening)
         {
             std::vector<uint32> healers,others;
@@ -136,24 +199,68 @@ namespace ai::leotheras
             }
         }
 
+        // The first spin after demon form can start within a second. Preserve angular
+        // order and rotate the ring to keep each trip short.
+        void Regroup(Player* bot, Creature* boss, Opening& opening)
+        {
+            spread::Point center{};
+            boss->GetRespawnCoord(center.x,center.y,center.z);
+            std::vector<std::pair<float,uint32>> order;
+            for (GroupReference* it=bot->GetGroup()->GetFirstMember();it;it=it->next())
+            {
+                Player* p=it->getSource();
+                if (!p || !p->IsInMap(bot) || !p->IsAlive() || p->IsGameMaster()
+                    || p->HasCharmer() || PlayerbotAI::IsTank(p)) continue;
+                order.emplace_back(std::atan2(p->GetPositionY()-center.y,p->GetPositionX()-center.x),p->GetGUIDLow());
+            }
+            if (order.empty()) return;
+            std::sort(order.begin(),order.end());
+            float const step=2.f*M_PI_F/float(order.size());
+            float x=0.f,y=0.f;
+            for (size_t i=0;i<order.size();++i)
+            {
+                float const delta=order[i].first-step*float(i);
+                x+=std::cos(delta);
+                y+=std::sin(delta);
+            }
+            float const base=std::atan2(y,x);
+            for (size_t i=0;i<order.size();++i)
+            {
+                float const angle=base+step*float(i);
+                auto& point=opening.destinations[order[i].second].point;
+                point=center;
+                point.x+=OpeningRadius*std::cos(angle);
+                point.y+=OpeningRadius*std::sin(angle);
+            }
+        }
+
         bool TakeSector(PlayerbotAI* ai, Creature* boss)
         {
             Player* bot=ai->GetBot();
-            auto state=OpeningFor(bot,false);
-            if (!state || !state->armed) return false;
-            uint32 const now=bot->GetMap()->GetCurrentMSTime();
+            auto state=OpeningFor(bot,true);
+            if (Whirling(boss) || !Humanoid(boss))
+            {
+                if (state->armed) *state=Opening{};
+                return false;
+            }
+            uint32 const now=LocalMs();
+            if (!state->armed)
+            {
+                uint32 left;
+                if (!Remaining(boss,Forecast::Whirl,left) || left>7000) return false;
+                state->regroup=state->armed=true;
+            }
             if (!state->released)
             {
                 state->released=now;
-                OpenRing(bot,boss,*state);
+                if (state->regroup) Regroup(bot,boss,*state);
+                else OpenRing(bot,boss,*state);
             }
-            if (now-state->released>=16000u || Whirling(boss) || !Humanoid(boss))
-            {
-                *state=Opening{};
-                return false;
-            }
+            if (now-state->released>=16000u) return false;
             auto it=state->destinations.find(bot->GetGUIDLow());
             if (it==state->destinations.end()) return false;
+            if (state->regroup && (boss->GetVictim()==bot || bot->IsNonMeleeSpellCasted(false,false,true)
+                || BleedingPlayer(bot) || (PlayerbotAI::IsHeal(bot) && bot->GetHealthPercent()<75.f))) return false;
             auto goal=it->second.point;
             if (partypos::ReachedPoint2d(bot,goal.x,goal.y,botmove::MoveOptions{}.tolerance))
             {
@@ -227,6 +334,7 @@ namespace ai::leotheras
             if (!nearest) return false;
             if (movementplanning::Frame::Allowed())
             {
+                Observe(boss,LocalMs());
                 auto opening=OpeningFor(bot,true);
                 if (opening->released) *opening=Opening{};
                 opening->armed=true;
@@ -539,10 +647,10 @@ namespace ai::leotheras
 
     static encounterstate::Store<Redirect>::Access FormClock(Player* member, Unit* boss)
     {
-        uint32 const now=boss->GetMap()->GetCurrentMSTime();
+        uint32 const now=LocalMs();
         encounterstate::Key const key{reinterpret_cast<std::uintptr_t>(member->GetMap()),
             member->GetInstanceId(),uint32(member->GetGroup()->GetId())};
-        auto state=encounterstate::SharedStore<Redirect>().Get(key,WorldTimer::getMSTime());
+        auto state=encounterstate::SharedStore<Redirect>().Get(key,LocalMs());
         bool const demon=boss->HasAura(Demon);
         if (!demon && (!state->humanStart || state->demon))
         {
@@ -558,9 +666,19 @@ namespace ai::leotheras
     {
         if (!bot || bot->getClass()!=CLASS_WARLOCK || !bot->GetGroup() || !Humanoid(boss)
             || boss->GetHealthPercent()<=15.f || Whispered(bot)) return false;
-        auto state=FormClock(bot,boss);
-        uint32 const elapsed=boss->GetMap()->GetCurrentMSTime()-state->humanStart;
-        return elapsed>=46000u && elapsed<60000u && Warlock(bot)==bot;
+        uint32 left=0;
+        if (!Remaining(boss,Forecast::Form,left) || left>14000) return false;
+        // Never carry a warlock DoT across a reset that leaves the boss in melee form.
+        if (auto* spin=boss->GetSpellAuraHolder(Spin))
+        {
+            if (spin->GetAuraDuration()<int32(left)) return false;
+        }
+        else
+        {
+            uint32 untilSpin;
+            if (Remaining(boss,Forecast::Whirl,untilSpin) && untilSpin+12000u<left) return false;
+        }
+        return Warlock(bot)==bot;
     }
 
     bool PreloadDot(Player* bot, Unit* boss, unsigned firstRank)
@@ -573,10 +691,11 @@ namespace ai::leotheras
         Player* bot=ai->GetBot();
         if (bot->HasGCD(nullptr) || ai->SkillIssuedThisTick()
             || bot->IsNonMeleeSpellCasted(false,false,true)) return false;
-        for (char const* name : {"curse of agony","corruption","immolate"})
+        for (char const* name : {"corruption","immolate","curse of agony"})
         {
             uint32 const id=ai->GetAiObjectContext()->GetValue<uint32>("spell id",name)->Get();
             if (!id || boss->GetSpellAuraHolder(id,bot->GetObjectGuid()) || !bot->IsSpellReady(id)) continue;
+            if (bot->IsMoving() && id!=ai->GetAiObjectContext()->GetValue<uint32>("spell id","curse of agony")->Get()) continue;
             if (!bot->HasInArc(boss)) botmove::Face(bot,boss);
             if (ai->CanCastSpell(id,boss,0) && ai->CastSpell(id,boss)) return true;
         }
@@ -590,23 +709,23 @@ namespace ai::leotheras
         if (boss && boss->HasAura(37546)) boss=nullptr;
         handled=boss!=nullptr;
         if (!boss) return false;
-        uint32 const now=boss->GetMap()->GetCurrentMSTime();
         auto state=FormClock(hunter,boss);
+        uint32 const now=LocalMs();
         bool const demon=state->demon;
         auto* spin=boss->GetSpellAuraHolder(Spin);
         bool toDemon=demon;
         if (spin)
         {
-            if (state->spinStart!=spin->GetAuraApplyMSTime())
+            if (!state->armed)
             {
-                state->spinStart=spin->GetAuraApplyMSTime();
+                state->spinStart=now;
                 state->armed=true;
                 state->used=false;
                 state->stopped=0;
             }
             int32 const left=spin->GetAuraDuration();
-            int32 const formLeft=60000-int32(now-state->humanStart);
-            toDemon=boss->GetHealthPercent()>15.f && formLeft<=left;
+            uint32 formLeft=0;
+            toDemon=Remaining(boss,Forecast::Form,formLeft) && int32(formLeft)<=left;
             // Allow time to move back after applying the friendly buff.
             if ((toDemon ? formLeft : left)>5000) return false;
         }
@@ -631,14 +750,13 @@ namespace ai::leotheras
         if (!window || state->used || !hunter->HasSpell(34477) || !hunter->IsSpellReady(34477)
             || hunter->HasGCD(nullptr) || ai->SkillIssuedThisTick()
             || hunter->IsNonMeleeSpellCasted(false,false,true)) return false;
-        Player* receiver=toDemon ? Warlock(hunter) : Holder(hunter,boss);
+        Player* receiver=toDemon ? Warlock(hunter) : nullptr;
         if (!toDemon && !receiver)
             for (GroupReference* ref=hunter->GetGroup()->GetFirstMember();ref;ref=ref->next())
             {
                 Player* p=ref->getSource();
                 if (!p || !p->IsAlive() || !p->IsInMap(hunter) || p->HasCharmer()
                     || !PlayerbotAI::IsTank(p) || Whispered(p)) continue;
-                if (spin && (!hunter->IsWithinDistInMap(p,30.f) || !hunter->IsWithinLOSInMap(p))) continue;
                 if (!receiver || boss->GetDistance(p)<boss->GetDistance(receiver)) receiver=p;
             }
         if (!receiver || !receiver->IsAlive() || !hunter->IsWithinDistInMap(receiver,30.f)
@@ -648,6 +766,48 @@ namespace ai::leotheras
         if (!ai->CastSpell(34477,receiver,nullptr,false)) return false;
         state->used=true;
         return true;
+    }
+
+    // Follow all turns through the native chase. Never chase a predicted endpoint.
+    static bool TrackSpin(PlayerbotAI* ai, Creature* boss)
+    {
+        Player* bot=ai->GetBot();
+        auto* spin=boss->GetSpellAuraHolder(Spin);
+        if (!spin) return false;
+        auto& motion=*bot->GetMotionMaster();
+        if (!ai->CanMove() || ai->IsJumping() || !motion.CanChangeMovement()) return false;
+        uint32 formLeft=0;
+        bool const toDemon=Remaining(boss,Forecast::Form,formLeft)
+            && int32(formLeft)<=spin->GetAuraDuration();
+        float const offset=!toDemon && spin->GetAuraDuration()<=1000 ? 0.f : Sweep;
+        auto const* chase=motion.GetCurrentMovementGeneratorType()==CHASE_MOTION_TYPE
+            ? static_cast<ChaseMovementGenerator const*>(motion.GetCurrent()) : nullptr;
+        if (!chase || chase->IsCombat() || chase->GetCurrentTarget()!=boss || chase->GetOffset()!=offset)
+        {
+            MotionMaster::MovementScope scope(motion,MovementOwner::BossMechanic);
+            motion.MoveChase(boss,offset,0.f,offset>0.f,false,false);
+        }
+        return true;
+    }
+
+    static bool RefreshTankBleed(PlayerbotAI* ai, Creature* boss)
+    {
+        Player* bot=ai->GetBot();
+        uint32 left=0;
+        if (!Remaining(boss,Forecast::Whirl,left) || left>2500 || bot->HasGCD(nullptr)
+            || ai->SkillIssuedThisTick() || !bot->CanReachWithMeleeAttack(boss)) return false;
+        // Vengeance refreshes on white hits. Other seals cannot provide this DoT.
+        bool const paladin=bot->getClass()==CLASS_PALADIN;
+        char const* name=paladin ? "seal of vengeance" : bot->getClass()==CLASS_DRUID ? "lacerate"
+            : bot->getClass()==CLASS_WARRIOR ? "rend" : nullptr;
+        if (!name) return false;
+        uint32 const id=ai->GetAiObjectContext()->GetValue<uint32>("spell id",name)->Get();
+        if (!id || !bot->IsSpellReady(id)) return false;
+        if (paladin) return !bot->HasAura(id) && ai->CastSpell(id,bot);
+        auto* aura=boss->GetSpellAuraHolder(id,bot->GetObjectGuid());
+        if (aura && aura->GetAuraDuration()>int32(left)+12000) return false;
+        if (!bot->HasInArc(boss)) botmove::Face(bot,boss);
+        return ai->CanCastSpell(id,boss,0) && ai->CastSpell(id,boss);
     }
 
     bool HoldConsecration(Player* bot)
@@ -713,12 +873,13 @@ namespace ai::leotheras
             && static_cast<Creature*>(enemy)->GetSpawnerGuid()==bot->GetObjectGuid();
     }
 
-    // The transformation aura is removed by the encounter timer. Stop
-    // projectiles before the reset, using the same map clock as the aura.
+    // Date demon form from the first observation of the transformation.
     static bool DemonEnding(Unit* boss, uint32 leadMs=StopBeforeResetMs)
     {
-        auto* form=boss->GetSpellAuraHolder(Demon);
-        return form && (leadMs>=60000u || boss->GetMap()->GetCurrentMSTime()-form->GetAuraApplyMSTime()>=60000u-leadMs);
+        if (!boss->HasAura(Demon)) return false;
+        uint32 const now=LocalMs();
+        auto const phase=Observe(boss,now);
+        return phase.known && (leadMs>=60000u || now-phase.start>=60000u-leadMs);
     }
 
     bool ReserveDirectDamage(Unit* target, unsigned lifetimeMs)
@@ -738,6 +899,15 @@ namespace ai::leotheras
         // A spin can start one second after a form change. Give pets five
         // seconds to get home, then keep them out with the melee group.
         return boss && (Humanoid(boss) || DemonEnding(boss,5000));
+    }
+
+    bool BleedDue(Unit* patient, unsigned withinMs)
+    {
+        if (!BleedingPlayer(patient)) return false;
+        auto* bleed=patient->GetAura(37641,EFFECT_INDEX_1);
+        if (!bleed) return false;
+        int32 const next=std::max(0,bleed->GetPeriodicTimer());
+        return next<=bleed->GetAuraDuration() && uint32(next)<=withinMs;
     }
 
     bool BleedingPlayer(Unit* patient)
@@ -792,9 +962,24 @@ namespace ai::leotheras
         if (BinderOpening(ai)) return true;
         Creature* boss=Active(bot);
         if (!boss) return false;
+        Observe(boss,LocalMs());
         Creature* demon=boss->HasAura(Demon) ? boss : ShadowOf(boss);
         Player* tank=demon ? Warlock(bot) : nullptr;
         bool const spinning=Whirling(boss);
+        if (PlayerbotAI::IsTank(bot))
+        {
+            if (spinning && TrackSpin(ai,boss)) return true;
+            if (!spinning)
+            {
+                auto& motion=*bot->GetMotionMaster();
+                if (motion.OwnsBotMovement(MovementOwner::BossMechanic)
+                    && motion.GetCurrentMovementGeneratorType()==CHASE_MOTION_TYPE
+                    && motion.GetCurrent() && motion.GetCurrent()->GetCurrentTarget()==boss
+                    && !static_cast<ChaseMovementGenerator const*>(motion.GetCurrent())->IsCombat())
+                    botmove::StopOwned(bot,MovementOwner::BossMechanic);
+                if (RefreshTankBleed(ai,boss)) return true;
+            }
+        }
         if (!PlayerbotAI::IsTank(bot) && TakeSector(ai,boss)) return true;
         bool const outer=!spinning && tank!=bot && Humanoid(boss) && !PlayerbotAI::IsTank(bot);
         bool const hold=outer && !PlayerbotAI::IsHeal(bot) && !ai->IsRanged(bot);
@@ -875,7 +1060,7 @@ namespace ai::leotheras
             if (std::getenv("PB_TACTIC_TRACE"))
             {
                 static thread_local uint32 last=0;
-                uint32 const now=WorldTimer::getMSTime();
+                uint32 const now=LocalMs();
                 if (!last || WorldTimer::getMSTimeDiff(last,now)>=2000)
                 {
                     last=now;

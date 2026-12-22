@@ -10204,13 +10204,17 @@ namespace ai
         bool const fire = WarlockDestructionUsesFire(ai, m, s);
         int const lifeSec = WarlockDotLifetimeSec(m, s);
         bool const dotWorth = (lifeSec < 0) || (float(lifeSec) > float(TP(m, "dot_min_lifetime", 8.0)));
-        if (!fire && dotWorth && AuraStacks(ai, s.bot, m, "corruption", s.target) == 0
+        bool const prep=leotheras::PreloadDot(s.bot,s.target,172);
+        if ((!fire || prep) && dotWorth && AuraStacks(ai, s.bot, m, "corruption", s.target, prep) == 0
             && TryCast(ai, m, s, "corruption", nullptr))
             return TickResult::Acted;
         if (dotWorth && SpellId(ai, s.bot, m, "immolate", false)
             && AuraStacks(ai, s.bot, m, "immolate", s.target, true) == 0
             && TryCast(ai, m, s, "immolate", nullptr))
             return TickResult::Acted;
+
+        if (prep && AuraStacks(ai,s.bot,m,"curse of agony",s.target,true)==0
+            && TryCast(ai,m,s,"curse of agony",nullptr)) return TickResult::Acted;
 
         // Conflagrate consumes Immolate in TBC; fire fillers keep it until expiry.
         if (threatOk && SpellId(ai, s.bot, m, "conflagrate", false)
@@ -14877,8 +14881,8 @@ namespace ai
         // emergency. Other healers remain free to rescue the second tank.
         // A wounded player with Whirlwind bleed outranks routine
         // tank upkeep and pets, but emergency care still comes first.
-        if (!patient.rescuePriority && patient.hpPct < patient.priorityHealGoal
-            && leotheras::BleedingPlayer(patient.u)) return 3;
+        if (!patient.rescuePriority && leotheras::BleedingPlayer(patient.u)
+            && (patient.hpPct < patient.priorityHealGoal || leotheras::BleedDue(patient.u,2000))) return 3;
         if (patient.maintainBossTank && patient.rescuePriority) return 5;
         if (patient.rescuePriority) return patient.tank ? 4 : 3;
         return patient.priorityTank ? 2 : 1;
@@ -16676,7 +16680,7 @@ namespace ai
         if (duty.role == 1 && !tankDutyIdle && !s.healing.raidHealing)
             patients.erase(std::remove_if(patients.begin(), patients.end(), [&](HealTgt const& h)
                 {
-                    if (h.hpPct < h.priorityHealGoal && leotheras::BleedingPlayer(h.u)) return false;
+                    if (leotheras::BleedingPlayer(h.u)) return false;
                     if (!duty.tank) return !h.tank;
                     if (h.u == duty.tank) return false;
                     return !(h.tank && (h.hpPct < 50.0f || (h.u && !h.u->getAttackers().empty())));
@@ -16998,7 +17002,8 @@ namespace ai
         if (cur->GetCastTime() <= 0 || !cur->GetCastedTime() || cur->GetCastedTime() > 500) return false;
         // A listed mechanic is explicitly healed to full. A small remaining
         // deficit must not make the ordinary overheal cancel leave it active.
-        if (bosshealpriority::NeedsHealing(cur->m_targets.getUnitTarget())) return false;
+        if (bosshealpriority::NeedsHealing(cur->m_targets.getUnitTarget())
+            || leotheras::BleedDue(cur->m_targets.getUnitTarget(),cur->GetCastedTime())) return false;
         if (Unit* patient=cur->m_targets.getUnitTarget(); patient
             && patient->GetHealthPercent()<gruul::HealthGoal(s.bot,patient)) return false;
         if (Unit* patient = cur->m_targets.getUnitTarget(); patient
@@ -17386,7 +17391,9 @@ namespace ai
     {
         if (s.bot->GetMapId()!=548 || s.bot->HasGCD(nullptr) || !s.bot->GetGroup()) return false;
         if (std::none_of(list.begin(),list.end(),[](HealTgt const& h)
-            { return h.hpPct<h.priorityHealGoal && leotheras::BleedingPlayer(h.u); })) return false;
+            { return leotheras::BleedingPlayer(h.u); })) return false;
+        char const* direct=cfg->hotModel ? cfg->hotFill : cfg==&kHealPaladinHoly ? cfg->filler : cfg->flashHeal;
+        int const castMs=direct ? CastMsWithMod(ai,m,s,direct,0) : 0;
         // Preserve non-bleeding emergencies and prevent repeated HoTs from
         // displacing a rescue when multiple patients share the same tier.
         for (HealTgt const& h : list)
@@ -17405,14 +17412,19 @@ namespace ai
         float lowest=0.f;
         for (HealTgt const& h : list)
         {
-            if (h.hpPct>=h.priorityHealGoal || !leotheras::BleedingPlayer(h.u)) continue;
+            if (!leotheras::BleedingPlayer(h.u)) continue;
+            bool const full=h.hp>=h.maxHp;
+            // Start the direct heal just late enough to land after the next tick.
+            if (full && (castMs<=100 || !leotheras::BleedDue(h.u,castMs-100))) continue;
             float score=h.hpPct;
             for (size_t i=0; i<count; ++i)
                 if (incoming[i]==h.u) score+=20.f;
+            if (full && score>100.f) continue;
             if (!selected || score<lowest) { selected=&h; lowest=score; }
         }
         if (!selected) return false;
         HealTgt const& h=*selected;
+        if (h.hp>=h.maxHp) return HealCastNamed(ai,m,s,direct,h,State::Emergency);
         if (h.hpPct>=50.f && cfg->renew && TargetAuraRemain(ai,s.bot,m,cfg->renew,h.u)<1500
             && HealCastNamed(ai,m,s,cfg->renew,h,State::Raid)) return true;
         if (HealCastNamed(ai,m,s,cfg->flashHeal,h,State::Emergency)) return true;
@@ -19167,7 +19179,7 @@ namespace ai
     // [2026-11-17 站长口径] **冲锋开怪**：接战距离够时先冲锋（熊＝野性冲锋，战士＝拦截），
     //   比走过去快，而且冲锋本身带定身/伤害，顺手把仇恨立起来。
     //   只在"还没贴脸、目标当前也没在打我（仇恨没坐稳）"的接战阶段用；已经是我拉的就不冲。
-    bool TankChargeOpener(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* target)
+    bool TankChargeOpener(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* target, bool pickup = false)
     {
         if (!ai || !m || !target || !s.bot || !s.bot->IsInWorld())
             return false;
@@ -19180,7 +19192,7 @@ namespace ai
             return false;
         if (!target->IsAlive() || !target->IsInWorld() || !target->IsInMap(s.bot))
             return false;
-        if (target->GetVictim() == s.bot)                       // 已经在打我：正常贴身，不需要冲
+        if (!pickup && target->GetVictim() == s.bot)
             return false;
         // Out of combat warriors use Charge in Battle Stance; in-combat
         // engagement uses Intercept in Berserker Stance. Costs, cooldowns and
@@ -23394,6 +23406,7 @@ namespace ai
             }
             if (!bot->CanReachWithMeleeAttack(boss) || !bot->IsWithinLOSInMap(boss,true))
             {
+                if (TankChargeOpener(ai,m,pickup,boss,true)) return true;
                 TankApproach(ai,m,pickup,boss,true,boss->GetVictim()!=bot);
                 return true;
             }
