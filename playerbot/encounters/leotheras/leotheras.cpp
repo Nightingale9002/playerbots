@@ -26,13 +26,21 @@ namespace ai::leotheras
         constexpr unsigned Spin=37640, Whisper=37676, Demon=37673;
         constexpr int StopBeforeResetMs=2500;
 
-        Creature* Active(Player* bot)
+        bool Splitting(Creature* boss)
+        {
+            return boss->GetHealthPercent()<15.f && boss->HasFlag(UNIT_FIELD_FLAGS,UNIT_FLAG_UNINTERACTIBLE);
+        }
+
+        Creature* Active(Player* bot, bool includeSplit=false)
         {
             if (!bot || bot->GetMapId()!=MapId || !bot->GetGroup() || !bot->IsInWorld()) return nullptr;
             auto* instance=dynamic_cast<ScriptedInstance*>(bot->GetInstanceData());
             Creature* boss=instance ? instance->GetSingleCreatureFromStorage(Leo,true) : nullptr;
             return boss && boss->IsAlive() && boss->IsInCombat() && !boss->GetCombatManager().IsInEvadeMode()
-                && partypos::EngagedByParty(bot,boss) ? boss : nullptr;
+                // The transformation clears the victim and threat values.
+                // Membership survives even when the amount is zero.
+                && ((includeSplit && Splitting(boss) && boss->getThreatManager().HasThreat(bot))
+                    || partypos::EngagedByParty(bot,boss)) ? boss : nullptr;
         }
 
         // Spell 37641 uses SpellRadius 13 (10 yd). Look for a neighbour
@@ -188,7 +196,7 @@ namespace ai::leotheras
         };
         struct Opening
         {
-            bool armed=false, regroup=false, preparing=false, pickup=false;
+            bool armed=false, regroup=false, preparing=false, pickup=false, split=false;
             uint32 released=0;
             std::map<uint32,Sector> destinations;
             botmove::HazardEscapeBudget departures;
@@ -380,9 +388,14 @@ namespace ai::leotheras
                 return false;
             }
             uint32 const now=LocalMs();
+            if (Splitting(boss) && !state->split)
+            {
+                *state=Opening{};
+                state->split=true;
+            }
             if (!state->armed)
             {
-                if (!PrepareSpin(boss)) return false;
+                if (!state->split && !PrepareSpin(boss)) return false;
                 state->regroup=state->armed=true;
             }
             if (!state->released)
@@ -616,6 +629,18 @@ namespace ai::leotheras
             return !bot->HasGCD(nullptr) && !ai->SkillIssuedThisTick();
         }
 
+        // ScriptPoint keeps the tank soak exemption out of the moving
+        // sweep. Use the same Chaos Blast exclusion during personal duels.
+        constexpr float ChaosRadius=8.f;
+        void Avoid(std::vector<hazard::Hazard>& hazards, Player* bot, Unit* source, float radius)
+        {
+            hazard::Hazard zone;
+            zone.kind=hazard::HazardKind::ScriptPoint;
+            zone.x=source->GetPositionX(); zone.y=source->GetPositionY(); zone.z=source->GetPositionZ();
+            zone.radius=radius+bot->GetCombatReach();
+            hazards.push_back(zone);
+        }
+
         // Wing Clip buys a shooting window. Keep the path on the common
         // hazard planner and retain its existing route exclusions.
         bool OpenShot(Player* bot, Creature* enemy)
@@ -626,6 +651,7 @@ namespace ai::leotheras
             zone.x=enemy->GetPositionX(); zone.y=enemy->GetPositionY(); zone.z=enemy->GetPositionZ();
             zone.radius=20.f;
             hazards.push_back(zone);
+            if (Player* tank=HealingAnchor(bot)) Avoid(hazards,bot,tank,ChaosRadius);
             botmove::HazardEscapeSearch search;
             search.owner=MovementOwner::BossMechanic;
             // The demon spawns on its owner. Keep successive runs inside
@@ -1316,7 +1342,7 @@ namespace ai::leotheras
             return true;
         }
         if (BinderOpening(ai)) return true;
-        Creature* boss=Active(bot);
+        Creature* boss=Active(bot,true);
         if (!boss) return false;
         Observe(boss,LocalMs());
         Creature* demon=boss->HasAura(Demon) ? boss : ShadowOf(boss);
@@ -1361,7 +1387,11 @@ namespace ai::leotheras
         bool const melee=!healer && !PlayerbotAI::IsTank(bot) && !ai->IsRanged(bot);
         bool const burn=boss->GetHealthPercent()<15.f;
         bool const hold=melee && !spinning && !burn && PrepareSpin(boss);
-        if (!burn && !PlayerbotAI::IsTank(bot) && (!melee || hold || spinning) && TakeSector(ai,boss)) return true;
+        // Spread only while the boss is untargetable. The human tank and
+        // the shadow receiver must be ready to attack on the first frame.
+        bool const splitSpread=burn && !melee && Splitting(boss) && !FireGearFor(bot);
+        if ((!burn || splitSpread) && !PlayerbotAI::IsTank(bot) && (!melee || hold || spinning)
+            && TakeSector(ai,boss)) return true;
         // A healer can be in the next sweep even if a different player is
         // being chased. Outside that lane, keep healing even within 25 yd.
         bool const dodge=spinning && InSweep(bot,boss,healer && boss->GetVictim()!=bot);
@@ -1380,24 +1410,14 @@ namespace ai::leotheras
         if (dodge || (tank && tank!=bot) || (outer && boss->GetVictim()!=bot))
         {
             auto hazards=botmove::RouteHazards(bot);
-            // The spinner threatens its current victim too. ScriptPoint keeps
-            // the common tank soak exemption out of this moving danger zone.
-            auto avoid=[&](Unit* source,float radius)
-            {
-                hazard::Hazard zone;
-                zone.kind=hazard::HazardKind::ScriptPoint;
-                zone.x=source->GetPositionX(); zone.y=source->GetPositionY(); zone.z=source->GetPositionZ();
-                zone.radius=radius+bot->GetCombatReach();
-                hazards.push_back(zone);
-            };
             if (dodge)
             {
                 // Do not send the interceptors on a 33 yd retreat they
                 // cannot finish before the next threat reset.
-                avoid(boss,PlayerbotAI::IsTank(bot) ? 12.f : 33.f);
+                Avoid(hazards,bot,boss,PlayerbotAI::IsTank(bot) ? 12.f : 33.f);
             }
-            if (tank && bot!=tank) avoid(tank,8.f);
-            if (outer) avoid(boss,HumanAvoidance);
+            if (tank && tank!=bot) Avoid(hazards,bot,tank,ChaosRadius);
+            if (outer) Avoid(hazards,bot,boss,HumanAvoidance);
             // The spinner crosses 7.5 yd between ordinary planning frames.
             // Give a stationary raider one shared, bounded escape probe now.
             // Keep moving splines on the existing validation/replan cadence.

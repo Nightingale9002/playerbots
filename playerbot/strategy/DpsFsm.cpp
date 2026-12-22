@@ -14630,6 +14630,17 @@ namespace ai
                     if (i < 2 * holders.size())
                         return {1, holders[shortHanded && active ? i / 2 : i % holders.size()]};
                     size_t extra = i - 2 * holders.size();
+                    // Keep the two owners of each active boss. Give the first
+                    // spare restoration druid the demon tank before idle tanks,
+                    // so Lifebloom covers the last Chaos Blast in flight.
+                    if (demonTank)
+                    {
+                        auto const end = healers.begin() + i + 1;
+                        auto const druid = std::find_if(healers.begin(), end, [](Healer const& h)
+                            { return h.player->getClass() == CLASS_DRUID; });
+                        if (druid == end - 1) return {1, demonTank};
+                        if (druid != end && druid >= healers.begin() + 2 * holders.size()) --extra;
+                    }
                     for (Player* tank : tanks)
                     {
                         if (std::find(holders.begin(), holders.end(), tank) != holders.end()) continue;
@@ -15555,7 +15566,7 @@ namespace ai
             // [2026-12-10 站长口径] 坦克的 HoT/护盾维护不受战斗小组限制：
             //   奶德/恢复萨即使在别的组，也要能保持主坦的 HoT；走位仍由遭遇计划管。
             bool const tankPatient = u->GetTypeId() == TYPEID_PLAYER
-                && (encountergroup::IsAssignedTank(bot, u)
+                && (u == duty.tank || encountergroup::IsAssignedTank(bot, u)
                     || PlayerbotAI::IsTank(static_cast<Player*>(u)));
             if (!encountertactics::AllowsHealingTarget(u)
                 || (!tankPatient && !encountergroup::AllowsHealing(bot, u)))
@@ -15583,7 +15594,7 @@ namespace ai
             if (h.maintainBossTank) h.priorityHealGoal = 100.0f;
             {
                 Player* mp = u->IsPlayer() ? static_cast<Player*>(u) : nullptr;
-                h.tank = mp && (encountergroup::IsAssignedTank(bot, u)
+                h.tank = mp && (mp == duty.tank || encountergroup::IsAssignedTank(bot, u)
                     || (tankGuid && mp->GetGUIDLow() == tankGuid)
                     || (!tankGuid && PlayerbotAI::IsTank(mp))
                     // [2026-11-08] opening 预读的坦克即使没被场景分配，也要按"主坦"
