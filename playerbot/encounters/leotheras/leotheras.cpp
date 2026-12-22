@@ -170,7 +170,7 @@ namespace ai::leotheras
         // Spread around the open floor. A random pursuit can lead back
         // into the room without asking the new tank to drag the boss.
         constexpr spread::Point RoomCenter{360.f,-410.f,27.35f};
-        constexpr float OpeningRadius=30.f;
+        constexpr float OpeningRadius=30.f, HumanAvoidance=26.f;
         // Reserve room for the tank to move and for hunters to redirect.
         float SectorRadius(Player* p)
         {
@@ -409,15 +409,19 @@ namespace ai::leotheras
                 || bot->IsNonMeleeSpellCasted(false,false,true) || BleedingPlayer(bot)
                 || (PlayerbotAI::IsHeal(bot) && bot->GetHealthPercent()<75.f))) return false;
             auto goal=it->second.point;
-            // Preserve the open-floor bias, but project distant sectors into
-            // casting range of the actual pickup. Freeze once per movement.
+            // Keep the assigned bearing outside the same ScriptPoint that
+            // guards the human form. Otherwise the next escape collapses
+            // nearby sectors onto a single hazard waypoint.
             float const bx=boss->GetPositionX(), by=boss->GetPositionY();
             float const distance=std::hypot(goal.x-bx,goal.y-by);
-            float const reach=SectorRadius(bot);
-            if (distance>reach)
+            float const safe=HumanAvoidance+bot->GetCombatReach()+hazard::HAZARD_MARGIN
+                +botmove::MoveOptions{}.tolerance;
+            float const reach=std::max(safe,SectorRadius(bot));
+            if (distance>0.f && (distance>reach || distance<safe))
             {
-                goal.x=bx+(goal.x-bx)*reach/distance;
-                goal.y=by+(goal.y-by)*reach/distance;
+                float const scale=std::clamp(distance,safe,reach)/distance;
+                goal.x=bx+(goal.x-bx)*scale;
+                goal.y=by+(goal.y-by)*scale;
             }
             if (partypos::ReachedPoint2d(bot,goal.x,goal.y,botmove::MoveOptions{}.tolerance))
             {
@@ -426,7 +430,7 @@ namespace ai::leotheras
             }
             if (state->regroup && ai->IsRanged(bot) && !PlayerbotAI::IsHeal(bot)
                 && bot->IsWithinDistInMap(boss,partypos::RangedRotationRange(bot,30.f))
-                && bot->GetDistance(boss,true,DIST_CALC_NONE)>=25.f*25.f
+                && bot->GetDistance(boss,true,DIST_CALC_NONE)>=safe*safe
                 && bot->IsWithinLOSInMap(boss,true)
                 && std::abs(std::remainder(std::atan2(bot->GetPositionY()-by,bot->GetPositionX()-bx)
                     -std::atan2(goal.y-by,goal.x-bx),2.f*M_PI_F))<10.f*M_PI_F/180.f)
@@ -1393,9 +1397,20 @@ namespace ai::leotheras
                 avoid(boss,PlayerbotAI::IsTank(bot) ? 12.f : 33.f);
             }
             if (tank && bot!=tank) avoid(tank,8.f);
-            if (outer) avoid(boss,26.f);
-            auto const escape=spinning || outer ? Retreat(bot,boss,hazards)
-                : botmove::EscapeFromHazards(bot,hazards);
+            if (outer) avoid(boss,HumanAvoidance);
+            // The spinner crosses 7.5 yd between ordinary planning frames.
+            // Give a stationary raider one shared, bounded escape probe now.
+            // Keep moving splines on the existing validation/replan cadence.
+            auto const escape=[&]
+            {
+                if (dodge && bot->movespline->Finalized() && !movementplanning::Frame::Allowed())
+                {
+                    auto state=OpeningFor(bot,true);
+                    return botmove::EscapeFromHazards(bot,hazards,state->departures);
+                }
+                return spinning || outer ? Retreat(bot,boss,hazards)
+                    : botmove::EscapeFromHazards(bot,hazards);
+            }();
             if (escape==botmove::HazardEscape::Moving || (!outer && escape!=botmove::HazardEscape::NotNeeded))
             {
                 dpsfsm::SuspendOffense(bot);
