@@ -17,12 +17,12 @@ namespace ai::morogrim
         // Keep the raid inside the pickup Consecration, including east-side leaks.
         // GetDistance2d(x,y,DIST_CALC_NONE) returns squared yards.
         constexpr float PackRadiusSq=8.f*8.f;
-        // Keep both approaches inside the same Consecration even if the
-        // other tank is taken by a grave between the two pickups.
+        // Shared handoff and solo coverage when the other tank is unavailable.
         constexpr Point Pack{373,-720,-13.74f};
         constexpr Point RampSide{386,-697,-11.58f};
-        // The low-X pack swims along y=-722. Place the trap and
-        // Consecration on the walkable lip of that approach.
+        // The low-X pack crosses y=-721.5 before it reaches the healers.
+        // Place the slow just upstream of the paladin on the walkable bank.
+        constexpr Point Intercept{356,-720,-13.77f}, InterceptTrap{354,-720,-13.84f};
         constexpr Point Posts[] = {{370,-722,-13.84f}, {384,-719,-12.6f}};
         // B1 ramp. All four locations have LoS to the tank and all graves.
         constexpr Point Raid[] = {{371,-720,-13.81f}, {372,-720,-13.65f},
@@ -263,8 +263,11 @@ namespace ai::morogrim
         if (bot->GetMapId()!=Map) return false;
         auto s=encountergroup::TideState(bot);
         if (!s || s->Lane(bot)<0 || !Active(bot,*s)) return false;
-        // Do not spend the eight-second ground effect at a grave or on the way back.
-        if (!At(bot,Posts[s->Lane(bot)]) && !At(bot,Pack)) return true;
+        // Do not spend the first field at the raid while stepping out to intercept.
+        int const lane=s->Lane(bot);
+        bool const intercept=lane==0 && s->paladin[0] && !s->returning[0] && Available(bot,*s,1)
+            && std::any_of(s->incoming.begin(),s->incoming.end(),[](auto const& pair){return pair.second==0;});
+        if (intercept ? !At(bot,Intercept) : (!At(bot,Posts[lane]) && !At(bot,Pack))) return true;
         for (auto const& pair:s->side)
             if (Creature* add=bot->GetMap()->GetCreature(pair.first); add && add->IsAlive() &&
                 bot->IsWithinDistInMap(add,30.f)) return false;
@@ -361,7 +364,7 @@ namespace ai::morogrim
                 if (pair.second==unsigned(lane)) {incoming=true;break;}
             if (cover || (incoming && !s->returning[lane]))
             {
-                Point const& post=(cover || (lane==0 && s->paladin[0])) ? Pack : Posts[lane];
+                Point const& post=cover ? Pack : (lane==0 && s->paladin[0] ? Intercept : Posts[lane]);
                 if (Move(ai,post)) return true;
                 if (!At(bot,post)) return false;
                 bool const bear=bot->getClass()==CLASS_DRUID;
@@ -420,8 +423,9 @@ namespace ai::morogrim
                     for (auto const& pair:s->incoming)
                         if (pair.second==i)
                         {
-                            if (Move(ai,Posts[i])) return true;
-                            if (At(bot,Posts[i]) && ai->CastSpell("frost trap",bot)) {s->trap[i]=true;return true;}
+                            Point const& trap=i==0 && s->paladin[0] && Available(bot,*s,1) ? InterceptTrap : Posts[i];
+                            if (Move(ai,trap)) return true;
+                            if (At(bot,trap) && ai->CastSpell("frost trap",bot)) {s->trap[i]=true;return true;}
                             break;
                         }
         if (std::find(s->openingHealers.begin(),s->openingHealers.end(),id)!=s->openingHealers.end())
