@@ -10,9 +10,9 @@
 ai::healing::Strategy ai::healing::For(Player* bot)
 {
     Player* patient=nullptr;
-    bool pressure=false;
-    if (bot && morogrim::HealDuty(bot,patient,pressure))
-        return {true, patient, pressure ? patient : nullptr, true, 100.f, true, pressure};
+    bool pressure=false, dedicated=false;
+    if (bot && morogrim::HealDuty(bot,patient,pressure,dedicated))
+        return {true, patient, pressure ? patient : nullptr, !dedicated, 100.f, true, pressure};
     if (magtheridon::OwnsHealing(bot))
     {
         Player* tank = magtheridon::AssignedPatient(bot);

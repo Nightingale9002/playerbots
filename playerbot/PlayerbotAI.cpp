@@ -568,7 +568,11 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
             else
             {
                 bool const combat = dpsfsm::PartyInCombat(bot, false);
-                bool const ready = !combat && dpsfsm::RaidReadyResources(this)
+                // Ready-check holding suspends the normal ritual tick. Finish an
+                // available pickup before acknowledging the final position.
+                bool const supply = !combat && partysupply::PendingSupply(this);
+                if (supply) partysupply::TickRitual(this);
+                bool const ready = !combat && !supply && dpsfsm::RaidReadyResources(this)
                     && encountergroup::ReadyForCheck(bot) && dpsfsm::RaidReadyResources(this);
                 if (ready || combat)
                 {

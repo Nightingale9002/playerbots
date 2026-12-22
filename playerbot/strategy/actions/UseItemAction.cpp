@@ -237,7 +237,7 @@ bool ai::potions::CanUse(PlayerbotAI* ai, uint32 itemId)
 {
     Player* bot = ai ? ai->GetBot() : nullptr;
     ItemPrototype const* proto = sObjectMgr.GetItemPrototype(itemId);
-    if (!bot || bot->isRealPlayer() || !IsFixed(itemId) || !proto
+    if (!bot || bot->isRealPlayer() || !IsFixed(itemId) || !proto || !partysupply::AllowsPotion(bot, itemId)
         || bot->CanUseItem(proto) != EQUIP_ERR_OK) return false;
 
     Item* castItem = nullptr;
@@ -434,6 +434,7 @@ bool UseAction::UseItem(Player* requester, uint32 itemId, Item* target)
 
 bool UseAction::UseItemInternal(Player* requester, uint32 itemId, Unit* unit, GameObject* gameObject, Item* item)
 {
+    if (!partysupply::AllowsPotion(bot, itemId)) return false;
     // Check for valid item ID
     const ItemPrototype* proto = sObjectMgr.GetItemPrototype(itemId);
     if (!proto)

@@ -15548,6 +15548,9 @@ namespace ai
         {
             if (!u->IsAlive())
                 continue;
+            // A fixed tank-only assignment also applies to emergency retargeting.
+            if (s.healing.fixedDuty && !s.healing.raidHealing && duty.tank && u!=duty.tank)
+                continue;
             // Reject encounter-imposed unhealable patients before triage, so a
             // one-health Enfeeble target cannot consume every emergency GCD.
             // [2026-12-10 站长口径] 坦克的 HoT/护盾维护不受战斗小组限制：

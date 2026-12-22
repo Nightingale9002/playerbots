@@ -134,6 +134,8 @@ namespace ai { namespace partysupply
         return true;
     }
 
+    inline bool HasHealthstone(Player* bot);
+
     inline bool TrySoulwell(PlayerbotAI* ai)
     {
         static std::mutex ritualStartMutex;
@@ -143,6 +145,7 @@ namespace ai { namespace partysupply
             || !bot->GetGroup() || !Ready(bot, SoulwellSpell) || OpeningWindow(bot)
             || (!ai->HasCheat(BotCheatMask::item) && !bot->HasItemCount(6265, 1))) return false;
         // The native ritual requires the caster and two nearby party members.
+        bool missingStone = false;
         uint32 participants = 0;
         for (auto const& slot : bot->GetGroup()->GetMemberSlots())
         {
@@ -150,13 +153,20 @@ namespace ai { namespace partysupply
             if (!Available(member) || !bot->IsInMap(member) || !bot->IsWithinDistInMap(member, 40.0f)) continue;
             if (Spell* current = member->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
                 if (current->m_spellInfo && (current->m_spellInfo->Id == SoulwellSpell || current->m_spellInfo->Id == TableSpell)) return false;
+            if (!member->isRealPlayer() && !missingStone && !HasHealthstone(member)) missingStone = true;
+            // Do not spend another ritual while the current well still has charges.
+            if (member->getClass() == CLASS_WARLOCK)
+                for (uint32 spell : {29886u, 34147u, 34148u})
+                    if (GameObject* well = member->GetGameObject(spell); well && well->IsInWorld() &&
+                        well->IsSpawned() && !well->HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_LOCKED)
+                        && bot->IsWithinDistInMap(well, 40.0f)) return false;
             ++participants;
             if (member->getClass() == CLASS_WARLOCK && member != bot && Ready(member, SoulwellSpell)
                 && (member->HasItemCount(6265, 1) || (member->GetPlayerbotAI() && !member->isRealPlayer()
                     && member->GetPlayerbotAI()->HasCheat(BotCheatMask::item)))
                 && member->GetGUIDLow() < bot->GetGUIDLow()) return false;
         }
-        if (participants < 3) return false;
+        if (participants < 3 || !missingStone) return false;
         ai->StopMoving();
         SpellCastResult const result = bot->CastSpell(bot, SoulwellSpell, TRIGGERED_NONE);
         if (result != SPELL_CAST_OK) return false;
@@ -325,19 +335,30 @@ namespace ai { namespace partysupply
         return applied;
     }
 
+    // Health and mana potions share a cooldown. Healers reserve it for mana.
+    inline bool AllowsPotion(Player* bot, uint32 itemId)
+    {
+        return itemId != potions::Healing || bot->isRealPlayer() || !PlayerbotAI::IsHeal(bot, false);
+    }
+
+    inline bool IsHealthstone(ItemPrototype const* proto)
+    {
+        if (!proto) return false;
+        for (auto const& use : proto->Spells)
+        {
+            if (use.SpellCategory != 1153 || !use.SpellId || use.SpellTrigger != ITEM_SPELLTRIGGER_ON_USE) continue;
+            SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(use.SpellId);
+            if (spell && IsSpellHaveEffect(spell, SPELL_EFFECT_HEAL)) return true;
+        }
+        return false;
+    }
+
     inline bool HasHealthstone(Player* bot)
     {
         bool found = false;
         VisitInventory(bot, [&](Item* item)
         {
-            for (auto const& use : item->GetProto()->Spells)
-            {
-                if (use.SpellCategory != 1153 || !use.SpellId) continue;
-                SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(use.SpellId);
-                if (!spell) continue;
-                for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
-                    if (spell->Effect[effect] == SPELL_EFFECT_HEAL) found = true;
-            }
+            if (!found && IsHealthstone(item->GetProto())) found = true;
         });
         return found;
     }

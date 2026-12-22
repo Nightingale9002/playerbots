@@ -20,6 +20,7 @@
 #include "RandomPlayerbotFactory.h"
 #include "playerbot/ServerFacade.h"
 #include "playerbot/FixedPotionPolicy.h"
+#include "playerbot/PartySupply.h"
 #include "playerbot/AiFactory.h"
 #include "Guilds/GuildMgr.h"
 
@@ -4081,7 +4082,7 @@ uint32 PlayerbotFactory::CleanInventory()
         {
             ItemPrototype const* proto = item->GetProto();
             bool const matches = category == 1153
-                ? proto->Spells[0].SpellCategory == category : food.Accept(proto);
+                ? ai::partysupply::IsHealthstone(proto) : food.Accept(proto);
             if (!matches || bot->CanUseItem(proto) != EQUIP_ERR_OK) continue;
             if (!best || proto->ItemLevel > best->ItemLevel ||
                 (proto->ItemLevel == best->ItemLevel && proto->ItemId > best->ItemId)) best = proto;
@@ -4089,6 +4090,8 @@ uint32 PlayerbotFactory::CleanInventory()
         if (best) stock[best->ItemId] = best->GetMaxStackSize();
     }
 
+    if (!ai::partysupply::AllowsPotion(bot, ai::potions::Healing))
+        stock.erase(ai::potions::Healing);
     uint32 removed = 0;
     for (Item* item : visitor.GetResult())
     {
@@ -5158,6 +5161,7 @@ void PlayerbotFactory::InitPotions()
     auto pmo = sPerformanceMonitor.start(PERF_MON_RNDBOT, "PlayerbotFactory_Potions");
     for (uint32 itemId : ai::potions::Items)
     {
+        if (!ai::partysupply::AllowsPotion(bot, itemId)) continue;
         if ((itemId == ai::potions::Mana || itemId == ai::potions::Destruction) && !bot->HasMana())
             continue;
 

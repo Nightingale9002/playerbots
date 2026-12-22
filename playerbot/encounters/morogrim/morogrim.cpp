@@ -6,6 +6,7 @@
 #include "AI/ScriptDevAI/include/sc_grid_searchers.h"
 #include "playerbot/HealingStrategy.h"
 #include "playerbot/strategy/AiObjectContext.h"
+#include <algorithm>
 #include <map>
 
 namespace ai::morogrim
@@ -58,7 +59,8 @@ namespace ai::morogrim
     {
         ObjectGuid boss;
         std::map<unsigned, unsigned> healers;
-        std::vector<unsigned> openingHealers;
+        std::vector<unsigned> openingHealers, directOrder;
+        unsigned dedicated[2]{};
         std::map<unsigned, uint32> lastGrave;
         unsigned main = 0, tank[2]{}, hunter[2]{};
         uint32 checked = 0;
@@ -94,21 +96,37 @@ namespace ai::morogrim
             if (!r.human && r.member.classId == CLASS_HUNTER && hunters < 2)
                 s->hunter[hunters++] = r.member.guid;
         }
-        // Keep the two shaman available for the pack and raid when possible.
-        std::vector<unsigned> healers;
+        // Prefer direct heals on the boss and leave chain heal available for the raid.
+        unsigned hot=0;
         for (bool shaman : {false,true})
             for (auto const& r : roster)
                 if (r.member.healer && !r.human && (r.member.classId==CLASS_SHAMAN)==shaman)
-                    healers.push_back(r.member.guid);
-        for (unsigned i=0;i<healers.size();++i)
-            s->healers[healers[i]]=i<healing::PressureHealers ? mainTank :
-                i==healing::PressureHealers ? s->tank[0] : 0;
-        // Keep two direct healers in range while the other pair crosses the ramp.
-        // The druid can maintain instant HoTs while relocating.
-        for (auto const& r:roster)
-            if (s->openingHealers.size()<2 && r.member.classId!=CLASS_DRUID &&
-                s->healers.count(r.member.guid) && s->healers.at(r.member.guid)==mainTank)
-                s->openingHealers.push_back(r.member.guid);
+                {
+                    unsigned const id=r.member.guid;
+                    if (!hot && r.member.classId==CLASS_DRUID) hot=id;
+                    else s->directOrder.push_back(id);
+                }
+        if (hot) s->directOrder.push_back(hot);
+        bool packAssigned=false;
+        for (unsigned id:s->directOrder)
+        {
+            if (s->openingHealers.size()<2)
+            {
+                s->dedicated[s->openingHealers.size()]=id;
+                s->openingHealers.push_back(id);
+                s->healers[id]=mainTank;
+            }
+            else if (id==hot) s->healers[id]=mainTank;
+            else
+            {
+                s->healers[id]=packAssigned ? 0 : s->tank[0];
+                packAssigned=true;
+            }
+        }
+        // Use a raid healer before taking the healer assigned to the pack.
+        if (packAssigned && s->tank[0])
+            std::stable_partition(s->directOrder.begin(),s->directOrder.end(),
+                [&](unsigned id){ return s->healers.at(id)!=s->tank[0]; });
         return s;
     }
 
@@ -129,11 +147,41 @@ namespace ai::morogrim
                 && tank->GetDistance2d(Pack.x,Pack.y,DIST_CALC_NONE)<=22.f*22.f;
         }
 
+        // Share one choice across healers. Ignore short cast/GCD locks: counting
+        // those as absences would rotate assignments on every successful heal.
+        void RefreshHealers(Creature* boss, State& s)
+        {
+            Player* tank=boss->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,s.main));
+            if (!tank || !tank->IsAlive()) return;
+            unsigned count=0;
+            for (unsigned id:s.directOrder)
+            {
+                Player* p=boss->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,id));
+                if (!p || !p->IsAlive() || Tomb(p) || p->IsFalling() ||
+                    p->hasUnitState(UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL) ||
+                    p->HasFlag(UNIT_FIELD_FLAGS,UNIT_FLAG_SILENCED) ||
+                    !p->IsWithinDistInMap(tank,dpsfsm::HealingTargetRange(p)) ||
+                    !p->IsWithinLOSInMap(tank,true)) continue;
+                PlayerbotAI* ai=p->GetPlayerbotAI();
+                if (!ai) continue;
+                char const* heal=p->getClass()==CLASS_PALADIN ? "flash of light" :
+                    p->getClass()==CLASS_PRIEST ? "flash heal" :
+                    p->getClass()==CLASS_SHAMAN ? "lesser healing wave" : "regrowth";
+                uint32 const spell=ai->GetAiObjectContext()->GetValue<uint32>("spell id",heal)->Get();
+                SpellEntry const* info=sSpellTemplate.LookupEntry<SpellEntry>(spell);
+                if (!info || p->GetPower(POWER_MANA)<Spell::CalculatePowerCost(info,p)) continue;
+                s.dedicated[count++]=id;
+                if (count==2) break;
+            }
+            while (count<2) s.dedicated[count++]=0;
+        }
+
         void Observe(Creature* boss, State& s)
         {
             uint32 const now = WorldTimer::getMSTime();
             if (s.checked && WorldTimer::getMSTimeDiff(s.checked,now) < 200) return;
             s.checked = now;
+            RefreshHealers(boss,s);
             CreatureList nearby;
             GetCreatureListWithEntryInGrid(nearby,boss,{Lurker,Globule},85.0f);
             s.globules.clear();
@@ -180,16 +228,18 @@ namespace ai::morogrim
         }
     }
 
-    bool HealDuty(Player* bot, Player*& tank, bool& pressure)
+    bool HealDuty(Player* bot, Player*& tank, bool& pressure, bool& dedicated)
     {
         if (bot->GetMapId()!=Map) return false;
         auto s=encountergroup::TideState(bot);
         if (!s || !Active(bot,*s)) return false;
         auto it=s->healers.find(bot->GetGUIDLow());
         if (it==s->healers.end()) return false;
-        tank=it->second ? bot->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,it->second)) : nullptr;
+        dedicated=it->first==s->dedicated[0] || it->first==s->dedicated[1];
+        unsigned const patient=dedicated ? s->main : it->second;
+        tank=patient ? bot->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,patient)) : nullptr;
         if (tank && !tank->IsAlive()) tank=nullptr;
-        pressure=tank && it->second==s->main;
+        pressure=tank && patient==s->main;
         return true;
     }
 
