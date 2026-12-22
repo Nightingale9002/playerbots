@@ -405,8 +405,13 @@ namespace ai::morogrim
                 return !s->paladin[lane];
             }
             else if (Move(ai,s->side.empty() ? Rear : Pack)) return true;
-            if (s->paladin[lane] && !s->side.empty() && !bot->HasGCD(nullptr) && !HoldConsecration(bot))
-                return ai->CastSpell("consecration",bot);
+            if (s->paladin[lane] && !s->side.empty() && !bot->HasGCD(nullptr))
+            {
+                // The GCD ends well before the ground effect's own cooldown.
+                uint32 const id=ai->GetAiObjectContext()->GetValue<uint32>("spell id","consecration")->Get();
+                return id && bot->IsSpellReady(id) && !HoldConsecration(bot)
+                    && ai->CastSpell("consecration",bot);
+            }
             return false;
         }
         if (bot->getClass()==CLASS_HUNTER)

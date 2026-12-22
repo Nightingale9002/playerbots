@@ -12088,8 +12088,12 @@ namespace ai
         if (m->totemExpireAt[slot] && now + uint32(refreshMs > 0 ? refreshMs : 0) >= m->totemExpireAt[slot])
             return true;
         // ③ 队伍移动：离插下去的位置太远，光环照不到（重插比"等它过期"值）
+        // A knock-up can cross the range twice without moving the group.
+        // Defer only relocation until landing, not replacement of a dead totem.
         if (range > 0.0f
-            && s.bot->GetDistance(m->totemPos[slot][0], m->totemPos[slot][1], m->totemPos[slot][2]) > range)
+            && s.bot->GetDistance(m->totemPos[slot][0], m->totemPos[slot][1], m->totemPos[slot][2]) > range
+            && !s.bot->hasUnitState(UNIT_STAT_PROPELLED) && !s.bot->GetMotionMaster()->IsBotKnockback()
+            && !s.bot->IsFalling() && !ai->IsJumping())
             return true;
         // 机会主义校对：**只有**槽位真的登记了（本核心通常为空）才拿它当真相；
         //   槽位为空时绝不据此重插 —— 那就是 §10.53 的坑。
