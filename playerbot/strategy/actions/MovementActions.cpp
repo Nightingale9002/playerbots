@@ -2103,8 +2103,18 @@ bool MovementAction::ChaseTo(WorldObject* obj, float distance, float angle)
     // a configured encounter whose plan is not available must not freeze movement.
     // This is the same gate PartyPositionActions uses for slot movement.
     if (obj && bot->IsInCombat() && obj->IsUnit()
-        && partypos::EngagedByParty(bot,static_cast<Unit*>(obj))
-        && ai::spread::OwnsPosition(bot)) return false;
+        && partypos::EngagedByParty(bot, static_cast<Unit*>(obj)))
+    {
+        if (ai::spread::OwnsPosition(bot)) return false;
+
+        // A dedicated backline post still owns the bot after its spline ends.
+        // Leave tank pickup, melee pursuit and the cone's TcMayMoveTo check alone.
+        auto const active = partypos::MechanicActiveProvider();
+        if (active && !PlayerbotAI::IsTank(bot) && (PlayerbotAI::IsHeal(bot) || ai->IsRanged(bot))
+            && sServerFacade.IsHostileTo(bot, static_cast<Unit*>(obj)) && active(bot)
+            && obj->GetObjectGuid() != AI_VALUE(ObjectGuid, "rti cc target"))
+            return false;
+    }
     if (obj && bot->GetMapId() == 532
         && (obj->GetEntry() == 17096 || obj->GetEntry() == 19781 || obj->GetEntry() == 19782 || obj->GetEntry() == 19783)) return false;
     if (partypos::TankWallAssigned(bot)) return false;
