@@ -1,5 +1,6 @@
 #pragma once
 #include "playerbot/GruulStrategy.h"
+#include "playerbot/encounters/leotheras/leotheras.h"
 #include "playerbot/encounters/hydross/hydross.h"
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/encounters/maulgar/maulgar.h"
@@ -85,6 +86,7 @@ namespace ai { namespace targetadmission {
         if (preserveTarget) *preserveTarget = false;
         Player* bot = Controller(caster);
         if (bot && pullback::HoldDps(bot, caster)) return false;
+        if (!leotheras::AllowsTarget(bot, caster, target)) return false;
         if (!hydross::AllowsAttack(bot, target)) return false;
         if (!AllowsMaulgarTarget(bot, caster, target)) return false;
         if(bot && !maulgaropening::AllowsAttack(bot,caster,target))return false;
@@ -302,6 +304,7 @@ namespace ai { namespace targetadmission {
     {
         Player* bot = Controller(caster);
         if (!bot || !spell || !target) return true;
+        if (!leotheras::AllowsTarget(bot, caster, target)) return false;
         if (!hydross::AllowsSpell(bot, caster, target, spell, mask)) return false;
         if (caster == bot && !nightbane::AllowsSpell(bot, spell)) return false;
         // Before opener shortcuts and for native secondary targets as well.

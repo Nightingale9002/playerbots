@@ -1,4 +1,5 @@
 #include "playerbot/GruulStrategy.h"
+#include "playerbot/encounters/leotheras/leotheras.h"
 
 #include "playerbot/playerbot.h"
 #include "playerbot/EncounterGroupRuntime.h"
@@ -439,6 +440,7 @@ namespace
 
 bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* target, bool strictEliteArea)
 {
+    if (leotheras::Whirling(target) || leotheras::PersonalTarget(bot,target)) return false;
     if (akilzon::GauntletBurstTarget(bot, target) || nightbane::IgnoresThreat(bot, target)
         || encountertactics::IgnoresThreat(target)
         || (target && target->GetMapId() == 532 && target->GetEntry() == 17248)) return false;

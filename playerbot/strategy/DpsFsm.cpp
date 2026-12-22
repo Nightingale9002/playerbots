@@ -1,4 +1,5 @@
 #include "playerbot/GruulStrategy.h"
+#include "playerbot/encounters/leotheras/leotheras.h"
 #include "playerbot/EncounterPullCountdown.h"
 #include "playerbot/HealingPlan.h"
 #include "playerbot/BossOpening.h"
@@ -14560,11 +14561,13 @@ namespace ai
             if (p->getClass() == CLASS_PRIEST && mem->spec == Spec::Discipline) return 1;
             return 2;
         };
+        Player* const demonTank=leotheras::HealingAnchor(bot);
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
         {
             Player* p = ref->getSource();
             if (!p || !p->IsAlive() || !p->IsInWorld() || !p->IsInMap(bot) || p->HasCharmer()
-                || p->IsGameMaster() || !encountergroup::AllowsHealing(bot, p)) continue;
+                || p->IsGameMaster() || !encountergroup::AllowsHealing(bot, p) || leotheras::Whispered(p)) continue;
+            if (p==demonTank) { tanks.push_back(p); continue; }
             if (strategyTank ? p == strategyTank : encountergroup::Active(bot)
                 ? encountergroup::IsAssignedTank(bot, p) : PlayerbotAI::IsTank(p)) tanks.push_back(p);
             if (!p->GetPlayerbotAI() || p->GetPlayerbotAI()->IsRealPlayer() || !PlayerbotAI::IsHeal(p)) continue;
@@ -14586,7 +14589,7 @@ namespace ai
         std::vector<Player*> holders;
         if (!tanks.empty() && bot->GetGroup()->IsRaidGroup())
         {
-            Player* active = hydross::HealingAnchor(bot);
+            Player* active = demonTank ? demonTank : hydross::HealingAnchor(bot);
             for (Player* tank : tanks)
             {
                 bool holding = tank == active;
@@ -24487,10 +24490,9 @@ namespace ai
         bool const seedSpec = bot->getClass() == CLASS_WARLOCK;
         if (seedSpec)
         {
-            bool const tide=morogrim::Engaged(bot);
             candidates.erase(std::remove_if(candidates.begin(),candidates.end(),[&](Unit* enemy)
             {
-                return !enemy || (tide && enemy->GetEntry()!=morogrim::Lurker) || SeedOccupied(bot,enemy);
+                return !enemy || SeedOccupied(bot,enemy);
             }),candidates.end());
             // Rank the complete pool before applying the snapshot probe limit.
             std::sort(candidates.begin(),candidates.end(),SeedHealthOrder);
@@ -26343,7 +26345,9 @@ namespace ai
         if (!ai::bosshealing::IsBoss(enemy) && !IsBossSummon(enemy)) return false;
         // Tidewalker's distant summons gate pack AoE in DamageFocus.
         // They must not suspend healing or single-target boss damage.
-        if (morogrim::ManagesSummon(member,enemy)) return false;
+        if (morogrim::ManagesSummon(member,enemy) || leotheras::Whirling(enemy)) return false;
+        if (Player* tank=leotheras::DemonTank(member,enemy))
+            return enemy->getThreatManager().getThreat(tank)<=0.f;
         auto const mode = PossibleAttackTargetsValue::IgnoreModeOf(enemy);
         if (!targetpolicy::Allows(mode, true) || targetpolicy::IgnoresThreat(mode)
             || encountertactics::IgnoresThreat(enemy) || nightbane::IgnoresThreat(member, enemy)) return false;
@@ -26437,7 +26441,7 @@ namespace ai
                 sLog.outString("[ENCOUNTER-PICKUP] tick=%u group=%u previous=%u pending=%u",
                     tick, last.group, previous.GetCounter(), last.pending.GetCounter());
         }
-        if (!last.pending) return false;
+        if (!last.pending || leotheras::PersonalTarget(bot,target)) return false;
         Creature* enemy = map->GetCreature(last.pending);
         // The pending enemy is shared by the raid. Exemption belongs only to this attack.
         return enemy && !encountergroup::IsOwner(bot, enemy) && !ExemptPickupAttack(target, spell);

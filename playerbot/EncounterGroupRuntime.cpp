@@ -1,4 +1,5 @@
 #include "playerbot/encounters/nightbane/nightbane.h"
+#include "playerbot/encounters/leotheras/leotheras.h"
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/playerbot.h"
 #include "playerbot/EncounterGroupRuntime.h"
@@ -1035,6 +1036,7 @@ namespace ai::encountergroup
     }
     bool HasAssignedOwner(Player* bot,Unit* target)
     {
+        if(leotheras::DemonTank(bot,target))return true;
         if(morogrim::Owner(bot,target))return true;
         if(GuardianOwner(bot,target))return true;
         if(magtheridon::AssignedTank(bot,target))return true;
@@ -1048,6 +1050,7 @@ namespace ai::encountergroup
     }
     Player* Owner(Player* bot,Unit* target)
     {
+        if(Player* assigned=leotheras::DemonTank(bot,target))return assigned;
         if(Player* assigned=morogrim::Owner(bot,target))return assigned;
         if(Player* assigned=GuardianOwner(bot,target))return assigned;
         if(Player* assigned=magtheridon::AssignedTank(bot,target))return assigned;
@@ -1067,6 +1070,7 @@ namespace ai::encountergroup
     }
     bool IsOwner(Player* bot,Unit* target)
     {
+        if(Player* assigned=leotheras::DemonTank(bot,target))return assigned==bot;
         if(Player* assigned=morogrim::Owner(bot,target))return assigned==bot;
         if(Player* assigned=GuardianOwner(bot,target))return assigned==bot;
         if(Player* assigned=magtheridon::AssignedTank(bot,target))return assigned==bot;

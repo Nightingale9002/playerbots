@@ -2,6 +2,7 @@
 
 #include "Spells/SpellMgr.h"
 #include "playerbot/encounters/delrissa/delrissa.h"
+#include "playerbot/encounters/leotheras/leotheras.h"
 #include "playerbot/BossHealPriority.h"
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/CombatControl.h"
@@ -124,7 +125,7 @@ namespace ai::bosshealing
             auto* boss = dynamic_cast<Creature*>(ref->getSource()->getOwner());
             if (!boss || !boss->IsAlive() || !boss->IsInCombat() || !boss->IsInMap(target)
                 || boss->IsCrowdControlled() || boss == caster || !boss->CanAttack(caster) || !IsBoss(boss)
-                || delrissa::RandomThreat(boss))
+                || leotheras::Whirling(boss) || delrissa::RandomThreat(boss))
                 continue;
 
             float tankThreat = 0.0f;
