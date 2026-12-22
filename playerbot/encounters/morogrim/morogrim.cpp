@@ -1,5 +1,6 @@
 #include "playerbot/encounters/morogrim/morogrim.h"
 #include "playerbot/BotMovement.h"
+#include "Entities/DynamicObject.h"
 #include "playerbot/EncounterReadyPlan.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/strategy/actions/AttackAction.h"
@@ -180,6 +181,21 @@ namespace ai::morogrim
             while (count<2) s.dedicated[count++]=0;
         }
 
+        // Both collectors and the AoE check use the same live field. The
+        // first Consecration at the intercept post belongs to one lane only.
+        void RallyInConsecration(Creature* boss, State& s)
+        {
+            if (!s.paladin[0] || s.paladin[1] || !s.returning[1] || !s.loose.IsEmpty()) return;
+            Player* paladin=boss->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,s.tank[0]));
+            if (!paladin || !paladin->IsAlive() || !paladin->GetPlayerbotAI()) return;
+            uint32 const id=paladin->GetPlayerbotAI()->GetAiObjectContext()
+                ->GetValue<uint32>("spell id","consecration")->Get();
+            DynamicObject* field=id ? paladin->GetDynObject(id) : nullptr;
+            if (!field || !field->IsInWorld() || !field->GetDuration() || field->GetRadius()<=0.f
+                || partypos::ReachedPoint2d(field,Posts[0].x,Posts[0].y,botmove::MoveOptions{}.tolerance)) return;
+            s.center={field->GetPositionX(),field->GetPositionY(),field->GetPositionZ()};
+        }
+
         void Observe(Creature* boss, State& s)
         {
             uint32 const now = WorldTimer::getMSTime();
@@ -255,6 +271,7 @@ namespace ai::morogrim
                 if (loose || (seen[i] && held[i]==seen[i])) s.returning[i]=true;
                 else if (!seen[i]) s.returning[i]=false;
             }
+            RallyInConsecration(boss,s);
         }
     }
 
