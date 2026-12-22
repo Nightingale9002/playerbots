@@ -4,8 +4,9 @@
 #include "playerbot/MovementPlanningTick.h"
 #include "playerbot/BotSpecialization.h"
 #include "playerbot/EncounterTactics.h"
+#include "playerbot/EncounterStateStore.h"
 #include "playerbot/EncounterPositioning.h"
-#include "playerbot/BotHazardPath.h"
+#include "playerbot/BotHazardEscape.h"
 #include "playerbot/strategy/AiObjectContext.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "AI/ScriptDevAI/include/sc_instance.h"
@@ -32,7 +33,7 @@ namespace ai::leotheras
         // Spell 37641 uses SpellRadius 13 (10 yd). Look for a neighbour
         // in the same sweep, including a destination already being taken.
         constexpr float Sweep=10.f;
-        bool Flank(Player* bot, Unit* source, bool yield, G3D::Vector3& side)
+        bool Flank(Player* bot, Unit* source, G3D::Vector3& side)
         {
             float const dx=bot->GetPositionX()-source->GetPositionX();
             float const dy=bot->GetPositionY()-source->GetPositionY();
@@ -44,7 +45,6 @@ namespace ai::leotheras
             {
                 Player* p=it->getSource();
                 if (!p || p==bot || !p->IsAlive() || !p->IsInMap(bot) || p->IsGameMaster()) continue;
-                if (yield && !p->isRealPlayer() && p->GetGUIDLow()>bot->GetGUIDLow()) continue;
                 auto const pos=p->movespline->Finalized()
                     ? G3D::Vector3(p->GetPositionX(),p->GetPositionY(),p->GetPositionZ())
                     : p->movespline->FinalDestination();
@@ -64,13 +64,13 @@ namespace ai::leotheras
         botmove::HazardEscape Retreat(Player* bot, Unit* source, std::vector<hazard::Hazard> const& hazards)
         {
             // Reuse the live route between planning frames. A new retreat
-            // starts at the nearest exit, independent of soft spacing probes.
+            // starts at the nearest exit after a successful retreat.
             if (!movementplanning::Frame::Allowed())
                 return botmove::EscapeFromHazards(bot,hazards);
             botmove::HazardEscapeSearch search;
             search.maxQueries=3;
             G3D::Vector3 side;
-            if (Flank(bot,source,false,side))
+            if (Flank(bot,source,side))
             {
                 // 'towards' selects a half plane. Prefer a flank over the
                 // shared radial exit, retaining ordinary safe paths as fallback.
@@ -85,49 +85,115 @@ namespace ai::leotheras
             return result;
         }
 
-        bool SpreadNearby(Player* bot, Creature* boss, std::vector<hazard::Hazard>& hazards,
-            std::vector<hazard::Hazard> const* binders=nullptr)
+        constexpr float CenterRadius=6.f, OpeningRadius=26.f;
+        struct Sector
         {
-            if (!movementplanning::Frame::Allowed() || bot->IsMoving() || !bot->movespline->Finalized()
-                || bot->IsNonMeleeSpellCasted(false,false,true)
-                || PlayerbotAI::IsHeal(bot) || bot->HasAura(37641)) return false;
-            G3D::Vector3 side;
-            if (!Flank(bot,boss,true,side)) return false;
-            // Take one lateral step out of the overlapping sweep. No seat
-            // is reserved and no other member is asked to return to it.
-            hazard::Hazard zone;
-            zone.kind=hazard::HazardKind::ScriptPoint;
-            zone.x=bot->GetPositionX(); zone.y=bot->GetPositionY(); zone.z=bot->GetPositionZ();
-            zone.radius=Sweep;
-            hazards.push_back(zone);
-            G3D::Vector3 const origin(zone.x,zone.y,zone.z);
-            auto admits=[&](Movement::PointsArray const& path)
+            spread::Point point{};
+            bool started=false;
+        };
+        struct Opening
+        {
+            bool armed=false;
+            uint32 released=0;
+            std::map<uint32,Sector> destinations;
+            botmove::HazardEscapeBudget departures;
+        };
+
+        encounterstate::Store<Opening>::Access OpeningFor(Player* bot, bool create)
+        {
+            encounterstate::Key const key{reinterpret_cast<std::uintptr_t>(bot->GetMap()),
+                bot->GetInstanceId(),uint32(bot->GetGroup()->GetId())};
+            auto& store=encounterstate::SharedStore<Opening>();
+            uint32 const now=WorldTimer::getMSTime();
+            return create ? store.Get(key,now) : store.Find(key,now);
+        }
+
+        // The release leaves eighteen seconds before the first spin. Send
+        // healers to different sectors, then interleave the other non-tanks.
+        // Only the first trip is assigned. A spin never resets the formation.
+        void OpenRing(Player* bot, Creature* boss, Opening& opening)
+        {
+            std::vector<uint32> healers,others;
+            for (GroupReference* it=bot->GetGroup()->GetFirstMember();it;it=it->next())
             {
-                auto const& end=path.back();
-                if ((end-origin).dot(side)<Sweep*0.8f || (end-origin).length()>Sweep+3.f) return false;
-                if (binders)
-                {
-                    for (auto const& add:*binders)
-                        if (std::hypot(end.x-add.x,end.y-add.y)<=32.f) return true;
-                    return false;
-                }
-                for (GroupReference* it=bot->GetGroup()->GetFirstMember();it;it=it->next())
-                {
-                    auto* p=it->getSource();
-                    if (p && p->IsAlive() && p->IsInMap(bot) && PlayerbotAI::IsHeal(p) && !Whispered(p)
-                        && std::hypot(end.x-p->GetPositionX(),end.y-p->GetPositionY())<=40.f
-                        && partypos::SlotHasLosTo(p,bot->GetMap(),end.x,end.y,end.z)) return true;
-                }
+                Player* p=it->getSource();
+                if (!p || !p->IsInMap(bot) || !p->IsAlive() || p->IsGameMaster() || PlayerbotAI::IsTank(p)) continue;
+                (PlayerbotAI::IsHeal(p) ? healers : others).push_back(p->GetGUIDLow());
+            }
+            size_t const count=healers.size()+others.size();
+            spread::Point center{};
+            boss->GetRespawnCoord(center.x,center.y,center.z);
+            size_t h=0,d=0;
+            for (size_t i=0;i<count;++i)
+            {
+                bool const healer=h<healers.size() && i==h*count/healers.size();
+                float const angle=M_PI_F+2.f*M_PI_F*float(i)/float(count);
+                auto& point=opening.destinations[healer ? healers[h++] : others[d++]].point;
+                point=center;
+                point.x+=OpeningRadius*std::cos(angle);
+                point.y+=OpeningRadius*std::sin(angle);
+            }
+        }
+
+        bool TakeSector(PlayerbotAI* ai, Creature* boss)
+        {
+            Player* bot=ai->GetBot();
+            auto state=OpeningFor(bot,false);
+            if (!state || !state->armed) return false;
+            uint32 const now=bot->GetMap()->GetCurrentMSTime();
+            if (!state->released)
+            {
+                state->released=now;
+                OpenRing(bot,boss,*state);
+            }
+            if (now-state->released>=16000u || Whirling(boss) || !Humanoid(boss))
+            {
+                *state=Opening{};
                 return false;
-            };
-            botmove::HazardEscapeSearch search;
-            G3D::Vector3 const towards=origin+side;
-            search.towards=&towards;
-            search.maxQueries=3;
-            auto const result=botmove::EscapeFromHazards(bot,hazards,admits,search);
-            if (result==botmove::HazardEscape::Moving)
-                combatmovement::StateOf(bot).escapeHazards.searchCursor=0;
-            return result==botmove::HazardEscape::Moving;
+            }
+            auto it=state->destinations.find(bot->GetGUIDLow());
+            if (it==state->destinations.end()) return false;
+            auto goal=it->second.point;
+            if (partypos::ReachedPoint2d(bot,goal.x,goal.y,botmove::MoveOptions{}.tolerance))
+            {
+                state->destinations.erase(it);
+                return false;
+            }
+            if (it->second.started)
+            {
+                if (bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::BossMechanic)
+                    && !bot->movespline->Finalized()) return true;
+                state->destinations.erase(it);
+                return false;
+            }
+            if (!movementplanning::Frame::Allowed() || ai->IsJumping() || !ai->CanMove()) return false;
+            // Spread simultaneous starts over the shared navigation budget.
+            if (!state->departures.Take(bot->GetGUIDLow(),WorldTimer::tickTime())) return false;
+            // Do not let an unreachable sector keep the member out of combat.
+            it->second.started=true;
+            if (!partypos::TerrainOK(bot->GetMap(),goal.z,goal.x,goal.y,goal.z)) return false;
+            MotionMaster::MovementScope scope(*bot->GetMotionMaster(),MovementOwner::BossMechanic);
+            return botmove::MoveTo(bot,goal.x,goal.y,goal.z);
+        }
+
+        // On a one-second pursuit a runner 25 yd away can be hit only
+        // along the current chase. Give that lane a planning frame of lead.
+        bool InSweep(Player* bot, Creature* boss)
+        {
+            float const x=bot->GetPositionX()-boss->GetPositionX();
+            float const y=bot->GetPositionY()-boss->GetPositionY();
+            float const reach=Sweep+bot->GetCombatReach();
+            constexpr float oneSecond=15.f+Sweep;
+            if (x*x+y*y<=oneSecond*oneSecond) return true;
+            Unit* victim=boss->GetVictim();
+            if (!victim || x*x+y*y>(22.5f+reach)*(22.5f+reach)) return false;
+            float const dx=victim->GetPositionX()-boss->GetPositionX();
+            float const dy=victim->GetPositionY()-boss->GetPositionY();
+            float const length=std::hypot(dx,dy);
+            if (length<0.01f) return false;
+            float const along=(x*dx+y*dy)/length;
+            float const cross=(x*dy-y*dx)/length;
+            return along>0.f && along<=length+reach && std::abs(cross)<=reach;
         }
 
         // Mind Blast can select a target within 20 yd and splash 15 yd.
@@ -158,15 +224,19 @@ namespace ai::leotheras
                 zones.push_back(zone);
             }
             if (!nearest) return false;
+            if (movementplanning::Frame::Allowed())
+            {
+                auto opening=OpeningFor(bot,true);
+                if (opening->released) *opening=Opening{};
+                opening->armed=true;
+            }
             bool const hold=!PlayerbotAI::IsHeal(bot) && !ai->IsRanged(bot);
-            if (closest<24.f*24.f || bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Escape)
-                || (!bot->IsMoving() && !bot->IsNonMeleeSpellCasted(false)))
+            if (closest<24.f*24.f || bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Escape))
             {
                 auto hazards=botmove::RouteHazards(bot);
                 hazards.insert(hazards.end(),zones.begin(),zones.end());
                 auto const escape=Retreat(bot,nearest,hazards);
-                if (escape==botmove::HazardEscape::Moving || escape==botmove::HazardEscape::Deferred
-                    || (escape==botmove::HazardEscape::NotNeeded && SpreadNearby(bot,boss,hazards,&zones)))
+                if (escape==botmove::HazardEscape::Moving || escape==botmove::HazardEscape::Deferred)
                 {
                     if (hold) dpsfsm::SuspendOffense(bot);
                     return true;
@@ -486,6 +556,7 @@ namespace ai::leotheras
 
         point.boss=boss;
         static_cast<Creature*>(boss)->GetRespawnCoord(point.center.x,point.center.y,point.center.z);
+        point.tolerance=CenterRadius;
         point.seat=point.center;
         point.seat.x+=5.f;
         point.requireThreatLead=false;
@@ -580,11 +651,13 @@ namespace ai::leotheras
         Creature* demon=boss->HasAura(Demon) ? boss : ShadowOf(boss);
         Player* tank=demon ? Warlock(bot) : nullptr;
         bool const spinning=Whirling(boss);
+        if (!PlayerbotAI::IsTank(bot) && TakeSector(ai,boss)) return true;
         bool const outer=!spinning && !demon && Humanoid(boss) && !PlayerbotAI::IsTank(bot);
         bool const hold=outer && !PlayerbotAI::IsHeal(bot) && !ai->IsRanged(bot);
         // Keep a loose perimeter. A player with aggro must let the tank
         // catch up instead of dragging the boss through the back line.
-        if (spinning || (tank && tank!=bot) || (outer && boss->GetVictim()!=bot))
+        bool const dodge=spinning && InSweep(bot,boss);
+        if (dodge || (tank && tank!=bot) || (outer && boss->GetVictim()!=bot))
         {
             auto hazards=botmove::RouteHazards(bot);
             // The spinner threatens its current victim too. ScriptPoint keeps
@@ -597,21 +670,17 @@ namespace ai::leotheras
                 zone.radius=radius+bot->GetCombatReach();
                 hazards.push_back(zone);
             };
-            if (spinning)
+            if (dodge)
             {
-                // Use the two stationary seconds before the first chase.
-                // A tank needs to be able to reconnect on the final reset.
                 auto* spin=boss->GetSpellAuraHolder(Spin);
-                bool const start=spin && boss->GetMap()->GetCurrentMSTime()-spin->GetAuraApplyMSTime()<2000u;
                 bool const pickup=spin && spin->GetAuraDuration()<=StopBeforeResetMs && PlayerbotAI::IsTank(bot);
-                avoid(boss,pickup ? 12.f : (start ? 43.f : 30.f));
+                avoid(boss,pickup ? 12.f : 33.f);
             }
             if (tank && bot!=tank) avoid(tank,8.f);
             if (outer) avoid(boss,22.f);
             auto const escape=spinning || outer ? Retreat(bot,boss,hazards)
                 : botmove::EscapeFromHazards(bot,hazards);
-            if (escape==botmove::HazardEscape::Moving || (!outer && escape!=botmove::HazardEscape::NotNeeded)
-                || (outer && escape==botmove::HazardEscape::NotNeeded && SpreadNearby(bot,boss,hazards)))
+            if (escape==botmove::HazardEscape::Moving || (!outer && escape!=botmove::HazardEscape::NotNeeded))
             {
                 dpsfsm::SuspendOffense(bot);
                 return true;
