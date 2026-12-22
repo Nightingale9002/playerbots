@@ -9503,7 +9503,8 @@ namespace ai
         // Native IsDungeon includes raids. Apply to every rank before manual
         // opening or emergency exceptions, while leaving outdoor control intact.
         return !bot || !spell || !bot->GetMap() || !bot->GetMap()->IsDungeon()
-            || sSpellMgr.GetFirstSpellInChain(spell->Id) != 122;
+            || sSpellMgr.GetFirstSpellInChain(spell->Id) != 122
+            || (spell->Id==122 && morogrim::RescueNova(bot));
     }
 
     bool CanStartDamageArea(Player* bot, SpellEntry const* spell, Unit* target)
@@ -9511,6 +9512,8 @@ namespace ai
         if (!spell || !DungeonFrostNovaAllowed(bot, spell)) return false;
         // The core checks every actual ground target, including CC and
         // unrelated enemies. Do not require an already engaged pack at cast time.
+        if (spell->Id==122 && target==bot && morogrim::RescueNova(bot))
+            return FsmAreaCanAffect(bot,spell,bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ(),true,nullptr,true);
         if (target == bot && bot->getClass() == CLASS_PALADIN
             && sSpellMgr.GetFirstSpellInChain(spell->Id) == 26573)
         {

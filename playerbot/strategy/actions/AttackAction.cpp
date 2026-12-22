@@ -32,6 +32,7 @@
 #include "Grids/CellImpl.h"
 #include "playerbot/SpellTargetAdmission.h"
 #include "playerbot/encounters/janalai/janalai.h"
+#include "playerbot/encounters/morogrim/morogrim.h"
 #include "playerbot/encounters/nightbane/nightbane.h"
 #include "playerbot/encounters/akilzon/akilzon.h"
 #include <map>
@@ -1137,7 +1138,10 @@ namespace
         // WarlockSeedThreatSafe already enumerates the 27285 footprint.
         // 27243 is the direct aura (no radius), and collateral victims are
         // not new explosion centers. Project each victim independently.
-        if (spell->Id==dpsfsm::policy::kSeedLearnedSpell || spell->Id==dpsfsm::policy::kSeedExplosionSpell)
+        // Arcane Explosion already enumerates victims around the caster in
+        // FsmAreaCanAffect. Do not center another blast on every victim.
+        if (spell->Id==dpsfsm::policy::kSeedLearnedSpell || spell->Id==dpsfsm::policy::kSeedExplosionSpell
+            || sSpellMgr.GetFirstSpellInChain(spell->Id)==1449)
             return VictimThreatWouldOverdraw(ai,bot,primary,spell,seedExplosions);
         float radius = AreaFootprintRadius(spell);
         if (!(radius > 0.0f) || !std::isfinite(radius)) return true;
@@ -1224,6 +1228,7 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
     // [2026-12-10 站长口径] 1 级暴风雪是**减速工具**：精英也放行（不需要仇恨）。
     //   只有它自己的低伤害承担风险，不因为目标是精英就挡住减速覆盖。
     if (IsUtilityBlizzard(damageSpell)) return false;
+    if (damageSpell && damageSpell->Id==122 && target && morogrim::RescueNova(bot,target)) return false;
     if (!target || !ShouldControlThreat(ai, bot, target, eliteArea))
         return false;
 

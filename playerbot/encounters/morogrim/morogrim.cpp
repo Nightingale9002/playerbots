@@ -71,6 +71,7 @@ namespace ai::morogrim
         bool returning[2]{}, trap[2]{}, shouted[2]{};
         bool paladin[2]{};
         bool packHeld = true;
+        uint32 retreat = 0;
         int Lane(Player* bot) const
         {
             return tank[0] == bot->GetGUIDLow() ? 0 : tank[1] == bot->GetGUIDLow() ? 1 : -1;
@@ -140,7 +141,7 @@ namespace ai::morogrim
             return boss && boss->IsAlive() && boss->IsInCombat() && !boss->GetCombatManager().IsInEvadeMode() ? boss : nullptr;
         }
 
-        bool Available(Player* bot, State const& s, unsigned lane)
+        bool Available(Unit* bot, State const& s, unsigned lane)
         {
             Player* tank=bot->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,s.tank[lane]));
             // A grave victim is still away from the pack after the stun
@@ -185,6 +186,8 @@ namespace ai::morogrim
             if (s.checked && WorldTimer::getMSTimeDiff(s.checked,now) < 200) return;
             s.checked = now;
             RefreshHealers(boss,s);
+            if (s.retreat && (Available(boss,s,0) || Available(boss,s,1)
+                || WorldTimer::getMSTimeDiff(s.retreat,now)>=8000)) s.retreat=0;
             CreatureList nearby;
             GetCreatureListWithEntryInGrid(nearby,boss,{Lurker,Globule},85.0f);
             s.globules.clear();
@@ -245,7 +248,7 @@ namespace ai::morogrim
             }
             s.loose=loose ? loose->GetObjectGuid() : ObjectGuid();
             if (loose) s.center={loose->GetPositionX(),loose->GetPositionY(),loose->GetPositionZ()};
-            else if (s.side.empty()) s.center=Pack;
+            else if (s.side.empty()) { s.center=Pack; s.retreat=0; }
             for (unsigned i=0;i<2;++i)
             {
                 if (!seen[i]) s.trap[i]=s.shouted[i]=false;
@@ -377,6 +380,7 @@ namespace ai::morogrim
         Creature* boss=s ? Active(bot,*s) : nullptr;
         if (!boss) return nullptr;
         areaReady=false;
+        if (s->retreat) return boss; // Don't immediately break the rescue root.
         // Let the shared AoE admission check each spell's actual footprint.
         unsigned ready=0;
         for (auto const& pair:s->side)
@@ -389,6 +393,28 @@ namespace ai::morogrim
         }
         areaReady=ready>=3;
         return boss;
+    }
+
+    bool RescueNova(Player* bot, Unit* target)
+    {
+        if (!bot || bot->GetMapId()!=Map || bot->getClass()!=CLASS_MAGE) return false;
+        auto s=encountergroup::TideState(bot);
+        if (!s || !Active(bot,*s) || s->side.empty()) return false;
+        for (unsigned id : s->tank)
+        {
+            Player* tank=bot->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,id));
+            if (!tank || !tank->IsAlive() || !Tomb(tank)) return false;
+        }
+        // Native target admission runs separately for each victim.
+        if (target) return s->side.count(target->GetObjectGuid())!=0;
+        if (s->retreat) return false;
+        for (auto const& pair:s->side)
+        {
+            Creature* add=bot->GetMap()->GetCreature(pair.first);
+            if (add && add->IsAlive() && !add->HasAuraType(SPELL_AURA_MOD_ROOT)
+                && bot->IsWithinDistInMap(add,10.f) && bot->IsWithinLOSInMap(add,true)) return true;
+        }
+        return false;
     }
 
     bool Tick(PlayerbotAI* ai)
@@ -423,6 +449,25 @@ namespace ai::morogrim
             }
         }
         Observe(boss,*s);
+        if (id!=s->main && s->Lane(bot)<0 && !s->side.empty())
+        {
+            // One rank-one root per double grave. Leave the collectors and MT in place.
+            if (!s->retreat && bot->getClass()==CLASS_MAGE && bot->HasSpell(122)
+                && bot->IsSpellReady(122) && !bot->HasGCD(nullptr) && RescueNova(bot))
+            {
+                bot->InterruptNonMeleeSpells(false);
+                if (ai->CastSpell(122u,bot)) s->retreat=WorldTimer::getMSTime();
+            }
+            if (s->retreat && (PlayerbotAI::IsHeal(bot) || ai->IsRanged(bot)))
+            {
+                if (bot->IsNonMeleeSpellCasted(false,false,true))
+                {
+                    if (PlayerbotAI::IsHeal(bot)) return false;
+                    if (!At(bot,Rear)) bot->InterruptNonMeleeSpells(false);
+                }
+                return Move(ai,Rear);
+            }
+        }
         if (id==s->main)
         {
             if (boss->GetVictim()!=bot || boss->getThreatManager().getThreat(bot)<=0.f) return false;

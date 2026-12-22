@@ -17,6 +17,7 @@ namespace ai::morogrim
     Creature* RecoveryBoss(Player* bot);
     Creature* LooseTarget(Player* bot);
     bool Collecting(Player* bot);
+    bool RescueNova(Player* bot, Unit* target = nullptr);
     bool HoldConsecration(Player* bot);
     bool HealDuty(Player* bot, Player*& tank, bool& pressure, bool& dedicated);
     bool Engaged(Player* bot);
