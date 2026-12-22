@@ -943,6 +943,13 @@ namespace ai::leotheras
             if (spin) return false;
             auto* receiver=dynamic_cast<Player*>(hunter->getHostileRefManager().GetThreatRedirectionTarget());
             if (!receiver || (demon ? receiver!=Warlock(hunter) : !PlayerbotAI::IsTank(receiver))) return false;
+            // A turn cannot replace an active escape spline. Retire only
+            // the expired spin retreat while the first shot is in range.
+            if (state->stopped && now-state->stopped<1500u && !hunter->HasInArc(boss)
+                && !hunter->movespline->Finalized() && hunter->GetMotionMaster()->OwnsBotMovement(MovementOwner::Escape)
+                && !hunter->IsWithinDistInMap(boss,5.f) && hunter->IsWithinDistInMap(boss,35.f)
+                && hunter->IsWithinLOSInMap(boss))
+                botmove::StopOwned(hunter,MovementOwner::Escape);
             return misdirection::Shoot(ai,receiver,boss);
         }
         // A short post-reset window lets a second hunter take over if
