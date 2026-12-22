@@ -372,25 +372,16 @@ namespace ai::leotheras
         return boss;
     }
 
-    encountertactics::FormationGeometry FormationFor(Player*, Unit* boss)
-    {
-        // The original platform remains the anchor even after a long spin.
-        spread::Point center{};
-        static_cast<Creature*>(boss)->GetRespawnCoord(center.x,center.y,center.z);
-        auto seat=center;
-        seat.x+=5.f;
-        return {center,seat,{center},{{center,seat}},{seat}};
-    }
-
     bool ReturnPoint(Player* bot, encounterposition::FixedBossPoint& point)
     {
         if (bot->GetMapId()!=MapId || !PlayerbotAI::IsTank(bot)) return false;
         Unit* boss=bot->GetVictim();
         if (Holder(bot,boss)!=bot || boss->getThreatManager().getThreat(bot)<=0.f) return false;
-        auto const formation=FormationFor(bot,boss);
+
         point.boss=boss;
-        point.center=formation.bossDestination;
-        point.seat=formation.tankDestination;
+        static_cast<Creature*>(boss)->GetRespawnCoord(point.center.x,point.center.y,point.center.z);
+        point.seat=point.center;
+        point.seat.x+=5.f;
         point.requireThreatLead=false;
         point.steerHazards=true;
         return encounterposition::FixedBossPointPending(point);
@@ -459,8 +450,11 @@ namespace ai::leotheras
         Creature* demon=boss->HasAura(Demon) ? boss : ShadowOf(boss);
         Player* tank=demon ? Warlock(bot) : nullptr;
         bool const spinning=Whirling(boss);
-        if (!spinning && Humanoid(boss)) partypos::ComputeIfLeader(bot,boss);
-        if (spinning || (tank && tank!=bot))
+        bool const outer=!spinning && !demon && Humanoid(boss) && !PlayerbotAI::IsTank(bot);
+        bool const hold=outer && !PlayerbotAI::IsHeal(bot) && !ai->IsRanged(bot);
+        // Keep a loose perimeter. A player with aggro must let the tank
+        // catch up instead of dragging the boss through the back line.
+        if (spinning || (tank && tank!=bot) || (outer && boss->GetVictim()!=bot))
         {
             auto hazards=botmove::RouteHazards(bot);
             // The spinner threatens its current victim too. ScriptPoint keeps
@@ -477,7 +471,37 @@ namespace ai::leotheras
             // radius but stay within range of a ranged pickup.
             if (spinning) avoid(boss,PlayerbotAI::IsTank(bot) ? 12.f : 30.f);
             if (tank && bot!=tank) avoid(tank,8.f);
-            if (botmove::EscapeFromHazards(bot,hazards)!=botmove::HazardEscape::NotNeeded)
+            botmove::HazardEscapeSearch search;
+            if (outer)
+            {
+                avoid(boss,22.f);
+                // Only one of a close pair yields. Never interrupt a cast
+                // just for spacing, or reserve a place for the next phase.
+                if (!bot->IsNonMeleeSpellCasted(false) && !bot->IsMoving()
+                    && bot->GetDistance(boss,true,DIST_CALC_NONE)>=24.f*24.f)
+                {
+                    size_t const required=hazards.size();
+                    bool crowded=false;
+                    for (GroupReference* it=bot->GetGroup()->GetFirstMember();it;it=it->next())
+                    {
+                        Player* p=it->getSource();
+                        if (!p || p==bot || !p->IsAlive() || !p->IsInMap(bot) || p->IsMoving()
+                            || p->IsGameMaster() || p->GetGUIDLow()>bot->GetGUIDLow()) continue;
+                        float const d2=bot->GetDistance(p,true,DIST_CALC_NONE);
+                        if (d2>13.f*13.f) continue;
+                        crowded |= d2<4.f*4.f;
+                        avoid(p,4.f);
+                    }
+                    if (crowded)
+                    {
+                        search.localDirections=true;
+                        search.maxQueries=2;
+                    }
+                    else hazards.resize(required);
+                }
+            }
+            auto const escape=botmove::EscapeFromHazards(bot,hazards,{},search);
+            if (escape==botmove::HazardEscape::Moving || (!outer && escape!=botmove::HazardEscape::NotNeeded))
             {
                 dpsfsm::SuspendOffense(bot);
                 return true;
@@ -503,7 +527,7 @@ namespace ai::leotheras
             }
             return true;
         }
-        if (spinning && !PlayerbotAI::IsHeal(bot) && !AllowsTarget(bot,bot,boss))
+        if (hold || (spinning && !PlayerbotAI::IsHeal(bot) && !AllowsTarget(bot,bot,boss)))
         {
             dpsfsm::SuspendOffense(bot);
             return true;
