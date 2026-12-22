@@ -18775,6 +18775,19 @@ namespace ai
         return bot->Attack(tgt, true);
     }
 
+    // Faerie Fire can put the bear first before the boss reaches melee.
+    // Reserve the next GCD through the approach, also after a threat reset.
+    static bool BearBossPickupPending(Player* bot, Unit* target)
+    {
+        if (!target || !target->IsCreature() || target->GetVictim() != bot
+            || bot->getClass() != CLASS_DRUID || !TankIsBearForm(bot) || !bot->GetMap()->IsDungeon()
+            || !PlayerbotAI::IsTank(bot) || !target->IsInCombat() || !target->IsAlive()
+            || target->getThreatManager().getThreat(bot) >= sPlayerbotAIConfig.waitForAttackThreatLeadBoss)
+            return false;
+
+        return bosshealing::IsBoss(static_cast<Creature*>(target)) || partypos::IsBossLike(target);
+    }
+
     // Shared bear pickup/rescue after an unavailable or immune taunt. Engage
     // white swings and reserve the first cast for Mangle. A miss consumes
     // its cooldown, so use subsequent free GCDs for physical threat.
@@ -19633,11 +19646,8 @@ namespace ai
     {
         Player* bot = s.bot;
         bool acted = false;
-        // The moving tank passes here before the stationary pickup tick.
-        // Keep the first melee GCD free while the boss closes the last yards.
-        if (kind == TankKind::Bear && s.target && s.target->GetEntry() == morogrim::Boss
-            && s.target->GetVictim() == bot && morogrim::Engaged(bot)
-            && s.target->getThreatManager().getThreat(bot) < sPlayerbotAIConfig.waitForAttackThreatLeadBoss)
+        // Do not fall through to Roar or Swipe when Mangle is out of reach.
+        if (kind == TankKind::Bear && BearBossPickupPending(bot, s.target))
             return BearPickupMelee(ai, m, s, s.target) && ai->SkillIssuedThisTick();
         if (lowThreat && bot->CanReachWithMeleeAttack(lowThreat))
             TankFocusTarget(ai, m, s, lowThreat);
@@ -28409,16 +28419,12 @@ namespace ai
         // Picking up the landed boss uses instant threat without changing the
         // mechanic's route, including a main tank still finishing its return.
         if (TickNightbaneTankPickup(ai,m,bot)) return true;
-        // Faerie Fire can secure the initial target with very little threat.
-        // Give the first melee GCD to Mangle before spending rage on upkeep.
-        if (bot->getClass()==CLASS_DRUID && TankIsBearForm(bot) && morogrim::Engaged(bot))
-            if (Unit* boss=bot->GetVictim(); boss && boss->GetEntry()==morogrim::Boss
-                && boss->GetVictim()==bot && boss->getThreatManager().getThreat(bot)<sPlayerbotAIConfig.waitForAttackThreatLeadBoss)
-            {
-                Snapshot opening;
-                BuildSnapshot(ai,m,opening,boss);
-                if (BearPickupMelee(ai,m,opening,boss) && ai->SkillIssuedThisTick()) return true;
-            }
+        if (Unit* boss = bot->GetVictim(); BearBossPickupPending(bot, boss))
+        {
+            Snapshot opening;
+            BuildSnapshot(ai, m, opening, boss);
+            if (BearPickupMelee(ai, m, opening, boss) && ai->SkillIssuedThisTick()) return true;
+        }
         if (mechanic.consumesTick)
         {
             m->holdThisTick = true;
