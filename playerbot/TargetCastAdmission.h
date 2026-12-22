@@ -320,9 +320,11 @@ namespace ai { namespace targetadmission {
     {
         Player* bot = Controller(caster);
         if (!bot || !spell || !target) return true;
-        if (!leotheras::AllowsTarget(bot, caster, target)) return false;
+        bool const preload=caster==bot && bot->getClass()==CLASS_WARLOCK && leotheras::IsBoss(target)
+            && leotheras::PreloadDot(bot,target,sSpellMgr.GetFirstSpellInChain(spell->Id));
+        if (!preload && !leotheras::AllowsTarget(bot, caster, target)) return false;
         if (!hydross::AllowsSpell(bot, caster, target, spell, mask)) return false;
-        if (leotheras::IsBoss(target) && !PlayerbotAI::IsTank(bot)
+        if (!preload && leotheras::IsBoss(target) && !PlayerbotAI::IsTank(bot)
             && SpellHasPeriodicDamage(spell) && leotheras::ReserveDirectDamage(target,
                 uint32(std::max<int32>(0,GetSpellDuration(spell)))+GetSpellCastTime(spell,nullptr))) return false;
         if (caster == bot && !nightbane::AllowsSpell(bot, spell)) return false;

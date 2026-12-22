@@ -19,6 +19,8 @@ namespace ai::leotheras
     bool ReturnPoint(Player* bot, encounterposition::FixedBossPoint& point);
     bool Tick(PlayerbotAI* ai);
     bool Whirling(Unit* enemy);
+    bool HoldThreatRelief(Player* bot);
+    bool PreloadDot(Player* bot, Unit* boss, unsigned firstRank);
     bool RecallPet(Player* bot);
     bool BleedingPlayer(Unit* patient);
     bool Whispered(Player* bot);

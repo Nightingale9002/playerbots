@@ -537,15 +537,11 @@ namespace ai::leotheras
         bool demon=false, armed=false, used=false;
     };
 
-    bool TryRedirect(PlayerbotAI* ai, bool& handled)
+    static encounterstate::Store<Redirect>::Access FormClock(Player* member, Unit* boss)
     {
-        Player* hunter=ai->GetBot();
-        Creature* boss=Active(hunter);
-        handled=boss!=nullptr;
-        if (!boss) return false;
         uint32 const now=boss->GetMap()->GetCurrentMSTime();
-        encounterstate::Key const key{reinterpret_cast<std::uintptr_t>(hunter->GetMap()),
-            hunter->GetInstanceId(),uint32(hunter->GetGroup()->GetId())};
+        encounterstate::Key const key{reinterpret_cast<std::uintptr_t>(member->GetMap()),
+            member->GetInstanceId(),uint32(member->GetGroup()->GetId())};
         auto state=encounterstate::SharedStore<Redirect>().Get(key,WorldTimer::getMSTime());
         bool const demon=boss->HasAura(Demon);
         if (!demon && (!state->humanStart || state->demon))
@@ -555,6 +551,48 @@ namespace ai::leotheras
             state->stopped=0;
         }
         state->demon=demon;
+        return state;
+    }
+
+    static bool Preloading(Player* bot, Unit* boss)
+    {
+        if (!bot || bot->getClass()!=CLASS_WARLOCK || !bot->GetGroup() || !Humanoid(boss)
+            || boss->GetHealthPercent()<=15.f || Whispered(bot)) return false;
+        auto state=FormClock(bot,boss);
+        uint32 const elapsed=boss->GetMap()->GetCurrentMSTime()-state->humanStart;
+        return elapsed>=46000u && elapsed<60000u && Warlock(bot)==bot;
+    }
+
+    bool PreloadDot(Player* bot, Unit* boss, unsigned firstRank)
+    {
+        return (firstRank==980 || firstRank==172 || firstRank==348) && Preloading(bot,boss);
+    }
+
+    static bool Preload(PlayerbotAI* ai, Creature* boss)
+    {
+        Player* bot=ai->GetBot();
+        if (bot->HasGCD(nullptr) || ai->SkillIssuedThisTick()
+            || bot->IsNonMeleeSpellCasted(false,false,true)) return false;
+        for (char const* name : {"curse of agony","corruption","immolate"})
+        {
+            uint32 const id=ai->GetAiObjectContext()->GetValue<uint32>("spell id",name)->Get();
+            if (!id || boss->GetSpellAuraHolder(id,bot->GetObjectGuid()) || !bot->IsSpellReady(id)) continue;
+            if (!bot->HasInArc(boss)) botmove::Face(bot,boss);
+            if (ai->CanCastSpell(id,boss,0) && ai->CastSpell(id,boss)) return true;
+        }
+        return false;
+    }
+
+    bool TryRedirect(PlayerbotAI* ai, bool& handled)
+    {
+        Player* hunter=ai->GetBot();
+        Creature* boss=Active(hunter);
+        if (boss && boss->HasAura(37546)) boss=nullptr;
+        handled=boss!=nullptr;
+        if (!boss) return false;
+        uint32 const now=boss->GetMap()->GetCurrentMSTime();
+        auto state=FormClock(hunter,boss);
+        bool const demon=state->demon;
         auto* spin=boss->GetSpellAuraHolder(Spin);
         bool toDemon=demon;
         if (spin)
@@ -654,6 +692,13 @@ namespace ai::leotheras
     bool Whirling(Unit* enemy)
     {
         return enemy && enemy->GetEntry()==Leo && enemy->GetMapId()==MapId && enemy->HasAura(Spin);
+    }
+
+    bool HoldThreatRelief(Player* bot)
+    {
+        // Fixates ignore threat. A Fade cast here can restore its pre-reset
+        // reduction just as the tank starts building a new lead.
+        return Whirling(Active(bot));
     }
 
     bool Whispered(Player* bot)
@@ -785,6 +830,9 @@ namespace ai::leotheras
                 return true;
             }
         }
+        if (demon==boss && tank==bot) FormClock(bot,boss);
+        bool const preload=!demon && !dodge && Preloading(bot,boss);
+        if (preload && Preload(ai,boss)) return true;
         if (DemonEnding(boss) && !PlayerbotAI::IsTank(bot) && !PlayerbotAI::IsHeal(bot))
         {
             dpsfsm::SuspendOffense(bot);
@@ -802,8 +850,8 @@ namespace ai::leotheras
         bool const returning=spin && !dodge && spin->GetAuraDuration()<=6000;
         bool const intercept=returning && PlayerbotAI::IsTank(bot);
         bool const hunter=bot->getClass()==CLASS_HUNTER;
-        bool const close=returning || (outer && hunter && boss->GetVictim()!=bot);
-        float const limit=intercept ? 25.f : close ? 35.f : 40.f;
+        bool const close=preload || returning || (outer && hunter && boss->GetVictim()!=bot);
+        float const limit=intercept ? 25.f : preload ? 30.f : close ? 35.f : 40.f;
         if ((close || recover || (demon==boss && !healer && !DemonEnding(boss)))
             && !bot->IsWithinDistInMap(boss,limit) && !bot->IsNonMeleeSpellCasted(false,false,true))
         {
@@ -819,6 +867,9 @@ namespace ai::leotheras
         }
         if (tank==bot)
         {
+            // The assigned caster temporarily tanks instead of dealing raid DPS.
+            for (uint32 id : {1038u,25895u})
+                if (bot->HasAura(id)) bot->RemoveAurasDueToSpell(id);
             bool const ready=Prepare(ai,demon,false);
             bool const cast=ready && ai->CastSpell("searing pain",demon);
             if (std::getenv("PB_TACTIC_TRACE"))

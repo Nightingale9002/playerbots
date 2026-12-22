@@ -23272,6 +23272,7 @@ namespace ai
             bool const action = skill == EmergencySkill::Vanish || skill == EmergencySkill::FeignDeath;
             bool const relief = skill == EmergencySkill::Fade || skill == EmergencySkill::Soulshatter
                 || skill == EmergencySkill::FeignDeath || skill == EmergencySkill::Invisibility;
+            if ((relief || skill == EmergencySkill::Vanish) && leotheras::HoldThreatRelief(bot)) continue;
             if (relief && bot->IsNonMeleeSpellCasted(false, false, true)
                 && !(in.lowHealth && in.underAttack)) continue;
             if (plannedTarget) ai::combatcooldowns::SelectReliefTarget(ai, plannedTarget);

@@ -5,6 +5,7 @@
 #include "playerbot/BossBurstControl.h"
 #include "playerbot/BossHealingThreat.h"
 #include "playerbot/encounters/hydross/hydross.h"
+#include "playerbot/encounters/leotheras/leotheras.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "playerbot/strategy/values/ThreatValues.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
@@ -311,6 +312,8 @@ bool AllowCast(Player* bot, SpellEntry const* spell, bool item, Unit* target)
     std::string const name=Name(spell);
     policy::Skill const skill=policy::Classify(name);
     if (skill.kind==policy::Kind::Ordinary && !(item && bossburst::OffensiveSpell(spell,true))) return true;
+    if ((skill.kind==policy::Kind::MinorRelief || skill.kind==policy::Kind::MajorRelief)
+        && leotheras::HoldThreatRelief(bot)) return false;
     if (skill.kind==policy::Kind::Resource || skill.kind==policy::Kind::MinorRelief) return true;
     Unit* enemy=Enemy(ai,target);
     if (enemy && enemy->GetTypeId()==TYPEID_PLAYER) return true;
