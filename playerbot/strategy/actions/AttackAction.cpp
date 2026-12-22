@@ -475,7 +475,8 @@ bool AttackAction::RedirectingThreatToTank(Player* bot)
         return false;
     Player* tank = dynamic_cast<Player*>(bot->getHostileRefManager().GetThreatRedirectionTarget());
     return tank && tank->IsAlive() && tank->GetGroup() == bot->GetGroup()
-        && tank->IsInMap(bot) && PlayerbotAI::IsTank(tank);
+        && tank->IsInMap(bot) && (PlayerbotAI::IsTank(tank)
+            || (tank->getClass()==CLASS_WARLOCK && leotheras::HealingAnchor(bot)==tank));
 }
 
 float AttackAction::DamageThreat(Player* bot, Unit* target, SpellEntry const* spell, float damage, bool critical)

@@ -2495,23 +2495,6 @@ namespace
             || IsSpellHaveEffect(e, SPELL_EFFECT_POWER_DRAIN);
     }
 
-    // 这个法术会不会挂**周期性伤害**（痛/触/腐蚀/献祭/月火/烈焰震击…）。
-    bool SpellHasPeriodicDamage(SpellEntry const* e)
-    {
-        if (!e)
-            return false;
-        for (int i = 0; i < MAX_EFFECT_INDEX; ++i)
-        {
-            if (e->Effect[i] != SPELL_EFFECT_APPLY_AURA)
-                continue;
-            uint32 const aura = e->EffectApplyAuraName[i];
-            if (aura == SPELL_AURA_PERIODIC_DAMAGE || aura == SPELL_AURA_PERIODIC_DAMAGE_PERCENT
-                || aura == SPELL_AURA_PERIODIC_LEECH)
-                return true;
-        }
-        return false;
-    }
-
     // 预测读条（毫秒）—— 只用来排"落地时刻"，不参与任何决策。
     //   ⚠️ `GetSpellCastTime(entry, nullptr)` 返回的是**基础**读条：核心只在有 `Spell` 对象的路径上
     //   才应用 `SPELLMOD_CASTING_TIME`（天赋减读条）与 `UNIT_MOD_CAST_SPEED`（急速）。不补这两层，
@@ -2547,7 +2530,7 @@ namespace
         if (!e)
             return;
         bool const direct = SpellHasDirectDamage(e);
-        bool const periodic = SpellHasPeriodicDamage(e);
+        bool const periodic = ai::targetadmission::SpellHasPeriodicDamage(e);
         if (!direct && !periodic)
             return;             // 纯 buff/姿态/诅咒：不排事件，免得抢走别人的伤害增量
         uint32 const castMs = uint32(PredictedCastMs(bot, spellId, e));
@@ -9521,7 +9504,7 @@ namespace ai
         if (target == bot && bot->getClass() == CLASS_PALADIN
             && sSpellMgr.GetFirstSpellInChain(spell->Id) == 26573)
         {
-            if (hydross::HoldConsecration(bot) || morogrim::HoldConsecration(bot)) return false;
+            if (hydross::HoldConsecration(bot) || morogrim::HoldConsecration(bot) || leotheras::HoldConsecration(bot)) return false;
             if (hydross::CollectorWave(bot) || morogrim::Collecting(bot)) return true;
         }
         if (maulgaropening::Reserved(bot,bot,spell,target)) return true;
@@ -10008,8 +9991,8 @@ namespace ai
                     members.erase(std::remove_if(members.begin(), members.end(), [&](Warlock const& w)
                         { return w.guid == curse.caster; }), members.end());
                 }
-        // Doom can land a full minute later, after Hydross has reset threat.
-        auto const plan = Assign(members, curses, hydross::HasFormation(target) ? Agony : Doom);
+        // Doom can land a full minute later, after a threat reset.
+        auto const plan = Assign(members, curses, (hydross::HasFormation(target) || leotheras::IsBoss(target)) ? Agony : Doom);
         int assigned = -1;
         for (Assignment const& duty : plan) if (duty.guid == self) assigned = duty.slot;
         if (curator && !doomUp && CuratorDoomWindow(ai, m, target))
@@ -11043,6 +11026,12 @@ namespace ai
         // 仇恨档位本 tick 只算一次：AoE / 爆发 / 平稳三处共用同一份判断
         //   （诊断日志在 EvalThreat 内部按 10 秒节流）。
         ThreatLevel const threat = EvalThreat(m, s);
+        // Critical fire hits can refresh Ignite even without a Fireball tail.
+        if (leotheras::ReserveDirectDamage(s.target,12000))
+        {
+            if (threat==ThreatLevel::Wait) return HoldWait(m,"threat-wait");
+            return FsmResult(!s.moving && CastFirst(ai,m,s,{"frostbolt","arcane blast"}));
+        }
 
         // 爆发点火：**唯一一处**写 fireBurstDone / burstUntil（窗口从这一刻撑开）。
         //   出射程时不点火：爆发牌打在 OUT_OF_RANGE 上等于白丢（口径的"先到位"同理）。
@@ -18549,6 +18538,8 @@ namespace ai
             && (PalBuffUp(ai, s.bot, m, judgeSeal)
                 || Ready(s.bot, SpellId(ai, s.bot, m, "judgement", false))))
             return judgeSeal;
+        if (leotheras::Humanoid(s.target) && SpellId(ai,s.bot,m,"seal of vengeance",false))
+            return "seal of vengeance";
         return "seal of righteousness";
     }
 
@@ -18671,7 +18662,7 @@ namespace ai
         (void)JanalaiAoeReady(s.bot);
         // The outer survival hook reaches this before the collector recovery
         // tick. Apply the same ground/add-tank gate at the shared spell entry.
-        if (nightbane::CollectorRecoveryBoss(s.bot) || hydross::HoldConsecration(s.bot) || morogrim::HoldConsecration(s.bot)
+        if (nightbane::CollectorRecoveryBoss(s.bot) || hydross::HoldConsecration(s.bot) || morogrim::HoldConsecration(s.bot) || leotheras::HoldConsecration(s.bot)
             || (s.bot->IsMounted() && akilzon::GauntletWantsMount(s.bot))) return false;
         if (s.casting) return false;
         bool const campOpening = akilzon::GauntletCampOpening(s.bot) || hydross::CollectorWave(s.bot);
@@ -18721,6 +18712,7 @@ namespace ai
         // Boss-targeted rotation follows it. Consecration needs a nearby hatchling.
         if (collectorBoss) return false;
 
+        if (leotheras::Humanoid(s.target)) damagePickup=false;
         char const* const seal = damagePickup ? "seal of righteousness" : PalProtSeal(ai, m, s);
         if (PalKeepBuff(ai, m, s, seal))
             return true;
@@ -26241,17 +26233,11 @@ namespace ai
             || gruul::OwnsMisdirection(bot) || maulgarmovement::Preparing(bot) || maulgaropening::Current(bot))
             return false;
 
-        if (!designated && bot->IsInCombat())
+        if (bot->IsInCombat())
         {
-            Player* receiver=nullptr;
-            if (Unit* released=leotheras::RedirectTarget(bot,receiver))
-            {
-                if (!receiver) return false;
-                if (bot->HasAura(34477)) return misdirection::Shoot(ai,receiver,released);
-                if (ai->SkillIssuedThisTick() || bot->IsNonMeleeSpellCasted(false,false,true)
-                    || !Ready(bot,34477)) return false;
-                return ai->CastSpell(34477,receiver,nullptr,false);
-            }
+            bool handled=false;
+            bool const cast=leotheras::TryRedirect(ai,handled);
+            if (handled) return cast;
         }
 
         // The pull latch supplies its own designated boss tank. Summoned or

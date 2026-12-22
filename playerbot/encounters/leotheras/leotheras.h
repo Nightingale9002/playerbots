@@ -9,8 +9,11 @@ namespace ai::encounterposition { struct FixedBossPoint; }
 namespace ai::leotheras
 {
     bool FireGearFor(Player* member);
+    bool IsBoss(Unit const* boss);
     bool Humanoid(Unit const* boss);
-    Unit* RedirectTarget(Player* hunter, Player*& receiver);
+    bool TryRedirect(PlayerbotAI* ai, bool& handled);
+    bool HoldConsecration(Player* bot);
+    bool ReserveDirectDamage(Unit* target, unsigned lifetimeMs);
     Player* Holder(Player* member, Unit* boss);
     Creature* TankPickupBoss(Player* bot);
     bool ReturnPoint(Player* bot, encounterposition::FixedBossPoint& point);

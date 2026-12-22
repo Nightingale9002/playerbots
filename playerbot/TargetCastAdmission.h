@@ -28,6 +28,22 @@
 #include "playerbot/ChainCrowdControl.h"
 
 namespace ai { namespace targetadmission {
+    inline bool SpellHasPeriodicDamage(SpellEntry const* e)
+    {
+        if (!e)
+            return false;
+        for (int i = 0; i < MAX_EFFECT_INDEX; ++i)
+        {
+            if (e->Effect[i] != SPELL_EFFECT_APPLY_AURA)
+                continue;
+            uint32 const aura = e->EffectApplyAuraName[i];
+            if (aura == SPELL_AURA_PERIODIC_DAMAGE || aura == SPELL_AURA_PERIODIC_DAMAGE_PERCENT
+                || aura == SPELL_AURA_PERIODIC_LEECH)
+                return true;
+        }
+        return false;
+    }
+
     inline bool AllowsMaulgarTarget(Player* bot, Unit* caster, Unit* target)
     {
         return !bot || !target || maulgartarget::Allows(target->GetMapId(), target->GetEntry(),
@@ -306,6 +322,9 @@ namespace ai { namespace targetadmission {
         if (!bot || !spell || !target) return true;
         if (!leotheras::AllowsTarget(bot, caster, target)) return false;
         if (!hydross::AllowsSpell(bot, caster, target, spell, mask)) return false;
+        if (leotheras::IsBoss(target) && !PlayerbotAI::IsTank(bot)
+            && SpellHasPeriodicDamage(spell) && leotheras::ReserveDirectDamage(target,
+                uint32(std::max<int32>(0,GetSpellDuration(spell)))+GetSpellCastTime(spell,nullptr))) return false;
         if (caster == bot && !nightbane::AllowsSpell(bot, spell)) return false;
         // Before opener shortcuts and for native secondary targets as well.
         if (!AllowsMaulgarTarget(bot, caster, target)) return false;

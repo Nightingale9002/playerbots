@@ -1,5 +1,6 @@
 #include "playerbot/encounters/leotheras/leotheras.h"
 #include "playerbot/BotMovement.h"
+#include "playerbot/HunterMisdirection.h"
 #include "playerbot/CombatMovementState.h"
 #include "playerbot/MovementPlanningTick.h"
 #include "playerbot/BotSpecialization.h"
@@ -499,10 +500,14 @@ namespace ai::leotheras
             && Warlock(member)==member;
     }
 
+    bool IsBoss(Unit const* boss)
+    {
+        return boss && boss->GetTypeId()==TYPEID_UNIT && boss->GetEntry()==Leo && boss->GetMapId()==MapId;
+    }
+
     bool Humanoid(Unit const* boss)
     {
-        return boss && boss->GetTypeId()==TYPEID_UNIT && boss->GetEntry()==Leo
-            && boss->GetMapId()==MapId && !boss->HasAura(37546) && !boss->HasAura(Demon);
+        return IsBoss(boss) && !boss->HasAura(37546) && !boss->HasAura(Demon);
     }
 
     Player* Holder(Player* member, Unit* boss)
@@ -514,40 +519,89 @@ namespace ai::leotheras
         return tank->GetGroup()==member->GetGroup() && PlayerbotAI::IsTank(tank) ? tank : nullptr;
     }
 
-    // A spin or transformation resets threat without starting a new pull.
-    // Return the boss even when no shot is due so the opening latch cannot
-    // spend the other hunters' cooldowns on the same pickup.
-    Unit* RedirectTarget(Player* hunter, Player*& receiver)
+    // Observe the actual aura edge. A transformation may end a spin early.
+    struct Redirect
     {
+        uint32 humanStart=0, spinStart=0, stopped=0;
+        bool demon=false, armed=false, used=false;
+    };
+
+    bool TryRedirect(PlayerbotAI* ai, bool& handled)
+    {
+        Player* hunter=ai->GetBot();
         Creature* boss=Active(hunter);
-        if (!boss) return nullptr;
-        receiver=nullptr;
-        if (!Humanoid(boss) || Whirling(boss) || Whispered(hunter) || boss->IsIgnoringMisdirection())
-            return boss;
+        handled=boss!=nullptr;
+        if (!boss) return false;
+        uint32 const now=boss->GetMap()->GetCurrentMSTime();
+        encounterstate::Key const key{reinterpret_cast<std::uintptr_t>(hunter->GetMap()),
+            hunter->GetInstanceId(),uint32(hunter->GetGroup()->GetId())};
+        auto state=encounterstate::SharedStore<Redirect>().Get(key,WorldTimer::getMSTime());
+        bool const demon=boss->HasAura(Demon);
+        if (!demon && (!state->humanStart || state->demon))
+        {
+            state->humanStart=now;
+            state->used=false;
+            state->stopped=0;
+        }
+        state->demon=demon;
+        auto* spin=boss->GetSpellAuraHolder(Spin);
+        bool toDemon=demon;
+        if (spin)
+        {
+            if (state->spinStart!=spin->GetAuraApplyMSTime())
+            {
+                state->spinStart=spin->GetAuraApplyMSTime();
+                state->armed=true;
+                state->used=false;
+                state->stopped=0;
+            }
+            int32 const left=spin->GetAuraDuration();
+            int32 const formLeft=60000-int32(now-state->humanStart);
+            toDemon=boss->GetHealthPercent()>15.f && formLeft<=left;
+            if ((toDemon ? formLeft : left)>StopBeforeResetMs) return false;
+        }
+        else if (state->armed)
+        {
+            state->armed=false;
+            state->stopped=now;
+        }
+        if (Whispered(hunter) || boss->IsIgnoringMisdirection()) return false;
         if (hunter->HasAura(34477))
         {
-            receiver=dynamic_cast<Player*>(hunter->getHostileRefManager().GetThreatRedirectionTarget());
-            return boss;
+            state->used=true;
+            if (spin) return false;
+            auto* receiver=dynamic_cast<Player*>(hunter->getHostileRefManager().GetThreatRedirectionTarget());
+            if (!receiver || (demon ? receiver!=Warlock(hunter) : !PlayerbotAI::IsTank(receiver))) return false;
+            return misdirection::Shoot(ai,receiver,boss);
         }
-        Player* holder=Holder(hunter,boss);
-        if (holder && boss->getThreatManager().getThreat(holder)>0.f) return boss;
-        if (!hunter->IsWithinDistInMap(boss,35.f) || hunter->IsWithinDistInMap(boss,5.f)
-            || !hunter->IsWithinLOSInMap(boss)) return boss;
-        // Select the pickup once for the raid. Hunter range can disqualify
-        // a shooter, but must never redirect threat to another tank.
-        Player* closest=holder;
-        for (GroupReference* ref=hunter->GetGroup()->GetFirstMember();ref;ref=ref->next())
-        {
-            Player* p=ref->getSource();
-            if (!p || !p->IsAlive() || !p->IsInMap(hunter) || p->HasCharmer() || Whispered(p)) continue;
-            if (p->getClass()==CLASS_HUNTER && p->HasAura(34477)) return boss;
-            if (holder || !PlayerbotAI::IsTank(p)) continue;
-            if (!closest || boss->GetDistance(p)<boss->GetDistance(closest)) closest=p;
-        }
-        if (closest && closest->IsAlive() && !closest->HasCharmer() && !Whispered(closest)
-            && hunter->IsWithinDistInMap(closest,30.f) && hunter->IsWithinLOSInMap(closest))
-            receiver=closest;
-        return boss;
+        // A short post-reset window lets a second hunter take over if
+        // nobody had line of sight during the wind-up. Never spend two CDs.
+        bool const opening=!spin && !state->spinStart && !demon && now-state->humanStart<6000u;
+        bool const window=opening || spin || (state->stopped && now-state->stopped<6000u);
+        if (!window || state->used || !hunter->HasSpell(34477) || !hunter->IsSpellReady(34477)
+            || hunter->HasGCD(nullptr) || ai->SkillIssuedThisTick()
+            || hunter->IsNonMeleeSpellCasted(false,false,true)) return false;
+        Player* receiver=toDemon ? Warlock(hunter) : Holder(hunter,boss);
+        if (!toDemon && !receiver)
+            for (GroupReference* ref=hunter->GetGroup()->GetFirstMember();ref;ref=ref->next())
+            {
+                Player* p=ref->getSource();
+                if (!p || !p->IsAlive() || !p->IsInMap(hunter) || p->HasCharmer()
+                    || !PlayerbotAI::IsTank(p) || Whispered(p)) continue;
+                if (!receiver || boss->GetDistance(p)<boss->GetDistance(receiver)) receiver=p;
+            }
+        if (!receiver || !receiver->IsAlive() || !hunter->IsWithinDistInMap(receiver,30.f)
+            || !hunter->IsWithinLOSInMap(receiver) || !hunter->IsWithinDistInMap(boss,35.f)
+            || hunter->IsWithinDistInMap(boss,5.f) || !hunter->IsWithinLOSInMap(boss)) return false;
+        if (!ai->CastSpell(34477,receiver,nullptr,false)) return false;
+        state->used=true;
+        return true;
+    }
+
+    bool HoldConsecration(Player* bot)
+    {
+        Creature* boss=Active(bot);
+        return boss && !boss->HasAura(37546);
     }
 
     Creature* TankPickupBoss(Player* bot)
@@ -605,7 +659,17 @@ namespace ai::leotheras
     static bool DemonEnding(Unit* boss, uint32 leadMs=StopBeforeResetMs)
     {
         auto* form=boss->GetSpellAuraHolder(Demon);
-        return form && boss->GetMap()->GetCurrentMSTime()-form->GetAuraApplyMSTime()>=60000u-leadMs;
+        return form && (leadMs>=60000u || boss->GetMap()->GetCurrentMSTime()-form->GetAuraApplyMSTime()>=60000u-leadMs);
+    }
+
+    bool ReserveDirectDamage(Unit* target, unsigned lifetimeMs)
+    {
+        if (!IsBoss(target)) return false;
+        // Human spins can be truncated. Do not start a long DoT without
+        // a guaranteed window. Budget for missiles before a form reset.
+        if (target->HasAura(Demon))
+            return DemonEnding(target,lifetimeMs+StopBeforeResetMs) || target->GetHealthPercent()<25.f;
+        return Humanoid(target);
     }
 
     bool RecallPet(Player* bot)
@@ -632,6 +696,7 @@ namespace ai::leotheras
         if (caster!=bot && RecallPet(bot)) return false;
         if (DemonEnding(target) && !PlayerbotAI::IsTank(bot)) return false;
         SpellAuraHolder* spin=target->GetSpellAuraHolder(Spin);
+        if (spin && bot->getClass()==CLASS_HUNTER && bot->HasAura(34477)) return false;
         return !spin || (spin->GetAuraDuration()>StopBeforeResetMs && caster==bot
             && bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsRanged(bot));
     }
@@ -671,7 +736,7 @@ namespace ai::leotheras
         Player* tank=demon ? Warlock(bot) : nullptr;
         bool const spinning=Whirling(boss);
         if (!PlayerbotAI::IsTank(bot) && TakeSector(ai,boss)) return true;
-        bool const outer=!spinning && !demon && Humanoid(boss) && !PlayerbotAI::IsTank(bot);
+        bool const outer=!spinning && tank!=bot && Humanoid(boss) && !PlayerbotAI::IsTank(bot);
         bool const hold=outer && !PlayerbotAI::IsHeal(bot) && !ai->IsRanged(bot);
         // Keep a loose perimeter. A player with aggro must let the tank
         // catch up instead of dragging the boss through the back line.
