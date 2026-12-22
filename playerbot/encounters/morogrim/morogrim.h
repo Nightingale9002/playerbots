@@ -15,6 +15,7 @@ namespace ai::morogrim
     bool ManagesSummon(Player* bot, Creature* enemy);
     Player* Owner(Player* bot, Unit* target);
     Creature* RecoveryBoss(Player* bot);
+    Creature* LooseTarget(Player* bot);
     bool Collecting(Player* bot);
     bool HoldConsecration(Player* bot);
     bool HealDuty(Player* bot, Player*& tank, bool& pressure, bool& dedicated);

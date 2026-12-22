@@ -18860,8 +18860,9 @@ namespace ai
     static bool TankChargeInRange(PlayerbotAI* ai, Unit* target, char const* spell)
     {
         Player* bot = ai->GetBot();
-        // Both pickup and rescue must keep the assigned tank at the trap.
-        if (target && target->GetEntry()==morogrim::Lurker && morogrim::Owner(bot,target))
+        // Keep the opening posts until a real leak releases the collectors.
+        if (target && target->GetEntry()==morogrim::Lurker && morogrim::Owner(bot,target)
+            && morogrim::LooseTarget(bot)!=target)
             return false;
         if (bot->getClass() == CLASS_DRUID)
         {
@@ -19956,7 +19957,8 @@ namespace ai
         Creature* lurkerBoss = nullptr;
         if (morogrim::TankTargets(bot, adds))
         {
-            if (!adds.empty() && std::find(adds.begin(),adds.end(),s.target)==adds.end())
+            if (!adds.empty() && (std::find(adds.begin(),adds.end(),s.target)==adds.end()
+                || (s.target!=adds.front() && adds.front()==morogrim::LooseTarget(bot))))
                 TankFocusTarget(ai,m,s,adds.front());
         }
         else if (lurker::SubmergedPost(bot, post, lurkerBoss))

@@ -57,7 +57,8 @@ namespace ai::morogrim
     // updates the wave; callers only retain GUIDs across world updates.
     struct State
     {
-        ObjectGuid boss;
+        ObjectGuid boss, loose;
+        Point center=Pack;
         std::map<unsigned, unsigned> healers;
         std::vector<unsigned> openingHealers, directOrder;
         unsigned dedicated[2]{};
@@ -144,7 +145,8 @@ namespace ai::morogrim
             // A grave victim is still away from the pack after the stun
             // expires. Hand the lane back when the tank reaches the ramp.
             return tank && tank->IsAlive() && !Tomb(tank) && !tank->IsFalling()
-                && tank->GetDistance2d(Pack.x,Pack.y,DIST_CALC_NONE)<=22.f*22.f;
+                && (tank->GetDistance2d(Pack.x,Pack.y,DIST_CALC_NONE)<=22.f*22.f ||
+                    tank->GetDistance2d(s.center.x,s.center.y,DIST_CALC_NONE)<=22.f*22.f);
         }
 
         // Share one choice across healers. Ignore short cast/GCD locks: counting
@@ -196,6 +198,7 @@ namespace ai::morogrim
                     if (!s.lastSpawn || WorldTimer::getMSTimeDiff(s.lastSpawn,now)>10000)
                     {
                         s.incoming.clear();
+                        s.center=Pack;
                         for (unsigned lane=0;lane<2;++lane)
                             s.returning[lane]=s.trap[lane]=s.shouted[lane]=false;
                     }
@@ -209,21 +212,40 @@ namespace ai::morogrim
                 if (!add || !add->IsAlive()) {s.incoming.erase(it->first); it=s.side.erase(it);}
                 else ++it;
             }
+            // Both collectors carry their existing mobs to the same loose add.
+            // A fresh approach is not a leak until it reaches the raid or its victim.
+            Creature* loose=nullptr;
+            unsigned best=0;
+            unsigned seen[2]{}, held[2]{};
+            for (auto const& pair:s.side)
+            {
+                Creature* add=boss->GetMap()->GetCreature(pair.first);
+                if (!add || !add->IsAlive()) continue;
+                Unit* victim=add->GetVictim();
+                bool const tanked=victim && victim->IsPlayer() &&
+                    (victim->GetGUIDLow()==s.tank[0] || victim->GetGUIDLow()==s.tank[1]);
+                if (s.incoming.count(pair.first))
+                {
+                    ++seen[pair.second];
+                    if (tanked && add->IsWithinDistInMap(victim,12.f)) ++held[pair.second];
+                }
+                if (tanked || !victim || !victim->IsAlive() || !victim->IsPlayer() ||
+                    victim->GetGUIDLow()==s.main) continue;
+                float const distance=add->GetDistance2d(Pack.x,Pack.y,DIST_CALC_NONE);
+                bool const melee=add->CanReachWithMeleeAttack(victim);
+                if (!melee && distance>PackRadiusSq && (!s.returning[pair.second] || distance>22.f*22.f)) continue;
+                unsigned const score=(melee ? 4u : 0u) + (PlayerbotAI::IsHeal(static_cast<Player*>(victim)) ? 2u : 0u)
+                    + (pair.first==s.loose ? 1u : 0u);
+                if (!loose || score>best) { loose=add; best=score; }
+            }
+            s.loose=loose ? loose->GetObjectGuid() : ObjectGuid();
+            if (loose) s.center={loose->GetPositionX(),loose->GetPositionY(),loose->GetPositionZ()};
+            else if (s.side.empty()) s.center=Pack;
             for (unsigned i=0;i<2;++i)
             {
-                unsigned seen=0, held=0;
-                for (auto const& pair : s.incoming)
-                {
-                    if (pair.second != i) continue;
-                    ++seen;
-                    Creature* add = boss->GetMap()->GetCreature(pair.first);
-                    Unit* victim = add->GetVictim();
-                    if (victim && victim->IsPlayer() && add->IsWithinDistInMap(victim,12.f) &&
-                        (victim->GetGUIDLow()==s.tank[0] || victim->GetGUIDLow()==s.tank[1]))
-                        ++held;
-                }
-                if (!seen) s.returning[i]=s.trap[i]=s.shouted[i]=false;
-                else if (2*held>=seen) s.returning[i]=true;
+                if (!seen[i]) s.trap[i]=s.shouted[i]=false;
+                if (loose || (seen[i] && held[i]==seen[i])) s.returning[i]=true;
+                else if (!seen[i]) s.returning[i]=false;
             }
         }
     }
@@ -265,11 +287,24 @@ namespace ai::morogrim
         auto it=s->side.find(target->GetObjectGuid());
         if (it==s->side.end()) return nullptr;
         unsigned lane=it->second;
-        // Once both groups reach the rear, let the paladin take over the pack.
-        if (!s->tank[lane] || (s->paladin[0] && !s->paladin[1] && target->GetDistance2d(Pack.x,Pack.y,DIST_CALC_NONE)<=PackRadiusSq))
+        // A loose add keeps its rescuer until it is back on a tank.
+        Unit* victim=target->GetVictim();
+        bool const held=victim && victim->IsPlayer() &&
+            (victim->GetGUIDLow()==s->tank[0] || victim->GetGUIDLow()==s->tank[1]);
+        if (!s->tank[lane] || (held && s->paladin[0] && !s->paladin[1] &&
+            target->GetDistance2d(s->center.x,s->center.y,DIST_CALC_NONE)<=PackRadiusSq))
             lane=0;
         if (!Available(bot,*s,lane) && Available(bot,*s,1-lane)) lane=1-lane;
         return bot->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,s->tank[lane]));
+    }
+
+    Creature* LooseTarget(Player* bot)
+    {
+        if (bot->GetMapId()!=Map) return nullptr;
+        auto s=encountergroup::TideState(bot);
+        if (!s || s->Lane(bot)<0 || s->loose.IsEmpty() || !Active(bot,*s)) return nullptr;
+        Creature* add=bot->GetMap()->GetCreature(s->loose);
+        return add && add->IsAlive() ? add : nullptr;
     }
 
     bool TankTargets(Player* bot, std::vector<Unit*>& targets)
@@ -282,7 +317,11 @@ namespace ai::morogrim
         else
             for (auto const& pair:s->side)
                 if (Creature* add=bot->GetMap()->GetCreature(pair.first); add && add->IsAlive() &&
-                    add->IsWithinDistInMap(bot,12.f) && Owner(bot,add)==bot) targets.push_back(add);
+                    (pair.first==s->loose || add->IsWithinDistInMap(bot,12.f)) && Owner(bot,add)==bot)
+                {
+                    if (pair.first==s->loose) targets.insert(targets.begin(),add);
+                    else targets.push_back(add);
+                }
         return true;
     }
 
@@ -314,7 +353,12 @@ namespace ai::morogrim
         int const lane=s->Lane(bot);
         bool const intercept=lane==0 && s->paladin[0] && !s->returning[0] && Available(bot,*s,1)
             && std::any_of(s->incoming.begin(),s->incoming.end(),[](auto const& pair){return pair.second==0;});
-        if (intercept ? !At(bot,Posts[lane]) : (!At(bot,Posts[lane]) && !At(bot,Pack))) return true;
+        if (!s->loose.IsEmpty())
+        {
+            Creature* add=bot->GetMap()->GetCreature(s->loose);
+            return !add || !bot->IsWithinDistInMap(add,8.f);
+        }
+        if (intercept ? !At(bot,Posts[lane]) : (!At(bot,Posts[lane]) && !At(bot,s->center))) return true;
         for (auto const& pair:s->side)
             if (Creature* add=bot->GetMap()->GetCreature(pair.first); add && add->IsAlive() &&
                 bot->IsWithinDistInMap(add,30.f)) return false;
@@ -333,7 +377,7 @@ namespace ai::morogrim
         for (auto const& pair:s->side)
         {
             Creature* add=bot->GetMap()->GetCreature(pair.first);
-            if (!add || !add->IsAlive() || add->GetDistance2d(Pack.x,Pack.y,DIST_CALC_NONE)>PackRadiusSq) continue;
+            if (!add || !add->IsAlive() || add->GetDistance2d(s->center.x,s->center.y,DIST_CALC_NONE)>PackRadiusSq) continue;
             Unit* tank=add->GetVictim();
             if (tank && tank->IsPlayer() && (tank->GetGUIDLow()==s->tank[0] || tank->GetGUIDLow()==s->tank[1])
                 && !AttackAction::WaitingForTankThreat(bot->GetPlayerbotAI(),bot,add)) ++ready;
@@ -402,12 +446,28 @@ namespace ai::morogrim
                     }
                     return botmove::MoveTo(bot,orb,2.f);
                 }
+            // Keep normal rescue skills available while the encounter owns the chase.
+            if (Creature* loose=LooseTarget(bot))
+            {
+                auto& motion=*bot->GetMotionMaster();
+                MotionMaster::MovementScope scope(motion,MovementOwner::BossMechanic);
+                if (!bot->CanReachWithMeleeAttack(loose))
+                {
+                    if (ai->CanMove() && !ai->IsJumping() &&
+                        !(motion.GetCurrentMovementGeneratorType()==CHASE_MOTION_TYPE &&
+                          motion.GetCurrent() && motion.GetCurrent()->GetCurrentTarget()==loose) &&
+                        partypos::SafeFromHazards(bot,loose->GetPositionX(),loose->GetPositionY()))
+                        motion.MoveChase(loose);
+                    return dpsfsm::TickTankMovingInstants(ai,true);
+                }
+                botmove::Hold(bot,MovementOwner::BossMechanic);
+            }
             // With just one available tank intercept both lanes at the raid.
             bool const cover=!s->side.empty() && !Available(bot,*s,1-lane);
             bool incoming=cover;
             for (auto const& pair:s->incoming)
                 if (pair.second==unsigned(lane)) {incoming=true;break;}
-            if (cover || (incoming && !s->returning[lane]))
+            if (s->loose.IsEmpty() && !s->returning[lane] && (cover || incoming))
             {
                 Point const& post=cover ? Pack : Posts[lane];
                 if (Move(ai,post)) return true;
@@ -452,7 +512,7 @@ namespace ai::morogrim
                 }
                 return !s->paladin[lane];
             }
-            else if (Move(ai,s->side.empty() ? Rear : Pack)) return true;
+            else if (s->loose.IsEmpty() && Move(ai,s->side.empty() ? Rear : s->center)) return true;
             if (s->paladin[lane] && !s->side.empty() && !bot->HasGCD(nullptr))
             {
                 // The GCD ends well before the ground effect's own cooldown.
