@@ -2,6 +2,8 @@
 
 盲眼者火抗术士：[20261222_leotheras_fire_gear.sql](20261222_leotheras_fire_gear.sql)。角色库须有固定装备和宝石表。先补 128 档术士第 3 页原始快照，再仅对完整匹配旧装备和旧宝石的方案更新护腕、双饰品、披风及 8 颗耐力宝石。最终为 19 槽、4 条宝石计划。保留手调值，无需手动目录的表。
 
+盲眼者旋风斩：[20261223_leotheras_recovery.sql](20261223_leotheras_recovery.sql)。角色库先应用 20261125_debuff_recovery_rules.sql。仅补缺失的圣盾、冰箱、保护祝福规则。
+
 盲眼者莱欧瑟拉斯：[20261222_leotheras_spacing.sql](20261222_leotheras_spacing.sql)。角色库须有遭遇战术、开场冷却与点名优先治疗表。仅撤销 21215 原版 22/5 格点预设，保留自定义配置。补缺失的旋风斩流血和心魔低语优先治疗行。
 
 鱼斯拉伏击者：[20261221_lurker_ambusher_threat.sql](20261221_lurker_ambusher_threat.sql)。角色库需有 ignore_mode 列，仅新增缺失的 21865 行，忽略仇恨。已有标记及守护者不变。

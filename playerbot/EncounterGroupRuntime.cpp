@@ -467,6 +467,7 @@ namespace ai::encountergroup
             return;
         }
         hydross::OnReadyCheck(requester);
+        leotheras::OnReadyCheck(requester);
         if(requester->GetMapId()==lurker::MapId)
         {
             if(lurker::AtPool(requester))
@@ -818,11 +819,24 @@ namespace ai::encountergroup
         return lurker::Move(bot,post,boss);
     }
 
+    bool HasPrepullPost(Player* member)
+    {
+        if (!Eligible(member) || member->IsInCombat() || !member->GetGroup()
+            || !member->GetGroup()->IsRaidGroup()) return false;
+        if (leotheras::HasPrepullPost(member)) return true;
+        if (member->GetMapId()!=lurker::MapId) return false;
+        std::lock_guard<std::mutex> lock(mutex);
+        auto raid=readyStates.find(Scope(member));
+        return raid!=readyStates.end() && !raid->second.stale && !raid->second.started
+            && raid->second.posts.count(member->GetGUIDLow());
+    }
+
     bool AtAssignedPost(Player* member, Player* requester)
     {
         if(!Eligible(member) || member->GetMapId()!=lurker::MapId || !Eligible(requester)
-            || member->GetGroup()!=requester->GetGroup() || !member->IsInMap(requester)
-            || !lurker::AtPool(requester))return false;
+            || member->GetGroup()!=requester->GetGroup() || !member->IsInMap(requester))return false;
+        if(leotheras::HasPrepullPost(member))return leotheras::ReadyForCheck(member);
+        if(!lurker::AtPool(requester))return false;
         std::lock_guard<std::mutex> lock(mutex);
         auto raid=readyStates.find(Scope(member));
         if(raid==readyStates.end() || raid->second.stale || raid->second.started)return false;
@@ -834,6 +848,8 @@ namespace ai::encountergroup
     {
         if(!Eligible(member))return true;
         if(member->GetMapId()==magtheridon::MapId)return magtheridon::ReadyForCheck(member);
+        // The ready retry already owns a 500 ms cadence on the map thread.
+        if(!leotheras::ReadyForCheck(member,true))return false;
         if(!playerbot::ResistanceGearReady(member))
         {
             if(!playerbot::IsFixedGearUpdateTemporarilyBlocked(member))

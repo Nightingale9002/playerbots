@@ -529,12 +529,12 @@ namespace ai { namespace partysupply
 
     // Read-only selection is shared with reaction admission so an unavailable
     // consumable does not occupy the emergency action slot.
-    inline EmergencyConsumable SelectEmergencyConsumable(PlayerbotAI* ai, bool allowCastInterrupt = false)
+    inline EmergencyConsumable SelectEmergencyConsumable(PlayerbotAI* ai, bool allowCastInterrupt = false, bool earlyStoneOnly = false)
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
         if (!bot || bot->isRealPlayer() || !bot->IsAlive() || !bot->IsInCombat() || bot->IsStunned()
             || (!allowCastInterrupt && bot->IsNonMeleeSpellCasted(false, false, true)) || healingpause::Active(ai)
-            || bot->GetHealthPercent() > 50.0f) return {};
+            || (!earlyStoneOnly && bot->GetHealthPercent() > 50.0f)) return {};
         EmergencyConsumable stone, potion, seed;
         auto consider = [&](ItemPrototype const* proto, Item* item)
         {
@@ -557,6 +557,7 @@ namespace ai { namespace partysupply
             }
         };
         VisitInventory(bot, [&](Item* item) { if (item) consider(item->GetProto(), item); });
+        if (earlyStoneOnly) return stone;
         // The existing item-cheat path retains native item/category cooldowns
         // without requiring or consuming a seed in the inventory.
         if (ai->HasCheat(BotCheatMask::item))
@@ -583,10 +584,10 @@ namespace ai { namespace partysupply
         }
     };
 
-    inline bool TryEmergencyConsumable(PlayerbotAI* ai)
+    inline bool TryEmergencyConsumable(PlayerbotAI* ai, bool earlyStoneOnly = false)
     {
         // Native item admission now precedes cast replacement, including in reactions.
-        EmergencyConsumable const selected = SelectEmergencyConsumable(ai, true);
+        EmergencyConsumable const selected = SelectEmergencyConsumable(ai, !earlyStoneOnly, earlyStoneOnly);
         if (!selected.proto) return false;
         Player* bot = ai->GetBot();
         static std::mutex mutex;

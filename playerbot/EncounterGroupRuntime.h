@@ -27,6 +27,7 @@ namespace ai::encountergroup
     bool MoveLurker(Player* bot);
     bool BeginLurkerFishing(Player* bot, Player* requester);
     bool LurkerPost(Player* bot, lurker::Post& post, Creature*& boss);
+    bool HasPrepullPost(Player* member);
     bool AtAssignedPost(Player* member, Player* requester);
     bool Active(Player* bot);
     Unit* Focus(Player* bot);

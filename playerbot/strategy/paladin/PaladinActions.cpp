@@ -3,6 +3,7 @@
 #include "PaladinActions.h"
 #include "PaladinAuraPolicy.h"
 #include "playerbot/EncounterGroupRuntime.h"
+#include "playerbot/encounters/leotheras/leotheras.h"
 #include <array>
 
 using namespace ai;
@@ -47,7 +48,11 @@ namespace
         if (ai->IsTank(member) || encountergroup::PlannedTank(ai->GetBot(),member))
             return { Sanctuary, Kings, physical ? Might : Wisdom };
         if (ai->IsHeal(member))
+        {
+            // Bleed triage overlaps the human threat wipe.
+            if (leotheras::InEncounterArea(member)) return { Salvation, Wisdom, Kings };
             return { Wisdom, Kings, BlessingCount };
+        }
         return { Salvation, Kings, physical ? Might : Wisdom };
     }
 

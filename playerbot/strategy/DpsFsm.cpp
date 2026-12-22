@@ -3102,6 +3102,9 @@ namespace
         if (id == 33206 && !ai::nalorakk::AllowsPainSuppression(bot, target)) return SPELL_FAILED_BAD_TARGETS;
         SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
         if (!TankMovingSpellAllowed(bot, spell)) return traceResult(SPELL_FAILED_MOVING, "moving");
+        // This path starts the native cast directly, outside PlayerbotAI::CastSpellBody.
+        if (spell && !bot->isRealPlayer() && leotheras::ReserveMana(bot,target,spell))
+            return traceResult(SPELL_FAILED_NO_POWER, "leotheras-inner-mana");
         // [2026-12-11 效率修] **以自己为目标的伤害型 AoE**（奉献 26573、挫志怒吼、神圣愤怒…）：
         //   单位目标准入 `targetadmission::Allows()` 与 `spelladmission::CanAffect(bot, spell, bot)`
         //   都是给"敌方目标"设计的，对自身施法恒失败 —— 云端实测：奉献 34 次结果全是 36（IMMUNE）、
@@ -5765,6 +5768,7 @@ namespace ai
             ObjectGuid const guid = Mem(bot->GetGUIDLow())->encounterFocus;
             if (!guid) return nullptr;
             Unit* target = bot->GetPlayerbotAI()->GetUnit(guid);
+            if (target && target->IsPlayer()) return leotheras::Madness(bot,target) ? target : nullptr;
             bool active = false;
             if (auto* instance = janalai::ActiveInstance(bot))
             {
@@ -8136,8 +8140,12 @@ namespace ai
         return false;
     }
 
-    bool HunterRecovering(BotMem* m, float manaPct)
+    bool HunterRecovering(BotMem* m, Player* bot, float manaPct)
     {
+        // The personal demon budget is unavailable to the boss rotation.
+        // Switch to Viper before reaching it, keeping normal hysteresis.
+        if (uint32 const reserve=leotheras::InnerManaReserve(bot))
+            manaPct-=100.f*float(reserve)/std::max(1.f,float(bot->GetMaxPower(POWER_MANA)));
         return manaPct < float(m->state == State::Recover
             ? TP(m, "recover_exit", 30.0) : TP(m, "recover_enter", 10.0));
     }
@@ -8148,7 +8156,7 @@ namespace ai
             return State::Idle;
 
         // 资源：蓝 < recover_enter 进 Recover，回到 recover_exit 才出（滞回，避免抖动）
-        if (HunterRecovering(m, s.power))
+        if (HunterRecovering(m, s.bot, s.power))
             return State::Recover;
 
         if (AoeCount30(s, m) >= AoEPack(m))
@@ -21631,7 +21639,7 @@ namespace ai
                 {
                     prepLog("pet", "aura");
                 }
-                bool const viper = inCombat && HunterRecovering(m, bot->GetPowerPercent(POWER_MANA))
+                bool const viper = inCombat && HunterRecovering(m, bot, bot->GetPowerPercent(POWER_MANA))
                     && learned("aspect of the viper");
                 bool const natureResistance = !viper && HunterProvidesHydrossNatureResistance(bot);
                 bool const requiredAspect = viper || natureResistance;
@@ -21851,7 +21859,7 @@ namespace ai
             case Spec::Marksmanship:
             case Spec::Survival:
             {
-                if (HunterRecovering(m, bot->GetPowerPercent(POWER_MANA))) return false;
+                if (HunterRecovering(m, bot, bot->GetPowerPercent(POWER_MANA))) return false;
                 int const period = std::max(1500, int(bot->GetAttackTime(RANGED_ATTACK)
                     * HunterRangedSpeedMod(bot) / (available("rapid fire") ? 1.4f : 1.0f)));
                 int const shots = (windowMs + period - 1) / period;
@@ -24099,6 +24107,37 @@ namespace ai
             && bot->CanAttack(target) && AdmittedAreaCast(bot, cast, target);
     }
 
+    static bool ApplyEncounterFocus(PlayerbotAI* ai, BotMem* m, Unit* pick, Unit* boss, bool melee)
+    {
+        Player* bot=ai->GetBot();
+        if (!pick->IsAlive() || !bot->CanAttack(pick)) return true;
+        m->encounterFocus = pick->GetObjectGuid();
+        Unit* previous=bot->GetVictim();
+        if (previous!=pick)
+        {
+            if (AttackAction::WaitingForTankThreat(ai,bot,pick)) return true;
+            // Preserve friendly support and control casts; only offensive damage
+            // casts may be replaced by the encounter focus switch.
+            InterruptForRetarget(bot);
+            auto const movement=bot->GetMotionMaster()->GetCurrentMovementGeneratorType();
+            if (movement==CHASE_MOTION_TYPE || movement==FOLLOW_MOTION_TYPE)
+            { bot->GetMotionMaster()->Clear(false); ai->StopMoving(); }
+            behavoraudit::Note(bot, behavoraudit::Kind::Target, "add-focus", "encounter-add", "");
+            if (!bot->Attack(pick,melee))
+            {
+                bot->AttackStop();
+                if (!bot->Attack(pick,melee)) return true;
+            }
+            m->lastDecisionMs=0;
+            sLog.outError("[ENCOUNTER-FOCUS] bot=%s map=%u inst=%u guid=%u entry=%u boss=%u from=%u",
+                bot->GetName(),bot->GetMapId(),bot->GetInstanceId(),pick->GetGUIDLow(),pick->GetEntry(),boss->GetGUIDLow(),previous?previous->GetGUIDLow():0);
+        }
+        bot->SetSelectionGuid(pick->GetObjectGuid());
+        ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(),"current target",pick->GetObjectGuid());
+        ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(),"attack target",pick->GetObjectGuid());
+        return true;
+    }
+
     static bool TryEncounterAddFocus(PlayerbotAI* ai, BotMem* m)
     {
         Player* bot=ai->GetBot();
@@ -24108,6 +24147,8 @@ namespace ai
         m->encounterFocus.Clear();
         if (!bot->IsInCombat() || !bot->GetGroup() || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot))
             return false;
+        if (Player* controlled=leotheras::MadnessTarget(bot))
+            return ApplyEncounterFocus(ai,m,controlled,controlled->GetCharmer(),IsMeleeSpec(m->spec));
         auto* jan = janalai::ActiveInstance(bot);
         Unit* boss = jan ? jan->GetSingleCreatureFromStorage(NPC_JANALAI, true)
             : encounteradds::PolicyBoss(bot);
@@ -24237,32 +24278,7 @@ namespace ai
                 if (!PossibleAttackTargetsValue::IsImmuneToDamage(marked, bot)
                     && PossibleAttackTargetsValue::AllowsTarget(marked, bot) && bot->CanAttack(marked))
                     pick = marked;
-        if (!pick->IsAlive() || !bot->CanAttack(pick)) return true;
-        m->encounterFocus = pick->GetObjectGuid();
-        Unit* previous=bot->GetVictim();
-        if (previous!=pick)
-        {
-            if (AttackAction::WaitingForTankThreat(ai,bot,pick)) return true;
-            // Preserve friendly support and control casts; only offensive damage
-            // casts may be replaced by the encounter focus switch.
-            InterruptForRetarget(bot);
-            auto const movement=bot->GetMotionMaster()->GetCurrentMovementGeneratorType();
-            if (movement==CHASE_MOTION_TYPE || movement==FOLLOW_MOTION_TYPE)
-            { bot->GetMotionMaster()->Clear(false); ai->StopMoving(); }
-            behavoraudit::Note(bot, behavoraudit::Kind::Target, "add-focus", "encounter-add", "");
-            if (!bot->Attack(pick,melee))
-            {
-                bot->AttackStop();
-                if (!bot->Attack(pick,melee)) return true;
-            }
-            m->lastDecisionMs=0;
-            sLog.outError("[ENCOUNTER-FOCUS] bot=%s map=%u inst=%u guid=%u entry=%u boss=%u from=%u",
-                bot->GetName(),bot->GetMapId(),bot->GetInstanceId(),pick->GetGUIDLow(),pick->GetEntry(),boss->GetGUIDLow(),previous?previous->GetGUIDLow():0);
-        }
-        bot->SetSelectionGuid(pick->GetObjectGuid());
-        ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(),"current target",pick->GetObjectGuid());
-        ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(),"attack target",pick->GetObjectGuid());
-        return true;
+        return ApplyEncounterFocus(ai,m,pick,boss,melee);
     }
 
     static bool TryAreaRotation(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* center)
@@ -26073,6 +26089,14 @@ namespace ai
             return false;
         m->tankSidestepSpline = bot->movespline->GetId();
         return true;
+    }
+
+    void TickEmergencyRecovery(PlayerbotAI* ai)
+    {
+        Player* bot=ai->GetBot();
+        BotMem* m=Mem(bot->GetGUIDLow());
+        if (TickPendingDebuffRecovery(m,bot) || m->palRecovery!=ai::paladinrecovery::Phase::Idle) return;
+        if (!TickRuleDebuffRecovery(ai,m,bot)) ai::partysupply::TryEmergencyConsumable(ai);
     }
 
     bool TickSurvival(PlayerbotAI* ai)
@@ -28447,14 +28471,6 @@ namespace ai
         }
         else if (phase == PositionPhase::Mechanic)
         {
-            encounterposition::FixedBossPoint point;
-            if (leotheras::ReturnPoint(bot, point))
-            {
-                encounterposition::DriveBossToPoint(ai, bot, point, MovementOwner::BossMechanic,
-                    m->spreadAdjustAt, m->spreadLogAt);
-                result.ownsPosition = result.movementHandled = true;
-                return result;
-            }
             if (maulgarmovement::TickTankHealerPosition(ai, result)) return result;
             if (maulgarmovement::TickMagePosition(ai, result)) return result;
             result = ai::encounterposition::TickMechanic(ai);

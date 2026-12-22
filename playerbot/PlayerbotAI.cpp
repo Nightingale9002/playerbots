@@ -2576,7 +2576,8 @@ void PlayerbotAI::UpdatePlayerPullFollow(bool cancel)
                 tank = member;
                 commandId = pull->GetPlayerPullCommandId();
                 closeFollow = malacrass::OpeningControlOwner(bot, pull->GetTarget());
-                if (bot->IsInCombat() || IsTankCombatPickup(memberAI))
+                if (bot->IsInCombat() || IsTankCombatPickup(memberAI)
+                    || ai::encountergroup::HasPrepullPost(bot))
                     cancel = true;
                 break;
             }
@@ -2690,6 +2691,12 @@ void PlayerbotAI::UpdatePartyCatchUp()
     Player* const leader = GetGroupMaster();
     if (!leader || leader == bot || !leader->IsAlive() || !leader->IsInWorld() || !leader->IsInMap(bot)
         || bot->IsInCombat())
+    {
+        StopCatchUpFollow();
+        return;
+    }
+    // Do not drag a staged raider back to the leader between ready and pull.
+    if (IsRaidReadyHolding() && ai::encountergroup::HasPrepullPost(bot))
     {
         StopCatchUpFollow();
         return;
@@ -3009,8 +3016,14 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
     ai::encountergroup::Update(bot);
     // Whispered players need the FSM's form/stance ownership even before
     // ordinary boss reactions are ready. Keep the early personal deadline.
-    if (ai::leotheras::Whispered(bot) ? TickBossStrategy(ai) : ai::leotheras::Tick(ai))
+    // On a threat wipe the boss can outrun a reaction tick. Give all free
+    // tanks the same immediate pickup path as the personal demon deadline.
+    if (ai::leotheras::Whispered(bot) ? TickBossStrategy(ai) : (ai::leotheras::Tick(ai)
+        || (bot->IsInCombat() && ai::leotheras::TankPickupBoss(bot) && TickBossStrategy(ai))))
     {
+        // A forced retreat owns movement but still allows instant protection.
+        if (ai::leotheras::BleedingPlayer(bot) && !ai->SkillIssuedThisTick())
+            dpsfsm::TickEmergencyRecovery(ai);
         ai->ResetAIInternalUpdateDelay();
         return;
     }
@@ -7307,6 +7320,8 @@ bool PlayerbotAI::CastSpellBody(uint32 spellId, Unit* target, Item* itemTarget, 
     if (!pSpellInfo || !ai::targetadmission::AllowsDispelTarget(bot, pSpellInfo, target,
         uint8((1u << MAX_EFFECT_INDEX) - 1))) return reject("ai-spell-or-target-admission");
 
+    if (!IsRealPlayer() && !itemTarget && ai::leotheras::ReserveMana(bot,target,pSpellInfo))
+        return reject("leotheras-inner-mana");
     if (!IsRealPlayer() && !targetadmission::IsManualOpening(bot, bot, sServerFacade.LookupSpellInfo(spellId), target)
         && !interrupts::AllowsSpellUse(this, spellId, target))
         return reject("ai-interrupt-policy");

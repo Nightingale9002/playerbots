@@ -27,6 +27,7 @@
 #include "playerbot/CastAvoidance.h"
 #include "playerbot/AuraHazardRules.h"
 #include "playerbot/PullbackSafety.h"
+#include "playerbot/strategy/generic/PullStrategy.h"
 #include "playerbot/ServerFacade.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "Grids/GridNotifiers.h"
@@ -1225,9 +1226,32 @@ namespace ai::botmove
     std::vector<hazard::Hazard> RouteHazards(Player* bot)
     {
         std::list<hazard::Hazard> hazards;
-        // Idle pull admission remains with PullbackSafety; the encounter may
-        // supply its idle staging obstacles through the same planning module.
-        hazard::BuildHazards(bot,hazards,hazard::HAZARD_KIND_ALL & ~hazard::KindBit(hazard::HazardKind::IdleMobCircle));
+        // Feed stationary aggro circles to navigation before combat. Keep
+        // patrol prediction and in-combat clearance with PullbackSafety.
+        bool const staging=bot && bot->IsInWorld() && !bot->IsInCombat()
+            && bot->GetMap()->IsDungeon() && !bot->isRealPlayer();
+        auto const idle=hazard::KindBit(hazard::HazardKind::IdleMobCircle);
+        hazard::BuildHazards(bot,hazards,staging ? hazard::HAZARD_KIND_ALL : hazard::HAZARD_KIND_ALL & ~idle);
+        if (staging)
+        {
+            PullStrategy* pull=PullStrategy::Get(bot->GetPlayerbotAI());
+            Unit* admitted=pull && (pull->IsPullPendingToStart() || pull->HasPullStarted()) ? pull->GetTarget() : nullptr;
+            for (auto it=hazards.begin();it!=hazards.end();)
+            {
+                if (it->kind!=hazard::HazardKind::IdleMobCircle) { ++it; continue; }
+                Creature* mob=bot->GetMap()->GetCreature(it->source);
+                if (!mob || mob==admitted || !mob->CanAggro() || !bot->CanAttack(mob)
+                    || mob->GetDefaultMovementType()!=IDLE_MOTION_TYPE || mob->IsMoving())
+                {
+                    it=hazards.erase(it);
+                    continue;
+                }
+                float const radius=mob->GetAttackDistance(bot);
+                if (radius<=0.f) { it=hazards.erase(it); continue; }
+                it->radius=radius+MoveOptions{}.tolerance;
+                ++it;
+            }
+        }
         std::vector<hazard::Hazard> result(hazards.begin(),hazards.end());
         if(auto provider=ExtraRouteHazards())
         {

@@ -1249,7 +1249,11 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
 
     float const selfThreat = target->getThreatManager().getThreat(bot);
     float const tankThreat = ThreatValue::GetTankThreat(ai, target);
-    uint32 const openingLead = OpeningThreatLead(target);
+    // Final burn starts on the first positive tank threat with the body
+    // targeting that tank. Keep the normal personal ceiling and AoE budget.
+    bool const burning = leotheras::IsBoss(target) && target->GetHealthPercent()<15.f
+        && leotheras::Holder(bot,target);
+    uint32 const openingLead = burning ? 0u : OpeningThreatLead(target);
     double const ceiling = ThreatCeiling(bot, tankThreat);
     bool const hold = tankThreat <= 0.0f || tankThreat < openingLead || selfThreat >= ceiling
         || (eliteArea && AreaThreatWouldOverdraw(ai, bot, target, damageSpell, seedExplosions));

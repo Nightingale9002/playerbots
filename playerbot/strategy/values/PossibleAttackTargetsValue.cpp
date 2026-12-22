@@ -1,6 +1,7 @@
 #include "playerbot/BossOpening.h"
 #include "playerbot/encounters/nightbane/nightbane.h"
 #include "playerbot/encounters/hydross/hydross.h"
+#include "playerbot/encounters/leotheras/leotheras.h"
 #include "playerbot/TargetRulePolicy.h"
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/encounters/malacrass/malacrass.h"
@@ -908,6 +909,7 @@ bool PossibleAttackTargetsValue::IsCcMarked(Unit* target, Player* bot)
 bool PossibleAttackTargetsValue::IsControlEligible(Unit* target, Player* bot, bool existingControl)
 {
     (void)existingControl;
+    if (ai::leotheras::Madness(bot,target)) return false;
     if (!target || !bot || !target->IsAlive() || !target->IsInWorld()
         || !target->IsInMap(bot) || !bot->CanAttack(target)
         || target->GetCombatManager().IsInEvadeMode()) return false;
@@ -972,7 +974,7 @@ namespace
 bool PossibleAttackTargetsValue::CanStartCrowdControl(Unit* target, Player* bot, Unit* caster)
 {
     if (!IsControlEligible(target, bot)) return false;
-    // A charmed party member needs protection, never a place in the kill queue.
+    // Ordinary charms are protected. Consuming Madness is excluded by IsControlEligible.
     if (target->IsPlayer() && bot->IsInGroup(static_cast<Player*>(target)) && target->HasCharmer()) return true;
     if (MechanicControlActor(target)) return false;
     if (target->GetHealthPercent() < sPlayerbotAIConfig.mediumHealth
@@ -988,6 +990,7 @@ bool PossibleAttackTargetsValue::CanStartCrowdControl(Unit* target, Player* bot,
 
 bool PossibleAttackTargetsValue::ShouldProtectCrowdControl(Unit* target, Player* bot)
 {
+    if (ai::leotheras::Madness(bot,target)) return false;
     if (!target || !bot) return false;
     if (target->IsPlayer() && bot->IsInGroup(static_cast<Player*>(target)) && target->HasCharmer()) return true;
     if (malacrass::IsActor(target)) return malacrass::Reserved(bot, target);
@@ -1609,7 +1612,7 @@ bool PossibleAttackTargetsValue::IsPossibleTarget(Unit* target, Player* player, 
         if (target->IsPlayer())
         {
             Player* targetPlayer = static_cast<Player*>(target);
-            if (targetPlayer != player && player->IsInGroup(targetPlayer))
+            if (targetPlayer != player && player->IsInGroup(targetPlayer) && !ai::leotheras::Madness(player,targetPlayer))
                 return false;
         }
 

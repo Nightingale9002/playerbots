@@ -4,10 +4,18 @@ class Creature;
 class Player;
 class PlayerbotAI;
 class Unit;
-namespace ai::encounterposition { struct FixedBossPoint; }
+struct SpellEntry;
 
 namespace ai::leotheras
 {
+    void OnReadyCheck(Player* requester);
+    bool ReadyForCheck(Player* member, bool move=false);
+    bool HasPrepullPost(Player* member);
+    bool Madness(Player* bot, Unit* target);
+    Player* MadnessTarget(Player* bot);
+    unsigned InnerManaReserve(Player* bot);
+    bool ReserveMana(Player* bot, Unit* target, SpellEntry const* spell);
+    bool InEncounterArea(Player* member);
     bool FireGearFor(Player* member);
     bool IsBoss(Unit const* boss);
     bool Humanoid(Unit const* boss);
@@ -16,7 +24,6 @@ namespace ai::leotheras
     bool ReserveDirectDamage(Unit* target, unsigned lifetimeMs);
     Player* Holder(Player* member, Unit* boss);
     Creature* TankPickupBoss(Player* bot);
-    bool ReturnPoint(Player* bot, encounterposition::FixedBossPoint& point);
     bool Tick(PlayerbotAI* ai);
     bool Whirling(Unit* enemy);
     bool HoldThreatRelief(Player* bot);
