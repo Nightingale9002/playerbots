@@ -20883,7 +20883,8 @@ namespace ai
         {
             Player* flaskBot = s.bot;
             uint32 flaskItem = 0;
-            if (PlayerbotAI::IsTank(flaskBot))                                     flaskItem = 22851;
+            if (leotheras::FireGearFor(flaskBot))                                     flaskItem = 33208;
+            else if (PlayerbotAI::IsTank(flaskBot))                                flaskItem = 22851;
             else if (PlayerbotAI::IsHeal(flaskBot))                                flaskItem = 22853;
             else if (flaskBot->getClass() == CLASS_WARRIOR || flaskBot->getClass() == CLASS_ROGUE
                 || flaskBot->getClass() == CLASS_HUNTER)                           flaskItem = 22854;
@@ -28604,7 +28605,11 @@ namespace ai
             BotMem* mem; bool previous;
             ~Restore() { mem->insideFsm = previous; }
         } restore{m, previous};
-        if (leotheras::Whispered(bot)) return leotheras::Tick(ai);
+        if (leotheras::Whispered(bot))
+        {
+            if (UseBossManaPotion(ai, m, bot)) return true;
+            return leotheras::Tick(ai);
+        }
         MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Combat, true);
         if (m->emergencyVanished || m->emergencyFeignSpell) return false;
         if (Creature* released=leotheras::TankPickupBoss(bot))

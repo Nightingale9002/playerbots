@@ -375,6 +375,17 @@ namespace ai::leotheras
                     if (bot->HasAura(id)) bot->RemoveAurasDueToSpell(id);
             if (cls==CLASS_HUNTER)
             {
+                // The personal duel bypasses the normal hunter recovery rotation.
+                if (bot->GetPower(POWER_MANA)*4<bot->GetMaxPower(POWER_MANA)
+                    && !bot->HasAura(34074) && !bot->HasGCD(nullptr)
+                    && !bot->IsNonMeleeSpellCasted(false,false,true)
+                    && cast("aspect of the viper",bot)) return;
+                // Do not spend the last swing running away from a nearly dead demon.
+                if (melee && enemy->GetHealthPercent()<=12.f)
+                {
+                    if (Prepare(ai,enemy,true)) strike("raptor strike");
+                    return;
+                }
                 // Finish the path once. Reopening at the stopping distance
                 // interrupts Steady Shot as soon as the demon takes a step.
                 if (bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::BossMechanic)
@@ -558,7 +569,8 @@ namespace ai::leotheras
             int32 const left=spin->GetAuraDuration();
             int32 const formLeft=60000-int32(now-state->humanStart);
             toDemon=boss->GetHealthPercent()>15.f && formLeft<=left;
-            if ((toDemon ? formLeft : left)>StopBeforeResetMs) return false;
+            // Allow time to move back after applying the friendly buff.
+            if ((toDemon ? formLeft : left)>5000) return false;
         }
         else if (state->armed)
         {
@@ -588,11 +600,13 @@ namespace ai::leotheras
                 Player* p=ref->getSource();
                 if (!p || !p->IsAlive() || !p->IsInMap(hunter) || p->HasCharmer()
                     || !PlayerbotAI::IsTank(p) || Whispered(p)) continue;
+                if (spin && (!hunter->IsWithinDistInMap(p,30.f) || !hunter->IsWithinLOSInMap(p))) continue;
                 if (!receiver || boss->GetDistance(p)<boss->GetDistance(receiver)) receiver=p;
             }
         if (!receiver || !receiver->IsAlive() || !hunter->IsWithinDistInMap(receiver,30.f)
-            || !hunter->IsWithinLOSInMap(receiver) || !hunter->IsWithinDistInMap(boss,35.f)
-            || hunter->IsWithinDistInMap(boss,5.f) || !hunter->IsWithinLOSInMap(boss)) return false;
+            || !hunter->IsWithinLOSInMap(receiver)) return false;
+        if (!spin && (!hunter->IsWithinDistInMap(boss,35.f) || hunter->IsWithinDistInMap(boss,5.f)
+            || !hunter->IsWithinLOSInMap(boss))) return false;
         if (!ai->CastSpell(34477,receiver,nullptr,false)) return false;
         state->used=true;
         return true;
@@ -696,7 +710,8 @@ namespace ai::leotheras
         if (caster!=bot && RecallPet(bot)) return false;
         if (DemonEnding(target) && !PlayerbotAI::IsTank(bot)) return false;
         SpellAuraHolder* spin=target->GetSpellAuraHolder(Spin);
-        if (spin && bot->getClass()==CLASS_HUNTER && bot->HasAura(34477)) return false;
+        if (spin && bot->getClass()==CLASS_HUNTER && (bot->HasAura(34477)
+            || (spin->GetAuraDuration()<=5000 && bot->HasSpell(34477) && bot->IsSpellReady(34477)))) return false;
         return !spin || (spin->GetAuraDuration()>StopBeforeResetMs && caster==bot
             && bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsRanged(bot));
     }
@@ -781,14 +796,26 @@ namespace ai::leotheras
         Player* holder=healer && outer ? Holder(bot,boss) : nullptr;
         bool const recover=holder && boss->getThreatManager().getThreat(holder)>0.f
             && !bot->IsWithinDistInMap(holder,40.f);
-        if ((recover || (demon==boss && !healer && !DemonEnding(boss)))
-            && !bot->IsWithinDistInMap(boss,40.f) && !bot->IsNonMeleeSpellCasted(false,false,true))
+        // Retrace only the excess range. A new pursuit through our sector
+        // preempts this movement via the escape decision above.
+        auto* spin=spinning ? boss->GetSpellAuraHolder(Spin) : nullptr;
+        bool const returning=spin && !dodge && spin->GetAuraDuration()<=6000;
+        bool const intercept=returning && PlayerbotAI::IsTank(bot);
+        bool const hunter=bot->getClass()==CLASS_HUNTER;
+        bool const close=returning || (outer && hunter && boss->GetVictim()!=bot);
+        float const limit=intercept ? 25.f : close ? 35.f : 40.f;
+        if ((close || recover || (demon==boss && !healer && !DemonEnding(boss)))
+            && !bot->IsWithinDistInMap(boss,limit) && !bot->IsNonMeleeSpellCasted(false,false,true))
         {
             MotionMaster::MovementScope scope(*bot->GetMotionMaster(),MovementOwner::BossMechanic);
             if (bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::BossMechanic)
-                && !bot->movespline->Finalized()) return !recover;
-            if (movementplanning::Frame::Allowed() && ai->CanMove() && !ai->IsJumping()
-                && botmove::MoveTo(bot,boss,27.f)) return !recover;
+                && !bot->movespline->Finalized()) return !healer;
+            if (movementplanning::Frame::Allowed() && ai->CanMove() && !ai->IsJumping())
+            {
+                auto state=OpeningFor(bot,true);
+                if (state->departures.Take(bot->GetGUIDLow(),WorldTimer::tickTime())
+                    && botmove::MoveTo(bot,boss,intercept ? 16.f : 27.f)) return !healer;
+            }
         }
         if (tank==bot)
         {
@@ -802,8 +829,9 @@ namespace ai::leotheras
                 {
                     last=now;
                     uint32 const id=ai->GetAiObjectContext()->GetValue<uint32>("spell id","searing pain")->Get();
-                    sLog.outString("[LEO-TANK] guid=%u spell=%u range=%.1f ready=%u cast=%u casting=%u gcd=%u moving=%u threat=%.1f",
-                        bot->GetGUIDLow(),id,std::sqrt(bot->GetDistance(demon,true,DIST_CALC_NONE)),uint32(ready),uint32(cast),
+                    sLog.outString("[LEO-TANK] guid=%u fire=%u maxhp=%u spell=%u range=%.1f ready=%u cast=%u casting=%u gcd=%u moving=%u threat=%.1f",
+                        bot->GetGUIDLow(),uint32(bot->GetResistance(SPELL_SCHOOL_FIRE)),bot->GetMaxHealth(),
+                        id,std::sqrt(bot->GetDistance(demon,true,DIST_CALC_NONE)),uint32(ready),uint32(cast),
                         uint32(bot->IsNonMeleeSpellCasted(false)),uint32(bot->HasGCD(nullptr)),
                         uint32(bot->IsMoving()),demon->getThreatManager().getThreat(bot));
                 }
