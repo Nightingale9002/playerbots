@@ -1,5 +1,7 @@
 #include "playerbot/encounters/leotheras/leotheras.h"
 #include "playerbot/BotMovement.h"
+#include "playerbot/CombatMovementState.h"
+#include "playerbot/MovementPlanningTick.h"
 #include "playerbot/BotSpecialization.h"
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/EncounterPositioning.h"
@@ -27,51 +29,105 @@ namespace ai::leotheras
                 && partypos::EngagedByParty(bot,boss) ? boss : nullptr;
         }
 
-        // The initial retreat often leaves several players at the same
-        // edge of Mind Blast. Yield to one side of each pair only. A moving
-        // neighbour occupies its destination, not the ground it is leaving.
-        bool SpreadNearby(Player* bot, Creature* boss, std::vector<hazard::Hazard>& hazards,
-            std::vector<hazard::Hazard> const* binders=nullptr)
+        // Spell 37641 uses SpellRadius 13 (10 yd). Look for a neighbour
+        // in the same sweep, including a destination already being taken.
+        constexpr float Sweep=10.f;
+        bool Flank(Player* bot, Unit* source, bool yield, G3D::Vector3& side)
         {
-            if (bot->IsNonMeleeSpellCasted(false) || bot->IsMoving() || !bot->movespline->Finalized())
-                return false;
-            bool crowded=false;
+            float const dx=bot->GetPositionX()-source->GetPositionX();
+            float const dy=bot->GetPositionY()-source->GetPositionY();
+            float const length=std::hypot(dx,dy);
+            if (length<1.f) return false;
+            float best=2.f*Sweep;
+            float sign=0.f;
             for (GroupReference* it=bot->GetGroup()->GetFirstMember();it;it=it->next())
             {
                 Player* p=it->getSource();
                 if (!p || p==bot || !p->IsAlive() || !p->IsInMap(bot) || p->IsGameMaster()) continue;
-                bool const moving=!p->movespline->Finalized();
-                auto const pos=moving ? p->movespline->FinalDestination() :
-                    G3D::Vector3(p->GetPositionX(),p->GetPositionY(),p->GetPositionZ());
-                float const distance=std::hypot(pos.x-bot->GetPositionX(),pos.y-bot->GetPositionY());
-                if (distance>13.f) continue;
-                if (distance<4.f)
-                {
-                    if (!moving && !p->isRealPlayer() && p->GetGUIDLow()>bot->GetGUIDLow()) continue;
-                    crowded=true;
-                }
-                hazard::Hazard zone;
-                zone.kind=hazard::HazardKind::ScriptPoint;
-                zone.x=pos.x; zone.y=pos.y; zone.z=pos.z;
-                zone.radius=4.f;
-                hazards.push_back(zone);
+                if (yield && !p->isRealPlayer() && p->GetGUIDLow()>bot->GetGUIDLow()) continue;
+                auto const pos=p->movespline->Finalized()
+                    ? G3D::Vector3(p->GetPositionX(),p->GetPositionY(),p->GetPositionZ())
+                    : p->movespline->FinalDestination();
+                float const x=pos.x-bot->GetPositionX(), y=pos.y-bot->GetPositionY();
+                float const across=(dx*y-dy*x)/length;
+                float const distance=std::hypot(x,y);
+                if (std::abs(across)>=Sweep || distance>=best) continue;
+                best=distance;
+                bool const left=std::abs(across)<0.1f ? bot->GetGUIDLow()<p->GetGUIDLow() : across<0.f;
+                sign=left ? 1.f : -1.f;
             }
-            if (!crowded) return false;
+            if (!sign) return false;
+            side=G3D::Vector3(-sign*dy/length,sign*dx/length,0.f);
+            return true;
+        }
+
+        botmove::HazardEscape Retreat(Player* bot, Unit* source, std::vector<hazard::Hazard> const& hazards)
+        {
+            // Reuse the live route between planning frames. A new retreat
+            // starts at the nearest exit, independent of soft spacing probes.
+            if (!movementplanning::Frame::Allowed())
+                return botmove::EscapeFromHazards(bot,hazards);
             botmove::HazardEscapeSearch search;
-            search.localDirections=true;
             search.maxQueries=3;
-            G3D::Vector3 const center(boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ());
-            search.towards=&center;
-            auto inRange=[&](Movement::PointsArray const& path)
+            G3D::Vector3 side;
+            if (Flank(bot,source,false,side))
+            {
+                // 'towards' selects a half plane. Prefer a flank over the
+                // shared radial exit, retaining ordinary safe paths as fallback.
+                G3D::Vector3 const center(source->GetPositionX(),source->GetPositionY(),source->GetPositionZ());
+                G3D::Vector3 const here(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
+                side=center+side*Sweep-(here-center)*0.06f;
+                search.towards=&side;
+            }
+            auto const result=botmove::EscapeFromHazards(bot,hazards,{},search);
+            if (result==botmove::HazardEscape::Moving)
+                combatmovement::StateOf(bot).escapeHazards.searchCursor=0;
+            return result;
+        }
+
+        bool SpreadNearby(Player* bot, Creature* boss, std::vector<hazard::Hazard>& hazards,
+            std::vector<hazard::Hazard> const* binders=nullptr)
+        {
+            if (!movementplanning::Frame::Allowed() || bot->IsMoving() || !bot->movespline->Finalized()
+                || bot->IsNonMeleeSpellCasted(false,false,true)
+                || PlayerbotAI::IsHeal(bot) || bot->HasAura(37641)) return false;
+            G3D::Vector3 side;
+            if (!Flank(bot,boss,true,side)) return false;
+            // Take one lateral step out of the overlapping sweep. No seat
+            // is reserved and no other member is asked to return to it.
+            hazard::Hazard zone;
+            zone.kind=hazard::HazardKind::ScriptPoint;
+            zone.x=bot->GetPositionX(); zone.y=bot->GetPositionY(); zone.z=bot->GetPositionZ();
+            zone.radius=Sweep;
+            hazards.push_back(zone);
+            G3D::Vector3 const origin(zone.x,zone.y,zone.z);
+            auto admits=[&](Movement::PointsArray const& path)
             {
                 auto const& end=path.back();
-                if (!binders)
-                    return (end-center).squaredLength()<=std::max(32.f*32.f,bot->GetDistance(boss,true,DIST_CALC_NONE));
-                for (auto const& add:*binders)
-                    if (std::hypot(end.x-add.x,end.y-add.y)<=32.f) return true;
+                if ((end-origin).dot(side)<Sweep*0.8f || (end-origin).length()>Sweep+3.f) return false;
+                if (binders)
+                {
+                    for (auto const& add:*binders)
+                        if (std::hypot(end.x-add.x,end.y-add.y)<=32.f) return true;
+                    return false;
+                }
+                for (GroupReference* it=bot->GetGroup()->GetFirstMember();it;it=it->next())
+                {
+                    auto* p=it->getSource();
+                    if (p && p->IsAlive() && p->IsInMap(bot) && PlayerbotAI::IsHeal(p) && !Whispered(p)
+                        && std::hypot(end.x-p->GetPositionX(),end.y-p->GetPositionY())<=40.f
+                        && partypos::SlotHasLosTo(p,bot->GetMap(),end.x,end.y,end.z)) return true;
+                }
                 return false;
             };
-            return botmove::EscapeFromHazards(bot,hazards,inRange,search)==botmove::HazardEscape::Moving;
+            botmove::HazardEscapeSearch search;
+            G3D::Vector3 const towards=origin+side;
+            search.towards=&towards;
+            search.maxQueries=3;
+            auto const result=botmove::EscapeFromHazards(bot,hazards,admits,search);
+            if (result==botmove::HazardEscape::Moving)
+                combatmovement::StateOf(bot).escapeHazards.searchCursor=0;
+            return result==botmove::HazardEscape::Moving;
         }
 
         // Mind Blast can select a target within 20 yd and splash 15 yd.
@@ -86,28 +142,29 @@ namespace ai::leotheras
             if (!boss || !boss->HasAura(37546) || !bot->IsWithinDistInMap(boss,95.f)) return false;
             CreatureList nearby;
             GetCreatureListWithEntryInGrid(nearby,boss,21806,90.f);
-            bool active=false,close=false;
+            Creature* nearest=nullptr;
+            float closest=0.f;
             std::vector<hazard::Hazard> zones;
             for (Creature* add : nearby)
             {
                 if (!add->IsAlive() || !add->IsInCombat() || add->GetCombatManager().IsInEvadeMode()
                     || !partypos::EngagedByParty(bot,add)) continue;
-                active=true;
+                float const d2=bot->GetDistance(add,true,DIST_CALC_NONE);
+                if (!nearest || d2<closest) { nearest=add; closest=d2; }
                 hazard::Hazard zone;
                 zone.kind=hazard::HazardKind::ScriptPoint;
                 zone.x=add->GetPositionX(); zone.y=add->GetPositionY(); zone.z=add->GetPositionZ();
                 zone.radius=25.f;
                 zones.push_back(zone);
-                close |= bot->GetDistance(add,true,DIST_CALC_NONE)<24.f*24.f;
             }
-            if (!active) return false;
+            if (!nearest) return false;
             bool const hold=!PlayerbotAI::IsHeal(bot) && !ai->IsRanged(bot);
-            if (close || bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Escape)
+            if (closest<24.f*24.f || bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Escape)
                 || (!bot->IsMoving() && !bot->IsNonMeleeSpellCasted(false)))
             {
                 auto hazards=botmove::RouteHazards(bot);
                 hazards.insert(hazards.end(),zones.begin(),zones.end());
-                auto const escape=botmove::EscapeFromHazards(bot,hazards);
+                auto const escape=Retreat(bot,nearest,hazards);
                 if (escape==botmove::HazardEscape::Moving || escape==botmove::HazardEscape::Deferred
                     || (escape==botmove::HazardEscape::NotNeeded && SpreadNearby(bot,boss,hazards,&zones)))
                 {
@@ -540,12 +597,19 @@ namespace ai::leotheras
                 zone.radius=radius+bot->GetCombatReach();
                 hazards.push_back(zone);
             };
-            // Tanks need to reconnect after the reset. Leave the damage
-            // radius but stay within range of a ranged pickup.
-            if (spinning) avoid(boss,PlayerbotAI::IsTank(bot) ? 12.f : 30.f);
+            if (spinning)
+            {
+                // Use the two stationary seconds before the first chase.
+                // A tank needs to be able to reconnect on the final reset.
+                auto* spin=boss->GetSpellAuraHolder(Spin);
+                bool const start=spin && boss->GetMap()->GetCurrentMSTime()-spin->GetAuraApplyMSTime()<2000u;
+                bool const pickup=spin && spin->GetAuraDuration()<=StopBeforeResetMs && PlayerbotAI::IsTank(bot);
+                avoid(boss,pickup ? 12.f : (start ? 43.f : 30.f));
+            }
             if (tank && bot!=tank) avoid(tank,8.f);
             if (outer) avoid(boss,22.f);
-            auto const escape=botmove::EscapeFromHazards(bot,hazards);
+            auto const escape=spinning || outer ? Retreat(bot,boss,hazards)
+                : botmove::EscapeFromHazards(bot,hazards);
             if (escape==botmove::HazardEscape::Moving || (!outer && escape!=botmove::HazardEscape::NotNeeded)
                 || (outer && escape==botmove::HazardEscape::NotNeeded && SpreadNearby(bot,boss,hazards)))
             {
@@ -557,6 +621,17 @@ namespace ai::leotheras
         {
             dpsfsm::SuspendOffense(bot);
             return true;
+        }
+        // A long chase can leave a player outside normal acquisition
+        // range. Close on the stationary demon before handing back to DPS.
+        if (demon==boss && !PlayerbotAI::IsHeal(bot) && !DemonEnding(boss)
+            && !bot->IsWithinDistInMap(boss,40.f) && !bot->IsNonMeleeSpellCasted(false,false,true))
+        {
+            MotionMaster::MovementScope scope(*bot->GetMotionMaster(),MovementOwner::BossMechanic);
+            if (bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::BossMechanic)
+                && !bot->movespline->Finalized()) return true;
+            if (movementplanning::Frame::Allowed() && ai->CanMove() && !ai->IsJumping()
+                && botmove::MoveTo(bot,boss,27.f)) return true;
         }
         if (tank==bot)
         {
@@ -578,7 +653,9 @@ namespace ai::leotheras
             }
             return true;
         }
-        if (hold || (spinning && !PlayerbotAI::IsHeal(bot) && !AllowsTarget(bot,bot,boss)))
+        // Permit safe ranged attacks without walking back into the spin.
+        if (hold || (spinning && !PlayerbotAI::IsHeal(bot) && (!AllowsTarget(bot,bot,boss)
+            || !bot->IsWithinDistInMap(boss,partypos::UsableCombatRange(bot,boss,partypos::ROLE_RANGED,false)))))
         {
             dpsfsm::SuspendOffense(bot);
             return true;
