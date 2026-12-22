@@ -34,7 +34,7 @@ constexpr std::array<char const*, 25> raid25p = {
     "protpal", "hpal", "rdruid", "discipline", "holy",
     "bear", "rsham", "combat", "bm", "fury",
     "bear", "rsham", "bm", "bm", "bm",
-    "elemental", "destro", "destro", "destro", "destro",
+    "elemental", "destro", "destro", "destro", "rdruid",
     "elemental", "destro", "destro", "fire", "arcane"
 };
 struct Pending
