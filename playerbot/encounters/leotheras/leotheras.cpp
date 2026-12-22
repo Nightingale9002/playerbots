@@ -27,6 +27,53 @@ namespace ai::leotheras
                 && partypos::EngagedByParty(bot,boss) ? boss : nullptr;
         }
 
+        // The initial retreat often leaves several players at the same
+        // edge of Mind Blast. Yield to one side of each pair only. A moving
+        // neighbour occupies its destination, not the ground it is leaving.
+        bool SpreadNearby(Player* bot, Creature* boss, std::vector<hazard::Hazard>& hazards,
+            std::vector<hazard::Hazard> const* binders=nullptr)
+        {
+            if (bot->IsNonMeleeSpellCasted(false) || bot->IsMoving() || !bot->movespline->Finalized())
+                return false;
+            bool crowded=false;
+            for (GroupReference* it=bot->GetGroup()->GetFirstMember();it;it=it->next())
+            {
+                Player* p=it->getSource();
+                if (!p || p==bot || !p->IsAlive() || !p->IsInMap(bot) || p->IsGameMaster()) continue;
+                bool const moving=!p->movespline->Finalized();
+                auto const pos=moving ? p->movespline->FinalDestination() :
+                    G3D::Vector3(p->GetPositionX(),p->GetPositionY(),p->GetPositionZ());
+                float const distance=std::hypot(pos.x-bot->GetPositionX(),pos.y-bot->GetPositionY());
+                if (distance>13.f) continue;
+                if (distance<4.f)
+                {
+                    if (!moving && !p->isRealPlayer() && p->GetGUIDLow()>bot->GetGUIDLow()) continue;
+                    crowded=true;
+                }
+                hazard::Hazard zone;
+                zone.kind=hazard::HazardKind::ScriptPoint;
+                zone.x=pos.x; zone.y=pos.y; zone.z=pos.z;
+                zone.radius=4.f;
+                hazards.push_back(zone);
+            }
+            if (!crowded) return false;
+            botmove::HazardEscapeSearch search;
+            search.localDirections=true;
+            search.maxQueries=3;
+            G3D::Vector3 const center(boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ());
+            search.towards=&center;
+            auto inRange=[&](Movement::PointsArray const& path)
+            {
+                auto const& end=path.back();
+                if (!binders)
+                    return (end-center).squaredLength()<=std::max(32.f*32.f,bot->GetDistance(boss,true,DIST_CALC_NONE));
+                for (auto const& add:*binders)
+                    if (std::hypot(end.x-add.x,end.y-add.y)<=32.f) return true;
+                return false;
+            };
+            return botmove::EscapeFromHazards(bot,hazards,inRange,search)==botmove::HazardEscape::Moving;
+        }
+
         // Mind Blast can select a target within 20 yd and splash 15 yd.
         // Tanks engage normally. Keep the rest beyond the targeting range
         // of every active binder, including those approaching from a flank.
@@ -55,12 +102,14 @@ namespace ai::leotheras
             }
             if (!active) return false;
             bool const hold=!PlayerbotAI::IsHeal(bot) && !ai->IsRanged(bot);
-            if (close)
+            if (close || bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Escape)
+                || (!bot->IsMoving() && !bot->IsNonMeleeSpellCasted(false)))
             {
                 auto hazards=botmove::RouteHazards(bot);
                 hazards.insert(hazards.end(),zones.begin(),zones.end());
                 auto const escape=botmove::EscapeFromHazards(bot,hazards);
-                if (escape==botmove::HazardEscape::Moving || escape==botmove::HazardEscape::Deferred)
+                if (escape==botmove::HazardEscape::Moving || escape==botmove::HazardEscape::Deferred
+                    || (escape==botmove::HazardEscape::NotNeeded && SpreadNearby(bot,boss,hazards,&zones)))
                 {
                     if (hold) dpsfsm::SuspendOffense(bot);
                     return true;
@@ -404,6 +453,28 @@ namespace ai::leotheras
             && static_cast<Creature*>(enemy)->GetSpawnerGuid()==bot->GetObjectGuid();
     }
 
+    // The transformation aura is removed by the encounter timer. Stop
+    // projectiles before the reset, using the same map clock as the aura.
+    static bool DemonEnding(Unit* boss, uint32 leadMs=StopBeforeResetMs)
+    {
+        auto* form=boss->GetSpellAuraHolder(Demon);
+        return form && boss->GetMap()->GetCurrentMSTime()-form->GetAuraApplyMSTime()>=60000u-leadMs;
+    }
+
+    bool RecallPet(Player* bot)
+    {
+        if (!bot || !bot->GetPet() || bot->GetMapId()!=MapId || Whispered(bot)) return false;
+        Creature* boss=Active(bot);
+        // A spin can start one second after a form change. Give pets five
+        // seconds to get home, then keep them out with the melee group.
+        return boss && (Humanoid(boss) || DemonEnding(boss,5000));
+    }
+
+    bool BleedingPlayer(Unit* patient)
+    {
+        return patient && patient->IsPlayer() && patient->GetMapId()==MapId && patient->HasAura(37641);
+    }
+
     bool AllowsTarget(Player* bot, Unit* caster, Unit* target)
     {
         if (!bot || !target || bot->GetMapId()!=MapId || bot->isRealPlayer()) return true;
@@ -411,6 +482,8 @@ namespace ai::leotheras
         if (target->GetEntry()!=Leo && target->GetEntry()!=Shadow) return true;
         if (Whispered(bot)) return false;
         if (target->GetEntry()==Shadow) return DemonTank(bot,target)==bot;
+        if (caster!=bot && RecallPet(bot)) return false;
+        if (DemonEnding(target) && !PlayerbotAI::IsTank(bot)) return false;
         SpellAuraHolder* spin=target->GetSpellAuraHolder(Spin);
         return !spin || (spin->GetAuraDuration()>StopBeforeResetMs && caster==bot
             && bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsRanged(bot));
@@ -471,41 +544,19 @@ namespace ai::leotheras
             // radius but stay within range of a ranged pickup.
             if (spinning) avoid(boss,PlayerbotAI::IsTank(bot) ? 12.f : 30.f);
             if (tank && bot!=tank) avoid(tank,8.f);
-            botmove::HazardEscapeSearch search;
-            if (outer)
-            {
-                avoid(boss,22.f);
-                // Only one of a close pair yields. Never interrupt a cast
-                // just for spacing, or reserve a place for the next phase.
-                if (!bot->IsNonMeleeSpellCasted(false) && !bot->IsMoving()
-                    && bot->GetDistance(boss,true,DIST_CALC_NONE)>=24.f*24.f)
-                {
-                    size_t const required=hazards.size();
-                    bool crowded=false;
-                    for (GroupReference* it=bot->GetGroup()->GetFirstMember();it;it=it->next())
-                    {
-                        Player* p=it->getSource();
-                        if (!p || p==bot || !p->IsAlive() || !p->IsInMap(bot) || p->IsMoving()
-                            || p->IsGameMaster() || p->GetGUIDLow()>bot->GetGUIDLow()) continue;
-                        float const d2=bot->GetDistance(p,true,DIST_CALC_NONE);
-                        if (d2>13.f*13.f) continue;
-                        crowded |= d2<4.f*4.f;
-                        avoid(p,4.f);
-                    }
-                    if (crowded)
-                    {
-                        search.localDirections=true;
-                        search.maxQueries=2;
-                    }
-                    else hazards.resize(required);
-                }
-            }
-            auto const escape=botmove::EscapeFromHazards(bot,hazards,{},search);
-            if (escape==botmove::HazardEscape::Moving || (!outer && escape!=botmove::HazardEscape::NotNeeded))
+            if (outer) avoid(boss,22.f);
+            auto const escape=botmove::EscapeFromHazards(bot,hazards);
+            if (escape==botmove::HazardEscape::Moving || (!outer && escape!=botmove::HazardEscape::NotNeeded)
+                || (outer && escape==botmove::HazardEscape::NotNeeded && SpreadNearby(bot,boss,hazards)))
             {
                 dpsfsm::SuspendOffense(bot);
                 return true;
             }
+        }
+        if (DemonEnding(boss) && !PlayerbotAI::IsTank(bot) && !PlayerbotAI::IsHeal(bot))
+        {
+            dpsfsm::SuspendOffense(bot);
+            return true;
         }
         if (tank==bot)
         {

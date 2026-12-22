@@ -3567,6 +3567,7 @@ namespace
     bool PetEscapeActive(Player* bot)
     {
         if (!bot || !bot->IsInCombat() || !bot->GetPet()) return false;
+        if (ai::leotheras::RecallPet(bot)) return true;
         MotionMaster* motion = bot->GetMotionMaster();
         if (motion && (motion->OwnsBotMovement(MovementOwner::Escape)
             || motion->OwnsBotMovement(MovementOwner::TrackedCone)
@@ -6640,6 +6641,8 @@ namespace ai
         // Passive reaction alone does not stop an existing victim or spell list.
         // Pause actions and AI combat execution; keep the owner's chosen reaction.
         Pet* pet = bot->GetPet();
+        // MoveFollow must precede PET_MODE_DISABLE_ACTIONS.
+        if (pet && leotheras::RecallPet(bot)) RecallPetToFollow(bot);
         BotMem* m = Mem(bot->GetGUIDLow());
         if (m)
         {
@@ -14883,6 +14886,10 @@ namespace ai
     {
         // Only this healer's assigned boss tank wins a simultaneous tank
         // emergency. Other healers remain free to rescue the second tank.
+        // A wounded player with Whirlwind bleed outranks routine
+        // tank upkeep and pets, but emergency care still comes first.
+        if (!patient.rescuePriority && patient.hpPct < patient.priorityHealGoal
+            && leotheras::BleedingPlayer(patient.u)) return 3;
         if (patient.maintainBossTank && patient.rescuePriority) return 5;
         if (patient.rescuePriority) return patient.tank ? 4 : 3;
         return patient.priorityTank ? 2 : 1;
@@ -16680,6 +16687,7 @@ namespace ai
         if (duty.role == 1 && !tankDutyIdle && !s.healing.raidHealing)
             patients.erase(std::remove_if(patients.begin(), patients.end(), [&](HealTgt const& h)
                 {
+                    if (h.hpPct < h.priorityHealGoal && leotheras::BleedingPlayer(h.u)) return false;
                     if (!duty.tank) return !h.tank;
                     if (h.u == duty.tank) return false;
                     return !(h.tank && (h.hpPct < 50.0f || (h.u && !h.u->getAttackers().empty())));
