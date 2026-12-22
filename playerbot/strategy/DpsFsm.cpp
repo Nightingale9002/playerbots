@@ -2995,7 +2995,8 @@ namespace
         Unit* const primary = jumpTarget ? jumpTarget : bot->GetVictim();
         auto const reject = [&](uint32 reason, Unit* enemy = nullptr)
         {
-            if (bot->GetMapId() == encounterposition::mechanics::ZulAmanMapId && sPlayerbotAIConfig.simMode && PlayerbotAI::PullAdmissionTraceEnabled())
+            if ((bot->GetMapId() == encounterposition::mechanics::ZulAmanMapId && sPlayerbotAIConfig.simMode && PlayerbotAI::PullAdmissionTraceEnabled())
+                || (spell->Id == 26997 && std::getenv("PB_TACTIC_TRACE")))
             {
                 static thread_local std::map<std::tuple<uint32, uint32, uint32>, uint32> logged;
                 uint32 const now = WorldTimer::getMSTime();
@@ -3184,11 +3185,18 @@ namespace
         if (knownSpell && !s.bot->HasSpell(knownSpell)) return false;
         if (dpsfsm::IsForbiddenRankOneHeal(id)) return false;
         Unit* tgt = selfTarget ? selfTarget : (target ? target : s.target);
+        auto swipeFailure = [&](char const* stage, uint32 result = 0)
+        {
+            if (id == 26997 && !s.bot->HasGCD(nullptr) && std::getenv("PB_TACTIC_TRACE"))
+                sLog.outError("[BEAR-SWIPE] bot=%u target=%u rage=%u stage=%s result=%u",
+                    s.bot->GetGUIDLow(), tgt ? tgt->GetGUIDLow() : 0, s.bot->GetPower(POWER_RAGE), stage, result);
+            return false;
+        };
         if (!Ready(s.bot, id))
         {
             if (s.damageSpellFailures && id && s.bot->HasSpell(id))
                 RecordDamageSpellFailure(s, tgt, sServerFacade.LookupSpellInfo(id), SPELL_FAILED_NOT_READY);
-            return false;
+            return swipeFailure("ready");
         }
 
         time_t const now = time(nullptr);
@@ -3209,9 +3217,9 @@ namespace
             if (threatRejected && s.damageSpellFailures && !s.aoeLayer && !m->rejectedThreatSpell
                 && tgt && tgt == s.damageSpellFailures->target && !AttackAction::IsDamageArea(info))
                 m->rejectedThreatSpell = id;
-            return false;
+            return swipeFailure("burst");
         }
-        if (!ai::targetadmission::Allows(s.bot, info, tgt, EFFECT_MASK_ALL, true)) return false;
+        if (!ai::targetadmission::Allows(s.bot, info, tgt, EFFECT_MASK_ALL, true)) return swipeFailure("target");
         bool channelPrepared = false;
         if (!PrepareHealingChannel(ai, m, s, id, channelPrepared)) return channelPrepared;
         if (s.bot->getClass() == CLASS_MAGE
@@ -3256,6 +3264,7 @@ namespace
                 }
                 res = res2;
             }
+            swipeFailure("probe", uint32(res));
             if (!selfFix) RecordDamageSpellFailure(s, tgt, info, res);
             // [2026-10-29 实测] 一律退 2 秒会把怒气/能量职业的 DPS 砍半：
             //   "蓝/怒/能量不够"是**等一下就够**，只退 0.4 秒；射程/视线/其它条件才退 2 秒。
@@ -3311,6 +3320,7 @@ namespace
             SpellCastResult const r2 = FsmCast(s.bot, __func__, tgt, id, uint32(TRIGGERED_NONE));
             if (r2 != SPELL_CAST_OK)
             {
+                swipeFailure("cast", uint32(r2));
                 RecordDamageSpellFailure(s, tgt, info, r2);
                 m->failUntil[id] = now;      // 不退避，下一 tick 立刻重试
                 return false;
@@ -16549,7 +16559,15 @@ namespace ai
         }
         if (bot->getClass() == CLASS_PALADIN)
         {
-            for (char const* name : { cfg->instantHeal, cfg->filler, cfg->bigHeal })
+            // Preserve instant rescue and the shortest cast below the LoH
+            // threshold. Otherwise spend Favor on Holy Light when even a
+            // critical Flash cannot cover the tank's current deficit.
+            bool const large = !instantOnly && patient.tank && patient.hpPct >= TP(m, "loh_save_hp", 25.0)
+                && patient.hpPct < 50.f && cfg->filler && cfg->bigHeal
+                && patient.maxHp > patient.hp && patient.maxHp - patient.hp >
+                    1.5 * HealTheory(bot, patient.u, SpellId(ai, bot, m, cfg->filler, false));
+            for (char const* name : { cfg->instantHeal, large ? cfg->bigHeal : cfg->filler,
+                                      large ? cfg->filler : cfg->bigHeal })
             {
                 if (!name || !EmergencySpellReady(ai, bot, SpellId(ai, bot, m, name, false), patient.u, instantOnly)) continue;
                 if (ai->HasAura("divine favor", bot))
@@ -17400,6 +17418,8 @@ namespace ai
                     return TickResult::Acted;
             }
 
+        double const lowManaPct = TP(m, "recover_mana", 20.0);
+        bool const lowMana = s.power < lowManaPct;
         // A full-health pre-cast must not delay a marked patient.
         bool const marked = s.healing.maintainTankHot && std::any_of(dispelPatients.begin(),dispelPatients.end(),
             [&](HealTgt const& h) { return h.u!=duty.tank && h.priorityHealGoal>h.hpPct; });
@@ -17411,6 +17431,10 @@ namespace ai
             HealTgt const* patient = HealLowestCurrent(dispelPatients,currentPct);
             if (!patient || currentPct >= patient->emergencyHp)
             {
+                if (cfg == &kHealPaladinHoly && patient && currentPct >= 50.f && currentPct < 100.f
+                    && ManaDeficit(s.bot) >= TP(m, "potion_mana_deficit", 3000.0)
+                    && TryCastSelf(ai, m, s, "divine illumination"))
+                    return TickResult::Acted;
                 if (cfg->selfHot && AuraStacks(ai,s.bot,m,cfg->selfHot,s.bot)==0
                     && TryCastSelf(ai,m,s,cfg->selfHot))
                     return TickResult::Acted;
@@ -17445,7 +17469,12 @@ namespace ai
             for (HealTgt const& patient : dispelPatients)
                 if (patient.u==duty.tank && patient.maintainBossTank && patient.hpPct>=65.f)
                 {
-                    if (HealCastNamed(ai,m,s,cfg->filler ? cfg->filler : cfg->bigHeal,patient,State::Tank))
+                    // Size actual tank damage with the ordinary rank picker.
+                    // Keep the fast pre-cast for a still-full tank.
+                    bool const cast = cfg == &kHealPaladinHoly && patient.hp < patient.maxHp
+                        ? HealOneTarget(ai, m, s, cfg, patient, 100., 100., lowMana, State::Tank)
+                        : HealCastNamed(ai,m,s,cfg->filler ? cfg->filler : cfg->bigHeal,patient,State::Tank);
+                    if (cast)
                         return TickResult::Acted;
                     if (s.bot->HasGCD(nullptr)) break;
                 }
@@ -17489,8 +17518,6 @@ namespace ai
         if (s.casting && HealCancelRedundantCast(ai, m, s, cfg, list))
             return TickResult::Acted;
 
-        double const lowManaPct = TP(m, "recover_mana", 20.0);
-        bool const lowMana = s.power < lowManaPct;
         bool const noHealthThreshold = HealWithoutHealthThreshold(ai, s.bot);
         bool const fullRaidHealing = s.healing.fixedDuty && s.healing.raidHealing;
         double const tankPct = fullRaidHealing ? HealTankPriorityPct(ai, m, s, duty.role)
@@ -19792,9 +19819,9 @@ namespace ai
             else if (bearNeedDemo && rage >= SpellCost(ai, m, "demoralizing roar")
                 && CastSelfCentered(ai, m, s, "demoralizing roar"))
                 acted = true;
-            else if (aoe && lowThreat && CastFirst(ai, m, s, { "swipe (bear)", "swipe" }))
-                acted = true;
-            else if (aoe && CastFirst(ai, m, s, { "swipe (bear)", "swipe" }))
+            // TBC has one Swipe. Re-evaluate range and collateral on the
+            // next decision as the moving pack changes targets.
+            else if (aoe && CastChecked(ai, m, s, "swipe", s.target, nullptr, true))
                 acted = true;
             else
             {
