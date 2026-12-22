@@ -45,6 +45,10 @@ namespace
     std::array<Blessing, 3> BlessingPriorities(PlayerbotAI* ai, Player* member)
     {
         bool const physical = member->getClass() == CLASS_HUNTER || ai->IsMelee(member);
+        // Keep the fire tank's stamina between demon phases. Reapplying
+        // Salvation from the same paladin would remove Kings.
+        if (member->GetGroup() && leotheras::FireGearFor(member))
+            return { Kings, Wisdom, Sanctuary };
         if (ai->IsTank(member) || encountergroup::PlannedTank(ai->GetBot(),member))
             return { Sanctuary, Kings, physical ? Might : Wisdom };
         if (ai->IsHeal(member))

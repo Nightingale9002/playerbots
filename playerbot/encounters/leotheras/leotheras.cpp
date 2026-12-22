@@ -453,13 +453,13 @@ namespace ai::leotheras
 
         // On a one-second pursuit a runner 25 yd away can be hit only
         // along the current chase. Give that lane a planning frame of lead.
-        bool InSweep(Player* bot, Creature* boss)
+        bool InSweep(Player* bot, Creature* boss, bool laneOnly=false)
         {
             float const x=bot->GetPositionX()-boss->GetPositionX();
             float const y=bot->GetPositionY()-boss->GetPositionY();
             float const reach=Sweep+bot->GetCombatReach();
             constexpr float oneSecond=15.f+Sweep;
-            if (x*x+y*y<=oneSecond*oneSecond) return true;
+            if (!laneOnly && x*x+y*y<=oneSecond*oneSecond) return true;
             Unit* victim=boss->GetVictim();
             if (!victim || x*x+y*y>(22.5f+reach)*(22.5f+reach)) return false;
             float const dx=victim->GetPositionX()-boss->GetPositionX();
@@ -1162,8 +1162,15 @@ namespace ai::leotheras
         bool const healing=PlayerbotAI::IsHealSpell(spell);
         if (healing)
         {
-            if (!target->IsPlayer() || target->GetHealthPercent()<70.f || BleedingPlayer(target)
-                || PlayerbotAI::IsTank(static_cast<Player*>(target))) return false;
+            if (!target->IsPlayer() || target->GetHealthPercent()<70.f || BleedingPlayer(target)) return false;
+            // Do not roll HoTs on an idle tank at the expense of the duel.
+            // Keep the demon holder and the actual victim covered.
+            if (PlayerbotAI::IsTank(static_cast<Player*>(target)))
+            {
+                Creature* boss=Active(bot);
+                if (!boss || !boss->HasAura(Demon) || boss->GetVictim()==target) return false;
+            }
+            if (target->getClass()==CLASS_WARLOCK && HealingAnchor(bot)==target) return false;
         }
         else if (!IsBoss(target) || bot->getClass()==CLASS_WARLOCK
             || (bot->getClass()==CLASS_HUNTER && misdirection::RedirectedShot(bot,target,spell))) return false;
@@ -1344,10 +1351,11 @@ namespace ai::leotheras
         bool const burn=boss->GetHealthPercent()<15.f;
         bool const hold=melee && !spinning && !burn && PrepareSpin(boss);
         if (!burn && !PlayerbotAI::IsTank(bot) && (!melee || hold || spinning) && TakeSector(ai,boss)) return true;
-        if (spinning && healer && boss->GetVictim()!=bot)
+        // A healer can be in the next sweep even if a different player is
+        // being chased. Outside that lane, keep healing even within 25 yd.
+        bool const dodge=spinning && InSweep(bot,boss,healer && boss->GetVictim()!=bot);
+        if (spinning && healer && boss->GetVictim()!=bot && !dodge)
         {
-            // A target change ends our retreat. Keep the current heal or
-            // triage the raid before any perimeter or return movement.
             if (!bot->movespline->Finalized())
                 for (auto owner : {MovementOwner::Escape,MovementOwner::BossMechanic})
                     if (bot->GetMotionMaster()->OwnsBotMovement(owner))
@@ -1358,7 +1366,6 @@ namespace ai::leotheras
             && (!melee || hold);
         // Keep a loose perimeter. A player with aggro must let the tank
         // catch up instead of dragging the boss through the back line.
-        bool const dodge=spinning && InSweep(bot,boss);
         if (dodge || (tank && tank!=bot) || (outer && boss->GetVictim()!=bot))
         {
             auto hazards=botmove::RouteHazards(bot);
