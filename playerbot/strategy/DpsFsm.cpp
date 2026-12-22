@@ -3069,9 +3069,10 @@ namespace
         // start a fight. The complete CC/target scan and primary threat gate still apply.
         bool const chainOpening = openingTargetFound
             && ai::targetadmission::IsReservedOpening(bot, bot, spell, jumpTarget);
-        // Multi-Shot and Whirlwind also belong to single-target rotations.
-        // Keep the full collateral scan and count only non-ignored targets.
-        if (minTargets == 2 && ((bot->getClass() == CLASS_HUNTER && sSpellMgr.GetFirstSpellInChain(spell->Id) == 2643)
+        // A hostile chain (Swipe, Multi-Shot, Chain Lightning) only needs
+        // one target. Keep the collateral scan and explicit pack requirements.
+        if (minTargets == 2 && (jumpTarget || (bot->getClass() == CLASS_HUNTER
+            && sSpellMgr.GetFirstSpellInChain(spell->Id) == 2643)
             || (bot->getClass() == CLASS_WARRIOR && spell->Id == 1680)))
             minTargets = 1;
         if (damage) return chainOpening || ((tankConsecration || defensive) ? actualHits >= 1u : hits >= minTargets) || reject(5);
@@ -3317,6 +3318,13 @@ namespace
                 if (ai::partycontrol::IsLongControl(castEntry))
                     ai::dpsfsm::FaceForCombat(s.bot, tgt);
             }
+            // CanCastSpell reports this correctable failure as a successful
+            // probe. Turn without replacing an active chase or carry spline.
+            if (res == SPELL_FAILED_UNIT_NOT_INFRONT && !s.bot->HasInArc(tgt)
+                && !s.bot->IsNonMeleeSpellCasted(false, false, true)
+                && !s.bot->hasUnitState(UNIT_STAT_PROPELLED) && !s.bot->GetMotionMaster()->IsBotKnockback()
+                && !s.bot->IsFalling() && !ai->IsJumping() && !ai::dpsfsm::KeepTankFacing(s.bot, tgt))
+                sServerFacade.SetFacingTo(s.bot, tgt, true);
             SpellCastResult const r2 = FsmCast(s.bot, __func__, tgt, id, uint32(TRIGGERED_NONE));
             if (r2 != SPELL_CAST_OK)
             {
