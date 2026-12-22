@@ -1428,6 +1428,16 @@ namespace ai::leotheras
                     auto state=OpeningFor(bot,true);
                     return botmove::EscapeFromHazards(bot,hazards,state->departures);
                 }
+                // A radial exit beside the shadow tank can put melee back
+                // on the same blocked approach on every chase attempt.
+                if (burn && melee && !spinning && tank && bot->CanAttack(boss))
+                {
+                    G3D::Vector3 const target(boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ());
+                    botmove::HazardEscapeSearch search;
+                    search.towards=&target;
+                    search.maxQueries=3;
+                    return botmove::EscapeFromHazards(bot,hazards,{},search);
+                }
                 return spinning || outer ? Retreat(bot,boss,hazards)
                     : botmove::EscapeFromHazards(bot,hazards);
             }();
