@@ -18921,6 +18921,15 @@ namespace ai
         return bosshealing::IsBoss(static_cast<Creature*>(target)) || partypos::IsBossLike(target);
     }
 
+    // Keep normal pack assistance on a boss. For pickup and rescue,
+    // an add is already a valid primary even before the pack converges.
+    static bool TryBearSwipe(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* target, bool pack)
+    {
+        if (!target || (!pack && (!target->IsCreature() || bosshealing::IsBoss(static_cast<Creature*>(target))
+            || partypos::IsBossLike(target)))) return false;
+        return CastChecked(ai, m, s, "swipe", target, nullptr, true);
+    }
+
     // Shared bear pickup/rescue after an unavailable or immune taunt. Engage
     // white swings and reserve the first cast for Mangle. A miss consumes
     // its cooldown, so use subsequent free GCDs for physical threat.
@@ -18932,9 +18941,13 @@ namespace ai
         if (!ai->SkillIssuedThisTick() && !s.bot->IsNonMeleeSpellCasted(false,false,true))
         {
             uint32 const mangle = SpellId(ai, s.bot, m, "mangle (bear)", false);
-            if (mangle && !GcdActive(s.bot, mangle)
-                && TryCast(ai, m, s, Ready(s.bot, mangle) ? "mangle (bear)" : "lacerate", target))
-                ++m->tankPickups;
+            if (mangle && !GcdActive(s.bot, mangle))
+            {
+                bool const acted = Ready(s.bot, mangle)
+                    ? TryCast(ai, m, s, "mangle (bear)", target)
+                    : TryBearSwipe(ai, m, s, target, false) || TryCast(ai, m, s, "lacerate", target);
+                if (acted) ++m->tankPickups;
+            }
         }
         return true;
     }
@@ -19918,9 +19931,7 @@ namespace ai
             else if (bearNeedDemo && rage >= SpellCost(ai, m, "demoralizing roar")
                 && CastSelfCentered(ai, m, s, "demoralizing roar"))
                 acted = true;
-            // TBC has one Swipe. Re-evaluate range and collateral on the
-            // next decision as the moving pack changes targets.
-            else if (aoe && CastChecked(ai, m, s, "swipe", s.target, nullptr, true))
+            else if (TryBearSwipe(ai, m, s, s.target, aoe))
                 acted = true;
             else
             {
@@ -25210,6 +25221,12 @@ namespace ai
         SpellEntry const* control = Ready(bot, id) ? sServerFacade.LookupSpellInfo(id) : nullptr;
         char const* save = priest ? "pain suppression" : "blessing of protection";
         bool const canSave = !bear && Ready(bot, SpellId(ai, bot, m, save, false));
+        // Let the available collector taunt the attacked player directly.
+        // This also covers the other lane while its owner is in a grave.
+        if (paladin && m->spec == Spec::Protection)
+            if (Creature* add = morogrim::LooseTarget(bot))
+                if (MeleeOveraggro(bot, add) && EmergencyCast(ai, m, support, "righteous defense", add->GetVictim(), true))
+                    return true;
         if (!control && !canSave) return false;
 
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
@@ -25217,14 +25234,25 @@ namespace ai
             Player* member = ref->getSource();
             if (!member || !member->IsInMap(bot) || member->getAttackers().empty()
                 || paladinaura::HasBlessingOfProtection(member)) continue;
+            bool const saveReady = canSave && !member->HasAura(33206)
+                && (!paladin || !paladinaura::HasForbearance(member));
+            // A stun only covers one attacker. Protect the victim first
+            // when multiple enemies have reached melee range.
+            unsigned melee = 0;
+            if (saveReady && member->getAttackers().size() > 1)
+                for (Unit* enemy : member->getAttackers())
+                    if (enemy->GetVictim() == member && MeleeOveraggro(bot, enemy) && ++melee == 2)
+                    {
+                        if (EmergencyCast(ai, m, support, save, member, true)) return true;
+                        break;
+                    }
             for (Unit* enemy : member->getAttackers())
             {
                 if (enemy->GetVictim() != member || !MeleeOveraggro(bot, enemy)) continue;
                 if (control && !enemy->HasAuraType(SPELL_AURA_MOD_STUN)
                     && EmergencyControlAffects(bot, enemy, control, SPELL_AURA_MOD_STUN)
                     && EmergencyCast(ai, m, support, stun, enemy, true)) return true;
-                if (canSave && !member->HasAura(33206) && (!paladin || !paladinaura::HasForbearance(member))
-                    && EmergencyCast(ai, m, support, save, member, true)) return true;
+                if (saveReady && melee < 2 && EmergencyCast(ai, m, support, save, member, true)) return true;
             }
         }
         return false;

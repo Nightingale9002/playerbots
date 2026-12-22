@@ -70,6 +70,7 @@ namespace ai::morogrim
         std::vector<ObjectGuid> globules;
         bool returning[2]{}, trap[2]{}, shouted[2]{};
         bool paladin[2]{};
+        bool packHeld = true;
         int Lane(Player* bot) const
         {
             return tank[0] == bot->GetGUIDLow() ? 0 : tank[1] == bot->GetGUIDLow() ? 1 : -1;
@@ -217,6 +218,7 @@ namespace ai::morogrim
             Creature* loose=nullptr;
             unsigned best=0;
             unsigned seen[2]{}, held[2]{};
+            s.packHeld=true;
             for (auto const& pair:s.side)
             {
                 Creature* add=boss->GetMap()->GetCreature(pair.first);
@@ -224,6 +226,9 @@ namespace ai::morogrim
                 Unit* victim=add->GetVictim();
                 bool const tanked=victim && victim->IsPlayer() &&
                     (victim->GetGUIDLow()==s.tank[0] || victim->GetGUIDLow()==s.tank[1]);
+                // A healer walking to Rear can intercept both lanes before
+                // Consecration. Keep the raid position until every add is held.
+                if (!tanked || !add->IsWithinDistInMap(victim,12.f)) s.packHeld=false;
                 if (s.incoming.count(pair.first))
                 {
                     ++seen[pair.second];
@@ -558,7 +563,7 @@ namespace ai::morogrim
             if (PlayerbotAI::IsHeal(bot))
             {
                 if (bot->IsNonMeleeSpellCasted(false, false, true)) return false;
-                if (bot->GetVictim()==boss && bot->hasUnitState(UNIT_STAT_MELEE_ATTACKING))
+                if (s->packHeld && bot->GetVictim()==boss && bot->hasUnitState(UNIT_STAT_MELEE_ATTACKING))
                 {
                     if (dpsfsm::HasPendingEmergencyHeal(ai))
                     {
