@@ -26,4 +26,9 @@ INSERT IGNORE INTO `ai_playerbot_debuff_recovery_rule`
   (`map`,`boss_entry`,`debuff_spell`,`min_stacks`,`action_mask`,`enabled`) VALUES
   (532,15687,37066,1,15,1),
   (532,15688,30115,1,6,1),
+-- Morogrim Watery Grave (all four destinations), self Divine Shield / Ice Block only.
+  (548,21213,37850,1,6,1),
+  (548,21213,38023,1,6,1),
+  (548,21213,38024,1,6,1),
+  (548,21213,38025,1,6,1),
   (585,24744,44335,3,6,1);
