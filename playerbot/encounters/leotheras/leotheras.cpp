@@ -160,7 +160,7 @@ namespace ai::leotheras
                 {
                     uint32 const clip=ai->GetAiObjectContext()->GetValue<uint32>("spell id","wing clip")->Get();
                     auto* slow=clip ? enemy->GetSpellAuraHolder(clip,bot->GetObjectGuid()) : nullptr;
-                    if (!slow || slow->GetAuraDuration()<5000)
+                    if (!enemy->HasAura(13810) && (!slow || slow->GetAuraDuration()<5000))
                     {
                         if (!Prepare(ai,enemy,true) || strike("wing clip")) return;
                     }
@@ -250,7 +250,18 @@ namespace ai::leotheras
                 case CLASS_HUNTER:
                     if (melee) strike("raptor strike");
                     else if (!bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL) && strike("auto shot")) break;
-                    else if (!strike("arcane shot") && !dot("serpent sting")) strike("steady shot");
+                    else if (!strike("arcane shot") && !dot("serpent sting"))
+                    {
+                        // At this range Steady Shot was repeatedly finishing
+                        // inside minimum range. Lay the trap on the approach.
+                        bool const close=bot->GetDistance(enemy,true,DIST_CALC_NONE)<10.f*10.f;
+                        if (close && !enemy->HasAura(13810) && cast("frost trap",bot)) break;
+                        // Slows do not stack. Save Concussive Shot for a gap
+                        // after the demon leaves the patch or Wing Clip fades.
+                        if (!enemy->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED)
+                            && strike("concussive shot")) break;
+                        strike("steady shot");
+                    }
                     break;
             }
         }
