@@ -165,6 +165,9 @@ namespace ai::leotheras
             return Remaining(boss,Forecast::Whirl,left) && left<=SpreadLead;
         }
 
+        // Open floor between the western slope and the spawn. Keep the
+        // spread fixed while the tank brings the boss back across the room.
+        constexpr spread::Point RoomCenter{360.f,-410.f,27.35f};
         constexpr float CenterRadius=6.f, OpeningRadius=30.f;
         // Reserve room for the tank to move and for hunters to redirect.
         float SectorRadius(Player* p)
@@ -178,7 +181,7 @@ namespace ai::leotheras
         struct Sector
         {
             spread::Point point{};
-            bool started=false;
+            bool started=false, staged=false;
         };
         struct Opening
         {
@@ -188,8 +191,25 @@ namespace ai::leotheras
             botmove::HazardEscapeBudget departures;
         };
 
+        // Map the full ring onto open bearings. Map 548 Detour rays from
+        // RoomCenter reach 33 yd, then at least 15 yd outward within +/-60 deg.
+        // Angles run from north towards west. Keep clear of the arc ends.
+        float OpenBearing(float angle)
+        {
+            struct Arc { float start, span; };
+            constexpr Arc arcs[]={{-166,17},{-145,122},{-18,17},{24,37},{70,105}};
+            float offset=(std::remainder(angle,2.f*M_PI_F)+M_PI_F)*(298.f/(2.f*M_PI_F));
+            for (auto arc : arcs)
+            {
+                if (offset<=arc.span) return (arc.start+offset)*(M_PI_F/180.f);
+                offset-=arc.span;
+            }
+            return -166.f*(M_PI_F/180.f);
+        }
+
         void PlaceSector(Opening& opening, spread::Point const& center, float angle, Player* member)
         {
+            angle=OpenBearing(angle);
             float const radius=SectorRadius(member);
             auto& point=opening.destinations[member->GetGUIDLow()].point;
             point=center;
@@ -206,63 +226,78 @@ namespace ai::leotheras
             return create ? store.Get(key,now) : store.Find(key,now);
         }
 
-        // The release leaves eighteen seconds before the first spin. Send
-        // healers to different sectors, then interleave the other non-tanks.
-        // Later spins use the current angular order instead of the opening seats.
-        void OpenRing(Player* bot, Creature* boss, Opening& opening)
+        // Freeze the center once per spread. Ranged DPS own the full circle
+        // even when melee return to the boss or healers stay to finish casts.
+        void SpreadRing(Player* bot, Opening& opening)
         {
-            std::vector<Player*> healers,others;
-            for (GroupReference* it=bot->GetGroup()->GetFirstMember();it;it=it->next())
-            {
-                Player* p=it->getSource();
-                if (!p || !p->IsInMap(bot) || !p->IsAlive() || p->IsGameMaster() || PlayerbotAI::IsTank(p)) continue;
-                (PlayerbotAI::IsHeal(p) ? healers : others).push_back(p);
-            }
-            size_t const count=healers.size()+others.size();
-            spread::Point center{};
-            boss->GetRespawnCoord(center.x,center.y,center.z);
-            size_t h=0,d=0;
-            for (size_t i=0;i<count;++i)
-            {
-                bool const healer=h<healers.size() && i==h*count/healers.size();
-                float const angle=M_PI_F+2.f*M_PI_F*float(i)/float(count);
-                PlaceSector(opening,center,angle,healer ? healers[h++] : others[d++]);
-            }
-        }
-
-        // The first spin after demon form can start within a second. Preserve angular
-        // order and rotate the ring to keep each trip short.
-        void Regroup(Player* bot, Creature* boss, Opening& opening)
-        {
-            spread::Point center{};
-            boss->GetRespawnCoord(center.x,center.y,center.z);
-            std::vector<std::pair<float,Player*>> order;
+            auto const& center=RoomCenter;
+            using Order=std::vector<std::pair<float,Player*>>;
+            Order ranged,healers,melee;
             for (GroupReference* it=bot->GetGroup()->GetFirstMember();it;it=it->next())
             {
                 Player* p=it->getSource();
                 if (!p || !p->IsInMap(bot) || !p->IsAlive() || p->IsGameMaster()
                     || p->HasCharmer() || PlayerbotAI::IsTank(p)) continue;
-                order.emplace_back(std::atan2(p->GetPositionY()-center.y,p->GetPositionX()-center.x),p);
+                auto* ai=p->GetPlayerbotAI();
+                auto& group=PlayerbotAI::IsHeal(p) ? healers : ai && ai->IsRanged(p) ? ranged : melee;
+                group.emplace_back(std::atan2(p->GetPositionY()-center.y,p->GetPositionX()-center.x),p);
             }
-            if (order.empty()) return;
-            std::sort(order.begin(),order.end(),[](auto const& a,auto const& b)
+            if (ranged.empty()) ranged.swap(healers);
+            if (ranged.empty()) ranged.swap(melee);
+            if (ranged.empty()) return;
+            auto sortAngles=[](Order& group)
             {
-                return a.first==b.first ? a.second->GetGUIDLow()<b.second->GetGUIDLow() : a.first<b.first;
-            });
-            float const step=2.f*M_PI_F/float(order.size());
+                std::sort(group.begin(),group.end(),[](auto const& a,auto const& b)
+                {
+                    return a.first==b.first ? a.second->GetGUIDLow()<b.second->GetGUIDLow() : a.first<b.first;
+                });
+            };
+            sortAngles(ranged);
+            float const step=2.f*M_PI_F/float(ranged.size());
             float x=0.f,y=0.f;
-            for (size_t i=0;i<order.size();++i)
+            for (size_t i=0;i<ranged.size();++i)
             {
-                float const delta=order[i].first-step*float(i);
+                float const delta=ranged[i].first-step*float(i);
                 x+=std::cos(delta);
                 y+=std::sin(delta);
             }
             float const base=std::atan2(y,x);
-            for (size_t i=0;i<order.size();++i)
+            // Subdivide the gaps evenly. Prefer separate gaps for healers.
+            size_t const extra=healers.size()+melee.size();
+            std::vector<float> gaps;
+            // Keep a member's bearing within the middle third of its sector.
+            // Place the other roles in the actual gaps, including the wrap.
+            auto bearing=[&](size_t i)
             {
                 float const angle=base+step*float(i);
-                PlaceSector(opening,center,angle,order[i].second);
+                float const delta=std::remainder(ranged[i%ranged.size()].first-angle,2.f*M_PI_F);
+                return angle+std::clamp(delta,-step/6.f,step/6.f);
+            };
+            size_t slot=0;
+            for (size_t i=0;i<ranged.size();++i)
+            {
+                float const angle=bearing(i);
+                float const gap=bearing(i+1)-angle;
+                PlaceSector(opening,center,angle,ranged[i].second);
+                size_t const count=(i+1)*extra/ranged.size()-slot;
+                for (size_t j=1;j<=count;++j,++slot)
+                {
+                    gaps.push_back(std::remainder(angle+gap*float(j)/float(count+1),2.f*M_PI_F));
+                }
             }
+            // The north-east wall is a better temporary refuge than a
+            // permanent casting position. Reserve the nearest gaps for melee.
+            auto corner=[](float a) { return std::abs(std::remainder(OpenBearing(a)+M_PI_F/4.f,2.f*M_PI_F)); };
+            std::sort(gaps.begin(),gaps.end(),[&](float a,float b) { return corner(a)<corner(b); });
+            auto fill=[&](Order& group,size_t offset)
+            {
+                sortAngles(group);
+                std::sort(gaps.begin()+offset,gaps.begin()+offset+group.size());
+                for (size_t i=0;i<group.size();++i)
+                    PlaceSector(opening,center,gaps[offset+i],group[i].second);
+            };
+            fill(melee,0);
+            fill(healers,melee.size());
         }
 
         bool TakeSector(PlayerbotAI* ai, Creature* boss)
@@ -283,8 +318,7 @@ namespace ai::leotheras
             if (!state->released)
             {
                 state->released=now;
-                if (state->regroup) Regroup(bot,boss,*state);
-                else OpenRing(bot,boss,*state);
+                if (state->destinations.empty()) SpreadRing(bot,*state);
             }
             if (now-state->released>=16000u) return false;
             auto it=state->destinations.find(bot->GetGUIDLow());
@@ -367,7 +401,11 @@ namespace ai::leotheras
                 Observe(boss,LocalMs());
                 auto opening=OpeningFor(bot,true);
                 if (opening->released) *opening=Opening{};
-                opening->armed=true;
+                if (!opening->armed)
+                {
+                    opening->armed=true;
+                    SpreadRing(bot,*opening);
+                }
             }
             bool const hold=!PlayerbotAI::IsHeal(bot) && !ai->IsRanged(bot);
             if (closest<24.f*24.f || bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Escape))
@@ -381,7 +419,27 @@ namespace ai::leotheras
                     return true;
                 }
             }
-            if (!hold) return false;
+            if (!hold)
+            {
+                // Stage ranged DPS only if they can still attack a binder.
+                // Keep the assigned point for release if the route is blocked.
+                if (PlayerbotAI::IsHeal(bot) || !movementplanning::Frame::Allowed()
+                    || !ai->CanMove() || ai->IsJumping() || bot->IsNonMeleeSpellCasted(false,false,true)) return false;
+                auto opening=OpeningFor(bot,true);
+                auto it=opening->destinations.find(bot->GetGUIDLow());
+                if (it==opening->destinations.end() || it->second.staged) return false;
+                auto goal=it->second.point;
+                if (partypos::ReachedPoint2d(bot,goal.x,goal.y,botmove::MoveOptions{}.tolerance)) return false;
+                float const reach=partypos::RangedRotationRange(bot,30.f);
+                if (std::none_of(zones.begin(),zones.end(),[&](auto const& zone)
+                    { return std::hypot(zone.x-goal.x,zone.y-goal.y)<=reach; })) return false;
+                if (!opening->departures.Take(bot->GetGUIDLow(),WorldTimer::tickTime())) return false;
+                it->second.staged=true;
+                if (!partypos::TerrainOK(bot->GetMap(),goal.z,goal.x,goal.y,goal.z)) return false;
+                MotionMaster::MovementScope scope(*bot->GetMotionMaster(),MovementOwner::BossMechanic);
+                return encounterposition::MoveToPoint(bot,goal,[&](Movement::PointsArray const& path)
+                    { return botmove::HazardPathSafe(bot,zones,path); });
+            }
             dpsfsm::SuspendOffense(bot);
             botmove::Hold(bot,MovementOwner::BossMechanic);
             return true;
@@ -870,10 +928,11 @@ namespace ai::leotheras
         if (Holder(bot,boss)!=bot || boss->getThreatManager().getThreat(bot)<=0.f) return false;
 
         point.boss=boss;
-        static_cast<Creature*>(boss)->GetRespawnCoord(point.center.x,point.center.y,point.center.z);
+        point.center=RoomCenter;
         point.tolerance=CenterRadius;
         point.seat=point.center;
-        point.seat.x+=5.f;
+        point.seat.x-=2.5f;
+        point.seat.y+=4.33f;
         point.requireThreatLead=false;
         point.steerHazards=true;
         return encounterposition::FixedBossPointPending(point);

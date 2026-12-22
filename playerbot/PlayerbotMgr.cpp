@@ -1,4 +1,6 @@
 #include <regex>
+#include <chrono>
+#include <cstdlib>
 // [跑位 2026-10-18] 队伍整体跑位决策层（LOS 优先）：先 include 进编译单元，接线下一步做
 #include "playerbot/BotRecruitment.h"
 #include "playerbot/PartyPositionCoordinator.h"
@@ -148,15 +150,23 @@ void PlayerbotHolder::UpdateAIInternal(uint32 elapsed, bool minimal)
 
 void PlayerbotHolder::UpdateSessions(uint32 elapsed)
 {
+    // Split long world-thread bot ticks without emitting per-session logs.
+    static bool const trace = std::getenv("PB_TACTIC_TRACE") != nullptr;
+    using Clock = std::chrono::steady_clock;
+    auto const start = trace ? Clock::now() : Clock::time_point{};
     if (this == &sRandomPlayerbotMgr)
         playerbot::UpdateBotRecruitment();
+    auto const recruited = trace ? Clock::now() : start;
 
     // Safe world-thread point: reclaim quarantined bots before this holder's normal traversal.
     // The reclaim itself snapshots first and only deletes after it has left the map traversal.
     ReclaimQuarantinedBots();
-
+    auto const reclaimed = trace ? Clock::now() : start;
+    uint32 slowGuid = 0, slowMs = 0;
     ForEachPlayerbot([&](Player* bot)
     {
+        auto const before = trace ? Clock::now() : start;
+        uint32 const guid = trace ? bot->GetGUIDLow() : 0;
         if (bot->GetPlayerbotAI() && bot->IsBeingTeleported())
         {
             bot->GetPlayerbotAI()->HandleTeleportAck();
@@ -170,9 +180,23 @@ void PlayerbotHolder::UpdateSessions(uint32 elapsed)
         {
             LogoutPlayerBot(bot->GetObjectGuid().GetRawValue());
         }
+        if (trace)
+        {
+            uint32 const ms = uint32(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-before).count());
+            if (ms > slowMs) { slowGuid = guid; slowMs = ms; }
+        }
     });
-
+    auto const handled = trace ? Clock::now() : start;
     Cleanup();
+    if (trace)
+    {
+        auto const end = Clock::now();
+        auto ms = [](Clock::duration d) { return uint32(std::chrono::duration_cast<std::chrono::milliseconds>(d).count()); };
+        if (ms(end-start) >= 100)
+            sLog.outError("[SLOW-BOT-SESSIONS] random=%u recruit=%u reclaim=%u handlers=%u cleanup=%u slow_guid=%u slow_ms=%u",
+                uint32(this == &sRandomPlayerbotMgr), ms(recruited-start), ms(reclaimed-recruited),
+                ms(handled-reclaimed), ms(end-handled), slowGuid, slowMs);
+    }
 }
 
 void PlayerbotHolder::ReclaimQuarantinedBots()
