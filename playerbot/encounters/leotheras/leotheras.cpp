@@ -533,25 +533,28 @@ namespace ai::leotheras
         if (holder && boss->getThreatManager().getThreat(holder)>0.f) return boss;
         if (!hunter->IsWithinDistInMap(boss,35.f) || hunter->IsWithinDistInMap(boss,5.f)
             || !hunter->IsWithinLOSInMap(boss)) return boss;
-        Player* closest=nullptr;
+        // Select the pickup once for the raid. Hunter range can disqualify
+        // a shooter, but must never redirect threat to another tank.
+        Player* closest=holder;
         for (GroupReference* ref=hunter->GetGroup()->GetFirstMember();ref;ref=ref->next())
         {
             Player* p=ref->getSource();
             if (!p || !p->IsAlive() || !p->IsInMap(hunter) || p->HasCharmer() || Whispered(p)) continue;
             if (p->getClass()==CLASS_HUNTER && p->HasAura(34477)) return boss;
-            if (!PlayerbotAI::IsTank(p) || !hunter->IsWithinDistInMap(p,30.f)
-                || !hunter->IsWithinLOSInMap(p)) continue;
-            if (p==holder || !closest || (closest!=holder && boss->GetDistance(p)<boss->GetDistance(closest)))
-                closest=p;
+            if (holder || !PlayerbotAI::IsTank(p)) continue;
+            if (!closest || boss->GetDistance(p)<boss->GetDistance(closest)) closest=p;
         }
-        receiver=closest;
+        if (closest && closest->IsAlive() && !closest->HasCharmer() && !Whispered(closest)
+            && hunter->IsWithinDistInMap(closest,30.f) && hunter->IsWithinLOSInMap(closest))
+            receiver=closest;
         return boss;
     }
 
     bool ReturnPoint(Player* bot, encounterposition::FixedBossPoint& point)
     {
         if (bot->GetMapId()!=MapId || !PlayerbotAI::IsTank(bot)) return false;
-        Unit* boss=bot->GetVictim();
+        // A tank can be hit before its first white swing, e.g. on release.
+        Unit* boss=Active(bot);
         if (Holder(bot,boss)!=bot || boss->getThreatManager().getThreat(bot)<=0.f) return false;
 
         point.boss=boss;
@@ -691,16 +694,20 @@ namespace ai::leotheras
             dpsfsm::SuspendOffense(bot);
             return true;
         }
-        // A long chase can leave a player outside normal acquisition
-        // range. Close on the stationary demon before handing back to DPS.
-        if (demon==boss && !PlayerbotAI::IsHeal(bot) && !DemonEnding(boss)
+        // An escape can strand a healer on the far wall. Once the human
+        // holder has threat, recover range without following a random fixate.
+        bool const healer=PlayerbotAI::IsHeal(bot);
+        Player* holder=healer && outer ? Holder(bot,boss) : nullptr;
+        bool const recover=holder && boss->getThreatManager().getThreat(holder)>0.f
+            && !bot->IsWithinDistInMap(holder,40.f);
+        if ((recover || (demon==boss && !healer && !DemonEnding(boss)))
             && !bot->IsWithinDistInMap(boss,40.f) && !bot->IsNonMeleeSpellCasted(false,false,true))
         {
             MotionMaster::MovementScope scope(*bot->GetMotionMaster(),MovementOwner::BossMechanic);
             if (bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::BossMechanic)
-                && !bot->movespline->Finalized()) return true;
+                && !bot->movespline->Finalized()) return !recover;
             if (movementplanning::Frame::Allowed() && ai->CanMove() && !ai->IsJumping()
-                && botmove::MoveTo(bot,boss,27.f)) return true;
+                && botmove::MoveTo(bot,boss,27.f)) return !recover;
         }
         if (tank==bot)
         {
