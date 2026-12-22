@@ -25,3 +25,26 @@ INSERT IGNORE INTO ai_playerbot_fixed_gems (phase,`class`,tab,slot,item_entry,en
 (1,9,3,0,29986,2948,2948,2948),
 (1,9,3,5,30038,2948,2948,0),
 (1,9,3,15,30723,2948,2948,0);
+
+-- Replace only the complete original 128 set. 311 fire with permanent enchants,
+-- 150 spell hit, 508 stamina plus 8 x 12 stamina before enchants.
+SET @leo_original = (
+ SELECT COUNT(*)=19 AND GROUP_CONCAT(item_entry ORDER BY slot)='29986,24092,30024,0,30762,30038,30761,30050,33588,30764,29172,31746,28789,29132,28766,30723,28734,28673,0'
+ AND MIN(slot)=0 AND MAX(slot)=18 FROM ai_playerbot_fixed_gear WHERE phase=1 AND class=9 AND tab=3
+) AND (
+ SELECT COUNT(*)=3 AND SUM((slot,item_entry,enchant_1,enchant_2,enchant_3) IN
+ ((0,29986,2948,2948,2948),(5,30038,2948,2948,0),(15,30723,2948,2948,0)))=3
+ FROM ai_playerbot_fixed_gems WHERE phase=1 AND class=9 AND tab=3
+);
+UPDATE ai_playerbot_fixed_gear SET item_entry=30837, item_name='Flameheart Bracers'
+ WHERE @leo_original AND phase=1 AND class=9 AND tab=3 AND slot=8 AND item_entry=33588;
+UPDATE ai_playerbot_fixed_gear SET item_entry=31858, item_name='Darkmoon Card: Vengeance'
+ WHERE @leo_original AND phase=1 AND class=9 AND tab=3 AND slot=12 AND item_entry=28789;
+UPDATE ai_playerbot_fixed_gear SET item_entry=34473, item_name='Commendation of Kael''thas'
+ WHERE @leo_original AND phase=1 AND class=9 AND tab=3 AND slot=13 AND item_entry=29132;
+UPDATE ai_playerbot_fixed_gear SET item_entry=34792, item_name='Cloak of the Betrayed'
+ WHERE @leo_original AND phase=1 AND class=9 AND tab=3 AND slot=14 AND item_entry=28766;
+UPDATE ai_playerbot_fixed_gems SET enchant_1=2731, enchant_2=2731, enchant_3=IF(slot=0,2731,0)
+ WHERE @leo_original AND phase=1 AND class=9 AND tab=3 AND slot IN (0,5,15);
+INSERT IGNORE INTO ai_playerbot_fixed_gems (phase,class,tab,slot,item_entry,enchant_1,enchant_2,enchant_3)
+ SELECT 1,9,3,14,34792,2731,0,0 WHERE @leo_original;

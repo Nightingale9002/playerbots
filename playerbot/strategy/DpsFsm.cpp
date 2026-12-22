@@ -17378,6 +17378,48 @@ namespace ai
         return cast;
     }
 
+    // The list is already filtered for assignment, reachability and emergency tier.
+    // Spread fast heals across simultaneous Whirlwind victims. An in-flight heal
+    // affects selection only; never count it as health or exclude the patient.
+    static bool HealWhirlwind(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealCfg const* cfg,
+        std::vector<HealTgt> const& list)
+    {
+        if (s.bot->GetMapId()!=548 || s.bot->HasGCD(nullptr) || !s.bot->GetGroup()) return false;
+        if (std::none_of(list.begin(),list.end(),[](HealTgt const& h)
+            { return h.hpPct<h.priorityHealGoal && leotheras::BleedingPlayer(h.u); })) return false;
+        // Preserve non-bleeding emergencies and prevent repeated HoTs from
+        // displacing a rescue when multiple patients share the same tier.
+        for (HealTgt const& h : list)
+            if (h.rescuePriority && !leotheras::BleedingPlayer(h.u)) return false;
+        Unit const* incoming[MAX_RAID_SIZE];
+        size_t count=0;
+        for (GroupReference* it=s.bot->GetGroup()->GetFirstMember(); it && count<MAX_RAID_SIZE; it=it->next())
+        {
+            Player* other=it->getSource();
+            if (!other || other==s.bot || !other->IsAlive() || !other->IsInMap(s.bot)) continue;
+            Spell* cast=other->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            if (cast && cast->m_spellInfo && PlayerbotAI::IsHealSpell(cast->m_spellInfo))
+                incoming[count++]=cast->m_targets.getUnitTarget();
+        }
+        HealTgt const* selected=nullptr;
+        float lowest=0.f;
+        for (HealTgt const& h : list)
+        {
+            if (h.hpPct>=h.priorityHealGoal || !leotheras::BleedingPlayer(h.u)) continue;
+            float score=h.hpPct;
+            for (size_t i=0; i<count; ++i)
+                if (incoming[i]==h.u) score+=20.f;
+            if (!selected || score<lowest) { selected=&h; lowest=score; }
+        }
+        if (!selected) return false;
+        HealTgt const& h=*selected;
+        if (h.hpPct>=50.f && cfg->renew && TargetAuraRemain(ai,s.bot,m,cfg->renew,h.u)<1500
+            && HealCastNamed(ai,m,s,cfg->renew,h,State::Raid)) return true;
+        if (HealCastNamed(ai,m,s,cfg->flashHeal,h,State::Emergency)) return true;
+        if (cfg->hotModel) return HealCastNamed(ai,m,s,cfg->hotFill,h,State::Emergency);
+        return cfg==&kHealPaladinHoly && HealCastNamed(ai,m,s,cfg->filler,h,State::Emergency);
+    }
+
     static ai::dpsfsm::TickResult ExecuteHealing(PlayerbotAI* ai, BotMem* m, Snapshot& s, healing::Strategy const& strategy)
     {
         using ai::dpsfsm::TickResult;
@@ -17423,6 +17465,7 @@ namespace ai
                 && HealEmergencyCooldown(ai, m, s, cfg, *patient)) return TickResult::Acted;
         }
         if (s.casting && HealRescueOther(ai, m, s, cfg, list)) return TickResult::Acted;
+        if (!s.casting && role!=3 && HealWhirlwind(ai,m,s,cfg,list)) return TickResult::Acted;
         if (!s.casting && duty.tank)
             for (HealTgt const& patient : list)
             {
