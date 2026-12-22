@@ -25035,6 +25035,12 @@ namespace ai
             && !PartyInCombat(bot, false)) return false;
         HealPullContext const pull = HealPullAssignment(bot);
         Player* tank = pull.puller ? (pull.escort ? pull.puller : pull.holder) : nullptr;
+        // The ranged holder can be on the opposite side after Whirlwind.
+        // Keep only its assigned healers in range; raid healers stay with the group.
+        if (!tank)
+            if (Player* demon = leotheras::HealingAnchor(bot))
+                if (HealDutyFor(bot, m, healing::For(bot)).tank == demon)
+                    tank = demon;
         if (!tank)
             tank = hydross::HealingAnchor(bot);
         if (!tank)
@@ -25075,9 +25081,11 @@ namespace ai
             m->workingPositionSweep = {};
             return false;
         }
-        auto* sweep = gruul::EncounterInProgress(bot) ? &m->workingPositionSweep : nullptr;
-        uint32 const retry = sweep && sweep->Pending() ? 500 : 750;
-        if ((sweep && !movementplanning::Frame::Allowed())
+        // An unreachable tank can otherwise cause hundreds of path queries
+        // in a single update. Resume the same search across healer ticks.
+        auto* sweep = &m->workingPositionSweep;
+        uint32 const retry = sweep->Pending() ? 500 : 750;
+        if (!movementplanning::Frame::Allowed()
             || (m->hunterRangeMoveAt && WorldTimer::getMSTimeDiff(m->hunterRangeMoveAt, now) < retry))
             return bot->IsMoving();
         m->hunterRangeMoveAt = now ? now : 1;
@@ -26206,6 +26214,19 @@ namespace ai
             || gruul::OwnsMisdirection(bot) || maulgarmovement::Preparing(bot) || maulgaropening::Current(bot))
             return false;
 
+        if (!designated && bot->IsInCombat())
+        {
+            Player* receiver=nullptr;
+            if (Unit* released=leotheras::RedirectTarget(bot,receiver))
+            {
+                if (!receiver) return false;
+                if (bot->HasAura(34477)) return misdirection::Shoot(ai,receiver,released);
+                if (ai->SkillIssuedThisTick() || bot->IsNonMeleeSpellCasted(false,false,true)
+                    || !Ready(bot,34477)) return false;
+                return ai->CastSpell(34477,receiver,nullptr,false);
+            }
+        }
+
         // The pull latch supplies its own designated boss tank. Summoned or
         // released bosses can enter combat without a new group combat event.
         Player* tank=designated;
@@ -26443,6 +26464,8 @@ namespace ai
         }
         if (!last.pending || leotheras::PersonalTarget(bot,target)) return false;
         Creature* enemy = map->GetCreature(last.pending);
+        // Only the redirected shot on this very pickup may precede tank threat.
+        if (enemy && target==enemy && misdirection::RedirectedShot(bot,target,spell)) return false;
         // The pending enemy is shared by the raid. Exemption belongs only to this attack.
         return enemy && !encountergroup::IsOwner(bot, enemy) && !ExemptPickupAttack(target, spell);
     }
@@ -28322,6 +28345,14 @@ namespace ai
         }
         else if (phase == PositionPhase::Mechanic)
         {
+            encounterposition::FixedBossPoint point;
+            if (leotheras::ReturnPoint(bot, point))
+            {
+                encounterposition::DriveBossToPoint(ai, bot, point, MovementOwner::BossMechanic,
+                    m->spreadAdjustAt, m->spreadLogAt);
+                result.ownsPosition = result.movementHandled = true;
+                return result;
+            }
             if (maulgarmovement::TickTankHealerPosition(ai, result)) return result;
             if (maulgarmovement::TickMagePosition(ai, result)) return result;
             result = ai::encounterposition::TickMechanic(ai);

@@ -6,6 +6,7 @@
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/encounters/curator/curator.h"
 #include "playerbot/encounters/hydross/hydross.h"
+#include "playerbot/encounters/leotheras/leotheras.h"
 #include "playerbot/encounters/magtheridon/magtheridon.h"
 #include "playerbot/encounters/malacrass/malacrass.h"
 #include "Grids/CellImpl.h"
@@ -19,6 +20,7 @@ namespace
 
     FormationProvider FindFormationProvider(Unit const* boss)
     {
+        if (ai::leotheras::Humanoid(boss)) return ai::leotheras::FormationFor;
         if (ai::hydross::HasFormation(boss)) return ai::hydross::FormationFor;
         return nullptr;
     }

@@ -1,5 +1,9 @@
 # PlayerBots 角色库 SQL 索引
 
+盲眼者火抗术士：[20261222_leotheras_fire_gear.sql](20261222_leotheras_fire_gear.sql)。角色库已有固定装备和宝石表后执行，仅补 128 档术士装备页 3 的 19 槽和 3 条宝石计划，保留现有行。取自手动目录的火抗套，不要求先建手动表。
+
+盲眼者莱欧瑟拉斯：[20261222_leotheras_spacing.sql](20261222_leotheras_spacing.sql)。角色库须有遭遇战术、开场冷却与点名优先治疗表。为 21215 启用远程分散，优先治疗旋风斩流血和心魔低语。仅补缺失行，保留已有配置。
+
 鱼斯拉伏击者：[20261221_lurker_ambusher_threat.sql](20261221_lurker_ambusher_threat.sql)。角色库需有 ignore_mode 列，仅新增缺失的 21865 行，忽略仇恨。已有标记及守护者不变。
 
 海度丝换相小怪避让：[20261221_hydross_spawn_ignore_add.sql](20261221_hydross_spawn_ignore_add.sql)。目标角色库，要求已有目标规则行和支持 512 的 ignore_mode 列。仅给 22035、22036 追加 ignore add 位，保留仇恨规则、优先级和其余位。复跑零变更。

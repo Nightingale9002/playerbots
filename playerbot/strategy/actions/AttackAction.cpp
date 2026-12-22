@@ -23,6 +23,7 @@
 #include "playerbot/PartyPositionCoordinator.h"
 #include "Combat/ThreatManager.h"
 #include "Spells/SpellMgr.h"
+#include "playerbot/HunterMisdirection.h"
 #include "Spells/SpellAuras.h"
 #include "Spells/Spell.h"
 #include "Spells/SpellTargets.h"
@@ -1191,12 +1192,15 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
 bool AttackAction::WaitingForCastThreat(Player* bot, Unit* target, SpellEntry const* spell)
 {
     if (!bot || !target || !spell || !bot->CanAttack(target)) return false;
+    if (misdirection::RedirectedShot(bot,target,spell)) return false;
     PlayerbotAI* ai = bot->GetPlayerbotAI();
     if (!ai) return false;
     bool const immune = target->GetTypeId() == TYPEID_UNIT && ai::combatcontrol::IsImmuneToTaunt(target);
     if (immune)
     {
-        if (ai->IsTank(bot) || !HasThreatTank(ai, bot)) return false;
+        // A designated caster tank supplies the ceiling for this enemy.
+        // Comparing its next spell against its own threat blocks pickup.
+        if (ai->IsTank(bot) || encountergroup::Owner(bot,target)==bot || !HasThreatTank(ai, bot)) return false;
     }
     else if (IsDamageArea(spell) || janalai::LooseHatchling(bot, target) || !ShouldControlThreat(ai, bot, target)
         || ai->IsInterruptableSpellCasting(target, spell->Id, EFFECT_MASK_ALL)) return false;
@@ -1230,6 +1234,7 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
     // [2026-12-10 站长口径] 1 级暴风雪是**减速工具**：精英也放行（不需要仇恨）。
     //   只有它自己的低伤害承担风险，不因为目标是精英就挡住减速覆盖。
     if (IsUtilityBlizzard(damageSpell)) return false;
+    if (misdirection::RedirectedShot(bot,target,damageSpell)) return false;
     if (damageSpell && damageSpell->Id==122 && target && morogrim::RescueNova(bot,target)) return false;
     if (!target || !ShouldControlThreat(ai, bot, target, eliteArea))
         return false;

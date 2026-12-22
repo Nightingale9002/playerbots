@@ -834,14 +834,14 @@ namespace ai::encountergroup
     {
         if(!Eligible(member))return true;
         if(member->GetMapId()==magtheridon::MapId)return magtheridon::ReadyForCheck(member);
-        if(!playerbot::HydrossResistanceGearReady(member))
+        if(!playerbot::ResistanceGearReady(member))
         {
             if(!playerbot::IsFixedGearUpdateTemporarilyBlocked(member))
             {
                 std::string error;
                 playerbot::UpdateFixedBotGear(member,error);
             }
-            if(!playerbot::HydrossResistanceGearReady(member))return false;
+            if(!playerbot::ResistanceGearReady(member))return false;
         }
         if(member->GetMapId()==lurker::MapId)
         {
@@ -1050,6 +1050,7 @@ namespace ai::encountergroup
     }
     Player* Owner(Player* bot,Unit* target)
     {
+        if(Player* assigned=leotheras::Holder(bot,target))return assigned;
         if(Player* assigned=leotheras::DemonTank(bot,target))return assigned;
         if(Player* assigned=morogrim::Owner(bot,target))return assigned;
         if(Player* assigned=GuardianOwner(bot,target))return assigned;

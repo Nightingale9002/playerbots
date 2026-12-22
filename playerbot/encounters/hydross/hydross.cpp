@@ -437,9 +437,9 @@ namespace ai::hydross
         if (target->GetMapId() != MapId || target->GetEntry() != BossEntry || target->IsInCombat())
             return true;
         Tanks const tanks = LockedTanks(tank);
-        return (!tanks.ice || playerbot::HydrossResistanceGearReady(tanks.ice))
-            && (!tanks.nature || playerbot::HydrossResistanceGearReady(tanks.nature))
-            && (!tanks.adds || playerbot::HydrossResistanceGearReady(tanks.adds));
+        return (!tanks.ice || playerbot::ResistanceGearReady(tanks.ice))
+            && (!tanks.nature || playerbot::ResistanceGearReady(tanks.nature))
+            && (!tanks.adds || playerbot::ResistanceGearReady(tanks.adds));
     }
 
     Player* ResistanceTank(Player* member, bool frost)

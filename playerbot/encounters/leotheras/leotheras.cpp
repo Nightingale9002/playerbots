@@ -2,6 +2,7 @@
 #include "playerbot/BotMovement.h"
 #include "playerbot/BotSpecialization.h"
 #include "playerbot/EncounterTactics.h"
+#include "playerbot/EncounterPositioning.h"
 #include "playerbot/BotHazardPath.h"
 #include "playerbot/strategy/AiObjectContext.h"
 #include "playerbot/strategy/DpsFsm.h"
@@ -24,6 +25,51 @@ namespace ai::leotheras
             Creature* boss=instance ? instance->GetSingleCreatureFromStorage(Leo,true) : nullptr;
             return boss && boss->IsAlive() && boss->IsInCombat() && !boss->GetCombatManager().IsInEvadeMode()
                 && partypos::EngagedByParty(bot,boss) ? boss : nullptr;
+        }
+
+        // Mind Blast can select a target within 20 yd and splash 15 yd.
+        // Tanks engage normally. Keep the rest beyond the targeting range
+        // of every active binder, including those approaching from a flank.
+        bool BinderOpening(PlayerbotAI* ai)
+        {
+            Player* bot=ai->GetBot();
+            if (!bot->GetGroup() || !bot->IsInWorld() || PlayerbotAI::IsTank(bot)) return false;
+            auto* instance=dynamic_cast<ScriptedInstance*>(bot->GetInstanceData());
+            Creature* boss=instance ? instance->GetSingleCreatureFromStorage(Leo,true) : nullptr;
+            if (!boss || !boss->HasAura(37546) || !bot->IsWithinDistInMap(boss,95.f)) return false;
+            CreatureList nearby;
+            GetCreatureListWithEntryInGrid(nearby,boss,21806,90.f);
+            bool active=false,close=false;
+            std::vector<hazard::Hazard> zones;
+            for (Creature* add : nearby)
+            {
+                if (!add->IsAlive() || !add->IsInCombat() || add->GetCombatManager().IsInEvadeMode()
+                    || !partypos::EngagedByParty(bot,add)) continue;
+                active=true;
+                hazard::Hazard zone;
+                zone.kind=hazard::HazardKind::ScriptPoint;
+                zone.x=add->GetPositionX(); zone.y=add->GetPositionY(); zone.z=add->GetPositionZ();
+                zone.radius=25.f;
+                zones.push_back(zone);
+                close |= bot->GetDistance(add,true,DIST_CALC_NONE)<24.f*24.f;
+            }
+            if (!active) return false;
+            bool const hold=!PlayerbotAI::IsHeal(bot) && !ai->IsRanged(bot);
+            if (close)
+            {
+                auto hazards=botmove::RouteHazards(bot);
+                hazards.insert(hazards.end(),zones.begin(),zones.end());
+                auto const escape=botmove::EscapeFromHazards(bot,hazards);
+                if (escape==botmove::HazardEscape::Moving || escape==botmove::HazardEscape::Deferred)
+                {
+                    if (hold) dpsfsm::SuspendOffense(bot);
+                    return true;
+                }
+            }
+            if (!hold) return false;
+            dpsfsm::SuspendOffense(bot);
+            botmove::Hold(bot,MovementOwner::BossMechanic);
+            return true;
         }
 
         Creature* PersonalDemon(Player* bot)
@@ -267,6 +313,89 @@ namespace ai::leotheras
         }
     }
 
+    bool FireGearFor(Player* member)
+    {
+        if (!member || member->getClass()!=CLASS_WARLOCK || !member->IsInWorld()
+            || member->GetMapId()!=MapId || !member->GetGroup()) return false;
+        auto* instance=dynamic_cast<ScriptedInstance*>(member->GetInstanceData());
+        Creature* boss=instance ? instance->GetSingleCreatureFromStorage(Leo,true) : nullptr;
+        return boss && boss->IsAlive() && boss->IsWithinDistInMap(member,85.f)
+            && Warlock(member)==member;
+    }
+
+    bool Humanoid(Unit const* boss)
+    {
+        return boss && boss->GetTypeId()==TYPEID_UNIT && boss->GetEntry()==Leo
+            && boss->GetMapId()==MapId && !boss->HasAura(37546) && !boss->HasAura(Demon);
+    }
+
+    Player* Holder(Player* member, Unit* boss)
+    {
+        if (!Humanoid(boss) || Whirling(boss) || !member->GetGroup()) return nullptr;
+        Unit* victim=boss->GetVictim();
+        if (!victim || victim->GetTypeId()!=TYPEID_PLAYER) return nullptr;
+        Player* tank=static_cast<Player*>(victim);
+        return tank->GetGroup()==member->GetGroup() && PlayerbotAI::IsTank(tank) ? tank : nullptr;
+    }
+
+    // A spin or transformation resets threat without starting a new pull.
+    // Return the boss even when no shot is due so the opening latch cannot
+    // spend the other hunters' cooldowns on the same pickup.
+    Unit* RedirectTarget(Player* hunter, Player*& receiver)
+    {
+        Creature* boss=Active(hunter);
+        if (!boss) return nullptr;
+        receiver=nullptr;
+        if (!Humanoid(boss) || Whirling(boss) || Whispered(hunter) || boss->IsIgnoringMisdirection())
+            return boss;
+        if (hunter->HasAura(34477))
+        {
+            receiver=dynamic_cast<Player*>(hunter->getHostileRefManager().GetThreatRedirectionTarget());
+            return boss;
+        }
+        Player* holder=Holder(hunter,boss);
+        if (holder && boss->getThreatManager().getThreat(holder)>0.f) return boss;
+        if (!hunter->IsWithinDistInMap(boss,35.f) || hunter->IsWithinDistInMap(boss,5.f)
+            || !hunter->IsWithinLOSInMap(boss)) return boss;
+        Player* closest=nullptr;
+        for (GroupReference* ref=hunter->GetGroup()->GetFirstMember();ref;ref=ref->next())
+        {
+            Player* p=ref->getSource();
+            if (!p || !p->IsAlive() || !p->IsInMap(hunter) || p->HasCharmer() || Whispered(p)) continue;
+            if (p->getClass()==CLASS_HUNTER && p->HasAura(34477)) return boss;
+            if (!PlayerbotAI::IsTank(p) || !hunter->IsWithinDistInMap(p,30.f)
+                || !hunter->IsWithinLOSInMap(p)) continue;
+            if (p==holder || !closest || (closest!=holder && boss->GetDistance(p)<boss->GetDistance(closest)))
+                closest=p;
+        }
+        receiver=closest;
+        return boss;
+    }
+
+    encountertactics::FormationGeometry FormationFor(Player*, Unit* boss)
+    {
+        // The original platform remains the anchor even after a long spin.
+        spread::Point center{};
+        static_cast<Creature*>(boss)->GetRespawnCoord(center.x,center.y,center.z);
+        auto seat=center;
+        seat.x+=5.f;
+        return {center,seat,{center},{{center,seat}},{seat}};
+    }
+
+    bool ReturnPoint(Player* bot, encounterposition::FixedBossPoint& point)
+    {
+        if (bot->GetMapId()!=MapId || !PlayerbotAI::IsTank(bot)) return false;
+        Unit* boss=bot->GetVictim();
+        if (Holder(bot,boss)!=bot || boss->getThreatManager().getThreat(bot)<=0.f) return false;
+        auto const formation=FormationFor(bot,boss);
+        point.boss=boss;
+        point.center=formation.bossDestination;
+        point.seat=formation.tankDestination;
+        point.requireThreatLead=false;
+        point.steerHazards=true;
+        return encounterposition::FixedBossPointPending(point);
+    }
+
     bool Whirling(Unit* enemy)
     {
         return enemy && enemy->GetEntry()==Leo && enemy->GetMapId()==MapId && enemy->HasAura(Spin);
@@ -324,11 +453,13 @@ namespace ai::leotheras
             else dpsfsm::SuspendOffense(bot);
             return true;
         }
+        if (BinderOpening(ai)) return true;
         Creature* boss=Active(bot);
         if (!boss) return false;
         Creature* demon=boss->HasAura(Demon) ? boss : ShadowOf(boss);
         Player* tank=demon ? Warlock(bot) : nullptr;
         bool const spinning=Whirling(boss);
+        if (!spinning && Humanoid(boss)) partypos::ComputeIfLeader(bot,boss);
         if (spinning || (tank && tank!=bot))
         {
             auto hazards=botmove::RouteHazards(bot);
@@ -342,7 +473,9 @@ namespace ai::leotheras
                 zone.radius=radius+bot->GetCombatReach();
                 hazards.push_back(zone);
             };
-            if (spinning) avoid(boss,10.f+2.f);
+            // Tanks need to reconnect after the reset. Leave the damage
+            // radius but stay within range of a ranged pickup.
+            if (spinning) avoid(boss,PlayerbotAI::IsTank(bot) ? 12.f : 30.f);
             if (tank && bot!=tank) avoid(tank,8.f);
             if (botmove::EscapeFromHazards(bot,hazards)!=botmove::HazardEscape::NotNeeded)
             {
@@ -352,7 +485,22 @@ namespace ai::leotheras
         }
         if (tank==bot)
         {
-            if (Prepare(ai,demon,false)) ai->CastSpell("searing pain",demon);
+            bool const ready=Prepare(ai,demon,false);
+            bool const cast=ready && ai->CastSpell("searing pain",demon);
+            if (std::getenv("PB_TACTIC_TRACE"))
+            {
+                static thread_local uint32 last=0;
+                uint32 const now=WorldTimer::getMSTime();
+                if (!last || WorldTimer::getMSTimeDiff(last,now)>=2000)
+                {
+                    last=now;
+                    uint32 const id=ai->GetAiObjectContext()->GetValue<uint32>("spell id","searing pain")->Get();
+                    sLog.outString("[LEO-TANK] guid=%u spell=%u range=%.1f ready=%u cast=%u casting=%u gcd=%u moving=%u threat=%.1f",
+                        bot->GetGUIDLow(),id,std::sqrt(bot->GetDistance(demon,true,DIST_CALC_NONE)),uint32(ready),uint32(cast),
+                        uint32(bot->IsNonMeleeSpellCasted(false)),uint32(bot->HasGCD(nullptr)),
+                        uint32(bot->IsMoving()),demon->getThreatManager().getThreat(bot));
+                }
+            }
             return true;
         }
         if (spinning && !PlayerbotAI::IsHeal(bot) && !AllowsTarget(bot,bot,boss))
