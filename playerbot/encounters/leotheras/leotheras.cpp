@@ -96,10 +96,18 @@ namespace ai::leotheras
             return uint32(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
         }
 
+        // Earliest possible starts, measured locally from observed transitions.
+#ifdef PRENERF_2_0_3
+        constexpr uint32 FirstSpinMin=15000u, RepeatSpinMin=25000u;
+#else
+        constexpr uint32 FirstSpinMin=18000u, RepeatSpinMin=32000u;
+#endif
+        constexpr uint32 ReturnSpinMin=1000u, SpreadLead=7000u;
+
         struct Phase
         {
             uint32 start=0, lastSpin=0;
-            bool known=false, demon=false, returning=false, spinning=false;
+            bool known=false, demon=false, returning=false, spinning=false, split=false;
         };
 
         Phase Observe(Unit* boss, uint32 now)
@@ -117,6 +125,8 @@ namespace ai::leotheras
                     bool const returning=state->known && state->demon;
                     *state=Phase{now,0,true,demon,returning,false};
                 }
+                if (!state->split && boss->GetHealthPercent()<15.f)
+                    *state=Phase{now,0,true,demon,true,false,true};
                 bool const spin=Whirling(boss);
                 if (spin && !state->spinning) state->lastSpin=now;
                 state->spinning=spin;
@@ -140,16 +150,31 @@ namespace ai::leotheras
             else if (phase.lastSpin)
             {
                 elapsed=now-phase.lastSpin;
-                duration=32000u;
+                duration=RepeatSpinMin;
             }
             else
                 // First spin after demon form is random. Prepare immediately.
-                duration=phase.returning ? 1000u : 18000u;
+                duration=phase.returning ? ReturnSpinMin : FirstSpinMin;
             ms=elapsed>=duration ? 0u : duration-elapsed;
             return true;
         }
 
+        bool PrepareSpin(Unit* boss)
+        {
+            uint32 left;
+            return Remaining(boss,Forecast::Whirl,left) && left<=SpreadLead;
+        }
+
         constexpr float CenterRadius=6.f, OpeningRadius=30.f;
+        // Reserve room for the tank to move and for hunters to redirect.
+        float SectorRadius(Player* p)
+        {
+            auto* ai=p->GetPlayerbotAI();
+            if (!ai || PlayerbotAI::IsHeal(p) || !ai->IsRanged(p) || p->getClass()==CLASS_HUNTER)
+                return OpeningRadius;
+            return std::clamp(partypos::RangedRotationRange(p,30.f)-2.f,OpeningRadius,33.f);
+        }
+
         struct Sector
         {
             spread::Point point{};
@@ -162,6 +187,15 @@ namespace ai::leotheras
             std::map<uint32,Sector> destinations;
             botmove::HazardEscapeBudget departures;
         };
+
+        void PlaceSector(Opening& opening, spread::Point const& center, float angle, Player* member)
+        {
+            float const radius=SectorRadius(member);
+            auto& point=opening.destinations[member->GetGUIDLow()].point;
+            point=center;
+            point.x+=radius*std::cos(angle);
+            point.y+=radius*std::sin(angle);
+        }
 
         encounterstate::Store<Opening>::Access OpeningFor(Player* bot, bool create)
         {
@@ -177,12 +211,12 @@ namespace ai::leotheras
         // Later spins use the current angular order instead of the opening seats.
         void OpenRing(Player* bot, Creature* boss, Opening& opening)
         {
-            std::vector<uint32> healers,others;
+            std::vector<Player*> healers,others;
             for (GroupReference* it=bot->GetGroup()->GetFirstMember();it;it=it->next())
             {
                 Player* p=it->getSource();
                 if (!p || !p->IsInMap(bot) || !p->IsAlive() || p->IsGameMaster() || PlayerbotAI::IsTank(p)) continue;
-                (PlayerbotAI::IsHeal(p) ? healers : others).push_back(p->GetGUIDLow());
+                (PlayerbotAI::IsHeal(p) ? healers : others).push_back(p);
             }
             size_t const count=healers.size()+others.size();
             spread::Point center{};
@@ -192,10 +226,7 @@ namespace ai::leotheras
             {
                 bool const healer=h<healers.size() && i==h*count/healers.size();
                 float const angle=M_PI_F+2.f*M_PI_F*float(i)/float(count);
-                auto& point=opening.destinations[healer ? healers[h++] : others[d++]].point;
-                point=center;
-                point.x+=OpeningRadius*std::cos(angle);
-                point.y+=OpeningRadius*std::sin(angle);
+                PlaceSector(opening,center,angle,healer ? healers[h++] : others[d++]);
             }
         }
 
@@ -205,16 +236,19 @@ namespace ai::leotheras
         {
             spread::Point center{};
             boss->GetRespawnCoord(center.x,center.y,center.z);
-            std::vector<std::pair<float,uint32>> order;
+            std::vector<std::pair<float,Player*>> order;
             for (GroupReference* it=bot->GetGroup()->GetFirstMember();it;it=it->next())
             {
                 Player* p=it->getSource();
                 if (!p || !p->IsInMap(bot) || !p->IsAlive() || p->IsGameMaster()
                     || p->HasCharmer() || PlayerbotAI::IsTank(p)) continue;
-                order.emplace_back(std::atan2(p->GetPositionY()-center.y,p->GetPositionX()-center.x),p->GetGUIDLow());
+                order.emplace_back(std::atan2(p->GetPositionY()-center.y,p->GetPositionX()-center.x),p);
             }
             if (order.empty()) return;
-            std::sort(order.begin(),order.end());
+            std::sort(order.begin(),order.end(),[](auto const& a,auto const& b)
+            {
+                return a.first==b.first ? a.second->GetGUIDLow()<b.second->GetGUIDLow() : a.first<b.first;
+            });
             float const step=2.f*M_PI_F/float(order.size());
             float x=0.f,y=0.f;
             for (size_t i=0;i<order.size();++i)
@@ -227,10 +261,7 @@ namespace ai::leotheras
             for (size_t i=0;i<order.size();++i)
             {
                 float const angle=base+step*float(i);
-                auto& point=opening.destinations[order[i].second].point;
-                point=center;
-                point.x+=OpeningRadius*std::cos(angle);
-                point.y+=OpeningRadius*std::sin(angle);
+                PlaceSector(opening,center,angle,order[i].second);
             }
         }
 
@@ -246,8 +277,7 @@ namespace ai::leotheras
             uint32 const now=LocalMs();
             if (!state->armed)
             {
-                uint32 left;
-                if (!Remaining(boss,Forecast::Whirl,left) || left>7000) return false;
+                if (!PrepareSpin(boss)) return false;
                 state->regroup=state->armed=true;
             }
             if (!state->released)
@@ -897,7 +927,7 @@ namespace ai::leotheras
         if (!bot || !bot->GetPet() || bot->GetMapId()!=MapId || Whispered(bot)) return false;
         Creature* boss=Active(bot);
         // A spin can start one second after a form change. Give pets five
-        // seconds to get home, then keep them out with the melee group.
+        // seconds to get home, then keep pets out throughout human form.
         return boss && (Humanoid(boss) || DemonEnding(boss,5000));
     }
 
@@ -980,9 +1010,22 @@ namespace ai::leotheras
                 if (RefreshTankBleed(ai,boss)) return true;
             }
         }
-        if (!PlayerbotAI::IsTank(bot) && TakeSector(ai,boss)) return true;
-        bool const outer=!spinning && tank!=bot && Humanoid(boss) && !PlayerbotAI::IsTank(bot);
-        bool const hold=outer && !PlayerbotAI::IsHeal(bot) && !ai->IsRanged(bot);
+        bool const healer=PlayerbotAI::IsHeal(bot);
+        bool const melee=!healer && !PlayerbotAI::IsTank(bot) && !ai->IsRanged(bot);
+        bool const hold=melee && !spinning && PrepareSpin(boss);
+        if (!PlayerbotAI::IsTank(bot) && (!melee || hold || spinning) && TakeSector(ai,boss)) return true;
+        if (spinning && healer && boss->GetVictim()!=bot)
+        {
+            // A target change ends our retreat. Keep the current heal or
+            // triage the raid before any perimeter or return movement.
+            if (!bot->movespline->Finalized())
+                for (auto owner : {MovementOwner::Escape,MovementOwner::BossMechanic})
+                    if (bot->GetMotionMaster()->OwnsBotMovement(owner))
+                        botmove::StopOwned(bot,owner);
+            return dpsfsm::TickStationaryEncounterHealing(ai,true);
+        }
+        bool const outer=!spinning && tank!=bot && Humanoid(boss) && !PlayerbotAI::IsTank(bot)
+            && (!melee || hold);
         // Keep a loose perimeter. A player with aggro must let the tank
         // catch up instead of dragging the boss through the back line.
         bool const dodge=spinning && InSweep(bot,boss);
@@ -1025,7 +1068,6 @@ namespace ai::leotheras
         }
         // An escape can strand a healer on the far wall. Once the human
         // holder has threat, recover range without following a random fixate.
-        bool const healer=PlayerbotAI::IsHeal(bot);
         Player* holder=healer && outer ? Holder(bot,boss) : nullptr;
         bool const recover=holder && boss->getThreatManager().getThreat(holder)>0.f
             && !bot->IsWithinDistInMap(holder,40.f);
