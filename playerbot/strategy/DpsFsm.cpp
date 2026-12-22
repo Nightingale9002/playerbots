@@ -17006,6 +17006,17 @@ namespace ai
         // A group heal is one decision only after summing all native recipients.
         in.singleTargetDirect = estimate.supported;
         in.remainingMs = cur->GetCastedTime();
+        // A currently full pressure tank can take either hand's swing
+        // before this heal lands. Keep the already staggered cast in flight.
+        if (s.healing.maintainTankHot && s.healing.tank && target == s.healing.tank)
+            for (Unit* enemy : target->getAttackers())
+                if (ai::dpsfsm::IsMeleeThreatToTank(s.healing.tank, enemy)
+                    && (enemy->getAttackTimer(BASE_ATTACK) <= in.remainingMs
+                        || (enemy->hasOffhandWeaponForAttack() && enemy->getAttackTimer(OFF_ATTACK) <= in.remainingMs)))
+                {
+                    in.imminentDamage = true;
+                    break;
+                }
         in.expectedHeal = estimate.raw;
         in.currentDeficit = estimate.effective;
         if (!ai::dpsfsm::policy::ShouldCancelDirectHeal(in)) return false;

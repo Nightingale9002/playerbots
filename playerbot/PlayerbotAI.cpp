@@ -6654,9 +6654,24 @@ std::vector<uint32> PlayerbotAI::LastSpellCasts(ObjectGuid guid)
     return out;
 }
 
+// Both legacy party actions and emergency casts probe here. Reject
+// before interrupting a heal, and check again at emission for direct actions.
+static bool HoldBotLayOnHands(Player* bot, Unit* patient, uint32 spellId)
+{
+    switch (spellId)
+    {
+        case 633: case 2800: case 10310: case 27154: break;
+        default: return false;
+    }
+    if (patient && patient != bot && (patient->GetTypeId() != TYPEID_PLAYER
+        || !PlayerbotAI::IsTank(static_cast<Player*>(patient)))) return true;
+    // A healer keeps the mana for sustained healing until below 20%.
+    return PlayerbotAI::IsHeal(bot) && bot->GetPower(POWER_MANA) * 5u >= bot->GetMaxPower(POWER_MANA);
+}
+
 bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, uint8 effectMask, bool checkHasSpell, Item* itemTarget, bool ignoreRange, bool ignoreInCombat, bool ignoreMount, SpellCastResult* checkResult)
 {
-    if (!IsRealPlayer() && dpsfsm::IsForbiddenRankOneHeal(spellid))
+    if (!IsRealPlayer() && (dpsfsm::IsForbiddenRankOneHeal(spellid) || HoldBotLayOnHands(bot, target, spellid)))
     {
         if (checkResult) *checkResult = SPELL_FAILED_SPELL_UNAVAILABLE;
         return false;
@@ -7274,6 +7289,8 @@ bool PlayerbotAI::CastSpellBody(uint32 spellId, Unit* target, Item* itemTarget, 
 
     if (!IsRealPlayer() && dpsfsm::IsForbiddenRankOneHeal(spellId))
         return reject("ai-forbidden-spell-rank");
+    if (!IsRealPlayer() && HoldBotLayOnHands(bot, target, spellId))
+        return reject("ai-lay-on-hands-policy");
 
     if (!target)
         target = bot;
