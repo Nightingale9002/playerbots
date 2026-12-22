@@ -13,20 +13,17 @@ namespace ai::morogrim
     namespace
     {
         using Point = spread::Point;
-        constexpr Point Main{393,-705,-7.80f}, Rear{382,-712,-13.16f};
-        // Keep the raid inside the pickup Consecration, including east-side leaks.
+        // B2 tank, B1 ranged and healers. Keep the handoff within one
+        // Consecration radius of all four raid positions.
+        constexpr Point Main{399,-740,-8.05f}, Rear{395,-731,-10.10f};
+        constexpr Point Raid[] = {{396,-714,-9.64f}, {397,-714,-9.35f},
+                                  {396,-715,-9.66f}, {397,-715,-9.37f}};
+        constexpr Point Pack{398,-721,-9.17f};
         // GetDistance2d(x,y,DIST_CALC_NONE) returns squared yards.
         constexpr float PackRadiusSq=8.f*8.f;
-        // Shared handoff and solo coverage when the other tank is unavailable.
-        constexpr Point Pack{373,-720,-13.74f};
-        constexpr Point RampSide{386,-697,-11.58f};
-        // The low-X pack crosses y=-721.5 before it reaches the healers.
-        // Place the slow just upstream of the paladin on the walkable bank.
-        constexpr Point Intercept{356,-720,-13.77f}, InterceptTrap{354,-720,-13.84f};
-        constexpr Point Posts[] = {{370,-722,-13.84f}, {384,-719,-12.6f}};
-        // B1 ramp. All four locations have LoS to the tank and all graves.
-        constexpr Point Raid[] = {{371,-720,-13.81f}, {372,-720,-13.65f},
-                                  {371,-719,-13.84f}, {372,-719,-13.70f}};
+        // Lane zero (paladin first) covers the high-X approach.
+        constexpr Point Posts[] = {{410,-717,-7.36f}, {385,-715,-12.70f}};
+        constexpr Point InterceptTrap{413,-717,-7.42f};
         constexpr unsigned Globule = 21913;
         bool Tomb(Unit* u)
         {
@@ -144,7 +141,7 @@ namespace ai::morogrim
             {
                 if (!add->IsAlive() || add->GetSpawnerGuid() != s.boss) continue;
                 if (add->GetEntry() == Globule) s.globules.push_back(add->GetObjectGuid());
-                else if (s.side.emplace(add->GetObjectGuid(),add->GetPositionX() < 390.f ? 0u : 1u).second)
+                else if (s.side.emplace(add->GetObjectGuid(),add->GetPositionX() > Pack.x ? 0u : 1u).second)
                 {
                     // Each pair of summons is a burst. A survivor from an older
                     // wave still needs damage, but cannot satisfy a new pickup.
@@ -267,7 +264,7 @@ namespace ai::morogrim
         int const lane=s->Lane(bot);
         bool const intercept=lane==0 && s->paladin[0] && !s->returning[0] && Available(bot,*s,1)
             && std::any_of(s->incoming.begin(),s->incoming.end(),[](auto const& pair){return pair.second==0;});
-        if (intercept ? !At(bot,Intercept) : (!At(bot,Posts[lane]) && !At(bot,Pack))) return true;
+        if (intercept ? !At(bot,Posts[lane]) : (!At(bot,Posts[lane]) && !At(bot,Pack))) return true;
         for (auto const& pair:s->side)
             if (Creature* add=bot->GetMap()->GetCreature(pair.first); add && add->IsAlive() &&
                 bot->IsWithinDistInMap(add,30.f)) return false;
@@ -335,8 +332,6 @@ namespace ai::morogrim
         int const lane=s->Lane(bot);
         if (lane>=0)
         {
-            if (bot->GetPositionX()>388.f && bot->GetPositionY()>-696.f)
-                return Move(ai,RampSide);
             Creature* recovery=RecoveryBoss(bot);
             if (!recovery && bot->GetVictim()==boss)
                 dpsfsm::SuspendOffense(bot);
@@ -364,7 +359,7 @@ namespace ai::morogrim
                 if (pair.second==unsigned(lane)) {incoming=true;break;}
             if (cover || (incoming && !s->returning[lane]))
             {
-                Point const& post=cover ? Pack : (lane==0 && s->paladin[0] ? Intercept : Posts[lane]);
+                Point const& post=cover ? Pack : Posts[lane];
                 if (Move(ai,post)) return true;
                 if (!At(bot,post)) return false;
                 bool const bear=bot->getClass()==CLASS_DRUID;
@@ -394,7 +389,7 @@ namespace ai::morogrim
             }
             else if (recovery)
             {
-                if (Move(ai,Point{387,-709,-11.0f})) return true;
+                if (Move(ai,Rear)) return true;
                 // The main tank retains ownership. Bank rage through white swings
                 // only, including the first swing after leaving the previous pack.
                 if (bot->GetCurrentSpell(CURRENT_MELEE_SPELL))
@@ -451,10 +446,6 @@ namespace ai::morogrim
         if (PlayerbotAI::IsHeal(bot) || ai->IsRanged(bot))
         {
             if (PlayerbotAI::IsHeal(bot) && bot->GetCurrentSpell(CURRENT_GENERIC_SPELL)) return false;
-            // From the pull ledge the direct path can run through the main
-            // tank and the frontal wave. Enter along the side of the ramp.
-            if (bot->GetPositionX()>388.f && bot->GetPositionY()>-696.f)
-                return Move(ai,RampSide);
             return Move(ai,Raid[id%4]);
         }
         // A fixed point on the slope can be in XY reach but outside actual
