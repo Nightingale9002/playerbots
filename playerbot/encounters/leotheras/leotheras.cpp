@@ -1,5 +1,7 @@
 #include "playerbot/encounters/leotheras/leotheras.h"
 #include "playerbot/BotMovement.h"
+#include "playerbot/BotSpecialization.h"
+#include "playerbot/EncounterTactics.h"
 #include "playerbot/BotHazardPath.h"
 #include "playerbot/strategy/AiObjectContext.h"
 #include "playerbot/strategy/DpsFsm.h"
@@ -88,6 +90,21 @@ namespace ai::leotheras
             return !bot->HasGCD(nullptr) && !ai->SkillIssuedThisTick();
         }
 
+        // Wing Clip buys a shooting window. Keep the path on the common
+        // hazard planner and retain its existing route exclusions.
+        bool OpenShot(Player* bot, Creature* enemy)
+        {
+            auto hazards=botmove::RouteHazards(bot);
+            hazard::Hazard zone;
+            zone.kind=hazard::HazardKind::ScriptPoint;
+            zone.x=enemy->GetPositionX(); zone.y=enemy->GetPositionY(); zone.z=enemy->GetPositionZ();
+            zone.radius=13.f;
+            hazards.push_back(zone);
+            botmove::HazardEscapeSearch search;
+            search.owner=MovementOwner::BossMechanic;
+            return botmove::EscapeFromHazards(bot,hazards,{},search)==botmove::HazardEscape::Moving;
+        }
+
         void FightInner(PlayerbotAI* ai, Creature* enemy)
         {
             Player* bot=ai->GetBot();
@@ -98,11 +115,11 @@ namespace ai::leotheras
             bool const melee=cls==CLASS_ROGUE || cls==CLASS_WARRIOR || cls==CLASS_PALADIN
                 || bear || form==FORM_CAT || (cls==CLASS_SHAMAN && !ai->IsRanged(bot) && !PlayerbotAI::IsHeal(bot))
                 || (cls==CLASS_HUNTER && bot->CanReachWithMeleeAttack(enemy));
-            if (!Prepare(ai,enemy,melee)) return;
+
             auto cast=[&](char const* name, Unit* target)
             {
                 uint32 const id=ai->GetAiObjectContext()->GetValue<uint32>("spell id",name)->Get();
-                return id && ai->CanCastSpell(id,target,0) && ai->CastSpell(id,target);
+                return id && bot->IsSpellReady(id) && ai->CanCastSpell(id,target,0) && ai->CastSpell(id,target);
             };
             auto strike=[&](char const* name){return cast(name,enemy);};
             auto dot=[&](char const* name)
@@ -110,6 +127,34 @@ namespace ai::leotheras
                 uint32 const id=ai->GetAiObjectContext()->GetValue<uint32>("spell id",name)->Get();
                 return id && !enemy->GetSpellAuraHolder(id,bot->GetObjectGuid()) && strike(name);
             };
+            if (cls==CLASS_DRUID && !bear && form!=FORM_CAT)
+            {
+                auto const* spec=playerbot::PlayerSpecialization(bot);
+                if (spec && spec->talentTab==1)
+                {
+                    if (!Prepare(ai,enemy,true)) return;
+                    if (cast(spec->role==playerbot::Tank ? "dire bear form" : "cat form",bot)) return;
+                }
+            }
+            // Protection disarms physical attackers for much of the deadline.
+            if (melee || cls==CLASS_HUNTER)
+                for (uint32 id : {1022u,5599u,10278u})
+                    if (bot->HasAura(id)) bot->RemoveAurasDueToSpell(id);
+            if (cls==CLASS_HUNTER && bot->IsWithinDistInMap(enemy,10.f))
+            {
+                uint32 const clip=ai->GetAiObjectContext()->GetValue<uint32>("spell id","wing clip")->Get();
+                bool const slowed=clip && enemy->GetSpellAuraHolder(clip,bot->GetObjectGuid());
+                if (slowed || (!melee && bot->IsWithinDistInMap(enemy,5.f)))
+                {
+                    if (bot->hasUnitState(UNIT_STAT_MELEE_ATTACKING)) bot->AttackStop();
+                    if (OpenShot(bot,enemy)) return;
+                }
+                else if (melee && clip)
+                {
+                    if (!Prepare(ai,enemy,true) || strike("wing clip")) return;
+                }
+            }
+            if (!Prepare(ai,enemy,melee)) return;
             bool const finish=bot->GetComboTargetGuid()==enemy->GetObjectGuid() && bot->GetComboPoints()>=4;
             switch (cls)
             {
@@ -138,11 +183,17 @@ namespace ai::leotheras
                     break;
                 case CLASS_SHAMAN:
                     if (melee && strike("stormstrike")) break;
-                    if (!strike("earth shock") && !melee) strike("lightning bolt");
+                    if (enemy->IsInterruptible() && encountertactics::InterruptWindowOpen(enemy)
+                        && strike("earth shock")) break;
+                    if (melee) strike("frost shock");
+                    else strike("lightning bolt");
                     break;
                 case CLASS_WARRIOR:
-                    if (!strike("execute") && !strike("shield slam") && !strike("bloodthirst")
-                        && !strike("mortal strike") && !strike("revenge") && !strike("devastate")) strike("heroic strike");
+                    if (bot->GetPower(POWER_RAGE)<200 && cast("bloodrage",bot)) break;
+                    if (strike("execute") || strike("shield slam") || strike("bloodthirst")
+                        || strike("mortal strike") || strike("revenge")) break;
+                    if (bot->GetPower(POWER_RAGE)>=400) strike("heroic strike");
+                    if (!ai->SkillIssuedThisTick()) strike("devastate");
                     break;
                 case CLASS_ROGUE:
                     if (!(finish && strike("eviscerate")) && !strike("hemorrhage")) strike("sinister strike");
@@ -151,7 +202,9 @@ namespace ai::leotheras
                     if (!strike("fire blast") && !strike("arcane blast") && !strike("frostbolt")) strike("fireball");
                     break;
                 case CLASS_WARLOCK:
-                    if (!dot("immolate") && !strike("incinerate")) strike("shadow bolt");
+                    if (enemy->GetHealthPercent()<20.f && strike("shadowburn")) break;
+                    if (enemy->GetHealthPercent()>40.f && (dot("immolate") || dot("corruption"))) break;
+                    if (!strike("incinerate")) strike("shadow bolt");
                     break;
                 case CLASS_HUNTER:
                     if (melee) strike("raptor strike");
