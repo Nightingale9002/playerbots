@@ -82,6 +82,10 @@ namespace ai { namespace partycontrol {
         if (!spell) return false;
         // Gouge/Repentance and freezing traps break on damage. Ordinary
         // stuns and roots do not remove an enemy from the damage pack.
+        // Death Coil is a short rescue horror. Its own damage and the next
+        // pack hit must not be vetoed by the long-control cast reservation.
+        if (spell->SpellFamilyName==SPELLFAMILY_WARLOCK && sSpellMgr.GetFirstSpellInChain(spell->Id)==6789)
+            return false;
         if (IsBreakableIncapacitation(spell)) return true;
         uint32 const mechanics = GetSpellMechanicMask(spell, EFFECT_MASK_ALL);
         for (uint32 mechanic : {MECHANIC_POLYMORPH, MECHANIC_SAPPED, MECHANIC_SLEEP,

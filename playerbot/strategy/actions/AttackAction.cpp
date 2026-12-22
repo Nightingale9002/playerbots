@@ -1101,6 +1101,29 @@ namespace
         return radius;
     }
 
+    bool VictimThreatWouldOverdraw(PlayerbotAI* ai, Player* bot, Unit* unit,
+        SpellEntry const* spell, unsigned seedExplosions)
+    {
+        float const selfThreat = unit->getThreatManager().getThreat(bot);
+        float const tankThreat = ThreatValue::GetTankThreat(ai, unit, 0);
+        if (!(selfThreat > 0.0f) && !(tankThreat > 0.0f)) return false; // 没人接的怪不算 OT
+        std::set<uint32> path;
+        double const extra = CompleteSpellThreat(bot, unit, spell, path, seedExplosions, true)
+            * (spell->Id == dpsfsm::policy::kSeedExplosionSpell ? seedExplosions : 1u);
+        // 投影无法界定 ⇒ 保守按停手处理（沿用旧口径）。
+        if (!std::isfinite(extra) || extra < 0.0f || !std::isfinite(selfThreat)) return true;
+        double const projected=selfThreat + InFlightThreat(bot, unit);
+        if (CastThreatReachesCeiling(bot, projected, extra, tankThreat))
+        {
+            if (PlayerbotAI::PullAdmissionTraceEnabled() && (spell->Id==dpsfsm::policy::kSeedLearnedSpell || spell->Id==dpsfsm::policy::kSeedExplosionSpell))
+                sLog.outError("[SEED-HOLD] bot=%u spell=%u explosions=%u blocked=%u entry=%u own=%.1f extra=%.1f tank=%.1f",
+                    bot->GetGUIDLow(),spell->Id,seedExplosions,unit->GetGUIDLow(),unit->GetEntry(),
+                    projected,extra,double(tankThreat));
+            return true;
+        }
+        return false;
+    }
+
     // Check the caster's projected threat against the current tank of each enemy in the footprint.
     bool AreaThreatWouldOverdraw(PlayerbotAI* ai, Player* bot, Unit* primary,
         SpellEntry const* spell, unsigned seedExplosions)
@@ -1111,6 +1134,11 @@ namespace
         //   每一发都会被拒（云端实测 34 次 result=36，被 FsmCast 记成 SPELL_FAILED_IMMUNE）。
         //   坦克一律不做 primary 投影。
         if (ai->IsTank(bot)) return false;
+        // WarlockSeedThreatSafe already enumerates the 27285 footprint.
+        // 27243 is the direct aura (no radius), and collateral victims are
+        // not new explosion centers. Project each victim independently.
+        if (spell->Id==dpsfsm::policy::kSeedLearnedSpell || spell->Id==dpsfsm::policy::kSeedExplosionSpell)
+            return VictimThreatWouldOverdraw(ai,bot,primary,spell,seedExplosions);
         float radius = AreaFootprintRadius(spell);
         if (!(radius > 0.0f) || !std::isfinite(radius)) return true;
         bot->ApplySpellMod(spell->Id, SPELLMOD_RADIUS, radius, false);
@@ -1133,15 +1161,7 @@ namespace
                     affects = spelladmission::CanAffect(bot, spell, unit);
             if (!affects) continue;
             if (!unit->IsWithinLOS(cx, cy, cz + bot->GetCollisionHeight(), true)) continue;
-            float const selfThreat = unit->getThreatManager().getThreat(bot);
-            float const tankThreat = ThreatValue::GetTankThreat(ai, unit, 0);
-            if (!(selfThreat > 0.0f) && !(tankThreat > 0.0f)) continue; // 没人接的怪不算 OT
-            std::set<uint32> path;
-            double const extra = CompleteSpellThreat(bot, unit, spell, path, seedExplosions, true)
-                * (spell->Id == dpsfsm::policy::kSeedExplosionSpell ? seedExplosions : 1u);
-            // 投影无法界定 ⇒ 保守按停手处理（沿用旧口径）。
-            if (!std::isfinite(extra) || extra < 0.0f || !std::isfinite(selfThreat)) return true;
-            if (CastThreatReachesCeiling(bot, selfThreat + InFlightThreat(bot, unit), extra, tankThreat)) return true;
+            if (VictimThreatWouldOverdraw(ai,bot,unit,spell,seedExplosions)) return true;
         }
         return false;
     }

@@ -10,7 +10,7 @@
 #include "playerbot/encounters/illhoof/illhoof.h"
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/EncounterGroupRuntime.h"
-#include "playerbot/encounters/lurker/targets.h"
+#include "playerbot/encounters/lurker/lurker.h"
 #include "playerbot/encounters/morogrim/morogrim.h"
 #include "playerbot/encounters/maulgar/maulgar.h"
 #include "playerbot/strategy/actions/ReachTargetActions.h"
@@ -23,6 +23,7 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/AiFactory.h"
 #include "playerbot/strategy/DpsFsm.h"
+#include "playerbot/HunterMisdirection.h"
 #include "playerbot/MeleeTargetEscape.h"
 #include "playerbot/FleeTargetPolicy.h"
 #include "playerbot/strategy/DpsFsmPolicy.h"
@@ -512,7 +513,6 @@ namespace
         // [2026-11-08] 种子爆炸仇恨预算的诊断节流（30 秒 / 60 秒各一条，不按 tick 刷）。
         uint32 wlSeedThreatLogAt = 0;
         uint32 wlSeedRadiusLogAt = 0;
-        ObjectGuid wlSeedTarget;
         // [2026-11-01 实测修正] 诅咒位的重放保护：放出去但读不到目标 debuff 时累计次数，
         //   连续 2 次仍读不到就退避 30 秒（实测一轮 18 次诅咒空转、dps 205、dots 恒 0）。
         int wlCurseTries = 0;
@@ -656,6 +656,8 @@ namespace
         // [2026-12-10 站长口径] 非治疗职业按**本职业驱散能力**给队友驱散（防骑清洁术等）的节流。
         uint32 partyDispelAt = 0;
         bool openingMisdirectionCast = false;
+        ObjectGuid redirectBoss;
+        uint32 redirectStarted=0;
         ObjectGuid totemObserved[MAX_TOTEM_SLOT];
         uint32 totemCastAt[MAX_TOTEM_SLOT] = {};
         uint32 totemEntry[MAX_TOTEM_SLOT] = {};
@@ -1287,7 +1289,8 @@ namespace
         }
 
         bool const groupBuff = strncmp(name, "greater blessing of ", 20) == 0
-            || strcmp(name, "prayer of fortitude") == 0 || strcmp(name, "gift of the wild") == 0
+            || strcmp(name, "prayer of fortitude") == 0 || strcmp(name, "prayer of spirit") == 0
+            || strcmp(name, "gift of the wild") == 0
             || strcmp(name, "arcane brilliance") == 0;
         uint32 id = groupBuff ? ScanSpellbookByName(bot, name) : 0;
         if (!id)
@@ -5284,10 +5287,7 @@ namespace
                 // [2026-10-30 修] 种子(Seed of Corruption) 对**同一个目标**重复种会把上一颗顶掉：
                 //   上一颗永远等不到"到期/受创引爆"，等于每 2 秒白读一次条。
                 //   实测群战 40 秒种了 16~18 颗，总伤害只有 4~17 千（对比参考专精的 4~7 万）。
-                //   现在：每个目标只种一颗；群体主输出改用地狱火雨(Rain of Fire，地面通道技)，
-                //   火雨也不满足条件（站位/蓝不够）时才回到暗影箭。
                 if (CastFirst(ai, m, s, { "seed of corruption" })) break;
-                if (TryCastAt(ai, m, s, "rain of fire", s.target->GetPositionX(), s.target->GetPositionY(), s.target->GetPositionZ(), s.target)) break;
                 if (CastFirst(ai, m, s, { "shadow bolt" })) break;
                 break;
             case State::Burst:
@@ -8169,6 +8169,29 @@ namespace ai
     //   4 auto_remain >= steady_window → 多重 → 稳固 → 5 兜底 Hold
     //   [2026-12-05 站长口径] 多重的每秒/每 GCD 伤害都高于稳固与奥射，所以**每一档都先试多重**；
     //     它只是 10 秒 CD 的瞬发，不占读条，先放不会牺牲平射（瞬发施法不挂起平射，见第 4 档注释）。
+    // The aura is absent while the previous hunter's shot is travelling.
+    // A miss does not reserve the target for the rest of the group.
+    static bool HunterStingInFlight(Player* bot, Unit* target, uint32 id)
+    {
+        Group* group = bot->GetGroup();
+        if (!group) return false;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* hunter = ref->getSource();
+            if (!hunter || hunter->getClass() != CLASS_HUNTER || !hunter->IsInMap(bot)) continue;
+            for (auto const& queued : hunter->m_events.GetEvents())
+            {
+                auto* event = dynamic_cast<SpellEvent*>(queued.second);
+                Spell* shot = event ? event->GetSpell() : nullptr;
+                if (!shot || shot->m_spellInfo->Id != id || shot->getState() != SPELL_STATE_TRAVELING) continue;
+                for (auto const& hit : shot->GetTargetList())
+                    if (hit.targetGUID == target->GetObjectGuid() && !hit.processed
+                        && hit.missCondition == SPELL_MISS_NONE && hit.effectHitMask) return true;
+            }
+        }
+        return false;
+    }
+
     ai::dpsfsm::TickResult TickHunterMaintain(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         using ai::dpsfsm::TickResult;
@@ -8183,6 +8206,18 @@ namespace ai
 
         int const land = int(float(TP(m, "autoshot_land_ms", 500.0)) * HunterRangedSpeedMod(s.bot) + 0.5f);
         int const steadyWindow = s.steadyCastMs + 50;
+
+        // The live hunter rotation shares one hit debuff across the raid.
+        if (s.target && s.target->GetTypeId() == TYPEID_UNIT && s.bot->GetMap()->IsDungeon()
+            && ai::bosshealing::IsBoss(static_cast<Creature*>(s.target)))
+        {
+            uint32 const sting = SpellId(ai, s.bot, m, "scorpid sting", false);
+            SpellEntry const* spell = sting ? sServerFacade.LookupSpellInfo(sting) : nullptr;
+            if (spell && !s.target->HasAura(sting) && !s.target->IsImmuneToSpell(spell, false, EFFECT_MASK_ALL, s.bot)
+                && !HunterStingInFlight(s.bot, s.target, sting)
+                && TryCast(ai, m, s, "scorpid sting", s.target))
+                return TickResult::Acted;
+        }
 
         // [站长口径] 瞄准射击只有 boss 策略点名（use_aimed=1）才允许出现；
         //   默认 0 ⇒ 本分支恒不进，瞄准射击不会出现在任何常规循环里。
@@ -9228,6 +9263,18 @@ namespace ai
     // Ordinary collateral threat can briefly change victims; the primary still
     // waits for tank pickup. Every elite and known tank-ceiling mechanic keeps
     // a strict current-plus-cast threat margin.
+    static bool SeedOccupied(Player* bot, Unit* enemy)
+    {
+        // Different warlocks can keep independent seeds on the same host.
+        return enemy->GetSpellAuraHolder(dpsfsm::policy::kSeedLearnedSpell,bot->GetObjectGuid())!=nullptr;
+    }
+
+    static bool SeedHealthOrder(Unit* a, Unit* b)
+    {
+        if (a->GetHealth()!=b->GetHealth()) return a->GetHealth()>b->GetHealth();
+        return a->GetObjectGuid()<b->GetObjectGuid();
+    }
+
     // Seed geometry comes from 27285; its shared remaining-HP budget uses the
     // same spell-aware threat admission as other damage AOE.
     bool WarlockSeedThreatSafe(PlayerbotAI* ai, BotMem* m, Snapshot& s)
@@ -9236,7 +9283,7 @@ namespace ai
             return false;
         // 学会的那条是 27243（DoT/aura）；这里只拿它证明"学会了"，不拿它当爆炸数据。
         uint32 const learnedSeedId = SpellId(ai, s.bot, m, "seed of corruption", false);
-        if (!learnedSeedId || s.target->GetSpellAuraHolder(learnedSeedId, s.bot->GetObjectGuid()))
+        if (!learnedSeedId || SeedOccupied(s.bot,s.target))
             return false;
         SpellEntry const* seedSpell = sServerFacade.LookupSpellInfo(learnedSeedId);
         SpellEntry const* explosion = sServerFacade.LookupSpellInfo(ai::dpsfsm::policy::kSeedExplosionSpell);
@@ -9393,7 +9440,7 @@ namespace ai
         unsigned bestCount = 1;
         for (Creature* center : adds)
         {
-            if (center->GetSpellAuraHolder(seedId, bot->GetObjectGuid())
+            if (SeedOccupied(bot,center)
                 || !janalai::AtPickupPoint(bot, center, 8.0f)
                 || !PossibleAttackTargetsValue::AllowsDamageTarget(center, bot)
                 || !JanalaiDamageReady(bot, center)) continue;
@@ -9447,8 +9494,8 @@ namespace ai
         if (target == bot && bot->getClass() == CLASS_PALADIN
             && sSpellMgr.GetFirstSpellInChain(spell->Id) == 26573)
         {
-            if (hydross::HoldConsecration(bot)) return false;
-            if (hydross::CollectorWave(bot)) return true;
+            if (hydross::HoldConsecration(bot) || morogrim::HoldConsecration(bot)) return false;
+            if (hydross::CollectorWave(bot) || morogrim::Collecting(bot)) return true;
         }
         if (maulgaropening::Reserved(bot,bot,spell,target)) return true;
         if (targetadmission::IsManualOpening(bot, bot, spell, target)) return true;
@@ -10115,18 +10162,13 @@ namespace ai
         if (!id) return false;
         auto const engaged = akilzon::GauntletEnemies(s.bot);
         std::vector<Unit*> targets(engaged.begin(), engaged.end());
-        std::sort(targets.begin(), targets.end(), [](Unit* a, Unit* b)
-            { return a->GetObjectGuid() < b->GetObjectGuid(); });
-        auto next = std::find_if(targets.begin(), targets.end(), [&](Unit* enemy)
-            { return m->wlSeedTarget < enemy->GetObjectGuid(); });
-        std::rotate(targets.begin(), next, targets.end());
+        std::sort(targets.begin(),targets.end(),SeedHealthOrder);
         for (Unit* enemy : targets)
         {
             if (!akilzon::GauntletAoeTargetAllowed(s.bot, enemy)
-                || enemy->GetSpellAuraHolder(id, s.bot->GetObjectGuid())
+                || SeedOccupied(s.bot,enemy)
                 || !ai->CanCastSpell(id, enemy, 0)) continue;
             if (!CastChecked(ai, m, s, "seed of corruption", enemy, nullptr, true)) continue;
-            m->wlSeedTarget = enemy->GetObjectGuid();
             sLog.outError("[GAUNTLET-SEED] bot=%u target=%u entry=%u engaged=%zu",
                 s.bot->GetGUIDLow(), enemy->GetGUIDLow(), enemy->GetEntry(), targets.size());
             return true;
@@ -12992,6 +13034,9 @@ namespace ai
     // 当前目标的触不阻塞多目标层；其它 DoT 由后续单目标时间轮维护。
     bool ShadowMultiDot(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
+        // The collectors' pack is reserved for real area attacks. Spending
+        // single-target Pain on every wave starves the healer group's Touch.
+        if (morogrim::Engaged(s.bot)) return false;
         int multi = 1;
         return MultiDotSpread(ai, m, s, multi);
     }
@@ -13235,6 +13280,22 @@ namespace ai
         ShadowWheel w;
         ShadowPlanBeat(ai, m, s, w);
 
+        // Preserve the party's mana return through recovery. Reserve the next
+        // Touch before spending on a channel, even below the normal wand gate.
+        if (s.target && s.target->GetTypeId() == TYPEID_UNIT && s.bot->GetMap()->IsDungeon()
+            && ai::bosshealing::IsBoss(static_cast<Creature*>(s.target))
+            && st != State::Prep && st != State::Approach && threat != ThreatLevel::Wait
+            && SpellId(ai, s.bot, m, "vampiric touch", false))
+        {
+            if (w.vtDue && TryCast(ai, m, s, "vampiric touch", nullptr))
+            {
+                m->spBeatAct = "vt";
+                return TickResult::Acted;
+            }
+            if (s.power < 25.0f && s.targetHp > BurstHp(m))
+                st = State::Recover;
+        }
+
         TickResult result = TickResult::Decline;
 
         // [2026-11-02 站长口径·不许兜底] 缺暗影形态：**每 tick 都试**（成功才占这一手）；
@@ -13278,6 +13339,14 @@ namespace ai
                 if (UseManaPotion(m, s))
                 {
                     m->spBeatAct = "potion";
+                    result = TickResult::Acted;
+                }
+                else if (w.vtRemain > w.vtCastMs && threat != ThreatLevel::Wait
+                    && int(s.bot->GetPower(POWER_MANA)) >= SpellCost(ai, m, "vampiric touch") + SpellCost(ai, m, "mind flay")
+                    && TryCast(ai, m, s, "mind flay", nullptr))
+                {
+                    m->spBeatAct = "flay";
+                    m->spFlayTicks = 0;
                     result = TickResult::Acted;
                 }
                 else if (CastFirst(ai, m, s, { "shoot" }))
@@ -14782,6 +14851,9 @@ namespace ai
 
     static unsigned HealTriagePriority(HealTgt const& patient)
     {
+        // Only this healer's assigned boss tank wins a simultaneous tank
+        // emergency. Other healers remain free to rescue the second tank.
+        if (patient.maintainBossTank && patient.rescuePriority) return 5;
         if (patient.rescuePriority) return patient.tank ? 4 : 3;
         return patient.priorityTank ? 2 : 1;
     }
@@ -14942,8 +15014,11 @@ namespace ai
         // otherwise it can resume movement and cancel the heal immediately.
         SpellEntry const* healEntry = sServerFacade.LookupSpellInfo(id);
         std::unique_ptr<Spell> movementProbe(healEntry ? new Spell(s.bot, healEntry, false) : nullptr);
-        if (healEntry && GetSpellCastTime(healEntry, s.bot, movementProbe.get()) > 0)
+        int32 const healMs = healEntry ? GetSpellCastTime(healEntry, s.bot, movementProbe.get()) : 0;
+        if (healMs > 0)
         {
+            if (s.healing.maintainTankHot && tgt==s.healing.tank && IsSpellHaveEffect(healEntry,SPELL_EFFECT_HEAL)
+                && healing::Stagger(s.bot,s.healing.tank,unsigned(healMs))) return false;
             MovementGeneratorType const movement = s.bot->GetMotionMaster()->GetCurrentMovementGeneratorType();
             if (movement == FOLLOW_MOTION_TYPE || movement == CHASE_MOTION_TYPE)
                 ai->StopMoving();
@@ -15348,8 +15423,8 @@ namespace ai
         Player* const strategyTank=s.healing.tank;
         Player* const fullHealthPatient=s.healing.focus;
         HealDuty const duty = HealDutyFor(bot, m, s.healing);
-        bool const maintainBossTank = !s.healing.active && duty.role == 1 && duty.tank
-            && PartyInCombat(bot, false) && HealHasActiveBoss(ai);
+        bool const maintainBossTank = s.healing.maintainTankHot || (!s.healing.active && duty.role == 1 && duty.tank
+            && PartyInCombat(bot, false) && HealHasActiveBoss(ai));
         uint32 const dutyTank = duty.tank ? duty.tank->GetGUIDLow() : 0;
         auto const priorityHealRules = ai::bosshealpriority::Rules();
         if (sPlayerbotAIConfig.simMode && (m->healDutyRole != duty.role || m->healDutyTank != dutyTank))
@@ -16642,7 +16717,7 @@ namespace ai
 
         // ---- ① 激活（没蓝的治疗优先，再考虑自己；它是回蓝，不占治疗节奏）----
         //   [2026-12-10 站长口径] 其他治疗已经缺蓝时先把这一手给他们；都不缺蓝才给自己。
-        if (!emergency && cfg->selfDraw && role != 3)
+        if (!bot->IsInCombat() && !emergency && cfg->selfDraw && role != 3)
         {
             if (Player* donor = InnervateOomHealer(ai, bot, m))
             {
@@ -17318,6 +17393,56 @@ namespace ai
                     return TickResult::Acted;
             }
 
+        // A full-health pre-cast must not delay a marked patient.
+        bool const marked = s.healing.maintainTankHot && std::any_of(dispelPatients.begin(),dispelPatients.end(),
+            [&](HealTgt const& h) { return h.u!=duty.tank && h.priorityHealGoal>h.hpPct; });
+        // Keep recovery ahead of routine pre-casts, without displacing a
+        // rescue, a marked patient or maintenance HoTs on the assigned tank.
+        if (!s.casting && !marked && role != 3 && s.bot->IsInCombat() && !s.bot->HasGCD(nullptr))
+        {
+            float currentPct;
+            HealTgt const* patient = HealLowestCurrent(dispelPatients,currentPct);
+            if (!patient || currentPct >= patient->emergencyHp)
+            {
+                if (cfg->selfHot && AuraStacks(ai,s.bot,m,cfg->selfHot,s.bot)==0
+                    && TryCastSelf(ai,m,s,cfg->selfHot))
+                    return TickResult::Acted;
+                if (cfg->totems && s.bot->getClass()==CLASS_SHAMAN)
+                {
+                    uint32 const tide = SpellId(ai,s.bot,m,"mana tide totem",false);
+                    if (tide && Ready(s.bot,tide) && ShManaTideWanted(ai,m,s.bot)
+                        && ShTotemNeed(ai,m,s,TOTEM_SLOT_WATER,tide,now)
+                        && ShCastTotem(ai,m,s,TOTEM_SLOT_WATER,"mana tide totem",now))
+                        return TickResult::Acted;
+                }
+                if (cfg->selfDraw && Ready(s.bot,SpellId(ai,s.bot,m,cfg->selfDraw,false)))
+                {
+                    Player* recipient=InnervateOomHealer(ai,s.bot,m);
+                    if (!recipient && InnervateFits(s.bot)
+                        && TargetAuraRemain(ai,s.bot,m,cfg->selfDraw,s.bot)<=0)
+                        recipient=s.bot;
+                    if (recipient && TryCast(ai,m,s,cfg->selfDraw,recipient))
+                    {
+                        m->state=State::Recover;
+                        return TickResult::Acted;
+                    }
+                }
+                if (s.bot->getClass()==CLASS_PRIEST && TryPriestShadowfiend(ai,m,s))
+                    return TickResult::Acted;
+            }
+        }
+        // Keep a heal in flight across the melee double hit. The ordinary
+        // overheal check cancels it near completion if the tank is still full.
+        if (!s.casting && !marked && duty.tank && s.healing.maintainTankHot && duty.tank->IsInCombat()
+            && (s.bot->getClass()==CLASS_PRIEST || s.bot->getClass()==CLASS_PALADIN))
+            for (HealTgt const& patient : dispelPatients)
+                if (patient.u==duty.tank && patient.maintainBossTank && patient.hpPct>=65.f)
+                {
+                    if (HealCastNamed(ai,m,s,cfg->filler ? cfg->filler : cfg->bigHeal,patient,State::Tank))
+                        return TickResult::Acted;
+                    if (s.bot->HasGCD(nullptr)) break;
+                }
+
         if (role != 3 && zuljin::Eagle(s.bot)) return HealZuljinEagle(ai, m, s, cfg, list);
 
         if (role != 3)
@@ -17345,14 +17470,6 @@ namespace ai
 
         if (role != 3 && HealPriorityTarget(ai, m, s, cfg, list)) return TickResult::Acted;
 
-        if (s.bot->getClass() == CLASS_PRIEST && !s.casting && s.power <= 40.0f)
-        {
-            float currentPct;
-            HealTgt const* patient = HealLowestCurrent(list, currentPct);
-            if ((!patient || currentPct >= patient->emergencyHp)
-                && TryPriestShadowfiend(ai, m, s))
-                return TickResult::Acted;
-        }
         if (disc && role != 3 && !s.casting)
         {
             if (HealEncounterHealth(ai,m,s,cfg,list)) return TickResult::Acted;
@@ -18407,7 +18524,7 @@ namespace ai
         (void)JanalaiAoeReady(s.bot);
         // The outer survival hook reaches this before the collector recovery
         // tick. Apply the same ground/add-tank gate at the shared spell entry.
-        if (nightbane::CollectorRecoveryBoss(s.bot) || hydross::HoldConsecration(s.bot)
+        if (nightbane::CollectorRecoveryBoss(s.bot) || hydross::HoldConsecration(s.bot) || morogrim::HoldConsecration(s.bot)
             || (s.bot->IsMounted() && akilzon::GauntletWantsMount(s.bot))) return false;
         if (s.casting) return false;
         bool const campOpening = akilzon::GauntletCampOpening(s.bot) || hydross::CollectorWave(s.bot);
@@ -18483,10 +18600,6 @@ namespace ai
             acted = true;
         if (!acted && !lowMana && RetIsUndeadOrDemon(s.target)
             && AffordSpell(ai, m, s, "exorcism") && CastFirst(ai, m, s, { "exorcism" }))
-            acted = true;
-        // [2026-11-29 站长口径] **补祝福排到最后**：防骑也按职责给队友补祝福，
-        // 但接怪/仇恨窗口里不能抢 GCD。只有这一 tick 别无他事时才补（缺才补，一次一个）。
-        if (!acted && PalAssignBlessing(ai, m, s))
             acted = true;
         return acted;
     }
@@ -18727,6 +18840,9 @@ namespace ai
     static bool TankChargeInRange(PlayerbotAI* ai, Unit* target, char const* spell)
     {
         Player* bot = ai->GetBot();
+        // Both pickup and rescue must keep the assigned tank at the trap.
+        if (target && target->GetEntry()==morogrim::Lurker && morogrim::Owner(bot,target))
+            return false;
         if (bot->getClass() == CLASS_DRUID)
         {
             float maximum = 0.0f, minimum = 0.0f;
@@ -19497,11 +19613,32 @@ namespace ai
         return true;
     }
 
+    // Curse of Weakness, Roar and Shout compete for the same melee AP reduction.
+    // Compare the effective amount on each victim, including talent modifiers.
+    static bool NeedsDemoralize(Player* bot, Unit* enemy, SpellEntry const* spell)
+    {
+        if (!spell) return false;
+        auto const& effects = enemy->GetAurasByType(SPELL_AURA_MOD_ATTACK_POWER);
+        if (effects.empty()) return true;
+        int32 const amount = bot->CalculateSpellEffectValue(enemy, spell, EFFECT_INDEX_0, nullptr, false, false);
+        for (Aura* aura : effects)
+            if (aura->GetModifier()->m_amount <= amount
+                && (aura->GetAuraDuration() < 0 || aura->GetAuraDuration() > 3000))
+                return false;
+        return true;
+    }
+
     static bool TankMaintain(PlayerbotAI* ai, BotMem* m, Snapshot& s, TankKind kind,
         std::vector<Unit*> const& adds, Unit* lowThreat, bool damagePickup)
     {
         Player* bot = s.bot;
         bool acted = false;
+        // The moving tank passes here before the stationary pickup tick.
+        // Keep the first melee GCD free while the boss closes the last yards.
+        if (kind == TankKind::Bear && s.target && s.target->GetEntry() == morogrim::Boss
+            && s.target->GetVictim() == bot && morogrim::Engaged(bot)
+            && s.target->getThreatManager().getThreat(bot) < sPlayerbotAIConfig.waitForAttackThreatLeadBoss)
+            return BearPickupMelee(ai, m, s, s.target) && ai->SkillIssuedThisTick();
         if (lowThreat && bot->CanReachWithMeleeAttack(lowThreat))
             TankFocusTarget(ai, m, s, lowThreat);
 
@@ -19534,7 +19671,7 @@ namespace ai
                 float const distance = bot->GetDistance(enemy);
                 if (thunderRadius > 0.0f && distance <= thunderRadius && TargetAuraRemain(ai, bot, m, "thunder clap", enemy) <= 3000)
                     needThunder = true;
-                if (demoRadius > 0.0f && distance <= demoRadius && TargetAuraRemain(ai, bot, m, "demoralizing shout", enemy) <= 3000)
+                if (demoRadius > 0.0f && distance <= demoRadius && NeedsDemoralize(bot, enemy, sServerFacade.LookupSpellInfo(SpellId(ai, bot, m, "demoralizing shout", false))))
                     needDemo = true;
             };
             considerDebuffs(s.target);
@@ -19590,6 +19727,11 @@ namespace ai
             // [2026-11-20 站长口径] 防骑：动作表见 `PalMaintain()`（**奉献优先** → 圣印 →
             //   审判 → 锤子；蓝 < `prot_mana_low` 只留最省的几手；奉献不再要求多目标）。
             acted = PalMaintain(ai, m, s, damagePickup);
+            // Only spend an idle GCD after establishing a stable single target.
+            if (!acted && !damagePickup && !lowThreat && !aoe && adds.size()<=1
+                && s.target && s.target->GetVictim()==bot && !bot->IsMoving()
+                && !morogrim::Collecting(bot))
+                acted = PalAssignBlessing(ai,m,s);
         }
         else
         {
@@ -19613,7 +19755,7 @@ namespace ai
                     if (need || !enemy || !enemy->IsAlive() || !enemy->IsInCombat())
                         return;
                     if (bot->GetDistance(enemy) <= demoRadius
-                        && TargetAuraRemain(ai, bot, m, "demoralizing roar", enemy) <= 3000)
+                        && NeedsDemoralize(bot, enemy, demoSpell))
                         need = true;
                 };
                 consider(s.target);
@@ -21020,7 +21162,8 @@ namespace ai
                 }
                 if (prepBuff("inner fire"))
                     return TickResult::Acted;
-                if (prepGroupBuff("power word: fortitude", "prayer of fortitude"))
+                if (prepGroupBuff("power word: fortitude", "prayer of fortitude")
+                    || prepGroupBuff("divine spirit", "prayer of spirit"))
                     return TickResult::Acted;
                 break;
             }
@@ -22838,7 +22981,7 @@ namespace ai
         in.disarmTarget = disarmTarget != nullptr;
         in.coilTarget = coilTarget != nullptr;
         in.stunRescue = stunTarget != nullptr;
-        in.fearSafe = fearTarget && fear
+        in.fearSafe = fearTarget && fear && !morogrim::Engaged(bot)
             && ((in.lowHealth && in.meleePressure) || in.partyMeleeDanger || in.fearInterrupt)
             && EmergencyFearSafe(ai, bot, sServerFacade.LookupSpellInfo(fear), fearName);
         // [2026-12-11 站长口径] 消仇恨只在 100% 那条线上触发（不再用 80% 提前放风）：
@@ -23906,8 +24049,7 @@ namespace ai
             case CLASS_HUNTER: return ground("volley");
             case CLASS_WARLOCK:
                 if (akilzon::GauntletActive(s.bot)) return CastWarlockPackSeed(ai, m, s);
-                if (!dragonhawks && !s.moving && TryCast(ai, m, s, "seed of corruption", center)) return true;
-                return ground("rain of fire");
+                return !dragonhawks && !s.moving && TryCast(ai, m, s, "seed of corruption", center);
             case CLASS_SHAMAN: return !s.moving && TryCast(ai, m, s, "chain lightning", center);
             case CLASS_WARRIOR: return TryCast(ai, m, s, "whirlwind", center);
             case CLASS_PALADIN: return CastSelfCentered(ai, m, s, "consecration");
@@ -24009,6 +24151,12 @@ namespace ai
             return TryAreaRotation(ai, m, s, center);
         };
         bool const dragonhawks = janalai::ActiveInstance(s.bot) != nullptr;
+        // Stay stacked and use the actual fish as the seed host.
+        if (s.bot->getClass()==CLASS_WARLOCK && s.target && s.target->GetTypeId()==TYPEID_UNIT
+            && s.target->GetEntry()==morogrim::Lurker
+            && morogrim::ManagesSummon(s.bot,static_cast<Creature*>(s.target))
+            && !AttackAction::WaitingForTankThreat(ai,s.bot,s.target))
+            return tryCleave(s.target);
         if (dragonhawks)
         {
             if (!JanalaiAoeReady(s.bot)) return false;
@@ -24200,6 +24348,17 @@ namespace ai
                     { return AttackAction::WaitingForTankThreat(ai, bot, target); })) return false;
         }
         int const pack = groupTargets.front().IsEmpty() ? AoEPack(m) : 2;
+        bool const seedSpec = bot->getClass() == CLASS_WARLOCK;
+        if (seedSpec)
+        {
+            bool const tide=morogrim::Engaged(bot);
+            candidates.erase(std::remove_if(candidates.begin(),candidates.end(),[&](Unit* enemy)
+            {
+                return !enemy || (tide && enemy->GetEntry()!=morogrim::Lurker) || SeedOccupied(bot,enemy);
+            }),candidates.end());
+            // Rank the complete pool before applying the snapshot probe limit.
+            std::sort(candidates.begin(),candidates.end(),SeedHealthOrder);
+        }
         std::vector<Snapshot> areas;
         for (Unit* target : candidates)
         {
@@ -24212,19 +24371,17 @@ namespace ai
             areas.push_back(std::move(s));
         }
         if (areas.empty()) return false;
-
-        bool const seedSpec = bot->getClass() == CLASS_WARLOCK;
-        if (seedSpec)
+        if (bot->getClass()==CLASS_MAGE && morogrim::Engaged(bot))
         {
-            // 腐蚀之种单独要求：只按"血量最高"排序；被拒绝时依次试下一个中心。
-            std::stable_sort(areas.begin(), areas.end(), [](Snapshot const& a, Snapshot const& b)
-            {
-                if (a.target->GetHealth() != b.target->GetHealth())
-                    return a.target->GetHealth() > b.target->GetHealth();
-                return a.target->GetObjectGuid() < b.target->GetObjectGuid();
-            });
+            // DamageFocus has admitted the pack. The spell still checks all
+            // targets in the native caster-centered radius before casting.
+            for (Snapshot& area : areas)
+                if (area.target->GetEntry()==morogrim::Lurker && bot->IsWithinDistInMap(area.target,10.f))
+                    return CastSelfCentered(ai,m,area,"arcane explosion");
+            return false;
         }
-        else
+
+        if (!seedSpec)
         {
             // 通用 AoE 要求：按"这一发能打到几只"排序（同分再按血量/guid 稳定）。
             std::stable_sort(areas.begin(), areas.end(), [](Snapshot const& a, Snapshot const& b)
@@ -25889,51 +26046,74 @@ namespace ai
 
     static bool TryOpeningMisdirection(PlayerbotAI* ai, BotMem* m, Player* bot, Player* designated = nullptr)
     {
-        if(gruul::OwnsMisdirection(bot))return false;
-        if(maulgarmovement::Preparing(bot) || maulgaropening::Current(bot))return false;
-        Group* group = bot->GetGroup();
-        if (bot->getClass() != CLASS_HUNTER || !group || !bot->GetMap()->IsDungeon()) return false;
-
-        bool const inCombat = bot->IsInCombat();
-        if (!designated && !RangedOpeningWindow(bot, WorldTimer::getMSTime()) && inCombat)
-            return false;
-        if (!inCombat)
-            m->openingMisdirectionCast = false;
-
-        uint32 constexpr misdirection = 34477;
-        if (m->openingMisdirectionCast || bot->HasAura(misdirection)
-            || ai->SkillIssuedThisTick() || bot->IsNonMeleeSpellCasted(false, false, true)
-            || !Ready(bot, misdirection))
+        Group* group=bot->GetGroup();
+        if (bot->getClass()!=CLASS_HUNTER || !group || !bot->GetMap()->IsDungeon()
+            || gruul::OwnsMisdirection(bot) || maulgarmovement::Preparing(bot) || maulgaropening::Current(bot))
             return false;
 
-        Player* pulling = nullptr;
-        Player* engaged = nullptr;
-        Unit* enemy = bot->GetVictim();
-        Player* currentTank = enemy ? dynamic_cast<Player*>(enemy->GetVictim()) : nullptr;
-        if (currentTank && currentTank->GetGroup() == group && PlayerbotAI::IsTank(currentTank))
-            engaged = currentTank;
-        for (GroupReference* ref = designated ? nullptr : group->GetFirstMember(); ref; ref = ref->next())
+        // The pull latch supplies its own designated boss tank. Summoned or
+        // released bosses can enter combat without a new group combat event.
+        Player* tank=designated;
+        Unit* boss=nullptr;
+        if (!bot->IsInCombat())
         {
-            Player* member = ref->getSource();
-            if (!member || member == bot || !member->IsAlive() || !member->IsInWorld()
-                || !member->IsInMap(bot) || !PlayerbotAI::IsTank(member))
-                continue;
-            if (member->IsInCombat() && (!engaged || (!currentTank && member->GetObjectGuid() == group->GetMainTankGuid())))
-                engaged = member;
-            if (PlayerbotAI* tankAi = member->GetPlayerbotAI())
-                if (PullStrategy* pull = PullStrategy::Get(tankAi))
-                    if ((pull->IsPullPendingToStart() || pull->HasPullStarted())
-                        && pull->GetTarget() && pull->GetTarget()->IsAlive())
-                        pulling = member;
+            m->redirectBoss.Clear();
+            m->openingMisdirectionCast=false;
         }
-        Player* tank = designated ? designated : (inCombat && engaged ? engaged : pulling);
+        for (GroupReference* ref=group->GetFirstMember(); !tank && ref; ref=ref->next())
+        {
+            Player* member=ref->getSource();
+            if (!member || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot)
+                || !PlayerbotAI::IsTank(member)) continue;
+            if (PlayerbotAI* tankAi=member->GetPlayerbotAI())
+                if (PullStrategy* pull=PullStrategy::Get(tankAi))
+                    if (pull->IsPullPendingToStart() && pull->GetTarget() && pull->GetTarget()->IsAlive()
+                        && pull->IsBossOpening(pull->GetTarget()) && !magtheridon::IsChanneler(pull->GetTarget()))
+                    {
+                        tank=member;
+                        break;
+                    }
+            Unit* enemy=member->GetVictim();
+            // The boss can already be chasing the tank before the tank has
+            // started white swings. Use only the actual redirect receiver.
+            if (!enemy && bot->HasAura(34477)
+                && bot->getHostileRefManager().GetThreatRedirectionTarget()==member)
+                for (Unit* attacker : member->getAttackers())
+                    if (attacker && attacker->IsCreature() && attacker->GetVictim()==member
+                        && bosshealing::IsBoss(static_cast<Creature*>(attacker)))
+                    {
+                        enemy=attacker;
+                        break;
+                    }
+            if (!enemy || !enemy->IsCreature() || !enemy->IsAlive() || !enemy->IsInCombat()
+                || enemy->GetVictim()!=member || enemy->IsIgnoringMisdirection()
+                || magtheridon::IsChanneler(enemy)
+                || !(bosshealing::IsBoss(static_cast<Creature*>(enemy)) || partypos::IsBossLike(enemy)))
+                continue;
+            if (Player* owner=magtheridon::AssignedTank(bot,enemy); owner && owner!=member) continue;
+            if (hydross::HasFormation(enemy) && hydross::AssignedBossTank(bot,enemy)!=member) continue;
+            tank=member;
+            boss=enemy;
+        }
         if (!tank) return false;
-
+        if (boss)
+        {
+            uint32 const now=WorldTimer::getMSTime();
+            if (m->redirectBoss!=boss->GetObjectGuid())
+            {
+                m->redirectBoss=boss->GetObjectGuid();
+                m->redirectStarted=now;
+                m->openingMisdirectionCast=bot->HasAura(34477);
+            }
+            if (WorldTimer::getMSTimeDiff(m->redirectStarted,now)>=10000) return false;
+            if (bot->HasAura(34477)) return misdirection::Shoot(ai,tank,boss);
+        }
+        if (m->openingMisdirectionCast || bot->HasAura(34477) || ai->SkillIssuedThisTick()
+            || bot->IsNonMeleeSpellCasted(false,false,true) || !Ready(bot,34477)) return false;
         Snapshot opening;
-        opening.bot = bot;
-        if (!TryCast(ai, m, opening, "misdirection", tank))
-            return false;
-        m->openingMisdirectionCast = true;
+        opening.bot=bot;
+        if (!TryCast(ai,m,opening,"misdirection",tank)) return false;
+        m->openingMisdirectionCast=true;
         return true;
     }
 
@@ -26138,8 +26318,20 @@ namespace ai
     bool WaitForOpeningPickup(PlayerbotAI* ai)
     {
         Player* bot = ai->GetBot();
+        if (!bot->IsInCombat() && ai->IsRaidReadyHolding() && bot->getClass() == CLASS_HUNTER)
+        {
+            TryOpeningMisdirection(ai, Mem(bot->GetGUIDLow()), bot);
+            return true;
+        }
         Player* tank = PendingPickup(bot);
-        if (!tank) return false;
+        if (!tank)
+        {
+            // Instant shots may run before a formation move consumes the tick.
+            // Do not consume the movement decision or interrupt an active path.
+            if (bot->getClass()==CLASS_HUNTER && bot->IsInCombat())
+                (void)TryOpeningMisdirection(ai,Mem(bot->GetGUIDLow()),bot);
+            return false;
+        }
         SuspendOffense(bot);
         if (bot->GetCurrentSpell(CURRENT_MELEE_SPELL)) bot->InterruptSpell(CURRENT_MELEE_SPELL, false);
         if (Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL))
@@ -26824,7 +27016,8 @@ namespace ai
                 bool const lionReserved = wizardofoz::ReservedLion(bot, victim);
                 // Keep the encounter's temporary recovery swings when ordinary damage selection excludes its collector.
                 bool const allowed = PossibleAttackTargetsValue::AllowsDamageTarget(victim, bot)
-                    || (victim == hydross::CollectorRecoveryBoss(bot) && targetadmission::AllowsAttack(bot, victim));
+                    || ((victim == hydross::CollectorRecoveryBoss(bot) || victim == morogrim::RecoveryBoss(bot))
+                        && targetadmission::AllowsAttack(bot, victim));
                 if (!allowed || phoenixReserved || lionReserved)
                 {
                     bool const deferringKaelTarget = phoenixReserved || !kaelthas::AllowsTarget(bot, victim);
@@ -27004,7 +27197,7 @@ namespace ai
             ObserveEncounterOpening(m,bot);
             // Update runs survival before reaction and cast-time sleeps.
             if (emergencyRecovering) return true;
-            if (TryOpeningMisdirection(ai, m, bot)) return true;
+            if (!bot->IsInCombat() && TryOpeningMisdirection(ai, m, bot)) return true;
             if (!encounterFocus.ownsFocus && !healSpec && !PlayerbotAI::IsTank(bot))
                 (void)TryEncounterAddFocus(ai, m);
             bool const healingThreatHold = healSpec && healingpause::Active(ai);
@@ -27038,7 +27231,7 @@ namespace ai
                 && TickJanalaiWarlockRecovery(ai, m, bot)) return true;
             if (!playerPullMovement && (!mechanic.ownsPosition || mechanic.allowsSupport)
                 && !janalai::CollectorAwaitingHatchlings(bot) && !nightbane::CollectorRecoveryBoss(bot)
-                && !hydross::CollectorRecoveryBoss(bot)
+                && !hydross::CollectorRecoveryBoss(bot) && !morogrim::RecoveryBoss(bot)
                 && TryBossMechanicDecision(ai, m))
                 return true;
 
@@ -27125,6 +27318,9 @@ namespace ai
 
             // Survival and encounter positioning above retain priority. This
             // owns the quiet collector tick before upkeep or the tank rotation.
+            if (bot->getClass()==CLASS_PALADIN && (!mechanic.ownsPosition || mechanic.allowsSupport))
+                if (Creature* boss = morogrim::RecoveryBoss(bot))
+                    return TickCollectorManaRecovery(ai,m,bot,boss,"morogrim-collector-recovery",true);
             if (!mechanic.ownsPosition || mechanic.allowsSupport)
                 if (Creature* boss = hydross::CollectorRecoveryBoss(bot))
                     return TickCollectorManaRecovery(ai, m, bot, boss, "hydross-collector-recovery", true);
@@ -28213,6 +28409,16 @@ namespace ai
         // Picking up the landed boss uses instant threat without changing the
         // mechanic's route, including a main tank still finishing its return.
         if (TickNightbaneTankPickup(ai,m,bot)) return true;
+        // Faerie Fire can secure the initial target with very little threat.
+        // Give the first melee GCD to Mangle before spending rage on upkeep.
+        if (bot->getClass()==CLASS_DRUID && TankIsBearForm(bot) && morogrim::Engaged(bot))
+            if (Unit* boss=bot->GetVictim(); boss && boss->GetEntry()==morogrim::Boss
+                && boss->GetVictim()==bot && boss->getThreatManager().getThreat(bot)<sPlayerbotAIConfig.waitForAttackThreatLeadBoss)
+            {
+                Snapshot opening;
+                BuildSnapshot(ai,m,opening,boss);
+                if (BearPickupMelee(ai,m,opening,boss) && ai->SkillIssuedThisTick()) return true;
+            }
         if (mechanic.consumesTick)
         {
             m->holdThisTick = true;
@@ -28223,7 +28429,7 @@ namespace ai
         if (TickNightbaneSupport(ai,m,bot)) return true;
         if ((mechanic.ownsPosition && !mechanic.allowsSupport)
             || janalai::CollectorAwaitingHatchlings(bot) || nightbane::CollectorRecoveryBoss(bot)
-            || hydross::CollectorRecoveryBoss(bot)) return false;
+            || hydross::CollectorRecoveryBoss(bot) || morogrim::RecoveryBoss(bot)) return false;
         // Reuse the reaction movement priority for Boss reaches so a prior ordinary
         // reaction/formation cannot pin them. An owned mechanic slot still constrains
         // support movement; tracked hazards and explicit commands remain higher.

@@ -2819,6 +2819,13 @@ bool PlayerbotAI::PrepareDecision(uint32 elapsed, bool minimal)
         PullStrategy* const pull = PullStrategy::Get(this);
         if (IsRaidReadyPreparing() || !pull || (!pull->IsPullPendingToStart() && !pull->HasPullStarted()))
         {
+            // Holding suppresses the ordinary rotation, including its pull
+            // support. Allow only the friendly redirect during the countdown.
+            if (!IsRaidReadyPreparing() && bot->getClass() == CLASS_HUNTER && !bot->IsInCombat())
+            {
+                uint32 const remaining = encounterpull::Remaining(bot);
+                if (remaining && remaining <= 5000) dpsfsm::WaitForOpeningPickup(this);
+            }
             SetAIInternalUpdateDelay(250);
             return false;
         }

@@ -11,6 +11,7 @@
 #include "playerbot/PlayerbotAI.h"
 #include "playerbot/PullbackSafety.h"
 #include "playerbot/strategy/DpsFsm.h"
+#include "playerbot/HunterMisdirection.h"
 #include "playerbot/strategy/actions/PullActions.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
 #include "playerbot/ServerFacade.h"
@@ -1244,11 +1245,8 @@ namespace ai::gruul
                 }
                 // Native shots consume the charges. Keep the normal rotation
                 // from spending the short redirection window on other actions.
-                if(!bot->IsMoving() && !bot->IsNonMeleeSpellCasted(false))
-                {
-                    if(!bot->IsSpellReady(shot))shot=ai->GetAiObjectContext()->GetValue<uint32>("spell id","steady shot")->Get();
-                    Cast(ai,shot,boss);
-                }
+                if (!misdirection::Shoot(ai,tank,boss) && !bot->IsMoving() && !bot->IsNonMeleeSpellCasted(false))
+                    Cast(ai,ai->GetAiObjectContext()->GetValue<uint32>("spell id","steady shot")->Get(),boss);
                 return true;
             }
             // The tank opens. Approach first, then cast MD only when the next

@@ -1,5 +1,6 @@
 #include "playerbot/encounters/magtheridon/magtheridon.h"
 #include "playerbot/EncounterPullCountdown.h"
+#include "playerbot/HealingStrategy.h"
 #include "playerbot/BotHazardEscape.h"
 #include "playerbot/BotMovement.h"
 #include "playerbot/EncounterPositioning.h"
@@ -10,6 +11,7 @@
 #include "playerbot/PartyControl.h"
 #include "playerbot/ServerFacade.h"
 #include "playerbot/strategy/DpsFsm.h"
+#include "playerbot/HunterMisdirection.h"
 #include "playerbot/strategy/TankSplit.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
@@ -110,7 +112,7 @@ namespace ai::magtheridon
             bool ringBuilt = false;
             std::array<Cube, 5> cubes;
             std::array<uint32, 3> tanks{};
-            std::array<uint32, 4> bossHealers{};
+            std::array<uint32, healing::PressureHealers> bossHealers{};
             uint32 entranceHealer = 0;
             std::vector<Duty> duties;
             std::vector<hazard::Hazard> hazards;
@@ -614,7 +616,7 @@ namespace ai::magtheridon
         void RefreshBossHealers(Player* scope, Raid& raid, uint32 releaseRemaining)
         {
             bool const prepare = raid.released || PrepareBoss(raid, releaseRemaining);
-            std::array<uint32, 4> next{};
+            std::array<uint32, healing::PressureHealers> next{};
             std::vector<Duty const*> unassigned;
             auto add = [&](Duty const& healer)
             {
@@ -646,13 +648,13 @@ namespace ai::magtheridon
                         && (tank == raid.tanks.begin() ? prepare : !raid.tankHasAdds[tank - raid.tanks.begin()]))
                         add(duty);
                 }
-                // Released tank healers take priority. Use raid healers to
-                // reach three, keeping one on the raid before adding a fourth.
+                // Released tank healers take priority. Fill all free boss slots
+                // without taking healers from occupied add tanks.
                 if (prepare)
                     for (unsigned i = 0; i < unassigned.size(); ++i)
                     {
                         auto const open = std::count(next.begin(), next.end(), 0u);
-                        if (!open || (open == 1 && i + 1 == unassigned.size())) break;
+                        if (!open) break;
                         add(*unassigned[i]);
                     }
             }
@@ -1557,9 +1559,7 @@ namespace ai::magtheridon
                 }
                 return ai->CastSpell(Misdirection, tank, nullptr, false);
             }
-            if (!bot->HasInArc(add)) bot->SetFacingToObject(add);
-            return ai->CastSpell("arcane shot", add, nullptr, false)
-                || ai->CastSpell("distracting shot", add, nullptr, false);
+            return misdirection::Shoot(ai,tank,add);
         }
 
         bool PrepareAbyssalCast(PlayerbotAI* ai, Unit* target, uint32 spellId)
@@ -2073,7 +2073,9 @@ namespace ai::magtheridon
             // Spell::CheckBotTargets() 会遍历施法目标里的自身目标；拒绝自身会让已分配
             // 猎人的整发误导以 0x3F 失败（历史实测 100% 失败）。
             if (target == bot) return true;
-            // 未分配猎人只允许自身目标：禁止把误导导向主坦/任意目标。
+            // Once the channelers are cleared, the released boss has its own opener.
+            if (raid->released && raid->focusGroup<0)
+                return target==Member(bot,raid->tanks[0]);
             if (duty->hunter < 0) return false;
             Player* tank = Member(bot, raid->tanks[unsigned(duty->hunter) + 1]);
             return tank && target == tank;

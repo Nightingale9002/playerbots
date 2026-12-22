@@ -19,6 +19,8 @@ namespace ai::healing
         bool maintainTankHot = false;
     };
 
+    inline constexpr unsigned PressureHealers = 4;
+    bool Stagger(Player* bot, Player* tank, unsigned castMs);
     Strategy For(Player* bot);
     using Execute = std::function<dpsfsm::TickResult(Strategy const&)>;
     bool Dispatch(Player* bot, Execute const& execute, dpsfsm::TickResult& result);

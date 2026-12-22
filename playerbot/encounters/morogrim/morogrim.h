@@ -14,6 +14,10 @@ namespace ai::morogrim
     std::shared_ptr<State> Bind(Creature* boss, unsigned mainTank, std::vector<encountergroup::ReadyMember> const& roster);
     bool ManagesSummon(Player* bot, Creature* enemy);
     Player* Owner(Player* bot, Unit* target);
+    Creature* RecoveryBoss(Player* bot);
+    bool Collecting(Player* bot);
+    bool HoldConsecration(Player* bot);
+    bool HealDuty(Player* bot, Player*& tank, bool& pressure);
     bool Engaged(Player* bot);
     bool Tick(PlayerbotAI* ai);
     Creature* DamageFocus(Player* bot, bool& areaReady);

@@ -1,7 +1,9 @@
 #pragma once
+#include <functional>
 #include <map>
 #include <vector>
 class Player;
+class Unit;
 class Creature;
 namespace ai::encountergroup { struct ReadyMember; }
 namespace ai::lurker
@@ -16,6 +18,9 @@ namespace ai::lurker
         unsigned Island() const { return (home - FirstIsland) % 3; }
     };
     using Layout = std::map<unsigned, Post>;
+    unsigned GuardianRoute(Unit* target);
+    bool SubmergedPost(Player* bot, Post& post, Creature*& boss);
+    Creature* AddFocus(Player* bot, Creature* boss, Post post, std::function<bool(Creature*)> const& admit);
     bool AtPool(Player* requester);
     bool Ended(Player* member);
     bool Fish(Player* bot, Post post);

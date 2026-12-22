@@ -1,9 +1,18 @@
+#include "Groups/Group.h"
+#include "Spells/Spell.h"
+#include "Spells/SpellMgr.h"
 #include "HealingStrategy.h"
+#include "playerbot/encounters/morogrim/morogrim.h"
+#include "playerbot/PlayerbotAI.h"
 #include "encounters/nightbane/nightbane.h"
 #include "encounters/magtheridon/magtheridon.h"
 
 ai::healing::Strategy ai::healing::For(Player* bot)
 {
+    Player* patient=nullptr;
+    bool pressure=false;
+    if (bot && morogrim::HealDuty(bot,patient,pressure))
+        return {true, patient, pressure ? patient : nullptr, true, 0.f, true, pressure};
     if (magtheridon::OwnsHealing(bot))
     {
         Player* tank = magtheridon::AssignedPatient(bot);
@@ -14,5 +23,27 @@ ai::healing::Strategy ai::healing::For(Player* bot)
 
 bool ai::healing::Dispatch(Player* bot, Execute const& execute, dpsfsm::TickResult& result)
 {
+    Strategy const strategy=For(bot);
+    if (strategy.fixedDuty)
+    {
+        result=execute(strategy);
+        return true;
+    }
     return nightbane::Heal(bot, execute, result);
+}
+
+// Use real cast timers, including haste and pushback. Instant rescues never wait.
+bool ai::healing::Stagger(Player* bot, Player* tank, unsigned castMs)
+{
+    if (!bot->GetGroup() || !tank || !castMs) return false;
+    for (GroupReference* ref=bot->GetGroup()->GetFirstMember(); ref; ref=ref->next())
+    {
+        Player* other=ref->getSource();
+        if (!other || other==bot || !other->IsAlive() || !other->IsInMap(bot)) continue;
+        Spell* cast=other->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        if (!cast || cast->m_targets.getUnitTarget()!=tank || !IsSpellHaveEffect(cast->m_spellInfo,SPELL_EFFECT_HEAL)) continue;
+        unsigned const left=cast->GetCastedTime();
+        if (left && left<castMs+450 && castMs<left+450) return true;
+    }
+    return false;
 }

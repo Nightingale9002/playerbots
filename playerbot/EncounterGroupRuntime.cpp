@@ -5,7 +5,7 @@
 #include "playerbot/encounters/magtheridon/magtheridon.h"
 #include "playerbot/EncounterPullCountdown.h"
 #include "playerbot/encounters/hydross/hydross.h"
-#include "playerbot/encounters/lurker/targets.h"
+#include "playerbot/encounters/lurker/lurker.h"
 #include "playerbot/encounters/morogrim/morogrim.h"
 #include "playerbot/encounters/maulgar/maulgar.h"
 #include "playerbot/EncounterGroupPlan.h"
