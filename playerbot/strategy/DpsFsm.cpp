@@ -792,6 +792,7 @@ namespace
         uint32 lastHealLog = 0;
         uint32 lastHpsLog = 0;
         uint32 healTargetGuid = 0;
+        ObjectGuid healManaTarget;
         // [2026-11-05][DISC] 戒律牧专属生存层（TickHealDiscLead）的诊断节流：
         //   `discLogAt` = 上一条 `[DPSFSM-DISC]` 的毫秒时刻（3 秒一条，绝不刷每 tick）；
         //   只写日志，不参与任何决策。
@@ -6221,6 +6222,7 @@ namespace ai
             m->lastHealLog = 0;
             m->lastHpsLog = 0;
             m->healTargetGuid = 0;
+            m->healManaTarget = ObjectGuid();
             // [2026-11-01 站长口径] 奶德 HoT 记忆同样跨轮清零（三花/补花次数不能带进下一轮）
             m->hotLastLog = 0;
             m->hotRolls = 0;
@@ -14973,7 +14975,7 @@ namespace ai
     // Cover the predicted deficit with the lowest rank at or above the fixed
     // full-coefficient floor; never admit a cheaper rank below that floor.
     static uint32 HealPickRank(PlayerbotAI* ai, BotMem* m, Unit* tgt, char const* name,
-                               int32 deficit, double safety, int32* outTheory, bool affordableOnly = false)
+                               int32 deficit, double safety, int32* outTheory, bool affordableOnly = false, bool logNoPower = true)
     {
         if (outTheory) *outTheory = 0;
         Player* bot = ai->GetBot();
@@ -15009,7 +15011,7 @@ namespace ai
             if (selectedTheory > 0 && double(selectedTheory) * safetyMul >= double(deficit))
                 break;
         }
-        if (!selected && affordableOnly && cheapest)
+        if (!selected && affordableOnly && cheapest && logNoPower)
             HealLogNoPower(m, bot, tgt, cheapest, cheapestCost);
         if (outTheory) *outTheory = selectedTheory;
         return selected;
@@ -15423,14 +15425,13 @@ namespace ai
             : bot->IsWithinDistInMap(patient, range);
     }
 
-    static bool HealHasActiveBoss(PlayerbotAI* ai)
+    static Creature* HealActiveBoss(PlayerbotAI* ai)
     {
         auto const& attackers = ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>("attackers")->Get();
-        return std::any_of(attackers.begin(), attackers.end(), [&](ObjectGuid guid)
-        {
-            Creature* enemy = ai->GetCreature(guid);
-            return enemy && enemy->IsInCombat() && ai::bosshealing::IsBoss(enemy);
-        });
+        for (ObjectGuid guid : attackers)
+            if (Creature* enemy = ai->GetCreature(guid))
+                if (enemy->IsAlive() && enemy->IsInCombat() && ai::bosshealing::IsBoss(enemy)) return enemy;
+        return nullptr;
     }
 
     // 采集"病人"：场景分配的（假人实测）优先；没有分配就扫队伍成员（副本里的正常路径）。
@@ -15446,7 +15447,7 @@ namespace ai
         Player* const fullHealthPatient=s.healing.focus;
         HealDuty const duty = HealDutyFor(bot, m, s.healing);
         bool const maintainBossTank = s.healing.maintainTankHot || (!s.healing.active && duty.role == 1 && duty.tank
-            && PartyInCombat(bot, false) && HealHasActiveBoss(ai));
+            && PartyInCombat(bot, false) && HealActiveBoss(ai));
         uint32 const dutyTank = duty.tank ? duty.tank->GetGUIDLow() : 0;
         auto const priorityHealRules = ai::bosshealpriority::Rules();
         if (sPlayerbotAIConfig.simMode && (m->healDutyRole != duty.role || m->healDutyTank != dutyTank))
@@ -15831,7 +15832,7 @@ namespace ai
     //   `targetPct` = 这个目标的治疗阈值（主坦比团队更保守）；`hpGoalPct` = 治到多少算够。
     static bool HealWithoutHealthThreshold(PlayerbotAI* ai, Player* bot)
     {
-        return PartyInCombat(bot, false) && !HealHasActiveBoss(ai);
+        return PartyInCombat(bot, false) && !HealActiveBoss(ai);
     }
 
     static bool HealOneTarget(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealCfg const* cfg,
@@ -15877,15 +15878,18 @@ namespace ai
         double const safetyMul = safety > 0.05 && safety <= 1.0 ? safety : 1.0;
         bool const smallGap = cfg->filler && double(HealTheory(s.bot, h.u,
             SpellId(ai, s.bot, m, cfg->filler, false))) * safetyMul >= deficitD;
-        if (st == State::Emergency && h.tank && ai::akilzon::ActiveBoss(s.bot))
+        // Priority tank calls can bypass lowMana. Check the healer's live
+        // mana too, and only report a wait if neither direct heal is affordable.
+        bool const tryFlash = cfg == &kHealPaladinHoly && (lowMana
+            || s.bot->GetPowerPercent(POWER_MANA) < TP(m, "recover_mana", 20.0));
+        if (lowMana || tryFlash || (st == State::Emergency && h.tank && ai::akilzon::ActiveBoss(s.bot)))
         {
-            id = HealPickRank(ai, m, h.u, cfg->bigHeal, int32(deficitD),
-                TP(m, "rank_safety", 1.0), &theory, true);
-        }
-        else if (lowMana)
-        {
-            id = HealPickRank(ai, m, h.u, cfg->bigHeal, int32(deficitD),
-                TP(m, "rank_safety", 1.0), &theory, true);
+            id = HealPickRank(ai, m, h.u, cfg->bigHeal, int32(deficitD), safety, &theory, true, !tryFlash);
+            if (!id && tryFlash)
+            {
+                spellName = cfg->filler;
+                id = HealPickRank(ai, m, h.u, spellName, int32(deficitD), safety, &theory, true);
+            }
         }
         else if (smallGap)
         {
@@ -17828,12 +17832,88 @@ namespace ai
         return TickResult::Decline;
     }
 
+    static bool TryWandAttack(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+        Player* bot = s.bot;
+        Item* weapon = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_RANGED);
+        ItemPrototype const* proto = weapon ? weapon->GetProto() : nullptr;
+        if (!proto || proto->Class != ITEM_CLASS_WEAPON || proto->SubClass != ITEM_SUBCLASS_WEAPON_WAND)
+            return false;
+        uint32 const shoot = SpellId(ai, bot, m, "shoot", false);
+        if (shoot != 5019 || !bot->HasSpell(shoot)) return false;
+        bot->SetSelectionGuid(s.target->GetObjectGuid());
+        if (Spell* repeat = bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
+        {
+            if (repeat->m_spellInfo->Id == shoot && repeat->m_targets.getUnitTargetGuid() == s.target->GetObjectGuid())
+            {
+                // Re-registering the same wand resets its native 500ms first shot.
+                m->holdThisTick = true;
+                return true;
+            }
+            bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+        }
+        if (bot->IsMoving() || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+        return TryCast(ai, m, s, "shoot", s.target);
+    }
+
+    // Own only attacks started by recovery. A normal heal can interrupt a
+    // wand shot, and stopping a swing must never interrupt a direct heal.
+    static bool HealManaAttack(PlayerbotAI* ai, BotMem* m, Snapshot& s, bool idle)
+    {
+        Player* bot = s.bot;
+        bool const low = bot->IsInCombat() && bot->GetMap()->IsDungeon()
+            && bot->GetPowerPercent(POWER_MANA) < TP(m, "recover_mana", 20.0);
+        if (m->healManaTarget.IsEmpty() && (!low || !idle)) return false;
+        Creature* boss = low ? HealActiveBoss(ai) : nullptr;
+        bool const judged = boss && paladinaura::JudgementUp(boss, true);
+        bool const wisdom = judged || (boss && bot->getClass() == CLASS_PALADIN
+            && AuraStacks(ai, bot, m, "seal of wisdom", bot) > 0);
+        bool const allowed = wisdom && bot->CanAttack(boss) && boss->GetVictim()
+            && !boss->HasBreakableByDamageCrowdControlAura()
+            && !ai::pullback::HoldDps(bot, bot) && !healingpause::Active(ai)
+            && PossibleAttackTargetsValue::AllowsDamageTarget(boss, bot)
+            && !AttackAction::WaitingForTankThreat(ai, bot, boss);
+        if (!m->healManaTarget.IsEmpty() && (!allowed || boss->GetObjectGuid() != m->healManaTarget))
+        {
+            if (Spell* repeat = bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
+                if (repeat->m_spellInfo->Id == 5019 && repeat->m_targets.getUnitTargetGuid() == m->healManaTarget)
+                    bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+            if (bot->GetVictim() && bot->GetVictim()->GetObjectGuid() == m->healManaTarget)
+                bot->AttackStop();
+            m->healManaTarget = ObjectGuid();
+        }
+        if (!allowed || !idle || ai->SkillIssuedThisTick() || s.casting || s.moving
+            || (bot->GetVictim() && bot->GetVictim() != boss)) return false;
+        if (judged && bot->GetWeaponForAttack(RANGED_ATTACK, true, true))
+        {
+            if (Spell* repeat = bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
+                if (repeat->m_spellInfo->Id != 5019 || repeat->m_targets.getUnitTargetGuid() != boss->GetObjectGuid())
+                    return false;
+            s.target = boss;
+            if (!TryWandAttack(ai, m, s)) return false;
+        }
+        else
+        {
+            // Morogrim owns a safe rear approach. Elsewhere stay at the
+            // encounter position and only swing if the boss is in reach.
+            if (!bot->CanReachWithMeleeAttack(boss) && !morogrim::Engaged(bot)) return false;
+            if (bot->GetVictim() != boss || !bot->hasUnitState(UNIT_STAT_MELEE_ATTACKING))
+                if (!bot->Attack(boss, true)) return false;
+            ai::dpsfsm::FaceForCombat(bot, boss);
+        }
+        m->healManaTarget = boss->GetObjectGuid();
+        m->state = State::Recover;
+        return true;
+    }
+
     ai::dpsfsm::TickResult TickHealFsm(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         ai::dpsfsm::TickResult result;
-        if (healing::Dispatch(s.bot, [&](healing::Strategy const& strategy)
-            { return ExecuteHealing(ai, m, s, strategy); }, result)) return result;
-        return ExecuteHealing(ai, m, s, {});
+        if (!healing::Dispatch(s.bot, [&](healing::Strategy const& strategy)
+            { return ExecuteHealing(ai, m, s, strategy); }, result))
+            result = ExecuteHealing(ai, m, s, {});
+        if (HealManaAttack(ai, m, s, result == ai::dpsfsm::TickResult::Decline)) return ai::dpsfsm::TickResult::Acted;
+        return result;
     }
 
     // ==========================================================================
@@ -23372,29 +23452,6 @@ namespace ai
         return TryAssignedControls(ai, m, plan.controls);
     }
 
-    static bool VexallusWand(PlayerbotAI* ai, BotMem* m, Snapshot& s)
-    {
-        Player* bot = s.bot;
-        Item* weapon = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_RANGED);
-        ItemPrototype const* proto = weapon ? weapon->GetProto() : nullptr;
-        if (!proto || proto->Class != ITEM_CLASS_WEAPON || proto->SubClass != ITEM_SUBCLASS_WEAPON_WAND)
-            return false;
-        uint32 const shoot = SpellId(ai, bot, m, "shoot", false);
-        if (shoot != 5019 || !bot->HasSpell(shoot)) return false;
-        bot->SetSelectionGuid(s.target->GetObjectGuid());
-        if (Spell* repeat = bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
-        {
-            if (repeat->m_spellInfo->Id == shoot && repeat->m_targets.getUnitTargetGuid() == s.target->GetObjectGuid())
-            {
-                // Re-registering the same wand resets its native 500ms first shot.
-                m->holdThisTick = true;
-                return true;
-            }
-            bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
-        }
-        if (bot->IsMoving() || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
-        return TryCast(ai, m, s, "shoot", s.target);
-    }
 
     static bool TryVexallusEnergy(PlayerbotAI* ai, BotMem* m)
     {
@@ -23428,7 +23485,7 @@ namespace ai
                 return TryCast(ai, m, s, "arcane shot", target);
             case CLASS_WARLOCK:
             case CLASS_PRIEST:
-                return bot->GetVictim() == target && !vexallus::WandResting(bot) && VexallusWand(ai, m, s);
+                return bot->GetVictim() == target && !vexallus::WandResting(bot) && TryWandAttack(ai, m, s);
             default:
                 return false; // Existing melee/other class rotation handles its assigned spark.
         }

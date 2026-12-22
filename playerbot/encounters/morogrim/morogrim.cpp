@@ -555,7 +555,20 @@ namespace ai::morogrim
         }
         if (PlayerbotAI::IsHeal(bot) || ai->IsRanged(bot))
         {
-            if (PlayerbotAI::IsHeal(bot) && bot->GetCurrentSpell(CURRENT_GENERIC_SPELL)) return false;
+            if (PlayerbotAI::IsHeal(bot))
+            {
+                if (bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+                if (bot->GetVictim()==boss && bot->hasUnitState(UNIT_STAT_MELEE_ATTACKING))
+                {
+                    if (dpsfsm::HasPendingEmergencyHeal(ai))
+                    {
+                        dpsfsm::TickStationaryEncounterHealing(ai,true);
+                        if (ai->SkillIssuedThisTick() || bot->IsNonMeleeSpellCasted(false, false, true)) return true;
+                        if (bot->GetVictim()!=boss) return false;
+                    }
+                    return Move(ai,Rear);
+                }
+            }
             return Move(ai,Raid[id%4]);
         }
         // A fixed point on the slope can be in XY reach but outside actual
