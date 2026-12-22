@@ -3007,7 +3007,13 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
         return;
     }
     ai::encountergroup::Update(bot);
-    if (ai::leotheras::Tick(ai)) { ai->ResetAIInternalUpdateDelay(); return; }
+    // Whispered players need the FSM's form/stance ownership even before
+    // ordinary boss reactions are ready. Keep the early personal deadline.
+    if (ai::leotheras::Whispered(bot) ? TickBossStrategy(ai) : ai::leotheras::Tick(ai))
+    {
+        ai->ResetAIInternalUpdateDelay();
+        return;
+    }
     if (ai::morogrim::Tick(ai)) { ai->ResetAIInternalUpdateDelay(); return; }
     if (ai::hydross::Tick(ai)) { ai->ResetAIInternalUpdateDelay(); return; }
     if(ai::magtheridon::Tick(ai)){ai->ResetAIInternalUpdateDelay();return;}

@@ -28560,6 +28560,7 @@ namespace ai
             BotMem* mem; bool previous;
             ~Restore() { mem->insideFsm = previous; }
         } restore{m, previous};
+        if (leotheras::Whispered(bot)) return leotheras::Tick(ai);
         MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Combat, true);
         if (m->emergencyVanished || m->emergencyFeignSpell) return false;
         auto const mechanic = MechanicPosition(ai, m, false);

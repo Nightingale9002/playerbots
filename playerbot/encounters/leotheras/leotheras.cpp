@@ -98,11 +98,21 @@ namespace ai::leotheras
             hazard::Hazard zone;
             zone.kind=hazard::HazardKind::ScriptPoint;
             zone.x=enemy->GetPositionX(); zone.y=enemy->GetPositionY(); zone.z=enemy->GetPositionZ();
-            zone.radius=13.f;
+            zone.radius=20.f;
             hazards.push_back(zone);
             botmove::HazardEscapeSearch search;
             search.owner=MovementOwner::BossMechanic;
-            return botmove::EscapeFromHazards(bot,hazards,{},search)==botmove::HazardEscape::Moving;
+            // The demon spawns on its owner. Keep successive runs inside
+            // that original healing area, even when the demon follows.
+            G3D::Vector3 origin;
+            enemy->GetRespawnCoord(origin.x,origin.y,origin.z);
+            search.towards=&origin;
+            search.maxQueries=12;
+            auto withinGroup=[&](Movement::PointsArray const& path)
+            {
+                return !path.empty() && (path.back()-origin).squaredLength()<=28.f*28.f;
+            };
+            return botmove::EscapeFromHazards(bot,hazards,withinGroup,search)==botmove::HazardEscape::Moving;
         }
 
         void FightInner(PlayerbotAI* ai, Creature* enemy)
@@ -129,7 +139,7 @@ namespace ai::leotheras
             };
             if (cls==CLASS_DRUID && !bear && form!=FORM_CAT)
             {
-                auto const* spec=playerbot::PlayerSpecialization(bot);
+                auto const* spec=playerbot::GearSpecialization(bot);
                 if (spec && spec->talentTab==1)
                 {
                     if (!Prepare(ai,enemy,true)) return;
@@ -140,18 +150,33 @@ namespace ai::leotheras
             if (melee || cls==CLASS_HUNTER)
                 for (uint32 id : {1022u,5599u,10278u})
                     if (bot->HasAura(id)) bot->RemoveAurasDueToSpell(id);
-            if (cls==CLASS_HUNTER && bot->IsWithinDistInMap(enemy,10.f))
+            if (cls==CLASS_HUNTER)
             {
-                uint32 const clip=ai->GetAiObjectContext()->GetValue<uint32>("spell id","wing clip")->Get();
-                bool const slowed=clip && enemy->GetSpellAuraHolder(clip,bot->GetObjectGuid());
-                if (slowed || (!melee && bot->IsWithinDistInMap(enemy,5.f)))
+                // Finish the path once. Reopening at the stopping distance
+                // interrupts Steady Shot as soon as the demon takes a step.
+                if (bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::BossMechanic)
+                    && !bot->movespline->Finalized()) return;
+                if (melee)
                 {
-                    if (bot->hasUnitState(UNIT_STAT_MELEE_ATTACKING)) bot->AttackStop();
-                    if (OpenShot(bot,enemy)) return;
+                    uint32 const clip=ai->GetAiObjectContext()->GetValue<uint32>("spell id","wing clip")->Get();
+                    auto* slow=clip ? enemy->GetSpellAuraHolder(clip,bot->GetObjectGuid()) : nullptr;
+                    if (!slow || slow->GetAuraDuration()<5000)
+                    {
+                        if (!Prepare(ai,enemy,true) || strike("wing clip")) return;
+                    }
+                    else
+                    {
+                        bot->MeleeAttackStop(bot->GetVictim());
+                        if (OpenShot(bot,enemy)) return;
+                    }
                 }
-                else if (melee && clip)
+                else
                 {
-                    if (!Prepare(ai,enemy,true) || strike("wing clip")) return;
+                    // Unit::_UpdateAutoRepeatSpell uses GetVictim() for bot
+                    // hunters, including after switching out of melee.
+                    if (bot->GetVictim()!=enemy) bot->Attack(enemy,false);
+                    bot->MeleeAttackStop(enemy);
+                    bot->SetSelectionGuid(enemy->GetObjectGuid());
                 }
             }
             if (!Prepare(ai,enemy,melee)) return;
@@ -173,7 +198,10 @@ namespace ai::leotheras
                 case CLASS_DRUID:
                     if (bear)
                     {
-                        if (!strike("mangle (bear)") && !strike("lacerate")) strike("maul");
+                        if (bot->GetPower(POWER_RAGE)<150 && cast("enrage",bot)) break;
+                        if (strike("mangle (bear)")) break;
+                        if (bot->GetPower(POWER_RAGE)>=350 && strike("maul")) break;
+                        strike("lacerate");
                     }
                     else if (form==FORM_CAT)
                     {
@@ -189,12 +217,25 @@ namespace ai::leotheras
                     else strike("lightning bolt");
                     break;
                 case CLASS_WARRIOR:
+                {
+                    auto const* spec=playerbot::GearSpecialization(bot);
+                    bool const protection=spec && spec->role==playerbot::Tank;
+                    // Switch before Bloodrage, not after banking rage for Execute.
+                    if (protection && !bot->HasAura(2457) && cast("battle stance",bot)) break;
                     if (bot->GetPower(POWER_RAGE)<200 && cast("bloodrage",bot)) break;
-                    if (strike("execute") || strike("shield slam") || strike("bloodthirst")
-                        || strike("mortal strike") || strike("revenge")) break;
+                    if (enemy->GetHealthPercent()<20.f && !bot->HasAura(71))
+                    {
+                        strike("execute");
+                        break;
+                    }
+                    if (protection && !bot->HasAura(2048) && enemy->GetHealthPercent()>80.f
+                        && cast("battle shout",bot)) break;
+                    if (strike("shield slam") || strike("bloodthirst") || strike("mortal strike")
+                        || (protection && strike("overpower"))) break;
                     if (bot->GetPower(POWER_RAGE)>=400) strike("heroic strike");
                     if (!ai->SkillIssuedThisTick()) strike("devastate");
                     break;
+                }
                 case CLASS_ROGUE:
                     if (!(finish && strike("eviscerate")) && !strike("hemorrhage")) strike("sinister strike");
                     break;
@@ -209,7 +250,7 @@ namespace ai::leotheras
                 case CLASS_HUNTER:
                     if (melee) strike("raptor strike");
                     else if (!bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL) && strike("auto shot")) break;
-                    else if (!strike("arcane shot")) strike("steady shot");
+                    else if (!strike("arcane shot") && !dot("serpent sting")) strike("steady shot");
                     break;
             }
         }
