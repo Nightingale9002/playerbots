@@ -1,4 +1,5 @@
 #include "playerbot/playerbot.h"
+#include "playerbot/BotCombatRank.h"
 #include "WarlockActions.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 
@@ -21,7 +22,7 @@ namespace
         // Do not automatically scatter dungeon packs. An explicit CC mark
         // remains a way for the group to request Fear on a chosen add.
         if (target->GetTypeId() == TYPEID_UNIT &&
-            (static_cast<Creature*>(target)->IsWorldBoss() ||
+            (ai::combatrank::IsWorldBoss(static_cast<Creature*>(target)) ||
              sObjectMgr.IsEncounter(target->GetEntry(), target->GetMapId())))
             return false;
         AiObjectContext* context = ai->GetAiObjectContext();

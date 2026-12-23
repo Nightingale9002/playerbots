@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Globals/ObjectMgr.h"
+#include "playerbot/BotCombatRank.h"
 #include "Spells/SpellMgr.h"
 #include "playerbot/BossHealPriority.h"
 #include "playerbot/EncounterGroupRuntime.h"
@@ -11,6 +12,7 @@ namespace ai::bosshealing
 {
     inline bool IsBoss(Creature const* enemy)
     {
+        if (ai::combatrank::IsTrashOverride(enemy)) return false;
         if (enemy->IsWorldBoss() || sObjectMgr.IsEncounter(enemy->GetEntry(), enemy->GetMapId()))
             return true;
         uint32 const spawn = enemy->GetDbGuid();

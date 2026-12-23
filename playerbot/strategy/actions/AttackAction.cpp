@@ -1,4 +1,5 @@
 #include "playerbot/EncounterCombat.h"
+#include "playerbot/BotCombatRank.h"
 
 #include "playerbot/playerbot.h"
 #include "playerbot/EncounterGroupRuntime.h"
@@ -1058,7 +1059,7 @@ namespace
         auto const* creature = static_cast<Creature const*>(target);
         if (ai::combatcontrol::IsImmuneToTaunt(target))
             return sPlayerbotAIConfig.waitForAttackThreatLeadImmune;
-        if (creature->IsWorldBoss())
+        if (ai::combatrank::IsWorldBoss(creature))
             return sPlayerbotAIConfig.waitForAttackThreatLeadBoss;
         return std::min(sPlayerbotAIConfig.waitForAttackThreatLead, creature->IsElite() ? 500u : 200u);
     }

@@ -1,5 +1,6 @@
 
 #include "playerbot/playerbot.h"
+#include "playerbot/BotCombatRank.h"
 #include "TankTargetValue.h"
 #include "PossibleAttackTargetsValue.h"
 #include "LeastHpTargetValue.h"
@@ -27,7 +28,7 @@ namespace
         if (encountergroup::Active(bot) && encountergroup::HasAssignedOwner(bot, own)) return nullptr;
 
         Creature* ownCreature = own->GetTypeId() == TYPEID_UNIT ? static_cast<Creature*>(own) : nullptr;
-        bool const ownBoss = ownCreature && ownCreature->IsWorldBoss();
+        bool const ownBoss = ownCreature && ai::combatrank::IsWorldBoss(ownCreature);
 
         Player* anchor = nullptr;
         Unit* anchorVictim = nullptr;
@@ -39,7 +40,7 @@ namespace
             Unit* victim = mate->GetVictim();
             if (!victim || victim == own || !victim->IsAlive() || !victim->IsInWorld() || !victim->IsInMap(bot)) continue;
             Creature* creature = victim->GetTypeId() == TYPEID_UNIT ? static_cast<Creature*>(victim) : nullptr;
-            if (creature && creature->IsWorldBoss())
+            if (creature && ai::combatrank::IsWorldBoss(creature))
             {
                 anchor = mate;
                 anchorVictim = victim;

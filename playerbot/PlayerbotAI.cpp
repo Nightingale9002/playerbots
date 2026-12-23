@@ -1,4 +1,5 @@
 #include "playerbot/encounters/vashj/vashj.h"
+#include "playerbot/BotCombatRank.h"
 #include "playerbot/encounters/karathress/karathress.h"
 #include "playerbot/WeaponEnchantPolicy.h"
 #include "playerbot/SharedDamagePositioning.h"
@@ -1638,7 +1639,7 @@ bool PlayerbotAI::IsInRaid()
                     const CreatureInfo* creatureInfo = creature->GetCreatureInfo();
                     if (creatureInfo)
                     {
-                        if (creatureInfo->Rank == CREATURE_ELITE_WORLDBOSS)
+                        if (ai::combatrank::Rank(creature) == CREATURE_ELITE_WORLDBOSS)
                         {
                             inRaidFight = true;
                             break;

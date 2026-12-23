@@ -1,4 +1,5 @@
 #include "playerbot/EncounterCombat.h"
+#include "playerbot/BotCombatRank.h"
 #include "playerbot/EncounterPullCountdown.h"
 #include "playerbot/HealingPlan.h"
 #include "playerbot/BossOpening.h"
@@ -9091,7 +9092,7 @@ namespace ai
                 // [2026-12-10 站长口径] **boss 打割裂、小怪打刺骨**；
                 //   刺杀毒伤（envenom）仍优先，放不出来再回落（核心要求目标有中毒状态）。
                 bool const boss = s.target && s.target->GetTypeId() == TYPEID_UNIT
-                    && static_cast<Creature*>(s.target)->IsWorldBoss();
+                    && ai::combatrank::IsWorldBoss(static_cast<Creature*>(s.target));
                 bool const casted = boss
                     ? (assassination ? CastFirst(ai, m, s, { "rupture", "envenom", "eviscerate" })
                                      : CastFirst(ai, m, s, { "rupture", "eviscerate" }))
@@ -9827,7 +9828,7 @@ namespace ai
         //   不看当前编队人数（缺人/掉线不该改变职责）。
         return bot && target && target->GetTypeId() == TYPEID_UNIT
             && target->IsAlive() && target->IsInWorld() && target->IsInMap(bot)
-            && static_cast<Creature*>(target)->IsWorldBoss()
+            && ai::combatrank::IsWorldBoss(static_cast<Creature*>(target))
             && target->GetLevelForTarget(bot) == 73
             && (!target->GetMap()->IsDungeon() || (target->GetMap()->IsRaid()
                 && target->GetMap()->GetMaxPlayers() >= 25));
@@ -22938,7 +22939,7 @@ namespace ai
     {
         if (!target || target->GetTypeId() != TYPEID_UNIT || target->GetVictim() != bot
             || !target->IsAlive() || !target->IsInMap(bot)
-            || static_cast<Creature*>(target)->IsWorldBoss()
+            || ai::combatrank::IsWorldBoss(static_cast<Creature*>(target))
             || sObjectMgr.IsEncounter(target->GetEntry(), target->GetMapId()) || target->HasBreakableByDamageCrowdControlAura()
             || target->HasAuraType(SPELL_AURA_PERIODIC_DAMAGE) || target->HasAuraType(SPELL_AURA_PERIODIC_DAMAGE_PERCENT)
             || target->HasAuraType(SPELL_AURA_PERIODIC_LEECH)) return false;

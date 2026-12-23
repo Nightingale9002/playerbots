@@ -1,5 +1,6 @@
 #pragma once
 #include "playerbot/MovementPlanningTick.h"
+#include "playerbot/BotCombatRank.h"
 #include "playerbot/EncounterAddRange.h"
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/EncounterTactics.h"
@@ -1043,7 +1044,7 @@ namespace partypos
         if (!creature)
             return false;
         CreatureInfo const* info = creature->GetCreatureInfo();
-        if (!info)
+        if (!info || ai::combatrank::IsTrashOverride(creature))
             return false;
 
         {
@@ -1056,7 +1057,7 @@ namespace partypos
         if (script.size() > 5 && script.compare(0, 5, "boss_") == 0)
             return true;
 
-        return info->Rank >= 3;      // CREATURE_ELITE_WORLDBOSS
+        return info->Rank >= CREATURE_ELITE_WORLDBOSS;
     }
 
     // [2026-10-26 站长口径] los_break 只在"正在读断视线技能"时生效（变形术/魔爆术这类）。

@@ -1,4 +1,5 @@
 #include "playerbot/playerbot.h"
+#include "playerbot/BotCombatRank.h"
 #include "playerbot/encounters/akilzon/akilzon.h"
 #include "playerbot/encounters/magtheridon/magtheridon.h"
 #include "playerbot/strategy/TankSplit.h"
@@ -23,7 +24,7 @@ namespace tanksplit
                 || mob->GetVictim() != puller || !puller->IsWithinDistInMap(mob, kPeerRange)
                 || mob->GetObjectGuid() == plan.target || PullOwner(puller, mob)
                 || ai::encountergroup::HasAssignedOwner(puller, mob)
-                || static_cast<Creature*>(mob)->IsWorldBoss() || ai::magtheridon::Handles(mob)
+                || ai::combatrank::IsWorldBoss(static_cast<Creature*>(mob)) || ai::magtheridon::Handles(mob)
                 || mob->HasBreakableByDamageCrowdControlAura()
                 || ai::PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(mob, puller)) continue;
             pack.push_back(mob);

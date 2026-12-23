@@ -1,5 +1,6 @@
 
 #include "playerbot/playerbot.h"
+#include "playerbot/BotCombatRank.h"
 #include "AttackerCountValues.h"
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/ServerFacade.h"
@@ -123,7 +124,7 @@ uint8 BalancePercentValue::Calculate()
                 continue;
 
             uint32 level = creature->GetLevel();
-            switch (creature->GetCreatureInfo()->Rank) 
+            switch (ai::combatrank::Rank(creature))
             {
                 case CREATURE_ELITE_RARE:
                 {
