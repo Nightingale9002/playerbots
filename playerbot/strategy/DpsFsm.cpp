@@ -16876,6 +16876,16 @@ namespace ai
     // HealCore 主入口（mode=5：神圣牧 / 戒律牧 / 神圣骑 / 恢复萨 / 恢复德）
     //   五治疗共用这套骨架；差异全在 HealCfgFor() 那张表 + 奶德的 hotModel 分支。
     // ==========================================================================
+    static bool TankMeleeDue(Player* tank, uint32 windowMs)
+    {
+        for (Unit* enemy : tank->getAttackers())
+            if (ai::dpsfsm::IsMeleeThreatToTank(tank, enemy)
+                && (enemy->getAttackTimer(BASE_ATTACK) <= windowMs
+                    || (enemy->hasOffhandWeaponForAttack() && enemy->getAttackTimer(OFF_ATTACK) <= windowMs)))
+                return true;
+        return false;
+    }
+
     static bool HealCancelRedundantCast(PlayerbotAI* ai, BotMem* m, Snapshot& s,
         HealCfg const* cfg, std::vector<HealTgt> const& patients)
     {
@@ -16906,14 +16916,7 @@ namespace ai
         // A currently full pressure tank can take either hand's swing
         // before this heal lands. Keep the already staggered cast in flight.
         if (s.healing.maintainTankHot && s.healing.tank && target == s.healing.tank)
-            for (Unit* enemy : target->getAttackers())
-                if (ai::dpsfsm::IsMeleeThreatToTank(s.healing.tank, enemy)
-                    && (enemy->getAttackTimer(BASE_ATTACK) <= in.remainingMs
-                        || (enemy->hasOffhandWeaponForAttack() && enemy->getAttackTimer(OFF_ATTACK) <= in.remainingMs)))
-                {
-                    in.imminentDamage = true;
-                    break;
-                }
+            in.imminentDamage = TankMeleeDue(s.healing.tank, in.remainingMs);
         in.expectedHeal = estimate.raw;
         in.currentDeficit = estimate.effective;
         if (!ai::dpsfsm::policy::ShouldCancelDirectHeal(in)) return false;
@@ -17493,23 +17496,21 @@ namespace ai
                     return TickResult::Acted;
             }
         }
-        // Keep a heal in flight across the melee double hit. The ordinary
-        // overheal check cancels it near completion if the tank is still full.
-        if (!s.casting && !marked && duty.tank && s.healing.maintainTankHot && duty.tank->IsInCombat()
-            && (s.bot->getClass()==CLASS_PRIEST || s.bot->getClass()==CLASS_PALADIN))
-            for (HealTgt const& patient : dispelPatients)
-                if (patient.u==duty.tank && patient.maintainBossTank && patient.hpPct>=65.f)
+        // Never reintroduce a tank excluded by triage or healer assignment.
+        bool const maintainDirect = !s.casting && !marked && duty.role == 1 && duty.tank
+            && s.healing.precastTank && duty.tank == s.healing.tank && duty.tank->IsInCombat()
+            && (s.bot->getClass()==CLASS_PRIEST || s.bot->getClass()==CLASS_PALADIN);
+        if (maintainDirect)
+            for (HealTgt const& patient : list)
+                if (patient.u==duty.tank && patient.maintainBossTank && patient.hpPct>=65.f
+                    && patient.hp < patient.maxHp)
                 {
-                    // Size actual tank damage with the ordinary rank picker.
-                    // Keep the fast pre-cast for a still-full tank.
-                    bool const cast = cfg == &kHealPaladinHoly && patient.hp < patient.maxHp
+                    bool const cast = cfg == &kHealPaladinHoly
                         ? HealOneTarget(ai, m, s, cfg, patient, 100., 100., lowMana, State::Tank)
                         : HealCastNamed(ai,m,s,cfg->filler ? cfg->filler : cfg->bigHeal,patient,State::Tank);
-                    if (cast)
-                        return TickResult::Acted;
-                    if (s.bot->HasGCD(nullptr)) break;
+                    if (cast) return TickResult::Acted;
+                    break;
                 }
-
         if (role != 3 && encountercombat::CastPenalty(s.bot)) return HealZuljinEagle(ai, m, s, cfg, list);
 
         if (role != 3)
@@ -17830,6 +17831,20 @@ namespace ai
             return TickResult::Acted;
         if (!emergencyPending && !healingPending)
         {
+            // A full tank only needs a speculative cast when a swing can land
+            // before the heal. Let actual assigned healing consume this tick first.
+            if (maintainDirect && !s.bot->HasGCD(nullptr))
+                for (HealTgt const& patient : list)
+                    if (patient.u == duty.tank && patient.maintainBossTank && patient.hp == patient.maxHp)
+                    {
+                        char const* spell = cfg->filler ? cfg->filler : cfg->bigHeal;
+                        int const ms = CastMsWithMod(ai, m, s, spell, 1500);
+                        if (ms > 0 && TankMeleeDue(duty.tank, uint32(ms))
+                            && HealCastNamed(ai, m, s, spell, patient, State::Tank))
+                            return TickResult::Acted;
+                        break;
+                    }
+
             if (cfg->totems && HealTickTotems(ai, m, s))
                 return TickResult::Acted;
             if (TickUpkeep(ai, m, s) == TickResult::Acted

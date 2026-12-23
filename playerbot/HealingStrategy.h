@@ -17,6 +17,8 @@ namespace ai::healing
         float healthGoal = 0.0f;
         bool fixedDuty = false;
         bool maintainTankHot = false;
+        // Assigned tank healers only. A raid healer may also maintain HoTs.
+        bool precastTank = false;
     };
 
     inline constexpr unsigned PressureHealers = 4;
