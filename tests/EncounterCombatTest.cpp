@@ -15,6 +15,52 @@ static_assert(PeriodicTickDue(1400, 1400, 1400));
 static_assert(!PeriodicTickDue(1401, 2000, 1400));
 static_assert(!PeriodicTickDue(1400, 1399, 1400));
 
+static_assert(SoulstonePriority(true, true, false, false, false, false) == SoulstoneRole::Preferred);
+static_assert(SoulstonePriority(true, false, false, true, false, false) == SoulstoneRole::Skip);
+static_assert(SoulstonePriority(true, false, true, false, false, false) == SoulstoneRole::Skip);
+static_assert(SoulstonePriority(false, true, false, false, false, false) == SoulstoneRole::Skip);
+static_assert(SoulstonePriority(false, false, false, false, true, false) == SoulstoneRole::Healer);
+static_assert(SoulstonePriority(false, false, false, false, false, true) == SoulstoneRole::Tank);
+static_assert(SoulstoneRole::Preferred < SoulstoneRole::Healer && SoulstoneRole::Healer < SoulstoneRole::Tank);
+
+// Five overlapping item casts, as in the raid log. Index 0 is the
+// resistance tank. Four other warlocks start before the tank can cast.
+static bool DifferentRecipients()
+{
+    bool pending[6]{}, covered[6]{};
+    auto pick = [&](bool self)
+    {
+        int selected = -1;
+        auto best = SoulstoneRole::Skip;
+        for (int i = 0; i < 6; ++i)
+        {
+            auto const rank = SoulstonePriority(i == 0, self && i == 0,
+                covered[i], pending[i], i > 0 && i < 5, i == 5);
+            if (rank < best)
+            {
+                selected = i;
+                best = rank;
+            }
+        }
+        return selected;
+    };
+    for (int i = 0; i < 4; ++i)
+    {
+        if (pick(false) != i) return false;
+        pending[i] = true;
+    }
+    for (int i = 0; i < 4; ++i)
+    {
+        pending[i] = false;
+        covered[i] = true;
+    }
+    if (pick(true) != 4) return false;
+    pending[4] = true;
+    if (pick(false) != 5) return false;
+    pending[4] = false; // interruption
+    return pick(true) == 4;
+}
+
 int main()
 {
     // Pulse, healer off the pursuit lane, and the edges of the projected path.
@@ -28,5 +74,6 @@ int main()
         || InPursuitLane(-1, 0, 20, 0, 11)
         || InPursuitLane(1, 0, 0, 0, 11))
         return 1;
+    if (!DifferentRecipients()) return 2;
     std::puts("encounter combat checks passed");
 }

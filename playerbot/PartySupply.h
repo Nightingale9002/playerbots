@@ -1,6 +1,10 @@
 #pragma once
 
 #include "playerbot/PlayerbotAI.h"
+#include "playerbot/EncounterCombat.h"
+#include <algorithm>
+#include <cstring>
+#include <vector>
 #include "playerbot/PlayerbotFactory.h"
 #include "playerbot/HealingThreatPause.h"
 #include "playerbot/strategy/DpsFsm.h"
@@ -194,9 +198,12 @@ namespace ai { namespace partysupply
                     if (Item* item = bag->GetItemByPos(slot)) visit(item);
     }
 
-    // [2026-12-10 站长口径] **boss 前自动绑灵魂石**：术士在脱战准备阶段把包里的灵魂石
-    //   给队伍的治疗/坦克绑上（已有 Soulstone Resurrection 的跳过）。多个术士自然分工：
-    //   先绑的占住目标，后面的术士看到该 buff 就换下一个目标。战斗里不做（省 GCD）。
+    // Reserve the target only for the duration of the actual item cast.
+    inline bool SoulstoneSpell(SpellEntry const* spell)
+    {
+        return spell && std::strcmp(spell->SpellName[0], "Soulstone Resurrection") == 0;
+    }
+
     inline uint32 SoulstoneItemFor(uint8 level)
     {
         if (level >= 70) return 22116;      // Master Soulstone（Create Soulstone 27238）
@@ -214,17 +221,48 @@ namespace ai { namespace partysupply
         if (!bot || bot->isRealPlayer() || bot->getClass() != CLASS_WARLOCK || bot->GetLevel() < 18
             || !bot->GetGroup() || !Available(bot) || OpeningWindow(bot)) return false;
 
-        // 目标：活着的组员、同图 30 码内、身上还没有灵魂石；治疗优先 → 坦克 → 其他，血少的优先
+        uint32 const itemId = SoulstoneItemFor(bot->GetLevel());
+        ItemPrototype const* proto = itemId ? sObjectMgr.GetItemPrototype(itemId) : nullptr;
+        if (!proto || bot->CanUseItem(proto) != EQUIP_ERR_OK) return false;
+        uint8 spellIndex = 0;
+        uint32 fullSpell = 0;
+        for (uint8 index = 0; index < MAX_ITEM_PROTO_SPELLS; ++index)
+        {
+            auto const& use = proto->Spells[index];
+            if (!use.SpellId || use.SpellTrigger != ITEM_SPELLTRIGGER_ON_USE) continue;
+            if (!SoulstoneSpell(sSpellTemplate.LookupEntry<SpellEntry>(use.SpellId))) continue;
+            spellIndex = index;
+            fullSpell = use.SpellId;
+            break;
+        }
+        if (!fullSpell || !bot->IsSpellReady(fullSpell, proto)) return false;
+
+        // Active casts have no aura yet. Cancellation releases the target
+        // on the next scan without a timer or persistent group state.
+        std::vector<Unit*> pending;
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* other = ref->getSource();
+            if (!other || other->getClass() != CLASS_WARLOCK || !other->IsInMap(bot)) continue;
+            Spell* cast = other->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            if (cast && SoulstoneSpell(cast->m_spellInfo))
+                pending.push_back(cast->m_targets.getUnitTarget());
+        }
+
         Player* target = nullptr;
-        int bestRank = 3;
+        auto bestRank = encountercombat::SoulstoneRole::Skip;
         float bestHp = 101.0f;
         for (auto const& slot : bot->GetGroup()->GetMemberSlots())
         {
             Player* member = sObjectMgr.GetPlayer(slot.guid);
-            if (!member || member == bot || !member->IsAlive() || !member->IsInWorld()
-                || !bot->IsInMap(member) || !bot->IsWithinDistInMap(member, 30.0f)
-                || ai->HasAura("soulstone resurrection", member)) continue;
-            int const rank = PlayerbotAI::IsHeal(member) ? 0 : (PlayerbotAI::IsTank(member) ? 1 : 2);
+            if (!member || !member->IsAlive() || !member->IsInWorld()
+                || !bot->IsInMap(member) || !bot->IsWithinDistInMap(member, 30.0f)) continue;
+            auto const rank = encountercombat::SoulstonePriority(
+                encountercombat::HasFireResistanceDuty(member), member == bot,
+                ai->HasAura("soulstone resurrection", member),
+                std::find(pending.begin(), pending.end(), member) != pending.end(),
+                PlayerbotAI::IsHeal(member), PlayerbotAI::IsTank(member));
+            if (rank == encountercombat::SoulstoneRole::Skip) continue;
             float const hp = member->GetHealthPercent();
             if (rank < bestRank || (rank == bestRank && hp < bestHp))
             {
@@ -235,32 +273,15 @@ namespace ai { namespace partysupply
         }
         if (!target) return false;
 
-        uint32 const itemId = SoulstoneItemFor(bot->GetLevel());
-        ItemPrototype const* proto = itemId ? sObjectMgr.GetItemPrototype(itemId) : nullptr;
-        if (!proto || bot->CanUseItem(proto) != EQUIP_ERR_OK) return false;
         if (!bot->HasItemCount(itemId, 1) && !(ai->HasCheat(BotCheatMask::item)
             && bot->StoreNewItemInInventorySlot(itemId, 1))) return false;
 
         Item* stone = nullptr;
-        uint8 spellIndex = 0;
-        uint32 fullSpell = 0;
         VisitInventory(bot, [&](Item* item)
         {
-            if (stone || !item || item->GetEntry() != itemId) return;
-            for (uint8 index = 0; index < MAX_ITEM_PROTO_SPELLS; ++index)
-            {
-                auto const& use = item->GetProto()->Spells[index];
-                if (!use.SpellId || use.SpellTrigger != ITEM_SPELLTRIGGER_ON_USE) continue;
-                SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(use.SpellId);
-                if (!spell || std::string(spell->SpellName[0]) != "Soulstone Resurrection") continue;
-                stone = item;
-                spellIndex = index;
-                fullSpell = use.SpellId;
-                break;
-            }
+            if (!stone && item && item->GetEntry() == itemId) stone = item;
         });
-        if (!stone || !fullSpell) return false;
-        if (!bot->IsSpellReady(fullSpell, stone->GetProto())) return false;
+        if (!stone) return false;
 
         ai->StopMoving();
         SpellCastTargets targets;
@@ -270,7 +291,8 @@ namespace ai { namespace partysupply
         if (bound)
             sLog.outString("[PB-SUPPLY] bot=%s soulstone=%u target=%s bound=1",
                 bot->GetName(), fullSpell, target->GetName());
-        return bound;
+        Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        return bound || (cast && SoulstoneSpell(cast->m_spellInfo) && cast->m_targets.getUnitTarget() == target);
     }
 
     // [2026-12-10 站长口径] 通用"从背包用一件物品（缺则 item cheat 补一件）"：

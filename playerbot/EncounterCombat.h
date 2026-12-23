@@ -90,4 +90,15 @@ namespace ai::encountercombat
         float const cross = (x * dy - y * dx) / length;
         return along > 0.f && along <= length + reach && std::abs(cross) <= reach;
     }
+
+    enum class SoulstoneRole { Preferred, Healer, Tank, Other, Skip };
+
+    constexpr SoulstoneRole SoulstonePriority(bool preferred, bool self, bool covered,
+                                              bool pending, bool healer, bool tank)
+    {
+        if (covered || pending || (self && !preferred)) return SoulstoneRole::Skip;
+        if (preferred) return SoulstoneRole::Preferred;
+        if (healer) return SoulstoneRole::Healer;
+        return tank ? SoulstoneRole::Tank : SoulstoneRole::Other;
+    }
 }
