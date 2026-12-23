@@ -18,6 +18,8 @@
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "Entities/Totem.h"
 #include "Movement/MoveSpline.h"
+#include "playerbot/strategy/generic/PullStrategy.h"
+#include "playerbot/BotMovement.h"
 #include "playerbot/BotMovementPrimitives.h"
 #include "playerbot/BotHazardPath.h"
 #include "playerbot/MovementPlanningTick.h"
@@ -49,7 +51,7 @@ namespace ai { namespace pullback
 
 
         bool RouteSafe(Player* bot, Movement::PointsArray const& path, std::vector<Obstacle> const& obstacles,
-            bool checkHazards = true, FailureDetails* failure = nullptr, bool strictExit = false)
+            bool checkHazards = true, FailureDetails* failure = nullptr)
         {
             if (path.empty()) return false;
             auto const& end = path.back();
@@ -60,11 +62,7 @@ namespace ai { namespace pullback
                 { failure->reason = "hazard-endpoint"; failure->probe = {end.x, end.y, end.z}; }
                 return false;
             }
-            auto const& start=path.front();
-            if (!strictExit && (!partypos::SafeFromHazards(bot,start.x,start.y)
-                || std::any_of(obstacles.begin(),obstacles.end(),[&](Obstacle const& obstacle)
-                    {return !obstacle.points.empty() && ObstacleDistance({start.x,start.y,start.z},obstacle)<=obstacle.radius;})))
-                return true;
+            // Exit permission is per obstacle, never for the entire route.
             for (auto const& obstacle : obstacles)
             {
                 if (obstacle.points.empty()) continue;
@@ -136,54 +134,114 @@ namespace ai { namespace pullback
             }
             return true;
         }
-        bool PermittedIdleHostile(Player* bot, Unit* unit, bool followingGauntlet = false)
+        bool PermittedIdleHostile(Player* bot, Unit* unit, bool movementOnly = false)
         {
             return bot && bot->IsInWorld() && bot->GetPlayerbotAI() && unit && unit->IsCreature()
                 && unit->IsInWorld() && unit->IsAlive() && unit->IsInMap(bot) && bot->CanAttack(unit)
                 && !unit->IsCrowdControlled() && !unit->HasBreakableByDamageCrowdControlAura()
                 && !unit->HasAuraType(SPELL_AURA_MOD_ROOT)
-                && (followingGauntlet
+                && (movementOnly
                     ? !PossibleAttackTargetsValue::ProtectStar(unit, bot)
                         && !PossibleAttackTargetsValue::ProtectBreakableCC(unit, bot)
                     : targetadmission::AllowsAttack(bot, unit));
         }
+        // Only inspect the current native spline. Never infer another waypoint
+        // after a stop, a transport transition or the end of this movement.
+        void AppendPatrol(Unit* unit, Obstacle& obstacle)
+        {
+            if (unit->GetTransport() || !unit->movespline || unit->movespline->Finalized()) return;
+            auto const& move = *unit->movespline;
+            auto const& spline = move._Spline();
+            constexpr int32 until = 3000;
+            for (int i = move._currentSplineIdx(); i < spline.last(); ++i)
+            {
+                int32 const begin = move.ComputeTimeToIndex(i), end = move.ComputeTimeToIndex(i + 1);
+                if (begin >= until) break;
+                if (end <= begin || end <= 0) continue;
+                G3D::Vector3 point;
+                spline.evaluate_percent(i, float(std::min(end, until) - begin) / float(end - begin), point);
+                obstacle.points.push_back({point.x, point.y, point.z});
+                if (end >= until) break;
+            }
+        }
+
+        // PathFinder accepts circles. Cover each swept segment with overlapping
+        // circles, widening them just enough to close the gaps at their edges.
+        void AppendCircles(std::vector<Obstacle> const& obstacles, std::vector<hazard::Hazard>& zones)
+        {
+            for (auto const& obstacle : obstacles)
+            {
+                if (obstacle.points.empty()) continue;
+                hazard::Hazard circle{};
+                circle.kind = hazard::HazardKind::IdleMobCircle;
+                circle.source = ObjectGuid(obstacle.sourceGuid);
+                auto add = [&](Point p, float radius)
+                {
+                    circle.x = p.x; circle.y = p.y; circle.z = p.z; circle.radius = radius;
+                    zones.push_back(circle);
+                };
+                float const radius = obstacle.radius;
+                add(obstacle.points.front(), radius);
+                for (size_t i = 1; i < obstacle.points.size(); ++i)
+                {
+                    auto const a = obstacle.points[i-1], b = obstacle.points[i];
+                    float const length = Distance(a, b);
+                    unsigned const steps = std::max(1u, unsigned(std::ceil(length / std::max(1.f, radius * 0.5f))));
+                    float const r = std::hypot(radius, length / (2.f * steps));
+                    zones.back().radius = std::max(zones.back().radius, r);
+                    for (unsigned j = 1; j <= steps; ++j)
+                    {
+                        float const t = float(j) / steps;
+                        add({a.x+(b.x-a.x)*t, a.y+(b.y-a.y)*t, a.z+(b.z-a.z)*t}, r);
+                    }
+                }
+            }
+        }
+
         std::vector<Obstacle> LiveObstacles(Player* bot, Movement::PointsArray const* path = nullptr,
-            Unit* permittedIdleTarget = nullptr)
+            Unit* permittedIdleTarget = nullptr, bool navigation = false)
         {
             std::vector<Obstacle> obstacles;
             PlayerbotAI* ai = bot ? bot->GetPlayerbotAI() : nullptr;
             bool const gauntletAdvance = akilzon::GauntletTankAdvance(bot)
                 || akilzon::GauntletRideOf(bot) == akilzon::GauntletRide::Riding;
             bool const gauntletRanged = akilzon::GauntletRangedPosition(bot);
-            Unit* const approachTarget = permittedIdleTarget || gauntletRanged ? nullptr : AdmittedApproachTarget(bot);
-            if (!ai || !bot->IsInWorld() || (!gauntletAdvance && !gauntletRanged && !permittedIdleTarget && !approachTarget
+            if (!ai || !bot->IsInWorld()) return obstacles;
+            Unit* opening = nullptr;
+            if (!permittedIdleTarget && bot->GetMap()->IsDungeon())
+                if (PullStrategy* pull = PullStrategy::Get(ai); pull && (pull->IsPullPendingToStart() || pull->HasPullStarted()))
+                    if (Unit* target = pull->GetTarget(); PermittedIdleHostile(bot, target, true)) opening = target;
+            Unit* const approachTarget = opening || permittedIdleTarget || gauntletRanged ? nullptr : AdmittedApproachTarget(bot);
+            if (!navigation && !opening && (!gauntletAdvance && !gauntletRanged && !permittedIdleTarget && !approachTarget
                 && ((!bot->IsInCombat() && !kargath::Active(bot)) || !sPlayerbotAIConfig.combatMoveSafetyEnabled)))
                 return obstacles;
             Unit* const permitted = permittedIdleTarget
                 ? (PermittedIdleHostile(bot, permittedIdleTarget) ? permittedIdleTarget : nullptr)
-                : approachTarget;
-            uint32 const pack = permitted && permittedIdleTarget
+                : opening ? opening : approachTarget;
+            uint32 const pack = permitted && (permittedIdleTarget || opening)
                 ? bot->GetMap()->GetSpawnManager().GetGroupIdForObject(permitted->GetObjectGuid()) : 0;
             struct Nearby
             {
                 Player* bot;
                 Point center;
+                float range;
                 WorldObject const& GetFocusObject() const { return *bot; }
                 bool operator()(Unit* unit) const
                 {
                     return unit && unit->IsCreature() && unit->IsInWorld() && unit->IsAlive()
                         && !unit->IsInCombat() && unit->IsInMap(bot) && bot->CanAttack(unit)
-                        && unit->IsWithinDist3d(center.x, center.y, center.z, 45.0f)
+                        && unit->IsWithinDist3d(center.x, center.y, center.z, range)
                         && NeedsAggroClearance(unit) && !partypos::EngagedByParty(bot, unit);
                 }
             };
             std::set<ObjectGuid> seen;
+            float const range = navigation ? 80.f : 45.f;
             auto scan = [&](Point center)
             {
                 std::list<Unit*> units;
-                Nearby check{bot, center};
+                Nearby check{bot, center, range};
                 MaNGOS::UnitListSearcher<Nearby> searcher(units, check);
-                Cell::VisitAllObjects(center.x, center.y, bot->GetMap(), searcher, 45.0f);
+                Cell::VisitAllObjects(center.x, center.y, bot->GetMap(), searcher, range);
                 for (Unit* unit : units)
                 {
                     if (!seen.insert(unit->GetObjectGuid()).second) continue;
@@ -192,12 +250,14 @@ namespace ai { namespace pullback
                     if (nightbane::IsSummonedSkeleton(bot, unit)) continue;
                     // Only the map's registered spawn group proves association. Each
                     // member retains its own control/protection/attack admission gate.
+                    if (unit == opening) continue;
                     if ((unit == permitted || (pack
                         && bot->GetMap()->GetSpawnManager().GetGroupIdForObject(unit->GetObjectGuid()) == pack))
                         && PermittedIdleHostile(bot, unit)) continue;
                     // Only this stage's explicitly scheduled native pairs are
                     // intended pulls. Other idle enemies remain obstacles.
-                    if (gauntletAdvance && AdmittedEncounterApproach(bot, unit)) continue;
+                    if ((gauntletAdvance || navigation) && AdmittedEncounterApproach(bot, unit)) continue;
+                    if (navigation && !static_cast<Creature*>(unit)->CanAggro()) continue;
                     Obstacle obstacle;
                     obstacle.sourceGuid = unit->GetObjectGuid().GetRawValue();
                     obstacle.sourceEntry = unit->GetEntry();
@@ -208,21 +268,29 @@ namespace ai { namespace pullback
                     float const margin = gauntletAdvance || gauntletRanged
                         ? std::min(1.0f, sPlayerbotAIConfig.combatMoveSafetyMargin)
                         : sPlayerbotAIConfig.combatMoveSafetyMargin;
-                    obstacle.radius = unit->GetAttackDistance(bot) + margin;
+                    float const attack = unit->GetAttackDistance(bot);
+                    if (navigation && attack <= 0.f) continue;
+                    obstacle.radius = attack + (navigation && !bot->IsInCombat() ? botmove::MoveOptions{}.tolerance : margin);
+                    if (bot->GetMap()->IsDungeon()) AppendPatrol(unit, obstacle);
                     Bound(obstacle);
                     obstacles.push_back(std::move(obstacle));
                 }
             };
-            scan(At(bot));
+            Point center = At(bot);
+            scan(center);
             if (path)
                 for (size_t i = 1; i < path->size(); ++i)
                 {
                     auto const& a = (*path)[i - 1]; auto const& b = (*path)[i];
+                    if (navigation && Distance(center, {b.x,b.y,b.z}) <= 30.f) continue;
                     uint32 const steps = std::max(1u, uint32(std::ceil(Distance({a.x,a.y,a.z}, {b.x,b.y,b.z}) / 20.0f)));
                     for (uint32 n = 1; n <= steps; ++n)
                     {
                         float const t = float(n) / steps;
-                        scan({a.x + (b.x-a.x)*t, a.y + (b.y-a.y)*t, a.z + (b.z-a.z)*t});
+                        Point const probe{a.x + (b.x-a.x)*t, a.y + (b.y-a.y)*t, a.z + (b.z-a.z)*t};
+                        if (navigation && Distance(center, probe) <= 30.f) continue;
+                        center = probe;
+                        scan(center);
                     }
                 }
             return obstacles;
@@ -240,20 +308,7 @@ namespace ai { namespace pullback
             if (!partypos::SafeFromHazards(bot, end.x, end.y)) return false;
 
             auto zones = LiveRouteHazards(bot);
-            for (auto const& obstacle : obstacles)
-            {
-                // LiveObstacles already applied the pull target and spawn-group exemptions.
-                if (obstacle.points.size() != 1) continue;
-                auto const& point = obstacle.points.front();
-                hazard::Hazard circle{};
-                circle.kind = hazard::HazardKind::IdleMobCircle;
-                circle.source = ObjectGuid(obstacle.sourceGuid);
-                circle.x = point.x;
-                circle.y = point.y;
-                circle.z = point.z;
-                circle.radius = obstacle.radius;
-                zones.push_back(circle);
-            }
+            AppendCircles(obstacles, zones);
             if (!botmove::UsesGroundObstacles(bot, zones)) return false;
             Movement::PointsArray candidate;
             G3D::Vector3 const start(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
@@ -268,7 +323,7 @@ namespace ai { namespace pullback
             if (!ignoreIdleAdds)
             {
                 auto const nearby = LiveObstacles(bot, &candidate, permittedIdleTarget);
-                if (!RouteSafe(bot, candidate, nearby, false, nullptr, true)) return false;
+                if (!RouteSafe(bot, candidate, nearby, false)) return false;
             }
             if (!LiveHazardRouteSafe(bot, candidate)) return false;
             result.swap(candidate);
@@ -277,6 +332,13 @@ namespace ai { namespace pullback
 
 
 
+    }
+
+    void AppendRouteObstacles(Player* bot, Movement::PointsArray const* path, std::vector<hazard::Hazard>& zones)
+    {
+        if (bot && bot->IsInWorld() && !bot->isRealPlayer() && bot->GetMap()->IsDungeon()
+            && (!bot->IsInCombat() || sPlayerbotAIConfig.combatMoveSafetyEnabled))
+            AppendCircles(LiveObstacles(bot, path, nullptr, true), zones);
     }
 
     bool AdmittedEncounterApproach(Player* bot, Unit* unit)

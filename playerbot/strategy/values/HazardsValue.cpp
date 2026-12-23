@@ -28,7 +28,6 @@
 #include "playerbot/CastAvoidance.h"
 #include "playerbot/AuraHazardRules.h"
 #include "playerbot/PullbackSafety.h"
-#include "playerbot/strategy/generic/PullStrategy.h"
 #include "playerbot/ServerFacade.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "Grids/GridNotifiers.h"
@@ -949,7 +948,15 @@ namespace ai::botmove
         if(path.empty())return false;
         // Keep native exit paths when a hazard appeared under the actor. The
         // obstacle-aware search can also choose a new route if this exit fails.
-        if(!OutsideHazards(bot,hazards,path.front()))return OutsideHazards(bot,hazards,path.back());
+        if (!OutsideHazards(bot, hazards, path.front()))
+        {
+            if (!OutsideHazards(bot, hazards, path.back())) return false;
+            // Leaving an existing hazard never licenses crossing another pack.
+            for (auto const& zone : hazards)
+                if (zone.kind == hazard::HazardKind::IdleMobCircle && !ClearsGroundObstacle(zone, path))
+                    return false;
+            return true;
+        }
         auto const now = time(nullptr);
         bool const crossCharred=std::any_of(hazards.begin(),hazards.end(),[](hazard::Hazard const& zone)
             {return zone.kind==hazard::HazardKind::GroundAoe && zone.spell==30129;})
@@ -993,8 +1000,6 @@ namespace ai::botmove
     {
         (void)allowExit;
         if (path.empty() || !nightbane::RouteAllowed(bot,path)) return false;
-        if (!OutsideHazards(bot,hazards,path.front()))
-            return OutsideHazards(bot,hazards,path.back());
         return OutsideHazards(bot,hazards,path.back()) && HazardRouteSafe(bot,hazards,path);
     }
 
@@ -1056,7 +1061,6 @@ namespace ai::botmove
     {
         if(path.size()<2)return false;
         if(!nightbane::RouteAllowed(bot,path) || !OutsideHazards(bot,hazards,path.back()))return false;
-        if(!OutsideHazards(bot,hazards,path.front()))return true;
         // Only damaging/aggro hazards constrain intermediate native legs. LOS,
         // heading and coverage apply once, to the final actual destination.
         std::vector<hazard::Hazard> routeHazards;
@@ -1234,30 +1238,13 @@ namespace ai::botmove
     {
         return EscapeFromHazardsImpl(bot,hazards,admits,search,&budget);
     }
-    std::vector<hazard::Hazard> RouteHazards(Player* bot)
+    static std::vector<hazard::Hazard> CollectRouteHazards(Player* bot, Movement::PointsArray const* path)
     {
         std::list<hazard::Hazard> hazards;
-        // Feed stationary aggro circles to navigation before combat. Keep
-        // patrol prediction and in-combat clearance with PullbackSafety.
-        bool const staging=bot && bot->IsInWorld() && !bot->IsInCombat()
-            && bot->GetMap()->IsDungeon() && !bot->isRealPlayer();
-        auto const idle=hazard::KindBit(hazard::HazardKind::IdleMobCircle);
-        hazard::BuildHazards(bot,hazards,staging ? hazard::HAZARD_KIND_ALL : hazard::HAZARD_KIND_ALL & ~idle);
-        if (staging)
-        {
-            PullStrategy* pull=PullStrategy::Get(bot->GetPlayerbotAI());
-            Unit* admitted=pull && (pull->IsPullPendingToStart() || pull->HasPullStarted()) ? pull->GetTarget() : nullptr;
-            for (auto it=hazards.begin();it!=hazards.end();)
-            {
-                if (it->kind!=hazard::HazardKind::IdleMobCircle) { ++it; continue; }
-                Creature* mob=bot->GetMap()->GetCreature(it->source);
-                float const clearance = mob && mob != admitted ? hazard::StationaryClearance(bot, mob) : 0.0f;
-                if (clearance <= 0.0f) { it=hazards.erase(it); continue; }
-                it->radius = clearance;
-                ++it;
-            }
-        }
-        std::vector<hazard::Hazard> result(hazards.begin(),hazards.end());
+        auto const idle = hazard::KindBit(hazard::HazardKind::IdleMobCircle);
+        hazard::BuildHazards(bot, hazards, hazard::HAZARD_KIND_ALL & ~idle);
+        std::vector<hazard::Hazard> result(hazards.begin(), hazards.end());
+        pullback::AppendRouteObstacles(bot, path, result);
         if(auto provider=ExtraRouteHazards())
         {
             auto extra=provider(bot);result.insert(result.end(),extra.begin(),extra.end());
@@ -1276,6 +1263,11 @@ namespace ai::botmove
             {return zone.kind==hazard::HazardKind::FrontCone;}),result.end());
         return result;
     }
+    std::vector<hazard::Hazard> RouteHazards(Player* bot)
+    {
+        return CollectRouteHazards(bot, nullptr);
+    }
+
     bool PlanGroundRoute(Unit& unit,Movement::MoveSplineInitArgs& args)
     {
         Player* bot=unit.IsPlayer()?static_cast<Player*>(&unit):nullptr;
@@ -1295,10 +1287,17 @@ namespace ai::botmove
                 args.flags.cyclic=false;args.flags.enter_cycle=false;
             }
         }
-        auto const hazards=RouteHazards(bot);
+        auto const hazards=CollectRouteHazards(bot, &args.path);
         if(HazardPathSafe(bot,hazards,args.path))return true;
         if(HazardRouteValidationScope::OnlyFor(bot))return false;
         if(!RouteAroundHazards(bot,hazards,args.path))return false;
+        // A long detour can enter cells outside the original corridor.
+        if (bot->GetMap()->IsDungeon())
+        {
+            std::vector<hazard::Hazard> nearby;
+            pullback::AppendRouteObstacles(bot, &args.path, nearby);
+            if (!HazardPathSafe(bot, nearby, args.path)) return false;
+        }
         args.pathOrigin=Movement::PathOrigin::Navmesh;
         args.pathPointIds.clear();args.pathCycleSize=0;args.cyclicPathStart=1;
         args.flags.cyclic=false;args.flags.enter_cycle=false;

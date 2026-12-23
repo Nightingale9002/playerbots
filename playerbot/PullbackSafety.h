@@ -7,6 +7,7 @@
 #include <map>
 #include <vector>
 
+namespace hazard { struct Hazard; }
 class Player;
 class Unit;
 class PlayerbotAI;
@@ -95,6 +96,7 @@ namespace ai { namespace pullback
     // Passive, stationary, non-melee encounter objects are not proximity adds.
     // Their damaging spells/auras remain subject to the independent hazard layer.
     bool NeedsAggroClearance(Unit* unit);
+    void AppendRouteObstacles(Player* bot, Movement::PointsArray const* path, std::vector<hazard::Hazard>& zones);
     // Shared by route obstacles and idle hazard circles. Only the current
     // encounter's scheduled, attack-admitted and uncontrolled targets qualify.
     bool AdmittedEncounterApproach(Player* bot, Unit* unit);
