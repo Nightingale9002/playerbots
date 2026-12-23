@@ -8,6 +8,9 @@
 #include "playerbot/encounters/illhoof/illhoof.h"
 #include "playerbot/encounters/leotheras/leotheras.h"
 #include "playerbot/encounters/morogrim/morogrim.h"
+#include "playerbot/encounters/lurker/lurker.h"
+#include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
+#include <algorithm>
 
 namespace ai::encountercombat
 {
@@ -210,4 +213,177 @@ namespace ai::encountercombat
         return ikiss::Tick(ai);
     }
 
+    DamagePlan DamageTargets(PlayerbotAI* ai, bool melee, std::function<Unit*()> const& priority)
+    {
+        Player* bot = ai->GetBot();
+        bool ready = false;
+        if (Creature* boss = morogrim::DamageFocus(bot, ready))
+            return {boss, DamageMode(true, false, ready)};
+
+        bool submerged = false;
+        Unit* target = lurker::DamageFocus(ai, melee, priority, submerged);
+        return {target, DamageMode(target != nullptr, submerged, false)};
+    }
+
+    bool HoldAutomaticFocus(Player* bot)
+    {
+        lurker::Post post{};
+        Creature* boss = nullptr;
+        return lurker::SubmergedPost(bot, post, boss);
+    }
+
+    bool PackReady(Player* bot)
+    {
+        bool ready = false;
+        return morogrim::DamageFocus(bot, ready) && ready;
+    }
+
+    TankAssignment TankTargets(Player* bot, Unit* current, std::vector<Unit*>& targets)
+    {
+        if (morogrim::TankTargets(bot, targets))
+        {
+            if (targets.empty()) return {true, nullptr};
+            Unit* first = targets.front();
+            bool const change = std::find(targets.begin(), targets.end(), current) == targets.end()
+                || (current != first && first == morogrim::LooseTarget(bot));
+            return {true, change ? first : nullptr};
+        }
+
+        lurker::Post post{};
+        Creature* boss = nullptr;
+        if (!lurker::SubmergedPost(bot, post, boss)) return {};
+        if (!post.pickup) return {true, nullptr};
+        Creature* guardian = lurker::AddFocus(bot, boss, post,
+            [bot](Creature* add) { return PossibleAttackTargetsValue::AllowsTarget(add, bot); });
+        if (!guardian) return {true, nullptr};
+        targets.push_back(guardian);
+        return {true, (current != guardian || bot->GetVictim() != guardian) ? guardian : nullptr};
+    }
+
+    Recovery CollectorRecovery(Player* bot)
+    {
+        if (bot->getClass() == CLASS_PALADIN)
+            if (Creature* boss = morogrim::RecoveryBoss(bot))
+                return {boss, "morogrim-collector-recovery"};
+        if (Creature* boss = hydross::CollectorRecoveryBoss(bot))
+            return {boss, "hydross-collector-recovery"};
+        return {};
+    }
+
+    bool UsesTankRotation(Unit const* target)
+    {
+        return hydross::HasFormation(target);
+    }
+
+    bool HasResistanceGear(Player* tank)
+    {
+        return hydross::GearFor(tank) != hydross::ResistanceGear::None;
+    }
+
+    Player* NatureResistanceAnchor(Player* hunter)
+    {
+        return hydross::ResistanceTank(hunter, false);
+    }
+
+    Player* FrostTotemAnchor(Player* bot)
+    {
+        return hydross::FrostTotemAnchor(bot);
+    }
+
+    Player* FrostCoverageAnchor(Player* bot)
+    {
+        return morogrim::Engaged(bot) && !bot->HasAura(27152) ? bot : hydross::FrostTotemAnchor(bot);
+    }
+
+    bool NeedsFrostAura(Player* bot)
+    {
+        return hydross::IsCollector(bot) || morogrim::Engaged(bot);
+    }
+
+    Player* RotationHealingAnchor(Player* bot)
+    {
+        return hydross::HealingAnchor(bot);
+    }
+
+    Player* AssignedBossTank(Player* bot, Unit* target, Player** scheduled)
+    {
+        return hydross::AssignedBossTank(bot, target, scheduled);
+    }
+
+    bool RotationReady(Player* bot, Unit* target)
+    {
+        return hydross::ReadyForPull(bot, target);
+    }
+
+    bool CollectorWave(Player* bot)
+    {
+        return hydross::CollectorWave(bot);
+    }
+
+    Player* SpawnRescueTarget(Player* bot)
+    {
+        return hydross::SpawnRescueTarget(bot);
+    }
+
+    bool RescueNova(Player* bot)
+    {
+        return morogrim::RescueNova(bot);
+    }
+
+    Creature* LooseTarget(Player* bot)
+    {
+        return morogrim::LooseTarget(bot);
+    }
+
+    bool CollectingPack(Player* bot)
+    {
+        return morogrim::Collecting(bot);
+    }
+
+    bool PreparingPack(Player* bot)
+    {
+        return hydross::CollectorWave(bot) || morogrim::Collecting(bot);
+    }
+
+    bool UsesCollectedPack(Player* bot)
+    {
+        return morogrim::Engaged(bot);
+    }
+
+    bool HasRecoveryApproach(Player* bot)
+    {
+        return morogrim::Engaged(bot);
+    }
+
+    bool RequiresIndividualPickup(Unit* enemy)
+    {
+        return lurker::GuardianRoute(enemy) != 0;
+    }
+
+    bool HasCollectorRecovery(Player* bot)
+    {
+        return hydross::CollectorRecoveryBoss(bot) || morogrim::RecoveryBoss(bot);
+    }
+
+    bool IsRecoveryTarget(Player* bot, Unit* victim)
+    {
+        return victim == hydross::CollectorRecoveryBoss(bot) || victim == morogrim::RecoveryBoss(bot);
+    }
+
+    bool HoldCollectorCharge(Player* bot, Unit* target)
+    {
+        return target && target->GetEntry() == morogrim::Lurker && morogrim::Owner(bot, target)
+            && morogrim::LooseTarget(bot) != target;
+    }
+
+    bool IsPackSeedTarget(Player* bot, Unit* target)
+    {
+        return target && target->GetTypeId() == TYPEID_UNIT && target->GetEntry() == morogrim::Lurker
+            && morogrim::ManagesSummon(bot, static_cast<Creature*>(target));
+    }
+
+    bool InPackExplosionRange(Player* bot, Unit* target)
+    {
+        return target->GetEntry() == morogrim::Lurker && bot->IsWithinDistInMap(target, 10.f);
+    }
 }

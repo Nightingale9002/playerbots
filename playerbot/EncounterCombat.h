@@ -1,5 +1,7 @@
 #pragma once
 #include <cmath>
+#include <functional>
+#include <vector>
 
 class Creature;
 class Player;
@@ -101,4 +103,60 @@ namespace ai::encountercombat
         if (healer) return SoulstoneRole::Healer;
         return tank ? SoulstoneRole::Tank : SoulstoneRole::Other;
     }
+
+    // An exclusive phase with no target must suppress ordinary boss selection.
+    enum class FocusMode { Default, Hold, Single, AreaFirst };
+    struct DamagePlan
+    {
+        Unit* target = nullptr;
+        FocusMode mode = FocusMode::Default;
+    };
+    constexpr FocusMode DamageMode(bool hasTarget, bool exclusive, bool areaReady)
+    {
+        if (!hasTarget) return exclusive ? FocusMode::Hold : FocusMode::Default;
+        return areaReady ? FocusMode::AreaFirst : FocusMode::Single;
+    }
+    DamagePlan DamageTargets(PlayerbotAI* ai, bool melee, std::function<Unit*()> const& priority);
+    bool HoldAutomaticFocus(Player* bot);
+    bool PackReady(Player* bot);
+
+    // Empty owned lists intentionally suppress the generic hostile scan.
+    struct TankAssignment
+    {
+        bool ownsTargets = false;
+        Unit* focus = nullptr;
+    };
+    TankAssignment TankTargets(Player* bot, Unit* current, std::vector<Unit*>& targets);
+    struct Recovery
+    {
+        Creature* boss = nullptr;
+        char const* reason = nullptr;
+    };
+    Recovery CollectorRecovery(Player* bot);
+
+    bool UsesTankRotation(Unit const* target);
+    bool HasResistanceGear(Player* tank);
+    Player* NatureResistanceAnchor(Player* hunter);
+    Player* FrostTotemAnchor(Player* bot);
+    Player* FrostCoverageAnchor(Player* bot);
+    bool NeedsFrostAura(Player* bot);
+    Player* RotationHealingAnchor(Player* bot);
+    Player* AssignedBossTank(Player* bot, Unit* target, Player** scheduled = nullptr);
+    bool RotationReady(Player* bot, Unit* target);
+
+    bool CollectorWave(Player* bot);
+    Player* SpawnRescueTarget(Player* bot);
+    bool RescueNova(Player* bot);
+    Creature* LooseTarget(Player* bot);
+    bool CollectingPack(Player* bot);
+    bool PreparingPack(Player* bot);
+    bool UsesCollectedPack(Player* bot);
+    bool HasRecoveryApproach(Player* bot);
+    bool RequiresIndividualPickup(Unit* enemy);
+
+    bool HasCollectorRecovery(Player* bot);
+    bool IsRecoveryTarget(Player* bot, Unit* victim);
+    bool HoldCollectorCharge(Player* bot, Unit* target);
+    bool IsPackSeedTarget(Player* bot, Unit* target);
+    bool InPackExplosionRange(Player* bot, Unit* target);
 }

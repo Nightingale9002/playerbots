@@ -7,11 +7,8 @@
 #include "playerbot/strategy/FsmPullActions.h"
 #include "playerbot/KargathArena.h"
 #include "playerbot/encounters/kaelthas/kaelthas.h"
-#include "playerbot/encounters/hydross/hydross.h"
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/EncounterGroupRuntime.h"
-#include "playerbot/encounters/lurker/lurker.h"
-#include "playerbot/encounters/morogrim/morogrim.h"
 #include "playerbot/encounters/maulgar/maulgar.h"
 #include "playerbot/strategy/actions/ReachTargetActions.h"
 #include "playerbot/strategy/actions/PullActions.h"
@@ -3081,7 +3078,7 @@ namespace
                 {
                     last = now;
                     sLog.outError("[HYDROSS-CONSECRATION] bot=%u stage=%s wave=%u result=%u",
-                        bot->GetGUIDLow(), stage, uint32(hydross::CollectorWave(bot)), uint32(value));
+                        bot->GetGUIDLow(), stage, uint32(encountercombat::CollectorWave(bot)), uint32(value));
                 }
             }
             if (PlayerbotAI::PullAdmissionTraceEnabled() && janalai::ActiveInstance(bot)
@@ -5312,7 +5309,7 @@ namespace
                     {
                         if (CastFirst(ai, m, s, { "curse of elements" })) break;
                     }
-                    if (CastFirst(ai, m, s, { hydross::HasFormation(s.target) ? "curse of agony" : "curse of doom" })) break;
+                    if (CastFirst(ai, m, s, { encountercombat::UsesTankRotation(s.target) ? "curse of agony" : "curse of doom" })) break;
                 }
                 if (AuraStacks(ai, s.bot, m, "corruption", s.target) == 0 && CastFirst(ai, m, s, { "corruption" })) break;
                 if (affliction)
@@ -8383,9 +8380,9 @@ namespace ai
 
     static Player* ResistanceProvider(Player* member, uint8 playerClass, uint32 firstRank, float range);
 
-    static bool HunterProvidesHydrossNatureResistance(Player* hunter)
+    static bool HunterProvidesNatureResistance(Player* hunter)
     {
-        Player* tank = ai::hydross::ResistanceTank(hunter, false);
+        Player* tank = ai::encountercombat::NatureResistanceAnchor(hunter);
         return tank && ResistanceProvider(tank, CLASS_HUNTER, 20043, 30.0f) == hunter;
     }
 
@@ -8425,7 +8422,7 @@ namespace ai
         m->state = st;
 
         bool const natureResistance = (st != State::Recover || !SpellId(ai, s.bot, m, "aspect of the viper", false))
-            && HunterProvidesHydrossNatureResistance(s.bot);
+            && HunterProvidesNatureResistance(s.bot);
         if (natureResistance && !AuraStacks(ai, s.bot, m, "aspect of the wild", s.bot)
             && TryCastSelf(ai, m, s, "aspect of the wild"))
             return TickResult::Acted;
@@ -9496,7 +9493,7 @@ namespace ai
         // opening or emergency exceptions, while leaving outdoor control intact.
         return !bot || !spell || !bot->GetMap() || !bot->GetMap()->IsDungeon()
             || sSpellMgr.GetFirstSpellInChain(spell->Id) != 122
-            || (spell->Id==122 && morogrim::RescueNova(bot));
+            || (spell->Id==122 && encountercombat::RescueNova(bot));
     }
 
     bool CanStartDamageArea(Player* bot, SpellEntry const* spell, Unit* target)
@@ -9504,13 +9501,13 @@ namespace ai
         if (!spell || !DungeonFrostNovaAllowed(bot, spell)) return false;
         // The core checks every actual ground target, including CC and
         // unrelated enemies. Do not require an already engaged pack at cast time.
-        if (spell->Id==122 && target==bot && morogrim::RescueNova(bot))
+        if (spell->Id==122 && target==bot && encountercombat::RescueNova(bot))
             return FsmAreaCanAffect(bot,spell,bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ(),true,nullptr,true);
         if (target == bot && bot->getClass() == CLASS_PALADIN
             && sSpellMgr.GetFirstSpellInChain(spell->Id) == 26573)
         {
             if (encountercombat::HoldConsecration(bot)) return false;
-            if (hydross::CollectorWave(bot) || morogrim::Collecting(bot)) return true;
+            if (encountercombat::PreparingPack(bot)) return true;
         }
         if (maulgaropening::Reserved(bot,bot,spell,target)) return true;
         if (targetadmission::IsManualOpening(bot, bot, spell, target)) return true;
@@ -11917,20 +11914,19 @@ namespace ai
 
     char const* ShDesiredTotem(PlayerbotAI* ai, BotMem* m, Snapshot& s, ShTotemCtx const& c, int slot)
     {
-        if (slot == TOTEM_SLOT_FIRE && morogrim::Engaged(s.bot))
+        if (slot == TOTEM_SLOT_FIRE && encountercombat::UsesCollectedPack(s.bot))
         {
             // Both totems occupy the fire slot. Check the actual party aura,
             // not just whether a paladin was assigned at ready check.
             if (!s.bot->HasAura(27152)) return "frost resistance totem";
             if (ShElementalTotemActive(ai, m, s, slot, "fire elemental totem"))
                 return "fire elemental totem";
-            bool packed = false;
-            if (morogrim::DamageFocus(s.bot, packed) && packed &&
+            if (encountercombat::PackReady(s.bot) &&
                 Ready(s.bot, SpellId(ai, s.bot, m, "fire elemental totem", false)))
                 return "fire elemental totem";
             return ShHasTotem(ai, m, s, "totem of wrath") ? "totem of wrath" : nullptr;
         }
-        if (slot == TOTEM_SLOT_FIRE && hydross::FrostTotemAnchor(s.bot))
+        if (slot == TOTEM_SLOT_FIRE && encountercombat::FrostTotemAnchor(s.bot))
             return "frost resistance totem";
         if (slot == TOTEM_SLOT_WATER && partypos::EncounterPoisonTotem(s.bot)
             && ShHasTotem(ai, m, s, "poison cleansing totem"))
@@ -12139,7 +12135,7 @@ namespace ai
     {
         if (bot->getClass() != CLASS_SHAMAN || m->castThisTick
             || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
-        Player* anchor = morogrim::Engaged(bot) && !bot->HasAura(27152) ? bot : hydross::FrostTotemAnchor(bot);
+        Player* anchor = encountercombat::FrostCoverageAnchor(bot);
         if (!anchor) return false;
         constexpr char name[] = "frost resistance totem";
         uint32 const id = SpellId(ai, bot, m, name, false);
@@ -13049,7 +13045,7 @@ namespace ai
     {
         // The collectors' pack is reserved for real area attacks. Spending
         // single-target Pain on every wave starves the healer group's Touch.
-        if (morogrim::Engaged(s.bot)) return false;
+        if (encountercombat::UsesCollectedPack(s.bot)) return false;
         int multi = 1;
         return MultiDotSpread(ai, m, s, multi);
     }
@@ -14578,7 +14574,7 @@ namespace ai
         std::vector<Player*> holders;
         if (!tanks.empty() && bot->GetGroup()->IsRaidGroup())
         {
-            Player* active = specialTank ? specialTank : hydross::HealingAnchor(bot);
+            Player* active = specialTank ? specialTank : encountercombat::RotationHealingAnchor(bot);
             for (Player* tank : tanks)
             {
                 bool holding = tank == active;
@@ -14589,7 +14585,7 @@ namespace ai
                         holding = true;
                         break;
                     }
-                if (holding || (active && hydross::GearFor(tank) != hydross::ResistanceGear::None))
+                if (holding || (active && encountercombat::HasResistanceGear(tank)))
                     holders.push_back(tank);
             }
             if (!holders.empty())
@@ -18019,7 +18015,7 @@ namespace ai
         {
             // Morogrim owns a safe rear approach. Elsewhere stay at the
             // encounter position and only swing if the boss is in reach.
-            if (!bot->CanReachWithMeleeAttack(boss) && !morogrim::Engaged(bot)) return false;
+            if (!bot->CanReachWithMeleeAttack(boss) && !encountercombat::HasRecoveryApproach(bot)) return false;
             if (bot->GetVictim() != boss || !bot->hasUnitState(UNIT_STAT_MELEE_ATTACKING))
                 if (!bot->Attack(boss, true)) return false;
             ai::dpsfsm::FaceForCombat(bot, boss);
@@ -18785,7 +18781,7 @@ namespace ai
         if (nightbane::CollectorRecoveryBoss(s.bot) || encountercombat::HoldConsecration(s.bot)
             || (s.bot->IsMounted() && akilzon::GauntletWantsMount(s.bot))) return false;
         if (s.casting) return false;
-        bool const campOpening = akilzon::GauntletCampOpening(s.bot) || hydross::CollectorWave(s.bot);
+        bool const campOpening = akilzon::GauntletCampOpening(s.bot) || encountercombat::CollectorWave(s.bot);
         bool const collecting = janalai::CollectingHatchlings(s.bot);
         if (janalai::CollectorBossTarget(s.bot, s.target) && !collecting) return false;
         bool const lowMana = double(s.power) < TP(m, "prot_mana_low", 25.0);
@@ -19126,8 +19122,7 @@ namespace ai
     {
         Player* bot = ai->GetBot();
         // Keep the opening posts until a real leak releases the collectors.
-        if (target && target->GetEntry()==morogrim::Lurker && morogrim::Owner(bot,target)
-            && morogrim::LooseTarget(bot)!=target)
+        if (encountercombat::HoldCollectorCharge(bot, target))
             return false;
         if (bot->getClass() == CLASS_DRUID)
         {
@@ -20017,7 +20012,7 @@ namespace ai
             // Only spend an idle GCD after establishing a stable single target.
             if (!acted && !damagePickup && !lowThreat && !aoe && adds.size()<=1
                 && s.target && s.target->GetVictim()==bot && !bot->IsMoving()
-                && !morogrim::Collecting(bot))
+                && !encountercombat::CollectingPack(bot))
                 acted = PalAssignBlessing(ai,m,s);
             if (!acted && !damagePickup && !lowThreat && !aoe
                 && encountercombat::CanRebuffAsOffTank(bot, s.target))
@@ -20173,17 +20168,17 @@ namespace ai
         return false;
     }
 
-    ai::dpsfsm::TickResult TickTankFsm(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* assignedHydross)
+    ai::dpsfsm::TickResult TickTankFsm(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* assignedBoss)
     {
         Player* bot = s.bot;
         TankKind const kind = TankKindOf(ai, m);
         if (kind == TankKind::None)
             return TickResult::Decline;
-        if (assignedHydross && kind == TankKind::Bear && TankIsBearForm(bot)
-            && (assignedHydross->GetVictim() != bot || assignedHydross->getThreatManager().getThreat(bot) <= 0.0f))
+        if (assignedBoss && kind == TankKind::Bear && TankIsBearForm(bot)
+            && (assignedBoss->GetVictim() != bot || assignedBoss->getThreatManager().getThreat(bot) <= 0.0f))
         {
             // The encounter moves into reach. Reserve the first GCD for Mangle.
-            BearPickupMelee(ai, m, s, assignedHydross);
+            BearPickupMelee(ai, m, s, assignedBoss);
             return TickResult::Acted;
         }
         if (encountergroup::Active(bot))
@@ -20223,27 +20218,13 @@ namespace ai
         //   副本里退回"附近可攻击目标"（不改变原行为）。
         std::vector<Unit*> adds;
         float const pickupRange = float(TP(m, "tank_scan_range", 30.0));
-        lurker::Post post{};
-        Creature* lurkerBoss = nullptr;
-        if (morogrim::TankTargets(bot, adds))
+        auto const assignment = encountercombat::TankTargets(bot, s.target, adds);
+        if (assignment.ownsTargets)
         {
-            if (!adds.empty() && (std::find(adds.begin(),adds.end(),s.target)==adds.end()
-                || (s.target!=adds.front() && adds.front()==morogrim::LooseTarget(bot))))
-                TankFocusTarget(ai,m,s,adds.front());
+            if (assignment.focus) TankFocusTarget(ai, m, s, assignment.focus);
         }
-        else if (lurker::SubmergedPost(bot, post, lurkerBoss))
-        {
-            if (post.pickup)
-                if (Creature* guardian = lurker::AddFocus(bot, lurkerBoss, post,
-                    [bot](Creature* add) { return PossibleAttackTargetsValue::AllowsTarget(add, bot); }))
-                {
-                    if (s.target != guardian || bot->GetVictim() != guardian)
-                        TankFocusTarget(ai, m, s, guardian);
-                    adds.push_back(guardian);
-                }
-        }
-        else if (assignedHydross)
-            adds.push_back(assignedHydross);
+        else if (assignedBoss)
+            adds.push_back(assignedBoss);
         else
             CountHostilesNear(ai, bot, pickupRange, &adds, true);
         // Scheduled road pulls can be idle when the tank reaches its approach point.
@@ -21669,7 +21650,7 @@ namespace ai
                 }
                 bool const viper = inCombat && HunterRecovering(m, bot, bot->GetPowerPercent(POWER_MANA))
                     && learned("aspect of the viper");
-                bool const natureResistance = !viper && HunterProvidesHydrossNatureResistance(bot);
+                bool const natureResistance = !viper && HunterProvidesNatureResistance(bot);
                 bool const requiredAspect = viper || natureResistance;
                 char const* const aspect = viper ? "aspect of the viper" : natureResistance ? "aspect of the wild" : (m->spec == Spec::Survival)
                     ? "aspect of the monkey" : "aspect of the hawk";
@@ -22541,7 +22522,7 @@ namespace ai
             return TraceAdmissionDecision(ai, target, "waiting-manual-push", !CanExecutePreparedPull(ai, target));
         auto openingHeld = [&]()
         {
-            return target && (!hydross::ReadyForPull(bot, target) || !magtheridon::ReadyToPull(bot, target)
+            return target && (!encountercombat::RotationReady(bot, target) || !magtheridon::ReadyToPull(bot, target)
                 || !encounterpull::CanOpen(bot, target));
         };
         BotMem* m = Mem(bot->GetGUIDLow());
@@ -22682,7 +22663,7 @@ namespace ai
             return TraceAdmissionDecision(ai, target, "execute-invalid-local-target", false, 1);
         auto admitOpening = [&](char const* reason, int managed)
         {
-            if (!hydross::ReadyForPull(bot, target) || !magtheridon::ReadyToPull(bot, target))
+            if (!encountercombat::RotationReady(bot, target) || !magtheridon::ReadyToPull(bot, target))
                 return TraceAdmissionDecision(ai, target, "execute-encounter-prep", false, managed);
             if (!encounterpull::CanOpen(bot, target))
                 return TraceAdmissionDecision(ai, target, encounterpull::WaitingForResources(bot)
@@ -23270,7 +23251,7 @@ namespace ai
         in.disarmTarget = disarmTarget != nullptr;
         in.coilTarget = coilTarget != nullptr;
         in.stunRescue = stunTarget != nullptr;
-        in.fearSafe = fearTarget && fear && !morogrim::Engaged(bot)
+        in.fearSafe = fearTarget && fear && !encountercombat::UsesCollectedPack(bot)
             && ((in.lowHealth && in.meleePressure) || in.partyMeleeDanger || in.fearInterrupt)
             && EmergencyFearSafe(ai, bot, sServerFacade.LookupSpellInfo(fear), fearName);
         // [2026-12-11 站长口径] 消仇恨只在 100% 那条线上触发（不再用 80% 提前放风）：
@@ -23747,7 +23728,7 @@ namespace ai
             || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
 
         char const* aura = nullptr;
-        if (hydross::IsCollector(bot) || morogrim::Engaged(bot))
+        if (encountercombat::NeedsFrostAura(bot))
             aura = "frost resistance aura";
         else if (Player* tank = FireResistanceTank(bot, 30.0f))
         {
@@ -24443,9 +24424,7 @@ namespace ai
         };
         bool const dragonhawks = janalai::ActiveInstance(s.bot) != nullptr;
         // Stay stacked and use the actual fish as the seed host.
-        if (s.bot->getClass()==CLASS_WARLOCK && s.target && s.target->GetTypeId()==TYPEID_UNIT
-            && s.target->GetEntry()==morogrim::Lurker
-            && morogrim::ManagesSummon(s.bot,static_cast<Creature*>(s.target))
+        if (s.bot->getClass()==CLASS_WARLOCK && encountercombat::IsPackSeedTarget(s.bot, s.target)
             && !AttackAction::WaitingForTankThreat(ai,s.bot,s.target))
             return tryCleave(s.target);
         if (dragonhawks)
@@ -24661,12 +24640,12 @@ namespace ai
             areas.push_back(std::move(s));
         }
         if (areas.empty()) return false;
-        if (bot->getClass()==CLASS_MAGE && morogrim::Engaged(bot))
+        if (bot->getClass()==CLASS_MAGE && encountercombat::UsesCollectedPack(bot))
         {
             // DamageFocus has admitted the pack. The spell still checks all
             // targets in the native caster-centered radius before casting.
             for (Snapshot& area : areas)
-                if (area.target->GetEntry()==morogrim::Lurker && bot->IsWithinDistInMap(area.target,10.f))
+                if (encountercombat::InPackExplosionRange(bot, area.target))
                     return CastSelfCentered(ai,m,area,"arcane explosion");
             return false;
         }
@@ -25194,7 +25173,7 @@ namespace ai
                 if (HealDutyFor(bot, m, healing::For(bot)).tank == demon)
                     tank = demon;
         if (!tank)
-            tank = hydross::HealingAnchor(bot);
+            tank = encountercombat::RotationHealingAnchor(bot);
         if (!tank)
             for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             {
@@ -25389,7 +25368,7 @@ namespace ai
         // Let the available collector taunt the attacked player directly.
         // This also covers the other lane while its owner is in a grave.
         if (paladin && m->spec == Spec::Protection)
-            if (Creature* add = morogrim::LooseTarget(bot))
+            if (Creature* add = encountercombat::LooseTarget(bot))
                 if (MeleeOveraggro(bot, add) && EmergencyCast(ai, m, support, "righteous defense", add->GetVictim(), true))
                     return true;
         if (!control && !canSave) return false;
@@ -25444,7 +25423,7 @@ namespace ai
         {
             if (PalConsecrate(ai, m, support)) return true;
             if (!support.casting && !bot->HasGCD(nullptr))
-                if (Player* member = hydross::SpawnRescueTarget(bot))
+                if (Player* member = encountercombat::SpawnRescueTarget(bot))
                     if (EmergencyCast(ai, m, support, "righteous defense", member, true)) return true;
         }
         if (TryMeleeRescue(ai, m, support)) return true;
@@ -26421,7 +26400,7 @@ namespace ai
                 || !(bosshealing::IsBoss(static_cast<Creature*>(enemy)) || partypos::IsBossLike(enemy)))
                 continue;
             if (Player* owner=magtheridon::AssignedTank(bot,enemy); owner && owner!=member) continue;
-            if (hydross::HasFormation(enemy) && hydross::AssignedBossTank(bot,enemy)!=member) continue;
+            if (encountercombat::UsesTankRotation(enemy) && encountercombat::AssignedBossTank(bot,enemy)!=member) continue;
             tank=member;
             boss=enemy;
         }
@@ -26463,9 +26442,9 @@ namespace ai
         Creature* boss = bot->GetMap()->GetCreature(p.target);
         bool const engaged = boss && boss->IsAlive() && boss->IsInCombat()
             && !boss->GetCombatManager().IsInEvadeMode();
-        bool const rotating = engaged && hydross::HasFormation(boss);
+        bool const rotating = engaged && encountercombat::UsesTankRotation(boss);
         Player* scheduled = nullptr;
-        Player* tank = rotating ? hydross::AssignedBossTank(bot, boss, &scheduled) : bot->GetMap()->GetPlayer(p.tank);
+        Player* tank = rotating ? encountercombat::AssignedBossTank(bot, boss, &scheduled) : bot->GetMap()->GetPlayer(p.tank);
         ObjectGuid secured;
         if (tank && tank->IsAlive() && tank->GetGroup() == bot->GetGroup() && tank->GetPlayerbotAI()
             && boss && boss->IsAlive() && !boss->GetCombatManager().IsInEvadeMode())
@@ -26527,7 +26506,7 @@ namespace ai
         if (Player* owner = encountergroup::Owner(member, enemy))
         {
             bool const held = owner->IsAlive() && enemy->getThreatManager().getThreat(owner) > 0.0f;
-            if (lurker::GuardianRoute(enemy)) return !held;
+            if (encountercombat::RequiresIndividualPickup(enemy)) return !held;
             if (held) return false;
         }
         for (Player* tank : tanks)
@@ -26638,7 +26617,7 @@ namespace ai
         if (spell->Id == 34477 && target && target->IsPlayer()
             && (tank ? target == tank : PlayerbotAI::IsTank(static_cast<Player*>(target)))) return true;
         if (bot->getClass() == CLASS_PALADIN && sSpellMgr.GetFirstSpellInChain(spell->Id) == 26573
-            && hydross::CollectorWave(bot)) return true;
+            && encountercombat::CollectorWave(bot)) return true;
         // Native resolved-target admission runs once before emission, including
         // casts started before the threat reset and instant-cast procs.
         if (!resolving && PrecastHeal(bot, spell)) return true;
@@ -26674,7 +26653,7 @@ namespace ai
         if (bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL)) bot->InterruptSpell(CURRENT_CHANNELED_SPELL, false);
         if (bot->getClass() == CLASS_HUNTER)
             TryOpeningMisdirection(ai, Mem(bot->GetGUIDLow()), bot, tank);
-        else if (hydross::CollectorWave(bot))
+        else if (encountercombat::CollectorWave(bot))
         {
             BotMem* m = Mem(bot->GetGUIDLow());
             Snapshot opening;
@@ -27171,41 +27150,16 @@ namespace ai
             }
         if (bot->HasGCD(nullptr)) return DamageLayerResult::Deferred;
         m->scanCacheValid = false;
-        bool areaReady=false;
-        if (Creature* tide=morogrim::DamageFocus(bot,areaReady))
+        auto const plan = encountercombat::DamageTargets(ai, IsMeleeSpec(m->spec),
+            [ai, m] { return PrioritySingleTarget(ai, m, true); });
+        if (plan.mode == encountercombat::FocusMode::Hold) return DamageLayerResult::NoTarget;
+        if (plan.target)
         {
-            if (areaReady && TryThreatAllowedAoe(ai,m)) return DamageLayerResult::Acted;
-            m->encounterFocus=tide->GetObjectGuid();
-            return SelectSingleDamageLayer(ai,m,true,tide) ? DamageLayerResult::Single : DamageLayerResult::NoTarget;
-        }
-        lurker::Post post{};
-        Creature* lurkerBoss = nullptr;
-        if (bot->GetMapId()==lurker::MapId && encountergroup::LurkerPost(bot,post,lurkerBoss)
-            && (lurkerBoss->HasAura(28819) || post.OnIsland()))
-        {
-            bool const submerged=lurkerBoss->HasAura(28819);
-            Unit* pick = PrioritySingleTarget(ai, m, true);
-            if (!pick)
-            {
-                bool const melee = IsMeleeSpec(m->spec);
-                float const range = melee ? 0.0f : partypos::RangedRotationRange(bot, 30.0f);
-                pick = lurker::AddFocus(bot, lurkerBoss, post, [&](Creature* add)
-                {
-                    if (!submerged && (add->GetEntry()!=21865 ||
-                        add->GetMotionMaster()->GetPathId()/2!=post.Island())) return false;
-                    return (!melee ? bot->GetDistance(add, true, DIST_CALC_COMBAT_REACH) <= range
-                        && bot->IsWithinLOSInMap(add, true) : add->GetEntry() == 21873)
-                        && PossibleAttackTargetsValue::AllowsDamageTarget(add, bot)
-                        && !AttackAction::WaitingForTankThreat(ai, bot, add);
-                });
-            }
-            if (pick)
-            {
-                m->encounterFocus = pick->GetObjectGuid();
-                return SelectSingleDamageLayer(ai, m, true, pick)
-                    ? DamageLayerResult::Single : DamageLayerResult::NoTarget;
-            }
-            if (submerged) return DamageLayerResult::NoTarget;
+            if (plan.mode == encountercombat::FocusMode::AreaFirst && TryThreatAllowedAoe(ai, m))
+                return DamageLayerResult::Acted;
+            m->encounterFocus = plan.target->GetObjectGuid();
+            return SelectSingleDamageLayer(ai, m, true, plan.target)
+                ? DamageLayerResult::Single : DamageLayerResult::NoTarget;
         }
         if (!group.front().IsEmpty())
         {
@@ -27348,7 +27302,7 @@ namespace ai
                 bool const lionReserved = wizardofoz::ReservedLion(bot, victim);
                 // Keep the encounter's temporary recovery swings when ordinary damage selection excludes its collector.
                 bool const allowed = PossibleAttackTargetsValue::AllowsDamageTarget(victim, bot)
-                    || ((victim == hydross::CollectorRecoveryBoss(bot) || victim == morogrim::RecoveryBoss(bot))
+                    || (encountercombat::IsRecoveryTarget(bot, victim)
                         && targetadmission::AllowsAttack(bot, victim));
                 if (!allowed || phoenixReserved || lionReserved)
                 {
@@ -27471,9 +27425,7 @@ namespace ai
                 PullStrategy* pull = PullStrategy::Get(ai);
                 bool const pendingPull = pull && pull->IsPullPendingToStart();
                 bool const focusOwned = groupFight || encounterFocus.ownsFocus || bool(m->encounterFocus);
-                lurker::Post post{};
-                Creature* lurkerBoss = nullptr;
-                if (!pendingPull && !focusOwned && !lurker::SubmergedPost(bot, post, lurkerBoss))
+                if (!pendingPull && !focusOwned && !encountercombat::HoldAutomaticFocus(bot))
                     (void)SelectSingleDamageLayer(ai, m, false);
             }
 
@@ -27563,7 +27515,7 @@ namespace ai
                 && TickJanalaiWarlockRecovery(ai, m, bot)) return true;
             if (!playerPullMovement && (!mechanic.ownsPosition || mechanic.allowsSupport)
                 && !janalai::CollectorAwaitingHatchlings(bot) && !nightbane::CollectorRecoveryBoss(bot)
-                && !hydross::CollectorRecoveryBoss(bot) && !morogrim::RecoveryBoss(bot)
+                && !encountercombat::HasCollectorRecovery(bot)
                 && TryBossMechanicDecision(ai, m))
                 return true;
 
@@ -27650,12 +27602,12 @@ namespace ai
 
             // Survival and encounter positioning above retain priority. This
             // owns the quiet collector tick before upkeep or the tank rotation.
-            if (bot->getClass()==CLASS_PALADIN && (!mechanic.ownsPosition || mechanic.allowsSupport))
-                if (Creature* boss = morogrim::RecoveryBoss(bot))
-                    return TickCollectorManaRecovery(ai,m,bot,boss,"morogrim-collector-recovery",true);
             if (!mechanic.ownsPosition || mechanic.allowsSupport)
-                if (Creature* boss = hydross::CollectorRecoveryBoss(bot))
-                    return TickCollectorManaRecovery(ai, m, bot, boss, "hydross-collector-recovery", true);
+            {
+                auto const recovery = encountercombat::CollectorRecovery(bot);
+                if (recovery.boss)
+                    return TickCollectorManaRecovery(ai, m, bot, recovery.boss, recovery.reason, true);
+            }
             if ((!mechanic.ownsPosition || mechanic.allowsSupport)
                 && (TickJanalaiCollectorRecovery(ai, m, bot)
                     || TickNightbaneCollectorRecovery(ai, m, bot))) return true;
@@ -28036,10 +27988,10 @@ namespace ai
                         ++m->tickCount;
                         Snapshot ts;
                         Unit* const selected = ai->GetUnit(ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get());
-                        Unit* const assignedHydross = selected && selected->IsInCombat()
-                            && hydross::AssignedBossTank(bot, selected) == bot ? selected : nullptr;
-                        BuildSnapshot(ai, m, ts, assignedHydross);
-                        ai::dpsfsm::TickResult const tr = TickTankFsm(ai, m, ts, assignedHydross);
+                        Unit* const assignedBoss = selected && selected->IsInCombat()
+                            && encountercombat::AssignedBossTank(bot, selected) == bot ? selected : nullptr;
+                        BuildSnapshot(ai, m, ts, assignedBoss);
+                        ai::dpsfsm::TickResult const tr = TickTankFsm(ai, m, ts, assignedBoss);
                         ManaLogTick(m, bot);
                         switch (tr)
                         {
@@ -28763,7 +28715,7 @@ namespace ai
         if (TickNightbaneSupport(ai,m,bot)) return true;
         if ((mechanic.ownsPosition && !mechanic.allowsSupport)
             || janalai::CollectorAwaitingHatchlings(bot) || nightbane::CollectorRecoveryBoss(bot)
-            || hydross::CollectorRecoveryBoss(bot) || morogrim::RecoveryBoss(bot)) return false;
+            || encountercombat::HasCollectorRecovery(bot)) return false;
         // Reuse the reaction movement priority for Boss reaches so a prior ordinary
         // reaction/formation cannot pin them. An owned mechanic slot still constrains
         // support movement; tracked hazards and explicit commands remain higher.

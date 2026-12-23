@@ -4,6 +4,17 @@
 
 using namespace ai::encountercombat;
 
+// A surfacing boss returns control to the rotation when no island add is
+// available. During submerge the same miss must hold all normal targeting.
+static_assert(DamageMode(false, false, false) == FocusMode::Default);
+static_assert(DamageMode(false, true, false) == FocusMode::Hold);
+static_assert(DamageMode(true, true, false) == FocusMode::Single);
+static_assert(DamageMode(true, false, false) == FocusMode::Single);
+static_assert(DamageMode(true, false, true) == FocusMode::AreaFirst);
+static_assert(DamageMode(false, true, true) == FocusMode::Hold);
+static_assert(!TankAssignment{}.ownsTargets);
+static_assert(TankAssignment{true, nullptr}.ownsTargets);
+
 static_assert(RedirectResult(false, false) == Redirect::Default);
 static_assert(RedirectResult(true, false) == Redirect::Hold);
 static_assert(RedirectResult(true, true) == Redirect::Cast);

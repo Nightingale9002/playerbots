@@ -3,6 +3,7 @@
 #include <map>
 #include <vector>
 class Player;
+class PlayerbotAI;
 class Unit;
 class Creature;
 namespace ai::encountergroup { struct ReadyMember; }
@@ -21,6 +22,8 @@ namespace ai::lurker
     unsigned GuardianRoute(Unit* target);
     bool SubmergedPost(Player* bot, Post& post, Creature*& boss);
     Creature* AddFocus(Player* bot, Creature* boss, Post post, std::function<bool(Creature*)> const& admit);
+    // Submerge owns selection even when no living add passes admission.
+    Unit* DamageFocus(PlayerbotAI* ai, bool melee, std::function<Unit*()> const& priority, bool& submerged);
     bool AtPool(Player* requester);
     bool Ended(Player* member);
     bool Fish(Player* bot, Post post);

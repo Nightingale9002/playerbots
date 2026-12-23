@@ -2,6 +2,9 @@
 #include "playerbot/BotMovement.h"
 #include "playerbot/EncounterReadyPlan.h"
 #include "playerbot/EncounterGroupRuntime.h"
+#include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/strategy/actions/AttackAction.h"
+#include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "AI/ScriptDevAI/include/sc_instance.h"
 #include "Maps/GridMap.h"
 #include "Spells/SpellAuras.h"
@@ -55,6 +58,34 @@ namespace ai::lurker
             if ((!best || rank < score) && admit(add)) { best = add; score = rank; }
         }
         return best;
+    }
+
+    Unit* DamageFocus(PlayerbotAI* ai, bool melee, std::function<Unit*()> const& priority, bool& submerged)
+    {
+        Player* bot = ai->GetBot();
+        submerged = false;
+        Post post{};
+        Creature* boss = nullptr;
+        if (bot->GetMapId() != MapId || !encountergroup::LurkerPost(bot, post, boss))
+            return nullptr;
+        submerged = boss->HasAura(28819);
+        if (!submerged && !post.OnIsland()) return nullptr;
+        Unit* target = priority();
+        if (!target)
+        {
+            float const range = melee ? 0.f : partypos::RangedRotationRange(bot, 30.f);
+            target = AddFocus(bot, boss, post, [&](Creature* add)
+            {
+                if (!submerged && (add->GetEntry() != 21865
+                    || add->GetMotionMaster()->GetPathId() / 2 != post.Island())) return false;
+                if (melee ? add->GetEntry() != 21873
+                          : !(bot->GetDistance(add, true, DIST_CALC_COMBAT_REACH) <= range
+                              && bot->IsWithinLOSInMap(add, true))) return false;
+                return PossibleAttackTargetsValue::AllowsDamageTarget(add, bot)
+                    && !AttackAction::WaitingForTankThreat(ai, bot, add);
+            });
+        }
+        return target;
     }
 
     namespace
