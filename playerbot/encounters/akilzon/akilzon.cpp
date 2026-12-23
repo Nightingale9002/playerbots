@@ -584,6 +584,10 @@ static bool GauntletPatrolIntersectsRoute(Player* bot, Unit* unit, std::vector<p
     }
 
 bool GauntletPatrolClear(Player* bot, std::vector<pullback::Point> const& path) {
+        // The Tempest's Aggro switches the gauntlet to SPECIAL and stops
+        // spawning. Remaining reinforcement patrols must not delay the fight.
+        if (bot->GetMap()->GetInstanceData()->GetData(TYPE_AKILZON_GAUNTLET) == SPECIAL)
+            return true;
         auto& frame = gauntletFrame;
         if (!frame.patrolLoaded)
         {
