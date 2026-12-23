@@ -96,7 +96,16 @@ namespace ai::bossburst
         uint32 itemId, bool& threatRejected)
     {
         threatRejected = false;
-        if (!caster || caster->GetTypeId() != TYPEID_PLAYER) return true;
+        if (!caster) return true;
+        if (caster->GetTypeId() != TYPEID_PLAYER)
+        {
+            // Native PetAI also enters this gate. Leave the owner's action bar untouched.
+            if (caster->IsCreature() && static_cast<Creature*>(caster)->IsPet()
+                && caster->IsInWorld() && caster->GetMapId() == 568 && spell)
+                if (Player* owner = targetadmission::Controller(caster))
+                    return zuljin::AllowsPetSpell(owner, spell->Id);
+            return true;
+        }
         Player* bot = static_cast<Player*>(caster);
         if (!bot->GetPlayerbotAI()) return true;
         auto reject = [&](char const* stage)

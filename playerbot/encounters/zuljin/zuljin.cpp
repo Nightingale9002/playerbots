@@ -4,33 +4,47 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/PlayerbotAI.h"
 #include "playerbot/ServerFacade.h"
+#include "playerbot/strategy/TankSplit.h"
+#include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/EncounterStateStore.h"
 // Migrated from playerbot/ZuljinTactics.h (file-architecture move only).
 #include "playerbot/encounters/zuljin/zuljin.h"
 
 namespace ai::zuljin {
 
 Creature* ActiveBoss(Player* bot) {
-        if (!bot || !bot->IsAlive() || !bot->IsInWorld() || !bot->IsInCombat() || !bot->GetGroup()) return nullptr;
-        auto accept = [&](Unit* enemy) -> Creature*
-        {
-            return enemy && enemy->GetEntry() == Boss && enemy->IsCreature()
-                && enemy->IsAlive() && enemy->IsInCombat() && enemy->IsInMap(bot)
-                ? static_cast<Creature*>(enemy) : nullptr;
-        };
-        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-        {
-            Player* member = ref->getSource();
-            if (!member || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot)) continue;
-            if (Creature* boss = accept(member->GetVictim())) return boss;
-            for (Unit* enemy : member->getAttackers())
-                if (Creature* boss = accept(enemy)) return boss;
-        }
-        return nullptr;
+        if (!bot || !bot->IsInWorld() || bot->GetMapId() != 568 || !bot->IsAlive()
+            || !bot->IsInCombat() || !bot->GetGroup()) return nullptr;
+        // Eagle can have no victim after a knockback. Keep using the encounter GUID.
+        auto* instance = dynamic_cast<ScriptedInstance*>(bot->GetMap()->GetInstanceData());
+        Creature* boss = instance ? instance->GetSingleCreatureFromStorage(NPC_ZULJIN, true) : nullptr;
+        return boss && boss->IsInWorld() && boss->IsAlive() && boss->IsInCombat()
+            && boss->IsInMap(bot) && bot->GetDistance(boss) < 65.0f ? boss : nullptr;
     }
 
 bool Eagle(Player* bot) {
         Creature* boss = ActiveBoss(bot);
         return boss && boss->HasAura(EagleForm);
+    }
+
+bool AllowsPetSpell(Player* owner, uint32 spellId) {
+        // All six Lightning Breath ranks learned by PlayerbotFactory.
+        return (spellId != 24844 && (spellId < 25008 || spellId > 25012)) || !Eagle(owner);
+    }
+
+Creature* RecoveryBoss(Player* bot) {
+        if (!bot || bot->getClass() != CLASS_PALADIN || !bot->IsInWorld() || bot->GetMapId() != 568
+            || !PlayerbotAI::IsTank(bot)) return nullptr;
+        Creature* boss = ActiveBoss(bot);
+        if (!boss) return nullptr;
+        if (boss->HasAura(EagleForm)) return boss;
+        if (!tanksplit::HeldByPeer(bot, boss)) return nullptr;
+        // Before the opening pack is dead, keep normal rescue and pickup decisions.
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            if (Player* member = ref->getSource(); member && member->IsInWorld() && member->IsInMap(bot))
+                for (Unit* enemy : member->getAttackers())
+                    if (enemy && enemy != boss && enemy->IsAlive() && bot->CanAttack(enemy)) return nullptr;
+        return boss;
     }
 
 bool EagleCurseTarget(Player* bot, Unit* target) {
@@ -58,14 +72,85 @@ bool CastFits(float distance, float radius, float speed, uint32 castMs, uint32 m
         return speed > 0 && distance > radius + speed * (float(castMs) + float(marginMs)) / 1000.0f;
     }
 
-bool EagleSoakRole(bool healer, bool melee, uint8 classId) {
-        return healer ? classId == CLASS_PALADIN || classId == CLASS_SHAMAN : !melee;
+bool EagleSpread(Player* bot) {
+        PlayerbotAI* ai = bot ? bot->GetPlayerbotAI() : nullptr;
+        return ai && !PlayerbotAI::IsTank(bot) && (PlayerbotAI::IsHeal(bot) || !ai->IsMelee(bot));
     }
 
-bool EagleSoaks(Player* bot) {
-        PlayerbotAI* ai = bot ? bot->GetPlayerbotAI() : nullptr;
-        return ai && !PlayerbotAI::IsTank(bot)
-            && EagleSoakRole(PlayerbotAI::IsHeal(bot), ai->IsMelee(bot), bot->getClass());
+bool WallRole(Player* bot) {
+        // Hunters lose Auto Shot and Steady Shot on the move. In Eagle,
+        // warlocks and priests can keep periodic effects up while kiting.
+        if (!EagleSpread(bot)) return false;
+        switch (bot->getClass())
+        {
+            case CLASS_HUNTER:
+            case CLASS_MAGE:
+            case CLASS_SHAMAN:
+            case CLASS_PALADIN: return true;
+            default: return false;
+        }
+    }
+
+Unit* ChasingVortex(Player* bot) {
+        if (!bot || WallRole(bot)) return nullptr;
+        for (Unit* enemy : bot->getAttackers())
+            if (enemy && enemy->GetEntry() == Vortex && enemy->IsAlive() && enemy->GetVictim() == bot
+                && enemy->HasAura(VortexAura)) return enemy;
+        return nullptr;
+    }
+
+// Clockwise as seen from the fire gate. The wooden ramp climbs six yards.
+// Everyone joins the same loop at the nearest leg, even after displacement.
+static constexpr EaglePoint circuit[] = {
+    {120,700,45}, {127,698,45}, {130,692,46}, {130,685,48},
+    {129,678,50}, {126,673,51}, {120,671,51}, {114,673,51},
+    {111,678,50}, {110,685,48}, {110,692,46}, {113,698,45}
+};
+
+bool KitePoint(Player* bot, Unit* vortex, EaglePoint& out) {
+        struct Leg { ObjectGuid chase; size_t next = 0; };
+        auto state = encounterstate::SharedStore<Leg>().Get(
+            {reinterpret_cast<std::uintptr_t>(bot->GetMap()), bot->GetInstanceId(), bot->GetGUIDLow()},
+            WorldTimer::tickTime());
+        auto distance = [bot](EaglePoint const& p)
+        { return std::hypot(p.x - bot->GetPositionX(), p.y - bot->GetPositionY()); };
+        constexpr size_t count = sizeof(circuit) / sizeof(circuit[0]);
+        if (state->chase != vortex->GetObjectGuid() || distance(circuit[state->next]) > 12.0f)
+        {
+            state->chase = vortex->GetObjectGuid();
+            state->next = std::min_element(std::begin(circuit), std::end(circuit),
+                [&](auto const& a, auto const& b) { return distance(a) < distance(b); }) - std::begin(circuit);
+        }
+        auto const& next = circuit[state->next];
+        if (partypos::ReachedPoint2d(bot, next.x, next.y, 1.5f)) state->next = (state->next + 1) % count;
+        // Skip one obstructed waypoint only. The common movement layer still
+        // checks the complete path and owns emergency escape.
+        for (size_t i = 0; i < 2; ++i)
+        {
+            size_t const index = (state->next + i) % count;
+            auto const& p = circuit[index];
+            if (!partypos::SafeFromHazards(bot, p.x, p.y)) continue;
+            state->next = index;
+            out = p;
+            return true;
+        }
+        return false;
+    }
+
+static bool SingleChase(Player* bot, Unit* source) {
+        if (source->GetVictim() != bot || bot->GetHealthPercent() < 50.0f || !WallRole(bot))
+            return false;
+        for (Unit* other : bot->getAttackers())
+            if (other && other != source && other->GetEntry() == Vortex && other->IsAlive()
+                && other->GetVictim() == bot) return false;
+        return true;
+    }
+
+bool TakeOwnVortex(Player* bot, Unit* source) {
+        if (!SingleChase(bot, source)) return false;
+        for (auto const& seat : WallSeats)
+            if (partypos::ReachedPoint2d(bot, seat.x, seat.y, 3.0f)) return true;
+        return false;
     }
 
 float VortexRadius() {
@@ -113,8 +198,11 @@ bool EagleReturnSafe(Player* bot, Movement::PointsArray const& path) {
     uint32 const horizon = uint32(length / speed * 1000) + 1000 + bot->GetMap()->GetCurrentUpdateDiff();
     float const radius = VortexRadius() + bot->GetObjectBoundingRadius() + 1.0f;
     auto const& end = path.back();
+    bool const wall = std::any_of(std::begin(WallSeats), std::end(WallSeats), [&](WallSeat const& seat)
+        { return std::hypot(end.x - seat.x, end.y - seat.y) <= 1.0f; });
     for (Creature* vortex : Vortexes(bot))
-        if (VortexPathNear(vortex, end.x, end.y, radius, horizon)) return false;
+        if (!(wall && SingleChase(bot, vortex))
+            && VortexPathNear(vortex, end.x, end.y, radius, horizon)) return false;
     return true;
 }
 
@@ -123,7 +211,6 @@ bool CastWindow(Player* bot, uint32 castMs) {
         uint32 const margin = 1000 + bot->GetMap()->GetCurrentUpdateDiff();
         for (Creature* vortex : Vortexes(bot))
         {
-            if (EagleSoaks(bot) && vortex->GetVictim() == bot) continue;
             if (VortexPathNear(vortex, bot->GetPositionX(), bot->GetPositionY(), radius, castMs + margin)) return false;
             float const distance = std::sqrt(bot->GetDistance(vortex, true, DIST_CALC_NONE));
             if (distance <= radius) return false;

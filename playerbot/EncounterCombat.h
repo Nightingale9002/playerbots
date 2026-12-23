@@ -179,6 +179,7 @@ namespace ai::encountercombat
     {
         Creature* boss = nullptr;
         char const* reason = nullptr;
+        bool engageMelee = false;
     };
     Recovery CollectorRecovery(Player* bot);
 

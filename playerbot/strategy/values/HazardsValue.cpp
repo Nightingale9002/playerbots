@@ -361,10 +361,9 @@ namespace hazard
             || !source->HasAura(value.spell))
             return 0;
 
-        // Ranged DPS and healers without HoTs soak their own chase, but leave
-        // another vortex's route. HoT healers and melee dodge every vortex.
+        // Only a stationary role at a wall may take its own single fixate.
         if (source->GetEntry() == 24136 && value.spell == 43120)
-            return ai::zuljin::EagleSoaks(bot) && source->GetVictim() == bot ? 0 : roles;
+            return ai::zuljin::TakeOwnVortex(bot, source) ? 0 : DODGE_ALL;
 
         // Only the tank holds Phoenix Burn. All damage dealers and healers
         // leave its area; melee may wait safely for the egg instead of chasing.

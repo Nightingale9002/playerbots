@@ -34,11 +34,23 @@ namespace ai::zuljin {
 
     Creature* ActiveBoss(Player* bot);
     bool Eagle(Player* bot);
+    bool AllowsPetSpell(Player* owner, uint32 spellId);
+    Creature* RecoveryBoss(Player* bot);
     bool EagleCurseTarget(Player* bot, Unit* target);
     std::vector<Creature*> Vortexes(Player* bot);
     bool CastFits(float distance, float radius, float speed, uint32 castMs, uint32 marginMs);
-    bool EagleSoakRole(bool healer, bool melee, uint8 classId);
-    bool EagleSoaks(Player* bot);
+    bool EagleSpread(Player* bot);
+    Unit* ChasingVortex(Player* bot);
+    struct EaglePoint { float x, y, z; };
+    bool KitePoint(Player* bot, Unit* vortex, EaglePoint& out);
+    bool WallRole(Player* bot);
+    bool TakeOwnVortex(Player* bot, Unit* source);
+    // Both wings and the fire gate. Keep the bridge approach clear.
+    struct WallSeat { float x, y; };
+    inline constexpr WallSeat WallSeats[] = {
+        {140.0f, 705.0f}, {100.0f, 705.0f}, {120.0f, 727.0f},
+        {140.0f, 715.0f}, {100.0f, 715.0f}, {110.0f, 727.0f}, {130.0f, 727.0f}
+    };
     float VortexRadius();
     bool VortexPathNear(Unit* vortex, float x, float y, float radius, uint32 horizonMs);
     bool EagleReturnSafe(Player* bot, Movement::PointsArray const& path);

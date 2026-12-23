@@ -9962,11 +9962,18 @@ namespace ai
         return timedDoom && assigned == Doom ? -1 : assigned;
     }
 
+    bool ManagedCurseTarget(Player* bot, Unit* target)
+    {
+        // Eagle is a ten-player encounter. Keep the 25-player armor policy separate.
+        return encountercombat::OwnCurseOnly(bot, target) || RaidDebuffTarget(bot, target);
+    }
+
     bool RaidCurseDue(PlayerbotAI* ai, BotMem* m, Unit* target, int slot)
     {
         bool const ownOnly = encountercombat::OwnCurseOnly(ai->GetBot(), target);
         for (ai::raiddebuff::Curse const& curse : RaidCurseAuras(ai, m, target))
-            if (curse.slot == slot && (!ownOnly || curse.caster == ai->GetBot()->GetObjectGuid().GetRawValue())
+            if ((curse.slot == slot || (ownOnly && curse.slot == ai::raiddebuff::Doom))
+                && (!ownOnly || curse.caster == ai->GetBot()->GetObjectGuid().GetRawValue())
                 && curse.remaining >
                 ((slot == ai::raiddebuff::Doom || slot == ai::raiddebuff::Agony) ? 0 : 1500))
                 return false;
@@ -9994,7 +10001,7 @@ namespace ai
         if (!s.target)
             return false;
         char const* curse = "curse of the elements";
-        bool const coordinated = RaidDebuffTarget(s.bot, s.target);
+        bool const coordinated = ManagedCurseTarget(s.bot, s.target);
         if (coordinated)
         {
             int const slot = RaidWarlockCurse(ai, m, s.target);
@@ -10260,7 +10267,7 @@ namespace ai
             return TickResult::Acted;
 
         if (TryTimedDoom(ai, m, s)
-            || (RaidDebuffTarget(s.bot, s.target) && WarlockCurseTick(ai, m, s)))
+            || (ManagedCurseTarget(s.bot, s.target) && WarlockCurseTick(ai, m, s)))
             return TickResult::Acted;
 
         ThreatLevel const threat = EvalThreat(m, s);
@@ -17245,7 +17252,7 @@ namespace ai
         if (s.casting) return HoldWait(m, "eagle healing");
         float hp;
         HealTgt const* lowest = HealLowestCurrent(patients, hp);
-        if (lowest && encountercombat::NeedsDirectHeal(hp, TP(m, "emergency_hp", 35.0)))
+        if (!s.moving && lowest && encountercombat::NeedsDirectHeal(hp, TP(m, "emergency_hp", 35.0)))
         {
             if (HealEmergencyCooldown(ai, m, s, cfg, *lowest)
                 || HealCastNamed(ai, m, s, encountercombat::EmergencyHeal(s.bot->getClass()), *lowest, State::Emergency))
@@ -19055,11 +19062,14 @@ namespace ai
         return true;
     }
 
-    // Assigned collectors keep mana for the next wave through public potions,
-    // Wisdom judgement and white swings. Nightbane keeps Righteousness after
-    // the judgement lands; Jan'alai retains its Wisdom seal recovery.
+    bool TankApproach(PlayerbotAI*, BotMem*, Snapshot&, Unit*, bool, bool);
+
+    // Existing respects a scripted focus. Melee owns both swings and approach
+    // unless the encounter controls the route.
+    enum class RecoveryFocus { Acquire, Existing, Melee };
+
     static bool TickCollectorManaRecovery(PlayerbotAI* ai, BotMem* m, Player* bot,
-        Creature* boss, char const* intent, bool encounterFocus = false)
+        Creature* boss, char const* intent, RecoveryFocus focus = RecoveryFocus::Acquire)
     {
         m->holdThisTick = true;
         m->holdIntent = intent;
@@ -19069,9 +19079,15 @@ namespace ai
 
         Snapshot s;
         BuildSnapshot(ai, m, s, boss);
-        bool const focused = encounterFocus ? bot->GetVictim() == boss : TankFocusTarget(ai, m, s, boss);
+        bool const focused = focus == RecoveryFocus::Existing ? bot->GetVictim() == boss : TankFocusTarget(ai, m, s, boss);
         bool const janalaiCollector = encountercombat::waves::CollectorBossTarget(bot, boss);
         if (!focused && !janalaiCollector) return true;
+        if (focused && focus == RecoveryFocus::Melee)
+        {
+            // The eagle slot owns the approach during the storm.
+            if (bot->CanReachWithMeleeAttack(boss)) ai::dpsfsm::FaceForCombat(bot, boss);
+            else if (!encountercombat::CastPenalty(bot)) TankApproach(ai, m, s, boss, false, false);
+        }
         if (s.casting || ai->SkillIssuedThisTick()) return true;
         if (UseManaPotion(m, s)) return true;
         bool const needsJudgement = !PalProtJudgementUp(boss, true);
@@ -25378,7 +25394,7 @@ namespace ai
         support.casting = bot->IsNonMeleeSpellCasted(false, false, true);
         if (bot->getClass() == CLASS_PALADIN && m->spec == Spec::Protection)
         {
-            if (PalConsecrate(ai, m, support)) return true;
+            if (!encountercombat::CastPenalty(bot) && PalConsecrate(ai, m, support)) return true;
             if (!support.casting && !bot->HasGCD(nullptr))
                 if (Player* member = encountercombat::SpawnRescueTarget(bot))
                     if (EmergencyCast(ai, m, support, "righteous defense", member, true)) return true;
@@ -27018,7 +27034,8 @@ namespace ai
             auto const candidates = encountercombat::PenaltyCasts(bot, s.target,
                 [&](SpellEntry const* spell) { return FillExpectedDamage(s, spell); });
             for (auto const& candidate : candidates)
-                if (CastChecked(ai, m, s, candidate.spell->SpellName[0], s.target, nullptr, true, candidate.spell->Id))
+                if ((!s.moving || (!IsChanneledSpell(candidate.spell) && !GetSpellCastTime(candidate.spell, bot)))
+                    && CastChecked(ai, m, s, candidate.spell->SpellName[0], s.target, nullptr, true, candidate.spell->Id))
                 {
                     if (std::getenv("BOT_KARA_AUDIT"))
                         sLog.outError("[ZULJIN-DAMAGE] caster=%u spell=%u periodic=%u channel=%u", bot->GetGUIDLow(),
@@ -27034,10 +27051,9 @@ namespace ai
                 if (patient && encountercombat::NeedsDirectHeal(hp, TP(m, "emergency_hp", 35.0)))
                     (void)HealCastNamed(ai, m, s, "healing wave", *patient, State::Raid);
             }
-            if (m->castThisTick)
-            {
-                return true;
-            }
+            if (m->castThisTick) return true;
+            // Resume native wand fire after moving, including when every DoT is already up.
+            if (!s.moving && s.target && !encountercombat::HoldWand(bot) && TryWandAttack(ai, m, s)) return true;
             // A failed cast (including out of range after a vortex escape) must
             // leave ordinary target selection and approach movement available.
             // The native cast gate still rejects unsafe Eagle-phase spells.
@@ -27534,6 +27550,24 @@ namespace ai
             auto const mechanic = MechanicPosition(ai, m, playerPullMovement);
             if (mechanic.consumesTick)
             {
+                // The circuit owns movement. Keep the existing instant HoT/DoT
+                // decisions available without starting a channel or wand shot.
+                if (encountercombat::CastPenalty(bot) && !ai->SkillIssuedThisTick()
+                    && !bot->HasGCD(nullptr) && !m->castThisTick && !healingpause::Active(ai)
+                    && (bot->getClass() == CLASS_DRUID || bot->getClass() == CLASS_PRIEST
+                        || bot->getClass() == CLASS_WARLOCK) && !PlayerbotAI::IsTank(bot))
+                {
+                    Snapshot moving;
+                    BuildSnapshot(ai, m, moving);
+                    moving.moving = true;
+                    if (auto const* cfg = HealCfgFor(bot->getClass(), m->spec))
+                    {
+                        std::vector<HealTgt> patients;
+                        HealCollectTargets(ai, m, moving, patients, true);
+                        HealZuljinEagle(ai, m, moving, cfg, std::move(patients));
+                    }
+                    else if (moving.target) TryZuljinEagleDamage(ai, m, moving);
+                }
                 m->holdThisTick = true;
                 return true;
             }
@@ -27631,7 +27665,8 @@ namespace ai
             {
                 auto const recovery = encountercombat::CollectorRecovery(bot);
                 if (recovery.boss)
-                    return TickCollectorManaRecovery(ai, m, bot, recovery.boss, recovery.reason, true);
+                    return TickCollectorManaRecovery(ai, m, bot, recovery.boss, recovery.reason,
+                        recovery.engageMelee ? RecoveryFocus::Melee : RecoveryFocus::Existing);
             }
             if (!playerPullMovement && TickJanalaiCollectorRecovery(ai, m, bot)) return true;
             if ((!mechanic.ownsPosition || mechanic.allowsSupport)
@@ -28909,7 +28944,7 @@ namespace ai
 namespace ai { namespace raiddebuff {
     bool AllowsAutomaticCurse(Player* bot, Unit* target, char const* name)
     {
-        if (!dpsfsm::RaidDebuffTarget(bot, target)) return true;
+        if (!dpsfsm::ManagedCurseTarget(bot, target)) return true;
         PlayerbotAI* ai = bot->GetPlayerbotAI();
         if (!ai) return true;
         BotMem* memory = Mem(bot->GetGUIDLow());

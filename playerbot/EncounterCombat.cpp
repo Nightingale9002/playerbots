@@ -1,6 +1,7 @@
 #include "playerbot/encounters/vashj/vashj.h"
 #include "playerbot/encounters/karathress/karathress.h"
 #include "playerbot/EncounterCombat.h"
+#include "playerbot/encounters/zuljin/zuljin.h"
 #include "playerbot/AiFactory.h"
 #include "playerbot/strategy/paladin/PaladinAuraPolicy.h"
 #include "playerbot/HealingStrategy.h"
@@ -403,6 +404,8 @@ namespace ai::encountercombat
 
     Recovery CollectorRecovery(Player* bot)
     {
+        if (Creature* boss = zuljin::RecoveryBoss(bot))
+            return {boss, "zuljin-wisdom", true};
         if (bot->getClass() == CLASS_PALADIN)
             if (Creature* boss = morogrim::RecoveryBoss(bot))
                 return {boss, "morogrim-collector-recovery"};
@@ -508,12 +511,13 @@ namespace ai::encountercombat
 
     bool HasCollectorRecovery(Player* bot)
     {
-        return hydross::CollectorRecoveryBoss(bot) || morogrim::RecoveryBoss(bot);
+        return zuljin::RecoveryBoss(bot) || hydross::CollectorRecoveryBoss(bot) || morogrim::RecoveryBoss(bot);
     }
 
     bool IsRecoveryTarget(Player* bot, Unit* victim)
     {
-        return victim == hydross::CollectorRecoveryBoss(bot) || victim == morogrim::RecoveryBoss(bot);
+        return victim == zuljin::RecoveryBoss(bot) || victim == hydross::CollectorRecoveryBoss(bot)
+            || victim == morogrim::RecoveryBoss(bot);
     }
 
     bool HoldCollectorCharge(Player* bot, Unit* target)

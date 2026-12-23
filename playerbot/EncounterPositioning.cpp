@@ -1631,6 +1631,8 @@ namespace ai
                     Creature* boss = instance->GetSingleCreatureFromStorage(entry, true);
                     // Split Halazzi uses the same encounter with a different creature entry.
                     if (entry == NPC_HALAZZI && boss && boss->GetEntry() != NPC_HALAZZI) continue;
+                    if (entry == NPC_ZULJIN && boss && boss->HasAura(zuljin::EagleForm)
+                        && zuljin::ActiveBoss(bot) == boss) return {instance, boss};
                     if (partypos::EngagedByParty(bot, boss) && bot->GetDistance(boss) < 65.0f)
                         return { instance, boss };
                 }
@@ -1762,21 +1764,38 @@ namespace ai
                 auto const key = std::make_pair(bot->GetInstanceId(), bot->GetGroup()->GetId());
                 SpellAuraHolder* form = boss->GetSpellAuraHolder(zuljin::EagleForm);
                 if (!form) { plans.erase(key); return false; }
+                if (Unit* vortex = zuljin::ChasingVortex(bot))
+                {
+                    zuljin::EaglePoint p;
+                    return zuljin::KitePoint(bot, vortex, p) && ZulAmanGround(bot, boss, p.x, p.y, p.z, out);
+                }
                 if (PlayerbotAI::IsTank(bot))
                 {
                     // Eagle does not melee or chase. Tanks still contribute
                     // physical attacks instead of keeping their previous seat.
+                    if (bot->CanReachWithMeleeAttack(boss) && bot->IsWithinLOSInMap(boss, true))
+                        return ZulAmanGround(bot, boss, bot->GetPositionX(), bot->GetPositionY(),
+                            bot->GetPositionZ(), out);
                     auto tanks = ZulAmanMembers(bot);
                     tanks.erase(std::remove_if(tanks.begin(), tanks.end(), [](Player* member)
                         { return !PlayerbotAI::IsTank(member); }), tanks.end());
                     auto const seat = std::find(tanks.begin(), tanks.end(), bot);
+                    if (seat == tanks.end()) return false;
                     float const angle = 2.0f * float(M_PI) * float(seat - tanks.begin()) / float(tanks.size());
                     float const radius = bot->GetCombinedCombatReach(boss, true) * 0.70f;
-                    return ZulAmanGround(bot, boss, boss->GetPositionX() + radius * std::cos(angle),
-                        boss->GetPositionY() + radius * std::sin(angle), boss->GetPositionZ(), out)
-                        && ZuljinEagleRoom(bot, out, ZuljinEagleKnockbackRoom(bot, boss));
+                    float const room = ZuljinEagleKnockbackRoom(bot, boss);
+                    for (float offset : {0.0f, 0.5f, -0.5f, 1.0f})
+                    {
+                        float const bearing = angle + offset * float(M_PI);
+                        float const x = boss->GetPositionX() + radius * std::cos(bearing);
+                        float const y = boss->GetPositionY() + radius * std::sin(bearing);
+                        if (partypos::SafeFromHazards(bot, x, y)
+                            && ZulAmanGround(bot, boss, x, y, boss->GetPositionZ(), out)
+                            && ZuljinEagleRoom(bot, out, room)) return true;
+                    }
+                    return false;
                 }
-                if (!zuljin::EagleSoaks(bot) && !PlayerbotAI::IsHeal(bot)) return false;
+                if (!zuljin::EagleSpread(bot)) return false;
                 auto& plan = plans[key];
                 uint32 const wave = form->GetAuraApplyTime();
                 if (plan.boss != boss->GetObjectGuid() || plan.wave != wave)
@@ -1791,10 +1810,33 @@ namespace ai
                     for (Player* member : members)
                     {
                         bool const healer = PlayerbotAI::IsHeal(member);
-                        if (!zuljin::EagleSoaks(member) && !healer) continue;
+                        if (!zuljin::EagleSpread(member)) continue;
                         float const maximum = healer ? 12.0f : ZuljinEagleRange(member, boss);
-                        float const room = ZuljinEagleKnockbackRoom(member, boss);
                         float const spread = 2.0f * zuljin::VortexRadius() + 1.0f;
+                        if (zuljin::WallRole(member))
+                        {
+                            // Wall stops replace the free-flight clearance check here only.
+                            // Keep stationary healers near enough to cover the inner ring.
+                            float const range = healer ? 24.0f : maximum;
+                            for (auto const& wall : zuljin::WallSeats)
+                            {
+                                if (std::hypot(wall.x - boss->GetPositionX(), wall.y - boss->GetPositionY()) > range)
+                                    continue;
+                                if (std::any_of(plan.slots.begin(), plan.slots.end(), [&](auto const& other)
+                                    { return std::hypot(wall.x - other.second.x, wall.y - other.second.y) < spread; }))
+                                    continue;
+                                partypos::Slot slot;
+                                if (!ZulAmanGround(member, boss, wall.x, wall.y, boss->GetPositionZ(), slot)
+                                    || !boss->IsWithinLOS(slot.x, slot.y, slot.z + member->GetCollisionHeight(), true))
+                                    continue;
+                                PathFinder path(member);
+                                if (!path.calculate(slot.x, slot.y, slot.z) || !path.IsPathComplete()) continue;
+                                plan.slots[member->GetGUIDLow()] = slot;
+                                break;
+                            }
+                            if (plan.slots.count(member->GetGUIDLow())) continue;
+                        }
+                        float const room = ZuljinEagleKnockbackRoom(member, boss);
                         struct Candidate { partypos::Slot slot; float separation, radius, travel; };
                         std::vector<Candidate> candidates;
                         for (float radius = maximum; radius >= (healer ? 8.0f : 12.0f); radius -= 2)
@@ -1834,12 +1876,21 @@ namespace ai
                             plan.slots[member->GetGUIDLow()] = candidate.slot; break;
                         }
                     }
-                    sLog.outError("[ZULJIN-EAGLE-LAYOUT] inst=%u group=%u mode=spread-soak assigned=%u",
+                    sLog.outError("[ZULJIN-EAGLE-LAYOUT] inst=%u group=%u mode=wall-kite assigned=%u",
                         bot->GetInstanceId(), bot->GetGroup()->GetId(), uint32(plan.slots.size()));
                 }
                 auto const seat = plan.slots.find(bot->GetGUIDLow());
                 if (seat == plan.slots.end()) return false;
                 out = seat->second;
+                // A short sidestep can end in a usable firing position. Avoid
+                // crossing back through the vortex just to regain the exact seat.
+                float const range = std::hypot(out.x - boss->GetPositionX(), out.y - boss->GetPositionY());
+                float const drift = zuljin::WallRole(bot) ? 3.0f : zuljin::VortexRadius() + 1.0f;
+                if (partypos::ReachedPoint2d(bot, out.x, out.y, drift)
+                    && bot->GetDistance(boss) <= range && bot->IsWithinLOSInMap(boss, true)
+                    && partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY()))
+                    return ZulAmanGround(bot, boss, bot->GetPositionX(), bot->GetPositionY(),
+                        bot->GetPositionZ(), out);
                 return true;
             }
 
@@ -2047,7 +2098,9 @@ namespace ai
 
             inline bool ZulAmanMayInterrupt(Player* bot, ZulAmanFight const& fight)
             {
-                if (fight.boss->GetEntry() == NPC_ZULJIN) return false;
+                if (fight.boss->GetEntry() == NPC_ZULJIN)
+                    return fight.boss->HasAura(zuljin::EagleForm) && zuljin::ChasingVortex(bot)
+                        && bot->IsNonMeleeSpellCasted(false, false, true);
                 if (fight.boss->GetEntry() == NPC_MALACRASS) return false;
                 if (fight.boss->GetEntry() == NPC_JANALAI)
                 {
