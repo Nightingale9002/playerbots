@@ -1611,6 +1611,14 @@ namespace ai
                 return ZulAmanSlot(bot, fight, slot, reason);
             }
 
+            // Bear is removed on the run to center, before the spirit drain.
+            inline bool ZuljinApproachingEagle(Creature* boss)
+            {
+                float const hp = boss->GetHealthPercent();
+                return hp < 60.0f && hp >= 40.0f && !boss->HasAura(zuljin::BearForm)
+                    && !boss->HasAura(zuljin::EagleForm);
+            }
+
             ZulAmanFight FindZulAmanFight(Player* bot)
             {
                 if (!bot || !bot->IsInWorld() || !bot->IsAlive() || !bot->GetGroup()
@@ -1631,7 +1639,8 @@ namespace ai
                     Creature* boss = instance->GetSingleCreatureFromStorage(entry, true);
                     // Split Halazzi uses the same encounter with a different creature entry.
                     if (entry == NPC_HALAZZI && boss && boss->GetEntry() != NPC_HALAZZI) continue;
-                    if (entry == NPC_ZULJIN && boss && boss->HasAura(zuljin::EagleForm)
+                    if (entry == NPC_ZULJIN && boss
+                        && (boss->HasAura(zuljin::EagleForm) || ZuljinApproachingEagle(boss))
                         && zuljin::ActiveBoss(bot) == boss) return {instance, boss};
                     if (partypos::EngagedByParty(bot, boss) && bot->GetDistance(boss) < 65.0f)
                         return { instance, boss };
@@ -1763,7 +1772,14 @@ namespace ai
                 std::lock_guard<std::mutex> lock(mutex);
                 auto const key = std::make_pair(bot->GetInstanceId(), bot->GetGroup()->GetId());
                 SpellAuraHolder* form = boss->GetSpellAuraHolder(zuljin::EagleForm);
-                if (!form) { plans.erase(key); return false; }
+                constexpr float joinX = 136.0f, joinY = 695.0f;
+                if (!form)
+                {
+                    plans.erase(key);
+                    return ZuljinApproachingEagle(boss) && zuljin::EagleSpread(bot) && !zuljin::WallRole(bot)
+                        && partypos::SafeFromHazards(bot, joinX, joinY)
+                        && ZulAmanGround(bot, boss, joinX, joinY, boss->GetPositionZ(), out);
+                }
                 if (Unit* vortex = zuljin::ChasingVortex(bot))
                 {
                     zuljin::EaglePoint p;
@@ -1817,7 +1833,6 @@ namespace ai
                         {
                             // Stage off the incoming bridge leg. A new fixate takes
                             // priority above, so late runners never backtrack here.
-                            constexpr float joinX = 136.0f, joinY = 695.0f;
                             partypos::Slot join;
                             if ((healer || maximum <= 0.0f
                                 || std::hypot(joinX - boss->GetPositionX(), joinY - boss->GetPositionY()) <= maximum)
