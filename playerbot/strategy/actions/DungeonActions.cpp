@@ -161,6 +161,55 @@ void MoveAwayFromHazard::StopObsoleteAuraEscape()
     lastMove.hazardEscapeAuraSpell = 0;
 }
 
+// A stationary caster never asks for a new path. Sample nearby patrols
+// independently of route requests, before the normal cast/attack wait.
+bool MoveAwayFromHazard::AvoidPatrol(uint32& lastScan)
+{
+    if (!sPlayerbotAIConfig.combatMoveSafetyEnabled || !Movement::GroundBotMaySettle(*bot)
+        || !bot->GetMap()->IsDungeon() || ai->IsJumping()) return false;
+    auto& motion = *bot->GetMotionMaster();
+    bool const escaping = !bot->movespline->Finalized() && motion.OwnsBotMovement(MovementOwner::Escape);
+    uint32 const now = WorldTimer::getMSTime();
+    if (lastScan && WorldTimer::getMSTimeDiff(lastScan, now) < 250)
+        return escaping && combatmovement::StateOf(bot).escapeHazards.spline == bot->movespline->GetId();
+    lastScan = now;
+
+    std::vector<hazard::Hazard> zones;
+    pullback::AppendRouteObstacles(bot, nullptr, zones);
+    if (zones.empty()) return false;
+    bool const meleeEscape = !bot->movespline->Finalized() && motion.OwnsBotMovement(MovementOwner::MeleeEscape);
+    if (escaping || meleeEscape)
+    {
+        auto remaining = RemainingEscapePath(bot);
+        remaining.front() = bot->movespline->ComputePosition();
+        if (!botmove::HazardPathSafe(bot, zones, remaining))
+            motion.StopOwnedBotMovement(escaping ? MovementOwner::Escape : MovementOwner::MeleeEscape);
+    }
+
+    auto const feet = bot->movespline->Finalized()
+        ? G3D::Vector3(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ())
+        : G3D::Vector3(bot->movespline->ComputePosition());
+    bool incoming = false;
+    bool local = true;
+    for (auto const& zone : zones)
+    {
+        if (!hazard::HazardBlocks(bot, zone, feet.x, feet.y, feet.z)) continue;
+        G3D::Vector3 const offset = feet - G3D::Vector3(zone.x, zone.y, zone.z);
+        if (offset.squaredLength() > zone.radius * zone.radius) continue;
+        Creature* mob = bot->GetMap()->GetCreature(zone.source);
+        if (!mob || mob->movespline->Finalized()) continue;
+        incoming = true;
+        // Local candidates reach at most one second of running distance.
+        if (std::hypot(offset.x, offset.y) + bot->GetSpeed(MOVE_RUN) <= zone.radius) local = false;
+    }
+    if (!incoming) return false;
+    if (!bot->movespline->Finalized()) bot->UpdateSplinePosition();
+    for (auto const& value : GroundEscapeHazards(ai))
+        if (value.first.getMapId() == bot->GetMapId()) zones.push_back(value.info);
+    auto const result = botmove::EscapeFromHazards(bot, zones, {}, {local, 4});
+    return result == botmove::HazardEscape::Moving || result == botmove::HazardEscape::Deferred;
+}
+
 bool MoveAwayFromHazard::Execute(Event& event)
 {
     MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Escape);
@@ -170,7 +219,7 @@ bool MoveAwayFromHazard::Execute(Event& event)
     // route keeps travelled distance while the explosion deadline decreases.
     if (!bot->GetTransport() && !bot->movespline->Finalized())
         bot->UpdateSplinePosition();
-    auto const hazards = GroundEscapeHazards(ai);
+    auto hazards = GroundEscapeHazards(ai);
     WorldPosition const feet(bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
 
     // Get the closest hazard to move away from
@@ -191,6 +240,12 @@ bool MoveAwayFromHazard::Execute(Event& event)
 
     if (closestHazard)
     {
+        // Keep the actual damaging effect as the escape origin. Idle packs
+        // constrain candidate endpoints and the full route, including retries.
+        std::vector<hazard::Hazard> idle;
+        pullback::AppendRouteObstacles(bot, nullptr, idle);
+        for (auto const& zone : idle)
+            hazards.push_back({WorldPosition(bot->GetMapId(), zone.x, zone.y, zone.z), zone.radius, zone});
         // The narrow terrace can be split by fire. Prefer an exit on the
         // tank's side, using the shared candidate search and native movement.
         if (Player* tank=nightbane::MainTank(bot); tank && tank!=bot)
@@ -304,7 +359,8 @@ bool MoveAwayFromHazard::Execute(Event& event)
             if (currentEscape)
             {
                 std::map<std::string, std::pair<uint32, std::string>> oldPathFailures;
-                if (EscapeDestinationSafe(bot, RemainingEscapePath(bot), hazards, traceEscape ? &oldPathFailures : nullptr))
+                auto const remaining = RemainingEscapePath(bot);
+                if (EscapeDestinationSafe(bot, remaining, hazards, traceEscape ? &oldPathFailures : nullptr))
                     return true;
                 if (traceEscape)
                     for (auto const& failure : oldPathFailures)
@@ -312,8 +368,9 @@ bool MoveAwayFromHazard::Execute(Event& event)
                             WorldTimer::getMSTime(), bot->GetGUIDLow(), bot->movespline->GetId(),
                             bot->movespline->GetRawPathIndex(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
                             failure.first.c_str(), failure.second.second.c_str());
-                // Keep moving while searching; only a new accepted MovePath
-                // replaces the current spline.
+                // Do not keep running into an idle pack while waiting for a new exit.
+                if (!idle.empty() && !botmove::HazardPathSafe(bot, idle, remaining))
+                    bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::Escape);
             }
             else
             {

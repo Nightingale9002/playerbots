@@ -12,6 +12,7 @@ namespace ai
         bool Execute(Event& event) override;
         bool isPossible() override;
         void StopObsoleteAuraEscape();
+        bool AvoidPatrol(uint32& lastScan);
 
 #ifdef GenerateBotHelp
         virtual std::string GetHelpName() { return "move away from hazard"; }

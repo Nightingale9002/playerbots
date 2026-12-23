@@ -298,6 +298,7 @@ namespace
         time_t specCheckedAt = 0;
         uint32 vexSupportLogAt = 0;
         uint32 salvationCheckAt = 0;
+        uint32 patrolCheckAt = 0;
         std::map<std::string, uint32> ids;      // 技能名 → 已学会的最高 rank id
         std::set<std::string> unresolved;       // 只报一次的"没有这个技能"
         std::set<std::string> flags;            // 一次性判断结果（如是否有强化灼烧）
@@ -26089,6 +26090,12 @@ namespace ai
                 if (escape.isPossible()) escape.Execute(escapeEvent);
                 TickSurvivalInstants(ai, m, bot);
                 // Unsafe feet keep survival ownership while a route is unavailable.
+                m->holdThisTick = true;
+                return true;
+            }
+            if (escape.AvoidPatrol(m->patrolCheckAt))
+            {
+                TickSurvivalInstants(ai, m, bot);
                 m->holdThisTick = true;
                 return true;
             }
