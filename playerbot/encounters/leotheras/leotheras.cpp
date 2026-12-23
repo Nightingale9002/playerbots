@@ -1,4 +1,5 @@
 #include "playerbot/encounters/leotheras/leotheras.h"
+#include "playerbot/EncounterCombat.h"
 #include "playerbot/BotMovement.h"
 #include "playerbot/PartySupply.h"
 #include "playerbot/HunterMisdirection.h"
@@ -476,19 +477,12 @@ namespace ai::leotheras
             float const y=bot->GetPositionY()-boss->GetPositionY();
             float const reach=Sweep+bot->GetCombatReach();
             constexpr float oneSecond=15.f+Sweep;
-            // Turning away does not end the current pulse. Only allow a
-            // stationary off-lane heal once outside the damage radius.
-            float const immediate=laneOnly ? reach : oneSecond;
-            if (x*x+y*y<=immediate*immediate) return true;
+            auto const range = encountercombat::PursuitRange(x*x+y*y, reach, oneSecond, 22.5f, laneOnly);
+            if (range != encountercombat::Pursuit::CheckLane)
+                return range == encountercombat::Pursuit::Escape;
             Unit* victim=boss->GetVictim();
-            if (!victim || x*x+y*y>(22.5f+reach)*(22.5f+reach)) return false;
-            float const dx=victim->GetPositionX()-boss->GetPositionX();
-            float const dy=victim->GetPositionY()-boss->GetPositionY();
-            float const length=std::hypot(dx,dy);
-            if (length<0.01f) return false;
-            float const along=(x*dx+y*dy)/length;
-            float const cross=(x*dy-y*dx)/length;
-            return along>0.f && along<=length+reach && std::abs(cross)<=reach;
+            return victim && encountercombat::InPursuitLane(x, y,
+                victim->GetPositionX()-boss->GetPositionX(), victim->GetPositionY()-boss->GetPositionY(), reach);
         }
 
         // Mind Blast can select a target within 20 yd and splash 15 yd.
@@ -1137,8 +1131,7 @@ namespace ai::leotheras
         if (!BleedingPlayer(patient)) return false;
         auto* bleed=patient->GetAura(37641,EFFECT_INDEX_1);
         if (!bleed) return false;
-        int32 const next=std::max(0,bleed->GetPeriodicTimer());
-        return next<=bleed->GetAuraDuration() && uint32(next)<=withinMs;
+        return encountercombat::PeriodicTickDue(bleed->GetPeriodicTimer(), bleed->GetAuraDuration(), withinMs);
     }
 
     bool BleedingPlayer(Unit* patient)

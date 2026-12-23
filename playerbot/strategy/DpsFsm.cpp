@@ -1,5 +1,5 @@
 #include "playerbot/GruulStrategy.h"
-#include "playerbot/encounters/leotheras/leotheras.h"
+#include "playerbot/EncounterCombat.h"
 #include "playerbot/EncounterPullCountdown.h"
 #include "playerbot/HealingPlan.h"
 #include "playerbot/BossOpening.h"
@@ -8,7 +8,6 @@
 #include "playerbot/KargathArena.h"
 #include "playerbot/encounters/kaelthas/kaelthas.h"
 #include "playerbot/encounters/hydross/hydross.h"
-#include "playerbot/encounters/illhoof/illhoof.h"
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/encounters/lurker/lurker.h"
@@ -58,14 +57,11 @@
 #include "playerbot/NalorakkTactics.h"
 #include "playerbot/encounters/malacrass/malacrass.h"
 #include "playerbot/encounters/zuljin/zuljin.h"
-#include "playerbot/encounters/ikiss/ikiss.h"
 #include "playerbot/CastAvoidance.h"
 #include "playerbot/HealingThreatPause.h"
 #include "playerbot/BossHealingThreat.h"
 #include "playerbot/BotActionTrace.h"
 #include "playerbot/strategy/shaman/ShamanShieldPolicy.h"
-#include "playerbot/encounters/curator/curator.h"
-#include "playerbot/encounters/prince/prince.h"
 #include "playerbot/CombatAura.h"
 #include "playerbot/Refreshment.h"
 #include "playerbot/strategy/paladin/PaladinAuraPolicy.h"
@@ -3104,7 +3100,7 @@ namespace
         SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
         if (!TankMovingSpellAllowed(bot, spell)) return traceResult(SPELL_FAILED_MOVING, "moving");
         // This path starts the native cast directly, outside PlayerbotAI::CastSpellBody.
-        if (spell && !bot->isRealPlayer() && leotheras::ReserveMana(bot,target,spell))
+        if (spell && !bot->isRealPlayer() && encountercombat::HoldSpellForMana(bot,target,spell))
             return traceResult(SPELL_FAILED_NO_POWER, "leotheras-inner-mana");
         // [2026-12-11 效率修] **以自己为目标的伤害型 AoE**（奉献 26573、挫志怒吼、神圣愤怒…）：
         //   单位目标准入 `targetadmission::Allows()` 与 `spelladmission::CanAffect(bot, spell, bot)`
@@ -3554,7 +3550,7 @@ namespace
     bool PetEscapeActive(Player* bot)
     {
         if (!bot || !bot->IsInCombat() || !bot->GetPet()) return false;
-        if (ai::leotheras::RecallPet(bot)) return true;
+        if (ai::encountercombat::RecallPet(bot)) return true;
         MotionMaster* motion = bot->GetMotionMaster();
         if (motion && (motion->OwnsBotMovement(MovementOwner::Escape)
             || motion->OwnsBotMovement(MovementOwner::TrackedCone)
@@ -4671,7 +4667,7 @@ namespace
     {
         MotionMaster::MovementScope movementOwner(*s.bot->GetMotionMaster(), MovementOwner::Combat);
         if (!s.bot->GetMotionMaster()->CanChangeMovement()) return false;
-        if (curator::IsFlare(s.target)) return false;
+        if (encountercombat::UsesStationaryAttack(s.target)) return false;
         if (PlayerbotAI::IsTank(s.bot)
             || partypos::TrackedConeEnemy(s.bot) || aurahazard::Active(s.bot) || partypos::CastCoverActive(s.bot)
             || !s.target || !ai->IsMelee(s.bot)
@@ -4747,7 +4743,7 @@ namespace
             return false;
         };
         if (!s.bot->GetMotionMaster()->CanChangeMovement()) return fail("can-not-change-movement");
-        if (curator::IsFlare(s.target)) return fail("curator-flare");
+        if (encountercombat::UsesStationaryAttack(s.target)) return fail("curator-flare");
         if (partypos::TankWallAssigned(s.bot) || aurahazard::Active(s.bot) || partypos::CastCoverActive(s.bot)
             || (partypos::TrackedConeEnemy(s.bot)
                 && (!PlayerbotAI::IsTank(s.bot) || partypos::TrackedConeActive(s.bot)))) return fail("position-owned-by-policy");
@@ -5769,7 +5765,7 @@ namespace ai
             ObjectGuid const guid = Mem(bot->GetGUIDLow())->encounterFocus;
             if (!guid) return nullptr;
             Unit* target = bot->GetPlayerbotAI()->GetUnit(guid);
-            if (target && target->IsPlayer()) return leotheras::Madness(bot,target) ? target : nullptr;
+            if (target && target->IsPlayer()) return encountercombat::IsControlledTarget(bot,target) ? target : nullptr;
             bool active = false;
             if (auto* instance = janalai::ActiveInstance(bot))
             {
@@ -5782,8 +5778,8 @@ namespace ai
                 Unit* boss = encounteradds::PolicyBoss(bot);
                 auto const add = encounteradds::Inspect(target);
                 active = (boss && (target == boss || add.anchor == boss))
-                    || (add.urgent && illhoof::IsBoss(add.anchor) && partypos::EngagedByParty(bot, add.anchor))
-                    || (target && illhoof::IsBoss(target) && target->IsInCombat()
+                    || (add.urgent && encountercombat::AllowAddRescore(add.anchor) && partypos::EngagedByParty(bot, add.anchor))
+                    || (target && encountercombat::AllowAddRescore(target) && target->IsInCombat()
                         && partypos::EngagedByParty(bot, target));
             }
             return active && target && target->IsAlive() && target->IsInMap(bot) && bot->CanAttack(target)
@@ -6630,7 +6626,7 @@ namespace ai
         // Pause actions and AI combat execution; keep the owner's chosen reaction.
         Pet* pet = bot->GetPet();
         // MoveFollow must precede PET_MODE_DISABLE_ACTIONS.
-        if (pet && leotheras::RecallPet(bot)) RecallPetToFollow(bot);
+        if (pet && encountercombat::RecallPet(bot)) RecallPetToFollow(bot);
         BotMem* m = Mem(bot->GetGUIDLow());
         if (m)
         {
@@ -7843,7 +7839,7 @@ namespace ai
     {
         MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Combat);
         if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
-        if (curator::IsFlare(target)) return false;
+        if (encountercombat::UsesStationaryAttack(target)) return false;
         if (!target || !target->IsAlive() || !target->IsInMap(bot) || !bot->CanAttack(target)
             || PlayerbotAI::IsHeal(bot) || PlayerbotAI::IsTank(bot)
             || aurahazard::Active(bot) || partypos::CastCoverActive(bot)
@@ -7960,7 +7956,7 @@ namespace ai
     {
         MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Combat);
         if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
-        if (curator::IsFlare(target)) return false;
+        if (encountercombat::UsesStationaryAttack(target)) return false;
         // [2026-11-17 站长口径] 远程最小距离在 tracked_cone 场次也必须生效：
         //   以前这里一句 TrackedConeEnemy 就把整个猎手距离修正挡掉，夸格米拉实测
         //   猎人最小 4.38/5.29 码（死区 8 码都没守住）。现在只让 tracked_cone 管站位，
@@ -8145,7 +8141,7 @@ namespace ai
     {
         // The personal demon budget is unavailable to the boss rotation.
         // Switch to Viper before reaching it, keeping normal hysteresis.
-        if (uint32 const reserve=leotheras::InnerManaReserve(bot))
+        if (uint32 const reserve=encountercombat::ManaReserve(bot))
             manaPct-=100.f*float(reserve)/std::max(1.f,float(bot->GetMaxPower(POWER_MANA)));
         return manaPct < float(m->state == State::Recover
             ? TP(m, "recover_exit", 30.0) : TP(m, "recover_enter", 10.0));
@@ -9513,7 +9509,7 @@ namespace ai
         if (target == bot && bot->getClass() == CLASS_PALADIN
             && sSpellMgr.GetFirstSpellInChain(spell->Id) == 26573)
         {
-            if (hydross::HoldConsecration(bot) || morogrim::HoldConsecration(bot) || leotheras::HoldConsecration(bot)) return false;
+            if (encountercombat::HoldConsecration(bot)) return false;
             if (hydross::CollectorWave(bot) || morogrim::Collecting(bot)) return true;
         }
         if (maulgaropening::Reserved(bot,bot,spell,target)) return true;
@@ -9960,9 +9956,9 @@ namespace ai
 
     // Read the native flare timer and actual power cost; never infer a cycle
     // from the bot's first target acquisition (which can happen mid-fight).
-    bool CuratorDoomWindow(PlayerbotAI* ai, BotMem* m, Unit* target)
+    bool TimedDoomWindow(PlayerbotAI* ai, BotMem* m, Unit* target)
     {
-        return curator::DoomWindow(target, SpellId(ai, ai->GetBot(), m, "curse of doom", false));
+        return encountercombat::DoomWindow(target, SpellId(ai, ai->GetBot(), m, "curse of doom", false));
     }
 
     int RaidWarlockCurse(PlayerbotAI* ai, BotMem* m, Unit* target)
@@ -9988,9 +9984,9 @@ namespace ai
         }
         // Tongues is an encounter duty, not an extra generic raid curse slot.
         for (Warlock& warlock : members) warlock.known &= ~(1u << Tongues);
-        bool const curator = curator::IsBoss(target);
+        bool const timedDoom = encountercombat::UsesTimedDoom(target);
         bool doomUp = false;
-        if (curator)
+        if (timedDoom)
             for (Curse const& curse : curses)
                 if (curse.slot == Doom)
                 {
@@ -10001,10 +9997,10 @@ namespace ai
                         { return w.guid == curse.caster; }), members.end());
                 }
         // Doom can land a full minute later, after a threat reset.
-        auto const plan = Assign(members, curses, (hydross::HasFormation(target) || leotheras::IsBoss(target)) ? Agony : Doom);
+        auto const plan = Assign(members, curses, encountercombat::PreferAgony(target) ? Agony : Doom);
         int assigned = -1;
         for (Assignment const& duty : plan) if (duty.guid == self) assigned = duty.slot;
-        if (curator && !doomUp && CuratorDoomWindow(ai, m, target))
+        if (timedDoom && !doomUp && TimedDoomWindow(ai, m, target))
         {
             uint64 executor = 0;
             for (Assignment const& duty : plan) if (duty.slot == Doom) executor = duty.guid;
@@ -10014,7 +10010,7 @@ namespace ai
             if (executor == self) return Doom;
         }
         // During the rest of Curator's cycle reserve Doom for the timed cast.
-        return curator && assigned == Doom ? -1 : assigned;
+        return timedDoom && assigned == Doom ? -1 : assigned;
     }
 
     bool RaidCurseDue(PlayerbotAI* ai, BotMem* m, Unit* target, int slot)
@@ -10028,10 +10024,10 @@ namespace ai
         return true;
     }
 
-    bool TryCuratorTimedDoom(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    bool TryTimedDoom(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         if (!s.bot->IsInCombat()) return false;
-        if (Creature* boss = curator::ActiveBoss(s.bot))
+        if (Creature* boss = encountercombat::TimedDoomTarget(s.bot))
         {
             if (!boss->IsAlive() || !boss->IsInCombat()
                 || !RaidDebuffTarget(s.bot, boss) || !partypos::EngagedByParty(s.bot, boss)
@@ -10213,7 +10209,7 @@ namespace ai
         bool const fire = WarlockDestructionUsesFire(ai, m, s);
         int const lifeSec = WarlockDotLifetimeSec(m, s);
         bool const dotWorth = (lifeSec < 0) || (float(lifeSec) > float(TP(m, "dot_min_lifetime", 8.0)));
-        bool const prep=leotheras::PreloadDot(s.bot,s.target,172);
+        bool const prep=encountercombat::PreloadDot(s.bot,s.target,172);
         if ((!fire || prep) && dotWorth && AuraStacks(ai, s.bot, m, "corruption", s.target, prep) == 0
             && TryCast(ai, m, s, "corruption", nullptr))
             return TickResult::Acted;
@@ -10316,7 +10312,7 @@ namespace ai
             && TryCastSelf(ai, m, s, "life tap"))
             return TickResult::Acted;
 
-        if (TryCuratorTimedDoom(ai, m, s)
+        if (TryTimedDoom(ai, m, s)
             || (RaidDebuffTarget(s.bot, s.target) && WarlockCurseTick(ai, m, s)))
             return TickResult::Acted;
 
@@ -11040,7 +11036,7 @@ namespace ai
         //   （诊断日志在 EvalThreat 内部按 10 秒节流）。
         ThreatLevel const threat = EvalThreat(m, s);
         // Critical fire hits can refresh Ignite even without a Fireball tail.
-        if (leotheras::ReserveDirectDamage(s.target,12000))
+        if (encountercombat::PreferDirectDamage(s.target,12000))
         {
             if (threat==ThreatLevel::Wait) return HoldWait(m,"threat-wait");
             return FsmResult(!s.moving && CastFirst(ai,m,s,{"frostbolt","arcane blast"}));
@@ -11864,22 +11860,6 @@ namespace ai
         return lowCount >= need;
     }
 
-    static bool FireResistanceTankTarget(Unit const* target)
-    {
-        if (!target || !target->IsAlive() || !target->IsCreature()) return false;
-        switch (target->GetEntry())
-        {
-            case 17225: // Nightbane
-            case 19514: // Al'ar
-            case 20062: // Capernian
-            case 21215: // Leotheras
-            case 22997: // Flame of Azzinoth
-                return true;
-            default:
-                return false;
-        }
-    }
-
     static Player* FireResistanceTank(Player* bot, float range)
     {
         Group* group = bot->GetGroup();
@@ -11891,12 +11871,12 @@ namespace ai
                 || member->GetSubGroup() != bot->GetSubGroup()
                 || !bot->IsWithinDistInMap(member, range)) continue;
             Unit* enemy = member->GetVictim();
-            if (FireResistanceTankTarget(enemy) && enemy->GetVictim() == member)
+            if (encountercombat::FireResistanceTankTarget(enemy) && enemy->GetVictim() == member)
                 return member;
             if (PlayerbotAI* memberAI = member->GetPlayerbotAI())
                 if (PullStrategy* pull = PullStrategy::Get(memberAI))
                     if (PlayerbotAI::IsTank(member) && pull->IsPullPendingToStart()
-                        && FireResistanceTankTarget(pull->GetTarget()))
+                        && encountercombat::FireResistanceTankTarget(pull->GetTarget()))
                         return member;
         }
         return nullptr;
@@ -13238,8 +13218,7 @@ namespace ai
 
         // A recalled fiend cannot return mana. Use the same uninterrupted
         // demon window as long DoTs while form changes are still possible.
-        if (leotheras::IsBoss(target) && target->GetHealthPercent() > 15.f
-            && leotheras::ReserveDirectDamage(target, 15000u)) return false;
+        if (encountercombat::HoldManaPet(target, 15000u)) return false;
 
         // The summon script orders the fiend to attack the spell's unit target.
         ai::dpsfsm::FaceForCombat(s.bot, target);
@@ -14571,13 +14550,13 @@ namespace ai
             if (p->getClass() == CLASS_PRIEST && mem->spec == Spec::Discipline) return 1;
             return 2;
         };
-        Player* const demonTank=leotheras::HealingAnchor(bot);
+        Player* const specialTank=encountercombat::SpecialHealingAnchor(bot);
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
         {
             Player* p = ref->getSource();
             if (!p || !p->IsAlive() || !p->IsInWorld() || !p->IsInMap(bot) || p->HasCharmer()
-                || p->IsGameMaster() || !encountergroup::AllowsHealing(bot, p) || leotheras::Whispered(p)) continue;
-            if (p==demonTank) { tanks.push_back(p); continue; }
+                || p->IsGameMaster() || !encountergroup::AllowsHealing(bot, p) || encountercombat::Isolated(p)) continue;
+            if (p==specialTank) { tanks.push_back(p); continue; }
             if (strategyTank ? p == strategyTank : encountergroup::Active(bot)
                 ? encountergroup::IsAssignedTank(bot, p) : PlayerbotAI::IsTank(p)) tanks.push_back(p);
             if (!p->GetPlayerbotAI() || p->GetPlayerbotAI()->IsRealPlayer() || !PlayerbotAI::IsHeal(p)) continue;
@@ -14599,7 +14578,7 @@ namespace ai
         std::vector<Player*> holders;
         if (!tanks.empty() && bot->GetGroup()->IsRaidGroup())
         {
-            Player* active = demonTank ? demonTank : hydross::HealingAnchor(bot);
+            Player* active = specialTank ? specialTank : hydross::HealingAnchor(bot);
             for (Player* tank : tanks)
             {
                 bool holding = tank == active;
@@ -14639,12 +14618,12 @@ namespace ai
                     // Keep the two owners of each active boss. Give the first
                     // spare restoration druid the demon tank before idle tanks,
                     // so Lifebloom covers the last Chaos Blast in flight.
-                    if (demonTank)
+                    if (specialTank)
                     {
                         auto const end = healers.begin() + i + 1;
                         auto const druid = std::find_if(healers.begin(), end, [](Healer const& h)
                             { return h.player->getClass() == CLASS_DRUID; });
-                        if (druid == end - 1) return {1, demonTank};
+                        if (druid == end - 1) return {1, specialTank};
                         if (druid != end && druid >= healers.begin() + 2 * holders.size()) --extra;
                     }
                     for (Player* tank : tanks)
@@ -14906,8 +14885,8 @@ namespace ai
         // emergency. Other healers remain free to rescue the second tank.
         // A wounded player with Whirlwind bleed outranks routine
         // tank upkeep and pets, but emergency care still comes first.
-        if (!patient.rescuePriority && leotheras::BleedingPlayer(patient.u)
-            && (patient.hpPct < patient.priorityHealGoal || leotheras::BleedDue(patient.u,2000))) return 3;
+        if (!patient.rescuePriority && encountercombat::NeedsPeriodicHealing(patient.u)
+            && (patient.hpPct < patient.priorityHealGoal || encountercombat::PeriodicDamageDue(patient.u,2000))) return 3;
         if (patient.maintainBossTank && patient.rescuePriority) return 5;
         if (patient.rescuePriority) return patient.tank ? 4 : 3;
         return patient.priorityTank ? 2 : 1;
@@ -16403,7 +16382,7 @@ namespace ai
 #ifdef MANGOSBOT_ONE
         Player* bot = s.bot;
         if (bot->getClass() != CLASS_PALADIN || !bot->IsInCombat() || s.casting || s.gcd
-            || !leotheras::InEncounterArea(bot) || TP(m, "pal_blessings", 1.0) < 1.0) return false;
+            || !encountercombat::MaintainHealerSalvation(bot) || TP(m, "pal_blessings", 1.0) < 1.0) return false;
         uint32 const now = WorldTimer::getMSTime();
         if (m->salvationCheckAt && WorldTimer::getMSTimeDiff(m->salvationCheckAt, now) < 4000)
             return false;
@@ -16699,7 +16678,7 @@ namespace ai
         if (duty.role == 1 && !tankDutyIdle && !s.healing.raidHealing)
             patients.erase(std::remove_if(patients.begin(), patients.end(), [&](HealTgt const& h)
                 {
-                    if (leotheras::BleedingPlayer(h.u)) return false;
+                    if (encountercombat::NeedsPeriodicHealing(h.u)) return false;
                     if (!duty.tank) return !h.tank;
                     if (h.u == duty.tank) return false;
                     return !(h.tank && (h.hpPct < 50.0f || (h.u && !h.u->getAttackers().empty())));
@@ -17022,7 +17001,7 @@ namespace ai
         // A listed mechanic is explicitly healed to full. A small remaining
         // deficit must not make the ordinary overheal cancel leave it active.
         if (bosshealpriority::NeedsHealing(cur->m_targets.getUnitTarget())
-            || leotheras::BleedDue(cur->m_targets.getUnitTarget(),cur->GetCastedTime())) return false;
+            || encountercombat::PeriodicDamageDue(cur->m_targets.getUnitTarget(),cur->GetCastedTime())) return false;
         if (Unit* patient=cur->m_targets.getUnitTarget(); patient
             && patient->GetHealthPercent()<gruul::HealthGoal(s.bot,patient)) return false;
         if (Unit* patient = cur->m_targets.getUnitTarget(); patient
@@ -17416,7 +17395,7 @@ namespace ai
         {
             if (!h.u || !h.u->IsPlayer()) continue;
             if (h.tank || h.priorityTank || h.maintainBossTank || h.rescuePriority
-                || h.hpPct<50.f || h.priorityHealGoal>0.f || leotheras::BleedingPlayer(h.u)) continue;
+                || h.hpPct<50.f || h.priorityHealGoal>0.f || encountercombat::NeedsPeriodicHealing(h.u)) continue;
             needs.push_back({h.u->GetGUIDLow(),bot->GetDistance(h.u),h.hpPct});
         }
         if (needs.empty()) return;
@@ -17469,18 +17448,18 @@ namespace ai
                 { return h.u && h.u->IsPlayer() && std::find(deferred.begin(),deferred.end(),h.u->GetGUIDLow())!=deferred.end(); }),list.end());
     }
 
-    static bool HealWhirlwind(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealCfg const* cfg,
+    static bool HealPeriodicDamage(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealCfg const* cfg,
         std::vector<HealTgt> const& list)
     {
-        if (s.bot->GetMapId()!=548 || s.bot->HasGCD(nullptr) || !s.bot->GetGroup()) return false;
+        if (!encountercombat::UsesPeriodicTriage(s.bot) || s.bot->HasGCD(nullptr) || !s.bot->GetGroup()) return false;
         if (std::none_of(list.begin(),list.end(),[](HealTgt const& h)
-            { return leotheras::BleedingPlayer(h.u); })) return false;
+            { return encountercombat::NeedsPeriodicHealing(h.u); })) return false;
         char const* direct=cfg->hotModel ? cfg->hotFill : cfg==&kHealPaladinHoly ? cfg->filler : cfg->flashHeal;
         int const castMs=direct ? CastMsWithMod(ai,m,s,direct,0) : 0;
         // Preserve non-bleeding emergencies and prevent repeated HoTs from
         // displacing a rescue when multiple patients share the same tier.
         for (HealTgt const& h : list)
-            if (h.rescuePriority && !leotheras::BleedingPlayer(h.u)) return false;
+            if (h.rescuePriority && !encountercombat::NeedsPeriodicHealing(h.u)) return false;
         Unit const* incoming[MAX_RAID_SIZE];
         size_t count=0;
         for (GroupReference* it=s.bot->GetGroup()->GetFirstMember(); it && count<MAX_RAID_SIZE; it=it->next())
@@ -17495,10 +17474,10 @@ namespace ai
         float lowest=0.f;
         for (HealTgt const& h : list)
         {
-            if (!leotheras::BleedingPlayer(h.u)) continue;
+            if (!encountercombat::NeedsPeriodicHealing(h.u)) continue;
             bool const full=h.hp>=h.maxHp;
             // Start the direct heal just late enough to land after the next tick.
-            if (full && (castMs<=100 || !leotheras::BleedDue(h.u,castMs-100))) continue;
+            if (full && (castMs<=100 || !encountercombat::PeriodicDamageDue(h.u,castMs-100))) continue;
             float score=h.hpPct;
             for (size_t i=0; i<count; ++i)
                 if (incoming[i]==h.u) score+=20.f;
@@ -17561,7 +17540,7 @@ namespace ai
                 && HealEmergencyCooldown(ai, m, s, cfg, *patient)) return TickResult::Acted;
         }
         if (s.casting && HealRescueOther(ai, m, s, cfg, list)) return TickResult::Acted;
-        if (!s.casting && role!=3 && HealWhirlwind(ai,m,s,cfg,list)) return TickResult::Acted;
+        if (!s.casting && role!=3 && HealPeriodicDamage(ai,m,s,cfg,list)) return TickResult::Acted;
         if (!s.casting && duty.tank)
             for (HealTgt const& patient : list)
             {
@@ -18679,7 +18658,7 @@ namespace ai
             && (PalBuffUp(ai, s.bot, m, judgeSeal)
                 || Ready(s.bot, SpellId(ai, s.bot, m, "judgement", false))))
             return judgeSeal;
-        if (leotheras::Humanoid(s.target) && SpellId(ai,s.bot,m,"seal of vengeance",false))
+        if (encountercombat::PreferVengeance(s.target) && SpellId(ai,s.bot,m,"seal of vengeance",false))
             return "seal of vengeance";
         return "seal of righteousness";
     }
@@ -18803,7 +18782,7 @@ namespace ai
         (void)JanalaiAoeReady(s.bot);
         // The outer survival hook reaches this before the collector recovery
         // tick. Apply the same ground/add-tank gate at the shared spell entry.
-        if (nightbane::CollectorRecoveryBoss(s.bot) || hydross::HoldConsecration(s.bot) || morogrim::HoldConsecration(s.bot) || leotheras::HoldConsecration(s.bot)
+        if (nightbane::CollectorRecoveryBoss(s.bot) || encountercombat::HoldConsecration(s.bot)
             || (s.bot->IsMounted() && akilzon::GauntletWantsMount(s.bot))) return false;
         if (s.casting) return false;
         bool const campOpening = akilzon::GauntletCampOpening(s.bot) || hydross::CollectorWave(s.bot);
@@ -18853,7 +18832,7 @@ namespace ai
         // Boss-targeted rotation follows it. Consecration needs a nearby hatchling.
         if (collectorBoss) return false;
 
-        if (leotheras::Humanoid(s.target)) damagePickup=false;
+        if (encountercombat::PreferVengeance(s.target)) damagePickup=false;
         char const* const seal = damagePickup ? "seal of righteousness" : PalProtSeal(ai, m, s);
         if (PalKeepBuff(ai, m, s, seal))
             return true;
@@ -20040,14 +20019,9 @@ namespace ai
                 && s.target && s.target->GetVictim()==bot && !bot->IsMoving()
                 && !morogrim::Collecting(bot))
                 acted = PalAssignBlessing(ai,m,s);
-            if (!acted && !damagePickup && !lowThreat && !aoe && leotheras::IsBoss(s.target))
-            {
-                Unit* victim = s.target->GetVictim();
-                if (victim && victim != bot && victim->IsPlayer()
-                    && (PlayerbotAI::IsTank(static_cast<Player*>(victim))
-                        || leotheras::DemonTank(bot, s.target) == victim))
-                    acted = RestoreHealerSalvation(ai, m, s);
-            }
+            if (!acted && !damagePickup && !lowThreat && !aoe
+                && encountercombat::CanRebuffAsOffTank(bot, s.target))
+                acted = RestoreHealerSalvation(ai, m, s);
         }
         else
         {
@@ -20274,9 +20248,8 @@ namespace ai
             CountHostilesNear(ai, bot, pickupRange, &adds, true);
         // Scheduled road pulls can be idle when the tank reaches its approach point.
         akilzon::GauntletAppendPullTargets(bot, pickupRange, adds);
-        Unit* sharedBoss = curator::FocusTarget(bot);
-        if (curator::IsBoss(sharedBoss)
-            && AttackAction::UsesRankedTankCeiling(sharedBoss, bot))
+        Unit* sharedBoss = encountercombat::SharedTankFocus(bot);
+        if (sharedBoss && AttackAction::UsesRankedTankCeiling(sharedBoss, bot))
             adds.assign(1, sharedBoss);
         else
             sharedBoss = nullptr;
@@ -21032,7 +21005,7 @@ namespace ai
         {
             Player* flaskBot = s.bot;
             uint32 flaskItem = 0;
-            if (leotheras::FireGearFor(flaskBot))                                     flaskItem = 33208;
+            if (encountercombat::HasFireResistanceDuty(flaskBot))                                     flaskItem = 33208;
             else if (PlayerbotAI::IsTank(flaskBot))                                flaskItem = 22851;
             else if (PlayerbotAI::IsHeal(flaskBot))                                flaskItem = 22853;
             else if (flaskBot->getClass() == CLASS_WARRIOR || flaskBot->getClass() == CLASS_ROGUE
@@ -23378,7 +23351,7 @@ namespace ai
             bool const action = skill == EmergencySkill::Vanish || skill == EmergencySkill::FeignDeath;
             bool const relief = skill == EmergencySkill::Fade || skill == EmergencySkill::Soulshatter
                 || skill == EmergencySkill::FeignDeath || skill == EmergencySkill::Invisibility;
-            if ((relief || skill == EmergencySkill::Vanish) && leotheras::HoldThreatRelief(bot)) continue;
+            if ((relief || skill == EmergencySkill::Vanish) && encountercombat::HoldThreatRelief(bot)) continue;
             if (relief && bot->IsNonMeleeSpellCasted(false, false, true)
                 && !(in.lowHealth && in.underAttack)) continue;
             if (plannedTarget) ai::combatcooldowns::SelectReliefTarget(ai, plannedTarget);
@@ -24202,7 +24175,7 @@ namespace ai
         m->encounterFocus.Clear();
         if (!bot->IsInCombat() || !bot->GetGroup() || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot))
             return false;
-        if (Player* controlled=leotheras::MadnessTarget(bot))
+        if (Player* controlled=encountercombat::ControlledTarget(bot))
             return ApplyEncounterFocus(ai,m,controlled,controlled->GetCharmer(),IsMeleeSpec(m->spec));
         auto* jan = janalai::ActiveInstance(bot);
         Unit* boss = jan ? jan->GetSingleCreatureFromStorage(NPC_JANALAI, true)
@@ -24328,7 +24301,7 @@ namespace ai
         if (!pick) pick = boss;
         // [2026-12-10 站长口径] **真人手动骷髅压过策略要求的集火**（含 boss 模块点名的 add）：
         //   原来只在"没有紧急 add"时才认骷髅 ⇒ 策略一点名 add，手动骷髅就失效。
-        if (!rescoreAdds && !illhoof::IsBoss(boss))
+        if (!rescoreAdds && !encountercombat::AllowAddRescore(boss))
             if (Unit* marked = encountertactics::ManualFocus(bot))
                 if (!PossibleAttackTargetsValue::IsImmuneToDamage(marked, bot)
                     && PossibleAttackTargetsValue::AllowsTarget(marked, bot) && bot->CanAttack(marked))
@@ -24715,8 +24688,8 @@ namespace ai
             if (TryEncounterAddAoe(ai, m, s)) return true;
             if (janalai::ActiveInstance(bot)) continue;
             Unit* focus = bot->GetVictim();
-            if (curator::BurnPhase(bot, curator::FocusTarget(bot))
-                || (focus && illhoof::IsChain(focus))) continue;
+            if (encountercombat::BurnFocus(bot)
+                || (focus && encountercombat::UrgentFocus(focus))) continue;
             bool const gauntlet = akilzon::GauntletActive(bot)
                 && GauntletAoeCount(bot) >= size_t(AoEPack(m));
             if (!gauntlet && AoeCount30(s, m) < pack && AoeCount10(s, m) < pack) continue;
@@ -25217,7 +25190,7 @@ namespace ai
         // The ranged holder can be on the opposite side after Whirlwind.
         // Keep only its assigned healers in range; raid healers stay with the group.
         if (!tank)
-            if (Player* demon = leotheras::HealingAnchor(bot))
+            if (Player* demon = encountercombat::SpecialHealingAnchor(bot))
                 if (HealDutyFor(bot, m, healing::For(bot)).tank == demon)
                     tank = demon;
         if (!tank)
@@ -26271,7 +26244,7 @@ namespace ai
             TickTrackedConePosition(ai, bot, nullptr, encounterRule, 0);
 
         // [2026-12-11 站长口径] 塞泰克大厅尾王：柱子槽位跑位（本柱 8 点里选当前可见/被挡）。
-        if (ikiss::Tick(ai))
+        if (encountercombat::TickCastCover(ai))
         {
             TickSurvivalInstants(ai, m, bot);
             m->holdThisTick = true;
@@ -26403,9 +26376,9 @@ namespace ai
 
         if (bot->IsInCombat())
         {
-            bool handled=false;
-            bool const cast=leotheras::TryRedirect(ai,handled);
-            if (handled) return cast;
+            auto const redirect = encountercombat::RedirectThreat(ai);
+            if (redirect != encountercombat::Redirect::Default)
+                return redirect == encountercombat::Redirect::Cast;
         }
 
         // The pull latch supplies its own designated boss tank. Summoned or
@@ -26545,11 +26518,9 @@ namespace ai
             || !member->CanAttack(enemy) || enemy->IsCrowdControlled()) return false;
         if (!enemy->IsInCombat() && PossibleAttackTargetsValue::PriorityRankOf(enemy) != 5) return false;
         if (!ai::bosshealing::IsBoss(enemy) && !IsBossSummon(enemy)) return false;
-        // Tidewalker's distant summons gate pack AoE in DamageFocus.
-        // They must not suspend healing or single-target boss damage.
-        if (morogrim::ManagesSummon(member,enemy) || leotheras::Whirling(enemy)) return false;
-        if (Player* tank=leotheras::DemonTank(member,enemy))
-            return enemy->getThreatManager().getThreat(tank)<=0.f;
+        auto const pickup = encountercombat::PickupFor(member, enemy);
+        if (pickup != encountercombat::Pickup::Default)
+            return pickup == encountercombat::Pickup::Wait;
         auto const mode = PossibleAttackTargetsValue::IgnoreModeOf(enemy);
         if (!targetpolicy::Allows(mode, true) || targetpolicy::IgnoresThreat(mode)
             || encountertactics::IgnoresThreat(enemy) || nightbane::IgnoresThreat(member, enemy)) return false;
@@ -26643,7 +26614,7 @@ namespace ai
                 sLog.outString("[ENCOUNTER-PICKUP] tick=%u group=%u previous=%u pending=%u",
                     tick, last.group, previous.GetCounter(), last.pending.GetCounter());
         }
-        if (!last.pending || leotheras::PersonalTarget(bot,target)) return false;
+        if (!last.pending || encountercombat::PersonalTarget(bot,target)) return false;
         Creature* enemy = map->GetCreature(last.pending);
         // Only the redirected shot on this very pickup may precede tank threat.
         if (enemy && target==enemy && misdirection::RedirectedShot(bot,target,spell)) return false;
@@ -27263,7 +27234,7 @@ namespace ai
             }
             Unit* const focus = bot->GetVictim();
             if (focus && focus->IsAlive()
-                && (illhoof::IsBoss(focus) || nightbane::IsSummonedSkeleton(bot, focus))
+                && (encountercombat::AllowAddRescore(focus) || nightbane::IsSummonedSkeleton(bot, focus))
                 && TryThreatAllowedAoe(ai, m)) return DamageLayerResult::Acted;
             // 首领焦点下仍允许铺 DoT：AoE → 多目标 → 单目标 的同一回落链。
             if (TryMultiDotLayer(ai, m)) return DamageLayerResult::Acted;
@@ -27657,7 +27628,7 @@ namespace ai
             if (!mechanic.ownsPosition)
             {
                 auto const position = TickPosition(ai, m, PositionPhase::Formation,
-                    playerPullMovement, curator::BurnPhase(bot, curator::FocusTarget(bot)));
+                    playerPullMovement, encountercombat::BurnFocus(bot));
                 spreadAssigned = position.ownsPosition;
                 if (position.consumesTick)
                 {
@@ -28293,7 +28264,7 @@ namespace ai
                 //      邪蹄战术士就是要对场上所有目标撒种，不许压目标计数；
                 //   ③ 馆长燃烧阶段同样压 pack 计数 —— 站长：馆长也不该用这种方法实现。
                 //   方向：要不要 AoE 一律由**场上真实目标数**决定；确实需要"只打单体"的地方，
-                //   由各自的机制策略表达（馆长燃烧期已由 `ai::curator::BurnPhase()` 判定，
+                //   由各自的机制策略表达（馆长燃烧期已由 `ai::encountercombat::BurnFocus()` 判定，
                 //   而它的判据本身就要求"打得着的星火为 0"，本来就没有 AoE 目标，无需伪造计数）。
                 // Priority target arbitration already ran before casting/GCD gates.
                 // [2026-10-31 站长口径] 三态返回：Acted=我出手了；Hold=我有意空着（引擎也别插）；
@@ -28764,14 +28735,14 @@ namespace ai
             BotMem* mem; bool previous;
             ~Restore() { mem->insideFsm = previous; }
         } restore{m, previous};
-        if (leotheras::Whispered(bot))
+        if (encountercombat::Isolated(bot))
         {
             if (UseBossManaPotion(ai, m, bot)) return true;
-            return leotheras::Tick(ai);
+            return encountercombat::TickIsolated(ai);
         }
         MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Combat, true);
         if (m->emergencyVanished || m->emergencyFeignSpell) return false;
-        if (Creature* released=leotheras::TankPickupBoss(bot))
+        if (Creature* released=encountercombat::ReleasedBoss(bot))
             if (TickBossTankPickup(ai,m,bot,released)) return true;
         auto const mechanic = MechanicPosition(ai, m, false);
         // Nightbane's landing keeps the mechanic's own return route.
