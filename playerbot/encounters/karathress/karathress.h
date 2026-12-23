@@ -13,10 +13,13 @@ namespace ai::karathress
     constexpr unsigned Fire = 22091, Cyclone = 22104;
     struct State;
     std::shared_ptr<State> Bind(Creature* boss, unsigned main, std::vector<encountergroup::ReadyMember> const& roster);
+    Creature* BoundActor(State const& state, Player* member, unsigned entry);
     Player* Owner(Player* bot, Unit* target);
     unsigned OpeningPatient(State const& s, unsigned guid);
     char const* GuardDuty(State const& s, unsigned guid);
     bool HealDuty(Player* bot, Player*& tank, bool& pressure, bool& dedicated);
+    bool AllowsHealing(State const& state, Player* bot, Unit* target);
+    bool OwnsPost(Player* bot);
     bool Collecting(Player* bot);
     bool OwnsRedirect(Player* bot);
     bool Tick(PlayerbotAI* ai);

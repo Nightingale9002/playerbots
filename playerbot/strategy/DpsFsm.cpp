@@ -628,6 +628,7 @@ namespace
         bool priorityProtectionChecked = false;
         bool mechanicPositionChecked = false;
         bool encounterFocusChecked = false;
+        bool encounterSingle = false;
         bool aoeLayerChecked = false;
         // A failed chain must not be proposed again by the single-target
         // rotation after the AoE layer already found breakable control.
@@ -1138,12 +1139,12 @@ namespace
     //   诊断日志仍然打 pack10/pack30 原值，不混用。
     int AoeCount10(Snapshot const& s, BotMem* m)
     {
-        if (encountercombat::arena::SingleTarget(s.bot)) return 0;
+        if (m->encounterSingle || encountercombat::arena::SingleTarget(s.bot)) return 0;
         return s.aoe10;
     }
     int AoeCount30(Snapshot const& s, BotMem* m)
     {
-        if (encountercombat::arena::SingleTarget(s.bot)) return 0;
+        if (m->encounterSingle || encountercombat::arena::SingleTarget(s.bot)) return 0;
         return s.aoe30;
     }
     float AoERange(BotMem* m) { return float(TP(m, "aoe_range", 11.0)); }
@@ -3106,6 +3107,14 @@ namespace
         if (knownSpell && !s.bot->HasSpell(knownSpell)) return false;
         if (dpsfsm::IsForbiddenRankOneHeal(id)) return false;
         Unit* tgt = selfTarget ? selfTarget : (target ? target : s.target);
+        // A hostile totem rejects negative auras. Never spend a GCD retrying
+        // an immune DoT, but retain spells with an immediate damage component.
+        if (tgt && tgt->GetTypeId() == TYPEID_UNIT && static_cast<Creature*>(tgt)->IsTotem())
+        {
+            SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
+            if (spell && !SpellHasDirectDamage(spell) && ai::targetadmission::SpellHasPeriodicDamage(spell))
+                return false;
+        }
         if (tgt && !m->controlledChains.empty() && m->controlledChains.count({id, tgt->GetObjectGuid()}))
             return false;
         auto swipeFailure = [&](char const* stage, uint32 result = 0)
@@ -27042,6 +27051,8 @@ namespace ai
         {
             if (plan.mode == encountercombat::FocusMode::AreaFirst && TryThreatAllowedAoe(ai, m))
                 return DamageLayerResult::Acted;
+            // Spec rotations re-evaluate pack size after the damage layer selected a target.
+            m->encounterSingle = plan.mode == encountercombat::FocusMode::Single;
             m->encounterFocus = plan.target->GetObjectGuid();
             return SelectSingleDamageLayer(ai, m, true, plan.target)
                 ? DamageLayerResult::Single : DamageLayerResult::NoTarget;
@@ -27089,6 +27100,21 @@ namespace ai
         if (TryMultiDotLayer(ai, m)) return DamageLayerResult::Acted;
         return SelectSingleDamageLayer(ai, m, encounterFocus)
             ? DamageLayerResult::Single : DamageLayerResult::NoTarget;
+    }
+
+    static bool TryTotemDamage(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+        if (!s.target || s.target->GetTypeId() != TYPEID_UNIT || !static_cast<Creature*>(s.target)->IsTotem()
+            || s.casting || s.bot->HasGCD(nullptr) || !s.bot->CanAttack(s.target)) return false;
+        switch (s.bot->getClass())
+        {
+            case CLASS_HUNTER: return CastFirst(ai,m,s,{"arcane shot","steady shot"});
+            case CLASS_MAGE: return CastFirst(ai,m,s,{"fire blast","arcane blast","frostbolt"});
+            case CLASS_WARLOCK: return CastFirst(ai,m,s,{"shadowburn","incinerate","shadow bolt"});
+            case CLASS_PRIEST: return CastFirst(ai,m,s,{"mind blast","shadow word: death"});
+            case CLASS_SHAMAN: return CastFirst(ai,m,s,{"lightning bolt","earth shock"});
+            default: return false;
+        }
     }
 
     static bool TickMaulgarShield(PlayerbotAI* ai, BotMem* m)
@@ -28106,7 +28132,9 @@ namespace ai
                 DamageSpellFailures damageSpellFailures{s.target};
                 s.damageSpellFailures = &damageSpellFailures;
                 ai::dpsfsm::TickResult fsmResult = ai::dpsfsm::TickResult::Decline;
-                if (m->spec == Spec::Frost)
+                if (TryTotemDamage(ai, m, s))
+                    fsmResult = ai::dpsfsm::TickResult::Acted;
+                else if (m->spec == Spec::Frost)
                     fsmResult = TickFrostFsm(ai, m, s);
                 else if (m->spec == Spec::Arcane)
                     fsmResult = TickArcaneFsm(ai, m, s);
@@ -28612,6 +28640,7 @@ namespace ai
         m->priorityProtectionChecked = false;
         m->mechanicPositionChecked = false;
         m->encounterFocusChecked = false;
+        m->encounterSingle = false;
         m->aoeLayerChecked = false;
         m->controlledChains.clear();
         m->mechanicPosition = {};

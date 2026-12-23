@@ -223,7 +223,7 @@ namespace ai::encountergroup
                     +"，等法师施法成功后开指定目标并耗尽误导。");
             if (state.council)
             {
-                RaidSay(scope,"输出：飞火图腾优先，萨满→猎人→卡莉蒂丝→深水领主。打断治疗波，避开旋风。");
+                RaidSay(scope,"主坦兼拉猎人及其宠物。盗贼跟副熊打断治疗波。其余输出优先飞火图腾，再打猎人→萨满→卡莉蒂丝→深水领主。避开旋风。");
                 return;
             }
             for(unsigned g=0;g<plan.specs.size();++g)
@@ -616,7 +616,8 @@ namespace ai::encountergroup
                         auto roster=next.roster;
                         if (std::none_of(roster.begin(),roster.end(),[](auto const& r){return r.member.tank && r.mainTank;}))
                             for (auto& r:roster)
-                                if (r.member.tank && r.member.classId==CLASS_DRUID) {r.mainTank=true;break;}
+                                if (r.member.tank && r.member.classId==(council ? CLASS_PALADIN : CLASS_DRUID))
+                                {r.mainTank=true;break;}
                         next.duties=BuildRaidReadyDuties(spec,roster);
                         if (next.duties.plan.valid)
                         {
@@ -634,9 +635,14 @@ namespace ai::encountergroup
                 else if(next.gruul)next.duties=BuildGruulReadyDuties(next.roster);
                 else next.duties=BuildReadyDuties(specs,next.roster);
             }
+            // A bouncing shield can engage a guard before Karathress himself.
+            // Recognize every locked GUID without changing the manual pull target.
+            if(next.council)
+                entries.insert({karathress::Shaman,karathress::Hunter,karathress::Priest});
             for(uint32 entry:entries)
             {
-                Creature* actor=(ten || next.gruul)?selected:GetClosestCreatureWithEntry(requester,entry,120.0f);
+                Creature* actor=next.council?karathress::BoundActor(*next.council,requester,entry):
+                    (ten || next.gruul)?selected:GetClosestCreatureWithEntry(requester,entry,120.0f);
                 if(actor && actor->IsInWorld() && actor->IsAlive() && !actor->IsInCombat() && actor->IsInMap(requester))
                     next.actors.emplace(entry,actor->GetObjectGuid());
             }
@@ -1187,6 +1193,8 @@ namespace ai::encountergroup
     }
     bool AllowsHealing(Player* bot,Unit* target)
     {
+        if(bot && target && bot->GetMapId()==karathress::Map)
+            if(auto council=CouncilState(bot))return karathress::AllowsHealing(*council,bot,target);
         std::lock_guard<std::mutex> lock(mutex);Runtime const* state=Current(bot);
         if(!state || !target)return true;
         Player const* patient=target->GetControllingPlayer();

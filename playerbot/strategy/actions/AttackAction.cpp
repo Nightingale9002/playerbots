@@ -1177,6 +1177,10 @@ bool AttackAction::WaitingForCastThreat(Player* bot, Unit* target, SpellEntry co
     bool const immune = target->GetTypeId() == TYPEID_UNIT && ai::combatcontrol::IsImmuneToTaunt(target);
     if (immune)
     {
+        // Totems reject taunt by subtype. An explicitly threat-free totem
+        // has no pickup tank to supply the usual immune-boss ceiling.
+        if (static_cast<Creature*>(target)->IsTotem()
+            && targetpolicy::IgnoresThreat(PossibleAttackTargetsValue::IgnoreModeOf(target))) return false;
         // A designated caster tank supplies the ceiling for this enemy.
         // Comparing its next spell against its own threat blocks pickup.
         if (ai->IsTank(bot) || encountergroup::Owner(bot,target)==bot || !HasThreatTank(ai, bot)) return false;
