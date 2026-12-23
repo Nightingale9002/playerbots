@@ -384,6 +384,8 @@ namespace
         partypos::CombatPositionSweep attackRangeSweep;
         partypos::CombatPositionSweep offensivePositionSweep;
         partypos::CombatPositionSweep hunterAroundSweep;
+        partypos::CombatPositionSweep tankApproachSweep;
+        partypos::CombatPositionSweep rearSweep;
         ObjectGuid tankApproachTarget;
         uint32 tankApproachAt = 0;
         uint32 tankSidestepAt = 0;
@@ -702,7 +704,10 @@ namespace
         uint32 prepRearmCount = 0;
         bool prepTimedOut = false;
         bool prepManaSkipLogged = false;
-        std::set<uint32> prepResetLogged;
+        ObjectGuid prepWindowTarget;
+        time_t prepWindowRequest = 0;
+        uint32 prepWindowAt = 0;
+        std::set<uint32> prepResetMembers;
         // [2026-11-05 修复·德鲁伊准备形态死锁] **稳定原形态意图**（两字节，只在准备/恢复路径用）：
         //   prepRole     —— 1=猫 2=熊（0=还没有证据）。只由正面证据写入（见 `DrResolveRole()`）；
         //                   **FORM_NONE / 脱形态 / 死亡 / 窗口过期都不是证据**，不能把熊降级成猫。
@@ -4682,7 +4687,7 @@ namespace
         }
         float x, y, z;
         if (!ai->CanMove() || !partypos::FindNearestCombatPosition(s.bot, s.target, 0.0f, maximum,
-            x, y, z, preferBehind)) return false;
+            x, y, z, preferBehind, false, false, false, false, {}, &m->rearSweep)) return false;
         if (partypos::ReachedPoint2d(s.bot, x, y, 0.5f)) return false;
         if (!ai::pullback::MoveAllowed(s.bot, x, y, z)) return false;
         ai::botmove::MovePointTo(s.bot, x, y, z);
@@ -19315,7 +19320,8 @@ namespace ai
         //   ⇒ `phase=no-safe-position` 自锁（只转身不走）。只放宽目标本身，其余检查全保留。
         bool const admittedTarget = partypos::AdmitApproachTarget(bot, target);
         bool const solverOk = partypos::FindNearestCombatPosition(bot, target, 0.0f, reach, x, y, z,
-            false, playerDirected, admittedTarget || playerPush, playerDirected, playerPush);
+            false, playerDirected, admittedTarget || playerPush, playerDirected, playerPush,
+            {}, &m->tankApproachSweep);
         bool const moveOk = solverOk && (playerDirected || ai::pullback::MoveAllowed(bot, x, y, z, nullptr, playerPush));
         bool moving = false;
         if (moveOk)
@@ -20451,6 +20457,18 @@ namespace ai
 
         if (st == State::Prep && TickUpkeep(ai, m, s, /*requiresTankForm=*/true) == TickResult::Acted)
             return TickResult::Acted;
+
+        // Follow the live council assignment even if the old victim is still
+        // an otherwise valid tank. Ordinary rescue deliberately ignores that case.
+        if (!needPrep && !survivalNeeded && encountergroup::Active(bot))
+            if (Unit* assigned=encountergroup::Focus(bot); assigned && assigned->GetVictim()
+                && assigned->GetVictim()!=bot && encountergroup::IsOwner(bot,assigned)
+                && TryHandoffTaunt(ai,m,s,kind,assigned))
+            {
+                ++m->tankTaunts;
+                TankFocusTarget(ai,m,s,assigned);
+                return TickResult::Acted;
+            }
 
         // Form swaps run inside the owning FSM, before generic threat upkeep.
         // The same admission also rejects an off-duty tank's ordinary taunt.
@@ -22279,12 +22297,21 @@ namespace ai
         std::string blockedBy;
         char const* blockedReason = "";
         BotMem* const prepMem = Mem(driver->GetGUIDLow());
-        if (prepMem && prepMem->prepTarget != target->GetObjectGuid())
+        // The driver can already be holding ready and never owe an FSM ack.
+        // Its per-member prepTarget is not the lifetime of this group request.
+        PullStrategy* const order = PullStrategy::Get(driverAi);
+        time_t const requestStart = order && order->GetTarget()==target ? order->GetPullStartTime() : 0;
+        if (prepMem && (prepMem->prepWindowTarget != target->GetObjectGuid()
+            || prepMem->prepWindowRequest != requestStart
+            || WorldTimer::getMSTimeDiff(prepMem->prepWindowAt,now)>=30000))
         {
+            prepMem->prepWindowTarget = target->GetObjectGuid();
+            prepMem->prepWindowRequest = requestStart;
             prepMem->prepBlockedAt.clear();
-            prepMem->prepResetLogged.clear();
+            prepMem->prepResetMembers.clear();
             prepMem->prepTimedOut = false;
         }
+        if (prepMem) prepMem->prepWindowAt = now;
         uint32 prepSkipped = 0;
         char const* prepSkipReason = "";
         uint32 prepSkipWaited = 0;
@@ -22365,17 +22392,14 @@ namespace ai
                 waitFor(member, "combat");
                 return;
             }
-            // Keep supply cooldowns across pulls: rituals, healthstones/seeds and potions.
+            // Keep supply cooldowns and never reset a human player's abilities.
+            if (prepMem && !member->isRealPlayer() && member->GetPlayerbotAI()
+                && prepMem->prepResetMembers.insert(member->GetGUIDLow()).second)
             {
-                uint32 const manaBefore = member->GetPower(POWER_MANA);
                 member->RemoveSomeCooldown([member](SpellEntry const& entry)
                 {
                     return member->HasSpell(entry.Id) && entry.Category != 1177;
                 });
-                bool const firstReset = prepMem && prepMem->prepResetLogged.insert(member->GetGUIDLow()).second;
-                if (firstReset)
-                    sLog.outError("[PB-PREP-RESET] guid=%u mana_before=%u mana_after=%u cd_cleared=1 supply_cd_preserved=1",
-                        member->GetGUIDLow(), manaBefore, member->GetPower(POWER_MANA));
             }
             // All members share resource/busy/combat barriers; only managed bots owe an FSM ack.
             PlayerbotAI* ai = member->GetPlayerbotAI();
@@ -26586,6 +26610,8 @@ namespace ai
         Player* bot = ai->GetBot();
         if (!bot->IsInCombat() && ai->IsRaidReadyHolding() && bot->getClass() == CLASS_HUNTER)
         {
+            // Council archers have their own firing positions and timed shots.
+            if (encountercombat::council::OwnsRedirect(bot)) return false;
             TryOpeningMisdirection(ai, Mem(bot->GetGUIDLow()), bot);
             return true;
         }

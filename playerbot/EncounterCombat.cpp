@@ -753,6 +753,8 @@ namespace ai::targetadmission
         // Assignment governs intentional attacks and taunts. Native tank splash
         // may clip another assigned guard, and redirected shots feed the pickup tank.
         if (direct && (damage || taunt) && vashj::HoldBoss(bot,target)) return false;
+        if (taunt && bot->GetMapId()==565 && encountergroup::Active(bot)
+            && encountergroup::HasAssignedOwner(bot,target) && !encountergroup::IsOwner(bot,target)) return false;
         if (taunt && (karathress::CanAssist(bot,target) || leotheras::AssistBoss(bot,target))) return false;
         if ((taunt || (damage && (direct || !PlayerbotAI::IsTank(bot))))
             && !karathress::AllowsDamage(bot,target)

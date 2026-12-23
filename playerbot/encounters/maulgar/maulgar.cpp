@@ -8,6 +8,7 @@
 // Migrated from playerbot/Maulgar*.h (file-architecture move only).
 #include "playerbot/encounters/maulgar/maulgar.h"
 #include "playerbot/PartyControl.h"
+#include "playerbot/MovementPlanningTick.h"
 #include "Grids/CellImpl.h"
 #include "Grids/GridNotifiers.h"
 #include "Grids/GridNotifiersImpl.h"
@@ -121,7 +122,7 @@ bool RouteAroundHazards(Player* bot, std::vector<Hazard> const& hazards, Movemen
 
 bool PreparationRoute(Player* bot, Point const& goal, std::vector<Hazard> const& hazards, Movement::PointsArray& route) {
         Point const current(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
-        if((current-goal).length()<=1.0f)
+        if(partypos::ReachedPoint2d(bot,goal.x,goal.y,1.0f))
         {route={current};return Safe(bot,hazards,route);}
         if(botmove::UsesGroundObstacles(bot,hazards))
             return botmove::FindGroundRoute(bot,hazards,current,goal,route);
@@ -228,6 +229,33 @@ PreparationAccess FindPreparation(Player* bot) {
         if(!bot || bot->GetMapId()!=565 || !bot->IsInWorld() || !bot->GetGroup())return {};
         return Preparations().Find(PreparationScope(bot),WorldTimer::getMSTime());
     }
+
+// Only the combat copy changes. The next pull keeps its assigned receivers.
+void UpdateOffTanks(Player* scope, encountergroup::Plan& plan, Creature* olm)
+{
+    if (!olm || !olm->IsAlive() || !olm->IsInCombat() || !plan.owners.count(18834)
+        || !plan.owners.count(18836)) return;
+    unsigned& current=plan.owners.at(18834);
+    unsigned& relief=plan.owners.at(18836);
+    Player* holder=scope->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,current));
+    Player* next=scope->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,relief));
+    if (!next || next==holder || !next->IsAlive() || next->GetGroup()!=scope->GetGroup()
+        || next->IsBeingTeleported() || next->HasAura(33130)
+        || next->hasUnitState(UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL)) return;
+    auto decay=[](Player* tank) -> unsigned {
+        auto* aura=tank->GetSpellAuraHolder(33129);
+        return aura ? aura->GetStackAmount() : 0u;
+    };
+    if (holder && holder->IsAlive() && holder->GetGroup()==scope->GetGroup())
+    {
+        // Do not reverse an outstanding handoff while the taunt is in flight.
+        if (!holder->HasAura(33130)
+            && (olm->GetVictim()!=holder || decay(holder)<3 || decay(next)>=decay(holder))) return;
+    }
+    std::swap(current,relief);
+    sLog.outString("[MAULGAR-SWAP] olm=%u blindeye=%u stacks=%u coil=%u",current,relief,
+        holder ? decay(holder) : 0u,unsigned(holder && holder->HasAura(33130)));
+}
 
 bool PreparationTarget(Unit* target) {
         return target && target->GetMapId()==565 && target->GetEntry()==18831;
@@ -475,6 +503,15 @@ bool Prepare(Player* driver, Unit* target) {
                 driver->GetGroup()->GetId(),state.goals.size(),driver->GetInstanceId(),
                 static_cast<unsigned long long>(state.generation));
         }
+        auto blocked=[&](unsigned guid,char const* reason) {
+            uint32 const now=WorldTimer::getMSTime();
+            if(!state.lastWaitReport || WorldTimer::getMSTimeDiff(state.lastWaitReport,now)>=5000)
+            {
+                state.lastWaitReport=now;
+                sLog.outString("[MAULGAR-PREP] phase=waiting bot=%u reason=%s",guid,reason);
+            }
+            return false;
+        };
         for(auto const& goal:state.goals)
         {
             Player* member=driver->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,goal.first));
@@ -482,15 +519,16 @@ bool Prepare(Player* driver, Unit* target) {
             if(member && member->isRealPlayer())continue;
             if(!member || !member->IsAlive() || member->IsInCombat() || member->IsBeingTeleported()
                 || !member->IsInMap(driver) || !member->movespline->Finalized()
-                || (Point(member->GetPositionX(),member->GetPositionY(),member->GetPositionZ())-goal.second).length()>1.5f
-                || !Safe(member,IdleHazards(member),{Point(member->GetPositionX(),member->GetPositionY(),member->GetPositionZ())}))return false;
+                || !partypos::ReachedPoint2d(member,goal.second.x,goal.second.y,1.0f)
+                || !Safe(member,IdleHazards(member),{Point(member->GetPositionX(),member->GetPositionY(),member->GetPositionZ())}))
+                return blocked(goal.first,"staging");
             if(state.plan.healers.count(goal.first))
                 for(uint32 entry:state.plan.specs[state.plan.membership.at(goal.first)].targets)
                 {
                     Player* tank=driver->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,state.plan.owners.at(entry)));
                     if(tank && tank->isRealPlayer())continue;
                     if(!tank || member->GetDistance(tank)>std::min(32.0f,partypos::UsableCombatRange(member,tank,partypos::ROLE_HEALER)-3.0f)
-                        || !member->IsWithinLOSInMap(tank,true))return false;
+                        || !member->IsWithinLOSInMap(tank,true))return blocked(goal.first,"heal-coverage");
                 }
         }
         return true;
@@ -516,7 +554,7 @@ bool TickPreparation(PlayerbotAI* ai, bool& moving) {
         if(!state->solved || goal==state->goals.end())
         {ai::botmove::Hold(bot,MovementOwner::TrackedCone);return true;}
         Point const current(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
-        if((current-goal->second).length()<=1.0f && Safe(bot,obstacles,{current}))
+        if(partypos::ReachedPoint2d(bot,goal->second.x,goal->second.y,1.0f) && Safe(bot,obstacles,{current}))
         {ai::botmove::Hold(bot,MovementOwner::TrackedCone);return true;}
         moving=true;
         if(!bot->movespline->Finalized() && motion.OwnsBotMovement(MovementOwner::TrackedCone)
@@ -864,7 +902,7 @@ void Pulse(Unit& owner, std::uint64_t token) {
                         continue;
                     }
                     Point const goal=step.path.back();
-                    if((here-goal).length()<=1.0f){step.wait="arrived";continue;}
+                    if(partypos::ReachedPoint2d(member,goal.x,goal.y,1.0f)){step.wait="arrived";continue;}
                     arrived=false;
                     PlayerbotAI* ai=member->GetPlayerbotAI();
                     if(!ai->CanMove()){step.wait="cannot-move";continue;}
@@ -1130,6 +1168,12 @@ Unit* FelStalkerToBanish(Player* bot) {
         || !bot->GetGroup() || bot->IsBeingTeleported()) return nullptr;
     Unit* best = nullptr;
     float bestDistance = 0.0f;
+    // Banish is single-target per caster. Replacing it repeatedly frees
+    // the previous stalker and prevents another warlock from taking the new one.
+    for (auto const& tracked : bot->GetTrackedAuraTargets(TRACK_AURA_TYPE_SINGLE_TARGET))
+        if (sSpellMgr.GetFirstSpellInChain(tracked.first->Id)==Banish)
+            if (Unit* held=bot->GetMap()->GetUnit(tracked.second); Banishable(held) && partycontrol::HasBanish(held))
+                return nullptr;
     // Only the party's own attackers are inspected; the encounter's summons are
     // never found with a whole-map object scan.
     for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next()) {
@@ -1140,7 +1184,7 @@ Unit* FelStalkerToBanish(Player* bot) {
             // A live or pending banish already owns this dog; do not chain-cast.
             if (partycontrol::HasBanish(enemy) || partycontrol::PendingLongControl(bot, bot, enemy)) continue;
             float const distance = bot->GetDistance(enemy);
-            if (distance > 35.0f) continue;
+            if (distance > 35.0f || !bot->IsWithinLOSInMap(enemy,true)) continue;
             if (!best || distance < bestDistance) { best = enemy; bestDistance = distance; }
         }
     }
@@ -1381,13 +1425,48 @@ namespace ai::maulgarmovement
         if(!boss || !boss->IsInCombat() || !partypos::EngagedByParty(bot,boss))
         {if(m->maulgarWhirlBoss)clear();return false;}
         bool const spinning=boss->HasAura(33238);
-        bool const tank=encountergroup::Owner(bot,boss)==bot || boss->GetVictim()==bot;
+        bool const assigned=encountergroup::Owner(bot,boss)==bot;
+        bool const tank=assigned || boss->GetVictim()==bot;
         float const radius=maulgarmovement::Radius(bot,33239);
         G3D::Vector3 const here(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
         G3D::Vector3 const center(boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ());
         float const distance=std::hypot(here.x-center.x,here.y-center.y);
         bool const needsUrgentTick=tank || !PlayerbotAI::IsHeal(bot) || distance<radius;
         if(m->maulgarWhirlBoss && m->maulgarWhirlBoss!=boss->GetObjectGuid())clear();
+        // Hold the wall-side receiver while the hunters deliver the boss.
+        // After a knockback or whirlwind, return to that same admitted point.
+        if (assigned && !bot->isRealPlayer())
+        {
+            Point home(0,0,0);
+            bool known=false;
+            {
+                auto prep=FindPreparation(bot);
+                if (prep && prep->solved && prep->target==boss->GetObjectGuid())
+                {
+                    auto goal=prep->goals.find(bot->GetGUIDLow());
+                    if (goal!=prep->goals.end()) { home=goal->second; known=true; }
+                }
+            }
+            if (known && !spinning)
+            {
+                if (m->maulgarWhirlBoss) clear();
+                if (partypos::ReachedPoint2d(bot,home.x,home.y,1.0f))
+                {
+                    botmove::Hold(bot,MovementOwner::TrackedCone);
+                    if (!bot->HasCharmer() && !bot->IsNonMeleeSpellCasted(false) && !bot->HasInArc(boss,0.2f))
+                        botmove::Face(bot,boss);
+                    return false; // keep the tank rotation and ranged pickup available
+                }
+                if (!bot->movespline->Finalized() && motion.OwnsBotMovement(MovementOwner::TrackedCone)
+                    && (bot->movespline->FinalDestination()-home).length()<=1.0f) return true;
+                if (ai->CanMove() && motion.CanChangeMovement() && !ai->IsJumping()
+                    && !bot->IsNonMeleeSpellCasted(false) && movementplanning::Frame::Allowed()
+                    && encounterposition::MoveToPoint(bot,{home.x,home.y,home.z,0},{},boss,1.0f,true))
+                    return true;
+                botmove::Reserve(bot,MovementOwner::TrackedCone);
+                return false;
+            }
+        }
         if(!spinning && (!m->maulgarWhirlBoss || !m->maulgarWhirlTank || !tank))
         {if(m->maulgarWhirlBoss)clear();return false;}
         if(spinning && !tank && distance>=radius+3.0f)
@@ -1442,7 +1521,7 @@ namespace ai::maulgarmovement
             }
             return true;
         };
-        if(!spinning && (here-m->maulgarWhirlHome).length()<=1.0f)
+        if(!spinning && partypos::ReachedPoint2d(bot,m->maulgarWhirlHome.x,m->maulgarWhirlHome.y,1.0f))
         {
             sLog.outString("[MAULGAR-WHIRL] bot=%u phase=returned distance=%.3f",bot->GetGUIDLow(),distance);
             clear();return false;

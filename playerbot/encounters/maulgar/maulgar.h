@@ -28,6 +28,8 @@ namespace ai::maulgarmovement {
 
     using Point = G3D::Vector3;
 
+    void UpdateOffTanks(Player* scope, encountergroup::Plan& plan, Creature* olm);
+
 
     // [统一危险模型 2026-11-20 补课] 莫加尔原先自建了一套 Hazard（2D 圆 + 正面半平面 +
     // 线段相交），与 HazardModel 重复。现在统一使用 hazard::Hazard：来源、半径、角色豁免
@@ -47,7 +49,7 @@ struct Preparation
         std::map<unsigned,Point> firingGoals;
         Point raidAnchor;
         ObjectGuid target,driver;
-        uint32 refreshed=0;
+        uint32 refreshed=0, lastWaitReport=0;
         std::uint64_t generation=0;
         bool solved=false,pendingObserved=false,opening=false;
         std::shared_ptr<maulgaropening::Opening> coordinator;

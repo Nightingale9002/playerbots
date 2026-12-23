@@ -4,6 +4,7 @@
 #include "playerbot/CombatCooldownPolicy.h"
 #include "playerbot/BossBurstControl.h"
 #include "playerbot/BossHealingThreat.h"
+#include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/encounters/hydross/hydross.h"
 #include "playerbot/encounters/leotheras/leotheras.h"
 #include "playerbot/strategy/actions/AttackAction.h"
@@ -110,6 +111,15 @@ namespace {
         }
         it->second.seen=now;
         return it->second;
+    }
+    // A raid map alone does not make a trash pull a boss fight.
+    bool BurstTarget(Player* bot, Unit* target)
+    {
+        if (!bot->GetMap()->IsDungeon()) return true;
+        if (!target || !target->IsAlive() || !target->IsInMap(bot)) return false;
+        if (target->IsPlayer()) return true;
+        return target->GetTypeId()==TYPEID_UNIT
+            && (bosshealing::IsBoss(static_cast<Creature*>(target)) || partypos::IsBossLike(target));
     }
     policy::Fight Inspect(PlayerbotAI* ai, Unit* target)
     {
@@ -316,6 +326,8 @@ bool AllowCast(Player* bot, SpellEntry const* spell, bool item, Unit* target)
         && leotheras::HoldThreatRelief(bot)) return false;
     if (skill.kind==policy::Kind::Resource || skill.kind==policy::Kind::MinorRelief) return true;
     Unit* enemy=Enemy(ai,target);
+    if ((skill.kind==policy::Kind::Burst || skill.kind==policy::Kind::Ordinary)
+        && !BurstTarget(bot,enemy)) return false;
     if (enemy && enemy->GetTypeId()==TYPEID_PLAYER) return true;
     if (skill.kind==policy::Kind::MajorRelief || skill.kind==policy::Kind::Reset)
     {
@@ -387,6 +399,7 @@ bool AllowCast(Player* bot, SpellEntry const* spell, bool item, Unit* target)
 bool HasBurstCandidate(PlayerbotAI* ai, Unit* target)
 {
     Player* bot=ai->GetBot();
+    if (!BurstTarget(bot,target)) return false;
     std::vector<char const*> names;
     switch(bot->getClass())
     {

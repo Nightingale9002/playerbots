@@ -1024,6 +1024,11 @@ namespace ai::encountergroup
             // Gruul has its own shared-boss runtime; council discovery cannot
             // supply or replace this pull's duties.
             if(GruulReady(bot))return;
+            // Check the existing per-group interval before copying the full
+            // profile, assignment and roster for each member of the raid.
+            auto const it=states.find(Scope(bot));
+            if(it!=states.end() && it->second.checked
+                && WorldTimer::getMSTimeDiff(it->second.checked,WorldTimer::getMSTime())<250)return;
         }
         // No spread profile is needed: its cache loader also reads group specs.
         (void)spread::Profiles();
@@ -1117,6 +1122,8 @@ namespace ai::encountergroup
         // Replaced spawns cannot inherit a pull. Missing actors are never deaths.
         if(leader && leader!=state.leader)
         {if(bot->GetMapId()==565)readyStates[key].stale=true;state=Runtime{};return;}
+        if(auto const olm=state.actors.find(18834);olm!=state.actors.end())
+            maulgarmovement::UpdateOffTanks(bot,state.plan,bot->GetMap()->GetCreature(olm->second));
         for(auto const& actor:state.actors)
             if(Creature* unit=bot->GetMap()->GetCreature(actor.second))
                 if(!unit->IsAlive() && state.plan.dead.insert(actor.first).second)
