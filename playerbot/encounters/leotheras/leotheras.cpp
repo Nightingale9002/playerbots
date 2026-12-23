@@ -1013,16 +1013,14 @@ namespace ai::leotheras
         if (!spin) return false;
         auto& motion=*bot->GetMotionMaster();
         if (!ai->CanMove() || ai->IsJumping() || !motion.CanChangeMovement()) return false;
-        uint32 formLeft=0;
-        bool const toDemon=Remaining(boss,Forecast::Form,formLeft)
-            && int32(formLeft)<=spin->GetAuraDuration();
-        float const offset=!toDemon && spin->GetAuraDuration()<=1000 ? 0.f : Sweep;
+        // Keep the interceptors outside the sweep until the aura actually ends.
+        float const offset=Sweep;
         auto const* chase=motion.GetCurrentMovementGeneratorType()==CHASE_MOTION_TYPE
             ? static_cast<ChaseMovementGenerator const*>(motion.GetCurrent()) : nullptr;
         if (!chase || chase->IsCombat() || chase->GetCurrentTarget()!=boss || chase->GetOffset()!=offset)
         {
             MotionMaster::MovementScope scope(motion,MovementOwner::BossMechanic);
-            motion.MoveChase(boss,offset,0.f,offset>0.f,false,false);
+            motion.MoveChase(boss,offset,0.f,true,false,false);
         }
         return true;
     }
@@ -1392,14 +1390,6 @@ namespace ai::leotheras
         // A healer can be in the next sweep even if a different player is
         // being chased. Outside that lane, keep healing even within 25 yd.
         bool const dodge=spinning && InSweep(bot,boss,healer && boss->GetVictim()!=bot);
-        if (spinning && healer && boss->GetVictim()!=bot && !dodge)
-        {
-            if (!bot->movespline->Finalized())
-                for (auto owner : {MovementOwner::Escape,MovementOwner::BossMechanic})
-                    if (bot->GetMotionMaster()->OwnsBotMovement(owner))
-                        botmove::StopOwned(bot,owner);
-            return dpsfsm::TickStationaryEncounterHealing(ai,true);
-        }
         bool const outer=!burn && !spinning && tank!=bot && Humanoid(boss) && !PlayerbotAI::IsTank(bot)
             && (!melee || hold);
         // Keep a loose perimeter. A player with aggro must let the tank
@@ -1413,6 +1403,7 @@ namespace ai::leotheras
                 // cannot finish before the next threat reset.
                 Avoid(hazards,bot,boss,PlayerbotAI::IsTank(bot) ? 12.f : 33.f);
             }
+            else if (spinning) Avoid(hazards,bot,boss,Sweep);
             if (tank && tank!=bot) Avoid(hazards,bot,tank,ChaosRadius);
             if (outer) Avoid(hazards,bot,boss,HumanAvoidance);
             // The spinner crosses 7.5 yd between ordinary planning frames.
@@ -1444,6 +1435,19 @@ namespace ai::leotheras
                 return true;
             }
         }
+        if (spinning)
+        {
+            // A failed stationary heal must not fall through to the normal
+            // range/LOS chase. Keep the reservation for in-range casts too.
+            if (!bot->movespline->Finalized() && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Escape))
+                botmove::StopOwned(bot,MovementOwner::Escape);
+            if (!botmove::Hold(bot,MovementOwner::BossMechanic)) return true;
+            if (healer)
+            {
+                dpsfsm::TickStationaryEncounterHealing(ai,true);
+                return true;
+            }
+        }
         if (demon==boss && tank==bot) FormClock(bot,boss);
         bool const preload=!demon && !dodge && Preloading(bot,boss);
         if (preload && Preload(ai,boss)) return true;
@@ -1457,16 +1461,12 @@ namespace ai::leotheras
         Player* holder=healer && outer ? Holder(bot,boss) : nullptr;
         bool const recover=holder && boss->getThreatManager().getThreat(holder)>0.f
             && !bot->IsWithinDistInMap(holder,40.f);
-        // Retrace only the excess range. A new pursuit through our sector
-        // preempts this movement via the escape decision above.
-        bool const returning=spin && !dodge && spin->GetAuraDuration()<=6000;
-        bool const intercept=returning && PlayerbotAI::IsTank(bot);
         bool const hunter=bot->getClass()==CLASS_HUNTER;
         bool const resume=burn && !spinning && !healer && !melee && tank!=bot
             && !PlayerbotAI::IsTank(bot) && bot->CanAttack(boss);
-        bool const close=preload || returning || resume || (outer && hunter && boss->GetVictim()!=bot);
-        float const limit=intercept ? 25.f : preload ? 30.f : close ? 35.f : 40.f;
-        if ((close || recover || (demon==boss && !healer && !DemonEnding(boss)))
+        bool const close=preload || resume || (outer && hunter && boss->GetVictim()!=bot);
+        float const limit=preload ? 30.f : close ? 35.f : 40.f;
+        if (!spinning && (close || recover || (demon==boss && !healer && !DemonEnding(boss)))
             && !bot->IsWithinDistInMap(boss,limit) && !bot->IsNonMeleeSpellCasted(false,false,true))
         {
             MotionMaster::MovementScope scope(*bot->GetMotionMaster(),MovementOwner::BossMechanic);
@@ -1476,7 +1476,7 @@ namespace ai::leotheras
             {
                 auto state=OpeningFor(bot,true);
                 if (state->departures.Take(bot->GetGUIDLow(),WorldTimer::tickTime())
-                    && botmove::MoveTo(bot,boss,intercept ? 16.f : 27.f)) return !healer;
+                    && botmove::MoveTo(bot,boss,27.f)) return !healer;
             }
         }
         if (tank==bot)
@@ -1484,7 +1484,8 @@ namespace ai::leotheras
             // The assigned caster temporarily tanks instead of dealing raid DPS.
             for (uint32 id : {1038u,25895u})
                 if (bot->HasAura(id)) bot->RemoveAurasDueToSpell(id);
-            bool const ready=Prepare(ai,demon,false);
+            bool const ready=(!spinning || (bot->IsWithinDistInMap(demon,25.f) && bot->IsWithinLOSInMap(demon,true)))
+                && Prepare(ai,demon,false);
             bool const cast=ready && ai->CastSpell("searing pain",demon);
             if (std::getenv("PB_TACTIC_TRACE"))
             {
