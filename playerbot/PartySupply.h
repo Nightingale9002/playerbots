@@ -24,6 +24,8 @@
 namespace ai { namespace partysupply
 {
     static constexpr uint32 SoulwellSpell = 29893;
+    static constexpr uint32 SoulPortal = 181622;
+    bool IsSoulPortalHelper(Player* bot, GameObject* portal);
     static constexpr uint32 TableSpell = 43987;
     static constexpr uint32 NightmareSeed = 22797;
 
@@ -147,6 +149,7 @@ namespace ai { namespace partysupply
         Player* bot = ai ? ai->GetBot() : nullptr;
         if (!bot || bot->isRealPlayer() || bot->getClass() != CLASS_WARLOCK
             || !bot->GetGroup() || !Ready(bot, SoulwellSpell) || OpeningWindow(bot)
+            || dpsfsm::PartyInCombat(bot, false)
             || (!ai->HasCheat(BotCheatMask::item) && !bot->HasItemCount(6265, 1))) return false;
         // The native ritual requires the caster and two nearby party members.
         bool missingStone = false;
@@ -482,8 +485,8 @@ namespace ai { namespace partysupply
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
         if (!Available(bot) || bot->isRealPlayer() || !bot->GetGroup()) return false;
-        // An existing native channel must finish before pull admission. This is
-        // independent of whether its ritual object has appeared yet.
+        // A pull cancels soul portal participation. A table still finishes normally.
+        bool const opening = OpeningWindow(bot);
         for (auto const& slot : bot->GetGroup()->GetMemberSlots())
         {
             Player* owner = sObjectMgr.GetPlayer(slot.guid);
@@ -491,10 +494,10 @@ namespace ai { namespace partysupply
             if (Spell* current = owner->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
             {
                 uint32 const id = current->m_spellInfo ? current->m_spellInfo->Id : 0;
-                if (id == SoulwellSpell || id == TableSpell) return true;
+                if (id == TableSpell || (id == SoulwellSpell && !opening)) return true;
             }
         }
-        if (OpeningWindow(bot)) return false;
+        if (opening) return false;
         bool const hasStone = HasHealthstone(bot);
         for (auto const& slot : bot->GetGroup()->GetMemberSlots())
         {
@@ -520,11 +523,11 @@ namespace ai { namespace partysupply
     }
 
     // Run on each bot's AI thread. GameObject::Use retains normal group/participant checks.
-    inline bool TickRitual(PlayerbotAI* ai)
+    inline bool TickRitual(PlayerbotAI* ai, bool portalOnly = false)
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
-        if (!Available(bot) || bot->isRealPlayer() || !bot->GetGroup() || OpeningWindow(bot)) return false;
-        EnsureStock(ai);
+        if (!Available(bot) || bot->isRealPlayer() || !bot->GetGroup() || (!portalOnly && OpeningWindow(bot))) return false;
+        if (!portalOnly) EnsureStock(ai);
         for (auto const& slot : bot->GetGroup()->GetMemberSlots())
         {
             Player* owner = sObjectMgr.GetPlayer(slot.guid);
@@ -532,27 +535,38 @@ namespace ai { namespace partysupply
             Spell* channel = owner->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
             if (!channel || !channel->m_spellInfo) continue;
             uint32 const spell = channel->m_spellInfo->Id;
-            if (spell != SoulwellSpell && spell != TableSpell) continue;
+            if (spell != SoulwellSpell && (portalOnly || spell != TableSpell)) continue;
             GameObject* portal = owner->GetGameObject(spell);
             if (!portal || !portal->IsInWorld() || !portal->IsSpawned()
-                || portal->GetEntry() != (spell == SoulwellSpell ? 181622u : 186811u)) continue;
+                || portal->GetEntry() != (spell == SoulwellSpell ? SoulPortal : 186811u)) continue;
+            if (spell == SoulwellSpell && (dpsfsm::PartyInCombat(bot, false)
+                || (portalOnly && OpeningWindow(bot)))) return false;
             if (owner == bot) return true;
-            uint32 helpers = 0;
-            bool selected = false;
-            for (auto const& candidate : bot->GetGroup()->GetMemberSlots())
+            if (spell == SoulwellSpell)
             {
-                Player* member = sObjectMgr.GetPlayer(candidate.guid);
-                if (member == owner || !Available(member) || member->isRealPlayer()
-                    || !member->GetPlayerbotAI() || !owner->IsInMap(member)
-                    || !owner->IsWithinDistInMap(member, 40.0f)) continue;
-                if (++helpers > 2) break;
-                if (member == bot) { selected = true; break; }
+                if (portal->HasUniqueUser(bot->GetObjectGuid())) return true;
+                if (!IsSoulPortalHelper(bot, portal)) continue;
             }
-            if (!selected) continue;
-            if (Spell* current = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
-                if (current->m_spellInfo && current->m_spellInfo->Id == spell) return true;
+            else
+            {
+                uint32 helpers = 0;
+                bool selected = false;
+                for (auto const& candidate : bot->GetGroup()->GetMemberSlots())
+                {
+                    Player* member = sObjectMgr.GetPlayer(candidate.guid);
+                    if (member == owner || !Available(member) || member->isRealPlayer()
+                        || !member->GetPlayerbotAI() || !owner->IsInMap(member)
+                        || !owner->IsWithinDistInMap(member, 40.0f)) continue;
+                    if (++helpers > 2) break;
+                    if (member == bot) { selected = true; break; }
+                }
+                if (!selected) continue;
+                if (Spell* current = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
+                    if (current->m_spellInfo && current->m_spellInfo->Id == spell) return true;
+            }
             if (bot->IsNonMeleeSpellCasted(false, false, true) || bot->HasGCD(nullptr)) return false;
-            if (!bot->IsWithinDistInMap(portal, portal->GetInteractionDistance()))
+            if (spell == SoulwellSpell ? !portal->IsAtInteractDistance(bot)
+                : !bot->IsWithinDistInMap(portal, portal->GetInteractionDistance()))
             {
                 ApproachRitualAction approach(ai);
                 return approach.Approach(portal);
@@ -561,7 +575,7 @@ namespace ai { namespace partysupply
             portal->Use(bot);
             return true;
         }
-        return TakeHealthstone(ai);
+        return !portalOnly && TakeHealthstone(ai);
     }
 
     struct EmergencyConsumable

@@ -1,6 +1,7 @@
 
 #include "playerbot/playerbot.h"
 #include "UseMeetingStoneAction.h"
+#include "playerbot/PartySupply.h"
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/ServerFacade.h"
 #include "playerbot/BotSummonRevive.h"
@@ -298,6 +299,8 @@ namespace
 
     bool CanHelpRitual(Player* bot, GameObject* ritual)
     {
+        if (ritual->GetEntry() == ai::partysupply::SoulPortal
+            && (!ai::partysupply::Available(bot) || bot->HasGCD(nullptr))) return false;
         return bot->GetPlayerbotAI() && !bot->GetPlayerbotAI()->IsRealPlayer()
             && bot->IsInWorld() && bot->IsAlive() && !bot->IsInCombat() && !bot->IsBeingTeleported()
             && bot->IsInMap(ritual) && !bot->IsNonMeleeSpellCasted(false, false, true)
@@ -343,6 +346,7 @@ namespace
             {
                 GameObject* ritual = member->GetGameObject(channel->m_spellInfo->Id);
                 if (ritual && ritual->GetEntry() != MEETING_STONE_PORTAL_ENTRY
+                    && ritual->GetEntry() != ai::partysupply::SoulPortal
                     && ritual->GetOwnerGuid() == member->GetObjectGuid() && IsRitualHelper(bot, ritual)) return ritual;
             }
         }
@@ -357,6 +361,11 @@ namespace
                     && IsRitualHelper(bot, gong)) return gong;
         return nullptr;
     }
+}
+
+bool ai::partysupply::IsSoulPortalHelper(Player* bot, GameObject* portal)
+{
+    return IsRitualHelper(bot, portal);
 }
 
 bool MeetingStonePortalTrigger::IsActive()

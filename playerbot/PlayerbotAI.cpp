@@ -496,6 +496,22 @@ void PlayerbotAI::UpdateGroupInvitation(uint32 elapsed)
     DoSpecificAction("accept invitation", Event(), true);
 }
 
+// Helpers channel the same spell as the summoner. Check before normal cast delays.
+static bool CancelSoulPortal(Player* bot, bool combat)
+{
+    if (bot->isRealPlayer()) return false;
+    bool cancelled = false;
+    for (auto slot : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+    {
+        Spell* spell = bot->GetCurrentSpell(slot);
+        if (!spell || !spell->m_spellInfo || spell->m_spellInfo->Id != partysupply::SoulwellSpell) continue;
+        if (!combat && !dpsfsm::PartyInCombat(bot, false) && !partysupply::OpeningWindow(bot)) return false;
+        bot->InterruptSpell(slot);
+        cancelled = true;
+    }
+    return cancelled;
+}
+
 void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
 {
     m_skillTick.BeginTick();
@@ -506,6 +522,11 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         return;
 
     ai::updateperf::Scope updatePerformance(bot->GetGUIDLow(), bot->GetMapId(), bot->GetInstanceId());
+    if (CancelSoulPortal(bot, false))
+    {
+        SpellInterrupted(partysupply::SoulwellSpell);
+        SetAIInternalUpdateDelay(0);
+    }
     bot->GetMotionMaster()->BeginBotMovementUpdate();
     MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Ordinary);
 
@@ -1773,11 +1794,10 @@ void PlayerbotAI::OnCombatStarted()
 {
     if(!IsStateActive(BotState::BOT_STATE_COMBAT))
     {
-        Spell const* spell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-        if (!IsRealPlayer() && spell && spell->m_spellInfo->Id == ai::partysupply::SoulwellSpell)
+        if (CancelSoulPortal(bot, true))
         {
-            bot->InterruptSpell(CURRENT_GENERIC_SPELL);
-            SpellInterrupted(ai::partysupply::SoulwellSpell);
+            SpellInterrupted(partysupply::SoulwellSpell);
+            SetAIInternalUpdateDelay(0);
         }
 
         // Reset the combat start timestamp, unless Reset() kept it because the bot never left combat
@@ -2759,7 +2779,7 @@ bool PlayerbotAI::PrepareDecision(uint32 elapsed, bool minimal)
         return false;
     }
 
-    if (!IsRaidReadyHolding() && partysupply::TickRitual(this))
+    if (!IsRaidReadyPreparing() && partysupply::TickRitual(this, IsRaidReadyHolding()))
     {
         SetAIInternalUpdateDelay(200);
         return false;
