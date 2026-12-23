@@ -85,6 +85,17 @@ struct Point
     float squaredLength() const { return x*x + y*y + z*z; }
 };
 
+static_assert(gauntlet::RescueThreshold(true) == 2 && gauntlet::RescueThreshold(false) == 4);
+static_assert(waves::Priority(true, false, false, false) == 0);
+static_assert(waves::Priority(true, true, false, false) == 4);
+static_assert(waves::Priority(false, true, true, true) == 1);
+static_assert(waves::Priority(false, false, false, true) == 2);
+static_assert(waves::Priority(false, true, false, false) == 3);
+static_assert(waves::PreferSeed(101, 2, 9, 100, 3, 1));
+static_assert(!waves::PreferSeed(100, 2, 1, 100, 3, 9));
+static_assert(waves::PreferSeed(100, 3, 1, 100, 3, 9));
+static_assert(!waves::PreferSeed(100, 3, 9, 100, 3, 9));
+
 int main()
 {
     // The first center is blocked. Exact radius is excluded, ties keep the first castable center.

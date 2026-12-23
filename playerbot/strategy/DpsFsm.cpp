@@ -8,7 +8,6 @@
 #include "playerbot/KargathArena.h"
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/EncounterGroupRuntime.h"
-#include "playerbot/encounters/maulgar/maulgar.h"
 #include "playerbot/strategy/actions/ReachTargetActions.h"
 #include "playerbot/strategy/actions/PullActions.h"
 #include "playerbot/strategy/triggers/PullTriggers.h"
@@ -45,11 +44,9 @@
 #include "playerbot/strategy/values/AoeValues.h"
 #include "playerbot/EncounterAddRange.h"
 #include "playerbot/PartyPositionCoordinator.h"
-#include "playerbot/encounters/janalai/janalai.h"
 #include "playerbot/EncounterSpread.h"
 #include "playerbot/EncounterPositioning.h"
 #include "playerbot/FearTotemTiming.h"
-#include "playerbot/encounters/akilzon/akilzon.h"
 #include "playerbot/NalorakkTactics.h"
 #include "playerbot/CastAvoidance.h"
 #include "playerbot/HealingThreatPause.h"
@@ -1147,7 +1144,7 @@ namespace
     size_t GauntletAoeCount(Player* bot)
     {
         size_t count = 0;
-        for (Unit* enemy : akilzon::GauntletEnemies(bot))
+        for (Unit* enemy : encountercombat::gauntlet::Enemies(bot))
             if (!targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(enemy))) ++count;
         return count;
     }
@@ -2884,13 +2881,12 @@ namespace
 
     static bool JanalaiAoeReady(Player* bot)
     {
-        auto* instance = janalai::ActiveInstance(bot);
-        if (!instance) return true;
-        auto const tanks = janalai::AssignTanks(bot);
-        Player* collector = tanks.adds ? tanks.adds : tanks.main;
+        auto const collection = encountercombat::waves::Collection(bot);
+        if (!collection.active) return true;
+        Player* collector = collection.collector;
         if (!collector) return PlayerbotAI::IsTank(bot);
         BotMem* m = Mem(collector->GetGUIDLow());
-        uint32 const wave = instance->GetJanalaiHatcherWaves();
+        uint32 const wave = collection.number;
         if (m->janalaiAoeInstance != bot->GetInstanceId() || m->janalaiAoeWave != wave)
         {
             m->janalaiAoeInstance = bot->GetInstanceId();
@@ -2904,7 +2900,7 @@ namespace
         // Compare per caller: another class reaching ten cannot unlock a warlock.
         uint32 const required = uint32(std::max(1.0, TP(m, "janalai_aoe_entry_count",
             bot->getClass() == CLASS_WARLOCK ? 15.0 : 10.0)));
-        for (Creature* add : janalai::Hatchlings(bot))
+        for (Creature* add : encountercombat::waves::Hatchlings(bot))
             if (!targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(add))
                 && collector->IsWithinDistInMap(add, radius)
                 && m->janalaiAoeEntered.insert(add->GetObjectGuid()).second
@@ -2922,7 +2918,7 @@ namespace
         // The shared ignore-threat flag also exempts the encounter's collection
         // wait. It does not change target eligibility, CC or native spell rules.
         return targetpolicy::IgnoresThreat(PossibleAttackTargetsValue::IgnoreModeOf(target))
-            || janalai::DamageTargetCollected(bot, target);
+            || encountercombat::waves::DamageTargetCollected(bot, target);
     }
 
     bool FsmAreaCanAffect(Player* bot, SpellEntry const* spell, float x, float y, float z,
@@ -2996,7 +2992,7 @@ namespace
                     : enemy->IsWithinLOS(x, y, z + bot->GetCollisionHeight(), true))
                 && ai::spelladmission::CanAffect(bot, spell, enemy))
             {
-                if (damage && !defensive && enemy->GetEntry() == NPC_HATCHLING
+                if (damage && !defensive && encountercombat::waves::IsHatchling(enemy)
                     && !JanalaiAoeReady(bot)) return reject(7, enemy);
                 if (damage && !defensive && enemy == primary && !JanalaiDamageReady(bot, enemy)) return reject(6, enemy);
                 if (!damage) return true;
@@ -3010,7 +3006,7 @@ namespace
                 if (enemy->HasBreakableByDamageCrowdControlAura()) return reject(2, enemy);
                 if (!scenario && !defensive)
                 {
-                    bool const held = !elite && !ai::akilzon::ProtectedGauntletAoe(bot, enemy)
+                    bool const held = !elite && !ai::encountercombat::gauntlet::ProtectedAoe(bot, enemy)
                         && AttackAction::WaitingForTankThreat(ai, bot, enemy, spell);
                     // Explicit mechanic ceilings retain their own hard limit.
                     if (held && (AttackAction::UsesRankedTankCeiling(enemy, bot)
@@ -3078,7 +3074,7 @@ namespace
                         bot->GetGUIDLow(), stage, uint32(encountercombat::CollectorWave(bot)), uint32(value));
                 }
             }
-            if (PlayerbotAI::PullAdmissionTraceEnabled() && janalai::ActiveInstance(bot)
+            if (PlayerbotAI::PullAdmissionTraceEnabled() && encountercombat::waves::Active(bot)
                 && bot->getClass() == CLASS_WARLOCK
                 && (sSpellMgr.GetFirstSpellInChain(id) == dpsfsm::policy::kSeedLearnedSpell
                     || sSpellMgr.GetFirstSpellInChain(id) == 6789))
@@ -4182,7 +4178,7 @@ namespace
         if (!ai || ai->SkillIssuedThisTick()) return false;
         (void)center; // ignore aoe changes strategy counts, not legal cast centers.
         uint32 id = SpellId(ai, s.bot, m, name);
-        akilzon::GauntletGroundPoint(s.bot, id, x, y, z);
+        encountercombat::gauntlet::GroundPoint(s.bot, id, x, y, z);
         if (!MageAreaSafe(ai, s.bot, id, x, y, z)) return false;
         if (!Ready(s.bot, id))
             return false;
@@ -4218,9 +4214,9 @@ namespace
     {
         if (!ai || ai->SkillIssuedThisTick()) return false;
         (void)center;
-        akilzon::GauntletGroundPoint(s.bot, spellId, x, y, z);
+        encountercombat::gauntlet::GroundPoint(s.bot, spellId, x, y, z);
         if (sSpellMgr.GetFirstSpellInChain(spellId) == 10
-            && !akilzon::GauntletAoeTargetAllowed(s.bot, s.target)) return false;
+            && !encountercombat::gauntlet::AllowsAoe(s.bot, s.target)) return false;
         if (!MageAreaSafe(ai, s.bot, spellId, x, y, z)) return false;
         if (!Ready(s.bot, spellId))
             return false;
@@ -4944,7 +4940,7 @@ namespace
                     if (lastExLog + 3 <= time(nullptr))
                     {
                         lastExLog = time(nullptr);
-                        sLog.outError("[EXECUTE-DBG] %s exId=%u has=%d can=%d res=%d hp=%.1f burst=%.0f rage=%.0f",
+                        sLog.outError("[EXECUTE-DBG] %s exId=%u has=%d can=%d res=%d hp=%.1f burst=%.0f rage=%d",
                             s.bot->GetName(), exId, has ? 1 : 0, can ? 1 : 0, int(res), s.targetHp, BurstHp(m), s.rage);
                     }
                     if (CastFirst(ai, m, s, { "execute" })) break;
@@ -5761,11 +5757,11 @@ namespace ai
             Unit* target = bot->GetPlayerbotAI()->GetUnit(guid);
             if (target && target->IsPlayer()) return encountercombat::IsControlledTarget(bot,target) ? target : nullptr;
             bool active = false;
-            if (auto* instance = janalai::ActiveInstance(bot))
+            if (auto arena = encountercombat::waves::Current(bot); arena.active)
             {
-                Unit* boss = instance->GetSingleCreatureFromStorage(NPC_JANALAI, true);
+                Unit* boss = arena.boss;
                 active = boss && boss->IsAlive() && boss->IsInCombat() && target
-                    && (target == boss || target->GetEntry() == NPC_HATCHLING || janalai::IsHatcher(target));
+                    && (target == boss || encountercombat::waves::IsHatchling(target) || encountercombat::waves::IsHatcher(target));
             }
             else
             {
@@ -9293,7 +9289,7 @@ namespace ai
             return false;
         SpellEntry const* seedSpell = sServerFacade.LookupSpellInfo(learnedSeedId);
         SpellEntry const* explosion = sServerFacade.LookupSpellInfo(ai::dpsfsm::policy::kSeedExplosionSpell);
-        if (!akilzon::GauntletAoeTargetAllowed(s.bot, s.target)) return false;
+        if (!encountercombat::gauntlet::AllowsAoe(s.bot, s.target)) return false;
         if (!seedSpell || !explosion)
         {
             uint32 const nowSafe = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
@@ -9376,7 +9372,7 @@ namespace ai
                     || dpsfsm::SkipEngine(s.bot->GetGUIDLow())); }) < 2)
             return false;
         if (std::any_of(blast.begin(), blast.end(), [](Unit* victim)
-            { return victim->GetEntry() == NPC_HATCHLING; }) && !JanalaiAoeReady(s.bot)) return false;
+            { return encountercombat::waves::IsHatchling(victim); }) && !JanalaiAoeReady(s.bot)) return false;
         unsigned passed = 0;
         auto const groupTargets = GroupDamageTargets(s.bot);
         for (Unit* victim : blast)
@@ -9384,7 +9380,7 @@ namespace ai
             if (!AllowsGroupDamage(s.bot, victim, groupTargets)
                 || !PossibleAttackTargetsValue::AllowsTarget(victim, s.bot)
                 || victim->HasBreakableByDamageCrowdControlAura()) return false;
-            if (akilzon::GauntletActive(s.bot) && !partypos::EngagedByParty(s.bot, victim)) return false;
+            if (encountercombat::gauntlet::Active(s.bot) && !partypos::EngagedByParty(s.bot, victim)) return false;
             bool const elite = AttackAction::IsEliteThreatTarget(victim);
             unsigned explosions = 1;
             if (elite)
@@ -9395,7 +9391,7 @@ namespace ai
                             source->GetPositionY() - victim->GetPositionY(), source->GetPositionZ() - victim->GetPositionZ(), blastRadius))
                         ++explosions;
             bool const held = !dpsfsm::SkipEngine(s.bot->GetGUIDLow())
-                && (elite || !akilzon::ProtectedGauntletAoe(s.bot, victim))
+                && (elite || !encountercombat::gauntlet::ProtectedAoe(s.bot, victim))
                 && AttackAction::WaitingForTankThreat(ai, s.bot, victim,
                     elite && victim != primary ? explosion : seedSpell, explosions);
             if (held && (elite || AttackAction::UsesRankedTankCeiling(victim, s.bot)
@@ -9416,21 +9412,12 @@ namespace ai
         return allowed;
     }
 
-    static bool JanalaiSeedPreferred(Creature* candidate, unsigned count, Creature* best, unsigned bestCount)
-    {
-        if (!best) return true;
-        if (candidate->GetHealth() != best->GetHealth()) return candidate->GetHealth() > best->GetHealth();
-        if (count != bestCount) return count > bestCount;
-        return candidate->GetObjectGuid() < best->GetObjectGuid();
-    }
-
     static Creature* JanalaiSeedTarget(PlayerbotAI* ai, BotMem* m)
     {
         Player* bot = ai->GetBot();
-        if (bot->getClass() != CLASS_WARLOCK || !janalai::ActiveInstance(bot)
+        if (bot->getClass() != CLASS_WARLOCK || !encountercombat::waves::Active(bot)
             || !JanalaiAoeReady(bot)) return nullptr;
-        auto const tanks = janalai::AssignTanks(bot);
-        Player* collector = tanks.adds ? tanks.adds : tanks.main;
+        Player* collector = encountercombat::waves::Collector(bot);
         if (!collector) return nullptr;
         uint32 const seedId = SpellId(ai, bot, m, "seed of corruption", false);
         SpellEntry const* explosion = sServerFacade.LookupSpellInfo(dpsfsm::policy::kSeedExplosionSpell);
@@ -9441,13 +9428,13 @@ namespace ai
         float const radius = GetSpellRadius(sSpellRadiusStore.LookupEntry(explosion->EffectRadiusIndex[effect]));
         if (radius <= 0.0f) return nullptr;
 
-        auto const adds = janalai::Hatchlings(bot);
+        auto const adds = encountercombat::waves::Hatchlings(bot);
         Creature* best = nullptr;
         unsigned bestCount = 1;
         for (Creature* center : adds)
         {
             if (SeedOccupied(bot,center)
-                || !janalai::AtPickupPoint(bot, center, 8.0f)
+                || !encountercombat::waves::AtPickup(bot, center)
                 || !PossibleAttackTargetsValue::AllowsDamageTarget(center, bot)
                 || !JanalaiDamageReady(bot, center)) continue;
             unsigned count = 0;
@@ -9456,7 +9443,7 @@ namespace ai
                     && add->GetDistance(center, true, DIST_CALC_NONE) <= radius * radius
                     && ai::spelladmission::CanAffect(bot, explosion, add))
                     ++count;
-            if (count < 2 || !JanalaiSeedPreferred(center, count, best, bestCount)
+            if (count < 2 || !encountercombat::waves::PreferSeedTarget(center, count, best, bestCount)
                 || !ai->CanCastSpell(seedId, center, 0)) continue;
             Snapshot seed;
             seed.bot = bot;
@@ -9506,7 +9493,7 @@ namespace ai
             if (encountercombat::HoldConsecration(bot)) return false;
             if (encountercombat::PreparingPack(bot)) return true;
         }
-        if (maulgaropening::Reserved(bot,bot,spell,target)) return true;
+        if (encountercombat::council::Reserved(bot, spell, target)) return true;
         if (targetadmission::IsManualOpening(bot, bot, spell, target)) return true;
         if (AttackAction::IsDamageArea(spell)
             && WaitForAttackStrategy::ShouldWait(bot->GetPlayerbotAI(), spell, target, false)) return false;
@@ -9522,7 +9509,7 @@ namespace ai
             return WarlockSeedThreatSafe(bot->GetPlayerbotAI(), Mem(bot->GetGUIDLow()), seed);
         }
         if (sSpellMgr.GetFirstSpellInChain(spell->Id) == 10 && target && target != bot
-            && !akilzon::GauntletAoeTargetAllowed(bot, target)) return false;
+            && !encountercombat::gauntlet::AllowsAoe(bot, target)) return false;
         if (spell->Targets & TARGET_FLAG_DEST_LOCATION)
         {
             // Match PlayerbotAI's native unit-target destination selection.
@@ -9676,7 +9663,7 @@ namespace ai
 
         // Count the engaged pack even when Thunderclap keeps us beyond 30 yards.
         if (AoeCount30(s, m) >= AoEPack(m)
-            || (akilzon::GauntletActive(s.bot)
+            || (encountercombat::gauntlet::Active(s.bot)
                 && GauntletAoeCount(s.bot) >= size_t(AoEPack(m))))
             return State::Aoe;
 
@@ -9850,7 +9837,7 @@ namespace ai
             return State::Recover;
 
         // The eagle gauntlet uses spreading Seed for every warlock spec.
-        if ((akilzon::GauntletActive(s.bot)
+        if ((encountercombat::gauntlet::Active(s.bot)
                 && GauntletAoeCount(s.bot) >= size_t(AoEPack(m)))
             || (m->spec == Spec::Demonology && AoeCount30(s, m) >= AoEPack(m)))
             return State::Aoe;
@@ -9919,7 +9906,7 @@ namespace ai
     std::vector<ai::raiddebuff::Warlock> RaidWarlocks(PlayerbotAI* ai, BotMem* m, Unit* target)
     {
         std::vector<ai::raiddebuff::Warlock> members;
-        bool const blindeye = maulgarmovement::CurseDuty(ai->GetBot(), target);
+        bool const blindeye = encountercombat::council::CurseDuty(ai->GetBot(), target);
         auto add = [&](Player* player)
         {
             if (!player || !player->IsInWorld() || !player->IsAlive() || player->IsBeingTeleported()
@@ -9964,7 +9951,7 @@ namespace ai
         auto curses = RaidCurseAuras(ai, m, target);
         auto members = RaidWarlocks(ai, m, target);
         uint64 const self = ai->GetBot()->GetObjectGuid().GetRawValue();
-        if (maulgarmovement::CurseDuty(ai->GetBot(), target))
+        if (encountercombat::council::CurseDuty(ai->GetBot(), target))
         {
             uint64 executor = 0;
             for (Warlock const& warlock : members)
@@ -10075,7 +10062,7 @@ namespace ai
         }
         if (!TryCast(ai, m, s, curse, nullptr))
             return false;
-        if (maulgarmovement::Blindeye(s.target)
+        if (encountercombat::council::TraceCurse(s.target)
             && std::string(curse) == "curse of tongues")
             sLog.outString("[MAULGAR-CURSE] phase=cast bot=%u entry=%u spell=%u", s.bot->GetGUIDLow(), s.target->GetEntry(), id);
         if (++m->wlCurseTries >= 2)
@@ -10166,15 +10153,15 @@ namespace ai
 
     bool CastWarlockPackSeed(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
-        if (!akilzon::GauntletActive(s.bot)) return TryCast(ai, m, s, "seed of corruption", nullptr);
+        if (!encountercombat::gauntlet::Active(s.bot)) return TryCast(ai, m, s, "seed of corruption", nullptr);
         uint32 const id = SpellId(ai, s.bot, m, "seed of corruption", false);
         if (!id) return false;
-        auto const engaged = akilzon::GauntletEnemies(s.bot);
+        auto const engaged = encountercombat::gauntlet::Enemies(s.bot);
         std::vector<Unit*> targets(engaged.begin(), engaged.end());
         std::sort(targets.begin(),targets.end(),SeedHealthOrder);
         for (Unit* enemy : targets)
         {
-            if (!akilzon::GauntletAoeTargetAllowed(s.bot, enemy)
+            if (!encountercombat::gauntlet::AllowsAoe(s.bot, enemy)
                 || SeedOccupied(s.bot,enemy)
                 || !ai->CanCastSpell(id, enemy, 0)) continue;
             if (!CastChecked(ai, m, s, "seed of corruption", enemy, nullptr, true)) continue;
@@ -10291,8 +10278,8 @@ namespace ai
         // Between packs, spend the damage window on the boss. Combat pet setup
         // and proactive refills wait for the hatchers; an unaffordable filler still
         // uses the single-target table's health-safe Life Tap.
-        if (janalai::WarlockWork(s.bot) == janalai::WarlockPhase::Boss
-            && s.target && s.target->GetEntry() == NPC_JANALAI)
+        if (encountercombat::waves::CasterOnBoss(s.bot)
+            && encountercombat::waves::IsBoss(s.target))
         {
             m->state = State::Maintain;
             return dotSpec ? TickWarlockDotsMaintain(ai, m, s) : TickWarlockMaintain(ai, m, s);
@@ -10300,7 +10287,7 @@ namespace ai
 
         // Refill during the rotation instead of waiting until the next filler is
         // unaffordable. Keep both a health reserve and a meaningful mana deficit.
-        if (janalai::WarlockWork(s.bot) != janalai::WarlockPhase::Boss
+        if (!encountercombat::waves::CasterOnBoss(s.bot)
             && s.selfHp > float(TP(m, "lifetap_hp", 55.0))
             && m->wlManaGap >= float(TP(m, "lifetap_deficit", 2000.0))
             && TryCastSelf(ai, m, s, "life tap"))
@@ -10362,7 +10349,7 @@ namespace ai
                 CommandPetAttack(s);
                 // [2026-11-01 站长口径] 痛苦进不了这一档（EvalWarlockDots 不给它 Aoe），这里只是防御：
                 //   真的走到就把"前 multidot_max 个铺腐蚀"当群架，铺完用暗影箭填充。
-                if (dotSpec && m->spec == Spec::Affliction && !akilzon::GauntletActive(s.bot))
+                if (dotSpec && m->spec == Spec::Affliction && !encountercombat::gauntlet::Active(s.bot))
                 {
                     int multi = 1;
                     bool const spread = WarlockMultiCorruption(ai, m, s, multi);
@@ -15079,7 +15066,7 @@ namespace ai
         }
         if (!canCast)
         {
-            maulgarmovement::NoteHealRejected(s.bot, tgt, id, uint32(res));
+            encountercombat::council::NoteHealRejected(s.bot, tgt, id, uint32(res));
             if (res == SPELL_FAILED_NO_POWER && healEntry)
                 HealLogNoPower(m, s.bot, tgt, id, Spell::CalculatePowerCost(healEntry, s.bot));
             bool const selfFix = (res == SPELL_FAILED_TARGET_FRIENDLY)
@@ -15567,7 +15554,7 @@ namespace ai
             if (u->IsPlayer() && !(s.healing.fixedDuty && s.healing.raidHealing))
                 h.priorityHealGoal = std::max(h.priorityHealGoal, s.healing.healthGoal);
             if (fullHealthPatient==u) h.priorityHealGoal=100.0f;
-            if (duty.tank == u && maulgarmovement::PrioritizeFullHealth(bot, u)) h.priorityHealGoal = 100.0f;
+            if (duty.tank == u && encountercombat::council::PrioritizeFullHealth(bot, u)) h.priorityHealGoal = 100.0f;
             h.maintainBossTank = maintainBossTank && u == duty.tank;
             if (h.maintainBossTank) h.priorityHealGoal = 100.0f;
             {
@@ -15851,7 +15838,7 @@ namespace ai
         // mana too, and only report a wait if neither direct heal is affordable.
         bool const tryFlash = cfg == &kHealPaladinHoly && (lowMana
             || s.bot->GetPowerPercent(POWER_MANA) < TP(m, "recover_mana", 20.0));
-        if (lowMana || tryFlash || (st == State::Emergency && h.tank && ai::akilzon::ActiveBoss(s.bot)))
+        if (lowMana || tryFlash || (st == State::Emergency && h.tank && ai::encountercombat::gauntlet::StormBoss(s.bot)))
         {
             id = HealPickRank(ai, m, h.u, cfg->bigHeal, int32(deficitD), safety, &theory, true, !tryFlash);
             if (!id && tryFlash)
@@ -17619,7 +17606,7 @@ namespace ai
         if (role != 3 && encountercombat::CastPenalty(s.bot)) return HealZuljinEagle(ai, m, s, cfg, list);
 
         if (role != 3)
-            if (Creature* boss = ai::akilzon::ActiveBoss(s.bot))
+            if (Creature* boss = ai::encountercombat::gauntlet::StormBoss(s.bot))
                 for (HealTgt const& patient : list)
                 {
                     if (!patient.u || patient.u != boss->GetVictim() || !patient.tank || patient.hpPct > 35.0f)
@@ -18754,13 +18741,13 @@ namespace ai
             if (!victim || victim == bot) continue;
             if (tanksplit::HeldByPeer(bot, enemy))
             {
-                if (!akilzon::GauntletActive(bot) && !tanksplit::Decide(bot, enemy).take) return false;
+                if (!encountercombat::gauntlet::Active(bot) && !tanksplit::Decide(bot, enemy).take) return false;
                 continue;
             }
             if (victim->IsAlive() && ((victim->IsPlayer() && bot->IsInGroup(victim)) || ai::IsPartyEscort(bot, victim)))
                 ++rescues;
         }
-        if (rescues < (akilzon::GauntletActive(bot) ? 2u : 4u)
+        if (rescues < encountercombat::gauntlet::RescueThreshold(encountercombat::gauntlet::Active(bot))
             || !CastSelfCentered(ai, m, s, name)) return false;
         ++m->tankTaunts;
         ++m->tankPickups;
@@ -18776,14 +18763,14 @@ namespace ai
         // The outer survival hook reaches this before the collector recovery
         // tick. Apply the same ground/add-tank gate at the shared spell entry.
         if (nightbane::CollectorRecoveryBoss(s.bot) || encountercombat::HoldConsecration(s.bot)
-            || (s.bot->IsMounted() && akilzon::GauntletWantsMount(s.bot))) return false;
+            || (s.bot->IsMounted() && encountercombat::gauntlet::WantsMount(s.bot))) return false;
         if (s.casting) return false;
-        bool const campOpening = akilzon::GauntletCampOpening(s.bot) || encountercombat::CollectorWave(s.bot);
-        bool const collecting = janalai::CollectingHatchlings(s.bot);
-        if (janalai::CollectorBossTarget(s.bot, s.target) && !collecting) return false;
+        bool const campOpening = encountercombat::gauntlet::CampOpening(s.bot) || encountercombat::CollectorWave(s.bot);
+        bool const collecting = encountercombat::waves::Collecting(s.bot);
+        if (encountercombat::waves::CollectorBossTarget(s.bot, s.target) && !collecting) return false;
         bool const lowMana = double(s.power) < TP(m, "prot_mana_low", 25.0);
         float const consRadius = float(TP(m, "pal_cons_radius", 8.0));
-        auto const hatchlings = collecting ? janalai::Hatchlings(s.bot) : std::vector<Creature*>{};
+        auto const hatchlings = collecting ? encountercombat::waves::Hatchlings(s.bot) : std::vector<Creature*>{};
         bool const consWorth = campOpening || (collecting
             ? std::any_of(hatchlings.begin(), hatchlings.end(), [&](Creature* add)
                 { return s.bot->IsWithinDistInMap(add, consRadius); })
@@ -18794,7 +18781,7 @@ namespace ai
         {
             uint32 const consMax = SpellId(ai, s.bot, m, "consecration", false);
             if (consMax && CastSelfCenteredId(ai, m, s, consMax, "consecration"))
-            { akilzon::GauntletCampConsecrated(s.bot); return true; }
+            { encountercombat::gauntlet::NoteConsecration(s.bot); return true; }
         }
         if (consWorth && (collecting || (lowMana && s.power >= float(TP(m, "prot_mana_floor", 10.0)))))
         {
@@ -18803,7 +18790,7 @@ namespace ai
             uint32 const cons1 = SpellIdAtRank(ai, m, "consecration",
                 uint32(consRank < 1.0 ? 1 : int(consRank)), false);
             if (cons1 && CastSelfCenteredId(ai, m, s, cons1, "consecration"))
-            { akilzon::GauntletCampConsecrated(s.bot); return true; }
+            { encountercombat::gauntlet::NoteConsecration(s.bot); return true; }
         }
         return false;
     }
@@ -18812,8 +18799,8 @@ namespace ai
     {
         // The assigned collector spends mana on adds. Boss white swings and
         // Wisdom recovery have their own admission before the tank rotation.
-        bool const collectorBoss = janalai::CollectorBossTarget(s.bot, s.target);
-        bool const collecting = janalai::CollectingHatchlings(s.bot);
+        bool const collectorBoss = encountercombat::waves::CollectorBossTarget(s.bot, s.target);
+        bool const collecting = encountercombat::waves::Collecting(s.bot);
         if (collectorBoss && !collecting) return false;
         bool acted = false;
         double const lowManaPct = TP(m, "prot_mana_low", 25.0);
@@ -19097,9 +19084,8 @@ namespace ai
 
     static bool TickJanalaiCollectorRecovery(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
-        if (!janalai::CollectorAwaitingHatchlings(bot)) return false;
-        auto* instance = janalai::ActiveInstance(bot);
-        Creature* boss = instance ? instance->GetSingleCreatureFromStorage(NPC_JANALAI, true) : nullptr;
+        if (!encountercombat::waves::AwaitingAdds(bot)) return false;
+        Creature* boss = encountercombat::waves::Current(bot).boss;
         return TickCollectorManaRecovery(ai, m, bot, boss, "janalai-collector-recovery");
     }
 
@@ -19307,7 +19293,7 @@ namespace ai
         bool const playerPush = pull && pull->IsPlayerPushTarget(target);
         auto& motion = *bot->GetMotionMaster();
         MovementOwner const moveOwner = rescue && ai::kargath::Active(bot)
-            ? MovementOwner::Arena : rescue && akilzon::GauntletActive(bot)
+            ? MovementOwner::Arena : rescue && encountercombat::gauntlet::Active(bot)
                 ? MovementOwner::Reaction : MovementOwner::Combat;
         MotionMaster::MovementScope movementOwner(motion, moveOwner);
         if (bot->CanReachWithMeleeAttack(target) && bot->IsWithinLOSInMap(target, true))
@@ -20225,7 +20211,7 @@ namespace ai
         else
             CountHostilesNear(ai, bot, pickupRange, &adds, true);
         // Scheduled road pulls can be idle when the tank reaches its approach point.
-        akilzon::GauntletAppendPullTargets(bot, pickupRange, adds);
+        encountercombat::gauntlet::AppendPullTargets(bot, pickupRange, adds);
         Unit* sharedBoss = encountercombat::SharedTankFocus(bot);
         if (sharedBoss && AttackAction::UsesRankedTankCeiling(sharedBoss, bot))
             adds.assign(1, sharedBoss);
@@ -20584,7 +20570,7 @@ namespace ai
                     // with the learned Divine Shield only when no healer is
                     // within 40 yards; normal tank recovery resumes after it.
                     else if (!healerNear && bot->GetHealthPercent() < 25.0f
-                        && ai::akilzon::GauntletActive(bot) && ai::akilzon::GauntletStage(bot) == 1
+                        && ai::encountercombat::gauntlet::OpeningStage(bot)
                         && PalCastSelfRaw(ai, m, s, "divine shield"))
                     {
                         ++m->tankSurvivals;
@@ -20629,7 +20615,7 @@ namespace ai
                 }
                 // 真人队长负责普通开怪，鹰道按当前阶段分工拉怪。已交战的怪照常救场。
                 if (ai->GroupLedByHuman() && !rescue && !partypos::EngagedByParty(bot, pick)
-                    && !akilzon::GauntletPermitsPull(bot, pick))
+                    && !encountercombat::gauntlet::PermitsPull(bot, pick))
                 {
                     st = State::Maintain;
                     break;
@@ -22370,7 +22356,7 @@ namespace ai
             float const regroupDx = member->GetPositionX() - driver->GetPositionX();
             float const regroupDy = member->GetPositionY() - driver->GetPositionY();
             float const regroupDz = member->GetPositionZ() - driver->GetPositionZ();
-            if (!maulgarmovement::PreparationTarget(target) && (PlayerbotAI::IsHeal(member)
+            if (!encountercombat::council::TimedOpening(target) && (PlayerbotAI::IsHeal(member)
                 ? regroupDx * regroupDx + regroupDy * regroupDy + regroupDz * regroupDz > regroupRange * regroupRange
                 : member->GetDistance(driver) > 45.0f))
                 softWait(member, "regroup");
@@ -22445,7 +22431,7 @@ namespace ai
                     request(ref->getSource());
         // Staging is a hard admission barrier, including every assigned tank and
         // healer. The ordinary missing-ack timeout must never skip positioning.
-        if (!maulgarmovement::Prepare(driver, target))
+        if (!encountercombat::council::Prepare(driver, target))
             waitFor(driver, "maulgar-position");
         // Keep refreshing every member's normal preparation above. Missing raid
         // buffs and control assignments never use the soft ack timeout, and
@@ -22644,13 +22630,13 @@ namespace ai
         if (!gruul::EntranceReady(bot, target))
             return TraceAdmissionDecision(ai, target, "execute-gruul-entrance", false);
         BotMem* m = Mem(bot->GetGUIDLow());
-        if(maulgarmovement::PreparationTarget(target))
+        if(encountercombat::council::TimedOpening(target))
         {
             // Council openings always use the shared clock, including commands
             // without an autonomous route. Existing trash combat cannot admit it.
-            if(!maulgaropening::Current(bot) && bot->IsAlive() && target->IsAlive()
-                && target->IsInWorld() && target->IsInMap(bot) && !PartyInCombat(bot,false)
-                && PrepareForPull(ai,target,m->prepStage))maulgaropening::Start(bot);
+            encountercombat::council::TryOpening(bot, target, [&] {
+                return !PartyInCombat(bot, false) && PrepareForPull(ai, target, m->prepStage);
+            });
             if(encounterpull::WaitingForResources(bot))
                 return TraceAdmissionDecision(ai,target,"execute-raid-resources",false,1);
             return TraceAdmissionDecision(ai,target,"execute-maulgar-timed-opening",false);
@@ -22670,8 +22656,8 @@ namespace ai
         if (!PullAdmissionGate(bot, m))
             return admitOpening("execute-unmanaged", 0);
         bool const preparationReady = encountercombat::PullPreparationReady(bot, target);
-        if (maulgarmovement::PreparationTarget(target) && !PartyInCombat(bot, false)
-            && !maulgarmovement::Prepare(bot, target))
+        if (encountercombat::council::TimedOpening(target) && !PartyInCombat(bot, false)
+            && !encountercombat::council::Prepare(bot, target))
         {
             m->bossPullAdmitted.Clear();
             m->bossPullAdmittedRequest = 0;
@@ -22717,8 +22703,8 @@ namespace ai
         // from the positions the party actually reaches. BeginPull stays idempotent
         // for this pull (only a new request retries a failed solve) and is called
         // before the admitted fast path, so no tick is admitted without a live plan.
-        bool const entryReady = maulgarmovement::PreparationTarget(target)
-            ? maulgarmovement::Prepare(bot,target) : (!closeBoss || bossopening::EntryReady(ai,target));
+        bool const entryReady = encountercombat::council::TimedOpening(target)
+            ? encountercombat::council::Prepare(bot,target) : (!closeBoss || bossopening::EntryReady(ai,target));
         bool plannedReady = !closeBoss;
         if (closeBoss && entryReady && bot->GetGroup())
         {
@@ -23039,13 +23025,10 @@ namespace ai
                 }
             }
         if (bot->getClass() == CLASS_PALADIN && bot->IsInCombat() && !ai->SkillIssuedThisTick()
-            && akilzon::GauntletActive(bot))
+            && encountercombat::gauntlet::Active(bot))
         {
-            DynamicObject* ground = akilzon::GauntletConsecration(bot);
-            auto const enemies = akilzon::GauntletEnemies(bot);
-            unsigned gathered = 0;
-            for (Unit* enemy : enemies)
-                if (akilzon::InsideConsecration(enemy, ground)) ++gathered;
+            auto const pack = encountercombat::gauntlet::GatheredPack(bot);
+            auto* ground = pack.ground;
             if (ground)
                 for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
                 {
@@ -23055,9 +23038,7 @@ namespace ai
                         || !warlock->GetVictim()
                         || paladinaura::HasBlessingOfProtection(warlock)
                         || paladinaura::HasForbearance(warlock)) continue;
-                    bool const pursued = std::any_of(enemies.begin(), enemies.end(), [&](Unit* enemy)
-                        { return enemy->GetVictim() == warlock; });
-                    if (!pursued && gathered < akilzon::SeedPackSize) continue;
+                    if (!pack.NeedsProtection(warlock)) continue;
                     // Prefer an available healer's protection; keep the main
                     // tank's next GCD available for Consecration and pickups.
                     Player* protector = nullptr;
@@ -23079,7 +23060,7 @@ namespace ai
                     if (protector == bot && EmergencyCast(ai, m, support, "blessing of protection", warlock, instantOnly))
                     {
                         sLog.outError("[GAUNTLET-PROTECTION] paladin=%u warlock=%u gathered=%u ground=%u",
-                            bot->GetGUIDLow(), warlock->GetGUIDLow(), gathered, ground->GetGUIDLow());
+                            bot->GetGUIDLow(), warlock->GetGUIDLow(), pack.gathered, ground->GetGUIDLow());
                         return true;
                     }
                 }
@@ -24050,7 +24031,7 @@ namespace ai
     // ==========================================================================
     static bool TickJanalaiWarlockRecovery(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
-        if (janalai::WarlockWork(bot) != janalai::WarlockPhase::Hatcher) return false;
+        if (!encountercombat::waves::CasterOnHatcher(bot)) return false;
         // Hatchers belong to their assigned killers. Refill before the pack arrives;
         // a live hatchling immediately hands control back to the existing seed layer.
         m->holdThisTick = true;
@@ -24066,7 +24047,7 @@ namespace ai
 
     static bool KeepJanalaiSeedCast(Player* bot)
     {
-        if (!bot || bot->getClass() != CLASS_WARLOCK || !janalai::ActiveInstance(bot)) return false;
+        if (!bot || bot->getClass() != CLASS_WARLOCK || !encountercombat::waves::Active(bot)) return false;
         Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
         if (!cast || cast->getState() != SPELL_STATE_CASTING || !cast->m_spellInfo
             || sSpellMgr.GetFirstSpellInChain(cast->m_spellInfo->Id) != policy::kSeedLearnedSpell) return false;
@@ -24117,9 +24098,8 @@ namespace ai
             return false;
         if (Player* controlled=encountercombat::ControlledTarget(bot))
             return ApplyEncounterFocus(ai,m,controlled,controlled->GetCharmer(),IsMeleeSpec(m->spec));
-        auto* jan = janalai::ActiveInstance(bot);
-        Unit* boss = jan ? jan->GetSingleCreatureFromStorage(NPC_JANALAI, true)
-            : encounteradds::PolicyBoss(bot);
+        auto const arena = encountercombat::waves::Current(bot);
+        Unit* boss = arena.active ? arena.boss : encounteradds::PolicyBoss(bot);
         if (!boss) return false;
         static std::mutex mutex;
         static std::map<std::tuple<uint32,uint32,uint32,uint32>,ObjectGuid> focuses;
@@ -24127,16 +24107,16 @@ namespace ai
         uint32 priorityAdd=0;
         bool inRangeOnly=false;
         bool const rescoreAdds = encountertactics::UsesDirectRangeRecovery(bot, boss);
-        bool const dragonhawks = jan != nullptr;
-        bool const packCaster = dragonhawks && janalai::IsPackCaster(bot);
-        bool const packWork = packCaster && !janalai::Hatchlings(bot).empty();
+        bool const dragonhawks = arena.active;
+        bool const packCaster = dragonhawks && encountercombat::waves::IsPackCaster(bot);
+        bool const packWork = packCaster && !encountercombat::waves::Hatchlings(bot).empty();
         bool const melee = IsMeleeSpec(m->spec);
         auto inspect = [&](Unit* add)
         {
             if (!dragonhawks) return encounteradds::Inspect(add);
             encounteradds::Match match;
             if (!add || !add->IsAlive() || !add->IsInWorld() || !add->IsInMap(bot)
-                || (add->GetEntry() != NPC_HATCHLING && !janalai::IsHatcher(add))) return match;
+                || (!encountercombat::waves::IsHatchling(add) && !encountercombat::waves::IsHatcher(add))) return match;
             match.configured = true;
             match.anchor = boss;
             match.distance = std::sqrt(add->GetDistance(boss, true, DIST_CALC_NONE));
@@ -24156,14 +24136,14 @@ namespace ai
         float const attackRange = inRangeOnly ? partypos::RangedRotationRange(bot, 0.0f) : 0.0f;
         auto reachable = [&](Unit* add)
         {
-            if (dragonhawks && add->GetEntry() == NPC_HATCHLING)
+            if (dragonhawks && encountercombat::waves::IsHatchling(add))
             {
-                if (packCaster && !janalai::LooseHatchling(bot, add)
-                    && !janalai::AtPickupPoint(bot, add, 8.0f)) return false;
+                if (packCaster && !encountercombat::waves::Loose(bot, add)
+                    && !encountercombat::waves::AtPickup(bot, add)) return false;
             }
             // Melee must select the released hatcher before its ordinary
             // approach can chase it. Ground hazards still own movement first.
-            if (dragonhawks && melee && janalai::IsHatcher(add))
+            if (dragonhawks && melee && encountercombat::waves::IsHatcher(add))
                 return bot->IsWithinLOSInMap(add, true);
             if (inRangeOnly && melee)
                 return bot->CanReachWithMeleeAttack(add) && bot->IsWithinLOSInMap(add, true);
@@ -24194,10 +24174,8 @@ namespace ai
             {
                 auto rank = [&](Unit* add, float distance)
                 {
-                    unsigned const hatchPriority = !dragonhawks ? 0u
-                        : janalai::IsHatcher(add) ? (packWork ? 4u : 0u)
-                        : (janalai::LooseHatchling(bot, add) ? 1u
-                            : (!packCaster && janalai::UnslowedHatchling(add) ? 2u : 3u));
+                    unsigned const hatchPriority = dragonhawks
+                        ? encountercombat::waves::AddPriority(bot, add, packCaster, packWork) : 0u;
                     return std::make_tuple(hatchPriority, !reachable(add), rescoreAdds ? add->GetHealth() : 0u,
                         distance, add->GetObjectGuid());
                 };
@@ -24211,7 +24189,7 @@ namespace ai
                         || !PossibleAttackTargetsValue::AllowsTarget(add, bot)) return;
                     // Select the released hatcher before range/LOS recovery.
                     // Pack work still keeps its own higher hatchling priority.
-                    if (dragonhawks && !janalai::IsHatcher(add) && !reachable(add)) return;
+                    if (dragonhawks && !encountercombat::waves::IsHatcher(add) && !reachable(add)) return;
                     auto const candidate = rank(add, range.distance);
                     if (!pick || candidate < best)
                     {
@@ -24221,7 +24199,7 @@ namespace ai
                 };
                 if (dragonhawks)
                 {
-                    for (Creature* add : janalai::ArenaCreatures(bot)) consider(add);
+                    for (Creature* add : encountercombat::waves::ArenaCreatures(bot)) consider(add);
                 }
                 else
                 {
@@ -24252,14 +24230,14 @@ namespace ai
     static bool TryAreaRotation(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* center)
     {
         if (!center || s.casting || s.gcd) return false;
-        bool const dragonhawks = janalai::ActiveInstance(s.bot) != nullptr;
+        bool const dragonhawks = encountercombat::waves::Active(s.bot);
         auto const ground = [&](char const* spell)
         {
             Unit* aim = center;
             float x = center->GetPositionX(), y = center->GetPositionY(), z = center->GetPositionZ();
-            if (dragonhawks && janalai::IsPackCaster(s.bot) && center->GetEntry() == NPC_HATCHLING)
+            if (dragonhawks && encountercombat::waves::IsPackCaster(s.bot) && encountercombat::waves::IsHatchling(center))
             {
-                if (!janalai::PickupPoint(s.bot, x, y, z)) return false;
+                if (!encountercombat::waves::PickupPoint(s.bot, x, y, z)) return false;
                 aim = nullptr; // Fixed collection point; monsters there are collateral.
             }
             if (s.moving) return false;
@@ -24279,7 +24257,7 @@ namespace ai
                 return ground("blizzard");
             case CLASS_HUNTER: return ground("volley");
             case CLASS_WARLOCK:
-                if (akilzon::GauntletActive(s.bot)) return CastWarlockPackSeed(ai, m, s);
+                if (encountercombat::gauntlet::Active(s.bot)) return CastWarlockPackSeed(ai, m, s);
                 return !dragonhawks && !s.moving && TryCast(ai, m, s, "seed of corruption", center);
             case CLASS_SHAMAN: return !s.moving && TryCast(ai, m, s, "chain lightning", center);
             case CLASS_WARRIOR: return TryCast(ai, m, s, "whirlwind", center);
@@ -24290,16 +24268,10 @@ namespace ai
         }
     }
 
-    static bool JanalaiHatcherDuty(Player* bot)
-    {
-        return bot && janalai::ActiveInstance(bot) && !PlayerbotAI::IsTank(bot)
-            && !PlayerbotAI::IsHeal(bot) && !janalai::IsPackCaster(bot);
-    }
-
     bool TickEncounterAddFocus(PlayerbotAI* ai)
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
-        if (!JanalaiHatcherDuty(bot) || PlayerPullMovement(ai)) return false;
+        if (!encountercombat::waves::HatcherDuty(bot) || PlayerPullMovement(ai)) return false;
         BotMem* m = Mem(bot->GetGUIDLow());
         if (m->encounterFocusChecked) return false;
         m->encounterFocusChecked = true;
@@ -24312,9 +24284,9 @@ namespace ai
     {
         Player* bot = ai->GetBot();
         Unit* target = bot->GetVictim();
-        if (!JanalaiHatcherDuty(bot) || !target || !janalai::IsHatcher(target)
+        if (!encountercombat::waves::HatcherDuty(bot) || !target || !encountercombat::waves::IsHatcher(target)
             || !target->IsAlive() || !target->IsInWorld() || !target->IsInMap(bot)
-            || !janalai::AllowsTarget(bot, target) || !bot->CanAttack(target)
+            || !encountercombat::waves::AllowsTarget(bot, target) || !bot->CanAttack(target)
             || ai->SkillIssuedThisTick() || bot->IsNonMeleeSpellCasted(false, false, true)
             || bot->HasGCD(nullptr) || !bot->IsWithinLOSInMap(target, true)) return false;
         if (IsMeleeSpec(m->spec))
@@ -24360,7 +24332,7 @@ namespace ai
     bool TickEncounterAddPriority(PlayerbotAI* ai)
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
-        if (!JanalaiHatcherDuty(bot) || PlayerPullMovement(ai)) return false;
+        if (!encountercombat::waves::HatcherDuty(bot) || PlayerPullMovement(ai)) return false;
         BotMem* m = Mem(bot->GetGUIDLow());
         if (m->spec == Spec::Unknown) m->spec = DetectSpec(ai);
         // Retargeting alone does not consume the damage opportunity. The
@@ -24381,7 +24353,7 @@ namespace ai
                     && s.bot->CanReachWithMeleeAttack(center) && TryCastSelf(ai, m, s, "blade flurry");
             return TryAreaRotation(ai, m, s, center);
         };
-        bool const dragonhawks = janalai::ActiveInstance(s.bot) != nullptr;
+        bool const dragonhawks = encountercombat::waves::Active(s.bot);
         // Stay stacked and use the actual fish as the seed host.
         if (s.bot->getClass()==CLASS_WARLOCK && encountercombat::IsPackSeedTarget(s.bot, s.target)
             && !AttackAction::WaitingForTankThreat(ai,s.bot,s.target))
@@ -24391,13 +24363,12 @@ namespace ai
             if (!JanalaiAoeReady(s.bot)) return false;
             if (!ai->HasStrategy("aoe", BotState::BOT_STATE_COMBAT)
                 || s.casting || s.gcd) return false;
-            if (s.target && janalai::IsHatcher(s.target)) return false;
+            if (s.target && encountercombat::waves::IsHatcher(s.target)) return false;
             // A seed host is selected independently of the current single
             // focus, with its own target, native cast and full blast checks.
             if (s.bot->getClass() == CLASS_WARLOCK && !s.moving && TryJanalaiSeed(ai, m, s)) return true;
-            if (!s.target || s.target->GetEntry() != NPC_HATCHLING) return false;
-            auto const tanks = janalai::AssignTanks(s.bot);
-            Player* collector = tanks.adds ? tanks.adds : tanks.main;
+            if (!s.target || !encountercombat::waves::IsHatchling(s.target)) return false;
+            Player* collector = encountercombat::waves::Collector(s.bot);
             if (!collector || !JanalaiDamageReady(s.bot, s.target)) return false;
             return tryCleave(s.target);
         }
@@ -24624,11 +24595,11 @@ namespace ai
         for (Snapshot& s : areas)
         {
             if (TryEncounterAddAoe(ai, m, s)) return true;
-            if (janalai::ActiveInstance(bot)) continue;
+            if (encountercombat::waves::Active(bot)) continue;
             Unit* focus = bot->GetVictim();
             if (encountercombat::BurnFocus(bot)
                 || (focus && encountercombat::UrgentFocus(focus))) continue;
-            bool const gauntlet = akilzon::GauntletActive(bot)
+            bool const gauntlet = encountercombat::gauntlet::Active(bot)
                 && GauntletAoeCount(bot) >= size_t(AoEPack(m));
             if (!gauntlet && AoeCount30(s, m) < pack && AoeCount10(s, m) < pack) continue;
             if (TryRotationAoe(ai, m, s)) return true;
@@ -25406,7 +25377,7 @@ namespace ai
             m->state = State::Survival;
             return true;
         }
-        if (Player* warlock = janalai::HatchlingProtectionTarget(bot))
+        if (Player* warlock = encountercombat::waves::ProtectionTarget(bot))
             if (EmergencyCast(ai, m, support, "blessing of protection", warlock, true))
             {
                 m->state = State::Survival;
@@ -26114,7 +26085,7 @@ namespace ai
             }
             return false;
         }
-        if (janalai::bombgrid::Tick(ai))
+        if (encountercombat::waves::TickBombs(ai))
         {
             TickSurvivalInstants(ai, m, bot);
             // The bomb grid keeps BossMechanic movement ownership. A healer that
@@ -26309,7 +26280,7 @@ namespace ai
     {
         Group* group=bot->GetGroup();
         if (bot->getClass()!=CLASS_HUNTER || !group || !bot->GetMap()->IsDungeon()
-            || gruul::OwnsMisdirection(bot) || maulgarmovement::Preparing(bot) || maulgaropening::Current(bot))
+            || gruul::OwnsMisdirection(bot) || encountercombat::council::OwnsRedirect(bot))
             return false;
 
         if (bot->IsInCombat())
@@ -26813,10 +26784,10 @@ namespace ai
         if (!s.target) s.target = bot->GetVictim();
         s.aoeLayer = true;
         if (!AoeWantBlizzard(ai, m, s) || KargathSingleTarget(bot)
-            || !akilzon::GauntletAoeTargetAllowed(bot, s.target)) return false;
+            || !encountercombat::gauntlet::AllowsAoe(bot, s.target)) return false;
         float x, y, z;
         ch->m_targets.getDestination(x, y, z);
-        akilzon::GauntletGroundPoint(bot, id, x, y, z);
+        encountercombat::gauntlet::GroundPoint(bot, id, x, y, z);
         // Keep the ordinary damage-pack threshold at the actual landing point;
         // two enemies may still justify the rank-one utility slow.
         if (!CanStartDamageArea(bot, spell, x, y, z)
@@ -26910,16 +26881,13 @@ namespace ai
 
     static bool TryGauntletAreaSlow(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
-        if (bot->getClass() != CLASS_MAGE || !akilzon::GauntletStage(bot)
+        if (bot->getClass() != CLASS_MAGE || !encountercombat::gauntlet::HasStage(bot)
             || !bot->HasSpell(10) || bot->IsNonMeleeSpellCasted(false, false, true)
             || bot->HasGCD(nullptr) || m->castThisTick
             || (!bot->HasOverrideScript(836) && !bot->HasOverrideScript(988) && !bot->HasOverrideScript(989))
             || aurahazard::Active(bot) || !partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY())) return false;
-        Player* tank = akilzon::GauntletTank(bot);
-        DynamicObject* ground = akilzon::GauntletConsecration(bot, tank);
-        partypos::Slot slot;
-        if (!ground || !akilzon::GauntletCasterSlot(bot, tank, slot)
-            || !partypos::ReachedPoint2d(bot, slot.x, slot.y, 1.5f)) return false;
+        DynamicObject* ground = encountercombat::gauntlet::SlowGround(bot);
+        if (!ground) return false;
         SpellEntry const* spell = sServerFacade.LookupSpellInfo(10);
         if (!spell) return false;
         float radius = GetSpellRadius(sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[EFFECT_INDEX_0]));
@@ -26927,16 +26895,8 @@ namespace ai
         if (radius <= 0.0f) return false;
         float const x = ground->GetPositionX(), y = ground->GetPositionY(), z = ground->GetPositionZ();
         unsigned unslowed = 0;
-        Unit* anchor = nullptr;
-        for (Unit* enemy : akilzon::GauntletEnemies(bot))
-            if (akilzon::InsideConsecration(enemy, ground)
-                && enemy->GetMaxNegativeAuraModifier(SPELL_AURA_MOD_DECREASE_SPEED) == 0
-                && enemy->GetDistance(x, y, z, DIST_CALC_NONE) <= radius * radius)
-            {
-                ++unslowed;
-                if (!anchor || enemy->GetObjectGuid() < anchor->GetObjectGuid()) anchor = enemy;
-            }
-        if (unslowed < 2) return false;
+        Unit* anchor = encountercombat::gauntlet::SlowAnchor(bot, ground, radius, unslowed);
+        if (!anchor) return false;
         Snapshot slow;
         slow.bot = bot;
         slow.target = anchor;
@@ -27127,7 +27087,7 @@ namespace ai
             // Other encounters keep their explicit add-cleave policy.
             // Only Janalai consumes this snapshot. Other boss focuses must not
             // scan the pack for an add-AOE layer that always declines them.
-            if (janalai::ActiveInstance(bot))
+            if (encountercombat::waves::Active(bot))
             {
                 Snapshot s;
                 BuildSnapshot(ai, m, s);
@@ -27157,16 +27117,15 @@ namespace ai
     static bool TickMaulgarShield(PlayerbotAI* ai, BotMem* m)
     {
         Player* bot = ai->GetBot();
-        maulgarmovement::ShieldRequest request;
-        if (!maulgarmovement::ShieldAction(ai, request,
+        return encountercombat::council::Shield(ai,
             [&](char const* name) { return SpellId(ai, bot, m, name, false); },
             [&](uint32 id) { return Ready(bot, id); },
-            [&](char const* name) { return TargetAuraRemain(ai, bot, m, name, bot); })) return false;
-        Snapshot shield;
-        shield.bot = bot; shield.target = request.target;
-        if (!CastChecked(ai, m, shield, request.name, request.recipient, nullptr, true, request.spell)) return false;
-        maulgarmovement::NoteShield(bot, request);
-        return true;
+            [&](char const* name) { return TargetAuraRemain(ai, bot, m, name, bot); },
+            [&](Unit* target, char const* name, Unit* recipient, unsigned spell) {
+                Snapshot shield;
+                shield.bot = bot; shield.target = target;
+                return CastChecked(ai, m, shield, name, recipient, nullptr, true, spell);
+            });
     }
 
     // [2026-12-10 站长口径] 莫加尔：欧尔姆召出的 "Wild Fel Stalker"(18847) 是恶魔，
@@ -27179,7 +27138,7 @@ namespace ai
         if (!bot || !bot->IsAlive() || !bot->IsInWorld() || bot->getClass() != CLASS_WARLOCK
             || bot->IsNonMeleeSpellCasted(false, false, true) || bot->HasGCD(nullptr)
             || ai->SkillIssuedThisTick() || PlayerbotAI::IsTank(bot)) return false;
-        Unit* target = maulgarcontrol::FelStalkerToBanish(bot);
+        Unit* target = encountercombat::council::BanishTarget(bot);
         if (!target) return false;
         uint32 const spell = SpellId(ai, bot, m, "banish", false);
         if (!spell) return false;
@@ -27359,7 +27318,7 @@ namespace ai
                 priority.bot = bot;
                 priority.target = bot->GetVictim();
                 if (!groupFight && encounterFocus.allowsPriorityPreempt
-                    && !janalai::ActiveInstance(bot) && !akilzon::UpdateFocus(ai) && !encounteradds::PolicyBoss(bot))
+                    && !encountercombat::waves::Active(bot) && !encountercombat::gauntlet::UpdateFocus(ai) && !encounteradds::PolicyBoss(bot))
                     (void)TryPriorityPreempt(ai, m, priority, encounterFocus.orderedPreemptOnly);
                 else
                     m->priorityFocus.Clear();
@@ -27446,11 +27405,7 @@ namespace ai
             if (UseBossManaPotion(ai, m, bot)) return true;
 
             // Encounter actions share this FSM decision and skill budget.
-            if (janalai::ActiveInstance(bot))
-            {
-                auto const adds = janalai::Hatchlings(bot);
-                if (janalai::TryAreaSlow(ai, adds)) return true;
-            }
+            if (encountercombat::waves::TryAreaSlow(ai)) return true;
 
             auto const mechanic = MechanicPosition(ai, m, playerPullMovement);
             if (mechanic.consumesTick)
@@ -27461,7 +27416,7 @@ namespace ai
             if ((!mechanic.ownsPosition || mechanic.allowsSupport)
                 && TickJanalaiWarlockRecovery(ai, m, bot)) return true;
             if (!playerPullMovement && (!mechanic.ownsPosition || mechanic.allowsSupport)
-                && !janalai::CollectorAwaitingHatchlings(bot) && !nightbane::CollectorRecoveryBoss(bot)
+                && !encountercombat::waves::AwaitingAdds(bot) && !nightbane::CollectorRecoveryBoss(bot)
                 && !encountercombat::HasCollectorRecovery(bot)
                 && TryBossMechanicDecision(ai, m))
                 return true;
@@ -27484,7 +27439,7 @@ namespace ai
             }
             bool damageTargetReady = true;
             bool forcedFocus = groupFight || encounterFocus.ownsFocus || bool(m->encounterFocus)
-                || akilzon::IsEagle(bot->GetVictim());
+                || encountercombat::gauntlet::IsAirborneAdd(bot->GetVictim());
             // The update has already offered control and interrupts. The ordinary
             // damage layers now consider AoE, multi-target DoT and single-target spells.
             // This precedes ordinary range/threat holds, which must inspect the
@@ -28272,14 +28227,14 @@ namespace ai
     static bool TickGauntletRide(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
         if (bot->isRealPlayer()) return false;
-        auto const ride = akilzon::GauntletRideOf(bot);
-        if (ride == akilzon::GauntletRide::None) return false;
-        Player* lead = akilzon::GauntletTank(bot);
+        auto const ride = encountercombat::gauntlet::Travel(bot);
+        if (ride == encountercombat::gauntlet::Ride::None) return false;
+        Player* lead = encountercombat::gauntlet::Lead(bot);
         bool const simpleFollow = bot != lead && lead && !lead->isRealPlayer() && !bot->isRealPlayer();
         bool const previous = m->insideFsm;
         m->insideFsm = true;
         struct Restore { BotMem* m; bool previous; ~Restore() { m->insideFsm = previous; } } restore{m, previous};
-        if (ride == akilzon::GauntletRide::Arrived)
+        if (ride == encountercombat::gauntlet::Ride::Arrived)
         {
             if (simpleFollow)
             {
@@ -28287,9 +28242,9 @@ namespace ai
                 context->GetValue<GuidPosition>("manual follow target")->Set(GuidPosition());
                 context->GetValue<ObjectGuid>("follow target")->Reset();
             }
-            if (!akilzon::GauntletCampCombatReady(bot, lead)) return true;
+            if (!encountercombat::gauntlet::CampReady(bot, lead)) return true;
             if (bot->IsMounted()) ai->Unmount();
-            if (!akilzon::GauntletCampOpening(bot)) return false;
+            if (!encountercombat::gauntlet::CampOpening(bot)) return false;
             Snapshot opening;
             BuildSnapshot(ai, m, opening);
             // This is the same first-threat executor as the ordinary tank FSM.
@@ -28297,19 +28252,16 @@ namespace ai
             if (PalConsecrate(ai, m, opening)) return true;
             return false;
         }
-        bool const mount = akilzon::GauntletWantsMount(bot);
+        bool const mount = encountercombat::gauntlet::WantsMount(bot);
         if (bot->IsMounted() && !mount) ai->Unmount();
         if (bot->IsNonMeleeSpellCasted(false, false, true)) return true;
-        auto& progress = akilzon::GauntletMemory(bot);
-        uint32 const guid = bot->GetGUIDLow();
-        if (mount && !bot->IsMounted() && !progress.mountingResolved.count(guid))
+        if (mount && !bot->IsMounted() && encountercombat::gauntlet::BeginMount(bot))
         {
-            progress.mountingAttempted.insert(guid);
             if (!bot->IsInCombat() && !PartyInCombat(bot, false))
             {
                 bool const requested = ai->DoSpecificAction("check mount state", Event("eagle road mount"), true);
                 if (bot->IsMounted())
-                    akilzon::GauntletMountResolved(bot);
+                    encountercombat::gauntlet::MountResolved(bot);
                 if (requested) return true;
             }
         }
@@ -28336,7 +28288,7 @@ namespace ai
         if (!bot->IsInWorld() || !bot->IsAlive() || !bot->GetMap())
             return result;
         if ((phase == PositionPhase::Urgent || phase == PositionPhase::Mechanic)
-            && maulgarmovement::TickPreparation(ai, result.consumesTick))
+            && encountercombat::council::TickPreparation(ai, result.consumesTick))
         {
             result.ownsPosition = result.allowsSupport = true;
             return result;
@@ -28346,9 +28298,7 @@ namespace ai
             && TickGauntletRide(ai, m, bot))
         {
             result.ownsPosition = result.movementHandled = true;
-            result.consumesTick = bot->IsMounted() || akilzon::GauntletCampOpening(bot)
-                || (akilzon::GauntletRideOf(bot) == akilzon::GauntletRide::Arrived
-                    && !akilzon::GauntletCampCombatReady(bot, akilzon::GauntletTank(bot)));
+            result.consumesTick = encountercombat::gauntlet::HoldRotation(bot);
             result.allowsSupport = !result.consumesTick;
             return result;
         }
@@ -28377,27 +28327,16 @@ namespace ai
         }
         else if (phase == PositionPhase::Urgent)
         {
-            if (maulgarmovement::TickWhirlwind(ai, [&] { TickSurvivalInstants(ai, m, bot); }))
-            {
-                result.ownsPosition = result.consumesTick = true;
-                return result;
-            }
-            if (maulgarmovement::TickTankHealerPosition(ai, result)) return result;
-            if (maulgarmovement::TickMagePosition(ai, result)) return result;
-            if (maulgarmovement::TickFront(ai))
-            {
-                result.ownsPosition = result.consumesTick = true;
-                return result;
-            }
-            bool const storm = akilzon::StormActive(bot);
+            if (encountercombat::council::UrgentPosition(ai, result,
+                [&] { TickSurvivalInstants(ai, m, bot); })) return result;
+            bool const storm = encountercombat::gauntlet::StormActive(bot);
             auto const interrupt = partypos::MechanicInterruptProvider();
             executeSlot = storm || (partypos::MechanicOwnsPosition(bot) && interrupt && interrupt(bot));
             urgent = executeSlot && bot->GetMapId() == encounterposition::mechanics::ZulAmanMapId;
         }
         else if (phase == PositionPhase::Mechanic)
         {
-            if (maulgarmovement::TickTankHealerPosition(ai, result)) return result;
-            if (maulgarmovement::TickMagePosition(ai, result)) return result;
+            if (encountercombat::council::RolePosition(ai, result)) return result;
             result = ai::encounterposition::TickMechanic(ai);
             // Support permission must not run a second position executor after
             // the boss strategy has already moved or deliberately held ground.
@@ -28530,14 +28469,14 @@ namespace ai
     {
         Player* bot = ai->GetBot();
         if (!bot || !bot->IsInWorld() || !bot->IsAlive() || bot->IsBeingTeleported()
-            || bot->isRealPlayer() || !akilzon::GauntletTravelHeld(bot)) return false;
-        Player* lead = akilzon::GauntletTank(bot);
-        bool const leadOnFoot = akilzon::GauntletOnFoot(lead);
-        bool const arrived = akilzon::GauntletRideOf(bot) == akilzon::GauntletRide::Arrived;
+            || bot->isRealPlayer() || !encountercombat::gauntlet::TravelHeld(bot)) return false;
+        Player* lead = encountercombat::gauntlet::Lead(bot);
+        bool const leadOnFoot = encountercombat::gauntlet::OnFoot(lead);
+        bool const arrived = encountercombat::gauntlet::Travel(bot) == encountercombat::gauntlet::Ride::Arrived;
         bool const simpleFollow = bot != lead && lead && !lead->isRealPlayer() && !bot->isRealPlayer();
         if (arrived)
         {
-            if (!akilzon::GauntletCampCombatReady(bot, lead)) return true;
+            if (!encountercombat::gauntlet::CampReady(bot, lead)) return true;
             if (simpleFollow)
             {
                 auto* context = ai->GetAiObjectContext();
@@ -28577,13 +28516,13 @@ namespace ai
         BotMem* m = Mem(bot->GetGUIDLow());
         ai::encounterposition::mechanics::EnsureProviders();
         (void)TickGauntletRide(ai, m, bot);
-        bool const leadThreatModeAfterRoute = bot == lead && akilzon::GauntletOnFoot(lead);
+        bool const leadThreatModeAfterRoute = bot == lead && encountercombat::gauntlet::OnFoot(lead);
         if (leadThreatModeAfterRoute)
         {
             if (bot->IsInCombat() && TickTankMovingInstants(ai, m, bot)) return true;
             return false;
         }
-        if (healing && akilzon::GauntletOnFoot(lead) && !bot->IsMounted())
+        if (healing && encountercombat::gauntlet::OnFoot(lead) && !bot->IsMounted())
             TickGauntletHealing(ai, m, bot);
         return true;
     }
@@ -28661,7 +28600,7 @@ namespace ai
         if (UseBossManaPotion(ai, m, bot)) return true;
         if (TickNightbaneSupport(ai,m,bot)) return true;
         if ((mechanic.ownsPosition && !mechanic.allowsSupport)
-            || janalai::CollectorAwaitingHatchlings(bot) || nightbane::CollectorRecoveryBoss(bot)
+            || encountercombat::waves::AwaitingAdds(bot) || nightbane::CollectorRecoveryBoss(bot)
             || encountercombat::HasCollectorRecovery(bot)) return false;
         // Reuse the reaction movement priority for Boss reaches so a prior ordinary
         // reaction/formation cannot pin them. An owned mechanic slot still constrains
@@ -28673,8 +28612,8 @@ namespace ai
         if (HasPendingEmergencyHeal(ai)) return false;
         // Unassigned pack DPS must spend this cast opportunity on the released
         // hatcher. Survival, assigned controls and emergency support ran above.
-        if (JanalaiHatcherDuty(bot) && bot->GetVictim()
-            && janalai::IsHatcher(bot->GetVictim())) return false;
+        if (encountercombat::waves::HatcherDuty(bot) && bot->GetVictim()
+            && encountercombat::waves::IsHatcher(bot->GetVictim())) return false;
         if (!TickBossStrategyActions(ai)) return false;
         m->holdThisTick = true;
         return true;
@@ -28683,7 +28622,7 @@ namespace ai
     void BeginFrame(PlayerbotAI* ai)
     {
         ai::combatcooldowns::BeginFrame(ai);
-        akilzon::GauntletBeginFrame(ai->GetBot());
+        encountercombat::gauntlet::BeginFrame(ai->GetBot());
         BotMem* m = Mem(ai->GetBot()->GetGUIDLow());
         if ((!m->immuneDamageTargets.empty() || !m->threatRechecks.empty())
             && !ai->GetBot()->IsInCombat() && !ai->GetBot()->GetVictim())

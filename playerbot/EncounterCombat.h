@@ -2,8 +2,11 @@
 #include <cmath>
 #include <functional>
 #include <vector>
+#include <set>
 
+class DynamicObject;
 class Creature;
+namespace ai::encounterposition { struct Result; }
 class Player;
 class PlayerbotAI;
 class Unit;
@@ -234,4 +237,115 @@ namespace ai::encountercombat
     }
     std::vector<DamageCandidate> PenaltyCasts(Player* bot, Unit* target,
         std::function<float(SpellEntry const*)> const& damage);
+
+    namespace council
+    {
+        using ResolveSpell = std::function<unsigned(char const*)>;
+        using SpellReady = std::function<bool(unsigned)>;
+        using AuraTime = std::function<int(char const*)>;
+        using CastShield = std::function<bool(Unit*, char const*, Unit*, unsigned)>;
+        bool Shield(PlayerbotAI* ai, ResolveSpell const& resolve, SpellReady const& ready,
+            AuraTime const& aura, CastShield const& cast);
+        void TryOpening(Player* bot, Unit* target, std::function<bool()> const& prepare);
+        bool UrgentPosition(PlayerbotAI* ai, encounterposition::Result& result,
+            std::function<void()> const& survival);
+        bool Reserved(Player* bot, SpellEntry const* spell, Unit* target);
+        bool CurseDuty(Player* bot, Unit* target);
+        bool TraceCurse(Unit const* target);
+        void NoteHealRejected(Player* bot, Unit* target, unsigned spell, unsigned result);
+        bool PrioritizeFullHealth(Player* bot, Unit* target);
+        bool TimedOpening(Unit* target);
+        bool Prepare(Player* bot, Unit* target);
+        bool OwnsRedirect(Player* bot);
+        Unit* BanishTarget(Player* bot);
+        bool TickPreparation(PlayerbotAI* ai, bool& consumed);
+        bool RolePosition(PlayerbotAI* ai, encounterposition::Result& result);
+    }
+
+    namespace gauntlet
+    {
+        enum class Ride { None, Riding, Arrived };
+        struct Pack
+        {
+            DynamicObject* ground;
+            std::set<Unit*> enemies;
+            unsigned gathered;
+            bool NeedsProtection(Player* warlock) const;
+        };
+        Pack GatheredPack(Player* bot);
+        DynamicObject* SlowGround(Player* bot);
+        Unit* SlowAnchor(Player* bot, DynamicObject* ground, float radius, unsigned& count);
+        Ride Travel(Player* bot);
+        bool BeginMount(Player* bot);
+        bool HoldRotation(Player* bot);
+        constexpr unsigned RescueThreshold(bool active) { return active ? 2u : 4u; }
+        bool Active(Player* bot);
+        bool ProtectedAoe(Player* bot, Unit* enemy);
+        bool AllowsAoe(Player* bot, Unit* target);
+        void GroundPoint(Player* bot, unsigned spell, float& x, float& y, float& z);
+        std::set<Unit*> Enemies(Player* bot);
+        bool CampOpening(Player* bot);
+        void NoteConsecration(Player* bot);
+        bool OpeningStage(Player* bot);
+        bool HasStage(Player* bot);
+        bool PermitsPull(Player* bot, Unit* target);
+        void AppendPullTargets(Player* bot, float range, std::vector<Unit*>& targets);
+        bool UpdateFocus(PlayerbotAI* ai);
+        bool IsAirborneAdd(Unit const* target);
+        bool WantsMount(Player* bot);
+        void MountResolved(Player* bot);
+        bool TravelHeld(Player* bot);
+        bool OnFoot(Player* lead);
+        bool CampReady(Player* bot, Player* lead);
+        Player* Lead(Player* bot);
+        void BeginFrame(Player* bot);
+        Creature* StormBoss(Player* bot);
+        bool StormActive(Player* bot);
+    }
+
+    namespace waves
+    {
+        struct Arena { bool active; Creature* boss; };
+        struct Wave { bool active; Player* collector; unsigned number; };
+        Arena Current(Player* bot);
+        Wave Collection(Player* bot);
+        unsigned AddPriority(Player* bot, Unit* add, bool packCaster, bool packWork);
+        constexpr unsigned Priority(bool hatcher, bool packWork, bool loose, bool slowNeeded)
+        {
+            if (hatcher) return packWork ? 4u : 0u;
+            return loose ? 1u : slowNeeded ? 2u : 3u;
+        }
+
+        template<class Guid>
+        constexpr bool PreferSeed(unsigned health, unsigned count, Guid guid,
+            unsigned bestHealth, unsigned bestCount, Guid bestGuid)
+        {
+            if (health != bestHealth) return health > bestHealth;
+            if (count != bestCount) return count > bestCount;
+            return guid < bestGuid;
+        }
+        bool Active(Player* bot);
+        bool PreferSeedTarget(Creature* candidate, unsigned count, Creature* best, unsigned bestCount);
+        Player* Collector(Player* bot);
+        bool IsHatchling(Unit const* target);
+        bool IsHatcher(Unit const* target);
+        bool IsBoss(Unit const* target);
+        bool HatcherDuty(Player* bot);
+        bool IsPackCaster(Player* bot);
+        bool CasterOnBoss(Player* bot);
+        bool CasterOnHatcher(Player* bot);
+        bool Loose(Player* bot, Unit* target);
+        bool AtPickup(Player* bot, Unit const* target);
+        bool PickupPoint(Player* bot, float& x, float& y, float& z);
+        bool AllowsTarget(Player* bot, Unit* target);
+        bool DamageTargetCollected(Player* bot, Unit* target);
+        std::vector<Creature*> Hatchlings(Player* bot);
+        std::vector<Creature*> ArenaCreatures(Player* bot);
+        bool Collecting(Player* bot);
+        bool CollectorBossTarget(Player* bot, Unit* target);
+        bool AwaitingAdds(Player* bot);
+        Player* ProtectionTarget(Player* bot);
+        bool TryAreaSlow(PlayerbotAI* ai);
+        bool TickBombs(PlayerbotAI* ai);
+    }
 }
