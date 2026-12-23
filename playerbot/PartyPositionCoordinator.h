@@ -1085,6 +1085,23 @@ namespace partypos
         auto engaged = [&](Unit* enemy) -> bool
         {
             if (!enemy || !enemy->IsAlive() || !enemy->IsInMap(bot) || !enemy->IsInCombat()) return false;
+            // Only one Underbog Colossus spell list has Acid Geyser. No raid formation
+            // or pet recall for other variants, or between channels.
+            if (bot->GetMapId() == 548 && enemy->GetEntry() == 21251)
+            {
+                Spell* cast = enemy->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+                if (!cast || !cast->m_spellInfo || cast->m_spellInfo->Id != 38971) return false;
+                if (rule)
+                {
+                    *rule = encounterstrategy::Rule{};
+                    rule->channelSpell = 38971;
+                    rule->damageSpell = 38973;
+                    rule->coneDegrees = 71.0f;
+                    rule->coneReactOnTarget = true;
+                }
+                if (generation) *generation = snapshot->generation;
+                return true;
+            }
             auto configured = snapshot->Find(bot->GetMapId(), enemy->GetEntry());
             if (!configured || configured->executor != encounterstrategy::Executor::TrackedCone) return false;
             if (rule) *rule = *configured;
@@ -1144,7 +1161,7 @@ namespace partypos
         return cone ? fabsf(cone->coneAngle) * float(M_PI) / 180.0f : rule.coneDegrees * float(M_PI) / 180.0f;
     }
 
-    inline bool TrackedConeUnsafe(Player* member, Unit* boss, float x, float y, float z, encounterstrategy::Rule const& rule)
+    inline bool TrackedConeUnsafe(Unit* member, Unit* boss, float x, float y, float z, encounterstrategy::Rule const& rule)
     {
         Spell* channel = TrackedConeChannel(boss, rule);
         if (!channel) return false;
@@ -2365,91 +2382,89 @@ namespace partypos
         return a.id < b.id;
     }
 
-    // 点名后的临时安全点（DESIGN.md §5.2）。
-    //   selected 非坦克：只沿冻结 bearing 径向**向外**，直到 InRadius 为假且有 0.5 码余量；
-    //   其余成员：在两个预测锥（当前 facing + target bearing，各加 2°）之外找最近可达点；
-    //   指针只接受"离开危险后不再入锥"的直线路线，真实 navmesh 路线由执行器再验一次。
-    inline bool TcFindEvadePoint(Player* member, Unit* boss, encounterstrategy::Rule const& rule,
-        std::list<Unit*> const& idle, bool selected, float frozenBearing,
-        float& outX, float& outY, float& outZ)
+    inline Unit* SprayPatient(Player* bot)
     {
-        Map* map = member->GetMap();
-        float const bx = boss->GetPositionX(), by = boss->GetPositionY(), bz = boss->GetPositionZ();
-        float const cx = member->GetPositionX(), cy = member->GetPositionY(), cz = member->GetPositionZ();
-        float const curR = Dist2d(cx, cy, bx, by);
-        float const marginAngle = 2.0f * float(M_PI) / 180.0f;
-        float const marginRadius = 0.5f;
-        auto safe = [&](float px, float py, float& pz) -> bool
+        if (bot->GetMapId() != 547 && bot->GetMapId() != 548) return nullptr;
+        encounterstrategy::Rule rule;
+        Unit* boss = TrackedConeEnemy(bot, &rule);
+        Spell* channel = TrackedConeChannel(boss, rule);
+        Unit* target = channel ? channel->m_targets.getUnitTarget() : nullptr;
+        return target && TrackedConeUnsafe(target, boss, target->GetPositionX(), target->GetPositionY(),
+            target->GetPositionZ(), rule) ? target : nullptr;
+    }
+
+    inline bool TcExitPath(Player* member, Unit* boss, encounterstrategy::Rule const& rule,
+        Movement::PointsArray const& path, bool selected, float bearing)
+    {
+        float const bx = boss->GetPositionX(), by = boss->GetPositionY();
+        bool outside = false;
+        for (size_t i = 1; i < path.size(); ++i)
         {
-            if (!TerrainOK(map, cz, px, py, pz)) return false;
-            if (TrackedConeUnsafeEx(member, boss, px, py, pz, rule, marginAngle, marginRadius)) return false;
-            if (!SafeFromIdleHostiles(member, px, py, idle) || !SafeFromHazards(member, px, py)) return false;
-            if (!PathLooksWalkable(map, cx, cy, cz, px, py, pz)
-                || !PathSafeFromHazards(member, cx, cy, cz, px, py, pz)) return false;
-            for (int sample = 1; sample <= 16; ++sample)
-                if (!SafeFromIdleHostiles(member, cx + (px - cx) * float(sample) / 16.0f,
-                    cy + (py - cy) * float(sample) / 16.0f, idle)) return false;
-            return true;
-        };
-        float const step = std::max(rule.searchStep, 0.5f);
-        struct Shortlist { float x, y; };
-        std::vector<Shortlist> shortlist;
-        auto add = [&](float px, float py) -> bool
-        {
-            if (Dist2d(cx, cy, px, py) > rule.searchDistance) return false;
-            float pz = cz;
-            // 先用"最便宜的判定"筛：地形 + 带裕量的锥外（DESIGN §4.1 的候选过滤）。
-            if (!TerrainOK(map, cz, px, py, pz)) return false;
-            if (TrackedConeUnsafeEx(member, boss, px, py, pz, rule, marginAngle, marginRadius)) return false;
-            shortlist.push_back({px, py});
-            return true;
-        };
-        if (selected)
-        {
-            // 被点名的非坦克：径向逃离（每段不内缩），禁止切向扫队伍。
-            float const radialLimit = rule.radialDegrees * float(M_PI) / 180.0f;
-            for (float distance = curR + step; distance <= curR + rule.searchDistance && distance <= 80.0f;
-                distance += step)
+            auto const& a = path[i-1];
+            auto const& b = path[i];
+            if (selected && !quagmirran::RadialSegment(a.x-bx, a.y-by, b.x-bx, b.y-by, bearing,
+                rule.radialDegrees * float(M_PI) / 180.0f)) return false;
+            int const steps = std::max(1, int(std::ceil((b-a).length())));
+            for (int j = 0; j <= steps; ++j)
             {
-                float const px = bx + distance * cosf(frozenBearing);
-                float const py = by + distance * sinf(frozenBearing);
-                float const angle = atan2f(py - by, px - bx);
-                if (quagmirran::AngleDifference(angle, frozenBearing) > radialLimit) continue;
-                if (add(px, py) && shortlist.size() >= 6) break;
+                auto const p = a + (b-a) * (float(j)/steps);
+                bool const unsafe = TrackedConeUnsafe(member, boss, p.x, p.y, p.z, rule);
+                if (outside && unsafe) return false;
+                outside = !unsafe;
             }
         }
-        else
+        return outside;
+    }
+
+    inline bool TcFindEvadePoint(Player* member, Unit* boss, encounterstrategy::Rule const& rule,
+        std::list<Unit*> const& idle, bool selected, float bearing,
+        float& outX, float& outY, float& outZ)
+    {
+        Spell* channel = TrackedConeChannel(boss, rule);
+        if (!channel) return false;
+        Unit* target = channel->m_targets.getUnitTarget();
+        float const bx = boss->GetPositionX(), by = boss->GetPositionY();
+        float const cx = member->GetPositionX(), cy = member->GetPositionY(), cz = member->GetPositionZ();
+        float const axis = target ? atan2f(target->GetPositionY()-by, target->GetPositionX()-bx) : boss->GetOrientation();
+        // Channel timer counts down. Leave one pulse of benefit and cap a targeted retreat at two seconds.
+        float const seconds = std::max(0.0f, channel->GetCastedTime() * 0.001f - 1.0f);
+        float best = selected ? std::min(rule.searchDistance, member->GetSpeed(MOVE_RUN) * std::min(2.0f, seconds))
+                              : rule.searchDistance;
+        bool found = false;
+        for (auto const& exit : quagmirran::SprayExits(cx-bx, cy-by, boss->GetOrientation(), axis,
+            TrackedConeAngle(rule), TrackedConeRadius(boss, rule) + member->GetCombatReach(),
+            selected, PlayerbotAI::IsTank(member), member->GetCombinedCombatReach(boss, true)*0.9f, best))
         {
-            // 非点名成员：按"离自己最近的角，再最近的半径"枚举（两侧对称，先左后右由 GUID 决定）。
-            float const angle0 = atan2f(cy - by, cx - bx);
-            float const escapeR = TrackedConeRadius(boss, rule) + member->GetCombatReach() + marginRadius;
-            std::vector<float> bands;
-            bands.push_back(curR);
-            if (std::fabs(escapeR - curR) > 0.5f) bands.push_back(escapeR);
-            bands.push_back(0.5f * (curR + escapeR));
-            bool const preferLeft = (member->GetGUIDLow() & 1u) != 0;
-            for (uint32 offset = 0; offset <= rule.directions / 2 && shortlist.size() < 8; ++offset)
-                for (int side = 0; side < (offset ? 2 : 1) && shortlist.size() < 8; ++side)
+            if (exit.distance > best + 0.5f) break;
+            float const x = bx + exit.x, y = by + exit.y;
+            float z = cz;
+            if (!TerrainOK(member->GetMap(), cz, x, y, z)) continue;
+            PathFinder finder(member);
+            if (!finder.calculate(x, y, z) || !finder.IsPathExecutable()
+                || (finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE))) continue;
+            auto const& path = finder.getPath();
+            if (path.size() < 2 || (path.back()-G3D::Vector3(x,y,z)).squaredLength() > 0.25f) continue;
+            float length = 0;
+            bool safe = true;
+            for (size_t i = 1; i < path.size() && safe; ++i)
+            {
+                auto const& a = path[i-1];
+                auto const& b = path[i];
+                length += (b-a).length();
+                safe = length <= best;
+                int const steps = std::max(1, int(std::ceil((b-a).length())));
+                for (int j = 1; j <= steps && safe; ++j)
                 {
-                    float const sign = (side == 0) == preferLeft ? 1.0f : -1.0f;
-                    float const angle = angle0 + sign * float(offset) * quagmirran::GEO_TWO_PI / float(rule.directions);
-                    for (float band : bands)
-                    {
-                        float const distance = std::max(0.0f, std::min(band, rule.searchDistance));
-                        if (distance < 0.5f) continue;
-                        add(bx + distance * cosf(angle), by + distance * sinf(angle));
-                    }
+                    auto const p = a + (b-a) * (float(j)/steps);
+                    safe = SafeFromIdleHostiles(member, p.x, p.y, idle) && SafeFromHazards(member, p.x, p.y);
                 }
+            }
+            if (!safe || !TcExitPath(member, boss, rule, path, selected, bearing)) continue;
+            best = length;
+            outX = x; outY = y; outZ = z;
+            found = true;
         }
-        // 只对短名单做昂贵的路径/引怪/地面危险检查，命中即返回（保持枚举顺序不变）。
-        for (Shortlist const& point : shortlist)
-        {
-            float pz = cz;
-            if (!safe(point.x, point.y, pz)) continue;
-            outX = point.x; outY = point.y; outZ = pz;
-            return true;
-        }
-        return false;
+        return found;
     }
 
     // 容量模式分配（DESIGN.md §4）。返回 true 表示拿到"全员合格 + 任一路径/射程/治疗
@@ -2883,6 +2898,10 @@ namespace partypos
         auto it = TcGroups().find(bot->GetGroup()->GetId());
         if (it == TcGroups().end()) return;
         it->second.bots.erase(bot->GetGUIDLow());
+        if (it->second.mapId == 548 && it->second.channelActive && it->second.bots.empty())
+        {
+            it->second.channelActive = false;
+        }
     }
 
     // 本场战斗冻结的角度基准（DESIGN §4.1）：只在 combatEpoch 首次生成，之后不随 boss
@@ -2927,7 +2946,7 @@ namespace partypos
                 phase = TC_SAFE_HOLD;
                 alreadySafe = true;
             }
-            else if (selected == member && member == tank)
+            else if (selected == member && PlayerbotAI::IsTank(member))
             {
                 // 点名坦克钉住：一动整条锥就扫队伍（2026-11-16 实测 11 / 10.6 码）。
                 phase = TC_SELECTED_HOLD;
@@ -2951,13 +2970,14 @@ namespace partypos
                         slot.x = ex; slot.y = ey; slot.z = ez;
                         phase = TC_EVADE;
                     }
+                    else if (selectedMember) phase = TC_SELECTED_HOLD;
                     else
                     {
                         // 无路可逃：原地 hold（执行器只停自己的 spline），如实记录
                         phase = TC_AWAIT_TARGET;
                         sLog.outError("[TRACKED-CONE] event=decision decision=no_safe_route bot=%s guid=%u "
                             "reason=%s pos=%.2f,%.2f,%.2f", member->GetName(), guid,
-                            selectedMember ? "selected_radial_blocked" : "no_candidate", cx, cy, cz);
+                            "no_candidate", cx, cy, cz);
                     }
                 }
             }

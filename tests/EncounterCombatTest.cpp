@@ -3,6 +3,7 @@
 #include "../playerbot/TargetCastAdmission.h"
 #include "../playerbot/BossBurstControl.h"
 #include "../playerbot/EncounterCombat.h"
+#include "../playerbot/QuagmirranGeometry.h"
 #include <type_traits>
 #include <cstdio>
 
@@ -118,6 +119,25 @@ static_assert(ChooseDispel(false, false, true) == DispelAction::Single);
 
 int main()
 {
+    for (float radius : {35.0f, 55.0f})
+    {
+        float const limit = radius + 1.5f;
+        float const angle = (radius == 35 ? 82 : 71) * quagmirran::GEO_TWO_PI / 360;
+        auto exits = [&](float r, bool marked, bool tank) {
+            return quagmirran::SprayExits(r, 0, 0, 0, angle, limit, marked, tank, 5, 14);
+        };
+        if (!exits(5, true, false).empty() || !exits(5, true, true).empty()) return 80;
+        auto edge = exits(limit-3, true, false);
+        if (edge.size() != 1 || edge.front().x <= limit || edge.front().y != 0) return 81;
+        auto sides = exits(5, false, true);
+        if (sides.size() != 2 || sides[0].y*sides[1].y >= 0) return 82;
+        for (auto p : sides) if (std::hypot(p.x,p.y) > 5.01f) return 83;
+        auto close = exits(10, false, false);
+        if (close.empty() || close.front().distance >= 9) return 84;
+        for (auto p : quagmirran::SprayExits(10,0,0,0.4f,angle,limit,false,false,5,45))
+            if (quagmirran::Unsafe(p.x,p.y,0,limit,0,0,0.4f,angle,false)) return 85;
+        if (quagmirran::RadialSegment(20,0,21,4,0) || quagmirran::RadialSegment(20,0,19,0,0)) return 86;
+    }
     // The first center is blocked. Exact radius is excluded, ties keep the first castable center.
     std::vector<Point> patients{{0,0,0}, {1,0,0}, {2,0,0}, {3,0,0}};
     std::vector<Point> centers{{1,0,0}, {0,0,0}, {3,0,0}, {2,0,0}};

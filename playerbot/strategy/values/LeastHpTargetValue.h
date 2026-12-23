@@ -34,6 +34,9 @@ namespace ai
             resultThreat = 0.0f;
         }
 
+        static bool SafeRearPoint(Player* bot, Unit* target, float& offset, float& x, float& y);
+        int CompareDamagePriority(Unit* candidate, Unit* current) const;
+
         static int ThreatTier(Unit* target, Player* bot)
         {
             // 分级本体在 PossibleAttackTargetsValue::ThreatTier()（避免循环包含）
@@ -59,7 +62,7 @@ namespace ai
             const float health = attacker->GetHealth();
 
             bool const current = bot->GetVictim() == attacker;
-            int const priority = PossibleAttackTargetsValue::CompareFocusPriority(attacker, result, bot);
+            int const priority = CompareDamagePriority(attacker, result);
             // Preserve the admitted current target after shared focus ordering.
             bool const better = !result || priority > 0 || (priority == 0
                 && (current != resultCurrent ? current : IsBetter(tier, melee, distance, threat, health)));

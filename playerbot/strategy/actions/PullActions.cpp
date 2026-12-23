@@ -134,7 +134,11 @@ bool ReachPullAction::Execute(Event& event)
         return trace("prep-pending",false);
     if (!isUseful() || !ai->CanMove()) return trace("movement-disabled",false);
     float const aim = spellRange ? PullMaxDistance(minimum, maximum) : maximum;
-    float const chaseGap = melee ? 0.0f : std::max(0.0f, aim - target->GetCombatReach());
+    // GetSpellRange(target) and native chase both include the two combat reaches.
+    // A fallback GetDistance(target) instead measures between bounding radii.
+    float const centerRange = spellRange ? aim : aim + bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius();
+    float const chaseGap = melee ? 0.0f : std::max(0.0f, centerRange - bot->GetCombinedCombatReach(target, false));
+    bool const tooFar = !melee && bot->GetDistance(target, true, DIST_CALC_NONE) > centerRange * centerRange;
     auto& motion = *bot->GetMotionMaster();
     if (push && bot->getClass() == CLASS_DRUID)
     {
@@ -148,7 +152,7 @@ bool ReachPullAction::Execute(Event& event)
     bool const reusableChase = chase
         && sServerFacade.GetChaseTarget(bot) == target
         && !chase->IsCombat() && chase->GetOffset() == chaseGap && chase->GetAngle() == 0.0f;
-    if (pull->IsManualPullMoving() && ((!meleeFallback && !chasing) || reusableChase))
+    if (pull->IsManualPullMoving() && ((!tooFar && !meleeFallback && !chasing) || reusableChase))
         return true;
 
     // [2026-11-25 站长口径] 起手位接近**参考生物追击**：直接 `MoveChase()`。
@@ -184,7 +188,7 @@ bool ReachPullAction::Execute(Event& event)
             return true;
         }
     }
-    if (!melee && !bot->IsWithinLOSInMap(target, true))
+    if (!melee && !tooFar && !bot->IsWithinLOSInMap(target, true))
     {
         float x = 0.0f, y = 0.0f, z = 0.0f;
         char const* failure = nullptr;
@@ -201,11 +205,10 @@ bool ReachPullAction::Execute(Event& event)
             }
             return trace("recover-los", moved);
         }
-        // A distant target may have no cast position in this local search.
+        // No local cast position. Let chase resolve LOS along the approach.
         // Native chase still follows its navmesh route and only cuts it where
         // both the opening range and target LOS are satisfied.
     }
-    // 核心追击的 offset 是"目标战斗触及 + offset"：要停在起手距离，得先减掉触及。
     uint32 const oldSpline = bot->movespline->GetId();
     // Chase expects an angle relative to the target's orientation. Zero keeps
     // the current approach side; a world bearing can select the far side of a
@@ -418,8 +421,15 @@ bool PullRequestAction::Execute(Event& event)
         return false;
     }
 
-    const float maxPullDistance = sPlayerbotAIConfig.reactDistance * 3;
-    const float distanceToPullTarget = target->GetDistance(ai->GetBot());
+    // An explicit pull may originate from a player closer to the mob than
+    // the assigned tank. Only that visible, named unit may bypass the scan range.
+    float const distanceToPullTarget = target->GetDistance(bot);
+    bool const orderedPull = manualTank && ranged && target->IsInMap(bot) && requester->IsInMap(bot)
+        && target->IsVisibleForOrDetect(requester, requester->GetCamera().GetBody(), true);
+    bool const remoteOrder = orderedPull && !bot->IsWithinDistInMap(target,
+        bot->GetVisibilityData().GetVisibilityDistanceFor(target));
+    float const maxPullDistance = orderedPull ? std::sqrt(bot->GetDistance(target, true, DIST_CALC_NONE)) + CONTACT_DISTANCE
+        : sPlayerbotAIConfig.reactDistance * 3;
     if (distanceToPullTarget > maxPullDistance)
     {
         if (manual) reply("未执行：目标距离过远，超出拉怪指令允许的范围。");
@@ -431,7 +441,7 @@ bool PullRequestAction::Execute(Event& event)
     // Validate the named target before AllowManualPull installs the order.
     // The explicit opening can engage idle ignore-threat targets and break control.
     bool const validTarget = manualOpening
-        ? PossibleTargetsValue::IsValid(target, bot, false, true)
+        ? PossibleTargetsValue::IsValid(target, bot, remoteOrder, true)
             && AttackersValue::IsValid(target, bot, nullptr, false, false)
             && PossibleAttackTargetsValue::IsPossibleTarget(target, bot, maxPullDistance, false, true)
         : AttackersValue::IsValid(target, bot, nullptr, false);

@@ -58,6 +58,7 @@
 #include "playerbot/WeaponEnchantPolicy.h"
 #include "playerbot/strategy/warlock/WarlockAuraPolicy.h"
 #include "playerbot/strategy/RaidDebuffPolicy.h"
+#include "MotionGenerators/MovementGenerator.h"
 #include "playerbot/CreatureThreatRules.h"
 #include "playerbot/BossBurstControl.h"
 #include "playerbot/FillDamagePolicy.h"
@@ -3512,9 +3513,40 @@ namespace
         Pet* pet = bot ? bot->GetPet() : nullptr;
         if (!pet || !pet->IsAlive() || !pet->IsInWorld() || pet->HasActionsDisabled()) return;
         if (pet->GetVictim() || pet->IsInCombat()) pet->AttackStop();
-        if (pet->GetMotionMaster()
-            && pet->GetMotionMaster()->GetCurrentMovementGeneratorType() != FOLLOW_MOTION_TYPE)
-            pet->GetMotionMaster()->MoveFollow(bot, PET_FOLLOW_DIST, PET_FOLLOW_ANGLE);
+        MotionMaster* motion = pet->GetMotionMaster();
+        if (!motion) return;
+        Player* anchor = bot;
+        encounterstrategy::Rule rule;
+        if (Unit* boss = (bot->GetMapId() == 547 || bot->GetMapId() == 548) ? partypos::TrackedConeEnemy(bot, &rule) : nullptr)
+        {
+            if (partypos::TrackedConeChannel(boss, rule))
+            {
+                // Follow a safe ally at zero offset. Following the targeted owner
+                // at the usual offset can put the pet directly in the spray.
+                float best = std::numeric_limits<float>::max();
+                for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+                {
+                    Player* ally = ref->getSource();
+                    if (!ally || !ally->IsAlive() || !ally->IsInWorld() || !ally->IsInMap(bot)) continue;
+                    float const x = ally->GetPositionX(), y = ally->GetPositionY(), z = ally->GetPositionZ();
+                    if (partypos::TrackedConeUnsafeEx(ally, boss, x, y, z, rule, 0.05f, PET_FOLLOW_DIST)
+                        || partypos::TrackedConeUnsafe(pet, boss, x, y, z, rule)
+                        || !partypos::SafeFromHazards(bot, x, y)) continue;
+                    float const distance = pet->GetDistance(ally);
+                    if (distance < best) { anchor = ally; best = distance; }
+                }
+                if (best < std::numeric_limits<float>::max())
+                {
+                    if (motion->GetCurrentMovementGeneratorType() != FOLLOW_MOTION_TYPE
+                        || motion->GetCurrent()->GetCurrentTarget() != anchor)
+                        motion->MoveFollow(anchor, 0.0f, 0.0f);
+                    return;
+                }
+            }
+        }
+        if (motion->GetCurrentMovementGeneratorType() != FOLLOW_MOTION_TYPE
+            || motion->GetCurrent()->GetCurrentTarget() != bot)
+            motion->MoveFollow(bot, PET_FOLLOW_DIST, PET_FOLLOW_ANGLE);
     }
 
     // "本体正在被危险驱赶"：逃生/追踪锥/首领机制位移的所有权，或脚下/身上/读条危险。
@@ -4697,7 +4729,6 @@ namespace
     //   所以这里由状态机自己贴上去：走到"够得着"的内侧点（0.8 倍 MeleeReach）。
     bool CloseToMelee(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
-        (void)ai;
         MotionMaster::MovementScope movementOwner(*s.bot->GetMotionMaster(), MovementOwner::Combat);
         // [2026-11-23 站长口径] "近战原地发呆"必须能看见：每条早退都记一次（每 5 秒最多一条）。
         //   以前整条函数静默 return ⇒ 日志里只看到"站着不打"，看不出是哪道门挡的。
@@ -4727,28 +4758,33 @@ namespace
             return false;
         m->lastCloseTry = now ? now : 1;
 
-        float const reach = s.bot->GetCombinedCombatReach(s.target, true);
-        float const want = (reach > 1.0f) ? reach * 0.8f : 2.0f;   // 站到"够得着"的内侧
         // [2026-12-10 站长口径] **接近阶段不做正面避让**：复用宠物的"找背"模式
         //   （`UnitAI::MoveChase(victim, dist, M_PI_F)`）—— 核心 TargetedMovementGenerator
         //   会自己绕到目标背后；不再自己算点、也不再因为"正面半平面不安全"而原地不动。
         //   实测反例：盗贼 49 次 `reason=melee-front-unsafe`，人停在 17~56 码不打。
         if (s.bot->CanReachWithMeleeAttack(s.target))
             return false;                       // 核心已判定够得着，交给站桩找背/输出
-        // 只保留两条硬门槛：背后落点别踩危险区、别被 pullback 禁令挡住。其余交给统一的生存层。
-        float const bx = s.target->GetPositionX() - std::cos(s.target->GetOrientation()) * want;
-        float const by = s.target->GetPositionY() - std::sin(s.target->GetOrientation()) * want;
-        if (!partypos::SafeFromHazards(s.bot, bx, by))
-            return fail("point-in-hazard");
+        auto& motion = *s.bot->GetMotionMaster();
+        bool const chasing = motion.GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE;
+        bool const chaseCurrent = chasing && motion.GetCurrent() && motion.GetCurrent()->GetCurrentTarget() == s.target;
+        // Preserve an active point route, but never keep chasing the previous victim after a switch.
+        if (!s.bot->movespline->Finalized() && !chasing) return true;
+        float want, bx, by;
+        if (!ai::FindDpsThreatTargetStrategy::SafeRearPoint(s.bot, s.target, want, bx, by))
+        {
+            // A forced focus or the last mob in a pack can still have a usable rear flank.
+            if (PlayerbotAI::IsTank(s.bot)) return fail("point-in-hazard");
+            if (chasing) motion.MovementExpired();
+            movementplanning::Frame planning(true);
+            float x, y, z;
+            if (!ai->CanMove() || !partypos::FindCombatPositionAroundTarget(s.bot, s.target,
+                want, s.bot->GetCombinedCombatReach(s.target, true) * 0.95f, x, y, z, false, false, true))
+                return fail("no-safe-rear");
+            if (partypos::ReachedPoint2d(s.bot, x, y, 0.5f)) return false;
+            return ai::botmove::MovePointTo(s.bot, x, y, z);
+        }
         if (!ai::pullback::MoveAllowed(s.bot, bx, by, s.target->GetPositionZ()))
             return fail("pullback-blocked");
-        auto& motion = *s.bot->GetMotionMaster();
-        bool const chaseCurrent = motion.GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE
-            && motion.GetCurrent() && motion.GetCurrent()->GetCurrentTarget() == s.target;
-        // 共享地面路线(非 CHASE)正在走时不要下个 tick 又 MoveChase 覆盖掉；
-        // 以前每次 stall 的 MoveToPoint 路线一启动就被重新覆盖，近战永远到不了 Boss。
-        if (!s.bot->movespline->Finalized() && !chaseCurrent)
-            return true;
         uint32 const rawNow = WorldTimer::getMSTime();
         uint32 const nowMs = rawNow ? rawNow : 1;
         float const distance = s.bot->GetDistance(s.target);
@@ -15422,6 +15458,7 @@ namespace ai
             && PartyInCombat(bot, false) && HealActiveBoss(ai));
         uint32 const dutyTank = duty.tank ? duty.tank->GetGUIDLow() : 0;
         auto const priorityHealRules = ai::bosshealpriority::Rules();
+        Unit* const sprayPatient = partypos::SprayPatient(bot);
         if (sPlayerbotAIConfig.simMode && (m->healDutyRole != duty.role || m->healDutyTank != dutyTank))
             sLog.outError("[DPSFSM-HEAL-DUTY] healer=%u role=%d tank=%u", bot->GetGUIDLow(), duty.role, dutyTank);
         m->healDutyRole = duty.role;
@@ -15535,7 +15572,7 @@ namespace ai
             h.priorityHealGoal = std::max(h.priorityHealGoal, gruul::HealthGoal(bot,u));
             if (u->IsPlayer() && !(s.healing.fixedDuty && s.healing.raidHealing))
                 h.priorityHealGoal = std::max(h.priorityHealGoal, s.healing.healthGoal);
-            if (fullHealthPatient==u) h.priorityHealGoal=100.0f;
+            if (fullHealthPatient==u || sprayPatient==u) h.priorityHealGoal=100.0f;
             if (duty.tank == u && encountercombat::council::PrioritizeFullHealth(bot, u)) h.priorityHealGoal = 100.0f;
             h.maintainBossTank = maintainBossTank && u == duty.tank;
             if (h.maintainBossTank) h.priorityHealGoal = 100.0f;
@@ -25341,9 +25378,12 @@ namespace ai
         std::vector<char const*> protection;
         if (dying && bot->getClass() == CLASS_WARRIOR) protection = { "shield wall", "last stand" };
         if (dying && bot->getClass() == CLASS_DRUID && TankIsBearForm(bot)) protection = { "frenzied regeneration" };
-        if (support.selfHp < 35.0f && bot->getClass() == CLASS_MAGE && !encountercombat::OverloadBoss(bot)) protection = { "ice barrier" };
+        bool const sprayed = partypos::SprayPatient(bot) == bot;
+        if (sprayed && bot->getClass() == CLASS_ROGUE) protection = { "cloak of shadows" };
+        if (sprayed && bot->getClass() == CLASS_PRIEST) protection = { "power word: shield" };
+        if ((sprayed || support.selfHp < 35.0f) && bot->getClass() == CLASS_MAGE && !encountercombat::OverloadBoss(bot)) protection = { "ice barrier" };
         if (support.selfHp < 35.0f && bot->getClass() == CLASS_HUNTER) protection = { "deterrence" };
-        if (support.selfHp < 35.0f && bot->getClass() == CLASS_DRUID && !TankIsBearForm(bot)) protection = { "barkskin" };
+        if ((sprayed || support.selfHp < 35.0f) && bot->getClass() == CLASS_DRUID && (!TankIsBearForm(bot) || (sprayed && !dying))) protection = { "barkskin" };
         if (support.selfHp < TP(m, "loh_save_hp", 25.0) && bot->getClass() == CLASS_PALADIN
             && TP(m, "tank_loh", 1.0) >= 1.0) protection = { "lay on hands" };
         for (char const* name : protection)
@@ -25698,10 +25738,15 @@ namespace ai
             return release("no-slot");
         }
         partypos::TcNoteSlotMissing(bot, false);
-        float const dx = slot.x - bot->GetPositionX();
-        float const dy = slot.y - bot->GetPositionY();
-        float const dz = slot.z - bot->GetPositionZ();
-        bool const atSlot = dx*dx + dy*dy + dz*dz <= 0.0625f;
+        if (channel && snapshot.phase == partypos::TC_SELECTED_HOLD
+            && channel->m_targets.getUnitTarget() == bot)
+        {
+            if (state.hasPath) release("selected");
+            bot->GetMotionMaster()->HoldBotPosition(MovementOwner::TrackedCone);
+            decision("selected_hold");
+            return false;
+        }
+        bool const atSlot = partypos::ReachedPoint2d(bot, slot.x, slot.y, 0.25f);
         bool const slotSafe = !partypos::TrackedConeUnsafe(bot, boss, slot.x, slot.y, slot.z, rule);
         // 在途路线将穿锥：不能只看"当前位置安全"（DESIGN §5.1/§5.2）。先停自己的路线，
         // 再由下一版计划按当前位置给出跨锥侧向外的临时点。
@@ -25756,6 +25801,9 @@ namespace ai
             decision("path_reject", "unsafe");
             return state.hasPath && moving && state.spline == splineNow;
         }
+        if (channel && react && !partypos::TcExitPath(bot, boss, rule, path,
+            channel->m_targets.getUnitTarget() == bot, atan2f(bot->GetPositionY()-boss->GetPositionY(),
+                bot->GetPositionX()-boss->GetPositionX()))) return release("unsafe-turn");
         if (!bot->GetMotionMaster()->ReserveBotMovement(MovementOwner::TrackedCone)) return false;
         bool const foreign = moving && state.spline != splineNow;
         if (foreign)
@@ -25813,7 +25861,8 @@ namespace ai
     {
         MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::TrackedCone);
         // Both rule branches use bot-local path state and the same movement arbiter.
-        if (rule.coneReactOnTarget || rule.coneMaxTargets)
+        if (rule.coneReactOnTarget || rule.coneMaxTargets
+            || (!boss && (ai->TrackedMovement().spline || (bot->GetMapId() == 548 && partypos::TcHoldsSlot(bot)))))
             return TickTrackedConePositionOwned(ai, bot, boss, rule, generation);
 
         using PathState = BotTrackedMovement;

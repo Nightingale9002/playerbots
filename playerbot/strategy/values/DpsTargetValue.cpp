@@ -2,9 +2,34 @@
 #include "playerbot/playerbot.h"
 #include "DpsTargetValue.h"
 #include "LeastHpTargetValue.h"
+#include "playerbot/PartyPositionCoordinator.h"
 
 using namespace ai;
 
+
+bool FindDpsThreatTargetStrategy::SafeRearPoint(Player* bot, Unit* target, float& offset, float& x, float& y)
+{
+    float const reach = bot->GetCombinedCombatReach(target, true);
+    offset = reach > 1.0f ? reach * 0.8f : 2.0f;
+    x = target->GetPositionX() - std::cos(target->GetOrientation()) * offset;
+    y = target->GetPositionY() - std::sin(target->GetOrientation()) * offset;
+    return partypos::SafeFromHazards(bot, x, y);
+}
+
+int FindDpsThreatTargetStrategy::CompareDamagePriority(Unit* candidate, Unit* current) const
+{
+    Player* bot = ai->GetBot();
+    int const priority = PossibleAttackTargetsValue::CompareFocusPriority(candidate, current, bot);
+    if (priority || !current || !candidate || current == candidate
+        || !ai->IsMelee(bot) || PlayerbotAI::IsTank(bot)) return priority;
+
+    // Only break ties. Keep orders and threat tiers above safety, and safety
+    // above retaining a victim whose approach was just rejected. No path queries.
+    float offset, x, y;
+    bool const nextSafe = SafeRearPoint(bot, candidate, offset, x, y);
+    bool const currentSafe = SafeRearPoint(bot, current, offset, x, y);
+    return int(nextSafe) - int(currentSafe);
+}
 
 ObjectGuid DpsTargetValue::Calculate()
 {
@@ -37,7 +62,7 @@ ObjectGuid DpsTargetValue::Calculate()
                 && focus->GetTypeId() == TYPEID_UNIT && bot->CanAttack(focus)
                 && PossibleAttackTargetsValue::AllowsDamageTarget(focus, bot)
                 && PossibleAttackTargetsValue::ThreatTier(focus, bot) >= 0
-                && (!target || PossibleAttackTargetsValue::CompareFocusPriority(focus, target, bot) >= 0))
+                && (!target || strategy.CompareDamagePriority(focus, target) >= 0))
                 return focus->GetObjectGuid();
         }
     return target ? target->GetObjectGuid() : ObjectGuid();
