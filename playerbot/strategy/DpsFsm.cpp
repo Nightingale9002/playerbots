@@ -22014,7 +22014,7 @@ namespace ai
         return false;
     }
 
-    bool PartyInCombat(Player* bot, bool includeVictim)
+    static bool CheckPartyCombat(Player* bot, bool includeVictim, bool readyCheck)
     {
         if (bot->IsInCombat()) return true;
         if (includeVictim && bot->GetVictim())
@@ -22031,10 +22031,21 @@ namespace ai
             {
                 Player* member = ref->getSource();
                 if (member && member->IsAlive() && member->IsInWorld()
-                    && member->IsInMap(bot) && member->IsInCombat())
+                    && member->IsInMap(bot) && member->IsInCombat()
+                    && !(readyCheck && member->isRealPlayer() && encountergroup::PreparingPool(bot)))
                     return true;
             }
         return false;
+    }
+
+    bool PartyInCombat(Player* bot, bool includeVictim)
+    {
+        return CheckPartyCombat(bot, includeVictim, false);
+    }
+
+    bool RaidReadyCombat(Player* bot)
+    {
+        return CheckPartyCombat(bot, false, true);
     }
 
     // [2026-12-05 站长口径] 非 boss 战斗不用战复：给"这一场是不是 boss 战"一个共用判据。
@@ -22075,7 +22086,7 @@ namespace ai
         Player* bot = ai ? ai->GetBot() : nullptr;
         return bot && !bot->isRealPlayer() && bot->IsAlive() && bot->IsInWorld()
             && !bot->IsBeingTeleported() && !bot->IsTaxiFlying() && !bot->IsFlying()
-            && !PartyInCombat(bot, false);
+            && !CheckPartyCombat(bot, false, ai->IsRaidReadyHolding());
     }
 
     bool NeedsNonCombatRecovery(PlayerbotAI* ai)

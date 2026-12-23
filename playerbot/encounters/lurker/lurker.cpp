@@ -181,7 +181,7 @@ namespace ai::lurker
         {
             unsigned const id = r.member.guid;
             Player* member = requester->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER, id));
-            if (!member || !member->IsAlive()) return {};
+            if (!member || (!r.human && !member->IsAlive())) return {};
             party[id] = r.subgroup;
             if (r.member.classId == CLASS_HUNTER) ++hunters[r.subgroup];
             if (id == mainTank) layout[id] = {0, 3};
@@ -242,12 +242,7 @@ namespace ai::lurker
             for (unsigned id : group->second) place(id,island);
             ranged.erase(group);
         }
-        for (auto const& item : layout)
-        {
-            auto const& s = stations[StagingPost(item.second)];
-            Player* member = requester->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,item.first));
-            encountergroup::AnnouncePreparationPoint(requester, member, s.x,s.y,s.z);
-        }
+        // Human roles still own their guardians, but only bots stage at a post.
         return layout;
     }
 
@@ -318,19 +313,23 @@ namespace ai::lurker
         gear.erase(bot->GetObjectGuid());
     }
 
+    unsigned FishingSpell(Player* bot, Post post)
+    {
+        // Tanks stay armed. Only inner-ring bots with sufficient skill can fish.
+        if (post.pickup || post.OnIsland() || bot->GetSkillValuePure(SKILL_FISHING)+poleBonus+lureBonus<castSkill)
+            return 0;
+        for (uint32 id : {33095u,18248u,7732u,7731u,7620u})
+            if (bot->HasSpell(id)) return id;
+        return 0;
+    }
+
     bool Fish(Player* bot, Post post)
     {
-        // Keep all three tanks armed. Cast from the inner ring, not across
-        // the outer decks. The core chooses the actual bobber position.
-        if (post.pickup || post.OnIsland() || !AtPost(bot,post)
-            || bot->IsInWater() || bot->GetSkillValuePure(SKILL_FISHING)+poleBonus+lureBonus<castSkill) return false;
+        uint32 const spell = FishingSpell(bot,post);
+        if (!spell || !AtPost(bot,post) || bot->IsInWater()) return false;
         auto* instance=dynamic_cast<ScriptedInstance*>(bot->GetInstanceData());
         GameObject* pool=instance ? instance->GetSingleGameObjectFromStorage(Pool,true) : nullptr;
         if (!pool || !pool->IsSpawned()) return false;
-        uint32 spell=0;
-        for (uint32 id : {33095u,18248u,7732u,7731u,7620u})
-            if (bot->HasSpell(id)) {spell=id;break;}
-        if (!spell) return false;
         if (GameObject* bobber=bot->GetGameObject(spell))
         {
             if (bobber->GetEntry()==35591 && bobber->GetOwnerGuid()==bot->GetObjectGuid()

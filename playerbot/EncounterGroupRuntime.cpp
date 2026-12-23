@@ -51,7 +51,7 @@ namespace ai::encountergroup
             lurker::Layout posts;
             std::shared_ptr<morogrim::State> tide;
             ObjectGuid westGuardian;
-            uint32 fishingRequested=0, fishingStarts=0;
+            uint32 fishingRequested=0, fishingStarts=0, fishingDriver=0;
             std::vector<ReadyMember> roster;
             std::map<uint32,ObjectGuid> actors;
             std::uint64_t generation=0;
@@ -100,14 +100,18 @@ namespace ai::encountergroup
             if(spec)out.specialization=spec->key;
             return out;
         }
-        std::vector<ReadyMember> ReadyRoster(Player* scope)
+        std::vector<ReadyMember> ReadyRoster(Player* scope, bool pool = false)
         {
             std::vector<ReadyMember> result;
             for(auto const& slot:scope->GetGroup()->GetMemberSlots())
             {
                 Player* player=scope->GetMap()->GetPlayer(slot.guid);
                 if(!Eligible(player) || player->GetGroup()!=scope->GetGroup() || !player->GetSession()
-                    || !player->IsInMap(scope))return {};
+                    || !player->IsInMap(scope))
+                {
+                    if (pool && (!player || Human(player))) continue;
+                    return {};
+                }
                 if(!player->IsGameMaster())result.push_back(DescribeReadyMember(player));
             }
             std::sort(result.begin(),result.end(),[](auto const& a,auto const& b){return a.member.guid<b.member.guid;});
@@ -242,7 +246,7 @@ namespace ai::encountergroup
             if(!state.started && (!state.checked || WorldTimer::getMSTimeDiff(state.checked,now)>=250))
             {
                 state.checked=now?now:1;
-                state.stale=!SameReadyRoster(state.roster,ReadyRoster(scope));
+                state.stale=!SameReadyRoster(state.roster,ReadyRoster(scope,!state.posts.empty()));
                 for(auto const& actor:state.actors)
                     if(Creature* p=scope->GetMap()->GetCreature(actor.second);!p || !p->IsAlive())state.stale=true;
             }
@@ -443,8 +447,9 @@ namespace ai::encountergroup
             || !requester->GetGroup()->IsRaidGroup())return;
         Group* group=requester->GetGroup();
         if(!group->IsLeader(requester->GetObjectGuid()) && !group->IsAssistant(requester->GetObjectGuid()))return;
+        bool const pool = lurker::AtPool(requester);
         for(GroupReference* ref=group->GetFirstMember();ref;ref=ref->next())
-            if(Player* p=ref->getSource();p && p->IsInCombat())
+            if(Player* p=ref->getSource();p && !(pool && Human(p)) && p->IsInCombat())
             {RaidSay(requester,"战斗中保持本次职责，就位确认不重新分工。");return;}
         // The role-dependent loadout reads ReadyPlan, so refresh only after the
         // new duties are stored and the ready-state mutex has been released.
@@ -466,15 +471,15 @@ namespace ai::encountergroup
             magtheridon::ReadyCheck(requester,ReadyRoster(requester));
             return;
         }
-        hydross::OnReadyCheck(requester);
+        auto const hydrossRoles = hydross::OnReadyCheck(requester);
         leotheras::OnReadyCheck(requester);
         if(requester->GetMapId()==lurker::MapId)
         {
-            if(lurker::AtPool(requester))
+            if(pool)
             {
                 ReadyState next;
                 next.single=true;
-                next.roster=ReadyRoster(requester);
+                next.roster=ReadyRoster(requester,true);
                 spread::EncounterGroupSpec spec;
                 spec.map=lurker::MapId;spec.encounterEntry=lurker::Boss;
                 spec.name="raid";spec.targets={lurker::Boss};
@@ -485,7 +490,7 @@ namespace ai::encountergroup
                 {
                     next.posts=lurker::Assign(requester,next.roster,next.duties.plan.owners.at(lurker::Boss));
                     if(next.posts.empty())
-                    {next.duties.plan.valid=false;next.duties.error="全员须存活并进入鱼斯拉场地。";}
+                    {next.duties.plan.valid=false;next.duties.error="请确认参战机器人存活并进入鱼斯拉场地。";}
                 }
                 {
                     std::lock_guard<std::mutex> lock(mutex);
@@ -495,13 +500,37 @@ namespace ai::encountergroup
                 }
                 spread::ResetPlan(requester);
                 refreshGear();
-                if(next.duties.plan.valid)PublishReady(requester,next);
+                if(next.duties.plan.valid)
+                {
+                    PublishReady(requester,next);
+                    unsigned anglers = 0;
+                    for (auto const& seat : next.posts)
+                        if (Player* p = requester->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,seat.first));
+                            p && !Human(p) && lurker::FishingSpell(p,seat.second)) ++anglers;
+                    if (anglers)
+                        RaidSay(requester,"鱼斯拉有" + std::to_string(anglers)
+                            + "名内环机器人钓手。团长或助理请在鱼池35码内取消首领目标，团队频道发送 pull。倒数后自动抛竿，真人自行站位。");
+                    else
+                        RaidSay(requester,"鱼斯拉没有符合条件的内环机器人钓手。请安排会钓鱼的非坦克机器人，或由真人手动钓鱼。");
+                }
                 else RaidSay(requester,"鱼斯拉职责未锁定："+next.duties.error);
                 return;
             }
             std::lock_guard<std::mutex> lock(mutex);
             auto it=readyStates.find(Scope(requester));
             if(it!=readyStates.end() && !it->second.posts.empty())readyStates.erase(it);
+        }
+        if (hydrossRoles)
+        {
+            refreshGear();
+            auto const& roles = *hydrossRoles;
+            if (roles.ice && roles.nature && roles.adds)
+                RaidSay(requester, "海度丝职责已锁定。冰霜坦克 " + MemberName(requester,roles.ice->GetGUIDLow())
+                    + "，自然坦克 " + MemberName(requester,roles.nature->GetGUIDLow())
+                    + "，小怪坦克 " + MemberName(requester,roles.adds->GetGUIDLow()) + "。");
+            else
+                RaidSay(requester,"海度丝职责未锁定。请确认三名坦克都存活并已进入场地，再发起就位确认。");
+            return;
         }
         Creature* const requestedBoss=requester->GetMap()->GetCreature(requester->GetSelectionGuid());
         bool const tide=requester->GetMapId()==morogrim::Map && requestedBoss && requestedBoss->GetEntry()==morogrim::Boss;
@@ -686,7 +715,9 @@ namespace ai::encountergroup
             if (raid==readyStates.end() || raid->second.posts.empty() || raid->second.started || raid->second.stale) return false;
             auto& state=raid->second;
             auto seat=state.posts.find(bot->GetGUIDLow());
-            if (seat==state.posts.end() || seat->second.home!=0 || state.fishingRequested) return true;
+            if (seat==state.posts.end() || Human(bot) || !bot->IsAlive() || state.fishingRequested) return true;
+            // The first receiving bot owns the shared clock, even with a human main tank.
+            state.fishingDriver=bot->GetGUIDLow();
             state.fishingRequested=WorldTimer::getMSTime();
         }
         RaidSay(bot,"鱼斯拉起手，整备完成后倒数，内环钓手一起抛竿。");
@@ -740,6 +771,7 @@ namespace ai::encountergroup
         lurker::Post post{};
         Creature* boss=nullptr;
         uint32 requested=0, starts=0;
+        bool driver=false;
         {
             std::lock_guard<std::mutex> lock(mutex);
             auto it=readyStates.find(Scope(bot));
@@ -780,6 +812,7 @@ namespace ai::encountergroup
                     }
                 }
             }
+            driver=state.fishingDriver==bot->GetGUIDLow();
             requested=state.fishingRequested;
             starts=state.fishingStarts;
         }
@@ -787,7 +820,7 @@ namespace ai::encountergroup
         {
             uint32 const now=WorldTimer::getMSTime();
             if (starts && int32(now-starts)<0) encounterpull::Tick(bot);
-            if (!post.home && !starts && encounterpull::Begin(bot))
+            if (driver && !starts && encounterpull::Begin(bot))
             {
                 uint32 const end=encounterpull::EndsAt(bot);
                 std::lock_guard<std::mutex> lock(mutex);
@@ -804,13 +837,13 @@ namespace ai::encountergroup
                 else
                 {
                     lurker::RestoreWeapons(bot);
-                    if (!post.home)
+                    if (driver)
                     {
                         RaidSay(bot,"鱼斯拉尚未出现，已停止钓鱼。请检查钓手状态后重新下达 pull。");
                         std::lock_guard<std::mutex> lock(mutex);
                         auto raid=readyStates.find(Scope(bot));
                         if (raid!=readyStates.end() && raid->second.fishingRequested==requested)
-                            raid->second.fishingStarts=raid->second.fishingRequested=0;
+                            raid->second.fishingDriver=raid->second.fishingStarts=raid->second.fishingRequested=0;
                     }
                 }
             }
@@ -819,12 +852,21 @@ namespace ai::encountergroup
         return lurker::Move(bot,post,boss);
     }
 
+    bool PreparingPool(Player* member)
+    {
+        if (!Eligible(member) || member->GetMapId()!=lurker::MapId) return false;
+        std::lock_guard<std::mutex> lock(mutex);
+        auto raid=readyStates.find(Scope(member));
+        return raid!=readyStates.end() && !raid->second.stale && !raid->second.started
+            && !raid->second.posts.empty();
+    }
+
     bool HasPrepullPost(Player* member)
     {
         if (!Eligible(member) || member->IsInCombat() || !member->GetGroup()
             || !member->GetGroup()->IsRaidGroup()) return false;
         if (leotheras::HasPrepullPost(member)) return true;
-        if (member->GetMapId()!=lurker::MapId) return false;
+        if (member->GetMapId()!=lurker::MapId || Human(member)) return false;
         std::lock_guard<std::mutex> lock(mutex);
         auto raid=readyStates.find(Scope(member));
         return raid!=readyStates.end() && !raid->second.stale && !raid->second.started
@@ -841,12 +883,12 @@ namespace ai::encountergroup
         auto raid=readyStates.find(Scope(member));
         if(raid==readyStates.end() || raid->second.stale || raid->second.started)return false;
         auto seat=raid->second.posts.find(member->GetGUIDLow());
-        return seat!=raid->second.posts.end() && lurker::AtPost(member,seat->second);
+        return seat!=raid->second.posts.end() && (Human(member) || lurker::AtPost(member,seat->second));
     }
 
     bool ReadyForCheck(Player* member)
     {
-        if(!Eligible(member))return true;
+        if(!Eligible(member) || (Human(member) && PreparingPool(member)))return true;
         if(member->GetMapId()==magtheridon::MapId)return magtheridon::ReadyForCheck(member);
         // The ready retry already owns a 500 ms cadence on the map thread.
         if(!leotheras::ReadyForCheck(member,true))return false;
@@ -1221,13 +1263,14 @@ namespace encounterpull
             return it==countdowns.end()?nullptr:&it->second;
         }
 
-        bool FullResources(Player* scope)
+        bool FullResources(Player* scope, bool botsOnly = false)
         {
             for (GroupReference* ref = scope->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             {
                 Player* member = ref->getSource();
                 if (!member || !member->IsInWorld() || !member->IsInMap(scope) || member->IsGameMaster())
                     continue;
+                if (botsOnly && ai::encountergroup::Human(member)) continue;
                 if (PlayerbotAI* ai = member->GetPlayerbotAI(); ai && ai->IsRaidReadyPreparing())
                     return false;
                 if (!member->IsAlive() || member->GetHealth() < member->GetMaxHealth()
@@ -1240,6 +1283,7 @@ namespace encounterpull
     bool Begin(Player* scope,uint32 durationMs)
     {
         if(!scope || !scope->GetGroup())return false;
+        bool const pool = ai::encountergroup::PreparingPool(scope);
         {
             std::lock_guard<std::mutex> lock(countdownMutex);
             auto& clock=countdowns[scope->GetGroup()->GetId()];
@@ -1247,7 +1291,7 @@ namespace encounterpull
             clock.map = scope->GetMapId();
             clock.instance = scope->GetInstanceId();
             clock.owner = scope->GetObjectGuid();
-            if (!FullResources(scope))
+            if (!FullResources(scope,pool))
             {
                 clock.waitingForResources = true;
                 return false;

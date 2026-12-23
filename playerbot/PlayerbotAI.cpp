@@ -573,7 +573,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
             }
             else
             {
-                bool const combat = dpsfsm::PartyInCombat(bot, false);
+                bool const combat = dpsfsm::RaidReadyCombat(bot);
                 // Ready-check holding suspends the normal ritual tick. Finish an
                 // available pickup before acknowledging the final position.
                 bool const supply = !combat && partysupply::PendingSupply(this);
@@ -590,7 +590,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
                 }
             }
         }
-        if (IsRaidReadyHolding() && !IsRaidReadyPreparing() && dpsfsm::PartyInCombat(bot, false))
+        if (IsRaidReadyHolding() && !IsRaidReadyPreparing() && dpsfsm::RaidReadyCombat(bot))
             raidReadyGroup = 0;
     }
 

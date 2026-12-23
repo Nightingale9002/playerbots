@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Common.h"
+#include <optional>
 
 class Player;
 class Creature;
@@ -13,7 +14,15 @@ namespace ai::hydross
 {
     enum class ResistanceGear { None, Frost, Nature };
 
-    void OnReadyCheck(Player* requester);
+    struct Tanks
+    {
+        Player* ice = nullptr;
+        Player* nature = nullptr;
+        Player* adds = nullptr;
+    };
+
+    // No result outside this encounter. Empty roles mean the lock failed.
+    std::optional<Tanks> OnReadyCheck(Player* requester);
     ResistanceGear GearFor(Player* member);
     bool ReadyForPull(Player* tank, Unit* target);
     bool WalkInOpening(Player* tank, Unit* target);

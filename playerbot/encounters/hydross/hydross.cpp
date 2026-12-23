@@ -58,13 +58,6 @@ namespace ai::hydross
         constexpr float ArenaRadius = 90.0f;
         constexpr float SpawnSearchRadius = 36.0f;
 
-        struct Tanks
-        {
-            Player* ice = nullptr;
-            Player* nature = nullptr;
-            Player* adds = nullptr;
-        };
-
         bool InArena(Player* bot)
         {
             return bot && bot->GetMapId() == MapId && bot->GetGroup()
@@ -406,22 +399,24 @@ namespace ai::hydross
         return CanRecoverMana(bot, boss, ActiveTank(tanks, boss), nature, preparing) ? boss : nullptr;
     }
 
-    void OnReadyCheck(Player* requester)
+    std::optional<Tanks> OnReadyCheck(Player* requester)
     {
-        if (requester->GetMapId() != MapId) return;
+        if (requester->GetMapId() != MapId) return std::nullopt;
         Creature* boss = EncounterBoss(requester);
         ObjectGuid const selected = requester->GetSelectionGuid();
-        Tanks const tanks = boss && !Engaged(boss) && (!selected.IsCreature() || selected == boss->GetObjectGuid())
-            ? AssignTanks(requester, false) : Tanks{};
+        bool const active = boss && !Engaged(boss) && (!selected.IsCreature() || selected == boss->GetObjectGuid());
+        Tanks const tanks = active ? AssignTanks(requester, false) : Tanks{};
         std::lock_guard<std::mutex> lock(readyMutex);
         uint32 const group = requester->GetGroup()->GetId();
         if (!tanks.ice || !tanks.nature || !tanks.adds)
         {
             readyByGroup.erase(group);
-            return;
+            if (!active) return std::nullopt;
+            return Tanks{};
         }
         readyByGroup[group] = {requester->GetInstanceId(), tanks.ice->GetObjectGuid(),
             tanks.nature->GetObjectGuid(), tanks.adds->GetObjectGuid()};
+        return tanks;
     }
 
     ResistanceGear GearFor(Player* member)

@@ -26,6 +26,7 @@ namespace ai::lurker
     Unit* DamageFocus(PlayerbotAI* ai, bool melee, std::function<Unit*()> const& priority, bool& submerged);
     bool AtPool(Player* requester);
     bool Ended(Player* member);
+    unsigned FishingSpell(Player* bot, Post post);
     bool Fish(Player* bot, Post post);
     bool HasFishingGear(Player const* bot);
     void RestoreWeapons(Player* bot);

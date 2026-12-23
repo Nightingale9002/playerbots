@@ -19,6 +19,7 @@ namespace ai::encountergroup
     bool ReadyRole(Player* member,Unit* boss,bool& tank,bool& healer,int& talentTab);
     bool ReadyPullAllowed(Player* scope,Unit* boss);
     bool ReadyForCheck(Player* member);
+    bool PreparingPool(Player* member);
     void AnnouncePreparationPoint(Player* scope,Player* member,float x,float y,float z);
     // 团队频道逐秒倒数，供团队开怪统一时钟使用。
     void AnnounceCountdown(Player* scope,unsigned seconds);

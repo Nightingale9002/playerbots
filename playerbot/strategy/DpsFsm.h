@@ -73,6 +73,7 @@ namespace ai
         uint32 TankThreatSequence(Player* bot);
         bool StartCombatPush(PlayerbotAI* ai, Unit* target, Player* requester);
         bool PartyInCombat(Player* bot, bool includeVictim = true);
+        bool RaidReadyCombat(Player* bot);
         // [2026-12-05 站长口径] 非 boss 战斗不用战复：这一场是否在打 boss
         //   （世界 boss / 副本 encounter，判据复用 `BossHealingThreat.h → ai::bosshealing::IsBoss()`）。
         bool InBossFight(Player* bot);
