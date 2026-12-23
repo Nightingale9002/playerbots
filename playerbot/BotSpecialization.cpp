@@ -365,6 +365,26 @@ static ResistanceGearEnchant ResistanceEnchant(uint8 slot, uint8 tab, uint8 phas
     }
 }
 
+// Phase 1 Hydross uses the same leather, cape and band for both schools.
+// The property is part of the loadout identity, including on a tank swap.
+static int32 HydrossSuffix(uint32 entry, uint8 tab, uint8 phase)
+{
+    if (phase != 1 || (tab != HydrossFrostTab && tab != HydrossNatureTab)) return 0;
+    switch (entry)
+    {
+        case 24800: case 24801: case 24802: case 24803: case 24804: case 24805:
+        case 25043: case 25057:
+            return tab == HydrossFrostTab ? -33 : -34;
+        default: return 0;
+    }
+}
+
+static bool MatchesHydrossSuffix(Item const* item, uint8 tab, uint8 phase)
+{
+    int32 const suffix = item ? HydrossSuffix(item->GetEntry(), tab, phase) : 0;
+    return !suffix || (item->GetItemRandomPropertyId() == suffix && item->GetItemSuffixFactor());
+}
+
 static bool HasResistanceEnchant(Item const* item, uint8 slot, uint8 tab, uint8 phase)
 {
     uint32 const expected = ResistanceEnchant(slot, tab, phase).enchant;
@@ -546,10 +566,14 @@ private:
             if (!proto || (proto->Flags & ITEM_FLAG_DEPRECATED) || proto->Duration || proto->RequiredLevel > bot->GetLevel() ||
                 ((proto->Flags & ITEM_FLAG_UNIQUE_EQUIPPABLE) && !unique.insert(entry).second))
             { error = "固定装备数据非法，物品=" + std::to_string(entry); return false; }
-            newGear[slot].reset(Item::CreateItem(entry,1,bot));
+            int32 const suffix = HydrossSuffix(entry, resistanceTab, phase);
+            newGear[slot].reset(Item::CreateItem(entry, 1, bot, uint32(suffix)));
             if (!newGear[slot]) { error = "固定装备创建失败"; return false; }
+            if (suffix && !MatchesHydrossSuffix(newGear[slot].get(), resistanceTab, phase))
+            { error = "抗性装词缀生成失败"; return false; }
             if (Item* current = bot->GetItemByPos(INVENTORY_SLOT_BAG_0,slot))
-                if (current->GetEntry() == uint32(entry)) retainedGear[slot] = current;
+                if (current->GetEntry() == uint32(entry) && MatchesHydrossSuffix(current, resistanceTab, phase))
+                    retainedGear[slot] = current;
         }
         ItemPrototype const* main = newGear[EQUIPMENT_SLOT_MAINHAND]->GetProto();
         if ((main->InventoryType == INVTYPE_2HWEAPON) == bool(newGear[EQUIPMENT_SLOT_OFFHAND]))
@@ -1439,9 +1463,22 @@ std::optional<FixedGearLoadout> FindFixedGearLoadout(unsigned phase, unsigned cl
         loadout.tab = tab;
         return loadout;
     }
-    if (tab == HydrossFrostTab) apply(frost);
+    if (phase == 1)
+    {
+        // Dragonhawk and Amber suffix pools 63/66/81 offer both protections.
+        // 3x37 + 2x27 + 3x21 + 35 = 263 before enchants and party buffs.
+        SlotItem const protection[] = {
+            {EQUIPMENT_SLOT_HEAD, 24802}, {EQUIPMENT_SLOT_NECK, 33296},
+            {EQUIPMENT_SLOT_SHOULDERS, 24804}, {EQUIPMENT_SLOT_CHEST, 24800},
+            {EQUIPMENT_SLOT_LEGS, 24803}, {EQUIPMENT_SLOT_WRISTS, 24805},
+            {EQUIPMENT_SLOT_HANDS, 24801}, {EQUIPMENT_SLOT_BACK, 25043},
+            {EQUIPMENT_SLOT_FINGER1, tab == HydrossFrostTab ? 31398u : 31399u},
+            {EQUIPMENT_SLOT_FINGER2, 25057}
+        };
+        apply(protection);
+    }
+    else if (tab == HydrossFrostTab) apply(frost);
     else apply(nature);
-    if (phase == 1) loadout.items[EQUIPMENT_SLOT_NECK] = 33296; // Brooch of Deftness
 
     // These trinkets and the head/chest enchants supply 104 resilience. With
     // Survival of the Fittest this covers a level 73 boss at base defense skill.
@@ -1689,7 +1726,7 @@ bool ResistanceGearReady(Player* bot)
         if (slot == EQUIPMENT_SLOT_BODY || slot == EQUIPMENT_SLOT_TABARD) continue;
         Item const* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
         if ((item ? item->GetEntry() : 0) != uint32(loadout->items[slot])) return false;
-        if (!HasResistanceEnchant(item, slot, tab, phase)) return false;
+        if (!MatchesHydrossSuffix(item, tab, phase) || !HasResistanceEnchant(item, slot, tab, phase)) return false;
     }
     return true;
 }
@@ -1723,8 +1760,12 @@ bool UpdateFixedBotGear(Player* bot, std::string& error)
         if (slot==EQUIPMENT_SLOT_BODY || slot==EQUIPMENT_SLOT_TABARD) continue;
         int32 const entry=loadout->items[slot];
         if (entry < 0 || uint32(entry) != stamp[4+slot*(MAX_GEM_SOCKETS+2)]) matches=false;
-        if (resistance && !HasResistanceEnchant(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot), slot, tab, phase))
-            matches = false;
+        if (resistance)
+        {
+            Item const* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+            if (!MatchesHydrossSuffix(item, tab, phase) || !HasResistanceEnchant(item, slot, tab, phase))
+                matches = false;
+        }
     }
     if(matches && complete && !replanMeta)
     {

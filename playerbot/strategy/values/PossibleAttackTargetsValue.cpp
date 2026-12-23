@@ -1100,7 +1100,8 @@ bool PossibleAttackTargetsValue::ProtectStar(Unit* target, Player* bot)
     if (!IsControlEligible(target, bot, true) || !IsCcMarked(target, bot)) return false;
     if (!ShouldProtectCrowdControl(target, bot)) return false;
     // The mark authorizes an attempt; only a real cast/control protects it.
-    return StarControlled(target) || bool(partycontrol::ObserveLongControl(bot, target, /*allowRescue=*/true));
+    return partycontrol::HasLongControl(target) || HasBreakableCC(target, bot)
+        || bool(partycontrol::ObserveLongControl(bot, target, /*allowRescue=*/true));
 }
 
 bool PossibleAttackTargetsValue::MaintainStar(PlayerbotAI* ai, bool allowMovement)
@@ -1276,9 +1277,6 @@ bool PossibleAttackTargetsValue::IsMeleeAttacker(Unit* target, bool ignoreCurren
 
 void PossibleAttackTargetsValue::RemoveNonThreating(std::list<ObjectGuid>& targets, bool getOne)
 {
-    std::list<ObjectGuid> breakableCC;
-    std::list<ObjectGuid> unBreakableCC;
-
     // [aggro 2026-10-17 站长口径] 副本/团本门禁的**候选层**收口：
     //   非坦克 + 队里有活着的坦克 ⇒ 从候选里摘掉"坦克从没碰过、也没在打队友"的怪。
     //   为什么放在这里而不是只在 AttackAction 出手时拦：AttackersValue 内部用 `std::set<Unit*>`
@@ -1286,8 +1284,7 @@ void PossibleAttackTargetsValue::RemoveNonThreating(std::list<ObjectGuid>& targe
     //   被拦下 ⇒ 这一 tick 不出手"的空转，观感就是发呆/反应慢。候选层就摘掉更干净。
     //   野外（非副本）不做任何限制。
     const bool instanceTankGate = IsInstanceTankGateActive();
-    PullStrategy* pull = PullStrategy::Get(ai);
-
+    // IsValid already calls AllowsDamageTarget, including the shared control policy.
     for(std::list<ObjectGuid>::iterator tIter = targets.begin(); tIter != targets.end();)
     {
         Unit* target = ai->GetUnit(*tIter);
@@ -1299,24 +1296,6 @@ void PossibleAttackTargetsValue::RemoveNonThreating(std::list<ObjectGuid>& targe
         }
         else if (instanceTankGate && !IsAllowedForNonTank(target))
         {
-            std::list<ObjectGuid>::iterator tIter2 = tIter;
-            ++tIter;
-            targets.erase(tIter2);
-        }
-        else if (!HasIgnoreCCRti(target, bot) &&
-            !(pull && pull->IsManualPullTarget(target)) && HasBreakableCC(target, bot)
-            && ShouldProtectCrowdControl(target, bot))
-        {
-            breakableCC.push_back(*tIter);
-            std::list<ObjectGuid>::iterator tIter2 = tIter;
-            ++tIter;
-            targets.erase(tIter2);
-        }
-        else if (!HasIgnoreCCRti(target, bot) &&
-            !(pull && pull->IsManualPullTarget(target)) && HasUnBreakableCC(target, bot)
-            && ShouldProtectCrowdControl(target, bot))
-        {
-            unBreakableCC.push_back(*tIter);
             std::list<ObjectGuid>::iterator tIter2 = tIter;
             ++tIter;
             targets.erase(tIter2);
@@ -1336,11 +1315,6 @@ void PossibleAttackTargetsValue::RemoveNonThreating(std::list<ObjectGuid>& targe
             }
         }
     }
-
-    // [2026-11-27 替代 2026-10-18] 控制目标后推；没有自由目标时，
-    // ShouldProtectCrowdControl 按 prio 放开一个，避免最后一只永久等控。
-    (void)breakableCC;
-    (void)unBreakableCC;
 }
 
 bool PossibleAttackTargetsValue::HasIgnoreCCRti(Unit* target, Player* player)
@@ -1350,6 +1324,9 @@ bool PossibleAttackTargetsValue::HasIgnoreCCRti(Unit* target, Player* player)
 
 bool PossibleAttackTargetsValue::HasBreakableCC(Unit* target, Player* player)
 {
+    // Keep genuine fear protected, but not Death Coil's short horror.
+    if (sServerFacade.IsFeared(target) && !wizardofoz::ReleaseLion(player, target)
+        && partycontrol::HasLongControl(target)) return true;
     if (target->IsPolymorphed())
     {
         return true;
@@ -1633,7 +1610,7 @@ bool PossibleAttackTargetsValue::IsPossibleTarget(Unit* target, Player* player, 
         PullStrategy* pull = PullStrategy::Get(player->GetPlayerbotAI());
         if (!manualPull && !(pull && pull->IsManualPullTarget(target)) &&
             ((!ignoreCC && !HasIgnoreCCRti(target, player) &&
-                (HasBreakableCC(target, player) || HasUnBreakableCC(target, player))
+                HasBreakableCC(target, player)
                 && ShouldProtectCrowdControl(target, player)) || IsCcTarget(target, player)))
         {
             return false;

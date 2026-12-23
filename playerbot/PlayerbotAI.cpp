@@ -4385,7 +4385,7 @@ bool PlayerbotAI::TryAutoAttack()
     auto const hasLiveTarget = [this](Unit* target)
     {
         return target && IsSafe(target) && target->IsInWorld() && target->IsAlive()
-            && target->IsInMap(bot) && bot->CanAttack(target) && !target->IsCrowdControlled()
+            && target->IsInMap(bot) && bot->CanAttack(target)
             && PossibleAttackTargetsValue::AllowsTarget(target, bot);
     };
     if (hasLiveTarget(bot->GetVictim()) ||
@@ -4413,7 +4413,7 @@ bool PlayerbotAI::TryAutoAttack()
             static_cast<Creature*>(target)->IsCivilian() || !bot->CanAttackOnSight(target) ||
             !PossibleTargetsValue::IsValid(target, bot, false, true) ||
             !target->IsVisibleForOrDetect(bot, bot->GetCamera().GetBody(), true) ||
-            target->IsCrowdControlled() || !PossibleAttackTargetsValue::AllowsDamageTarget(target, bot)
+            !PossibleAttackTargetsValue::AllowsDamageTarget(target, bot)
             || dpsfsm::IsSkippedDamageTarget(bot, target))
             continue;
         float const distance = bot->GetDistance(target);

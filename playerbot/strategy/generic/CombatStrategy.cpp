@@ -405,8 +405,8 @@ float AoeCcGuardMultiplier::GetValue(Action* action)
                 return false;
             if (!bot->IsEnemy(u))
                 return false;
-            return PossibleAttackTargetsValue::HasBreakableCC(u, bot) ||
-                   PossibleAttackTargetsValue::HasUnBreakableCC(u, bot);
+            return PossibleAttackTargetsValue::ProtectStar(u, bot) ||
+                   PossibleAttackTargetsValue::ProtectBreakableCC(u, bot);
         }, radius);
     MaNGOS::UnitListSearcher<MaNGOS::AnyUnitFulfillingConditionInRangeCheck> searcher(units, check);
     Cell::VisitAllObjects(bot, searcher, radius);
