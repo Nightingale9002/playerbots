@@ -24,6 +24,7 @@
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
 #include "Chat/Chat.h"
+#include <cmath>
 #include <iomanip>
 #include <sstream>
 #include "Groups/Group.h"
@@ -150,7 +151,7 @@ namespace ai::encountergroup
         std::string MemberName(Player* scope,unsigned guid)
         {
             Player* p=scope->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,guid));
-            return p?std::string(p->GetName())+(Human(p)?"（真人）":"（bot）"):std::to_string(guid);
+            return p?std::string(p->GetName()):"离线队友";
         }
         std::string ActorName(Player* scope,std::map<uint32,ObjectGuid> const& actors,uint32 entry)
         {
@@ -173,36 +174,23 @@ namespace ai::encountergroup
             std::string const encounter=(state.single || state.gruul)?ActorName(scope,state.actors,plan.specs.front().encounterEntry):"莫加尔议会";
             auto personal=[&](unsigned guid,std::string const& text)
             {
-                RaidSay(scope,text);
                 if(!state.temporary)WhisperDuty(scope,guid,"【"+encounter+"】"+text);
             };
             char const* prefix=!state.temporary?"就位确认：":state.plannedPull?"正常开怪：":"意外开怪：";
-            RaidSay(scope,prefix+encounter
-                +(state.temporary?"本场临时职责已锁定，第":"职责已锁定，第")+std::to_string(state.generation)
-                +"版。真人和bot共"+std::to_string(plan.membership.size())+"人；换人、切天赋或调整小队后请重新就位确认。");
+            RaidSay(scope,prefix+encounter+"，全团"+std::to_string(plan.membership.size())
+                +(state.temporary?"人，沿用本场临时分工。":"人，分工已确定。换人或调整小队后请重新确认。"));
             if(state.gruul)
             {
-                if(!state.temporary)
-                    RaidSay(scope,"全团先到格鲁尔闸门内侧集合。真人请过门后停在入口空地，全团进门后由团长指挥起手。");
-                for(unsigned sector=0;sector<5;++sector)
-                {
-                    std::string line="站位战斗小队"+std::to_string(sector+1)+"（中心角"
-                        +std::to_string(18+72*sector)+"度）：";
-                    for(auto const& seat:state.duties.gruulFormationSector)
-                        if(seat.second==sector)line+=MemberName(scope,seat.first)+" ";
-                    RaidSay(scope,line);
-                }
-                unsigned occupied=0;for(unsigned guid:state.duties.gruulInnerSlots)occupied+=guid!=0;
-                RaidSay(scope,"近战圈五个槽位，本团占用"+std::to_string(occupied)
-                    +"个；远程按各自有效输出距离分配中外层。全团完整规划后再跑位，规划预留到位误差，实际至少8码；落石优先按通用规则逃离。");
-                char const* names[]={"主坦","痛苦打击副坦","后备坦"};
+                RaidSay(scope,"全团进闸门后在入口空地等倒数。开战后远程尽量拉远，彼此间隔8码。避开落石，击飞落地先散开，碎裂后再归位。");
+                char const* tasks[]={"你是主坦。倒数结束接住格鲁尔，尽量保持在场地中央。",
+                    "你是副坦。保持近战范围内第二仇恨，承受痛苦打击。","你是后备坦。主副坦倒下时接手。"};
                 for(unsigned i=0;i<3;++i)if(state.duties.gruulTanks[i])
-                    personal(state.duties.gruulTanks[i],MemberName(scope,state.duties.gruulTanks[i])+"："+names[i]+"，取消拯救祝福。");
+                    personal(state.duties.gruulTanks[i],std::string(tasks[i])+"开怪前取消拯救祝福。");
                 for(auto const& heal:state.duties.gruulHealers)
-                    personal(heal.first,MemberName(scope,heal.first)+"：治疗，"+(heal.second?"主刷"+MemberName(scope,heal.second)+"并支援另一坦，双坦尽量满血。":"团刷与机动，优先救急。"));
+                    personal(heal.first,heal.second?"请主刷"+MemberName(scope,heal.second)+"，有余力时支援另一坦。":"负责团刷，碎裂后优先救低血队友。");
                 for(auto const& md:state.duties.misdirection)
-                    personal(md.first,MemberName(scope,md.first)+"：误导给"+MemberName(scope,md.second)+"，就位后开格鲁尔并耗尽误导。");
-                RaidSay(scope,"输出格鲁尔：近战圈内仇恨低于痛苦打击坦，圈外低于主坦。平时8码尽量分散、同小队相邻、保持治疗覆盖；击飞后只按生存分散，坦克安全回中。碎裂结算后恢复岗位。");
+                    personal(md.first,"请误导给"+MemberName(scope,md.second)+"，倒数结束再射击格鲁尔。");
+                RaidSay(scope,"近战仇恨保持在副坦以下，远程保持在主坦以下。");
                 return;
             }
             std::set<unsigned> tanks;
@@ -211,18 +199,25 @@ namespace ai::encountergroup
                 auto const shared=plan.coOwners.find(owner.first);
                 auto holders=shared==plan.coOwners.end()?std::set<unsigned>{owner.second}:shared->second;
                 for(unsigned guid:holders)
-                {tanks.insert(guid);personal(guid,MemberName(scope,guid)+"：坦克，负责"+ActorName(scope,state.actors,owner.first)+"。");}
+                {
+                    tanks.insert(guid);
+                    std::string task="请接住"+ActorName(scope,state.actors,owner.first)+"。";
+                    if(!state.single && owner.first==18832)task+="听团长指令先读条开怪，及时偷取法术护盾。";
+                    if(!state.single && owner.first==18835)task+="等法师起手后在远处建立仇恨。";
+                    if(!state.single && owner.first==18831)task+="背靠墙等猎人误导，让大王背对大团。";
+                    personal(guid,task);
+                }
             }
             for(auto const& m:state.roster)
                 if(m.member.tank && tanks.insert(m.member.guid).second)
-                    personal(m.member.guid,MemberName(scope,m.member.guid)+"：副坦，"
+                    personal(m.member.guid,std::string("你是副坦，")
                         +(state.council?karathress::GuardDuty(*state.council,m.member.guid):"按Boss机制接怪并协助主坦。"));
             for(unsigned healer:plan.healers)
             {
                 if (state.council)
                 {
                     unsigned patient=karathress::OpeningPatient(*state.council,healer);
-                    personal(healer,MemberName(scope,healer)+"：治疗，"+(patient?"起手主刷"+MemberName(scope,patient)+"。":"团刷，优先补灾难之箭。"));
+                    personal(healer,(patient?"起手主刷"+MemberName(scope,patient)+"。":"团刷，优先补灾难之箭。"));
                     continue;
                 }
                 std::set<unsigned> patients;
@@ -233,15 +228,20 @@ namespace ai::encountergroup
                     auto const co=plan.coOwners.find(entry);
                     if(co!=plan.coOwners.end())patients.insert(co->second.begin(),co->second.end());
                 }
-                std::string line=MemberName(scope,healer)+"：治疗，主刷";
+                std::string line="请主刷";
                 for(unsigned patient:patients)line+=MemberName(scope,patient)+" ";
                 auto const mage=plan.owners.find(18832);
                 if(mage!=plan.owners.end() && patients.count(mage->second))line+="，法师坦时刻满血";
                 personal(healer,line+"。");
             }
             for(auto const& md:state.duties.misdirection)
-                personal(md.first,MemberName(scope,md.first)+"：误导给"+MemberName(scope,md.second)
-                    +"，等法师施法成功后开指定目标并耗尽误导。");
+            {
+                std::string target;
+                for(uint32 entry:{18831u,18834u,18836u})
+                    if(plan.owners.count(entry) && plan.owners.at(entry)==md.second)
+                    {target=ActorName(scope,state.actors,entry);break;}
+                personal(md.first,"请误导给"+MemberName(scope,md.second)+"，等法师起手成功后射击"+target+"。");
+            }
             if (state.lady)
             {
                 RaidSay(scope,"瓦斯琪：静电跑外圈。护盾阶段分区清元素，污染核心传给中继和发生器旁队员。破盾后避毒集火首领。");
@@ -254,21 +254,13 @@ namespace ai::encountergroup
             }
             for(unsigned g=0;g<plan.specs.size();++g)
             {
-                std::string const prefix="输出：";
-                std::string line=prefix;
                 std::string targets;
                 for(uint32 entry:plan.specs[g].targets)targets+=(targets.empty()?"":"→")+ActorName(scope,state.actors,entry);
-                for(unsigned guid:plan.assignment.membersPerGroup[g])
-                {
-                    if(plan.healers.count(guid) || tanks.count(guid))continue;
-                    if(!state.temporary && !state.single && !targets.empty())
-                        WhisperDuty(scope,guid,"【"+encounter+"】请按顺序攻击"+targets+"。");
-                    std::string const name=MemberName(scope,guid)+" ";
-                    if(line.size()+name.size()+targets.size()>220 && line!=prefix)
-                    {RaidSay(scope,line+"；目标顺序："+targets+"。");line=prefix;}
-                    line+=name;
-                }
-                if(line!=prefix)RaidSay(scope,line+"；目标顺序："+targets+"。");
+                if(targets.empty())continue;
+                if(state.single)RaidSay(scope,"集火顺序："+targets+"。");
+                else for(unsigned guid:plan.assignment.membersPerGroup[g])
+                    if(!plan.healers.count(guid) && !tanks.count(guid))
+                        personal(guid,"开怪后请按顺序攻击："+targets+"。");
             }
             if(!state.single)RaidSay(scope,"坦克取消拯救祝福；近战及猎人宠物禁攻法师和萨满Boss；盲眼先破盾再打断群疗，术士保持语言诅咒。");
             if(!state.duties.automatic)
@@ -568,9 +560,12 @@ namespace ai::encountergroup
             refreshGear();
             auto const& roles = *hydrossRoles;
             if (roles.ice && roles.nature && roles.adds)
-                RaidSay(requester, "海度丝职责已锁定。冰霜坦克 " + MemberName(requester,roles.ice->GetGUIDLow())
-                    + "，自然坦克 " + MemberName(requester,roles.nature->GetGUIDLow())
-                    + "，小怪坦克 " + MemberName(requester,roles.adds->GetGUIDLow()) + "。");
+            {
+                RaidSay(requester,"海度丝分工已确定。开怪后分散，换相先等坦克接稳。");
+                WhisperDuty(requester,roles.ice->GetGUIDLow(),"【海度丝】你是冰抗坦。倒数结束后接首领，每次转回冰霜形态时重新接手。");
+                WhisperDuty(requester,roles.nature->GetGUIDLow(),"【海度丝】你是自然抗坦。首领变成自然形态时立即接手。");
+                WhisperDuty(requester,roles.adds->GetGUIDLow(),"【海度丝】每次换相请接住新刷的水元素，聚在一起让队友清理。");
+            }
             else
                 RaidSay(requester,"海度丝职责未锁定。请确认三名坦克都存活并已进入场地，再发起就位确认。");
             return;
@@ -1004,10 +999,13 @@ namespace ai::encountergroup
     void AnnouncePreparationPoint(Player* scope,Player* member,float x,float y,float z)
     {
         if(!Eligible(scope) || !member || !Human(member))return;
-        std::ostringstream line;
-        line<<MemberName(scope,member->GetGUIDLow())<<"：请手动预站位到副本坐标 "
-            <<std::fixed<<std::setprecision(1)<<x<<", "<<y<<", "<<z<<"；到位后由团长继续开怪。";
-        RaidSay(scope,line.str());
+        if(partypos::ReachedPoint2d(member,x,y,1.f))return;
+        float const distance=member->GetDistance2d(x,y);
+        float const angle=member->GetAngle(x,y)-member->GetOrientation();
+        char const* directions[]={"前","左前","左","左后","后","右后","右","右前"};
+        unsigned const sector=unsigned(std::lround(angle*4.f/M_PI_F)+8)%8;
+        WhisperDuty(scope,member->GetGUIDLow(),std::string("【莫加尔】按你现在的朝向，往")+directions[sector]
+            +"方移动约"+std::to_string(std::lround(distance))+"码是你的小组集合区。注意避开怪物，等团长指令。");
     }
 
     static void RecordOpening(Player* scope, Unit* target)
@@ -1035,6 +1033,15 @@ namespace ai::encountergroup
     {
         if(!Eligible(scope) || !scope->GetGroup())return;
         RaidSay(scope,"开怪倒数："+std::to_string(seconds)+" 秒");
+        if(seconds!=3 || scope->GetMapId()!=565)return;
+        std::lock_guard<std::mutex> lock(mutex);
+        auto const it=readyStates.find(Scope(scope));
+        if(it==readyStates.end() || it->second.stale || it->second.temporary)return;
+        auto const& state=it->second;
+        if(!state.duties.plan.valid)return;
+        for(auto const& md:state.duties.misdirection)
+            WhisperDuty(scope,md.first,"请准备误导给"+MemberName(scope,md.second)
+                +(state.gruul?"，倒数结束后射击格鲁尔。":"，等法师开怪后再射击指定目标。"));
     }
 
     void Update(Player* bot)

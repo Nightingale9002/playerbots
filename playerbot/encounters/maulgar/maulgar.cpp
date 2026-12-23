@@ -497,7 +497,7 @@ bool Prepare(Player* driver, Unit* target) {
             state.solved=true;
             for(auto const& goal:state.goals)
                 if(Player* member=driver->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,goal.first));
-                    member && !member->isRealPlayer())
+                    member)
                     encountergroup::AnnouncePreparationPoint(driver,member,goal.second.x,goal.second.y,goal.second.z);
             sLog.outString("[MAULGAR-PREP] raid=%u phase=planned members=%zu instance=%u plan=%llu",
                 driver->GetGroup()->GetId(),state.goals.size(),driver->GetInstanceId(),
