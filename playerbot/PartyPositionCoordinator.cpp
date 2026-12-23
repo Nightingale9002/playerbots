@@ -315,7 +315,7 @@ namespace partypos
                     return reject(3);
                 if (!target) return reject(2);
                 if ((!collectiveHealing && !TerrainOK(map, cz, x, y, z))
-                    || !SafeFromIdleHostiles(leader, x, y, hostiles) || !SafeFromHazards(member, x, y)) return reject(1);
+                    || !SafeFromIdleHostiles(member, x, y, hostiles) || !SafeFromHazards(member, x, y)) return reject(1);
                 ai::spread::Point anchor{target->GetPositionX(), target->GetPositionY(), target->GetPositionZ()};
                 if (formation)
                     anchor = center;
@@ -499,13 +499,11 @@ namespace partypos
                 collectiveHealing ? std::max(2u, available / 4) : 2u);
             std::vector<Player*> fixedMembers;
             if (collectiveHealing)
-                for (GroupReference* ref = leader->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-                {
-                    Player* member = ref->getSource();
-                    if (member && member->IsInWorld() && member->IsAlive() && member->IsInMap(leader)
-                        && !pending.count(member->GetGUIDLow()))
+                // Keep the same roster as slot assignment. An observer outside
+                // healing range must not veto every complete assignment.
+                for (Player* member : members)
+                    if (!pending.count(member->GetGUIDLow()))
                         fixedMembers.push_back(member);
-                }
             auto covered = [&](Player* member, Slot const& destination, std::vector<spread::Point> const& assignment)
             {
                 auto healerCovers = [&](Player* healer, Slot const& source)

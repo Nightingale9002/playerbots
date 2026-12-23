@@ -475,8 +475,7 @@ namespace
         //   dot*           —— "目标预期存活"的采样（同一目标的血量斜率，见 WarlockDotLifetimeSec）。
         uint32 lastWarlockLog = 0;
         uint32 lastCastId = 0;
-        uint32 janalaiAoeInstance = 0, janalaiAoeWave = 0;
-        std::set<ObjectGuid> janalaiAoeEntered;
+        encountercombat::waves::Entries waveEntries;
         uint32 engagedAt = 0;
         bool shatterUsed = false;
         // Only a successful FSM cast creates a recovery obligation. Never cancel
@@ -2856,55 +2855,9 @@ namespace
         return false;
     }
 
-    static void ResetJanalaiAoeEntries(Player* bot, BotMem* m)
+    static encountercombat::waves::Entries& WaveEntries(Player* collector)
     {
-        if (!bot->IsInCombat())
-        {
-            m->janalaiAoeInstance = m->janalaiAoeWave = 0;
-            m->janalaiAoeEntered.clear();
-        }
-    }
-
-    static bool JanalaiAoeReady(Player* bot)
-    {
-        auto const collection = encountercombat::waves::Collection(bot);
-        if (!collection.active) return true;
-        Player* collector = collection.collector;
-        if (!collector) return PlayerbotAI::IsTank(bot);
-        BotMem* m = Mem(collector->GetGUIDLow());
-        uint32 const wave = collection.number;
-        if (m->janalaiAoeInstance != bot->GetInstanceId() || m->janalaiAoeWave != wave)
-        {
-            m->janalaiAoeInstance = bot->GetInstanceId();
-            m->janalaiAoeWave = wave;
-            m->janalaiAoeEntered.clear();
-        }
-        // Count each hatchling once on entering the collector's Consecration
-        // range. Deaths, later movement and temporary aggro loss cannot reclose it.
-        float const radius = float(TP(m, "pal_cons_radius", 8.0));
-        // Seed's burst waits for more of the wave than the other damage AOE.
-        // Compare per caller: another class reaching ten cannot unlock a warlock.
-        uint32 const required = uint32(std::max(1.0, TP(m, "janalai_aoe_entry_count",
-            bot->getClass() == CLASS_WARLOCK ? 15.0 : 10.0)));
-        for (Creature* add : encountercombat::waves::Hatchlings(bot))
-            if (!targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(add))
-                && collector->IsWithinDistInMap(add, radius)
-                && m->janalaiAoeEntered.insert(add->GetObjectGuid()).second
-                && PlayerbotAI::PullAdmissionTraceEnabled())
-                sLog.outError("[JANALAI-AOE-ENTRY] ms=%u inst=%u wave=%u collector=%u add=%u count=%u required=%u",
-                    WorldTimer::getMSTime(), bot->GetInstanceId(), wave, collector->GetGUIDLow(),
-                    add->GetGUIDLow(), uint32(m->janalaiAoeEntered.size()),
-                    required);
-        // The collector keeps casting from the first add; only damage AOE waits.
-        return PlayerbotAI::IsTank(bot) || m->janalaiAoeEntered.size() >= required;
-    }
-
-    static bool JanalaiDamageReady(Player* bot, Unit* target)
-    {
-        // The shared ignore-threat flag also exempts the encounter's collection
-        // wait. It does not change target eligibility, CC or native spell rules.
-        return targetpolicy::IgnoresThreat(PossibleAttackTargetsValue::IgnoreModeOf(target))
-            || encountercombat::waves::DamageTargetCollected(bot, target);
+        return Mem(collector->GetGUIDLow())->waveEntries;
     }
 
     bool FsmAreaCanAffect(Player* bot, SpellEntry const* spell, float x, float y, float z,
@@ -2979,8 +2932,8 @@ namespace
                 && ai::spelladmission::CanAffect(bot, spell, enemy))
             {
                 if (damage && !defensive && encountercombat::waves::IsHatchling(enemy)
-                    && !JanalaiAoeReady(bot)) return reject(7, enemy);
-                if (damage && !defensive && enemy == primary && !JanalaiDamageReady(bot, enemy)) return reject(6, enemy);
+                    && !encountercombat::waves::AoeReady(bot, WaveEntries)) return reject(7, enemy);
+                if (damage && !defensive && enemy == primary && !encountercombat::waves::DamageReady(bot, enemy)) return reject(6, enemy);
                 if (!damage) return true;
                 if (checkPack && enemy->HasBreakableByDamageCrowdControlAura())
                 {
@@ -9341,7 +9294,7 @@ namespace ai
         }
 
         Unit* const primary = s.target;
-        if (!JanalaiDamageReady(s.bot, primary)) return false;
+        if (!encountercombat::waves::DamageReady(s.bot, primary)) return false;
         // The direct DoT target still needs admission when explosion immunity
         // excludes it from the collateral footprint below.
         if (!dpsfsm::SkipEngine(s.bot->GetGUIDLow()) && AttackAction::IsEliteThreatTarget(primary)
@@ -9374,7 +9327,7 @@ namespace ai
                     || dpsfsm::SkipEngine(s.bot->GetGUIDLow())); }) < 2)
             return false;
         if (std::any_of(blast.begin(), blast.end(), [](Unit* victim)
-            { return encountercombat::waves::IsHatchling(victim); }) && !JanalaiAoeReady(s.bot)) return false;
+            { return encountercombat::waves::IsHatchling(victim); }) && !encountercombat::waves::AoeReady(s.bot, WaveEntries)) return false;
         unsigned passed = 0;
         auto const groupTargets = encountertactics::GroupDamageTargets(s.bot);
         for (Unit* victim : blast)
@@ -9418,7 +9371,7 @@ namespace ai
     {
         Player* bot = ai->GetBot();
         if (bot->getClass() != CLASS_WARLOCK || !encountercombat::waves::Active(bot)
-            || !JanalaiAoeReady(bot)) return nullptr;
+            || !encountercombat::waves::AoeReady(bot, WaveEntries)) return nullptr;
         Player* collector = encountercombat::waves::Collector(bot);
         if (!collector) return nullptr;
         uint32 const seedId = SpellId(ai, bot, m, "seed of corruption", false);
@@ -9430,31 +9383,13 @@ namespace ai
         float const radius = GetSpellRadius(sSpellRadiusStore.LookupEntry(explosion->EffectRadiusIndex[effect]));
         if (radius <= 0.0f) return nullptr;
 
-        auto const adds = encountercombat::waves::Hatchlings(bot);
-        Creature* best = nullptr;
-        unsigned bestCount = 1;
-        for (Creature* center : adds)
+        return encountercombat::waves::SeedTarget(ai, seedId, explosion, radius, SeedOccupied, [&](Creature* center)
         {
-            if (SeedOccupied(bot,center)
-                || !encountercombat::waves::AtPickup(bot, center)
-                || !PossibleAttackTargetsValue::AllowsDamageTarget(center, bot)
-                || !JanalaiDamageReady(bot, center)) continue;
-            unsigned count = 0;
-            for (Creature* add : adds)
-                if (!targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(add))
-                    && add->GetDistance(center, true, DIST_CALC_NONE) <= radius * radius
-                    && ai::spelladmission::CanAffect(bot, explosion, add))
-                    ++count;
-            if (count < 2 || !encountercombat::waves::PreferSeedTarget(center, count, best, bestCount)
-                || !ai->CanCastSpell(seedId, center, 0)) continue;
             Snapshot seed;
             seed.bot = bot;
             seed.target = center;
-            if (!WarlockSeedThreatSafe(ai, m, seed)) continue;
-            best = center;
-            bestCount = count;
-        }
-        return best;
+            return WarlockSeedThreatSafe(ai, m, seed);
+        });
     }
 
     static bool TryJanalaiSeed(PlayerbotAI* ai, BotMem* m, Snapshot& s)
@@ -18731,7 +18666,7 @@ namespace ai
     // checks GCD, cooldown, mana and the complete damage footprint.
     bool PalConsecrate(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
-        (void)JanalaiAoeReady(s.bot);
+        (void)encountercombat::waves::AoeReady(s.bot, WaveEntries);
         // The outer survival hook reaches this before the collector recovery
         // tick. Apply the same ground/add-tank gate at the shared spell entry.
         if (encountercombat::airphase::RecoveryBoss(s.bot) || encountercombat::HoldConsecration(s.bot)
@@ -21871,7 +21806,7 @@ namespace ai
         }
         if (ai->IsRaidReadyHolding())
             return !encounterpull::Active(bot)
-                && bot->GetPower(POWER_MANA) < bot->GetMaxPower(POWER_MANA);
+                && !encounterpull::ResourceReady(bot->GetPower(POWER_MANA), bot->GetMaxPower(POWER_MANA));
         return ManaNeedsRecovery(bot, m);
     }
 
@@ -22137,8 +22072,8 @@ namespace ai
     {
         if (!IsNonCombatRecovery(ai)) return false;
         Player* const bot = ai->GetBot();
-        if (bot->GetHealth() < bot->GetMaxHealth()
-            || bot->GetPower(POWER_MANA) < bot->GetMaxPower(POWER_MANA)
+        if (!encounterpull::ResourceReady(bot->GetHealth(), bot->GetMaxHealth())
+            || !encounterpull::ResourceReady(bot->GetPower(POWER_MANA), bot->GetMaxPower(POWER_MANA))
             || bot->IsNonMeleeSpellCasted(false, false, true) || bot->HasGCD(nullptr))
             return false;
         if (bot->getClass() != CLASS_DRUID) return true;
@@ -22222,9 +22157,10 @@ namespace ai
             if (m->castThisTick || ai->SkillIssuedThisTick()
                 || bot->IsNonMeleeSpellCasted(false, false, true)) return true;
         }
-        bool const mana = raidReady ? bot->GetPower(POWER_MANA) < bot->GetMaxPower(POWER_MANA)
+        bool const mana = raidReady ? !encounterpull::ResourceReady(bot->GetPower(POWER_MANA), bot->GetMaxPower(POWER_MANA))
             : ManaNeedsRecovery(bot, m);
-        bool const health = bot->GetHealth() < bot->GetMaxHealth();
+        bool const health = raidReady ? !encounterpull::ResourceReady(bot->GetHealth(), bot->GetMaxHealth())
+            : bot->GetHealth() < bot->GetMaxHealth();
         if (!raidReady && !NeedsNonCombatRecovery(ai)) return false;
         if (bot->IsNonMeleeSpellCasted(false, false, true) || ai->SkillIssuedThisTick())
             return true;
@@ -24258,22 +24194,8 @@ namespace ai
     static bool TryJanalaiHatcherControl(PlayerbotAI* ai, BotMem* m)
     {
         Player* bot = ai->GetBot();
-        Unit* target = bot->GetVictim();
-        if (!encountercombat::waves::HatcherDuty(bot) || !target || !encountercombat::waves::IsHatcher(target)
-            || !target->IsAlive() || !target->IsInWorld() || !target->IsInMap(bot)
-            || !encountercombat::waves::AllowsTarget(bot, target) || !bot->CanAttack(target)
-            || ai->SkillIssuedThisTick() || bot->IsNonMeleeSpellCasted(false, false, true)
-            || bot->HasGCD(nullptr) || !bot->IsWithinLOSInMap(target, true)) return false;
-        if (IsMeleeSpec(m->spec))
-        {
-            if (!bot->CanReachWithMeleeAttack(target)) return false;
-        }
-        else
-        {
-            float const range = partypos::RangedRotationRange(bot, 0.0f);
-            if (range <= 0.0f || bot->GetDistance(target, true, DIST_CALC_COMBAT_REACH) > range)
-                return false;
-        }
+        Unit* target = encountercombat::waves::ControlTarget(ai, IsMeleeSpec(m->spec));
+        if (!target) return false;
         std::vector<char const*> stuns, slows;
         switch (bot->getClass())
         {
@@ -24335,7 +24257,7 @@ namespace ai
             return tryCleave(s.target);
         if (dragonhawks)
         {
-            if (!JanalaiAoeReady(s.bot)) return false;
+            if (!encountercombat::waves::AoeReady(s.bot, WaveEntries)) return false;
             if (!ai->HasStrategy("aoe", BotState::BOT_STATE_COMBAT)
                 || s.casting || s.gcd) return false;
             if (s.target && encountercombat::waves::IsHatcher(s.target)) return false;
@@ -24344,7 +24266,7 @@ namespace ai
             if (s.bot->getClass() == CLASS_WARLOCK && !s.moving && TryJanalaiSeed(ai, m, s)) return true;
             if (!s.target || !encountercombat::waves::IsHatchling(s.target)) return false;
             Player* collector = encountercombat::waves::Collector(s.bot);
-            if (!collector || !JanalaiDamageReady(s.bot, s.target)) return false;
+            if (!collector || !encountercombat::waves::DamageReady(s.bot, s.target)) return false;
             return tryCleave(s.target);
         }
         return false;
@@ -28663,7 +28585,7 @@ namespace ai
             m->immuneDamageTargets.clear();
             m->threatRechecks.clear();
         }
-        ResetJanalaiAoeEntries(ai->GetBot(), m);
+        if (!ai->GetBot()->IsInCombat()) m->waveEntries.Reset();
         m->priorityControlsChecked = false;
         m->priorityProtectionChecked = false;
         m->mechanicPositionChecked = false;

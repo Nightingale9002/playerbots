@@ -865,7 +865,7 @@ namespace ai::encountergroup
     {
         if (!Eligible(member) || member->IsInCombat() || !member->GetGroup()
             || !member->GetGroup()->IsRaidGroup()) return false;
-        if (leotheras::HasPrepullPost(member)) return true;
+        if (hydross::HasPrepullPost(member) || leotheras::HasPrepullPost(member)) return true;
         if (member->GetMapId()!=lurker::MapId || Human(member)) return false;
         std::lock_guard<std::mutex> lock(mutex);
         auto raid=readyStates.find(Scope(member));
@@ -877,6 +877,7 @@ namespace ai::encountergroup
     {
         if(!Eligible(member) || member->GetMapId()!=lurker::MapId || !Eligible(requester)
             || member->GetGroup()!=requester->GetGroup() || !member->IsInMap(requester))return false;
+        if(hydross::HasPrepullPost(member))return hydross::AtPrepullPost(member);
         if(leotheras::HasPrepullPost(member))return leotheras::ReadyForCheck(member);
         if(!lurker::AtPool(requester))return false;
         std::lock_guard<std::mutex> lock(mutex);
@@ -901,6 +902,7 @@ namespace ai::encountergroup
             }
             if(!playerbot::ResistanceGearReady(member))return false;
         }
+        if (hydross::HasPrepullPost(member)) return hydross::AtPrepullPost(member);
         if(member->GetMapId()==lurker::MapId)
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -1263,7 +1265,7 @@ namespace encounterpull
             return it==countdowns.end()?nullptr:&it->second;
         }
 
-        bool FullResources(Player* scope, bool botsOnly = false)
+        bool ResourcesReady(Player* scope, bool botsOnly = false)
         {
             for (GroupReference* ref = scope->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             {
@@ -1273,8 +1275,8 @@ namespace encounterpull
                 if (botsOnly && ai::encountergroup::Human(member)) continue;
                 if (PlayerbotAI* ai = member->GetPlayerbotAI(); ai && ai->IsRaidReadyPreparing())
                     return false;
-                if (!member->IsAlive() || member->GetHealth() < member->GetMaxHealth()
-                    || member->GetPower(POWER_MANA) < member->GetMaxPower(POWER_MANA))
+                if (!member->IsAlive() || !ResourceReady(member->GetHealth(), member->GetMaxHealth())
+                    || !ResourceReady(member->GetPower(POWER_MANA), member->GetMaxPower(POWER_MANA)))
                     return false;
             }
             return true;
@@ -1291,7 +1293,7 @@ namespace encounterpull
             clock.map = scope->GetMapId();
             clock.instance = scope->GetInstanceId();
             clock.owner = scope->GetObjectGuid();
-            if (!FullResources(scope,pool))
+            if (!ResourcesReady(scope,pool))
             {
                 clock.waitingForResources = true;
                 return false;
@@ -1340,7 +1342,7 @@ namespace encounterpull
                     && clock.instance == scope->GetInstanceId() && clock.owner != scope->GetObjectGuid()
                     && !clock.waitingForResources && int32(clock.end - now) > 0)
                     return false;
-                if (!FullResources(scope))
+                if (!ResourcesReady(scope))
                 {
                     if (!Matches(clock, scope, target))
                         clock = {0, 0, scope->GetMapId(), scope->GetInstanceId(),

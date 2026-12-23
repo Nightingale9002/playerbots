@@ -1,3 +1,4 @@
+#include "playerbot/SpellTargetAdmission.h"
 #include "playerbot/EncounterCombat.h"
 // Migrated from playerbot/Janalai*.h (file-architecture move only; bombgrid static state is now single-instance).
 #include "playerbot/encounters/janalai/janalai.h"
@@ -990,12 +991,52 @@ namespace ai::encountercombat::waves
         return {instance != nullptr, instance ? instance->GetSingleCreatureFromStorage(NPC_JANALAI, true) : nullptr};
     }
 
-    Wave Collection(Player* bot)
+    bool AoeReady(Player* bot, Entries& (*entriesFor)(Player*))
     {
         auto* instance = janalai::ActiveInstance(bot);
-        if (!instance) return {false, nullptr, 0};
+        if (!instance) return true;
         Player* collector = Collector(bot);
-        return {true, collector, collector ? instance->GetJanalaiHatcherWaves() : 0u};
+        if (!collector) return PlayerbotAI::IsTank(bot);
+        Entries& entries = entriesFor(collector);
+        uint32 const wave = instance->GetJanalaiHatcherWaves();
+        entries.Begin(bot->GetInstanceId(), wave);
+        // Count each hatchling once on entering the collector's Consecration
+        // range. Deaths, later movement and temporary aggro loss cannot reclose it.
+        constexpr float radius = 8.0f;
+        unsigned const required = Entries::Required(bot->getClass() == CLASS_WARLOCK);
+        for (Creature* add : Hatchlings(bot))
+            if (!targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(add))
+                && collector->IsWithinDistInMap(add, radius)
+                && entries.entered.insert(add->GetObjectGuid().GetRawValue()).second
+                && PlayerbotAI::PullAdmissionTraceEnabled())
+                sLog.outError("[JANALAI-AOE-ENTRY] ms=%u inst=%u wave=%u collector=%u add=%u count=%u required=%u",
+                    WorldTimer::getMSTime(), bot->GetInstanceId(), wave, collector->GetGUIDLow(),
+                    add->GetGUIDLow(), uint32(entries.entered.size()),
+                    required);
+        // The collector keeps casting from the first add; only damage AOE waits.
+        return PlayerbotAI::IsTank(bot) || entries.entered.size() >= required;
+    }
+
+    Unit* ControlTarget(PlayerbotAI* ai, bool melee)
+    {
+        Player* bot = ai->GetBot();
+        Unit* target = bot->GetVictim();
+        if (!HatcherDuty(bot) || !target || !IsHatcher(target)
+            || !target->IsAlive() || !target->IsInWorld() || !target->IsInMap(bot)
+            || !AllowsTarget(bot, target) || !bot->CanAttack(target)
+            || ai->SkillIssuedThisTick() || bot->IsNonMeleeSpellCasted(false, false, true)
+            || bot->HasGCD(nullptr) || !bot->IsWithinLOSInMap(target, true)) return nullptr;
+        if (melee)
+        {
+            if (!bot->CanReachWithMeleeAttack(target)) return nullptr;
+        }
+        else
+        {
+            float const range = partypos::RangedRotationRange(bot, 0.0f);
+            if (range <= 0.0f || bot->GetDistance(target, true, DIST_CALC_COMBAT_REACH) > range)
+                return nullptr;
+        }
+        return target;
     }
 
     unsigned AddPriority(Player* bot, Unit* add, bool packCaster, bool packWork)
@@ -1006,10 +1047,38 @@ namespace ai::encountercombat::waves
         return Priority(hatcher, packWork, loose, slow);
     }
 
-    bool PreferSeedTarget(Creature* candidate, unsigned count, Creature* best, unsigned bestCount)
+    static bool PreferSeedTarget(Creature* candidate, unsigned count, Creature* best, unsigned bestCount)
     {
         return !best || PreferSeed(candidate->GetHealth(), count, candidate->GetObjectGuid(),
             best->GetHealth(), bestCount, best->GetObjectGuid());
+    }
+
+    Creature* SeedTarget(PlayerbotAI* ai, unsigned seedId, SpellEntry const* explosion, float radius,
+        bool (*occupied)(Player*, Unit*), std::function<bool(Creature*)> const& safe)
+    {
+        Player* bot = ai->GetBot();
+        auto const adds = Hatchlings(bot);
+        Creature* best = nullptr;
+        unsigned bestCount = 1;
+        for (Creature* center : adds)
+        {
+            if (occupied(bot, center)
+                || !AtPickup(bot, center)
+                || !PossibleAttackTargetsValue::AllowsDamageTarget(center, bot)
+                || !DamageReady(bot, center)) continue;
+            unsigned count = 0;
+            for (Creature* add : adds)
+                if (!targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(add))
+                    && add->GetDistance(center, true, DIST_CALC_NONE) <= radius * radius
+                    && ai::spelladmission::CanAffect(bot, explosion, add))
+                    ++count;
+            if (count < 2 || !PreferSeedTarget(center, count, best, bestCount)
+                || !ai->CanCastSpell(seedId, center, 0)) continue;
+            if (!safe(center)) continue;
+            best = center;
+            bestCount = count;
+        }
+        return best;
     }
 
     bool Active(Player* bot)
@@ -1079,9 +1148,10 @@ namespace ai::encountercombat::waves
         return janalai::AllowsTarget(bot, target);
     }
 
-    bool DamageTargetCollected(Player* bot, Unit* target)
+    bool DamageReady(Player* bot, Unit* target)
     {
-        return janalai::DamageTargetCollected(bot, target);
+        return targetpolicy::IgnoresThreat(PossibleAttackTargetsValue::IgnoreModeOf(target))
+            || janalai::DamageTargetCollected(bot, target);
     }
 
     std::vector<Creature*> Hatchlings(Player* bot)

@@ -9,6 +9,11 @@ class Unit;
 // 终点语义由使用者决定（莫加尔把它对齐到第一个技能进战时刻）。
 namespace encounterpull
 {
+    constexpr bool ResourceReady(std::uint32_t current, std::uint32_t maximum)
+    {
+        return std::uint64_t(current) * 100 >= std::uint64_t(maximum) * 95;
+    }
+
     // Returns false while the raid is still restoring health or mana.
     bool Begin(Player* scope, std::uint32_t durationMs = 10000);
     void Cancel(Player* scope);

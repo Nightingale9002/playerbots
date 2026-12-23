@@ -428,6 +428,34 @@ namespace ai::hydross
         return ResistanceGear::None;
     }
 
+    static bool PreparingFormation(Player* member, Creature* boss)
+    {
+        if (!boss || Engaged(boss) || member->IsInCombat() || !partypos::IsBotSlotMember(member)
+            || !member->GetPlayerbotAI()->IsRaidReadyHolding()) return false;
+        auto const tanks = LockedTanks(member);
+        return tanks.ice && tanks.nature && tanks.adds
+            && encountertactics::For(MapId, BossEntry).separation > 0.0f;
+    }
+
+    static bool UsesSpreadPost(Player* member, Creature* boss)
+    {
+        auto const role = partypos::RoleOf(member, boss);
+        return role == partypos::ROLE_MID || role == partypos::ROLE_RANGED || role == partypos::ROLE_HEALER;
+    }
+
+    bool HasPrepullPost(Player* member)
+    {
+        Creature* boss = EncounterBoss(member);
+        return PreparingFormation(member, boss) && UsesSpreadPost(member, boss);
+    }
+
+    bool AtPrepullPost(Player* member)
+    {
+        partypos::Slot slot;
+        return partypos::TacticalSpreadAssigned(member) && partypos::SlotFor(member, slot)
+            && partypos::ReachedPoint2d(member, slot.x, slot.y, 0.5f);
+    }
+
     bool ReadyForPull(Player* tank, Unit* target)
     {
         if (target->GetMapId() != MapId || target->GetEntry() != BossEntry || target->IsInCombat())
@@ -722,8 +750,17 @@ namespace ai::hydross
         Player* bot = ai->GetBot();
         if (!InArena(bot) || bot->isRealPlayer()) return false;
         Creature* boss = EncounterBoss(bot);
-        if (!Engaged(boss)) return false;
         if (!bot->IsAlive()) return false;
+        if (!Engaged(boss))
+        {
+            if (!PreparingFormation(bot, boss)) return false;
+            // The elected planner may be a tank or melee without a spread slot.
+            partypos::ComputeIfLeader(bot, boss);
+            if (!UsesSpreadPost(bot, boss) || !partypos::TacticalSpreadAssigned(bot)) return false;
+            Event event;
+            MoveToPartySlotAction move(ai);
+            return move.ExecuteForFsm(event) == PartySlotMoveResult::HoldRotation;
+        }
         bool const nature = NatureForm(boss);
         Mark const mark = CurrentMark(boss, bot->GetGroup(), nature);
         bool const preparing = PreparingTransition(mark);

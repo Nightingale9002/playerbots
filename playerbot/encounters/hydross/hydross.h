@@ -24,6 +24,8 @@ namespace ai::hydross
     // No result outside this encounter. Empty roles mean the lock failed.
     std::optional<Tanks> OnReadyCheck(Player* requester);
     ResistanceGear GearFor(Player* member);
+    bool HasPrepullPost(Player* member);
+    bool AtPrepullPost(Player* member);
     bool ReadyForPull(Player* tank, Unit* target);
     bool WalkInOpening(Player* tank, Unit* target);
     bool Tick(PlayerbotAI* ai);

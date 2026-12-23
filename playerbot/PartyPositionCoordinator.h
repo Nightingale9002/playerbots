@@ -4276,7 +4276,7 @@ namespace partypos
         {
             Player* member = ref->getSource();
             if (!member || !member->IsInWorld() || !member->IsAlive() || member->HasCharmer()
-                || !member->IsInMap(bot) || !member->GetPlayerbotAI())
+                || !member->IsInMap(bot) || !IsBotSlotMember(member))
                 continue;
             if (!leaderGuid || member->GetGUIDLow() < leaderGuid)
                 leaderGuid = member->GetGUIDLow();

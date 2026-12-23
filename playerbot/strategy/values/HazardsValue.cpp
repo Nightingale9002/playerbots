@@ -516,6 +516,14 @@ namespace hazard
         return true;
     }
 
+    // Use the same native pull radius when choosing a post and routing to it.
+    static float StationaryClearance(Player* bot, Unit* unit)
+    {
+        if (!unit->IsCreature() || unit->IsMoving() || !static_cast<Creature*>(unit)->CanAggro() || !bot->CanAttack(unit)) return 0.0f;
+        float const radius = unit->GetAttackDistance(bot);
+        return radius > 0.0f ? radius + ai::botmove::MoveOptions{}.tolerance : 0.0f;
+    }
+
     bool IdleMobHazard(Player* bot, Unit* unit, Hazard& out)
     {
         if (!unit || !unit->IsInWorld() || !unit->IsAlive() || unit->IsInCombat()
@@ -530,6 +538,8 @@ namespace hazard
         out.y = unit->GetPositionY();
         out.z = unit->GetPositionZ();
         out.radius = unit->GetCombatReach() + IDLE_MOB_MARGIN;
+        if (bot && !bot->IsInCombat() && bot->GetMap()->IsDungeon())
+            out.radius = std::max(out.radius, StationaryClearance(bot, unit));
         return true;
     }
 
@@ -1241,15 +1251,9 @@ namespace ai::botmove
             {
                 if (it->kind!=hazard::HazardKind::IdleMobCircle) { ++it; continue; }
                 Creature* mob=bot->GetMap()->GetCreature(it->source);
-                if (!mob || mob==admitted || !mob->CanAggro() || !bot->CanAttack(mob)
-                    || mob->GetDefaultMovementType()!=IDLE_MOTION_TYPE || mob->IsMoving())
-                {
-                    it=hazards.erase(it);
-                    continue;
-                }
-                float const radius=mob->GetAttackDistance(bot);
-                if (radius<=0.f) { it=hazards.erase(it); continue; }
-                it->radius=radius+MoveOptions{}.tolerance;
+                float const clearance = mob && mob != admitted ? hazard::StationaryClearance(bot, mob) : 0.0f;
+                if (clearance <= 0.0f) { it=hazards.erase(it); continue; }
+                it->radius = clearance;
                 ++it;
             }
         }

@@ -3,6 +3,7 @@
 #include "../playerbot/TargetCastAdmission.h"
 #include "../playerbot/BossBurstControl.h"
 #include "../playerbot/EncounterCombat.h"
+#include "../playerbot/EncounterPullCountdown.h"
 #include "../playerbot/QuagmirranGeometry.h"
 #include <type_traits>
 #include <cstdio>
@@ -117,8 +118,30 @@ static_assert(ChooseDispel(true, false, false) == DispelAction::None);
 static_assert(ChooseDispel(true, true, true) == DispelAction::None);
 static_assert(ChooseDispel(false, false, true) == DispelAction::Single);
 
+static_assert(encounterpull::ResourceReady(0, 0));
+static_assert(!encounterpull::ResourceReady(9499, 10000));
+static_assert(encounterpull::ResourceReady(9500, 10000));
+static_assert(!encounterpull::ResourceReady(95, 101));
+static_assert(encounterpull::ResourceReady(0xffffffffu, 0xffffffffu));
+static_assert(waves::Entries::Required(false) == 10 && waves::Entries::Required(true) == 15);
+
 int main()
 {
+    waves::Entries entries;
+    entries.Begin(42, 1);
+    entries.entered.insert(7);
+    entries.Begin(42, 1);
+    entries.entered.insert(7);
+    entries.entered.insert((1ull << 32) + 7);
+    if (entries.entered.size() != 2) return 1;
+    entries.Begin(42, 2);
+    if (!entries.entered.empty()) return 1;
+    entries.entered.insert(8);
+    entries.Begin(43, 2);
+    if (!entries.entered.empty()) return 1;
+    entries.entered.insert(9);
+    entries.Reset();
+    if (entries.instance || entries.wave || !entries.entered.empty()) return 1;
     for (float radius : {35.0f, 55.0f})
     {
         float const limit = radius + 1.5f;

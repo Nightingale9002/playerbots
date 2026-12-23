@@ -319,9 +319,28 @@ namespace ai::encountercombat
     namespace waves
     {
         struct Arena { bool active; Creature* boss; };
-        struct Wave { bool active; Player* collector; unsigned number; };
+        struct Entries
+        {
+            unsigned instance = 0, wave = 0;
+            std::set<unsigned long long> entered;
+
+            void Reset()
+            {
+                instance = wave = 0;
+                entered.clear();
+            }
+            void Begin(unsigned nextInstance, unsigned nextWave)
+            {
+                if (instance == nextInstance && wave == nextWave) return;
+                instance = nextInstance;
+                wave = nextWave;
+                entered.clear();
+            }
+            static constexpr unsigned Required(bool warlock) { return warlock ? 15u : 10u; }
+        };
         Arena Current(Player* bot);
-        Wave Collection(Player* bot);
+        bool AoeReady(Player* bot, Entries& (*entriesFor)(Player*));
+        Unit* ControlTarget(PlayerbotAI* ai, bool melee);
         unsigned AddPriority(Player* bot, Unit* add, bool packCaster, bool packWork);
         constexpr unsigned Priority(bool hatcher, bool packWork, bool loose, bool slowNeeded)
         {
@@ -338,7 +357,8 @@ namespace ai::encountercombat
             return guid < bestGuid;
         }
         bool Active(Player* bot);
-        bool PreferSeedTarget(Creature* candidate, unsigned count, Creature* best, unsigned bestCount);
+        Creature* SeedTarget(PlayerbotAI* ai, unsigned seedId, SpellEntry const* explosion, float radius,
+            bool (*occupied)(Player*, Unit*), std::function<bool(Creature*)> const& safe);
         Player* Collector(Player* bot);
         bool IsHatchling(Unit const* target);
         bool IsHatcher(Unit const* target);
@@ -351,7 +371,7 @@ namespace ai::encountercombat
         bool AtPickup(Player* bot, Unit const* target);
         bool PickupPoint(Player* bot, float& x, float& y, float& z);
         bool AllowsTarget(Player* bot, Unit* target);
-        bool DamageTargetCollected(Player* bot, Unit* target);
+        bool DamageReady(Player* bot, Unit* target);
         std::vector<Creature*> Hatchlings(Player* bot);
         std::vector<Creature*> ArenaCreatures(Player* bot);
         bool Collecting(Player* bot);
