@@ -27,7 +27,7 @@ namespace ai::karathress
         // Same order as HealerPosts, then three raid healers.
         constexpr spread::Point HealingSites[] = {
             {476,-529,-7.55f}, {464,-542,-7.55f}, {468,-574,-7.46f},
-            {481,-558,-7.55f}, {461,-558,-7.55f}, {484,-536,-7.55f}, {467,-531,-7.55f}
+            {481,-555,-7.55f}, {461,-558,-7.55f}, {484,-536,-7.55f}, {467,-531,-7.55f}
         };
         // Both possible Spitfire origins are in range. First four are for hunters.
         constexpr spread::Point RangedSites[] = {
@@ -36,7 +36,7 @@ namespace ai::karathress
             {478,-528,-7.67f}, {463,-537,-7.55f}, {470,-543,-7.55f}, {476,-543,-7.55f},
             {479,-546,-7.55f},
             // The last two spots put Caribdis within Counterspell range.
-            {465,-562,-7.55f}, {473,-563,-7.55f}
+            {465,-562,-7.55f}, {469,-564,-7.55f}
         };
     }
 
@@ -221,6 +221,15 @@ namespace ai::karathress
         if (!priest || !priest->IsInCombat() || (!s.Actor(bot,Shaman) && !s.Actor(bot,Hunter))) return true;
         return target == bot || (target->IsPlayer() && (target->GetGUIDLow() == s.tank[Caster]
             || target->GetGUIDLow() == s.kicker));
+    }
+
+    bool BoltPhase(Player* bot)
+    {
+        // Cataclysmic Bolt continues after all three guards die.
+        if (!bot || bot->GetMapId() != Map) return false;
+        auto s = encountergroup::CouncilState(bot);
+        Creature* boss = s ? s->Actor(bot,Boss) : nullptr;
+        return boss && boss->IsInCombat() && !boss->GetCombatManager().IsInEvadeMode();
     }
 
     bool OwnsPost(Player* bot)

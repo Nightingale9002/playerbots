@@ -15379,6 +15379,7 @@ namespace ai
         float const range = ai::dpsfsm::HealingTargetRange(bot);
         HealPullContext const pull = HealPullAssignment(bot);
         if (!s.healing.active) s.healing = healing::For(bot);
+        bool const maintainRaidHealth = healing::MaintainRaidHealth(bot);
         Player* const strategyTank=s.healing.tank;
         Player* const fullHealthPatient=s.healing.focus;
         HealDuty const duty = HealDutyFor(bot, m, s.healing);
@@ -15498,6 +15499,8 @@ namespace ai
             }
             h.priorityHealGoal = ai::bosshealpriority::Goal(u, priorityHealRules);
             h.priorityHealGoal = std::max(h.priorityHealGoal, encountercombat::HealingGoal(bot,u));
+            if (maintainRaidHealth && u->IsPlayer() && h.hpPct < 85.f)
+                h.priorityHealGoal = 100.f;
             if (u->IsPlayer() && !(s.healing.fixedDuty && s.healing.raidHealing))
                 h.priorityHealGoal = std::max(h.priorityHealGoal, s.healing.healthGoal);
             if (fullHealthPatient==u || sprayPatient==u) h.priorityHealGoal=100.0f;

@@ -1,5 +1,6 @@
 #include "playerbot/encounters/karathress/karathress.h"
 #include "playerbot/EncounterCombat.h"
+#include "playerbot/HealingStrategy.h"
 #include "playerbot/HunterMisdirection.h"
 #include "playerbot/encounters/gruul/gruul.h"
 #include "playerbot/strategy/DpsFsm.h"
@@ -642,6 +643,9 @@ namespace ai::targetadmission
             && leotheras::PreloadDot(bot,target,sSpellMgr.GetFirstSpellInChain(spell->Id));
         if (!preload && !leotheras::AllowsTarget(bot, caster, target)) return false;
         if (!hydross::AllowsSpell(bot, caster, target, spell, mask)) return false;
+        if (caster == bot && bot->getClass() == CLASS_WARLOCK
+            && (spell->Id == 1454 || sSpellMgr.GetFirstSpellInChain(spell->Id) == 1454)
+            && bot->GetHealthPercent() < 95.f && healing::MaintainRaidHealth(bot)) return false;
         if (!preload && leotheras::IsBoss(target) && !PlayerbotAI::IsTank(bot)
             && SpellHasPeriodicDamage(spell) && leotheras::ReserveDirectDamage(target,
                 uint32(std::max<int32>(0,GetSpellDuration(spell)))+GetSpellCastTime(spell,nullptr))) return false;

@@ -23,6 +23,8 @@ namespace ai::healing
 
     inline constexpr unsigned PressureHealers = 4;
     bool Stagger(Player* bot, Player* tank, unsigned castMs);
+    // A phase can reserve health without triggering preemptive HoTs on healthy players.
+    bool MaintainRaidHealth(Player* bot);
     Strategy For(Player* bot);
     using Execute = std::function<dpsfsm::TickResult(Strategy const&)>;
     bool Dispatch(Player* bot, Execute const& execute, dpsfsm::TickResult& result);

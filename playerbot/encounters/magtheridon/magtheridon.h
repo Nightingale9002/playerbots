@@ -24,6 +24,7 @@ namespace ai::magtheridon
     bool CastingAbyssalBanish(Player* player);
     bool AssignedBanish(Player* player, Unit* caster, Unit* target, SpellEntry const* spell);
     bool AssignedAbyssalFear(Player* player, Unit* caster, Unit* target, SpellEntry const* spell);
+    bool PreparingCollapse(Player* bot);
     bool OwnsHealing(Player* player);
     Player* AssignedTank(Player* player, Unit* target);
     bool IgnoresFlee(Unit const* source);

@@ -3,10 +3,18 @@
 #include "Spells/Spell.h"
 #include "Spells/SpellMgr.h"
 #include "HealingStrategy.h"
+#include "EncounterCombat.h"
 #include "playerbot/encounters/morogrim/morogrim.h"
 #include "playerbot/PlayerbotAI.h"
 #include "encounters/nightbane/nightbane.h"
 #include "encounters/magtheridon/magtheridon.h"
+
+bool ai::healing::MaintainRaidHealth(Player* bot)
+{
+    if (!bot || !bot->IsInCombat()) return false;
+    return karathress::BoltPhase(bot) || magtheridon::PreparingCollapse(bot)
+        || encountercombat::PrepareHealing(bot) == encountercombat::PreventiveHealing::Raid;
+}
 
 ai::healing::Strategy ai::healing::For(Player* bot)
 {

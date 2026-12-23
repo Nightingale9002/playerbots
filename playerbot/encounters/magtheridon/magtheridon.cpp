@@ -103,6 +103,8 @@ namespace ai::magtheridon
             }
         };
 
+        enum class Collapse { Waiting, Preparing, Landed };
+
         struct Raid
         {
             ObjectGuid boss, door;
@@ -123,6 +125,7 @@ namespace ai::magtheridon
             float knockbackRange = 0.f;
             bool started = false, nova = false, window = false, caged = false;
             bool released = false, ended = false, doorWarning = false;
+            Collapse collapse = Collapse::Waiting;
             unsigned round = 0;
             uint32 readAt = 0, hazardVersion = 0, novaAt = 0, novaMapTime = 0;
             uint32 novaRemaining = std::numeric_limits<uint32>::max();
@@ -760,6 +763,17 @@ namespace ai::magtheridon
             if (!raid.released) return;
             Creature* boss = AliveCreature(scope, raid.boss);
             if (!boss) return;
+            // The 30% transition gives the raid a speech and a room shake
+            // before impact. Observe the actual knockdown once per pull.
+            if (raid.released && raid.collapse == Collapse::Waiting && boss->GetHealthPercent() < 30.f)
+                raid.collapse = Collapse::Preparing;
+            if (raid.collapse == Collapse::Preparing)
+                for (Duty const& duty : raid.duties)
+                    if (Player* member = Member(scope, duty.guid); member && member->HasAura(DebrisKnockdown))
+                    {
+                        raid.collapse = Collapse::Landed;
+                        break;
+                    }
             {
                 std::string const kbKey = "kbinfo:"
                     + std::to_string(reinterpret_cast<std::uintptr_t>(scope->GetMap())) + ":"
@@ -2137,6 +2151,12 @@ namespace ai::magtheridon
         auto raid = Find(bot);
         Duty* duty = raid && !raid->ended ? Role(*raid, bot->GetGUIDLow()) : nullptr;
         return duty && duty->fearing == target->GetObjectGuid();
+    }
+
+    bool PreparingCollapse(Player* bot)
+    {
+        auto raid = Find(bot);
+        return raid && !raid->ended && raid->collapse == Collapse::Preparing;
     }
 
     bool OwnsHealing(Player* bot)
