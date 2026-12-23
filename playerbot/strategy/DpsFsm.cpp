@@ -4745,7 +4745,7 @@ namespace
             return false;                       // 核心已判定够得着，交给站桩找背/输出
         auto& motion = *s.bot->GetMotionMaster();
         bool const chasing = motion.GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE;
-        bool const chaseCurrent = chasing && motion.GetCurrent() && motion.GetCurrent()->GetCurrentTarget() == s.target;
+        bool chaseCurrent = chasing && motion.GetCurrent() && motion.GetCurrent()->GetCurrentTarget() == s.target;
         // Preserve an active point route, but never keep chasing the previous victim after a switch.
         if (!s.bot->movespline->Finalized() && !chasing) return true;
         float want, bx, by;
@@ -4789,6 +4789,7 @@ namespace
             m->closeStallAt = nowMs;
             m->closeStallDistance = distance;
             motion.MovementExpired();
+            chaseCurrent = false;
             {
                 movementplanning::Frame planning(true);
                 char const* failure = nullptr;
@@ -4797,12 +4798,11 @@ namespace
                 if (encounterposition::mechanics::MoveToPoint(s.bot, goal, s.target, 0.8f, false, &failure))
                     return true;
             }
-            motion.MoveChase(s.target, want, M_PI_F, false, false, true);
-            return true;
         }
         if (chaseCurrent)
             return true;
-        motion.MoveChase(s.target, want, M_PI_F, false, false, true);
+        // MoveChase adds its offset to combat reach. Keep the rear angle without adding the sampling radius.
+        motion.MoveChase(s.target, 0.0f, M_PI_F, false, false, true);
         return true;
     }
 
