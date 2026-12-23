@@ -5,6 +5,7 @@
 #include "Spells/Spell.h"
 #include "MotionGenerators/MotionMaster.h"
 #include "playerbot/TargetCastAdmission.h"
+#include "playerbot/encounters/magtheridon/magtheridon.h"
 #include "playerbot/strategy/actions/DungeonActions.h"
 #include "playerbot/strategy/triggers/BotStateTriggers.h"
 #include "playerbot/strategy/triggers/ChatCommandTrigger.h"

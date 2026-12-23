@@ -1,3 +1,4 @@
+#include "playerbot/EncounterCombat.h"
 // Migrated from playerbot/Janalai*.h (file-architecture move only; bombgrid static state is now single-instance).
 #include "playerbot/encounters/janalai/janalai.h"
 #include "playerbot/encounters/janalai/JanalaiBombPoints.h"
@@ -981,3 +982,147 @@ bool Tick(PlayerbotAI* ai) {
     }
 
 } // ai::janalai::bombgrid
+
+namespace ai::encountercombat::waves
+{
+    Arena Current(Player* bot)
+    {
+        auto* instance = janalai::ActiveInstance(bot);
+        return {instance != nullptr, instance ? instance->GetSingleCreatureFromStorage(NPC_JANALAI, true) : nullptr};
+    }
+
+    Wave Collection(Player* bot)
+    {
+        auto* instance = janalai::ActiveInstance(bot);
+        if (!instance) return {false, nullptr, 0};
+        Player* collector = Collector(bot);
+        return {true, collector, collector ? instance->GetJanalaiHatcherWaves() : 0u};
+    }
+
+    unsigned AddPriority(Player* bot, Unit* add, bool packCaster, bool packWork)
+    {
+        bool const hatcher = janalai::IsHatcher(add);
+        bool const loose = !hatcher && janalai::LooseHatchling(bot, add);
+        bool const slow = !hatcher && !loose && !packCaster && janalai::UnslowedHatchling(add);
+        return Priority(hatcher, packWork, loose, slow);
+    }
+
+    bool PreferSeedTarget(Creature* candidate, unsigned count, Creature* best, unsigned bestCount)
+    {
+        return !best || PreferSeed(candidate->GetHealth(), count, candidate->GetObjectGuid(),
+            best->GetHealth(), bestCount, best->GetObjectGuid());
+    }
+
+    bool Active(Player* bot)
+    {
+        return janalai::ActiveInstance(bot) != nullptr;
+    }
+
+    Player* Collector(Player* bot)
+    {
+        auto const tanks = janalai::AssignTanks(bot);
+        return tanks.adds ? tanks.adds : tanks.main;
+    }
+
+    bool IsHatchling(Unit const* target)
+    {
+        return target->GetEntry() == NPC_HATCHLING;
+    }
+
+    bool IsHatcher(Unit const* target)
+    {
+        return janalai::IsHatcher(target);
+    }
+
+    bool IsBoss(Unit const* target)
+    {
+        return target && target->GetEntry() == NPC_JANALAI;
+    }
+
+    bool HatcherDuty(Player* bot)
+    {
+        return bot && Active(bot) && !PlayerbotAI::IsTank(bot)
+            && !PlayerbotAI::IsHeal(bot) && !janalai::IsPackCaster(bot);
+    }
+
+    bool IsPackCaster(Player* bot)
+    {
+        return janalai::IsPackCaster(bot);
+    }
+
+    bool CasterOnBoss(Player* bot)
+    {
+        return janalai::WarlockWork(bot) == janalai::WarlockPhase::Boss;
+    }
+
+    bool CasterOnHatcher(Player* bot)
+    {
+        return janalai::WarlockWork(bot) == janalai::WarlockPhase::Hatcher;
+    }
+
+    bool Loose(Player* bot, Unit* target)
+    {
+        return janalai::LooseHatchling(bot, target);
+    }
+
+    bool AtPickup(Player* bot, Unit const* target)
+    {
+        return janalai::AtPickupPoint(bot, target, 8.0f);
+    }
+
+    bool PickupPoint(Player* bot, float& x, float& y, float& z)
+    {
+        return janalai::PickupPoint(bot, x, y, z);
+    }
+
+    bool AllowsTarget(Player* bot, Unit* target)
+    {
+        return janalai::AllowsTarget(bot, target);
+    }
+
+    bool DamageTargetCollected(Player* bot, Unit* target)
+    {
+        return janalai::DamageTargetCollected(bot, target);
+    }
+
+    std::vector<Creature*> Hatchlings(Player* bot)
+    {
+        return janalai::Hatchlings(bot);
+    }
+
+    std::vector<Creature*> ArenaCreatures(Player* bot)
+    {
+        return janalai::ArenaCreatures(bot);
+    }
+
+    bool Collecting(Player* bot)
+    {
+        return janalai::CollectingHatchlings(bot);
+    }
+
+    bool CollectorBossTarget(Player* bot, Unit* target)
+    {
+        return janalai::CollectorBossTarget(bot, target);
+    }
+
+    bool AwaitingAdds(Player* bot)
+    {
+        return janalai::CollectorAwaitingHatchlings(bot);
+    }
+
+    Player* ProtectionTarget(Player* bot)
+    {
+        return janalai::HatchlingProtectionTarget(bot);
+    }
+
+    bool TryAreaSlow(PlayerbotAI* ai)
+    {
+        Player* bot = ai->GetBot();
+        return Active(bot) && janalai::TryAreaSlow(ai, Hatchlings(bot));
+    }
+
+    bool TickBombs(PlayerbotAI* ai)
+    {
+        return janalai::bombgrid::Tick(ai);
+    }
+}

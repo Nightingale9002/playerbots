@@ -4,6 +4,8 @@
 #include "playerbot/PartyControl.h"
 #include "playerbot/InterruptAllocation.h"
 #include "playerbot/TargetCastAdmission.h"
+#include "playerbot/strategy/DpsFsm.h"
+#include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "playerbot/encounters/akilzon/akilzon.h"
 #include "playerbot/encounters/magtheridon/magtheridon.h"
 #include "TargetValue.h"

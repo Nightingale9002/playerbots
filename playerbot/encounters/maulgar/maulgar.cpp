@@ -1,3 +1,4 @@
+#include "playerbot/EncounterCombat.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/MeleeTargetEscape.h"
@@ -1675,5 +1676,92 @@ namespace ai::maulgarmovement
         sLog.outString("[MAULGAR-HEAL-REJECT] bot=%u patient=%u spell=%u gate=admission result=%u hp=%.2f distance=%.3f moving=%u",
             bot->GetGUIDLow(), target->GetGUIDLow(), spell, result, target->GetHealthPercent(),
             bot->GetDistance(target), uint32(!bot->movespline->Finalized()));
+    }
+}
+
+namespace ai::encountercombat::council
+{
+    bool Shield(PlayerbotAI* ai, ResolveSpell const& resolve, SpellReady const& ready,
+        AuraTime const& aura, CastShield const& cast)
+    {
+        maulgarmovement::ShieldRequest request;
+        if (!maulgarmovement::ShieldAction(ai, request, resolve, ready, aura)
+            || !cast(request.target, request.name, request.recipient, request.spell)) return false;
+        maulgarmovement::NoteShield(ai->GetBot(), request);
+        return true;
+    }
+
+    void TryOpening(Player* bot, Unit* target, std::function<bool()> const& prepare)
+    {
+        if (!maulgaropening::Current(bot) && bot->IsAlive() && target->IsAlive()
+            && target->IsInWorld() && target->IsInMap(bot) && prepare())
+            maulgaropening::Start(bot);
+    }
+
+    bool UrgentPosition(PlayerbotAI* ai, encounterposition::Result& result,
+        std::function<void()> const& survival)
+    {
+        if (!maulgarmovement::TickWhirlwind(ai, survival))
+        {
+            if (RolePosition(ai, result)) return true;
+            if (!maulgarmovement::TickFront(ai)) return false;
+        }
+        result.ownsPosition = result.consumesTick = true;
+        return true;
+    }
+
+    bool Reserved(Player* bot, SpellEntry const* spell, Unit* target)
+    {
+        return maulgaropening::Reserved(bot, bot, spell, target);
+    }
+
+    bool CurseDuty(Player* bot, Unit* target)
+    {
+        return maulgarmovement::CurseDuty(bot, target);
+    }
+
+    bool TraceCurse(Unit const* target)
+    {
+        return maulgarmovement::Blindeye(target);
+    }
+
+    void NoteHealRejected(Player* bot, Unit* target, unsigned spell, unsigned result)
+    {
+        maulgarmovement::NoteHealRejected(bot, target, spell, result);
+    }
+
+    bool PrioritizeFullHealth(Player* bot, Unit* target)
+    {
+        return maulgarmovement::PrioritizeFullHealth(bot, target);
+    }
+
+    bool TimedOpening(Unit* target)
+    {
+        return maulgarmovement::PreparationTarget(target);
+    }
+
+    bool Prepare(Player* bot, Unit* target)
+    {
+        return maulgarmovement::Prepare(bot, target);
+    }
+
+    bool OwnsRedirect(Player* bot)
+    {
+        return maulgarmovement::Preparing(bot) || maulgaropening::Current(bot);
+    }
+
+    Unit* BanishTarget(Player* bot)
+    {
+        return maulgarcontrol::FelStalkerToBanish(bot);
+    }
+
+    bool TickPreparation(PlayerbotAI* ai, bool& consumed)
+    {
+        return maulgarmovement::TickPreparation(ai, consumed);
+    }
+
+    bool RolePosition(PlayerbotAI* ai, encounterposition::Result& result)
+    {
+        return maulgarmovement::TickTankHealerPosition(ai, result) || maulgarmovement::TickMagePosition(ai, result);
     }
 }

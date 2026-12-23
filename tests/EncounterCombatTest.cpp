@@ -1,8 +1,18 @@
 // c++ -std=c++17 tests/EncounterCombatTest.cpp -o /tmp/encounter-test && /tmp/encounter-test
+#include "../playerbot/TargetCastAdmission.h"
+#include "../playerbot/BossBurstControl.h"
 #include "../playerbot/EncounterCombat.h"
+#include <type_traits>
 #include <cstdio>
 
 using namespace ai::encountercombat;
+
+// Check the server callback and default arguments without linking the game.
+using CastGate = bool (*)(Unit*, SpellEntry const*, Item*, Unit*, std::uint32_t);
+static_assert(std::is_same_v<decltype(&ai::bossburst::AllowCast), CastGate>);
+static_assert(std::is_same_v<decltype(ai::targetadmission::AllowsAttack(nullptr, nullptr)), bool>);
+static_assert(std::is_same_v<decltype(ai::targetadmission::Allows(nullptr, nullptr, nullptr, 0, true)), bool>);
+static_assert(std::is_same_v<decltype(ai::bossburst::OffensiveSpell(nullptr, false)), bool>);
 
 // A surfacing boss returns control to the rotation when no island add is
 // available. During submerge the same miss must hold all normal targeting.

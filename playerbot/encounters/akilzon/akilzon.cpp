@@ -1,3 +1,4 @@
+#include "playerbot/EncounterCombat.h"
 #include "playerbot/EncounterPositioning.h"
 // Migrated from playerbot/AkilzonTactics.h (file-architecture move only).
 #include "playerbot/encounters/akilzon/akilzon.h"
@@ -1249,5 +1250,180 @@ namespace ai::akilzon
         return fight.boss && fight.boss->GetEntry() == NPC_AKILZON
             && (fight.instance->HasAkilzonRain()
                 || encounterposition::mechanics::AkilzonStormTarget(fight.boss));
+    }
+}
+
+namespace ai::encountercombat::gauntlet
+{
+    Pack GatheredPack(Player* bot)
+    {
+        Pack pack{akilzon::GauntletConsecration(bot), akilzon::GauntletEnemies(bot), 0};
+        for (Unit* enemy : pack.enemies)
+            if (akilzon::InsideConsecration(enemy, pack.ground)) ++pack.gathered;
+        return pack;
+    }
+
+    bool Pack::NeedsProtection(Player* warlock) const
+    {
+        return gathered >= akilzon::SeedPackSize || std::any_of(enemies.begin(), enemies.end(),
+            [&](Unit* enemy) { return enemy->GetVictim() == warlock; });
+    }
+
+    DynamicObject* SlowGround(Player* bot)
+    {
+        Player* tank = akilzon::GauntletTank(bot);
+        DynamicObject* ground = akilzon::GauntletConsecration(bot, tank);
+        partypos::Slot slot;
+        if (!ground || !akilzon::GauntletCasterSlot(bot, tank, slot)
+            || !partypos::ReachedPoint2d(bot, slot.x, slot.y, 1.5f)) return nullptr;
+        return ground;
+    }
+
+    Unit* SlowAnchor(Player* bot, DynamicObject* ground, float radius, unsigned& count)
+    {
+        count = 0;
+        Unit* anchor = nullptr;
+        for (Unit* enemy : akilzon::GauntletEnemies(bot))
+            if (akilzon::InsideConsecration(enemy, ground)
+                && enemy->GetMaxNegativeAuraModifier(SPELL_AURA_MOD_DECREASE_SPEED) == 0
+                && enemy->GetDistance(ground->GetPositionX(), ground->GetPositionY(),
+                    ground->GetPositionZ(), DIST_CALC_NONE) <= radius * radius)
+            {
+                ++count;
+                if (!anchor || enemy->GetObjectGuid() < anchor->GetObjectGuid()) anchor = enemy;
+            }
+        return count >= 2 ? anchor : nullptr;
+    }
+
+    Ride Travel(Player* bot)
+    {
+        auto const ride = akilzon::GauntletRideOf(bot);
+        if (ride == akilzon::GauntletRide::None) return Ride::None;
+        return ride == akilzon::GauntletRide::Arrived ? Ride::Arrived : Ride::Riding;
+    }
+
+    bool BeginMount(Player* bot)
+    {
+        auto& progress = akilzon::GauntletMemory(bot);
+        uint32 const guid = bot->GetGUIDLow();
+        if (progress.mountingResolved.count(guid)) return false;
+        progress.mountingAttempted.insert(guid);
+        return true;
+    }
+
+    bool HoldRotation(Player* bot)
+    {
+        return bot->IsMounted() || CampOpening(bot)
+            || (Travel(bot) == Ride::Arrived && !CampReady(bot, Lead(bot)));
+    }
+
+    bool Active(Player* bot)
+    {
+        return akilzon::GauntletActive(bot);
+    }
+
+    bool ProtectedAoe(Player* bot, Unit* enemy)
+    {
+        return akilzon::ProtectedGauntletAoe(bot, enemy);
+    }
+
+    bool AllowsAoe(Player* bot, Unit* target)
+    {
+        return akilzon::GauntletAoeTargetAllowed(bot, target);
+    }
+
+    void GroundPoint(Player* bot, unsigned spell, float& x, float& y, float& z)
+    {
+        akilzon::GauntletGroundPoint(bot, spell, x, y, z);
+    }
+
+    std::set<Unit*> Enemies(Player* bot)
+    {
+        return akilzon::GauntletEnemies(bot);
+    }
+
+    bool CampOpening(Player* bot)
+    {
+        return akilzon::GauntletCampOpening(bot);
+    }
+
+    void NoteConsecration(Player* bot)
+    {
+        akilzon::GauntletCampConsecrated(bot);
+    }
+
+    bool OpeningStage(Player* bot)
+    {
+        return Active(bot) && akilzon::GauntletStage(bot) == 1;
+    }
+
+    bool HasStage(Player* bot)
+    {
+        return akilzon::GauntletStage(bot) != 0;
+    }
+
+    bool PermitsPull(Player* bot, Unit* target)
+    {
+        return akilzon::GauntletPermitsPull(bot, target);
+    }
+
+    void AppendPullTargets(Player* bot, float range, std::vector<Unit*>& targets)
+    {
+        akilzon::GauntletAppendPullTargets(bot, range, targets);
+    }
+
+    bool UpdateFocus(PlayerbotAI* ai)
+    {
+        return akilzon::UpdateFocus(ai);
+    }
+
+    bool IsAirborneAdd(Unit const* target)
+    {
+        return akilzon::IsEagle(target);
+    }
+
+    bool WantsMount(Player* bot)
+    {
+        return akilzon::GauntletWantsMount(bot);
+    }
+
+    void MountResolved(Player* bot)
+    {
+        akilzon::GauntletMountResolved(bot);
+    }
+
+    bool TravelHeld(Player* bot)
+    {
+        return akilzon::GauntletTravelHeld(bot);
+    }
+
+    bool OnFoot(Player* lead)
+    {
+        return akilzon::GauntletOnFoot(lead);
+    }
+
+    bool CampReady(Player* bot, Player* lead)
+    {
+        return akilzon::GauntletCampCombatReady(bot, lead);
+    }
+
+    Player* Lead(Player* bot)
+    {
+        return akilzon::GauntletTank(bot);
+    }
+
+    void BeginFrame(Player* bot)
+    {
+        akilzon::GauntletBeginFrame(bot);
+    }
+
+    Creature* StormBoss(Player* bot)
+    {
+        return akilzon::ActiveBoss(bot);
+    }
+
+    bool StormActive(Player* bot)
+    {
+        return akilzon::StormActive(bot);
     }
 }

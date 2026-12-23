@@ -3,6 +3,7 @@
 #include "Spells/SpellAuras.h"
 #include "playerbot/DecisionWeights.h"
 #include "playerbot/TargetCastAdmission.h"
+#include "playerbot/ServerFacade.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "AttackAction.h"
 
