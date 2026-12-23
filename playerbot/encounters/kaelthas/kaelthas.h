@@ -1,4 +1,5 @@
 #pragma once
+namespace ai::encountercombat { struct FlightState; }
 #include "playerbot/BossBurstPolicy.h"
 
 #include "playerbot/PlayerbotAI.h"
@@ -33,13 +34,7 @@ namespace ai { namespace kaelthas {
     // Ranged DPS help finish a weakened phoenix; melee wait for its egg.
     constexpr float PhoenixFocusHealth = 60.f;
 
-struct FlightState
-    {
-        bool active = false;
-        uint32 addedFlags = 0;
-        uint32 traceAt = 0;
-        char const* traceDecision = nullptr;
-    };
+    using FlightState = encountercombat::FlightState;
 
     bool PhaseTwo(Unit const* boss);
     bool MeleeDamage(Player* bot);

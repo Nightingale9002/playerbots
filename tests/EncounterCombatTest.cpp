@@ -72,8 +72,32 @@ static bool DifferentRecipients()
     return pick(true) == 4;
 }
 
+static_assert(CastPriority(true, false) > CastPriority(true, true));
+static_assert(CastPriority(true, true) > CastPriority(false, true));
+static_assert(PreferCast({nullptr, 2, 1}, {nullptr, 1, 100}));
+static_assert(PreferCast({nullptr, 1, 2}, {nullptr, 1, 1}));
+static_assert(!PreferCast({nullptr, 1, 2}, {nullptr, 1, 2}));
+
+struct Point
+{
+    float x, y, z;
+    Point operator-(Point const& p) const { return {x - p.x, y - p.y, z - p.z}; }
+    float squaredLength() const { return x*x + y*y + z*z; }
+};
+
 int main()
 {
+    // The first center is blocked. Exact radius is excluded, ties keep the first castable center.
+    std::vector<Point> patients{{0,0,0}, {1,0,0}, {2,0,0}, {3,0,0}};
+    std::vector<Point> centers{{1,0,0}, {0,0,0}, {3,0,0}, {2,0,0}};
+    int checks = 0;
+    auto best = BestDispelPoint(patients, centers, 2, [&](Point p) { ++checks; return p.x != 1; });
+    if (checks != 3 || best.covered != 3 || best.x != 2) return 10;
+    auto tie = BestDispelPoint(patients, centers, 2, [](Point) { return true; });
+    if (tie.covered != 3 || tie.x != 1) return 11;
+    auto none = BestDispelPoint(patients, centers, 2, [](Point) { return false; });
+    if (none.covered) return 12;
+
     // Pulse, healer off the pursuit lane, and the edges of the projected path.
     if (PursuitRange(121, 11, 25, 22.5f, true) != Pursuit::Escape
         || PursuitRange(144, 11, 25, 22.5f, true) != Pursuit::CheckLane

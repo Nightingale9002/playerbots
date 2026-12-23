@@ -9,7 +9,11 @@
 #include "playerbot/encounters/leotheras/leotheras.h"
 #include "playerbot/encounters/morogrim/morogrim.h"
 #include "playerbot/encounters/lurker/lurker.h"
+#include "playerbot/encounters/zuljin/zuljin.h"
+#include "playerbot/encounters/malacrass/malacrass.h"
+#include "playerbot/encounters/kaelthas/kaelthas.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
+#include "playerbot/ServerFacade.h"
 #include <algorithm>
 
 namespace ai::encountercombat
@@ -385,5 +389,119 @@ namespace ai::encountercombat
     bool InPackExplosionRange(Player* bot, Unit* target)
     {
         return target->GetEntry() == morogrim::Lurker && bot->IsWithinDistInMap(target, 10.f);
+    }
+
+    bool MovingForCast(Player const* bot) { return kaelthas::MovingForCast(bot); }
+    bool TickFlight(PlayerbotAI* ai, FlightState& state, bool& moving)
+    {
+        return kaelthas::TickGravity(ai, state, moving);
+    }
+
+    Creature* DedicatedTankAdd(Player* bot) { return kaelthas::TankPhoenix(bot); }
+    bool RequiresDirectPickup(Unit const* enemy) { return kaelthas::PhoenixBoss(enemy) != nullptr; }
+    bool IsDedicatedAdd(Unit const* enemy) { return kaelthas::IsPhoenix(enemy); }
+    bool ReservedAdd(Player* bot, Unit const* target) { return !kaelthas::MayFocusPhoenix(bot, target); }
+    bool AllowsFocus(Player* bot, Unit const* target) { return kaelthas::AllowsTarget(bot, target); }
+    bool AllowsDamageCast(Player* bot, Unit const* target)
+    {
+        return AllowsFocus(bot, target) && !ReservedAdd(bot, target);
+    }
+
+    VolleyWindow VolleyFor(Player* bot, std::vector<delrissa::Task>* controls)
+    {
+        auto plan = malacrass::Current(bot);
+        if (controls) controls->swap(plan.controls);
+        return {plan.active, plan.bolts, plan.nextBolts, plan.boltsEnd};
+    }
+
+    bool PullPreparationReady(Player* bot, Unit* target)
+    {
+        return target->GetMapId() != malacrass::MapId || target->GetEntry() != malacrass::Boss
+            || malacrass::PreparationReady(bot);
+    }
+
+    unsigned ControlRenewal(Player* bot, delrissa::Task const& task, unsigned castMs)
+    {
+        return malacrass::RenewBefore(bot, task, castMs);
+    }
+
+    bool HasUncontrolledAttacker(Player* bot)
+    {
+        Unit* boss = malacrass::ActiveBoss(bot);
+        auto active = [&](Player* member)
+        {
+            for (Unit* enemy : member->getAttackers())
+                if (enemy && enemy != boss && enemy->IsAlive() && enemy->IsInMap(bot)
+                    && enemy->GetVictim() && !enemy->IsCrowdControlled()
+                    && !enemy->hasUnitState(UNIT_STAT_ISOLATED)
+                    && !enemy->HasBreakableByDamageCrowdControlAura()) return true;
+            return false;
+        };
+        if (active(bot)) return true;
+        if (Group* group = bot->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                if (Player* member = ref->getSource())
+                    if (member != bot && member->IsAlive() && member->IsInWorld()
+                        && member->IsInMap(bot) && active(member)) return true;
+        return false;
+    }
+
+
+    bool CastPenalty(Player* bot) { return zuljin::Eagle(bot); }
+    bool OwnCurseOnly(Player* bot, Unit* target) { return zuljin::EagleCurseTarget(bot, target); }
+    bool NeedsDirectHeal(float hp, float emergency) { return zuljin::EagleNeedsDirectHeal(hp, emergency); }
+    bool PureHot(SpellEntry const* spell) { return zuljin::PureHot(spell); }
+    char const* EmergencyHeal(unsigned playerClass) { return zuljin::EagleBigHealName(uint8(playerClass)); }
+    Player* ProtectionTarget(Player* bot) { return zuljin::ProtectionTarget(bot); }
+    void TraceProtection(Player* bot, Player* target, unsigned spell)
+    {
+        sLog.outError("[ZULJIN-PROTECTION] caster=%u target=%u spell=%u claw=%u rush=%u",
+            bot->GetGUIDLow(), target->GetGUIDLow(), spell,
+            uint32(target->HasAura(zuljin::ClawRage)), uint32(target->HasAura(zuljin::LynxRush)));
+    }
+
+    Creature* GroupDispelBoss(Player* bot)
+    {
+        Creature* boss = zuljin::ActiveBoss(bot);
+        return boss && boss->HasAura(zuljin::BearForm) ? boss : nullptr;
+    }
+
+    std::vector<Player*> GroupDispelTargets(Player* bot) { return zuljin::ParalysisTargets(bot); }
+    unsigned GroupDebuff() { return zuljin::Paralysis; }
+    unsigned GroupDispelSpell() { return zuljin::MassDispel; }
+
+    DispelPoint PlanGroupDispel(PlayerbotAI* ai, std::vector<Player*> const& affected)
+    {
+        Player* bot = ai->GetBot();
+        SpellEntry const* spell = sServerFacade.LookupSpellInfo(zuljin::MassDispel);
+        float radius = GetSpellRadius(sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[0]));
+        bot->ApplySpellMod(spell->Id, SPELLMOD_RADIUS, radius, false);
+        std::vector<G3D::Vector3> points;
+        for (Player* member : affected)
+            points.emplace_back(member->GetPositionX(), member->GetPositionY(), member->GetPositionZ());
+        auto centers = zuljin::DispelCenters(points, std::max(0.0f, radius - 0.25f));
+        return BestDispelPoint(points, centers, radius, [&](G3D::Vector3 const& point)
+        {
+            SpellCastResult result = SPELL_CAST_OK;
+            return ai->CanCastSpell(spell->Id, point.x, point.y, point.z,
+                0, true, nullptr, false, false, false, &result) || result == SPELL_FAILED_SPELL_IN_PROGRESS;
+        });
+    }
+
+    std::vector<DamageCandidate> PenaltyCasts(Player* bot, Unit* target,
+        std::function<float(SpellEntry const*)> const& damage)
+    {
+        std::vector<DamageCandidate> candidates;
+        for (SpellEntry const* spell : zuljin::EagleDamageSpells(bot, target))
+        {
+            bool const channel = IsChanneledSpell(spell);
+            Spell probe(bot, spell, false);
+            uint32 const occupied = channel ? uint32(std::max(1000, GetSpellDuration(spell)))
+                : std::max(1500u, GetSpellCastTime(spell, bot, &probe));
+            int const priority = CastPriority(zuljin::PeriodicOffense(spell), channel);
+            candidates.push_back({spell, priority, damage(spell) / float(occupied)});
+        }
+        std::stable_sort(candidates.begin(), candidates.end(), PreferCast);
+        return candidates;
     }
 }

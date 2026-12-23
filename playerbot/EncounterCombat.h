@@ -8,6 +8,7 @@ class Player;
 class PlayerbotAI;
 class Unit;
 struct SpellEntry;
+namespace ai::delrissa { struct Task; }
 
 // The rotation asks about combat decisions. Encounter identity, phase and
 // ordering of competing rules stay behind this interface.
@@ -159,4 +160,78 @@ namespace ai::encountercombat
     bool HoldCollectorCharge(Player* bot, Unit* target);
     bool IsPackSeedTarget(Player* bot, Unit* target);
     bool InPackExplosionRange(Player* bot, Unit* target);
+
+    struct FlightState
+    {
+        bool active = false;
+        unsigned addedFlags = 0;
+        unsigned traceAt = 0;
+        char const* traceDecision = nullptr;
+    };
+
+    bool MovingForCast(Player const* bot);
+    bool TickFlight(PlayerbotAI* ai, FlightState& state, bool& moving);
+    Creature* DedicatedTankAdd(Player* bot);
+    bool RequiresDirectPickup(Unit const* enemy);
+    bool IsDedicatedAdd(Unit const* enemy);
+    bool ReservedAdd(Player* bot, Unit const* target);
+    bool AllowsFocus(Player* bot, Unit const* target);
+    bool AllowsDamageCast(Player* bot, Unit const* target);
+
+    struct VolleyWindow
+    {
+        bool active, bolts;
+        unsigned nextBolts, boltsEnd;
+    };
+    VolleyWindow VolleyFor(Player* bot, std::vector<delrissa::Task>* controls = nullptr);
+    bool PullPreparationReady(Player* bot, Unit* target);
+    unsigned ControlRenewal(Player* bot, delrissa::Task const& task, unsigned castMs);
+    bool HasUncontrolledAttacker(Player* bot);
+
+    bool CastPenalty(Player* bot);
+    bool OwnCurseOnly(Player* bot, Unit* target);
+    bool NeedsDirectHeal(float hp, float emergency);
+    bool PureHot(SpellEntry const* spell);
+    char const* EmergencyHeal(unsigned playerClass);
+    Player* ProtectionTarget(Player* bot);
+    void TraceProtection(Player* bot, Player* target, unsigned spell);
+    Creature* GroupDispelBoss(Player* bot);
+    std::vector<Player*> GroupDispelTargets(Player* bot);
+    unsigned GroupDebuff();
+    unsigned GroupDispelSpell();
+    struct DispelPoint { unsigned covered = 0; float x = 0, y = 0, z = 0; };
+    DispelPoint PlanGroupDispel(PlayerbotAI* ai, std::vector<Player*> const& affected);
+
+    template<class Point, class CanCast>
+    DispelPoint BestDispelPoint(std::vector<Point> const& points, std::vector<Point> const& centers,
+        float radius, CanCast canCast)
+    {
+        DispelPoint best;
+        for (auto const& point : centers)
+        {
+            unsigned count = 0;
+            for (auto const& patient : points)
+                if ((patient - point).squaredLength() < radius * radius) ++count;
+            if (count > best.covered && canCast(point))
+                best = {count, point.x, point.y, point.z};
+        }
+        return best;
+    }
+
+    struct DamageCandidate
+    {
+        SpellEntry const* spell;
+        int priority;
+        float score;
+    };
+    constexpr int CastPriority(bool periodic, bool channel)
+    {
+        return periodic ? (channel ? 1 : 2) : 0;
+    }
+    constexpr bool PreferCast(DamageCandidate const& a, DamageCandidate const& b)
+    {
+        return a.priority != b.priority ? a.priority > b.priority : a.score > b.score;
+    }
+    std::vector<DamageCandidate> PenaltyCasts(Player* bot, Unit* target,
+        std::function<float(SpellEntry const*)> const& damage);
 }

@@ -6,7 +6,6 @@
 #include <cctype>
 #include "playerbot/strategy/FsmPullActions.h"
 #include "playerbot/KargathArena.h"
-#include "playerbot/encounters/kaelthas/kaelthas.h"
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/encounters/maulgar/maulgar.h"
@@ -52,8 +51,6 @@
 #include "playerbot/FearTotemTiming.h"
 #include "playerbot/encounters/akilzon/akilzon.h"
 #include "playerbot/NalorakkTactics.h"
-#include "playerbot/encounters/malacrass/malacrass.h"
-#include "playerbot/encounters/zuljin/zuljin.h"
 #include "playerbot/CastAvoidance.h"
 #include "playerbot/HealingThreatPause.h"
 #include "playerbot/BossHealingThreat.h"
@@ -323,7 +320,7 @@ namespace
         // [2026-10-31 站长口径] 本 tick 状态机**有意空着**（TickResult::Hold）：引擎这一手也不许动。
         //   生命周期 = 一个 tick：Tick 开头清零，返回后留到引擎读到为止（引擎的让位判断在 Tick 返回之后）。
         bool holdThisTick = false;
-        kaelthas::FlightState kaelFlight;
+        encountercombat::FlightState kaelFlight;
         // [2026-10-31 站长口径] [DPSFSM-THREAT] 诊断的节流（WorldTimer 毫秒，10 秒一条）
         uint32 lastThreatLog = 0;           // [2026-10-31 站长口径] [DPSFSM-THREAT] 诊断节流
         uint32 lastOwnDiag = 0;              // [2026-11-03] combat ownership diagnostic throttle
@@ -2233,7 +2230,7 @@ namespace
         //   ⇒ TickHunter 在 `if (s.casting) return true` 就返回：稳固射击/猎人印记/毒蛇钉刺整场 0 次
         //   （实测 marks 40 秒 casts=19、top 只有 75:18 = 自动射击的重复登记）。自动射击不是"读条"，跳过它。
         s.casting = bot->IsNonMeleeSpellCasted(false, false, true);
-        s.moving = kaelthas::MovingForCast(bot);
+        s.moving = encountercombat::MovingForCast(bot);
         s.silenced = bot->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_SILENCED);
 
         if (s.target)
@@ -3292,7 +3289,7 @@ namespace
                 s.bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
                 ai->StopMoving();
                 if (!s.bot->IsStandState()) s.bot->SetStandState(UNIT_STAND_STATE_STAND);
-                if (kaelthas::MovingForCast(s.bot) || ai->IsJumping() || s.bot->IsFalling()
+                if (encountercombat::MovingForCast(s.bot) || ai->IsJumping() || s.bot->IsFalling()
                     || s.bot->hasUnitState(UNIT_STAT_PROPELLED) || s.bot->GetMotionMaster()->IsBotKnockback())
                     return false;
                 // Earlier facing probes intentionally ignore moving bots. A
@@ -3389,7 +3386,7 @@ namespace
             || ai->SkillIssuedThisTick() || IsChanneledSpell(entry)) return false;
         Spell probe(bot, entry, false);
         uint32 const castMs = GetSpellCastTime(entry, bot, &probe);
-        if ((instantOnly || kaelthas::MovingForCast(bot)) && castMs > 0) return false;
+        if ((instantOnly || encountercombat::MovingForCast(bot)) && castMs > 0) return false;
         if (healingpause::RestoresHealth(entry) && (healingpause::Active(ai)
             || !ai::bosshealing::Allows(bot, bot, target, entry, EFFECT_MASK_ALL))) return false;
         if (!ai::dpsfsm::CanStartDamageArea(bot, entry, target)) return false;
@@ -8318,7 +8315,7 @@ namespace ai
             bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
         }
 
-        if (kaelthas::MovingForCast(bot))
+        if (encountercombat::MovingForCast(bot))
             return false;
         if (bot->IsNonMeleeSpellCasted(false, false, true))
             return false;
@@ -9962,7 +9959,7 @@ namespace ai
     {
         using namespace ai::raiddebuff;
         // Eagle damage and the ordinary rotation share one curse choice.
-        if (zuljin::EagleCurseTarget(ai->GetBot(), target))
+        if (encountercombat::OwnCurseOnly(ai->GetBot(), target))
             return SpellId(ai, ai->GetBot(), m, CurseName(Agony), false) ? Agony : -1;
         auto curses = RaidCurseAuras(ai, m, target);
         auto members = RaidWarlocks(ai, m, target);
@@ -10012,7 +10009,7 @@ namespace ai
 
     bool RaidCurseDue(PlayerbotAI* ai, BotMem* m, Unit* target, int slot)
     {
-        bool const ownOnly = zuljin::EagleCurseTarget(ai->GetBot(), target);
+        bool const ownOnly = encountercombat::OwnCurseOnly(ai->GetBot(), target);
         for (ai::raiddebuff::Curse const& curse : RaidCurseAuras(ai, m, target))
             if (curse.slot == slot && (!ownOnly || curse.caster == ai->GetBot()->GetObjectGuid().GetRawValue())
                 && curse.remaining >
@@ -14987,7 +14984,7 @@ namespace ai
         Player* bot = ai->GetBot();
         uint32 const top = SpellId(ai, bot, m, name, false);
         if (!top || dpsfsm::IsForbiddenRankOneHeal(top) || deficit <= 0) return 0;
-        uint32 const low = ai::zuljin::Eagle(bot) ? top : HealEfficientRank(ai, m, name);
+        uint32 const low = ai::encountercombat::CastPenalty(bot) ? top : HealEfficientRank(ai, m, name);
         uint32 const topRank = std::max(1u, uint32(sSpellMgr.GetSpellRank(top)));
         uint32 const lowRank = low == top ? topRank : uint32(sSpellMgr.GetSpellRank(low));
         double const safetyMul = (safety > 0.05 && safety <= 1.0) ? safety : 1.0;
@@ -15052,7 +15049,7 @@ namespace ai
             MovementGeneratorType const movement = s.bot->GetMotionMaster()->GetCurrentMovementGeneratorType();
             if (movement == FOLLOW_MOTION_TYPE || movement == CHASE_MOTION_TYPE)
                 ai->StopMoving();
-            else if (kaelthas::MovingForCast(s.bot))
+            else if (encountercombat::MovingForCast(s.bot))
                 return false; // Point/jump movement may be emergency avoidance: never cancel it to heal.
         }
         if (tgt != s.bot)
@@ -15711,7 +15708,7 @@ namespace ai
         if (affected.size() < 2) return nullptr;
         time_t wave = time(nullptr);
         for (Player* member : affected)
-            if (auto* aura = member->GetSpellAuraHolder(zuljin::Paralysis))
+            if (auto* aura = member->GetSpellAuraHolder(encountercombat::GroupDebuff()))
                 wave = std::min(wave, time_t(aura->GetAuraApplyTime()));
         Player* selected = nullptr;
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
@@ -15720,7 +15717,7 @@ namespace ai
             if (!priest || !priest->IsAlive() || !priest->IsInWorld() || !priest->IsInMap(bot)
                 || priest->getClass() != CLASS_PRIEST || !priest->GetPlayerbotAI()) continue;
             if (Mem(priest->GetGUIDLow())->zuljinMassDispelAt >= wave) return nullptr;
-            SpellEntry const* spell = sServerFacade.LookupSpellInfo(zuljin::MassDispel);
+            SpellEntry const* spell = sServerFacade.LookupSpellInfo(encountercombat::GroupDispelSpell());
             if (spell && priest->HasSpell(spell->Id) && Ready(priest, spell->Id)
                 && !priest->hasUnitState(UNIT_STAT_STUNNED | UNIT_STAT_FLEEING | UNIT_STAT_CONFUSED)
                 && !priest->HasAuraType(SPELL_AURA_MOD_SILENCE)
@@ -15736,7 +15733,7 @@ namespace ai
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             if (Player* member = ref->getSource(); member && member->IsAlive() && member->IsInMap(bot))
                 if (Spell* cast = member->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-                    cast && cast->m_spellInfo->Id == zuljin::MassDispel) return true;
+                    cast && cast->m_spellInfo->Id == encountercombat::GroupDispelSpell()) return true;
         return false;
     }
 
@@ -15745,14 +15742,14 @@ namespace ai
     {
         if (!cfg->dispelMagic && !cfg->cureDisease && !cfg->curePoison && !cfg->removeCurse)
             return false;
-        auto const paralysis = zuljin::ParalysisTargets(s.bot);
+        auto const paralysis = encountercombat::GroupDispelTargets(s.bot);
         bool const massFirst = !paralysis.empty()
             && (ZuljinMassCasting(s.bot) || ZuljinMassDispeller(s.bot, paralysis));
         for (HealTgt const& h : list)
         {
             if (!h.u)
                 continue;
-            if (cfg->dispelMagic && !(massFirst && h.u->HasAura(zuljin::Paralysis))
+            if (cfg->dispelMagic && !(massFirst && h.u->HasAura(encountercombat::GroupDebuff()))
                 && ai->HasAuraToDispel(h.u, DISPEL_MAGIC))
             {
                 if (CastChecked(ai, m, s, cfg->dispelMagic, h.u))
@@ -17301,10 +17298,10 @@ namespace ai
         if (s.casting) return HoldWait(m, "eagle healing");
         float hp;
         HealTgt const* lowest = HealLowestCurrent(patients, hp);
-        if (lowest && zuljin::EagleNeedsDirectHeal(hp, TP(m, "emergency_hp", 35.0)))
+        if (lowest && encountercombat::NeedsDirectHeal(hp, TP(m, "emergency_hp", 35.0)))
         {
             if (HealEmergencyCooldown(ai, m, s, cfg, *lowest)
-                || HealCastNamed(ai, m, s, zuljin::EagleBigHealName(s.bot->getClass()), *lowest, State::Emergency))
+                || HealCastNamed(ai, m, s, encountercombat::EmergencyHeal(s.bot->getClass()), *lowest, State::Emergency))
                 return TickResult::Acted;
         }
         std::stable_sort(patients.begin(), patients.end(), [](HealTgt const& a, HealTgt const& b)
@@ -17318,7 +17315,7 @@ namespace ai
         {
             uint32 const id = SpellId(ai, s.bot, m, name, false);
             SpellEntry const* spell = id ? sServerFacade.LookupSpellInfo(id) : nullptr;
-            if (!spell || !zuljin::PureHot(spell)) continue;
+            if (!spell || !encountercombat::PureHot(spell)) continue;
             for (HealTgt const& patient : patients)
             {
                 if (!patient.u || patient.hpPct >= 100.0f) continue;
@@ -17619,7 +17616,7 @@ namespace ai
                     if (s.bot->HasGCD(nullptr)) break;
                 }
 
-        if (role != 3 && zuljin::Eagle(s.bot)) return HealZuljinEagle(ai, m, s, cfg, list);
+        if (role != 3 && encountercombat::CastPenalty(s.bot)) return HealZuljinEagle(ai, m, s, cfg, list);
 
         if (role != 3)
             if (Creature* boss = ai::akilzon::ActiveBoss(s.bot))
@@ -18507,7 +18504,7 @@ namespace ai
     {
         if (!m || !enemy || !enemy->IsAlive())
             return false;
-        if (kaelthas::PhoenixBoss(enemy) || combatcontrol::IsImmuneToTaunt(enemy)) return false;
+        if (encountercombat::RequiresDirectPickup(enemy) || combatcontrol::IsImmuneToTaunt(enemy)) return false;
 
         // ① 站长口径：直接对敌人放
         if (PalCastOnEnemyRaw(ai, m, s, "righteous defense", enemy))
@@ -19583,7 +19580,7 @@ namespace ai
             || ai->SkillIssuedThisTick() || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
         // Immunity drops the phoenix onto a teammate and Righteous Defense cannot
         // recover it. Keep real threat active until this taunt-immune add is gone.
-        if (kaelthas::TankPhoenix(bot)) return false;
+        if (encountercombat::DedicatedTankAdd(bot)) return false;
         // Nalorakk's troll tank is meant to take Mangle. Keep this recovery
         // for the bear phase's actual double bleed instead of clearing Mangle.
         if (ai::nalorakk::ActiveBoss(bot) == boss
@@ -20196,7 +20193,7 @@ namespace ai
                     && enemy->GetVictim() == bot && tanksplit::Decide(bot, enemy).take)
                 { TankFocusTarget(ai, m, s, enemy); break; }
         }
-        Creature* const phoenixFocus = kaelthas::TankPhoenix(bot);
+        Creature* const phoenixFocus = encountercombat::DedicatedTankAdd(bot);
         if (phoenixFocus && (s.target != phoenixFocus || bot->GetVictim() != phoenixFocus))
             TankFocusTarget(ai, m, s, phoenixFocus);
         if (s.target && (!ai::kargath::AllowsTarget(bot, s.target) || ai::kargath::DeferRearPickup(bot, s.target)))
@@ -20374,7 +20371,7 @@ namespace ai
         }
 
         bool const phoenixRescue = phoenixFocus || (tankPickupAdds >= 1.0 && rescue
-            && kaelthas::IsPhoenix(rescue));
+            && encountercombat::IsDedicatedAdd(rescue));
         // ---- ① Prep：姿态 / 形态 / 长 buff（没有敌人也要补，开打前先站对）----
         bool needPrep = false;
         if (kind == TankKind::WarriorProt)
@@ -20649,7 +20646,7 @@ namespace ai
                 if (kind == TankKind::WarriorProt && bot->GetShapeshiftForm() != FORM_DEFENSIVESTANCE
                     && TryCastSelf(ai,m,s,"defensive stance")) { acted=true; break; }
                 // ① 怪已经在打别人（DPS 先手/加怪）⇒ 嘲讽最快
-                if (!kaelthas::PhoenixBoss(pick) && !combatcontrol::IsImmuneToTaunt(pick)
+                if (!encountercombat::RequiresDirectPickup(pick) && !combatcontrol::IsImmuneToTaunt(pick)
                     && pickDist <= float(TP(m, "tank_taunt_range", 28.0)) && pick->GetVictim())
                 {
                     // [2026-11-01 站长口径] 防骑没有 taunt/growl：走 `PalTaunt()` 的三档（rd 优先）
@@ -22453,8 +22450,7 @@ namespace ai
         // Keep refreshing every member's normal preparation above. Missing raid
         // buffs and control assignments never use the soft ack timeout, and
         // must not freeze the members' own preparation work.
-        if (target->GetMapId() == malacrass::MapId && target->GetEntry() == malacrass::Boss
-            && !malacrass::PreparationReady(driver))
+        if (!encountercombat::PullPreparationReady(driver, target))
             waitFor(driver, "malacrass-preparation");
         auto resourceGate = [&](Player* member)
         {
@@ -22673,8 +22669,7 @@ namespace ai
         };
         if (!PullAdmissionGate(bot, m))
             return admitOpening("execute-unmanaged", 0);
-        bool const malacrassTarget = target->GetMapId() == malacrass::MapId && target->GetEntry() == malacrass::Boss;
-        bool const malacrassReady = !malacrassTarget || malacrass::PreparationReady(bot);
+        bool const preparationReady = encountercombat::PullPreparationReady(bot, target);
         if (maulgarmovement::PreparationTarget(target) && !PartyInCombat(bot, false)
             && !maulgarmovement::Prepare(bot, target))
         {
@@ -22684,9 +22679,9 @@ namespace ai
             return TraceAdmissionDecision(ai, target, "execute-maulgar-position", false, 1, 0, 1);
         }
         ai::PullStrategy* pull = ai::PullStrategy::Get(ai);
-        if (malacrassReady && pull && pull->IsPullPendingToStart() && pull->GetTarget() == target && pull->IsPlayerRangedPullTarget(target))
+        if (preparationReady && pull && pull->IsPullPendingToStart() && pull->GetTarget() == target && pull->IsPlayerRangedPullTarget(target))
             return admitOpening("execute-player-ranged-pull", 1);
-        if (malacrassReady && pull && pull->IsPullPendingToStart() && pull->GetTarget() == target && pull->IsPlayerPushTarget(target))
+        if (preparationReady && pull && pull->IsPullPendingToStart() && pull->GetTarget() == target && pull->IsPlayerPushTarget(target))
             return admitOpening("execute-manual-push", 1);
         // Victim selection and engine state are not evidence of an existing fight.
         if (PartyInCombat(bot, false))
@@ -22732,17 +22727,17 @@ namespace ai
                 plannedReady=ai::spread::BeginPull(bot,target,uint32(pull->GetPullStartTime()));
             else plannedReady=true; // No configured spread: nothing to prepare.
         }
-        if (!malacrassReady)
+        if (!preparationReady)
         {
             // A previous admission cannot survive a missing buff, changed CC
             // owner or lost control range/LOS while the pull is still pending.
             m->bossPullAdmitted.Clear();
             m->bossPullAdmittedRequest = 0;
         }
-        if (malacrassReady && closeBoss && entryReady && plannedReady && m->bossPullAdmitted == target->GetObjectGuid()
+        if (preparationReady && closeBoss && entryReady && plannedReady && m->bossPullAdmitted == target->GetObjectGuid()
             && m->bossPullAdmittedRequest == pull->GetPullStartTime())
             return admitOpening("execute-close-prepared", 1);
-        bool const ready = PrepareForPull(ai, target, m->prepStage) && entryReady && plannedReady && malacrassReady;
+        bool const ready = PrepareForPull(ai, target, m->prepStage) && entryReady && plannedReady && preparationReady;
         if (!ready && !entryReady)
             pull->ReportStatus("暂未起手：正在等待队伍完成 Boss 区域进场。");
         else if (!ready && !plannedReady)
@@ -22994,7 +22989,7 @@ namespace ai
         using namespace ai::dpsfsm::policy;
         if (TickMaulgarShield(ai, m)) return true;
         if (bot->getClass() == CLASS_PALADIN && !ai->SkillIssuedThisTick())
-            if (Player* target = zuljin::ProtectionTarget(bot))
+            if (Player* target = encountercombat::ProtectionTarget(bot))
             {
                 Snapshot support;
                 support.bot = bot; support.target = target; support.selfHp = bot->GetHealthPercent();
@@ -23002,37 +22997,20 @@ namespace ai
                     || EmergencyCast(ai, m, support, "blessing of protection", target, instantOnly);
                 if (cast)
                 {
-                    sLog.outError("[ZULJIN-PROTECTION] caster=%u target=%u spell=%u claw=%u rush=%u",
-                        bot->GetGUIDLow(), target->GetGUIDLow(), m->lastCastId,
-                        uint32(target->HasAura(zuljin::ClawRage)), uint32(target->HasAura(zuljin::LynxRush)));
+                    encountercombat::TraceProtection(bot, target, m->lastCastId);
                     return true;
                 }
             }
         if ((bot->getClass() == CLASS_PRIEST || bot->getClass() == CLASS_PALADIN) && !ai->SkillIssuedThisTick())
-            if (Creature* boss = zuljin::ActiveBoss(bot); boss && boss->HasAura(zuljin::BearForm))
+            if (Creature* boss = encountercombat::GroupDispelBoss(bot))
             {
-                auto affected = zuljin::ParalysisTargets(bot);
+                auto affected = encountercombat::GroupDispelTargets(bot);
                 Player* mass = ZuljinMassDispeller(bot, affected);
                 Snapshot support; support.bot = bot; support.target = boss;
                 if (!instantOnly && mass == bot && !ZuljinMassCasting(bot))
                 {
-                    SpellEntry const* spell = sServerFacade.LookupSpellInfo(zuljin::MassDispel);
-                    float radius = GetSpellRadius(sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[0]));
-                    bot->ApplySpellMod(spell->Id, SPELLMOD_RADIUS, radius, false);
-                    std::vector<G3D::Vector3> points;
-                    for (Player* member : affected) points.emplace_back(member->GetPositionX(), member->GetPositionY(), member->GetPositionZ());
-                    G3D::Vector3 best;
-                    uint32 covered = 0;
-                    for (auto const& point : zuljin::DispelCenters(points, std::max(0.0f, radius - 0.25f)))
-                    {
-                        uint32 count = 0;
-                        for (auto const& patient : points)
-                            if ((patient - point).squaredLength() < radius * radius) ++count;
-                        SpellCastResult result = SPELL_CAST_OK;
-                        if (count <= covered || (!ai->CanCastSpell(spell->Id, point.x, point.y, point.z,
-                            0, true, nullptr, false, false, false, &result) && result != SPELL_FAILED_SPELL_IN_PROGRESS)) continue;
-                        covered = count; best = point;
-                    }
+                    auto const best = encountercombat::PlanGroupDispel(ai, affected);
+                    unsigned const covered = best.covered;
                     if (covered >= 2)
                     {
                         // Dispel before ordinary damage; preserve useful healing.
@@ -23051,7 +23029,7 @@ namespace ai
                 if (!mass && !ZuljinMassCasting(bot) && !bot->IsNonMeleeSpellCasted(false, false, true))
                 {
                     std::sort(affected.begin(), affected.end(), [](Player* a, Player* b)
-                    { return a->GetSpellAuraHolder(zuljin::Paralysis)->GetAuraDuration() < b->GetSpellAuraHolder(zuljin::Paralysis)->GetAuraDuration(); });
+                    { return a->GetSpellAuraHolder(encountercombat::GroupDebuff())->GetAuraDuration() < b->GetSpellAuraHolder(encountercombat::GroupDebuff())->GetAuraDuration(); });
                     for (Player* member : affected)
                         if (TryCast(ai, m, support, bot->getClass() == CLASS_PRIEST ? "dispel magic" : "cleanse", member))
                         {
@@ -23546,7 +23524,7 @@ namespace ai
             // Precast assigned Banish to land after its real aura expires; native hit immunity stays in force.
             uint32 const castMs = GetSpellCastTime(spell, bot);
             int const renew = std::string(task.name) == "banish" ? int(castMs)
-                : malacrassTasks ? int(malacrass::RenewBefore(bot, task, castMs)) : int(castMs + 500);
+                : malacrassTasks ? int(encountercombat::ControlRenewal(bot, task, castMs)) : int(castMs + 500);
             if (remaining > renew) continue;
             pending = true;
             Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
@@ -23735,7 +23713,7 @@ namespace ai
             if (ResistanceProvider(tank, CLASS_PALADIN, 19891, 30.0f) == bot)
                 aura = "fire resistance aura";
         }
-        else if (malacrass::Current(bot).active
+        else if (encountercombat::VolleyFor(bot).active
             && (!bot->GetGroup() || ResistanceProvider(bot, CLASS_PALADIN, 19746, 30.0f) == bot))
             aura = "concentration aura";
 
@@ -23749,7 +23727,7 @@ namespace ai
     static bool TryMalacrassPreparation(PlayerbotAI* ai, BotMem* m)
     {
         Player* bot = ai->GetBot();
-        auto const plan = malacrass::Current(bot);
+        auto const plan = encountercombat::VolleyFor(bot);
         if (!plan.active || ai->SkillIssuedThisTick()
             || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
         Snapshot support;
@@ -23803,26 +23781,6 @@ namespace ai
         return false;
     }
 
-    static bool MalacrassAddAttacking(Player* bot, Unit* boss)
-    {
-        auto active = [&](Player* member)
-        {
-            for (Unit* enemy : member->getAttackers())
-                if (enemy && enemy != boss && enemy->IsAlive() && enemy->IsInMap(bot)
-                    && enemy->GetVictim() && !enemy->IsCrowdControlled()
-                    && !enemy->hasUnitState(UNIT_STAT_ISOLATED)
-                    && !enemy->HasBreakableByDamageCrowdControlAura()) return true;
-            return false;
-        };
-        if (active(bot)) return true;
-        if (Group* group = bot->GetGroup())
-            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-                if (Player* member = ref->getSource())
-                    if (member != bot && member->IsAlive() && member->IsInWorld()
-                        && member->IsInMap(bot) && active(member)) return true;
-        return false;
-    }
-
     static bool TryMalacrassDefense(PlayerbotAI* ai, BotMem* m, bool continuationOnly = false)
     {
         // Survival runs before the normal FSM entry. Its form recovery must
@@ -23835,7 +23793,7 @@ namespace ai
             ~Restore() { mem->insideFsm = previous; }
         } restore{m, previous};
         Player* bot = ai->GetBot();
-        auto const plan = malacrass::Current(bot);
+        auto const plan = encountercombat::VolleyFor(bot);
         Snapshot support;
         support.bot = bot;
         support.target = bot->GetVictim();
@@ -23851,7 +23809,7 @@ namespace ai
             {
                 // A new add or an interrupted/finished boss channel immediately
                 // cancels the optional Barkskin step. Returning to bear stays due.
-                if (!plan.bolts || MalacrassAddAttacking(bot, malacrass::ActiveBoss(bot)))
+                if (!plan.bolts || encountercombat::HasUncontrolledAttacker(bot))
                     m->malacrassBarkPending = false;
                 if (m->malacrassBarkPending)
                 {
@@ -23894,7 +23852,7 @@ namespace ai
                     uint32 const form = bot->GetShapeshiftForm() == FORM_DIREBEAR ? 9634u : 5487u;
                     SpellEntry const* formEntry = sServerFacade.LookupSpellInfo(form);
                     if (formEntry && Ready(bot, form) && !bot->IsNonMeleeSpellCasted(false, false, true)
-                        && !MalacrassAddAttacking(bot, malacrass::ActiveBoss(bot))
+                        && !encountercombat::HasUncontrolledAttacker(bot)
                         && int32(plan.boltsEnd - WorldTimer::getMSTime()) > int32(entry->StartRecoveryTime)
                         && bot->GetPower(POWER_MANA) >= Spell::CalculatePowerCost(entry, bot)
                             + Spell::CalculatePowerCost(formEntry, bot))
@@ -23944,12 +23902,13 @@ namespace ai
         if (m->priorityControlsChecked) return false;
         m->priorityControlsChecked = true;
         Player* bot = ai->GetBot();
-        auto const plan = malacrass::Current(bot);
+        std::vector<delrissa::Task> controls;
+        auto const plan = encountercombat::VolleyFor(bot, &controls);
         if (plan.active)
         {
             if (TryMalacrassDefense(ai, m)) return true;
             if (HasPendingEmergencyHeal(ai)) return false;
-            if (TryAssignedControls(ai, m, plan.controls, true)) return true;
+            if (TryAssignedControls(ai, m, controls, true)) return true;
         }
         return !HasPendingEmergencyHeal(ai) && TryDelrissaControls(ai, m);
     }
@@ -24022,7 +23981,7 @@ namespace ai
             return false;
 
         if (TickPriorityControls(ai, m)) return true;
-        auto const malacrassPlan = malacrass::Current(bot);
+        auto const malacrassPlan = encountercombat::VolleyFor(bot);
         if (malacrassPlan.active)
         {
             // A reachable rescue can preempt assigned CC. Ordinary damage and
@@ -25511,7 +25470,7 @@ namespace ai
             m->specCheckedAt = time(nullptr);
         }
         TankKind const kind = TankKindOf(ai, m);
-        if (kind == TankKind::None || !kaelthas::MovingForCast(bot)
+        if (kind == TankKind::None || !encountercombat::MovingForCast(bot)
             || !ai->CanMove() || ai->SkillIssuedThisTick()) return false;
 
         bool const previousInside = m->insideFsm, previousInstants = m->tankMovingInstants;
@@ -26142,7 +26101,7 @@ namespace ai
         if (TickRuleDebuffRecovery(ai, m, bot)) return true;
         if (ai::partysupply::TryEmergencyConsumable(ai)) return true;
         bool gravityMoving = false;
-        if (kaelthas::TickGravity(ai, m->kaelFlight, gravityMoving))
+        if (encountercombat::TickFlight(ai, m->kaelFlight, gravityMoving))
         {
             bool const protection = TickSurvivalInstants(ai, m, bot);
             // During native gravity flight, melee keep altitude and evade;
@@ -26253,7 +26212,7 @@ namespace ai
         if (TryMalacrassDefense(ai, m, true) || TryVexallusOverloadSupport(ai, m)) return true;
         if (TryEncounterPaladinAura(ai, m)) return true;
 
-        if (!bot->IsInCombat() && !PartyInCombat(bot, false) && malacrass::Current(bot).active)
+        if (!bot->IsInCombat() && !PartyInCombat(bot, false) && encountercombat::VolleyFor(bot).active)
         {
             if (TryMalacrassPreparation(ai, m))
             {
@@ -27000,27 +26959,16 @@ namespace ai
         Player* bot = ai->GetBot();
         if (bot->IsNonMeleeSpellCasted(false, false, true) || bot->HasGCD(nullptr)
             || ai->SkillIssuedThisTick() || m->castThisTick) return false;
-        if (zuljin::Eagle(bot) && !ai->IsMelee(bot) && bot->getClass() != CLASS_HUNTER)
+        if (encountercombat::CastPenalty(bot) && !ai->IsMelee(bot) && bot->getClass() != CLASS_HUNTER)
         {
-            struct Candidate { SpellEntry const* spell; int priority; float score; };
-            std::vector<Candidate> candidates;
-            for (SpellEntry const* spell : zuljin::EagleDamageSpells(bot, s.target))
-            {
-                bool const channel = IsChanneledSpell(spell);
-                Spell probe(bot, spell, false);
-                uint32 const occupied = channel ? uint32(std::max(1000, GetSpellDuration(spell)))
-                    : std::max(1500u, GetSpellCastTime(spell, bot, &probe));
-                int const priority = zuljin::PeriodicOffense(spell) ? (channel ? 1 : 2) : 0;
-                candidates.push_back({spell, priority, FillExpectedDamage(s, spell) / float(occupied)});
-            }
-            std::stable_sort(candidates.begin(), candidates.end(), [](Candidate const& a, Candidate const& b)
-            { return a.priority != b.priority ? a.priority > b.priority : a.score > b.score; });
+            auto const candidates = encountercombat::PenaltyCasts(bot, s.target,
+                [&](SpellEntry const* spell) { return FillExpectedDamage(s, spell); });
             for (auto const& candidate : candidates)
                 if (CastChecked(ai, m, s, candidate.spell->SpellName[0], s.target, nullptr, true, candidate.spell->Id))
                 {
                     if (std::getenv("BOT_KARA_AUDIT"))
                         sLog.outError("[ZULJIN-DAMAGE] caster=%u spell=%u periodic=%u channel=%u", bot->GetGUIDLow(),
-                            candidate.spell->Id, uint32(zuljin::PeriodicOffense(candidate.spell)), uint32(IsChanneledSpell(candidate.spell)));
+                            candidate.spell->Id, uint32(candidate.priority != 0), uint32(IsChanneledSpell(candidate.spell)));
                     break;
                 }
             if (!m->castThisTick && bot->getClass() == CLASS_SHAMAN)
@@ -27029,7 +26977,7 @@ namespace ai
                 HealCollectTargets(ai, m, s, patients, true);
                 float hp;
                 HealTgt const* patient = HealLowestCurrent(patients, hp);
-                if (patient && zuljin::EagleNeedsDirectHeal(hp, TP(m, "emergency_hp", 35.0)))
+                if (patient && encountercombat::NeedsDirectHeal(hp, TP(m, "emergency_hp", 35.0)))
                     (void)HealCastNamed(ai, m, s, "healing wave", *patient, State::Raid);
             }
             if (m->castThisTick)
@@ -27292,13 +27240,12 @@ namespace ai
             // deferred damage casts by their own target, preserving friendly heals.
             for (CurrentSpellTypes slot : { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL })
                 if (Spell* cast = bot->GetCurrentSpell(slot))
-                    if ((!kaelthas::AllowsTarget(bot, cast->m_targets.getUnitTarget())
-                            || !kaelthas::MayFocusPhoenix(bot, cast->m_targets.getUnitTarget()))
+                    if (!encountercombat::AllowsDamageCast(bot, cast->m_targets.getUnitTarget())
                         && (!cast->m_spellInfo || !IsNonDamagingControl(cast->m_spellInfo)))
                         bot->InterruptSpell(slot, false);
             if (Unit* victim = bot->GetVictim())
             {
-                bool const phoenixReserved = !kaelthas::MayFocusPhoenix(bot, victim);
+                bool const phoenixReserved = encountercombat::ReservedAdd(bot, victim);
                 bool const lionReserved = wizardofoz::ReservedLion(bot, victim);
                 // Keep the encounter's temporary recovery swings when ordinary damage selection excludes its collector.
                 bool const allowed = PossibleAttackTargetsValue::AllowsDamageTarget(victim, bot)
@@ -27306,7 +27253,7 @@ namespace ai
                         && targetadmission::AllowsAttack(bot, victim));
                 if (!allowed || phoenixReserved || lionReserved)
                 {
-                    bool const deferringKaelTarget = phoenixReserved || !kaelthas::AllowsTarget(bot, victim);
+                    bool const deferringKaelTarget = phoenixReserved || !encountercombat::AllowsFocus(bot, victim);
                     bool const evading = victim->GetTypeId() == TYPEID_UNIT && victim->GetCombatManager().IsInEvadeMode();
                     bool preserveTarget = false;
                     if (!deferringKaelTarget && !lionReserved && !evading)
@@ -27345,7 +27292,7 @@ namespace ai
             if (Pet* pet = bot->GetPet())
                 if (Unit* victim = pet->GetVictim())
                     if (!PossibleAttackTargetsValue::AllowsDamageTarget(victim, bot)
-                        || !kaelthas::MayFocusPhoenix(bot, victim) || wizardofoz::ReservedLion(bot, victim))
+                        || encountercombat::ReservedAdd(bot, victim) || wizardofoz::ReservedLion(bot, victim))
                     {
                         pet->AttackStop();
                         pet->GetMotionMaster()->MoveFollow(bot, PET_FOLLOW_DIST, PET_FOLLOW_ANGLE);
@@ -27471,7 +27418,7 @@ namespace ai
             }
             // Combat pullback keeps moving while its executor returns false.
             // Reserve the tick for instants instead of re-entering charge/pickup.
-            if (ai::combatmovement::StateOf(bot).manualPullbackUntil && kaelthas::MovingForCast(bot))
+            if (ai::combatmovement::StateOf(bot).manualPullbackUntil && encountercombat::MovingForCast(bot))
             {
                 (void)TickTankMovingInstants(ai, m, bot);
                 m->holdThisTick = m->openingHoldThisTick = true;
@@ -28567,7 +28514,7 @@ namespace ai
         for (char const* name : {cfg->flashHeal, cfg->bigHeal})
         {
             if (!name) continue;
-            if (kaelthas::MovingForCast(bot))
+            if (encountercombat::MovingForCast(bot))
             {
                 uint32 const id = SpellId(ai, bot, m, name, false);
                 if (!id || !Ready(bot, id) || !ai->CanCastSpell(id, patient->u, 0, true)) continue;

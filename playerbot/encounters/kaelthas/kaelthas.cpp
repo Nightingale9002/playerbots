@@ -1,3 +1,4 @@
+#include "playerbot/EncounterCombat.h"
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/strategy/actions/AttackAction.h"
