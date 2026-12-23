@@ -476,7 +476,10 @@ namespace ai::leotheras
             float const y=bot->GetPositionY()-boss->GetPositionY();
             float const reach=Sweep+bot->GetCombatReach();
             constexpr float oneSecond=15.f+Sweep;
-            if (!laneOnly && x*x+y*y<=oneSecond*oneSecond) return true;
+            // Turning away does not end the current pulse. Only allow a
+            // stationary off-lane heal once outside the damage radius.
+            float const immediate=laneOnly ? reach : oneSecond;
+            if (x*x+y*y<=immediate*immediate) return true;
             Unit* victim=boss->GetVictim();
             if (!victim || x*x+y*y>(22.5f+reach)*(22.5f+reach)) return false;
             float const dx=victim->GetPositionX()-boss->GetPositionX();

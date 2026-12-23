@@ -757,6 +757,10 @@ namespace
             }
             if (spell->EffectTriggerSpell[e])
             {
+                // Spell::EffectTriggerSpell skips Shadowfiend's placeholder.
+                // OnSummon starts the pet attack, with no second caster hit.
+                if (spell->Id == 34433 && spell->Effect[e] == SPELL_EFFECT_TRIGGER_SPELL
+                    && spell->EffectTriggerSpell[e] == 41967) continue;
                 if (!periodicTrigger && spell->Effect[e] != SPELL_EFFECT_TRIGGER_SPELL) return invalid;
                 threat += CompleteSpellThreat(bot, target, sServerFacade.LookupSpellInfo(spell->EffectTriggerSpell[e]),
                     path, seedExplosions, firstTickOnly) * repeats;

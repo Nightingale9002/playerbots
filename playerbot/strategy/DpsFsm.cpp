@@ -13235,6 +13235,11 @@ namespace ai
         }
         if (!target) return false;
 
+        // A recalled fiend cannot return mana. Use the same uninterrupted
+        // demon window as long DoTs while form changes are still possible.
+        if (leotheras::IsBoss(target) && target->GetHealthPercent() > 15.f
+            && leotheras::ReserveDirectDamage(target, 15000u)) return false;
+
         // The summon script orders the fiend to attack the spell's unit target.
         ai::dpsfsm::FaceForCombat(s.bot, target);
         if (FsmCast(s.bot, __func__, target, id, uint32(TRIGGERED_NONE)) != SPELL_CAST_OK)
