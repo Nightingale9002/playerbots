@@ -1881,7 +1881,8 @@ namespace ai
                                 float const x = boss->GetPositionX() + radius * std::cos(angle);
                                 float const y = boss->GetPositionY() + radius * std::sin(angle);
                                 partypos::Slot slot;
-                                if (y > 732 || !ZulAmanGround(member, boss, x, y, boss->GetPositionZ(), slot)) continue;
+                                if (y > 732 || zuljin::AtFireGateCenter(x, y)
+                                    || !ZulAmanGround(member, boss, x, y, boss->GetPositionZ(), slot)) continue;
                                 float separation = 100;
                                 for (auto const& other : plan.slots)
                                     separation = std::min(separation, std::hypot(slot.x - other.second.x, slot.y - other.second.y));
@@ -1921,6 +1922,7 @@ namespace ai
                 float const range = std::hypot(out.x - boss->GetPositionX(), out.y - boss->GetPositionY());
                 float const drift = zuljin::WallRole(bot) ? 3.0f : 0.8f;
                 if (partypos::ReachedPoint2d(bot, out.x, out.y, drift)
+                    && !zuljin::AtFireGateCenter(bot->GetPositionX(), bot->GetPositionY())
                     && bot->GetDistance(boss) <= range && bot->IsWithinLOSInMap(boss, true)
                     && partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY()))
                     return ZulAmanGround(bot, boss, bot->GetPositionX(), bot->GetPositionY(),

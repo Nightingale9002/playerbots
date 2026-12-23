@@ -49,9 +49,15 @@ namespace ai::zuljin {
     struct WallSeat { float x, y; };
     inline constexpr WallSeat EagleEntry{136.0f, 695.0f};
     inline constexpr WallSeat WallSeats[] = {
-        {140.0f, 705.0f}, {100.0f, 705.0f}, {120.0f, 727.0f},
-        {140.0f, 715.0f}, {100.0f, 715.0f}, {110.0f, 727.0f}, {130.0f, 727.0f}
+        {140.0f, 705.0f}, {100.0f, 705.0f}, {130.0f, 727.0f},
+        {140.0f, 715.0f}, {100.0f, 715.0f}, {110.0f, 727.0f}
     };
+    // Keep the middle of the fire gate clear of stationary players.
+    // Both side seats are 10 yards away and allow 3 yards of drift.
+    inline bool AtFireGateCenter(float x, float y)
+    {
+        return std::hypot(x - 120.0f, y - 727.0f) < 7.0f;
+    }
     float VortexRadius();
     bool VortexPathNear(Unit* vortex, float x, float y, float radius, uint32 horizonMs);
     bool EagleReturnSafe(Player* bot, Movement::PointsArray const& path);
