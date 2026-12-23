@@ -4,6 +4,8 @@
 #include "Movement/MoveSplineInitArgs.h"
 #include <algorithm>
 #include <cmath>
+#include <functional>
+#include <list>
 #include <map>
 #include <vector>
 
@@ -107,6 +109,8 @@ namespace ai { namespace pullback
     // Offense and ordinary approach pause; higher-priority movement remains available.
     void HoldDpsPosition(PlayerbotAI* ai);
     bool HoldDps(Player* bot, Unit* caster = nullptr);
+    // Local to one synchronous candidate enumeration. Never retain across updates.
+    std::function<bool(float,float)> IdlePositionCheck(Player* bot, std::list<Unit*> const& nearby);
     bool PositionSafe(Player* bot, float x, float y, float z, FailureDetails* failure = nullptr);
     bool CombatPositionDiagnosticDue(Player* bot, bool consume = false);
     // In live combat, validate requested/actual endpoints against nearby idle hostiles.

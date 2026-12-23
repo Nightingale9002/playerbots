@@ -259,6 +259,16 @@ namespace ai::hydross
             return target->GetEntry() == PureSpawn || target->GetEntry() == TaintedSpawn;
         }
 
+        // Both forms of the OOC patrol can still be present at the pull.
+        // Do not chase an idle patrol outside the collector's pickup range.
+        bool CollectorAdd(Unit* target, Player* collector)
+        {
+            if (Spawn(target)) return true;
+            if (target->GetEntry()!=21253 && target->GetEntry()!=21260) return false;
+            return collector->CanAttack(target) && (target->IsInCombat()
+                || collector->IsWithinDistInMap(target,SpawnSearchRadius));
+        }
+
         enum class WaveState { Empty, Unsecured, Secured };
 
         WaveState CurrentWave(Player* collector, bool nature)
@@ -282,7 +292,7 @@ namespace ai::hydross
             WaveState state = WaveState::Empty;
             for (Unit* unit : partypos::ScanHostiles(collector, ArenaRadius))
             {
-                if (!Spawn(unit) || !unit->IsAlive()
+                if (!unit->IsAlive() || !CollectorAdd(unit,collector)
                     || !partypos::ReachedPoint2d(unit, FieldX, FieldY, ArenaRadius)) continue;
                 Unit* victim = unit->GetVictim();
                 Player* holder = victim && victim->IsPlayer() ? static_cast<Player*>(victim) : nullptr;
@@ -336,7 +346,7 @@ namespace ai::hydross
             Unit* nearest = nullptr;
             for (Unit* target : partypos::ScanHostiles(bot, SpawnSearchRadius))
             {
-                if (!target->IsAlive() || !bot->CanAttack(target) || !Spawn(target)) continue;
+                if (!target->IsAlive() || !CollectorAdd(target,bot) || !bot->CanAttack(target)) continue;
                 if (target->GetVictim() == bot
                     || (partner && partner->IsAlive()
                         && (target->GetVictim() == partner || partner->GetVictim() == target))
@@ -426,34 +436,6 @@ namespace ai::hydross
         if (member == tanks.ice) return ResistanceGear::Frost;
         if (member == tanks.nature) return ResistanceGear::Nature;
         return ResistanceGear::None;
-    }
-
-    static bool PreparingFormation(Player* member, Creature* boss)
-    {
-        if (!boss || Engaged(boss) || member->IsInCombat() || !partypos::IsBotSlotMember(member)
-            || !member->GetPlayerbotAI()->IsRaidReadyHolding()) return false;
-        auto const tanks = LockedTanks(member);
-        return tanks.ice && tanks.nature && tanks.adds
-            && encountertactics::For(MapId, BossEntry).separation > 0.0f;
-    }
-
-    static bool UsesSpreadPost(Player* member, Creature* boss)
-    {
-        auto const role = partypos::RoleOf(member, boss);
-        return role == partypos::ROLE_MID || role == partypos::ROLE_RANGED || role == partypos::ROLE_HEALER;
-    }
-
-    bool HasPrepullPost(Player* member)
-    {
-        Creature* boss = EncounterBoss(member);
-        return PreparingFormation(member, boss) && UsesSpreadPost(member, boss);
-    }
-
-    bool AtPrepullPost(Player* member)
-    {
-        partypos::Slot slot;
-        return partypos::TacticalSpreadAssigned(member) && partypos::SlotFor(member, slot)
-            && partypos::ReachedPoint2d(member, slot.x, slot.y, 0.5f);
     }
 
     bool ReadyForPull(Player* tank, Unit* target)
@@ -616,7 +598,7 @@ namespace ai::hydross
                 || !collector->IsWithinDistInMap(member, 40.0f)) continue;
             unsigned count = 0;
             for (Unit* attacker : member->getAttackers())
-                if (Spawn(attacker) && attacker->IsAlive() && attacker->GetVictim() == member) ++count;
+                if (attacker->IsAlive() && attacker->GetVictim() == member && CollectorAdd(attacker,collector)) ++count;
             if (count && (!best || count > pressure
                 || (count == pressure && member->GetHealthPercent() < best->GetHealthPercent())))
             {
@@ -645,10 +627,18 @@ namespace ai::hydross
             && CurrentWave(bot, NatureForm(boss)) != WaveState::Unsecured;
     }
 
-    bool AllowsCollectorSplash(Player* bot, Unit* target, SpellEntry const* spell)
+    bool AllowsTankSplash(Player* bot, Unit* target, SpellEntry const* spell)
     {
-        return target && target->GetMapId() == MapId && (HasFormation(target) || Spawn(target))
-            && spell && sSpellMgr.GetFirstSpellInChain(spell->Id) == 26573 && CollectorWave(bot);
+        if (!bot || !target || target->GetMapId() != MapId || !spell) return false;
+        uint32 const first = sSpellMgr.GetFirstSpellInChain(spell->Id);
+        if (first == 26573)
+            return (HasFormation(target) || Spawn(target)) && CollectorWave(bot);
+
+        // Swipe may catch transition spawns without giving up the boss.
+        if (first != 779 || bot->getClass() != CLASS_DRUID || !Spawn(target)) return false;
+        Creature* boss = EncounterBoss(bot);
+        return Engaged(boss) && bot->GetVictim() == boss && BossTankHasThreat(boss, bot)
+            && bot == ActiveTank(AssignTanks(bot), boss) && !HoldingDamage(bot);
     }
 
     bool AllowsTarget(Player* bot, Unit* target)
@@ -750,17 +740,9 @@ namespace ai::hydross
         Player* bot = ai->GetBot();
         if (!InArena(bot) || bot->isRealPlayer()) return false;
         Creature* boss = EncounterBoss(bot);
-        if (!bot->IsAlive()) return false;
-        if (!Engaged(boss))
-        {
-            if (!PreparingFormation(bot, boss)) return false;
-            // The elected planner may be a tank or melee without a spread slot.
-            partypos::ComputeIfLeader(bot, boss);
-            if (!UsesSpreadPost(bot, boss) || !partypos::TacticalSpreadAssigned(bot)) return false;
-            Event event;
-            MoveToPartySlotAction move(ai);
-            return move.ExecuteForFsm(event) == PartySlotMoveResult::HoldRotation;
-        }
+        // A patrol entering combat is not a Hydross pull. Keep the ready
+        // check limited to assignments and gear until the boss itself engages.
+        if (!bot->IsAlive() || !Engaged(boss)) return false;
         bool const nature = NatureForm(boss);
         Mark const mark = CurrentMark(boss, bot->GetGroup(), nature);
         bool const preparing = PreparingTransition(mark);

@@ -1,5 +1,6 @@
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/EncounterTerrainGrid.h"
+#include "playerbot/PullbackSafety.h"
 
 #include <chrono>
 #include <memory>
@@ -292,6 +293,15 @@ namespace partypos
                 }
                 if (!it->second) return false;
             }
+            // The spatial scan and predicted patrol paths depend on the member,
+            // not on the candidate. Keep final slot validation live.
+            std::function<bool(float,float)> idleCheck;
+            auto clearOfIdle = [&](float x,float y)
+            {
+                if (verify || !collectiveHealing) return SafeFromIdleHostiles(member,x,y,hostiles);
+                if (!idleCheck) idleCheck=ai::pullback::IdlePositionCheck(member,hostiles);
+                return idleCheck(x,y);
+            };
             bool checkedNewRoute = false, stopSampling = false;
             uint32 rejected[6] = {};
             auto reject = [&](uint32 reason) -> bool { ++rejected[reason]; return false; };
@@ -315,7 +325,7 @@ namespace partypos
                     return reject(3);
                 if (!target) return reject(2);
                 if ((!collectiveHealing && !TerrainOK(map, cz, x, y, z))
-                    || !SafeFromIdleHostiles(member, x, y, hostiles) || !SafeFromHazards(member, x, y)) return reject(1);
+                    || !clearOfIdle(x,y) || !SafeFromHazards(member, x, y)) return reject(1);
                 ai::spread::Point anchor{target->GetPositionX(), target->GetPositionY(), target->GetPositionZ()};
                 if (formation)
                     anchor = center;

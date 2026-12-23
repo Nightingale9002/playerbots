@@ -24,8 +24,6 @@ namespace ai::hydross
     // No result outside this encounter. Empty roles mean the lock failed.
     std::optional<Tanks> OnReadyCheck(Player* requester);
     ResistanceGear GearFor(Player* member);
-    bool HasPrepullPost(Player* member);
-    bool AtPrepullPost(Player* member);
     bool ReadyForPull(Player* tank, Unit* target);
     bool WalkInOpening(Player* tank, Unit* target);
     bool Tick(PlayerbotAI* ai);
@@ -41,7 +39,7 @@ namespace ai::hydross
     bool HoldConsecration(Player* bot);
     Player* FrostTotemAnchor(Player* shaman);
     Player* SpawnRescueTarget(Player* collector);
-    bool AllowsCollectorSplash(Player* bot, Unit* target, SpellEntry const* spell);
+    bool AllowsTankSplash(Player* bot, Unit* target, SpellEntry const* spell);
     bool AllowsSpell(Player* bot, Unit* caster, Unit* target, SpellEntry const* spell, uint8 mask);
     bool AllowsAttack(Player* bot, Unit* target);
     bool PriorityAdd(Player* bot, Unit* target);

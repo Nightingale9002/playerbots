@@ -722,7 +722,7 @@ namespace ai::targetadmission
             && !karathress::AllowsDamage(bot,target)
             && !(caster == bot && misdirection::RedirectedShot(bot,target,spell))) return false;
         if ((damage || taunt) && !hydross::AllowsTarget(bot, target)
-            && (direct || taunt || caster != bot || !hydross::AllowsCollectorSplash(bot, target, spell)))
+            && (direct || taunt || caster != bot || !hydross::AllowsTankSplash(bot, target, spell)))
             return false;
         return true;
     }

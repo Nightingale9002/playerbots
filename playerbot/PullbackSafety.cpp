@@ -479,7 +479,7 @@ namespace ai { namespace pullback
         if (consume) logged = now ? now : 1;
         return true;
     }
-    bool PositionSafe(Player* bot, float x, float y, float z, FailureDetails* failure)
+    static bool EncounterBoundsAllow(Player* bot, float x, float y, float z, FailureDetails* failure)
     {
         auto fail = [&](char const* reason)
         {
@@ -492,7 +492,30 @@ namespace ai { namespace pullback
         if (bounds && !bossarena::Inside(*bounds, x, y))
             return fail("arena-endpoint");
 
-        return Clear({x, y, z}, LiveObstacles(bot), failure);
+        return true;
+    }
+
+    bool PositionSafe(Player* bot, float x, float y, float z, FailureDetails* failure)
+    {
+        return EncounterBoundsAllow(bot,x,y,z,failure) && Clear({x,y,z},LiveObstacles(bot),failure);
+    }
+
+    std::function<bool(float,float)> IdlePositionCheck(Player* bot, std::list<Unit*> const& nearby)
+    {
+        std::vector<hazard::Hazard> idle;
+        for (Unit* unit : nearby)
+        {
+            hazard::Hazard h;
+            if (hazard::IdleMobHazard(bot,unit,h)) idle.push_back(std::move(h));
+        }
+        return [bot, obstacles=LiveObstacles(bot), idle=std::move(idle)](float x,float y)
+        {
+            float const z=bot->GetPositionZ();
+            if (!EncounterBoundsAllow(bot,x,y,z,nullptr) || !Clear({x,y,z},obstacles)) return false;
+            for (auto const& h : idle)
+                if (hazard::HazardBlocks(bot,h,x,y,z)) return false;
+            return true;
+        };
     }
     bool MoveAllowed(Player* bot, float x, float y, float z, std::vector<Point>* checkedPath, bool ignoreIdleAdds,
         Unit* permittedIdleTarget, FailureDetails* failure, bool* complete)

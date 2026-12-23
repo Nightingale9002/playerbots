@@ -23,6 +23,8 @@ namespace ai::karathress
     bool AllowsHealing(State const& state, Player* bot, Unit* target);
     void ObserveLaunch(Player* bot, WorldPacket const& packet);
     healing::RaidHealthPolicy RaidHealth(Player* bot);
+    bool HasPrepullPost(Player* bot);
+    bool ReadyForCheck(Player* bot, bool move);
     bool OwnsPost(Player* bot);
     bool Collecting(Player* bot);
     bool OwnsRedirect(Player* bot);

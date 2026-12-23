@@ -922,7 +922,7 @@ namespace ai::encountergroup
     {
         if (!Eligible(member) || member->IsInCombat() || !member->GetGroup()
             || !member->GetGroup()->IsRaidGroup()) return false;
-        if (hydross::HasPrepullPost(member) || leotheras::HasPrepullPost(member)) return true;
+        if (karathress::HasPrepullPost(member) || leotheras::HasPrepullPost(member)) return true;
         if (member->GetMapId()!=lurker::MapId || Human(member)) return false;
         std::lock_guard<std::mutex> lock(mutex);
         auto raid=readyStates.find(Scope(member));
@@ -934,7 +934,7 @@ namespace ai::encountergroup
     {
         if(!Eligible(member) || member->GetMapId()!=lurker::MapId || !Eligible(requester)
             || member->GetGroup()!=requester->GetGroup() || !member->IsInMap(requester))return false;
-        if(hydross::HasPrepullPost(member))return hydross::AtPrepullPost(member);
+        if(karathress::HasPrepullPost(member))return karathress::ReadyForCheck(member,false);
         if(leotheras::HasPrepullPost(member))return leotheras::ReadyForCheck(member);
         if(!lurker::AtPool(requester))return false;
         std::lock_guard<std::mutex> lock(mutex);
@@ -949,7 +949,7 @@ namespace ai::encountergroup
         if(!Eligible(member) || (Human(member) && PreparingPool(member)))return true;
         if(member->GetMapId()==magtheridon::MapId)return magtheridon::ReadyForCheck(member);
         // The ready retry already owns a 500 ms cadence on the map thread.
-        if(!leotheras::ReadyForCheck(member,true))return false;
+        if(!karathress::ReadyForCheck(member,true) || !leotheras::ReadyForCheck(member,true))return false;
         if(!playerbot::ResistanceGearReady(member))
         {
             if(!playerbot::IsFixedGearUpdateTemporarilyBlocked(member))
@@ -959,7 +959,6 @@ namespace ai::encountergroup
             }
             if(!playerbot::ResistanceGearReady(member))return false;
         }
-        if (hydross::HasPrepullPost(member)) return hydross::AtPrepullPost(member);
         if(member->GetMapId()==lurker::MapId)
         {
             std::lock_guard<std::mutex> lock(mutex);
