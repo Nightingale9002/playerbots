@@ -4717,21 +4717,33 @@ namespace
             if (!m->closeDiagAt || WorldTimer::getMSTimeDiff(m->closeDiagAt, nowMs) >= 5000)
             {
                 m->closeDiagAt = nowMs;
-                sLog.outError("[DPSFSM-MELEE-CLOSE] %s reason=%s target=%s dist=%.1f",
+                sLog.outError("[DPSFSM-MELEE-CLOSE] %s reason=%s target=%s dist=%.1f motion=%u immobilized=%u propelled=%u locked=%u",
                     s.bot->GetName(), why,
                     (s.target && s.target->GetName()[0]) ? s.target->GetName() : "-",
-                    s.target ? s.bot->GetDistance(s.target) : -1.0f);
+                    s.target ? s.bot->GetDistance(s.target) : -1.0f,
+                    uint32(s.bot->GetMotionMaster()->GetCurrentMovementGeneratorType()),
+                    uint32(s.bot->hasUnitState(UNIT_STAT_CAN_NOT_MOVE)), uint32(s.bot->hasUnitState(UNIT_STAT_PROPELLED)),
+                    uint32(s.bot->GetMotionMaster()->IsBotMovementLocked()));
             }
             return false;
         };
-        if (!s.bot->GetMotionMaster()->CanChangeMovement()) return fail("can-not-change-movement");
+        if (!s.target || !s.bot->IsInWorld()) return false;
+        // Being in melee range needs no movement permission. A forced pause
+        // also breaks the continuous chase interval used by the stall detector.
+        if (s.bot->CanReachWithMeleeAttack(s.target))
+        {
+            m->closeStallDistance = 0.f;
+            return false;
+        }
+        if (!s.bot->GetMotionMaster()->CanChangeMovement())
+        {
+            m->closeStallDistance = 0.f;
+            return fail("can-not-change-movement");
+        }
         if (encountercombat::UsesStationaryAttack(s.target)) return fail("curator-flare");
         if (partypos::TankWallAssigned(s.bot) || aurahazard::Active(s.bot) || partypos::CastCoverActive(s.bot)
             || (partypos::TrackedConeEnemy(s.bot)
                 && (!PlayerbotAI::IsTank(s.bot) || partypos::TrackedConeActive(s.bot)))) return fail("position-owned-by-policy");
-        if (!s.target || !s.bot->IsInWorld())
-            return false;
-
         time_t const now = time(nullptr);
         if (m->lastCloseTry && now - m->lastCloseTry <= 0)   // 1 秒一次，别每 tick 都改路径
             return false;
@@ -4741,8 +4753,6 @@ namespace
         //   （`UnitAI::MoveChase(victim, dist, M_PI_F)`）—— 核心 TargetedMovementGenerator
         //   会自己绕到目标背后；不再自己算点、也不再因为"正面半平面不安全"而原地不动。
         //   实测反例：盗贼 49 次 `reason=melee-front-unsafe`，人停在 17~56 码不打。
-        if (s.bot->CanReachWithMeleeAttack(s.target))
-            return false;                       // 核心已判定够得着，交给站桩找背/输出
         auto& motion = *s.bot->GetMotionMaster();
         bool const chasing = motion.GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE;
         bool chaseCurrent = chasing && motion.GetCurrent() && motion.GetCurrent()->GetCurrentTarget() == s.target;
@@ -4767,7 +4777,7 @@ namespace
         uint32 const rawNow = WorldTimer::getMSTime();
         uint32 const nowMs = rawNow ? rawNow : 1;
         float const distance = s.bot->GetDistance(s.target);
-        if (m->closeStallDistance <= 0.f || distance + 0.2f < m->closeStallDistance)
+        if (!chaseCurrent || m->closeStallDistance <= 0.f || distance + 0.2f < m->closeStallDistance)
         {
             m->closeStallDistance = distance;
             m->closeStallAt = nowMs;
