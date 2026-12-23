@@ -3201,9 +3201,12 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
                 if (!combatDecision && ai->GetState() != BotState::BOT_STATE_COMBAT)
                 {
                     NoteEngineRun(bot->GetGUIDLow());
+                    updateperf::Scope::Mark(updateperf::Stage::Engine);
                     ai->DoNextAction(minimal);
                 }
+                updateperf::Scope::Mark(updateperf::Stage::Finish);
                 ai->FinishDecision(combatDecision);
+                updateperf::Scope::Mark(updateperf::Stage::Tail);
                 ai->LogKillEvents();
             }
         }

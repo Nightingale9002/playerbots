@@ -1,5 +1,6 @@
 
 #include "playerbot/playerbot.h"
+#include "playerbot/AiUpdatePerformance.h"
 #include "playerbot/NalorakkTactics.h"
 #include "playerbot/EncounterAddRange.h"
 #include "playerbot/BehaviorAudit.h"
@@ -3169,6 +3170,7 @@ bool JumpAction::isUseful()
 
 bool JumpAction::Execute(ai::Event &event)
 {
+    ai::updateperf::Scope::Segment jumpTimer(ai::updateperf::Stage::Jump);
     // don't jump while casting without real player command
     if (!event.getOwner() && bot->IsNonMeleeSpellCasted(false, false, true))
         return false;
@@ -3341,8 +3343,10 @@ bool JumpAction::Execute(ai::Event &event)
             distanceFrom = 50.0f;
         }
 
-        // try nearby random points
-        if (!jumpPoint && ai->AllowActivity())
+        // Automatic shortcuts can use the current position or the walk route.
+        // Reserve the expensive off-route random search for explicit requests.
+        bool const automaticShortcut = !event.getOwner() && !toPosition && (options == "follow" || options == "chase");
+        if (!jumpPoint && !automaticShortcut && ai->AllowActivity())
             jumpPoint = GetPossibleJumpStartForInRange(src, dest, possibleLanding, bot, requiredSpeed, distanceTo, distanceFrom);
         // try with pathfinder
         if (!jumpPoint)

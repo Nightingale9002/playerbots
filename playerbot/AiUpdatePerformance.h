@@ -12,7 +12,7 @@
 
 namespace ai::updateperf
 {
-    enum class Stage { Prefix, Encounter, Mechanics, Survival, Decision, Fsm, Tail, Count };
+    enum class Stage { Prefix, Encounter, Mechanics, Survival, Decision, Fsm, Tail, Engine, Finish, Jump, Count };
 
     // Covers every UpdateAI return, including gates before DPSFSM's decision
     // counter starts. Only slow updates emit a single line, after measurement.
@@ -63,15 +63,26 @@ namespace ai::updateperf
             tid = static_cast<unsigned>(::syscall(SYS_gettid));
 #endif
             sLog.outError("[BOT-AI-SLOW] guid=%u map=%u inst=%u update=%llu steady_us=%llu total_us=%llu cpu_us=%llu tid=%u "
-                "prefix_us=%llu encounter_us=%llu mechanics_us=%llu survival_us=%llu decision_us=%llu fsm_us=%llu tail_us=%llu position_route_attempts=%u",
+                "prefix_us=%llu encounter_us=%llu mechanics_us=%llu survival_us=%llu decision_us=%llu fsm_us=%llu tail_us=%llu position_route_attempts=%u engine_us=%llu finish_us=%llu jump_us=%llu",
                 guid, map, instance, (unsigned long long)id,
                 (unsigned long long)std::chrono::duration_cast<std::chrono::microseconds>(start.time_since_epoch()).count(),
                 (unsigned long long)total, (unsigned long long)(cpuStart && cpuEnd >= cpuStart ? cpuEnd-cpuStart : 0), tid,
                 (unsigned long long)times[0], (unsigned long long)times[1], (unsigned long long)times[2],
                 (unsigned long long)times[3], (unsigned long long)times[4], (unsigned long long)times[5],
-                (unsigned long long)times[6], positionRoutes);
+                (unsigned long long)times[6], positionRoutes, (unsigned long long)times[7],
+                (unsigned long long)times[8], (unsigned long long)times[9]);
         }
         static void Mark(Stage next) { if (current) current->Enter(next, Clock::now()); }
+        // Charge nested work only to its own stage and restore the caller on every return.
+        class Segment
+        {
+            Stage prior;
+        public:
+            explicit Segment(Stage next) : prior(current ? current->stage : Stage::Prefix) { Mark(next); }
+            ~Segment() { Mark(prior); }
+            Segment(Segment const&) = delete;
+            Segment& operator=(Segment const&) = delete;
+        };
         static void PositionRoute() { if (current) ++current->positionRoutes; }
     };
 }

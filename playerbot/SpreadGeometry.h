@@ -37,7 +37,8 @@ namespace ai { namespace spread {
             && r.arrivalTolerance >= 0 && r.separation >= 0 && r.bounceDistance >= 0
             && r.pairDistanceMax >= 0
             && (r.distanceMode || r.angularMode)
-            && (!r.distanceMode || r.separation > r.bounceDistance + 1.0f)
+            // The loader adds exactly one yard to the configured chain distance.
+            && (!r.distanceMode || r.separation >= r.bounceDistance + 1.0f)
             && (!r.angularMode || (r.coneAngle > 0 && r.coneAngle <= 2*Pi
                 && r.coneRange > 0 && r.maxAffected > 0));
     }

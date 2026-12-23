@@ -703,7 +703,7 @@ namespace ai::spread
     {
         static std::mutex mutex;
         static uint32 checked=0;
-        static bool loaded=false;
+        static bool loaded=false, refreshing=false;
         // Akil'zon uses Maiden's fixed inner/outer seats on the native platform.
         static Profile const akilzon = []
         {
@@ -719,10 +719,14 @@ namespace ai::spread
             return p;
         }();
         static std::map<std::pair<uint32,uint32>,Profile> snapshot{{{568, 23574}, akilzon}};
-        std::lock_guard<std::mutex> lock(mutex);
+        std::unique_lock<std::mutex> lock(mutex);
         uint32 const now=WorldTimer::getMSTime();
-        if (loaded && WorldTimer::getMSTimeDiff(checked,now)<5000) return snapshot;
-        checked=now;loaded=true;
+        if (loaded && (refreshing || WorldTimer::getMSTimeDiff(checked,now)<5000)) return snapshot;
+        checked=now;
+        // Serialize initial load. On refresh, other map workers can read the
+        // last published profiles while the sole writer reads the database.
+        refreshing=true;
+        if (loaded) lock.unlock();
         // The sentinel preserves the distinction between an empty configuration
         // and a failed query; no live rules is a valid explicit unbinding.
         auto rows=CharacterDatabase.Query(
@@ -731,7 +735,13 @@ namespace ai::spread
             "move_role_mask,count_role_mask,pair_los,arrival_tolerance,replan_distance,sample_step,search_budget,center_set,center_x,center_y,center_z,tank_bearing_deg,boss_tolerance,dps_boss_range_max,healer_member_range_max "
             "FROM ai_playerbot_spread_rule WHERE enabled=1 "
             "UNION ALL SELECT 0,0,'ring',1,0,0,40,20,10,8,0,0,1,0,28,28,0,0.5,3,2,200000,1,0,0,0,0,2,0,0");
-        if (!rows) return snapshot;
+        if (!rows)
+        {
+            if (!lock.owns_lock()) lock.lock();
+            refreshing=false;
+            loaded=true;
+            return snapshot;
+        }
         // Boss fight points come from ai_playerbot_boss_point and are written by
         // the `pullhere` command. A boss without a row is simply not a positioned
         // encounter: it keeps normal fighting and hexagonal in-place spread.
@@ -864,6 +874,10 @@ namespace ai::spread
 
         next[{ai::kargath::MapId, ai::kargath::BossId}] = ai::kargath::Formation();
         next[{568, 23574}] = akilzon;
-        snapshot.swap(next);return snapshot;
+        if (!lock.owns_lock()) lock.lock();
+        snapshot.swap(next);
+        loaded=true;
+        refreshing=false;
+        return snapshot;
     }
 }
