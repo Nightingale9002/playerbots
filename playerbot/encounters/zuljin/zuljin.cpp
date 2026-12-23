@@ -109,23 +109,38 @@ Unit* ChasingVortex(Player* bot) {
         return nullptr;
     }
 
-// Clockwise as seen from the fire gate. The wooden ramp climbs six yards.
-// Everyone joins the same loop at the nearest leg, even after displacement.
-static constexpr EaglePoint circuit[] = {
-    {120,700,45}, {127,698,45}, {130,692,46}, {130,685,48},
-    {129,678,50}, {126,673,51}, {120,671,51}, {114,673,51},
-    {111,678,50}, {110,685,48}, {110,692,46}, {113,698,45}
+// Clockwise from the fire gate. The bridge route leaves room for a second
+// circuit around the platform when a vortex cuts across the left entrance.
+static constexpr EaglePoint bridge[] = {
+    {120,692,46}, {128.4f,689.79f,46}, {132,683.17f,48}, {132,675.45f,50},
+    {130.8f,667.72f,52}, {127.2f,662.21f,52}, {120,660,52}, {112.8f,662.21f,52},
+    {109.2f,667.72f,52}, {108,675.45f,50}, {108,683.17f,48}, {111.6f,689.79f,46}
+};
+static constexpr EaglePoint platform[] = {
+    {120,723.5f,45}, {127.6f,721.83f,45}, {133.16f,717.25f,45}, {135.2f,711,45},
+    {133.16f,704.75f,45}, {127.6f,700.17f,45}, {120,698.5f,45}, {112.4f,700.17f,45},
+    {106.84f,704.75f,45}, {104.8f,711,45}, {106.84f,717.25f,45}, {112.4f,721.83f,45}
 };
 
 bool KitePoint(Player* bot, Unit* vortex, EaglePoint& out) {
-        struct Leg { ObjectGuid chase; size_t next = 0; bool entering = false; };
+        struct Leg { ObjectGuid chase; size_t next = 0; bool entering = false, lower = false; uint32 last = 0; };
+        uint32 const now = WorldTimer::tickTime();
         auto state = encounterstate::SharedStore<Leg>().Get(
-            {reinterpret_cast<std::uintptr_t>(bot->GetMap()), bot->GetInstanceId(), bot->GetGUIDLow()},
-            WorldTimer::tickTime());
+            {reinterpret_cast<std::uintptr_t>(bot->GetMap()), bot->GetInstanceId(), bot->GetGUIDLow()}, now);
+        bool const newChase = state->chase != vortex->GetObjectGuid() || uint32(now - state->last) > 2000;
+        state->last = now;
+        if (newChase)
+        {
+            // Sample the actual wind once, without relying on its previous victim.
+            auto const& left = WallSeats[0];
+            state->lower = partypos::ReachedPoint2d(bot, EagleEntry.x, EagleEntry.y, 6.0f)
+                && std::hypot(vortex->GetPositionX() - left.x, vortex->GetPositionY() - left.y) <= 6.0f;
+        }
+        auto const& circuit = state->lower ? platform : bridge;
         auto distance = [bot](EaglePoint const& p)
         { return std::hypot(p.x - bot->GetPositionX(), p.y - bot->GetPositionY()); };
-        constexpr size_t count = sizeof(circuit) / sizeof(circuit[0]);
-        bool const reset = state->chase != vortex->GetObjectGuid() || distance(circuit[state->next]) > (state->entering ? 25.0f : 12.0f);
+        constexpr size_t count = sizeof(bridge) / sizeof(bridge[0]);
+        bool const reset = newChase || distance(circuit[state->next]) > (state->entering ? 25.0f : 12.0f);
         if (reset)
         {
             state->chase = vortex->GetObjectGuid();
