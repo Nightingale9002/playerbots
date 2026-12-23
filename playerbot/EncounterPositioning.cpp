@@ -1772,7 +1772,7 @@ namespace ai
                 std::lock_guard<std::mutex> lock(mutex);
                 auto const key = std::make_pair(bot->GetInstanceId(), bot->GetGroup()->GetId());
                 SpellAuraHolder* form = boss->GetSpellAuraHolder(zuljin::EagleForm);
-                constexpr float joinX = 136.0f, joinY = 695.0f;
+                constexpr float joinX = zuljin::EagleEntry.x, joinY = zuljin::EagleEntry.y;
                 if (!form)
                 {
                     plans.erase(key);

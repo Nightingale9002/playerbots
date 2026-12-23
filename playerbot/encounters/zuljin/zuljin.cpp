@@ -118,16 +118,18 @@ static constexpr EaglePoint circuit[] = {
 };
 
 bool KitePoint(Player* bot, Unit* vortex, EaglePoint& out) {
-        struct Leg { ObjectGuid chase; size_t next = 0; };
+        struct Leg { ObjectGuid chase; size_t next = 0; bool entering = false; };
         auto state = encounterstate::SharedStore<Leg>().Get(
             {reinterpret_cast<std::uintptr_t>(bot->GetMap()), bot->GetInstanceId(), bot->GetGUIDLow()},
             WorldTimer::tickTime());
         auto distance = [bot](EaglePoint const& p)
         { return std::hypot(p.x - bot->GetPositionX(), p.y - bot->GetPositionY()); };
         constexpr size_t count = sizeof(circuit) / sizeof(circuit[0]);
-        if (state->chase != vortex->GetObjectGuid() || distance(circuit[state->next]) > 12.0f)
+        bool const reset = state->chase != vortex->GetObjectGuid() || distance(circuit[state->next]) > (state->entering ? 25.0f : 12.0f);
+        if (reset)
         {
             state->chase = vortex->GetObjectGuid();
+            state->entering = partypos::ReachedPoint2d(bot, EagleEntry.x, EagleEntry.y, 6.0f);
             state->next = std::min_element(std::begin(circuit), std::end(circuit),
                 [&](auto const& a, auto const& b) { return distance(a) < distance(b); }) - std::begin(circuit);
         }
@@ -141,8 +143,7 @@ bool KitePoint(Player* bot, Unit* vortex, EaglePoint& out) {
                  + (runner->GetPositionY() - next.y) * (after.y - next.y) > 0.0f;
         };
         bool advance = passed(bot);
-        // Turn together with nearby runners. Never stop to wait for another
-        // fixate or cut across the circuit to catch a distant player.
+        // Turn together with nearby runners. Do not wait for another fixate.
         if (!advance)
             for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             {
@@ -154,13 +155,16 @@ bool KitePoint(Player* bot, Unit* vortex, EaglePoint& out) {
                 break;
             }
         if (advance) state->next = (state->next + 1) % count;
-        // Skip one obstructed waypoint only. The common movement layer still
-        // checks the complete path and owns emergency escape.
-        for (size_t i = 0; i < 2; ++i)
+        if (advance && !reset) state->entering = false;
+        // While joining, allow a later clockwise entry when both usual points are blocked.
+        // Check the approach as well. The common movement layer still validates the path.
+        for (size_t i = 0; i < (state->entering ? 4u : 2u); ++i)
         {
             size_t const index = (state->next + i) % count;
             auto const& p = circuit[index];
             if (!partypos::SafeFromHazards(bot, p.x, p.y)) continue;
+            if (i >= 2 && (distance(p) > 24.0f || !partypos::SafeFromHazards(bot,
+                (bot->GetPositionX() + p.x) * 0.5f, (bot->GetPositionY() + p.y) * 0.5f))) continue;
             state->next = index;
             out = p;
             return true;

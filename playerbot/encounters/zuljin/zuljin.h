@@ -47,6 +47,7 @@ namespace ai::zuljin {
     bool TakeOwnVortex(Player* bot, Unit* source);
     // Both wings and the fire gate. Keep the bridge approach clear.
     struct WallSeat { float x, y; };
+    inline constexpr WallSeat EagleEntry{136.0f, 695.0f};
     inline constexpr WallSeat WallSeats[] = {
         {140.0f, 705.0f}, {100.0f, 705.0f}, {120.0f, 727.0f},
         {140.0f, 715.0f}, {100.0f, 715.0f}, {110.0f, 727.0f}, {130.0f, 727.0f}
