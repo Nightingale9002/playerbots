@@ -6,6 +6,8 @@ class Creature;
 class Player;
 class PlayerbotAI;
 class Unit;
+class WorldPacket;
+namespace ai::healing { struct RaidHealthPolicy; }
 namespace ai::encountergroup { struct ReadyMember; }
 namespace ai::karathress
 {
@@ -19,7 +21,8 @@ namespace ai::karathress
     char const* GuardDuty(State const& s, unsigned guid);
     bool HealDuty(Player* bot, Player*& tank, bool& pressure, bool& dedicated);
     bool AllowsHealing(State const& state, Player* bot, Unit* target);
-    bool BoltPhase(Player* bot);
+    void ObserveLaunch(Player* bot, WorldPacket const& packet);
+    healing::RaidHealthPolicy RaidHealth(Player* bot);
     bool OwnsPost(Player* bot);
     bool Collecting(Player* bot);
     bool OwnsRedirect(Player* bot);

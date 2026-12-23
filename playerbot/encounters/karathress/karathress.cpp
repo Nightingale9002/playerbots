@@ -8,6 +8,8 @@
 #include "Combat/ThreatManager.h"
 #include "Entities/Pet.h"
 #include "Spells/Spell.h"
+#include "Server/WorldPacket.h"
+#include "playerbot/HealingStrategy.h"
 #include <algorithm>
 #include "playerbot/HunterMisdirection.h"
 #include <map>
@@ -50,6 +52,8 @@ namespace ai::karathress
         unsigned kicker = 0;
         ObjectGuid fire, pet, cyclone;
         uint32 checked = 0;
+        ObjectGuid boltTarget;
+        uint32 boltLaunch = 0;
 
         Creature* Live(Player* bot, ObjectGuid guid) const
         {
@@ -223,13 +227,42 @@ namespace ai::karathress
             || target->GetGUIDLow() == s.kicker));
     }
 
-    bool BoltPhase(Player* bot)
+    void ObserveLaunch(Player* bot, WorldPacket const& packet)
     {
-        // Cataclysmic Bolt continues after all three guards die.
-        if (!bot || bot->GetMapId() != Map) return false;
+        // SMSG_SPELL_GO starts with two packed GUIDs. A direct creature
+        // cast has a nonzero high byte, unlike a player cast.
+        if (!bot || bot->GetMapId() != Map || !bot->IsInCombat()
+            || packet.empty() || !(packet.read<uint8>(0) & 0x80)) return;
+        WorldPacket data(packet);
+        data.rpos(0);
+        ObjectGuid origin, source, target;
+        uint32 spell, launch;
+        data >> origin.ReadAsPacked() >> source.ReadAsPacked() >> spell;
+        if (spell != 38441 || origin != source) return;
+        data.read_skip<uint16>(); // cast flags
+        data >> launch;
+        // A resisted bolt still names its target in the miss list.
+        uint8 count = data.read<uint8>();
+        if (!count) count = data.read<uint8>();
+        if (count != 1) return;
+        data >> target;
+        if (!target.IsPlayer()) return;
+        auto s = encountergroup::CouncilState(bot);
+        if (!s) return;
+        auto it = s->actors.find(Boss);
+        if (it == s->actors.end() || it->second != source) return;
+        s->boltLaunch = launch;
+        s->boltTarget = target;
+    }
+
+    healing::RaidHealthPolicy RaidHealth(Player* bot)
+    {
         auto s = encountergroup::CouncilState(bot);
         Creature* boss = s ? s->Actor(bot,Boss) : nullptr;
-        return boss && boss->IsInCombat() && !boss->GetCombatManager().IsInEvadeMode();
+        if (!boss || !boss->IsInCombat() || boss->GetCombatManager().IsInEvadeMode()) return {};
+        bool const afterBolt = !s->boltTarget.IsEmpty() && s->boltTarget != bot->GetObjectGuid()
+            && WorldTimer::getMSTimeDiff(s->boltLaunch, bot->GetMap()->GetCurrentMSTime()) < 5000;
+        return {85.f, afterBolt, 80.f};
     }
 
     bool OwnsPost(Player* bot)

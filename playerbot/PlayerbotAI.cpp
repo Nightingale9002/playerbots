@@ -3845,6 +3845,8 @@ void PlayerbotAI::HandleCommand(uint32 type, const std::string& text, Player& fr
 void PlayerbotAI::HandleBotOutgoingPacket(const WorldPacket& packet)
 {
     bottrace::Packet(bot, packet);
+    if (packet.GetOpcode() == SMSG_SPELL_GO)
+        ai::karathress::ObserveLaunch(bot, packet);
     //if (packet.empty())
     //    return;
 

@@ -9,11 +9,14 @@
 #include "encounters/nightbane/nightbane.h"
 #include "encounters/magtheridon/magtheridon.h"
 
-bool ai::healing::MaintainRaidHealth(Player* bot)
+ai::healing::RaidHealthPolicy ai::healing::RaidHealth(Player* bot)
 {
-    if (!bot || !bot->IsInCombat()) return false;
-    return karathress::BoltPhase(bot) || magtheridon::PreparingCollapse(bot)
-        || encountercombat::PrepareHealing(bot) == encountercombat::PreventiveHealing::Raid;
+    if (!bot || !bot->IsInCombat()) return {};
+    if (bot->GetMapId() == karathress::Map) return karathress::RaidHealth(bot);
+    if (magtheridon::PreparingCollapse(bot)) return {85.f, false, 0.f};
+    if (encountercombat::PrepareHealing(bot) == encountercombat::PreventiveHealing::Raid)
+        return {85.f, false, 0.f};
+    return {};
 }
 
 ai::healing::Strategy ai::healing::For(Player* bot)
