@@ -119,7 +119,7 @@ namespace ai::bossburst
         if (!chaincc::Allows(caster, spell, target)) return reject("policy-chain-control");
         if (target && bot->IsFriend(target) && !vexallus::AllowsHealing(bot, target)) return reject("policy-vexallus-healing");
         // This gate also runs before cast-time startup, unlike resolved-target admission.
-        if (!targetadmission::AllowsVexallusSpell(bot, caster, spell, target,
+        if (!targetadmission::AllowsDirectSpell(bot, caster, spell, target,
             uint8((1u << MAX_EFFECT_INDEX) - 1))) return reject("policy-vexallus-spell");
         if (target && !IsPositiveSpell(spell, bot, target))
         {

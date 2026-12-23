@@ -18,6 +18,13 @@ namespace ai::partycontrol { struct ControlTask; }
 // ordering of competing rules stay behind this interface.
 namespace ai::encountercombat
 {
+    bool RankedTankCeiling(Unit* target, Player* bot);
+    bool BypassesThreatControl(Player* bot, Unit* target);
+    bool BurnWithoutThreatCap(Player* bot, Unit* target);
+    bool WaiveOpeningLead(Player* bot, Unit* target);
+    Unit* ForcedAttackTarget(Player* bot);
+    bool AllowsFacingTarget(Player* bot, Unit* target);
+
     unsigned CountUnslowed(std::vector<Creature*> const& adds, float x, float y, float z, float radius);
     bool HasImprovedBlizzard(Player* bot);
     bool TryBlizzardSlow(PlayerbotAI* ai, std::vector<Creature*> const& adds, float x, float y, float z, bool rankOne = false);
@@ -181,7 +188,7 @@ namespace ai::encountercombat
 
     bool CollectorWave(Player* bot);
     Player* SpawnRescueTarget(Player* bot);
-    bool RescueNova(Player* bot);
+    bool RescueNova(Player* bot, Unit* target = nullptr);
     Creature* LooseTarget(Player* bot);
     bool CollectingPack(Player* bot);
     bool PreparingPack(Player* bot);

@@ -1427,3 +1427,32 @@ namespace ai::encountercombat::gauntlet
         return akilzon::StormActive(bot);
     }
 }
+
+namespace ai::encounterposition
+{
+    bool AdvanceActive(Player* bot)
+    {
+        return akilzon::GauntletPositionActive(bot);
+    }
+
+    bool IsAdvanceSlot(Player* bot, partypos::Slot const& slot)
+    {
+        partypos::Slot advance;
+        return akilzon::GauntletAdvanceSlot(bot, advance)
+            && std::abs(slot.x - advance.x) < 0.01f && std::abs(slot.y - advance.y) < 0.01f
+            && std::abs(slot.z - advance.z) < 0.01f;
+    }
+
+    SlotRoute PlanAdvance(Player* bot, partypos::Slot const& slot, bool rallying, Movement::PointsArray& path)
+    {
+        if (!rallying && !akilzon::GauntletRangedPosition(bot)) return SlotRoute::Default;
+        auto const enemies = akilzon::GauntletEnemies(bot);
+        bool const pursued = std::any_of(enemies.begin(), enemies.end(),
+            [&](Unit* enemy) { return enemy->GetVictim() == bot; });
+        if (!rallying && pursued) return SlotRoute::Default;
+        std::vector<pullback::Point> checked;
+        if (!akilzon::GauntletRouteAllowed(bot, slot, &checked)) return SlotRoute::Blocked;
+        for (auto const& point : checked) path.emplace_back(point.x, point.y, point.z);
+        return SlotRoute::Ready;
+    }
+}

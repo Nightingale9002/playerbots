@@ -18,6 +18,21 @@
 #include "playerbot/encounters/malacrass/malacrass.h"
 #include "playerbot/encounters/kaelthas/kaelthas.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
+#include "playerbot/TargetCastAdmission.h"
+#include "playerbot/EncounterGroupRuntime.h"
+#include "playerbot/encounters/maulgar/maulgar.h"
+#include "playerbot/CreatureThreatRules.h"
+#include "playerbot/EncounterTactics.h"
+#include "playerbot/encounters/kargath/kargath.h"
+#include "playerbot/encounters/janalai/janalai.h"
+#include "playerbot/encounters/nightbane/nightbane.h"
+#include "playerbot/encounters/akilzon/akilzon.h"
+#include "playerbot/NalorakkTactics.h"
+#include "playerbot/encounters/vexallus/vexallus.h"
+#include "playerbot/encounters/magtheridon/magtheridon.h"
+#include "playerbot/encounters/delrissa/delrissa.h"
+#include "Spells/SpellAuras.h"
+#include "Groups/Group.h"
 #include <algorithm>
 
 namespace ai::encountercombat
@@ -391,9 +406,9 @@ namespace ai::encountercombat
         return hydross::SpawnRescueTarget(bot);
     }
 
-    bool RescueNova(Player* bot)
+    bool RescueNova(Player* bot, Unit* target)
     {
-        return morogrim::RescueNova(bot);
+        return morogrim::RescueNova(bot, target);
     }
 
     Creature* LooseTarget(Player* bot)
@@ -506,5 +521,239 @@ namespace ai::encountercombat
                     if (member != bot && member->IsAlive() && member->IsInWorld()
                         && member->IsInMap(bot) && active(member)) return true;
         return false;
+    }
+
+    bool RankedTankCeiling(Unit* target, Player* bot)
+    {
+        if (!target || target->GetTypeId() != TYPEID_UNIT) return false;
+        if (target->GetMapId()==565 && target->GetEntry()==19044)
+            return bot && target->CanReachWithMeleeAttack(bot);
+        if (!curator::IsBoss(target))
+            return creaturecombat::GetThreatRule(target->GetMapId(), target->GetEntry()).tankRank > 1;
+
+        // Hateful Bolt targets the runner-up on Curator's threat list.
+        Group* group = bot ? bot->GetGroup() : nullptr;
+        if (!group) return false;
+        unsigned tankCount = 0;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (member && member->IsInWorld() && member->IsAlive() && !member->IsBeingTeleported()
+                && member->IsInMap(target) && PlayerbotAI::IsTank(member) && ++tankCount == 2)
+                return true;
+        }
+        return false;
+    }
+
+    bool BypassesThreatControl(Player* bot, Unit* target)
+    {
+        if (leotheras::Whirling(target) || leotheras::PersonalTarget(bot,target)) return true;
+        if (akilzon::GauntletBurstTarget(bot, target) || nightbane::IgnoresThreat(bot, target)
+            || encountertactics::IgnoresThreat(target)
+            || (target && target->GetMapId() == 532 && target->GetEntry() == 17248)) return true;
+        return false;
+    }
+
+    bool BurnWithoutThreatCap(Player* bot, Unit* target)
+    {
+        return curator::IsBoss(target) && curator::BurnPhase(bot, target);
+    }
+
+    bool WaiveOpeningLead(Player* bot, Unit* target)
+    {
+        return leotheras::IsBoss(target) && target->GetHealthPercent()<15.f
+            && leotheras::Holder(bot,target);
+    }
+
+    Unit* ForcedAttackTarget(Player* bot)
+    {
+        return curator::FocusTarget(bot);
+    }
+
+    bool AllowsFacingTarget(Player* bot, Unit* target)
+    {
+        return kargath::AllowsTarget(bot, target);
+    }
+}
+
+namespace ai::targetadmission
+{
+    static bool AllowsMaulgarTarget(Player* bot, Unit* caster, Unit* target)
+    {
+        return !bot || !target || maulgartarget::Allows(target->GetMapId(), target->GetEntry(),
+            bot->GetPlayerbotAI()->IsMelee(bot), caster == bot->GetPet() && bot->getClass() == CLASS_HUNTER);
+    }
+    bool AssignedControl(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target)
+    {
+        return delrissa::AssignedControl(bot, caster, spell, target)
+            || malacrass::AssignedControl(bot, caster, spell, target)
+            || maulgarcontrol::AssignedControl(bot, caster, spell, target)
+            || magtheridon::AssignedBanish(bot, caster, target, spell)
+            || magtheridon::AssignedAbyssalFear(bot, caster, target, spell);
+    }
+
+    bool AllowsDirectSpell(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target, uint8 mask)
+    {
+        // Overload is a damage race. Apply before both CheckCast and emission,
+        // including recovery probes waiting for the next ordinary GCD.
+        if (bot && spell && caster == bot && spell->Id == 45438 && vexallus::OverloadBoss(bot)) return false;
+        if (!bot || !spell || caster != bot || PlayerbotAI::IsTank(bot)
+            || !vexallus::EnergyThreatIrrelevant(target) || IsAutoRepeatRangedSpell(spell)) return true;
+        if (GetSpellCastTime(spell, bot) != 0 || IsChanneledSpell(spell)) return false;
+        for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+            if ((mask & (1 << i)) && !spell->EffectApplyAuraName[i]
+                && IsSpellEffectDamage(*spell, SpellEffectIndex(i))) return true;
+        return false;
+    }
+
+    bool AllowsEncounterAttack(Player* bot, Unit* caster, Unit* target)
+    {
+        if (!leotheras::AllowsTarget(bot, caster, target)) return false;
+        if (!hydross::AllowsAttack(bot, target)) return false;
+        if (!AllowsMaulgarTarget(bot, caster, target)) return false;
+        if(bot && !maulgaropening::AllowsAttack(bot,caster,target))return false;
+        return true;
+    }
+
+    bool AllowsIdleAttack(Player* bot, Unit* target)
+    {
+        return kaelthas::MayFocusPhoenix(bot, target)
+            && !wizardofoz::ReservedLion(bot, target) && operalovers::AllowsDamage(bot, target)
+            && delrissa::AllowsDamage(bot, target) && malacrass::AllowsDamage(bot, target);
+    }
+
+    bool AssignedFear(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target)
+    {
+        return wizardofoz::AssignedFear(bot, caster, spell, target);
+    }
+
+    bool EncounterSpell::AllowsStart() const
+    {
+        bool const preload=caster==bot && bot->getClass()==CLASS_WARLOCK && leotheras::IsBoss(target)
+            && leotheras::PreloadDot(bot,target,sSpellMgr.GetFirstSpellInChain(spell->Id));
+        if (!preload && !leotheras::AllowsTarget(bot, caster, target)) return false;
+        if (!hydross::AllowsSpell(bot, caster, target, spell, mask)) return false;
+        if (!preload && leotheras::IsBoss(target) && !PlayerbotAI::IsTank(bot)
+            && SpellHasPeriodicDamage(spell) && leotheras::ReserveDirectDamage(target,
+                uint32(std::max<int32>(0,GetSpellDuration(spell)))+GetSpellCastTime(spell,nullptr))) return false;
+        if (caster == bot && !nightbane::AllowsSpell(bot, spell)) return false;
+        // Before opener shortcuts and for native secondary targets as well.
+        if (!AllowsMaulgarTarget(bot, caster, target)) return false;
+        return true;
+    }
+
+    std::optional<bool> EncounterSpell::Opening() const
+    {
+        if(target->IsPlayer() && maulgaropening::Salvation(spell)
+            && encountergroup::PlannedTank(bot,static_cast<Player*>(target)))return false;
+        if(!maulgaropening::AllowsSpell(bot,caster,spell,target))return false;
+        if(maulgaropening::Reserved(bot,caster,spell,target))return true;
+        return std::nullopt;
+    }
+
+    bool EncounterSpell::AllowsAssignedDispel() const
+    {
+        // Krosh's shield must reach his designated mage; removing it with
+        // Purge, Dispel Magic or another mage's Spellsteal leaves the tank bare.
+        if (target->GetMapId() == 565 && target->GetEntry() == 18832
+            && target->HasAura(33054) && encountergroup::HasAssignedOwner(bot, target))
+            for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+                if (mask & (1 << i))
+                {
+                    if (spell->Effect[i] == SPELL_EFFECT_DISPEL) return false;
+                    if (spell->Effect[i] == SPELL_EFFECT_STEAL_BENEFICIAL_BUFF
+                        && (caster != bot || bot->getClass() != CLASS_MAGE
+                            || encountergroup::Owner(bot, target) != bot)) return false;
+                }
+        return true;
+    }
+
+    bool EncounterSpell::AllowsDirectEffects() const
+    {
+        // A native Pure Energy has only a few hit points. Keep its collector on
+        // instant direct hits or ranged weapon fire even when the quick action
+        // is on cooldown; ordinary rotations must not spend this GCD on a curse
+        // or start another cast-time spell. Ordinary-mode tank collateral remains admitted.
+        if (direct && !AllowsDirectSpell(bot, caster, spell, target, mask)) return false;
+        if (spell->Id == 31789 && bot->IsFriend(target))
+            if (Creature* boss = nalorakk::ActiveBoss(bot); boss && boss->GetVictim() == target
+                && nalorakk::DeferPickup(bot, boss)) return false;
+        if (direct && bot->IsFriend(target) && !vexallus::AllowsHealing(bot, target)) return false;
+        return true;
+    }
+
+    bool EncounterSpell::AllowsHostileEffect(bool damage, bool taunt) const
+    {
+        if ((damage || taunt) && !hydross::AllowsTarget(bot, target)
+            && (direct || taunt || caster != bot || !hydross::AllowsCollectorSplash(bot, target, spell)))
+            return false;
+        return true;
+    }
+
+    bool EncounterSpell::AllowsPickup(bool damage, bool taunt) const
+    {
+        // Clear native phoenixes and eggs before pushing the gravity phase.
+        // This also applies to tank/pet damage and collateral on the boss.
+        if (damage && (!kaelthas::AllowsTarget(bot, target) || !nightbane::AllowsTarget(bot, target))) return false;
+        // Early phoenixes may take collateral while DPS keeps its boss target.
+        if (direct && damage && !kaelthas::MayFocusPhoenix(bot, target)) return false;
+        if (nalorakk::DeferPickup(bot, target))
+            for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+                if ((mask & (1 << i)) && (taunt || spell->Effect[i] == SPELL_EFFECT_CHARGE)) return false;
+        return true;
+    }
+
+    bool EncounterSpell::AllowsRole(bool damage, bool taunt, bool assignedControl) const
+    {
+        if ((delrissa::Reserved(bot, target) || malacrass::Reserved(bot, target)) && !assignedControl) return false;
+        if (damage && (!delrissa::AllowsDamage(bot, target) || !malacrass::AllowsDamage(bot, target))) return false;
+        if (!nalorakk::AllowsDamage(bot, target))
+        {
+            // Keep rage and mitigation upkeep during the handoff. Ordinary
+            // swings stay enabled; other threat skills wait for stable aggro.
+            uint32 const first = sSpellMgr.GetFirstSpellInChain(spell->Id);
+            bool upkeep = first == 6343 || first == 99 || first == 1160;
+            if (first == 7386)
+                for (auto const& aura : target->GetSpellAuraHolderMap())
+                    if (sSpellMgr.GetFirstSpellInChain(aura.first) == 7386
+                        && aura.second->GetAuraDuration() > 0 && aura.second->GetAuraDuration() <= 3000)
+                    { upkeep = true; break; }
+            if (!upkeep) return false;
+        }
+        if (damage && (direct || !PlayerbotAI::IsTank(bot)
+            || (target->GetMapId() == vexallus::MapId && !target->GetMap()->IsRegularDifficulty()))
+            && !vexallus::AllowsTarget(target, bot)) return false;
+        if (target->GetMapId() == 568 && target->GetEntry() == NPC_AKILZON
+            && (akilzon::OpeningHeld(bot, target)
+                || (taunt && akilzon::MainTank(bot) && akilzon::MainTank(bot) != bot)))
+            return false;
+        if (!kargath::AllowsTarget(bot, target)) return false;
+        if (!janalai::AllowsTarget(bot, target) && (direct || janalai::IsHatcher(target) || taunt)) return false;
+        if (taunt && target->GetEntry() == NPC_JANALAI && janalai::ActiveInstance(bot)
+            && janalai::AssignTanks(bot).main != bot) return false;
+        return true;
+    }
+
+    std::optional<bool> EncounterSpell::PriorityTarget() const
+    {
+        if (target->GetMapId() == 568 && target->GetEntry() == akilzon::Eagle)
+        {
+            if (bot->getClass() == CLASS_WARLOCK && spell->Id == akilzon::SeedExplosion) return true;
+            if (!PossibleAttackTargetsValue::AllowsTarget(target, bot)) return false;
+        }
+        return std::nullopt;
+    }
+
+    std::optional<bool> EncounterSpell::ReservedTarget(bool damage) const
+    {
+        if (wizardofoz::ReservedLion(bot, target))
+            return wizardofoz::AssignedFear(bot, caster, spell, target);
+        if (damage && !operalovers::AllowsDamage(bot, target)) return false;
+        return std::nullopt;
+    }
+
+    bool EncounterSpell::DamageHeld() const
+    {
+        return akilzon::GauntletDamageHeld(bot, target);
     }
 }

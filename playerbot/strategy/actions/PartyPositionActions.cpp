@@ -6,8 +6,6 @@
 #include "playerbot/EncounterPositioning.h"
 #include "playerbot/SharedDamagePositioning.h"
 #include "playerbot/TankCarryMovement.h"
-#include "playerbot/encounters/akilzon/akilzon.h"
-#include "playerbot/encounters/zuljin/zuljin.h"
 #include "playerbot/BotMovement.h"
 #include "Movement/MoveSpline.h"
 
@@ -47,7 +45,7 @@ bool MoveToPartySlotAction::isPossible()
             return encounterposition::FixedBossPointPending(fixed)
                 || !partypos::ReachedPoint2d(bot, slot.x, slot.y, 0.25f);
         float const tolerance = ai::shareddamage::GetChoice(bot, shared)
-            ? ai::shareddamage::ArrivalTolerance(bot) : akilzon::GauntletPositionActive(bot)
+            ? ai::shareddamage::ArrivalTolerance(bot) : encounterposition::AdvanceActive(bot)
                 ? ai::botmove::MoveOptions{}.tolerance : 0.5f;
         return !partypos::ReachedPoint2d(bot, slot.x, slot.y, tolerance);
     }
@@ -60,13 +58,12 @@ bool MoveToPartySlotAction::isPossible()
 bool MoveToPartySlotAction::Execute(Event& event)
 {
     positionReserved = false;
-    if (bot->HasAura(29768)) return false;
     using namespace encounterposition::mechanics;
-    auto const fight = FindZulAmanFight(bot);
-    bool const akilzon = fight.boss && fight.boss->GetEntry() == NPC_AKILZON;
-    Player* stormTarget = akilzon ? AkilzonStormTarget(fight.boss) : nullptr;
-    bool const storm = stormTarget || (akilzon && fight.instance->HasAkilzonRain());
-    bool const murmur = bot->GetMapId() == 555 && MurmurActive(bot);
+    if (SlotMovementHeld(bot)) return false;
+    SlotContext const context(bot);
+    bool const storm = context.storm;
+    Player* stormTarget = context.stormTarget;
+    bool const murmur = context.murmur;
     static bool const traceStorm = std::getenv("BOT_AKILZON_STORM_TRACE") != nullptr;
     static bool const traceSlots = std::getenv("BOT_KARA_AUDIT") != nullptr;
     static thread_local std::map<uint32, uint32> slotTraceAt;
@@ -91,7 +88,7 @@ bool MoveToPartySlotAction::Execute(Event& event)
                 stormTarget ? stormTarget->GetGUIDLow() : 0, reason, bot->GetPositionX(), bot->GetPositionY());
     };
     char const* reason = nullptr;
-    if (storm && !ZulAmanSlot(bot, fight, slot, traceStorm ? &reason : nullptr))
+    if (storm && !context.StormSlot(bot, slot, traceStorm ? &reason : nullptr))
     {
         if (reason) trace(reason);
         return false;
@@ -106,7 +103,7 @@ bool MoveToPartySlotAction::Execute(Event& event)
     // [2026-12-10 站长口径] **boss 策略规定的跑位就是 boss 策略移动**：座位由战斗方案（
     //   EncounterSpreadRules 的 PositionRules/座位表）指定，统一用 BossMechanic 所有权，
     //   不再被跟随/阵型/仇恨等待等更低优先级意图挡住。
-    bool const gauntletTravel = akilzon::GauntletRideOf(bot) == akilzon::GauntletRide::Riding;
+    bool const gauntletTravel = encountercombat::gauntlet::Travel(bot) == encountercombat::gauntlet::Ride::Riding;
     MovementOwner const owner = storm || seats || gauntletTravel ? MovementOwner::BossMechanic
         : partypos::MechanicOwnsPosition(bot) ? encounterposition::MechanicMovementOwner(bot) : MovementOwner::Formation;
     MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), owner);
@@ -162,19 +159,16 @@ bool MoveToPartySlotAction::Execute(Event& event)
         }
         // Collection must keep its threat rotation while the movement lease
         // prevents ordinary chase from replacing the planned gauntlet route.
-        partypos::Slot advance;
-        bool const movementOnly = akilzon::GauntletAdvanceSlot(bot, advance)
-            && std::abs(slot.x - advance.x) < 0.01f && std::abs(slot.y - advance.y) < 0.01f
-            && std::abs(slot.z - advance.z) < 0.01f;
-        bool const rallying = akilzon::GauntletRideOf(bot) == akilzon::GauntletRide::Riding;
+        bool const movementOnly = encounterposition::IsAdvanceSlot(bot, slot);
+        bool const rallying = encountercombat::gauntlet::Travel(bot) == encountercombat::gauntlet::Ride::Riding;
         bool const rallyingOnFoot = rallying && !bot->IsMounted();
         partypos::MechanicInterruptFn mayCast = partypos::MechanicInterruptProvider();
         bool const interruptCast = storm || (!rallyingOnFoot
             && ((mayCast && mayCast(bot)) || encounterposition::SlotMayInterruptCast(ai)));
         if (!interruptCast && bot->IsNonMeleeSpellCasted(false, false, true)) return false;
         ai::shareddamage::Choice shared;
-        float const tolerance = storm ? AkilzonStormArrival : ai::shareddamage::GetChoice(bot, shared)
-            ? ai::shareddamage::ArrivalTolerance(bot) : akilzon::GauntletPositionActive(bot)
+        float const tolerance = storm ? context.StormArrival : ai::shareddamage::GetChoice(bot, shared)
+            ? ai::shareddamage::ArrivalTolerance(bot) : encounterposition::AdvanceActive(bot)
                 ? ai::botmove::MoveOptions{}.tolerance : 0.5f;
         if (partypos::ReachedPoint2d(bot, slot.x, slot.y, tolerance))
         { bot->GetMotionMaster()->HoldBotPosition(owner); return false; }
@@ -197,46 +191,36 @@ bool MoveToPartySlotAction::Execute(Event& event)
             pullback::MoveFacingEnemy(bot, path, bot->GetVictim(), true, Movement::PathOrigin::Navmesh, false);
             return false;
         }
-        if (rallying || akilzon::GauntletRangedPosition(bot))
+        Movement::PointsArray path;
+        auto const route = encounterposition::PlanAdvance(bot, slot, rallying, path);
+        if (route == encounterposition::SlotRoute::Blocked) return false;
+        if (route == encounterposition::SlotRoute::Ready)
         {
-            auto const enemies = akilzon::GauntletEnemies(bot);
-            bool const pursued = std::any_of(enemies.begin(), enemies.end(),
-                [&](Unit* enemy) { return enemy->GetVictim() == bot; });
-            if (rallying || !pursued)
+            if (rallying && !bot->movespline->Finalized() && !path.empty())
             {
-                std::vector<pullback::Point> checked;
-                if (!akilzon::GauntletRouteAllowed(bot, slot, &checked)) return false;
-                if (rallying && !bot->movespline->Finalized() && !checked.empty())
-                {
-                    auto const& end = checked.back();
-                    G3D::Vector3 const routeEnd(end.x, end.y, end.z);
-                    if ((bot->movespline->FinalDestination() - routeEnd).squaredLength() <= tolerance * tolerance)
-                        return !rallyingOnFoot;
-                }
-                G3D::Vector3 const destination(slot.x, slot.y, slot.z);
-                if (!bot->movespline->Finalized()
-                    && (bot->movespline->FinalDestination() - destination).squaredLength() <= tolerance * tolerance)
+                auto const& routeEnd = path.back();
+                if ((bot->movespline->FinalDestination() - routeEnd).squaredLength() <= tolerance * tolerance)
                     return !rallyingOnFoot;
-                Movement::PointsArray path;
-                for (auto const& point : checked) path.emplace_back(point.x, point.y, point.z);
-                if (!encounterposition::ExecuteSlotRoute(bot, path, tolerance,
-                    rallying ? Movement::PathOrigin::Navmesh : Movement::PathOrigin::Unverified))
-                    return false;
-                if (!bot->movespline->Finalized() && interruptCast) encounterposition::InterruptSlotCast(ai, bot);
-                return !rallyingOnFoot && !bot->movespline->Finalized();
             }
+            G3D::Vector3 const destination(slot.x, slot.y, slot.z);
+            if (!bot->movespline->Finalized()
+                && (bot->movespline->FinalDestination() - destination).squaredLength() <= tolerance * tolerance)
+                return !rallyingOnFoot;
+            if (!encounterposition::ExecuteSlotRoute(bot, path, tolerance,
+                rallying ? Movement::PathOrigin::Navmesh : Movement::PathOrigin::Unverified))
+                return false;
+            if (!bot->movespline->Finalized() && interruptCast) encounterposition::InterruptSlotCast(ai, bot);
+            return !rallyingOnFoot && !bot->movespline->Finalized();
         }
         G3D::Vector3 const destination(slot.x,slot.y,slot.z);
         // Murmur revalidates its combined evacuation constraints below.
         if (!murmur && !bot->movespline->Finalized()
             && (bot->movespline->FinalDestination()-destination).squaredLength() <= tolerance * tolerance)
         {
-            if (zuljin::Eagle(bot))
+            auto const remaining = encounterposition::CheckReturn(bot);
+            if (remaining == encounterposition::SlotRoute::Ready) return true;
+            if (remaining == encounterposition::SlotRoute::Blocked)
             {
-                Movement::PointsArray remaining{{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}};
-                for (int32 i = bot->movespline->_currentSplineIdx() + 1; i <= bot->movespline->_Spline().last(); ++i)
-                    remaining.push_back(bot->movespline->_Spline().getPoint(i));
-                if (zuljin::EagleReturnSafe(bot, remaining)) return true;
                 bot->GetMotionMaster()->StopOwnedBotMovement(owner);
                 trace("zuljin-vortex-route");
                 return false;

@@ -11,6 +11,13 @@
 
 using namespace ai::encountercombat;
 
+using CastCheck = ai::targetadmission::EncounterSpell;
+static_assert(std::is_aggregate_v<CastCheck>);
+static_assert(std::is_same_v<decltype(&CastCheck::Opening), std::optional<bool> (CastCheck::*)() const>);
+static_assert(std::is_same_v<decltype(&CastCheck::PriorityTarget), decltype(&CastCheck::Opening)>);
+static_assert(std::is_same_v<decltype(&CastCheck::ReservedTarget), std::optional<bool> (CastCheck::*)(bool) const>);
+static_assert(std::is_same_v<decltype(&RescueNova), bool (*)(Player*, Unit*)>);
+
 // A positive exemption only short-circuits a non-immune spell.
 // A hold always wins, including when the actor needs no threat monitoring.
 static_assert(!ThreatDecision{}.Applies() && !ThreatDecision{}.OverridesSpell(false));

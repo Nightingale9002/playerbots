@@ -1,3 +1,5 @@
+#include "playerbot/EncounterPositioning.h"
+#include "Movement/MoveSpline.h"
 #include "playerbot/EncounterCombat.h"
 #include "playerbot/playerbot.h"
 #include "playerbot/PlayerbotAI.h"
@@ -434,5 +436,17 @@ namespace ai::encountercombat
         }
         std::stable_sort(candidates.begin(), candidates.end(), PreferCast);
         return candidates;
+    }
+}
+
+namespace ai::encounterposition
+{
+    SlotRoute CheckReturn(Player* bot)
+    {
+        if (!zuljin::Eagle(bot)) return SlotRoute::Default;
+        Movement::PointsArray remaining{{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}};
+        for (int32 i = bot->movespline->_currentSplineIdx() + 1; i <= bot->movespline->_Spline().last(); ++i)
+            remaining.push_back(bot->movespline->_Spline().getPoint(i));
+        return zuljin::EagleReturnSafe(bot, remaining) ? SlotRoute::Ready : SlotRoute::Blocked;
     }
 }

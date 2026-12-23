@@ -18,7 +18,6 @@
 #include "playerbot/strategy/TankSplit.h"
 #include "playerbot/CombatMovementState.h"
 #include "playerbot/EncounterCombat.h"
-#include "playerbot/encounters/magtheridon/magtheridon.h"
 
 using namespace ai;
 
@@ -755,7 +754,7 @@ bool PullAction::Execute(Event& event)
         Unit* target = strategy->GetTarget();
         if (!target || !strategy->IsPullPendingToStart() || !ai::dpsfsm::CanExecutePreparedPull(ai, target))
             return false;
-        if (!ai::magtheridon::ReadyToPull(bot, target)) return false;
+        if (!ai::encountercombat::ChannelerPullReady(bot, target)) return false;
         bool const meleeFallback = strategy->UsesMeleeFallback(target);
         bool const melee = strategy->GetOpeningMode() == PullStrategy::OpeningMode::Push
             || strategy->GetPullActionName() == "melee" || meleeFallback;

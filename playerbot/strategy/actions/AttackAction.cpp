@@ -1,5 +1,4 @@
 #include "playerbot/EncounterCombat.h"
-#include "playerbot/encounters/leotheras/leotheras.h"
 
 #include "playerbot/playerbot.h"
 #include "playerbot/EncounterGroupRuntime.h"
@@ -18,10 +17,8 @@
 #include "playerbot/CombatControl.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/CreatureThreatRules.h"
-#include "playerbot/encounters/curator/curator.h"
 #include "playerbot/BossBurstControl.h"
 #include "playerbot/EncounterTactics.h"
-#include "playerbot/encounters/kargath/kargath.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "Combat/ThreatManager.h"
 #include "Spells/SpellMgr.h"
@@ -35,10 +32,6 @@
 #include "Grids/GridNotifiersImpl.h"
 #include "Grids/CellImpl.h"
 #include "playerbot/SpellTargetAdmission.h"
-#include "playerbot/encounters/janalai/janalai.h"
-#include "playerbot/encounters/morogrim/morogrim.h"
-#include "playerbot/encounters/nightbane/nightbane.h"
-#include "playerbot/encounters/akilzon/akilzon.h"
 #include <map>
 #include <cmath>
 #include <limits>
@@ -122,10 +115,10 @@ bool AttackAction::AttackOrdered(Player* requester, Unit* target)
 
 bool AttackAction::Attack(Player* requester, Unit* target, bool ordered)
 {
-    if (akilzon::GauntletRideOf(bot) == akilzon::GauntletRide::Riding)
+    if (encountercombat::gauntlet::Travel(bot) == encountercombat::gauntlet::Ride::Riding)
         return false;
 
-    if (Unit* focus = ai::curator::FocusTarget(bot)) target = focus;
+    if (Unit* focus = encountercombat::ForcedAttackTarget(bot)) target = focus;
     else if (!ordered)
     {
         Unit* focus = ai::dpsfsm::ActiveEncounterFocusTarget(bot);
@@ -312,7 +305,7 @@ bool AttackAction::Attack(Player* requester, Unit* target, bool ordered)
         //   以前这里无条件朝 `target`（`current target`），坦克切目标就把背后的 boss 露出来。
         Unit* const faceVictim = bot->GetVictim();
         bool const victimUsable = faceVictim && faceVictim->IsAlive() && faceVictim->IsInWorld()
-            && kargath::AllowsTarget(bot, faceVictim)
+            && encountercombat::AllowsFacingTarget(bot, faceVictim)
             && (bot->CanReachWithMeleeAttack(faceVictim) || faceVictim->GetVictim() == bot);
         Unit* const faceAnchor = victimUsable ? faceVictim : target;
         if (ai->CanMove() && !sServerFacade.IsInFront(bot, faceAnchor, sPlayerbotAIConfig.sightDistance, CAST_ANGLE_IN_FRONT)
@@ -400,24 +393,7 @@ bool AttackAction::Attack(Player* requester, Unit* target, bool ordered)
 // apply. Returning true suspends offense while retaining the selected target.
 bool AttackAction::UsesRankedTankCeiling(Unit* target, Player* bot)
 {
-    if (!target || target->GetTypeId() != TYPEID_UNIT) return false;
-    if (target->GetMapId()==565 && target->GetEntry()==19044)
-        return bot && target->CanReachWithMeleeAttack(bot);
-    if (!curator::IsBoss(target))
-        return creaturecombat::GetThreatRule(target->GetMapId(), target->GetEntry()).tankRank > 1;
-
-    // Hateful Bolt targets the runner-up on Curator's threat list.
-    Group* group = bot ? bot->GetGroup() : nullptr;
-    if (!group) return false;
-    unsigned tankCount = 0;
-    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-    {
-        Player* member = ref->getSource();
-        if (member && member->IsInWorld() && member->IsAlive() && !member->IsBeingTeleported()
-            && member->IsInMap(target) && PlayerbotAI::IsTank(member) && ++tankCount == 2)
-            return true;
-    }
-    return false;
+    return encountercombat::RankedTankCeiling(target, bot);
 }
 
 bool AttackAction::IsEliteThreatTarget(Unit const* target)
@@ -443,10 +419,7 @@ namespace
 
 bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* target, bool strictEliteArea)
 {
-    if (leotheras::Whirling(target) || leotheras::PersonalTarget(bot,target)) return false;
-    if (akilzon::GauntletBurstTarget(bot, target) || nightbane::IgnoresThreat(bot, target)
-        || encountertactics::IgnoresThreat(target)
-        || (target && target->GetMapId() == 532 && target->GetEntry() == 17248)) return false;
+    if (encountercombat::BypassesThreatControl(bot, target)) return false;
     if (!ai || !bot || !bot->IsInWorld()) return false;
     // A stale corpse/despawned selection must not hold the non-combat engine.
     if (target && (!target->IsInWorld() || !target->IsAlive() || !target->IsInMap(bot))) return false;
@@ -464,8 +437,7 @@ bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* targe
     if (target && (target->GetTypeId() != TYPEID_UNIT ||
         (!strictEliteArea && MaNGOS::XP::IsTrivialLevelDifference(bot->GetLevel(), target->GetLevelForTarget(bot)))
         || (map->IsContinent() && !static_cast<Creature const*>(target)->IsElite()))) return false;
-    if (!strictEliteArea && curator::IsBoss(target)
-        && curator::BurnPhase(bot, target)) return false;
+    if (!strictEliteArea && encountercombat::BurnWithoutThreatCap(bot, target)) return false;
     if (!strictEliteArea && targetpolicy::IgnoresThreat(PossibleAttackTargetsValue::IgnoreModeOf(target))) return false;
     // [2026-12-11 站长口径] 治疗不再豁免：同样走 100% 停手 / 90% 继续。
     return HasThreatTank(ai, bot);
@@ -478,7 +450,7 @@ bool AttackAction::RedirectingThreatToTank(Player* bot)
     Player* tank = dynamic_cast<Player*>(bot->getHostileRefManager().GetThreatRedirectionTarget());
     return tank && tank->IsAlive() && tank->GetGroup() == bot->GetGroup()
         && tank->IsInMap(bot) && (PlayerbotAI::IsTank(tank)
-            || (tank->getClass()==CLASS_WARLOCK && leotheras::HealingAnchor(bot)==tank));
+            || (tank->getClass()==CLASS_WARLOCK && encountercombat::SpecialHealingAnchor(bot)==tank));
 }
 
 float AttackAction::DamageThreat(Player* bot, Unit* target, SpellEntry const* spell, float damage, bool critical)
@@ -1209,7 +1181,7 @@ bool AttackAction::WaitingForCastThreat(Player* bot, Unit* target, SpellEntry co
         // Comparing its next spell against its own threat blocks pickup.
         if (ai->IsTank(bot) || encountergroup::Owner(bot,target)==bot || !HasThreatTank(ai, bot)) return false;
     }
-    else if (IsDamageArea(spell) || janalai::LooseHatchling(bot, target) || !ShouldControlThreat(ai, bot, target)
+    else if (IsDamageArea(spell) || encountercombat::waves::Loose(bot, target) || !ShouldControlThreat(ai, bot, target)
         || ai->IsInterruptableSpellCasting(target, spell->Id, EFFECT_MASK_ALL)) return false;
     if (!immune && PossibleAttackTargetsValue::IsOrderedFocus(target, bot)
         && !target->IsInCombat() && !target->getThreatManager().getCurrentVictim()) return false;
@@ -1236,13 +1208,13 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
 {
     // Kill a hatchling that escaped its collector immediately. Seed and every
     // other damage area retain their normal footprint/threat admission.
-    if (!IsDamageArea(damageSpell) && janalai::LooseHatchling(bot, target)) return false;
+    if (!IsDamageArea(damageSpell) && encountercombat::waves::Loose(bot, target)) return false;
     bool const eliteArea = IsEliteThreatTarget(target) && IsDamageArea(damageSpell);
     // [2026-12-10 站长口径] 1 级暴风雪是**减速工具**：精英也放行（不需要仇恨）。
     //   只有它自己的低伤害承担风险，不因为目标是精英就挡住减速覆盖。
     if (IsUtilityBlizzard(damageSpell)) return false;
     if (misdirection::RedirectedShot(bot,target,damageSpell)) return false;
-    if (damageSpell && damageSpell->Id==122 && target && morogrim::RescueNova(bot,target)) return false;
+    if (damageSpell && damageSpell->Id==122 && target && encountercombat::RescueNova(bot,target)) return false;
     if (!target || !ShouldControlThreat(ai, bot, target, eliteArea))
         return false;
 
@@ -1257,8 +1229,7 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
     float const tankThreat = ThreatValue::GetTankThreat(ai, target);
     // Final burn starts on the first positive tank threat with the body
     // targeting that tank. Keep the normal personal ceiling and AoE budget.
-    bool const burning = leotheras::IsBoss(target) && target->GetHealthPercent()<15.f
-        && leotheras::Holder(bot,target);
+    bool const burning = encountercombat::WaiveOpeningLead(bot, target);
     uint32 const openingLead = burning ? 0u : OpeningThreatLead(target);
     double const ceiling = ThreatCeiling(bot, tankThreat);
     bool const hold = tankThreat <= 0.0f || tankThreat < openingLead || selfThreat >= ceiling

@@ -54,6 +54,11 @@ namespace ai
         bool MechanicFixedBossPoint(Player* bot, partypos::Slot const& seat, FixedBossPoint& out);
         bool SlotMayInterruptCast(PlayerbotAI* ai);
         void InterruptSlotCast(PlayerbotAI* ai, Player* bot);
+        enum class SlotRoute { Default, Blocked, Ready };
+        bool AdvanceActive(Player* bot);
+        bool IsAdvanceSlot(Player* bot, partypos::Slot const& slot);
+        SlotRoute PlanAdvance(Player* bot, partypos::Slot const& slot, bool rallying, Movement::PointsArray& path);
+        SlotRoute CheckReturn(Player* bot);
         bool ExecuteSlotRoute(Player* bot, Movement::PointsArray const& path, float tolerance,
             Movement::PathOrigin origin);
         bool ExecuteSeatMove(PlayerbotAI* ai, Player* bot, MovementOwner owner, bool* reserved = nullptr);
@@ -82,6 +87,18 @@ namespace ai
             void TraceMurmurMove(Player* bot, char const* reason);
             bool MurmurActive(Player* bot);
             Unit* PrinceTankWallTarget(Player* bot);
+            bool SlotMovementHeld(Player* bot);
+            struct SlotContext
+            {
+                explicit SlotContext(Player* bot);
+                static constexpr float StormArrival = AkilzonStormArrival;
+                Player* stormTarget = nullptr;
+                bool storm = false;
+                bool murmur = false;
+                bool StormSlot(Player* bot, partypos::Slot& slot, char const** reason) const;
+            private:
+                ZulAmanFight fight;
+            };
             ZulAmanFight FindZulAmanFight(Player* bot);
             Player* AkilzonStormTarget(Creature* boss);
             bool ZulAmanSlot(Player* bot, ZulAmanFight const& fight, partypos::Slot& out,

@@ -1579,6 +1579,24 @@ namespace ai
             }
 
 
+            bool SlotMovementHeld(Player* bot)
+            {
+                return bot->HasAura(29768);
+            }
+
+            SlotContext::SlotContext(Player* bot) : fight(FindZulAmanFight(bot))
+            {
+                bool const akilzon = fight.boss && fight.boss->GetEntry() == NPC_AKILZON;
+                stormTarget = akilzon ? AkilzonStormTarget(fight.boss) : nullptr;
+                storm = stormTarget || (akilzon && fight.instance->HasAkilzonRain());
+                murmur = bot->GetMapId() == 555 && MurmurActive(bot);
+            }
+
+            bool SlotContext::StormSlot(Player* bot, partypos::Slot& slot, char const** reason) const
+            {
+                return ZulAmanSlot(bot, fight, slot, reason);
+            }
+
             ZulAmanFight FindZulAmanFight(Player* bot)
             {
                 if (!bot || !bot->IsInWorld() || !bot->IsAlive() || !bot->GetGroup()
