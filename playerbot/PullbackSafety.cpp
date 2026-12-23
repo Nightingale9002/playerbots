@@ -1,5 +1,6 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/PullbackSafety.h"
+#include "playerbot/strategy/TankSplit.h"
 #include "playerbot/PartyControl.h"
 #include "playerbot/encounters/akilzon/akilzon.h"
 #include "playerbot/encounters/nightbane/nightbane.h"
@@ -34,6 +35,7 @@
 
 namespace ai { namespace pullback
 {
+    static bool ScheduledApproach(Player* bot, Unit* unit);
     namespace
     {
 
@@ -145,6 +147,43 @@ namespace ai { namespace pullback
                         && !PossibleAttackTargetsValue::ProtectBreakableCC(unit, bot)
                     : targetadmission::AllowsAttack(bot, unit));
         }
+        // A player-selected opener may have unlinked guards. Exempt their
+        // aggro circles during the approach only, never from attack checks.
+        Unit* ManualApproachTarget(Player* bot)
+        {
+            if (!bot || !bot->IsInWorld() || !bot->GetPlayerbotAI() || !bot->GetMap()->IsDungeon())
+                return nullptr;
+            auto* motion = bot->GetMotionMaster();
+            MovementOwner requested = motion->RequestedBotMovementOwner();
+            auto moving = [&](MovementOwner owner) {
+                return requested == owner || (requested == MovementOwner::Native && motion->OwnsBotMovement(owner));
+            };
+            Player* puller = bot;
+            if (!moving(MovementOwner::ManualPull))
+            {
+                if (!bot->GetPlayerbotAI()->IsFollowingPlayerPull() || !PlayerbotAI::IsTank(bot)
+                    || bot->IsInCombat() || !moving(MovementOwner::Follow)) return nullptr;
+                auto plan = tanksplit::GetPullPlan(bot);
+                if (!plan.started || !plan.puller || !plan.target) return nullptr;
+                puller = bot->GetMap()->GetPlayer(plan.puller);
+                if (!puller || !puller->GetPlayerbotAI() || puller->GetGroup() != bot->GetGroup()) return nullptr;
+                auto* order = PullStrategy::Get(puller->GetPlayerbotAI());
+                if (!order || !order->HasAcceptedPlayerPull() || order->IsPlayerPullback()
+                    || !order->GetTarget() || order->GetTarget()->GetObjectGuid() != plan.target) return nullptr;
+            }
+            auto* pull = PullStrategy::Get(puller->GetPlayerbotAI());
+            if (!pull || !pull->HasPendingManualPull() || !pull->HasPullStarted()) return nullptr;
+            Unit* primary = pull->GetTarget();
+            return pull->IsManualPullTarget(primary) && !primary->IsInCombat()
+                && PermittedIdleHostile(bot,primary,true) ? primary : nullptr;
+        }
+
+        bool ScreensOpener(Player* bot, Unit* primary, Unit* unit)
+        {
+            return primary && unit && !unit->IsInCombat() && (unit == primary
+                || (unit->IsWithinDistInMap(primary,unit->GetAttackDistance(bot))
+                    && PermittedIdleHostile(bot,unit,true)));
+        }
         // Only inspect the current native spline. Never infer another waypoint
         // after a stop, a transport transition or the end of this movement.
         void AppendPatrol(Unit* unit, Obstacle& obstacle)
@@ -207,6 +246,7 @@ namespace ai { namespace pullback
                 || akilzon::GauntletRideOf(bot) == akilzon::GauntletRide::Riding;
             bool const gauntletRanged = akilzon::GauntletRangedPosition(bot);
             if (!ai || !bot->IsInWorld()) return obstacles;
+            Unit* const manual = ManualApproachTarget(bot);
             Unit* opening = nullptr;
             if (!permittedIdleTarget && bot->GetMap()->IsDungeon())
                 if (PullStrategy* pull = PullStrategy::Get(ai); pull && (pull->IsPullPendingToStart() || pull->HasPullStarted()))
@@ -250,13 +290,13 @@ namespace ai { namespace pullback
                     if (nightbane::IsSummonedSkeleton(bot, unit)) continue;
                     // Only the map's registered spawn group proves association. Each
                     // member retains its own control/protection/attack admission gate.
-                    if (unit == opening) continue;
+                    if (unit == opening || ScreensOpener(bot,manual,unit)) continue;
                     if ((unit == permitted || (pack
                         && bot->GetMap()->GetSpawnManager().GetGroupIdForObject(unit->GetObjectGuid()) == pack))
                         && PermittedIdleHostile(bot, unit)) continue;
                     // Only this stage's explicitly scheduled native pairs are
                     // intended pulls. Other idle enemies remain obstacles.
-                    if ((gauntletAdvance || navigation) && AdmittedEncounterApproach(bot, unit)) continue;
+                    if ((gauntletAdvance || navigation) && ScheduledApproach(bot, unit)) continue;
                     if (navigation && !static_cast<Creature*>(unit)->CanAggro()) continue;
                     Obstacle obstacle;
                     obstacle.sourceGuid = unit->GetObjectGuid().GetRawValue();
@@ -341,13 +381,18 @@ namespace ai { namespace pullback
             AppendCircles(LiveObstacles(bot, path, nullptr, true), zones);
     }
 
-    bool AdmittedEncounterApproach(Player* bot, Unit* unit)
+    static bool ScheduledApproach(Player* bot, Unit* unit)
     {
         if (!akilzon::GauntletPermitsApproach(bot, unit)) return false;
         // A released follower may traverse the scheduled pull without permission to attack it.
         bool const following = akilzon::GauntletRideOf(bot) == akilzon::GauntletRide::Riding
             && bot != akilzon::GauntletTank(bot);
         return PermittedIdleHostile(bot, unit, following);
+    }
+
+    bool AdmittedEncounterApproach(Player* bot, Unit* unit)
+    {
+        return ScreensOpener(bot,ManualApproachTarget(bot),unit) || ScheduledApproach(bot,unit);
     }
 
     bool NeedsAggroClearance(Unit* unit)
