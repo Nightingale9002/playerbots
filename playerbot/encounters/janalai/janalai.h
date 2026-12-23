@@ -126,7 +126,7 @@ namespace ai::janalai::bombgrid {
         std::map<ObjectGuid, Member> members;
         uint32 tick = 0, touched = 0;
         size_t cursor = 0;
-        bool active = false, throwing = false;
+        bool active = false, throwing = false, warning = false;
         bool firewallReady = false;
         float x = 0, y = 0, z = 0, margin = 1.0f;
         float bombRadius = 0, wallRadius = 0;

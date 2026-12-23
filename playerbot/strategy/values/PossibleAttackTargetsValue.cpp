@@ -780,6 +780,8 @@ bool PossibleAttackTargetsValue::AllowsIdleTarget(Unit* target, Player* bot)
         || !bot->IsAlive() || !bot->IsInWorld() || !target->IsInMap(bot)
         || !bot->CanAttack(target) || target->GetCombatManager().IsInEvadeMode()) return false;
     if (akilzon::GauntletPermitsPull(bot, target)) return true;
+    if (bot->IsInCombat() && janalai::IsHatcher(target) && janalai::ActiveInstance(bot))
+        return janalai::AllowsTarget(bot, target);
     return bot->IsInCombat() && targetpolicy::IgnoresEngage(IgnoreModeOf(target));
 }
 

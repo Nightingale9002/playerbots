@@ -9,7 +9,7 @@
 namespace ai::janalai {
 
 bool IsHatcher(Unit const* unit) {
-        return unit->GetEntry() == HatcherRight || unit->GetEntry() == HatcherLeft;
+        return unit && (unit->GetEntry() == HatcherRight || unit->GetEntry() == HatcherLeft);
     }
 
 instance_zulaman* ActiveInstance(Player* bot) {
@@ -231,13 +231,11 @@ bool LooseHatchling(Player* bot, Unit* target) {
     }
 
 bool CollectorAwaitingHatchlings(Player* bot) {
-        return bot->getClass() == CLASS_PALADIN && ActiveInstance(bot)
-            && AssignTanks(bot).adds == bot && Hatchlings(bot).empty();
+        return encountercombat::waves::WisdomCollector(bot) && Hatchlings(bot).empty();
     }
 
 bool CollectorBossTarget(Player* bot, Unit* target) {
-        return target && target->GetEntry() == NPC_JANALAI && bot->getClass() == CLASS_PALADIN
-            && ActiveInstance(bot) && AssignTanks(bot).adds == bot;
+        return target && target->GetEntry() == NPC_JANALAI && encountercombat::waves::WisdomCollector(bot);
     }
 
 WarlockPhase WarlockWork(Player* bot) {
@@ -379,9 +377,10 @@ bool PositionSlot(Player* bot, Creature* boss, partypos::Slot& out)
         }
         else if (janalai::CollectorRecovering(bot))
         {
-            if (!janalai::Center(bot, sx, sy, sz)) return false;
             float px, py, pz;
             if (!janalai::ReceivingPoint(bot, janalai::SecondFormation(bot), px, py, pz)) return false;
+            // Recover in melee of the actual boss, not an empty nominal center.
+            sx = boss->GetPositionX(); sy = boss->GetPositionY(); sz = boss->GetPositionZ();
             float const angle = std::atan2(py - sy, px - sx);
             float const radius = bot->GetCombinedCombatReach(boss, true) * 0.70f;
             sx += radius * std::cos(angle); sy += radius * std::sin(angle);
@@ -409,13 +408,12 @@ bool AllowsTarget(Player* bot, Unit* target) {
             return true;
         auto* instance = ActiveInstance(bot);
         if (!instance) return true;
-        if (IsHatcher(target) && instance->GetJanalaiHatcherToKeep() == target->GetObjectGuid())
-            return false;
+        if (IsHatcher(target)) return instance->GetJanalaiHatcherToKeep() != target->GetObjectGuid();
         if (!PlayerbotAI::IsTank(bot)) return true;
 
         auto const tanks = AssignTanks(bot);
         if (!tanks.adds) return true;
-        if (target->GetEntry() == NPC_HATCHLING || IsHatcher(target)) return bot == tanks.adds;
+        if (target->GetEntry() == NPC_HATCHLING) return bot == tanks.adds;
         return true;
     }
 
@@ -448,13 +446,11 @@ bool HoldAgainstHatchlings(Player* bot) {
     }
 
 bool DamageTargetCollected(Player* bot, Unit* target) {
-        if (target->GetEntry() != NPC_HATCHLING || !ActiveInstance(bot) || PlayerbotAI::IsTank(bot))
+        if (!target || target->GetEntry() != NPC_HATCHLING || !ActiveInstance(bot) || PlayerbotAI::IsTank(bot))
             return true;
         auto const tanks = AssignTanks(bot);
         Player* collector = tanks.adds ? tanks.adds : tanks.main;
-        // A short aggro loss must not stop damage on an add the collector has
-        // already picked up. Uncollected primary targets still wait for pickup.
-        return collector && static_cast<Creature*>(target)->getThreatManager().getThreat(collector) > 0.0f;
+        return collector && HeldBy(collector, static_cast<Creature*>(target));
     }
 
 Player* HatchlingProtectionTarget(Player* bot) {
@@ -581,7 +577,7 @@ bool TryFrostTrap(PlayerbotAI* ai, Player* bot, std::vector<Creature*> const& ha
         if (preplace)
         {
             if (!HunterTrapPoint(bot, pickupX, pickupY, pickupZ)
-                || bot->GetDistance(pickupX, pickupY, pickupZ, DIST_CALC_NONE) > 1.5f * 1.5f)
+                || !partypos::ReachedPoint2d(bot, pickupX, pickupY, 1.5f))
                 return false;
             // Face the planned receiving side even while the native hatcher
             // counter still belongs to the cleared first wave.
@@ -625,7 +621,7 @@ bool TryAreaSlow(PlayerbotAI* ai, std::vector<Creature*> const& hatchlings) {
             {
                 float x, y, z;
                 return hatchlings.size() >= MinSlowTargets && encountercombat::HasImprovedBlizzard(bot)
-                    && PickupPoint(bot, x, y, z) && encountercombat::TryBlizzardSlow(ai, hatchlings, x, y, z);
+                    && PickupPoint(bot, x, y, z) && encountercombat::TryBlizzardSlow(ai, hatchlings, x, y, z, true);
             }
             case CLASS_HUNTER:
                 return TryFrostTrap(ai, bot, hatchlings);
@@ -677,6 +673,7 @@ void Update(Player* bot, Creature* boss, State& state, bool throwing,
         if (state.tick == tick && state.touched) return;
         state.tick = tick;
         state.touched = WorldTimer::getMSTime();
+        state.warning = false;
         for (uint32 entry : {23920u, 21252u})
         {
             if (entry == 21252 && state.firewallReady) continue;
@@ -684,10 +681,16 @@ void Update(Player* bot, Creature* boss, State& state, bool throwing,
             GetCreatureListWithEntryInGrid(objects, boss, entry, 60.0f);
             float const radius = entry == 23920 ? state.bombRadius : state.wallRadius;
             for (Creature* object : objects)
-                if (object->IsAlive() && object->IsInWorld() && state.seen.insert(object->GetObjectGuid()).second)
+            {
+                if (!object->IsAlive() || !object->IsInWorld()) continue;
+                if (entry == 23920)
                 {
-                    pointgrid::ExcludeCircle(state.points, {object->GetPositionX(), object->GetPositionY(), radius});
+                    if (!object->HasAura(42629)) continue;
+                    state.warning = true;
                 }
+                if (state.seen.insert(object->GetObjectGuid()).second)
+                    pointgrid::ExcludeCircle(state.points, {object->GetPositionX(), object->GetPositionY(), radius});
+            }
             // Firewall triggers are permanent fixed spawns, not wave summons.
             // Cache their exclusion mask once, including across bomb waves.
             if (entry == 21252 && !objects.empty())
@@ -747,9 +750,7 @@ bool Tick(PlayerbotAI* ai) {
         if (!instance) return false;
         Creature* boss = instance->GetSingleCreatureFromStorage(NPC_JANALAI, true);
         if (!boss) return false;
-        uint32 remaining = 0;
-        auto* script = boss ? dynamic_cast<ScriptedAI*>(boss->AI()) : nullptr;
-        bool const active = script && script->GetSpellCastForecast(42630, remaining);
+        bool const throwing = boss->HasAura(42621);
         struct Holder
         {
             State state;
@@ -785,41 +786,20 @@ bool Tick(PlayerbotAI* ai) {
         }
         std::unique_lock<std::mutex> lock(holder->mutex);
         State& state = holder->state;
-        if (!active)
+        // The whole group observes the same wave. An individual missing a goal
+        // must never end the warning or release anybody else's route.
+        if (state.points.empty() || (throwing && !state.throwing)) Begin(bot, state);
+        Update(bot, boss, state, throwing, &lock);
+        if (!throwing && !state.warning)
         {
             if (state.active)
             {
-                bool warningBombRemains = false;
-                for (ObjectGuid const& guid : state.seen)
-                    if (Creature* bomb = bot->GetMap()->GetCreature(guid))
-                        if (bomb->IsAlive() && bomb->IsInWorld() && bomb->HasAura(42629))
-                        {
-                            warningBombRemains = true;
-                            break;
-                        }
-
-                auto const member = state.members.find(bot->GetObjectGuid());
-                if (warningBombRemains && member != state.members.end()
-                    && member->second.goal < state.points.size()
-                    && state.points[member->second.goal].safe
-                    && partypos::ReachedPoint2d(bot, state.points[member->second.goal].x,
-                        state.points[member->second.goal].y, 0.5f))
-                {
-                    auto& motion = *bot->GetMotionMaster();
-                    MotionMaster::MovementScope scope(motion, MovementOwner::BossMechanic);
-                    if (ai->CanMove() && motion.HoldBotPosition(MovementOwner::BossMechanic))
-                    {
-                        member->second.spline = bot->movespline->GetId();
-                        member->second.controlled = true;
-                    }
-                    return true;
-                }
+                state.active = false;
+                state.seen.clear();
+                state.cursor = 0;
+                for (auto& point : state.points)
+                    point.safe = point.arenaSafe && (!point.checked || point.terrainSafe);
             }
-
-            // Resolve grid heights before the next throw.
-            if (state.points.empty()) Begin(bot, state);
-            state.active = false;
-            Update(bot, boss, state, false, &lock);
             // BossMechanic is shared with ordinary encounter positioning. Release
             // only this member's grid route, preserving a newer mechanic spline.
             auto const member = state.members.find(bot->GetObjectGuid());
@@ -831,13 +811,11 @@ bool Tick(PlayerbotAI* ai) {
             }
             return false;
         }
-        bool const throwing = boss->HasAura(42621);
-        if (!state.active || (throwing && !state.throwing)) Begin(bot, state);
-        Update(bot, boss, state, throwing, &lock);
+        state.active = true;
         auto& motion = *bot->GetMotionMaster();
         MotionMaster::MovementScope scope(motion, MovementOwner::BossMechanic);
         Member& member = state.members[bot->GetObjectGuid()];
-        if (!ai->CanMove() || !motion.CanChangeMovement()) return member.controlled;
+        if (!ai->CanMove() || !motion.CanChangeMovement()) return true;
         auto const hold = [&]()
         {
             if (motion.HoldBotPosition(MovementOwner::BossMechanic))
@@ -846,15 +824,7 @@ bool Tick(PlayerbotAI* ai) {
                 member.spline = bot->movespline->GetId();
             }
         };
-        if (throwing) { hold(); return true; }
-        float const speed = bot->GetSpeed(MOVE_RUN);
-        if (std::abs(speed - member.speed) > 0.01f)
-        {
-            for (size_t index : member.late) member.rejected.erase(index);
-            member.late.clear();
-            member.speed = speed;
-            member.blockedLogged = false;
-        }
+        if (!state.warning) { hold(); return true; }
         if (member.goal < state.points.size() && state.points[member.goal].safe)
         {
             Point const& point = state.points[member.goal];
@@ -863,16 +833,16 @@ bool Tick(PlayerbotAI* ai) {
             if (member.spline == bot->movespline->GetId() && !bot->movespline->Finalized()
                 && motion.OwnsBotMovement(MovementOwner::BossMechanic))
             {
-                auto const& spline = bot->movespline->_Spline();
-                Movement::PointsArray path{bot->movespline->ComputePosition()};
-                for (int32 i = bot->movespline->GetRawPathIndex() + 1; i <= spline.last(); ++i) path.push_back(spline.getPoint(i));
-                if (script->GetSpellCastForecast(42630, remaining) && pointgrid::CanArrive(pointgrid::PathLength(path), speed, remaining)) return true;
-                member.rejected.insert(member.goal);
-                member.late.insert(member.goal);
-                motion.StopOwnedBotMovement(MovementOwner::BossMechanic);
-                member.controlled = false;
-                member.goal = size_t(-1);
+                return true;
             }
+        }
+        else if (member.goal < state.points.size())
+        {
+            // A later throw covered the destination. Stop only our own spline.
+            if (member.controlled && member.spline == bot->movespline->GetId())
+                motion.StopOwnedBotMovement(MovementOwner::BossMechanic);
+            member.controlled = false;
+            member.goal = size_t(-1);
         }
         bot->InterruptNonMeleeSpells(false);
         // Reachability is individual: a failure for one player never removes a
@@ -888,10 +858,6 @@ bool Tick(PlayerbotAI* ai) {
                 hold();
                 return true;
             }
-            // Native forecast already charges this map update and all planning
-            // time spent in it. Refresh it after navigation as well.
-            if (!script->GetSpellCastForecast(42630, remaining)
-                || !pointgrid::CanArrive(std::hypot(point.x - bot->GetPositionX(), point.y - bot->GetPositionY()), speed, remaining)) break;
             // Native navigation must not serialize the raid or other encounters
             // behind the shared grid lock.
             lock.unlock();
@@ -901,19 +867,11 @@ bool Tick(PlayerbotAI* ai) {
             bool const complete = reachable
                 && std::hypot(finder.getPath().back().x - point.x, finder.getPath().back().y - point.y) <= 0.5f;
             float const length = complete ? pointgrid::PathLength(finder.getPath()) : 0.0f;
-            bool const arrive = complete && script->GetSpellCastForecast(42630, remaining)
-                && pointgrid::CanArrive(length, speed, remaining);
-            bool const moved = arrive && botmove::ExecutePath(bot, finder.getPath(), {});
+            bool const moved = complete && botmove::ExecutePath(bot, finder.getPath(), {});
             lock.lock();
             if (!complete)
             {
                 member.rejected.insert(index);
-                continue;
-            }
-            if (!arrive)
-            {
-                member.rejected.insert(index);
-                member.late.insert(index);
                 continue;
             }
             if (moved)
@@ -922,20 +880,19 @@ bool Tick(PlayerbotAI* ai) {
                 member.spline = bot->movespline->GetId();
                 member.controlled = true;
                 member.blockedLogged = false;
-                sLog.outError("[JANALAI-GRID] inst=%u bot=%u phase=move speed=%.3f length=%.3f travel_ms=%.0f remaining_ms=%u",
-                    bot->GetInstanceId(), bot->GetGUIDLow(), speed, length, std::ceil(double(length) * 1000.0 / speed), remaining);
+                sLog.outDebug("[JANALAI-GRID] inst=%u bot=%u phase=move length=%.3f throwing=%u",
+                    bot->GetInstanceId(), bot->GetGUIDLow(), length, uint32(throwing));
                 return true;
             }
-            member.rejected.insert(index);
+            break; // A temporary movement denial does not invalidate the destination.
         }
         if (!member.blockedLogged)
         {
             member.blockedLogged = true;
-            script->GetSpellCastForecast(42630, remaining);
-            sLog.outError("[JANALAI-GRID] inst=%u bot=%u phase=blocked speed=%.3f remaining_ms=%u rejected=%u",
-                bot->GetInstanceId(), bot->GetGUIDLow(), speed, remaining, uint32(member.rejected.size()));
+            sLog.outError("[JANALAI-GRID] inst=%u bot=%u phase=blocked rejected=%u",
+                bot->GetInstanceId(), bot->GetGUIDLow(), uint32(member.rejected.size()));
         }
-        return member.controlled;
+        return true;
     }
 
 } // ai::janalai::bombgrid
@@ -1067,7 +1024,7 @@ namespace ai::encountercombat::waves
     bool HatcherDuty(Player* bot)
     {
         return bot && Active(bot) && !PlayerbotAI::IsTank(bot)
-            && !PlayerbotAI::IsHeal(bot) && !janalai::IsPackCaster(bot);
+            && !PlayerbotAI::IsHeal(bot) && (!janalai::IsPackCaster(bot) || Hatchlings(bot).empty());
     }
 
     bool IsPackCaster(Player* bot)
@@ -1080,9 +1037,37 @@ namespace ai::encountercombat::waves
         return janalai::WarlockWork(bot) == janalai::WarlockPhase::Boss;
     }
 
-    bool CasterOnHatcher(Player* bot)
+    bool RefillBeforeHatcher(Player* bot)
     {
-        return janalai::WarlockWork(bot) == janalai::WarlockPhase::Hatcher;
+        if (bot->getClass() != CLASS_WARLOCK) return false;
+        auto* instance = janalai::ActiveInstance(bot);
+        if (!instance || (instance->GetJanalaiHatchedEggs(false) >= 20 && instance->GetJanalaiHatchedEggs(true) >= 20))
+            return false;
+        Creature* boss = instance->GetSingleCreatureFromStorage(NPC_JANALAI, true);
+        return boss && boss->GetHealthPercent() > 35.0f && CasterOnBoss(bot);
+    }
+
+    bool ReleasedHatcher(Player* bot, Unit* target)
+    {
+        if (!bot || !janalai::IsHatcher(target) || target->GetMapId() != 568) return false;
+        auto* instance = janalai::ActiveInstance(bot);
+        return instance && instance->GetJanalaiHatcherToKeep() != target->GetObjectGuid();
+    }
+
+    Creature* AssistHatcher(Player* bot)
+    {
+        if (!Active(bot)) return nullptr;
+        Creature* best = nullptr;
+        for (Creature* add : ArenaCreatures(bot))
+            if (janalai::IsHatcher(add) && add->IsAlive() && bot->CanAttack(add)
+                && PossibleAttackTargetsValue::AllowsDamageTarget(add, bot)
+                && (!best || add->GetObjectGuid() < best->GetObjectGuid())) best = add;
+        return best;
+    }
+
+    bool WisdomCollector(Player* bot)
+    {
+        return bot && bot->getClass() == CLASS_PALADIN && Active(bot) && janalai::AssignTanks(bot).adds == bot;
     }
 
     bool Loose(Player* bot, Unit* target)
@@ -1107,8 +1092,7 @@ namespace ai::encountercombat::waves
 
     bool DamageReady(Player* bot, Unit* target)
     {
-        return targetpolicy::IgnoresThreat(PossibleAttackTargetsValue::IgnoreModeOf(target))
-            || janalai::DamageTargetCollected(bot, target);
+        return janalai::DamageTargetCollected(bot, target);
     }
 
     std::vector<Creature*> Hatchlings(Player* bot)

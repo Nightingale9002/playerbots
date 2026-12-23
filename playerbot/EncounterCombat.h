@@ -410,7 +410,10 @@ namespace ai::encountercombat
         bool HatcherDuty(Player* bot);
         bool IsPackCaster(Player* bot);
         bool CasterOnBoss(Player* bot);
-        bool CasterOnHatcher(Player* bot);
+        bool RefillBeforeHatcher(Player* bot);
+        bool ReleasedHatcher(Player* bot, Unit* target);
+        Creature* AssistHatcher(Player* bot);
+        bool WisdomCollector(Player* bot);
         bool Loose(Player* bot, Unit* target);
         bool AtPickup(Player* bot, Unit const* target);
         bool PickupPoint(Player* bot, float& x, float& y, float& z);

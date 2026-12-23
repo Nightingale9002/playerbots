@@ -2888,6 +2888,8 @@ namespace
         bot->ApplySpellMod(spell->Id, SPELLMOD_RADIUS, radius, false);
         bool const needsBlizzardSlow = checkPack && bot->getClass() == CLASS_MAGE
             && sSpellMgr.GetFirstSpellInChain(spell->Id) == 10;
+        bool const utilitySlow = spell->Id == 10 || spell->Id == 42208;
+        bool waveChecked = false;
         SpellEntry const* blizzardSlow = nullptr;
         if (needsBlizzardSlow)
         {
@@ -2910,7 +2912,6 @@ namespace
         bool openingTargetFound = false;
         PlayerbotAI* const ai = bot->GetPlayerbotAI();
         bool const scenario = dpsfsm::SkipEngine(bot->GetGUIDLow());
-        Unit* const primary = jumpTarget ? jumpTarget : bot->GetVictim();
         auto const reject = [&](uint32 reason, Unit* enemy = nullptr)
         {
             if ((bot->GetMapId() == encounterposition::mechanics::ZulAmanMapId && sPlayerbotAIConfig.simMode && PlayerbotAI::PullAdmissionTraceEnabled())
@@ -2938,9 +2939,12 @@ namespace
                     : enemy->IsWithinLOS(x, y, z + bot->GetCollisionHeight(), true))
                 && ai::spelladmission::CanAffect(bot, spell, enemy))
             {
-                if (damage && !defensive && encountercombat::waves::IsHatchling(enemy)
-                    && !encountercombat::waves::AoeReady(bot, WaveEntries)) return reject(7, enemy);
-                if (damage && !defensive && enemy == primary && !encountercombat::waves::DamageReady(bot, enemy)) return reject(6, enemy);
+                if (damage && !defensive && !utilitySlow && encountercombat::waves::IsHatchling(enemy))
+                {
+                    if (!waveChecked && !encountercombat::waves::AoeReady(bot, WaveEntries)) return reject(7, enemy);
+                    waveChecked = true;
+                    if (!encountercombat::waves::DamageReady(bot, enemy)) return reject(6, enemy);
+                }
                 if (!damage) return true;
                 if (checkPack && enemy->HasBreakableByDamageCrowdControlAura())
                 {
@@ -2961,7 +2965,7 @@ namespace
                     bool const held = !elite && !ai::encountercombat::gauntlet::ProtectedAoe(bot, enemy)
                         && AttackAction::WaitingForTankThreat(ai, bot, enemy, spell);
                     // Explicit mechanic ceilings retain their own hard limit.
-                    if (held && (AttackAction::UsesRankedTankCeiling(enemy, bot)
+                    if (held && (encountercombat::waves::IsHatchling(enemy) || AttackAction::UsesRankedTankCeiling(enemy, bot)
                         || creaturecombat::GetThreatRule(enemy->GetMapId(), enemy->GetEntry()).Enabled())) return reject(3, enemy);
                     ++threatTargets;
                     if (!held) ++threatPassed;
@@ -9357,13 +9361,15 @@ namespace ai
         auto const groupTargets = encountertactics::GroupDamageTargets(s.bot);
         for (Unit* victim : blast)
         {
-            if (!encountertactics::AllowsGroupDamage(s.bot, victim, groupTargets)
+            if (!encountercombat::waves::DamageReady(s.bot, victim)
+                || !encountertactics::AllowsGroupDamage(s.bot, victim, groupTargets)
                 || !PossibleAttackTargetsValue::AllowsTarget(victim, s.bot)
                 || victim->HasBreakableByDamageCrowdControlAura()) return false;
             if (encountercombat::gauntlet::Active(s.bot) && !partypos::EngagedByParty(s.bot, victim)) return false;
             bool const elite = AttackAction::IsEliteThreatTarget(victim);
+            bool const hatchling = encountercombat::waves::IsHatchling(victim);
             unsigned explosions = 1;
-            if (elite)
+            if (elite || hatchling)
                 for (Unit* source : nearby)
                     if (source && source != primary && source->IsAlive()
                         && source->GetSpellAuraHolder(learnedSeedId, s.bot->GetObjectGuid())
@@ -9373,8 +9379,8 @@ namespace ai
             bool const held = !dpsfsm::SkipEngine(s.bot->GetGUIDLow())
                 && (elite || !encountercombat::gauntlet::ProtectedAoe(s.bot, victim))
                 && AttackAction::WaitingForTankThreat(ai, s.bot, victim,
-                    elite && victim != primary ? explosion : seedSpell, explosions);
-            if (held && (elite || AttackAction::UsesRankedTankCeiling(victim, s.bot)
+                    (elite || hatchling) && victim != primary ? explosion : seedSpell, explosions);
+            if (held && (elite || hatchling || AttackAction::UsesRankedTankCeiling(victim, s.bot)
                 || creaturecombat::GetThreatRule(victim->GetMapId(), victim->GetEntry()).Enabled())) return false;
             if (!held) ++passed;
         }
@@ -10237,9 +10243,7 @@ namespace ai
             return TickResult::Acted;
         }
 
-        // Between packs, spend the damage window on the boss. Combat pet setup
-        // and proactive refills wait for the hatchers; an unaffordable filler still
-        // uses the single-target table's health-safe Life Tap.
+        // The pre-wave refill owns the quiet window before this rotation.
         if (encountercombat::waves::CasterOnBoss(s.bot)
             && encountercombat::waves::IsBoss(s.target))
         {
@@ -17978,12 +17982,37 @@ namespace ai
         return true;
     }
 
+    // Assist from the assigned post without replacing a tank's victim or a healer's patient.
+    static bool AssistJanalaiHatcher(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+        Player* bot = s.bot;
+        if (bot->GetMapId() != 568 || s.casting || s.gcd || ai->SkillIssuedThisTick()
+            || !bot->IsInCombat() || bot->IsMoving()) return false;
+        Creature* add = encountercombat::waves::AssistHatcher(bot);
+        if (!add || !bot->IsWithinLOSInMap(add, true)) return false;
+        switch (bot->getClass())
+        {
+            case CLASS_PALADIN:
+                if (PlayerbotAI::IsTank(bot))
+                    return !add->IsCrowdControlled() && TryCast(ai, m, s, "hammer of justice", add);
+                return TryCast(ai, m, s, "holy shock", add);
+            case CLASS_DRUID:
+                return TryCast(ai, m, s, PlayerbotAI::IsTank(bot) ? "mangle (bear)" : "moonfire", add);
+            case CLASS_WARRIOR: return TryCast(ai, m, s, "shield slam", add);
+            case CLASS_SHAMAN: return TryCast(ai, m, s, "frost shock", add);
+            case CLASS_PRIEST: return TryCast(ai, m, s, "shadow word: pain", add);
+            default: return false;
+        }
+    }
+
     ai::dpsfsm::TickResult TickHealFsm(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         ai::dpsfsm::TickResult result;
         if (!healing::Dispatch(s.bot, [&](healing::Strategy const& strategy)
             { return ExecuteHealing(ai, m, s, strategy); }, result))
             result = ExecuteHealing(ai, m, s, {});
+        if (result == ai::dpsfsm::TickResult::Decline && s.bot->GetMapId() == 568
+            && !healingpause::Active(ai) && AssistJanalaiHatcher(ai, m, s)) return ai::dpsfsm::TickResult::Acted;
         if (HealManaAttack(ai, m, s, result == ai::dpsfsm::TickResult::Decline)) return ai::dpsfsm::TickResult::Acted;
         return result;
     }
@@ -18596,6 +18625,7 @@ namespace ai
     //   正常蓝量审判后补正义，低蓝保留智慧圣印回蓝。
     char const* PalProtSeal(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
+        if (encountercombat::waves::WisdomCollector(s.bot)) return "seal of wisdom";
         if (double(s.power) < TP(m, "prot_mana_low", 25.0))
             return SpellId(ai, s.bot, m, "seal of wisdom", false)
                 ? "seal of wisdom" : "seal of righteousness";
@@ -18768,18 +18798,16 @@ namespace ai
     {
         // The assigned collector spends mana on adds. Boss white swings and
         // Wisdom recovery have their own admission before the tank rotation.
-        bool const collectorBoss = encountercombat::waves::CollectorBossTarget(s.bot, s.target);
-        bool const collecting = encountercombat::waves::Collecting(s.bot);
-        if (collectorBoss && !collecting) return false;
+        bool const wisdomCollector = encountercombat::waves::WisdomCollector(s.bot);
+        if (wisdomCollector && !encountercombat::waves::Collecting(s.bot)) return false;
         bool acted = false;
         double const lowManaPct = TP(m, "prot_mana_low", 25.0);
         bool const lowMana = (double(s.power) < lowManaPct);
 
         if (PalConsecrate(ai, m, s)) return true;
 
-        // A stale Boss selection may not suppress add AOE, but no ordinary
-        // Boss-targeted rotation follows it. Consecration needs a nearby hatchling.
-        if (collectorBoss) return false;
+        // Keep Wisdom through ranged pickup and melee; do not spend it judging each add.
+        if (wisdomCollector) return PalKeepBuff(ai, m, s, "seal of wisdom");
 
         if (encountercombat::PreferVengeance(s.target)) damagePickup=false;
         char const* const seal = damagePickup ? "seal of righteousness" : PalProtSeal(ai, m, s);
@@ -19041,13 +19069,16 @@ namespace ai
 
         Snapshot s;
         BuildSnapshot(ai, m, s, boss);
-        if (encounterFocus ? bot->GetVictim() != boss : !TankFocusTarget(ai, m, s, boss)) return true;
+        bool const focused = encounterFocus ? bot->GetVictim() == boss : TankFocusTarget(ai, m, s, boss);
+        bool const janalaiCollector = encountercombat::waves::CollectorBossTarget(bot, boss);
+        if (!focused && !janalaiCollector) return true;
         if (s.casting || ai->SkillIssuedThisTick()) return true;
         if (UseManaPotion(m, s)) return true;
         bool const needsJudgement = !PalProtJudgementUp(boss, true);
         if (PalKeepBuff(ai, m, s, "seal of wisdom")) return true;
-        if (needsJudgement && PalBuffUp(ai, bot, m, "seal of wisdom"))
-            (void)TryCast(ai, m, s, "judgement", boss);
+        if (needsJudgement && PalBuffUp(ai, bot, m, "seal of wisdom")
+            && TryCast(ai, m, s, "judgement", boss)) return true;
+        if (janalaiCollector) AssistJanalaiHatcher(ai, m, s);
         return true; // Existing Wisdom is refreshed by melee, without another judgement.
     }
 
@@ -19874,6 +19905,8 @@ namespace ai
         // Do not fall through to Roar or Swipe when Mangle is out of reach.
         if (kind == TankKind::Bear && BearBossPickupPending(bot, s.target))
             return BearPickupMelee(ai, m, s, s.target) && ai->SkillIssuedThisTick();
+        if (!lowThreat && !damagePickup && encountercombat::waves::IsBoss(s.target)
+            && s.target->GetVictim() == bot && AssistJanalaiHatcher(ai, m, s)) return true;
         if (lowThreat && bot->CanReachWithMeleeAttack(lowThreat))
             TankFocusTarget(ai, m, s, lowThreat);
 
@@ -21515,7 +21548,7 @@ namespace ai
                         return TickResult::Acted;
                     else if (!learned("righteous fury"))
                         prepLog("righteous fury", "notlearned");
-                    if (prepBuff("holy shield"))
+                    if (!encountercombat::waves::AwaitingAdds(bot) && prepBuff("holy shield"))
                         return TickResult::Acted;
                 }
                 if (PalAuraUp(ai, bot, m))
@@ -24041,18 +24074,15 @@ namespace ai
     // ==========================================================================
     static bool TickJanalaiWarlockRecovery(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
-        if (!encountercombat::waves::CasterOnHatcher(bot)) return false;
-        // Hatchers belong to their assigned killers. Refill before the pack arrives;
-        // a live hatchling immediately hands control back to the existing seed layer.
-        m->holdThisTick = true;
-        if (bot->IsNonMeleeSpellCasted(false, false, true)) return true;
+        if (bot->getClass() != CLASS_WARLOCK || bot->GetMapId() != 568) return false;
+        // Top off between casts, never reserve a full-mana damage tick.
+        if (bot->IsNonMeleeSpellCasted(false, false, true) || ai->SkillIssuedThisTick()) return false;
+        m->wlManaGap = float(bot->GetMaxPower(POWER_MANA)) - float(bot->GetPower(POWER_MANA));
+        if (m->wlManaGap <= 0 || bot->GetHealthPercent() <= float(TP(m, "lifetap_hp", 55.0))
+            || !encountercombat::waves::RefillBeforeHatcher(bot)) return false;
         Snapshot s;
         BuildSnapshot(ai, m, s);
-        m->wlManaGap = float(bot->GetMaxPower(POWER_MANA)) - float(bot->GetPower(POWER_MANA));
-        if (bot->GetHealthPercent() > float(TP(m, "lifetap_hp", 55.0))
-            && m->wlManaGap >= float(TP(m, "lifetap_deficit", 2000.0)))
-            (void)TryCastSelf(ai, m, s, "life tap");
-        return true;
+        return TryCastSelf(ai, m, s, "life tap");
     }
 
     static bool KeepJanalaiSeedCast(Player* bot)
@@ -24127,6 +24157,7 @@ namespace ai
             encounteradds::Match match;
             if (!add || !add->IsAlive() || !add->IsInWorld() || !add->IsInMap(bot)
                 || (!encountercombat::waves::IsHatchling(add) && !encountercombat::waves::IsHatcher(add))) return match;
+            if (!encountercombat::waves::DamageReady(bot, add)) return match;
             match.configured = true;
             match.anchor = boss;
             match.distance = std::sqrt(add->GetDistance(boss, true, DIST_CALC_NONE));
@@ -27142,9 +27173,22 @@ namespace ai
         }
         if (encounterFocus)
         {
+            // A player skull still wins. Automatic hatcher priority must not
+            // displace the mage/warlock's collected hatchlings.
+            if (Unit* focus = bot->GetMapId() == 568 ? ActiveEncounterFocusTarget(bot) : nullptr;
+                focus && encountercombat::waves::IsHatcher(focus)
+                && encountercombat::waves::HatcherDuty(bot))
+            {
+                m->encounterSingle = true;
+                return SelectSingleDamageLayer(ai, m, true, focus)
+                    ? DamageLayerResult::Single : DamageLayerResult::NoTarget;
+            }
             // [2026-12-12 站长口径] 群战/遭遇焦点也必须先点杀骷髅/prio5：
             //   焦点分支以前直接进 AoE，点名目标只能被 AoE 顺带蹭到。
-            if (Unit* priority = PrioritySingleTarget(ai, m, true))
+            if (Unit* priority = PrioritySingleTarget(ai, m, true); priority
+                && !(encountercombat::waves::IsHatcher(priority) && encountercombat::waves::IsPackCaster(bot)
+                    && !PossibleAttackTargetsValue::IsPlayerSkullMarked(priority, bot)
+                    && encountercombat::waves::Active(bot) && !encountercombat::waves::Hatchlings(bot).empty()))
                 return SelectSingleDamageLayer(ai, m, false, priority)
                     ? DamageLayerResult::Single : DamageLayerResult::NoTarget;
             // The boss planner has already chosen its target and control duties.
@@ -27493,8 +27537,7 @@ namespace ai
                 m->holdThisTick = true;
                 return true;
             }
-            if ((!mechanic.ownsPosition || mechanic.allowsSupport)
-                && TickJanalaiWarlockRecovery(ai, m, bot)) return true;
+            if (!playerPullMovement && TickJanalaiWarlockRecovery(ai, m, bot)) return true;
             if (!playerPullMovement && (!mechanic.ownsPosition || mechanic.allowsSupport)
                 && !encountercombat::waves::AwaitingAdds(bot) && !encountercombat::airphase::RecoveryBoss(bot)
                 && !encountercombat::HasCollectorRecovery(bot)
@@ -27590,9 +27633,9 @@ namespace ai
                 if (recovery.boss)
                     return TickCollectorManaRecovery(ai, m, bot, recovery.boss, recovery.reason, true);
             }
+            if (!playerPullMovement && TickJanalaiCollectorRecovery(ai, m, bot)) return true;
             if ((!mechanic.ownsPosition || mechanic.allowsSupport)
-                && (TickJanalaiCollectorRecovery(ai, m, bot)
-                    || TickNightbaneCollectorRecovery(ai, m, bot))) return true;
+                && TickNightbaneCollectorRecovery(ai, m, bot)) return true;
 
             // Hold fire independently of range recovery, including a party
             // fight that has not yet put this distant DPS in combat.

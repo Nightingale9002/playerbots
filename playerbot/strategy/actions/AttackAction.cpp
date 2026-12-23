@@ -1173,6 +1173,8 @@ bool AttackAction::WaitingForCastThreat(Player* bot, Unit* target, SpellEntry co
 {
     if (!bot || !target || !spell || !bot->CanAttack(target)) return false;
     if (misdirection::RedirectedShot(bot,target,spell)) return false;
+    if (encountercombat::waves::ReleasedHatcher(bot, target)) return false;
+    if (!IsUtilityBlizzard(spell) && !encountercombat::waves::DamageReady(bot, target)) return true;
     PlayerbotAI* ai = bot->GetPlayerbotAI();
     if (!ai) return false;
     bool const immune = target->GetTypeId() == TYPEID_UNIT && ai::combatcontrol::IsImmuneToTaunt(target);
@@ -1186,7 +1188,7 @@ bool AttackAction::WaitingForCastThreat(Player* bot, Unit* target, SpellEntry co
         // Comparing its next spell against its own threat blocks pickup.
         if (ai->IsTank(bot) || encountergroup::Owner(bot,target)==bot || !HasThreatTank(ai, bot)) return false;
     }
-    else if (IsDamageArea(spell) || encountercombat::waves::Loose(bot, target) || !ShouldControlThreat(ai, bot, target)
+    else if (IsDamageArea(spell) || !ShouldControlThreat(ai, bot, target)
         || ai->IsInterruptableSpellCasting(target, spell->Id, EFFECT_MASK_ALL)) return false;
     if (!immune && PossibleAttackTargetsValue::IsOrderedFocus(target, bot)
         && !target->IsInCombat() && !target->getThreatManager().getCurrentVictim()) return false;
@@ -1211,14 +1213,12 @@ bool AttackAction::WaitingForCastThreat(Player* bot, Unit* target, SpellEntry co
 
 bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target, SpellEntry const* damageSpell, unsigned seedExplosions)
 {
-    // Kill a hatchling that escaped its collector immediately. Seed and every
-    // other damage area retain their normal footprint/threat admission.
-    if (!IsDamageArea(damageSpell) && encountercombat::waves::Loose(bot, target)) return false;
     bool const eliteArea = IsEliteThreatTarget(target) && IsDamageArea(damageSpell);
     // [2026-12-10 站长口径] 1 级暴风雪是**减速工具**：精英也放行（不需要仇恨）。
     //   只有它自己的低伤害承担风险，不因为目标是精英就挡住减速覆盖。
     if (IsUtilityBlizzard(damageSpell)) return false;
     if (misdirection::RedirectedShot(bot,target,damageSpell)) return false;
+    if (target && bot && !encountercombat::waves::DamageReady(bot, target)) return true;
     if (damageSpell && damageSpell->Id==122 && target && encountercombat::RescueNova(bot,target)) return false;
     if (!target || !ShouldControlThreat(ai, bot, target, eliteArea))
         return false;
@@ -1238,6 +1238,8 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
     uint32 const openingLead = burning ? 0u : OpeningThreatLead(target);
     double const ceiling = ThreatCeiling(bot, tankThreat);
     bool const hold = tankThreat <= 0.0f || tankThreat < openingLead || selfThreat >= ceiling
+        || (!eliteArea && encountercombat::waves::IsHatchling(target) && IsDamageArea(damageSpell)
+            && encountercombat::waves::Active(bot) && VictimThreatWouldOverdraw(ai, bot, target, damageSpell, seedExplosions))
         || (eliteArea && AreaThreatWouldOverdraw(ai, bot, target, damageSpell, seedExplosions));
 
     auto& state = ai::combatmovement::StateOf(bot);

@@ -3062,13 +3062,23 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
     bossstrategy::Update(ai);
     ai->ObservePacketEvents();
     bool const bossReady = ai->reactionEngine->PrepareBossPriority(elapsed);
-    // Jan'alai add-duty focus must be chosen before Boss strategy and survival
-    // can consume this update; their early returns previously skipped it.
+    // Resolve bomb movement before a normal slot or a focus switch can take
+    // the frame. Non-bomb frames still select the hatcher before formation.
+    bool survivalChecked = false;
     if (bot->IsInWorld() && bot->IsAlive() && bot->IsInCombat() && bot->GetMapId() == 568)
     {
         auto const zulaman = ai::encounterposition::mechanics::FindZulAmanFight(bot);
         if (zulaman.boss && zulaman.boss->GetEntry() == NPC_JANALAI)
+        {
+            ai::encounterposition::mechanics::EnsureProviders();
+            survivalChecked = true;
+            if (dpsfsm::TickSurvival(ai))
+            {
+                ai->ResetAIInternalUpdateDelay();
+                return;
+            }
             (void)dpsfsm::TickEncounterAddFocus(ai);
+        }
     }
     if (bossReady && TickBossStrategy(ai))
     {
@@ -3080,7 +3090,6 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
     // control rules or knockback/jump landing bookkeeping. Never freeze the
     // mandatory movement protocol while retaining a defensive spline.
     updateperf::Scope::Mark(updateperf::Stage::Survival);
-    bool survivalChecked = false;
     if (bot->IsInWorld() && bot->IsAlive()
         && (bot->GetMapId() == 532 || bot->GetMapId() == 555 || bot->GetMapId() == 565 || bot->GetMapId() == 568
             || ai::shareddamage::EnabledMap(bot->GetMapId())))
@@ -3095,12 +3104,12 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
         // renews the ordinary Janalai pickup/standing slot.
         if (zulaman.boss && zulaman.boss->GetEntry() == NPC_JANALAI)
         {
-            survivalChecked = true;
-            if (dpsfsm::TickSurvival(ai))
+            if (!survivalChecked && dpsfsm::TickSurvival(ai))
             {
                 ai->ResetAIInternalUpdateDelay();
                 return;
             }
+            survivalChecked = true;
             Unit* previous = bot->GetVictim();
             bool const addAction = dpsfsm::TickEncounterAddPriority(ai);
             if (addAction || bot->GetVictim() != previous) ai->ResetAIInternalUpdateDelay();

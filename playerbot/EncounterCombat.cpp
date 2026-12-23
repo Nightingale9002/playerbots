@@ -128,6 +128,10 @@ namespace ai::encountercombat
 
     Pickup PickupFor(Player* member, Creature* enemy)
     {
+        // Hatchers follow their egg route, not tank threat. Hatchlings have
+        // their own per-target pickup gate; neither should freeze the raid.
+        if (enemy && (janalai::IsHatcher(enemy) || enemy->GetEntry() == NPC_HATCHLING)
+            && janalai::ActiveInstance(member)) return Pickup::Proceed;
         // Pack AoE is gated separately. A random fixate also needs no tank.
         if ((enemy && enemy->GetMapId() == karathress::Map &&
             (enemy->GetEntry() == karathress::Fire || enemy->GetEntry() == karathress::Cyclone))
@@ -238,7 +242,7 @@ namespace ai::encountercombat
 
     bool HoldConsecration(Player* bot)
     {
-        return hydross::HoldConsecration(bot) || morogrim::HoldConsecration(bot) || leotheras::HoldConsecration(bot);
+        return waves::AwaitingAdds(bot) || hydross::HoldConsecration(bot) || morogrim::HoldConsecration(bot) || leotheras::HoldConsecration(bot);
     }
 
     bool PreferAgony(Unit* target)
@@ -599,6 +603,7 @@ namespace ai::encountercombat
 
     bool BypassesThreatControl(Player* bot, Unit* target)
     {
+        if (waves::ReleasedHatcher(bot, target)) return true;
         if (leotheras::Whirling(target) || leotheras::PersonalTarget(bot,target)) return true;
         if (akilzon::GauntletBurstTarget(bot, target) || nightbane::IgnoresThreat(bot, target)
             || encountertactics::IgnoresThreat(target)

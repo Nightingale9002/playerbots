@@ -540,10 +540,6 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
                     Hazard value(bomb->GetObjectGuid(), 2, radius, 42629);
                     value.SetKind(hazard::HazardKind::GroundAoe);
                     value.SetSpell(42630);
-                    auto* instance = dynamic_cast<ScriptedInstance*>(summonBot->GetMap()->GetInstanceData());
-                    Creature* boss = instance ? instance->GetSingleCreatureFromStorage(NPC_JANALAI, true) : nullptr;
-                    if (boss)
-                        value.SetWarning({hazard::WarningClock::ScriptForecast, boss->GetObjectGuid(), 42629});
                     ::AiSetValue<Hazard>(ai->GetAiObjectContext(), "add hazard", value);
                     ++registered;
                 }
