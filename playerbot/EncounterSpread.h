@@ -142,8 +142,10 @@ namespace ai { namespace spread {
             // from existing circles, without crossing any other hazard.
             std::vector<ai::pullback::Point> points;
             for(auto const& point:path)points.push_back({point.x,point.y,point.z});
-            if(!ai::pullback::PlayerPullbackPathAllowed(member,points))
+            Movement::PointsArray detour;
+            if(!ai::pullback::PlayerPullbackPathAllowed(member,points,&detour))
             {if(failure)*failure="hazard-route";return false;}
+            if(!detour.empty())path.swap(detour);
         }
         else if(!castavoid::RemainingPathSafe(member,path,failure)) return false;
         if(!partypos::SafeFromHazards(member,path.back().x,path.back().y))

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Common.h"
+#include "Movement/MoveSplineInitArgs.h"
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -9,7 +10,6 @@
 class Player;
 class Unit;
 class PlayerbotAI;
-namespace Movement { enum class PathOrigin; }
 
 namespace ai { namespace pullback
 {
@@ -116,10 +116,13 @@ namespace ai { namespace pullback
     bool MoveAllowed(Player* bot, float x, float y, float z, std::vector<Point>* checkedPath = nullptr,
         bool ignoreIdleAdds = false, Unit* permittedIdleTarget = nullptr, FailureDetails* failure = nullptr,
         bool* complete = nullptr);
-    bool PathAllowed(Player* bot, std::vector<Point> const& path);
+    // A null output validates only the supplied polyline. A nonempty detour
+    // replaces that polyline and must pass the caller's own admission checks.
+    bool PathAllowed(Player* bot, std::vector<Point> const& path, Movement::PointsArray* detour = nullptr);
     // Explicit returns admit idle packs, retaining arena and hazard checks.
     // They may leave an occupied hazard and must finish outside every hazard.
-    bool PlayerPullbackPathAllowed(Player* bot, std::vector<Point> const& path);
+    bool PlayerPullbackPathAllowed(Player* bot, std::vector<Point> const& path,
+        Movement::PointsArray* detour = nullptr);
     // Omitted origin value-initializes PathOrigin to Unverified. Only an executable
     // generated route (or a prefix of its unchanged segments) may supply Navmesh.
     bool MoveFacingEnemy(Player* tank, std::vector<Point> const& path, Unit* preferred = nullptr, bool lateral = false,

@@ -1,6 +1,7 @@
 #pragma once
 #include "playerbot/playerbot.h"
 #include "playerbot/PullbackSafety.h"
+#include "playerbot/BotHazardEscape.h"
 #include "MotionGenerators/MotionMaster.h"
 #include "Movement/MoveSplineInit.h"
 #include "Movement/MoveSpline.h"
@@ -129,7 +130,15 @@ namespace ai::botmove
         if (options.admits && !options.admits(path)) return reject("encounter-path");
         std::vector<ai::pullback::Point> checkedPath;
         for (auto const& point : path) checkedPath.push_back({point.x, point.y, point.z});
-        if (!ai::pullback::PathAllowed(bot, checkedPath)) return reject("pullback");
+        Movement::PointsArray detour;
+        if (!ai::pullback::PathAllowed(bot, checkedPath,
+            options.origin == Movement::PathOrigin::Navmesh ? &detour : nullptr)) return reject("pullback");
+        if (!detour.empty())
+        {
+            if (options.admits && !options.admits(detour)) return reject("encounter-path");
+            HazardRouteValidationScope validate(bot);
+            return ExecutePath(bot, detour, options);
+        }
         auto& motion = *bot->GetMotionMaster();
         if (options.continueEscape && !bot->movespline->Finalized()
             && motion.OwnsBotMovement(MovementOwner::Escape)
