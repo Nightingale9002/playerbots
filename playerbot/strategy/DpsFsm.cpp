@@ -310,6 +310,7 @@ namespace
         time_t tabSpecAt = 0;
         time_t specCheckedAt = 0;
         uint32 vexSupportLogAt = 0;
+        uint32 salvationCheckAt = 0;
         std::map<std::string, uint32> ids;      // 技能名 → 已学会的最高 rank id
         std::set<std::string> unresolved;       // 只报一次的"没有这个技能"
         std::set<std::string> flags;            // 一次性判断结果（如是否有强化灼烧）
@@ -16395,6 +16396,34 @@ namespace ai
         return false;
     }
 
+    // A resurrected healer loses Salvation. Reuse the blessing assignment
+    // only when it is missing, and never replace a whole class in combat.
+    static bool RestoreHealerSalvation(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+#ifdef MANGOSBOT_ONE
+        Player* bot = s.bot;
+        if (bot->getClass() != CLASS_PALADIN || !bot->IsInCombat() || s.casting || s.gcd
+            || !leotheras::InEncounterArea(bot) || TP(m, "pal_blessings", 1.0) < 1.0) return false;
+        uint32 const now = WorldTimer::getMSTime();
+        if (m->salvationCheckAt && WorldTimer::getMSTimeDiff(m->salvationCheckAt, now) < 4000)
+            return false;
+        m->salvationCheckAt = now ? now : 1;
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* p = ref->getSource();
+            if (!p || !p->IsAlive() || !p->IsInMap(bot) || !PlayerbotAI::IsHeal(p)
+                || p->HasAura(1038) || p->HasAura(25895) || !bot->IsWithinDistInMap(p, 30.f)) continue;
+            for (auto const& cast : ai::PlanPaladinBlessings(ai))
+                if (!strcmp(cast.spell, "blessing of salvation") && PlayerbotAI::IsHeal(cast.target)
+                    && !cast.target->HasAura(1038) && !cast.target->HasAura(25895)
+                    && ai->CanCastSpell(cast.spell, cast.target, 0)
+                    && TryCast(ai, m, s, cast.spell, cast.target)) return true;
+            break;
+        }
+#endif
+        return false;
+    }
+
     static bool HealPrep(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealCfg const* cfg)
     {
         if (s.bot->getClass() == CLASS_PALADIN && PalAssignBlessing(ai, m, s))
@@ -17685,7 +17714,8 @@ namespace ai
                     return TickResult::Acted;
                 }
             }
-            if (!s.bot->IsInCombat() && HealPrep(ai, m, s, cfg))
+            if ((!lowMana && RestoreHealerSalvation(ai, m, s))
+                || (!s.bot->IsInCombat() && HealPrep(ai, m, s, cfg)))
                 return TickResult::Acted;
             m->state = State::Idle;
             return TickResult::Decline;
@@ -17937,6 +17967,7 @@ namespace ai
             if (cfg->totems && HealTickTotems(ai, m, s))
                 return TickResult::Acted;
             if (TickUpkeep(ai, m, s) == TickResult::Acted
+                || (!lowMana && RestoreHealerSalvation(ai, m, s))
                 || (!s.bot->IsInCombat() && HealPrep(ai, m, s, cfg)))
                 return TickResult::Acted;
         }
@@ -20009,6 +20040,14 @@ namespace ai
                 && s.target && s.target->GetVictim()==bot && !bot->IsMoving()
                 && !morogrim::Collecting(bot))
                 acted = PalAssignBlessing(ai,m,s);
+            if (!acted && !damagePickup && !lowThreat && !aoe && leotheras::IsBoss(s.target))
+            {
+                Unit* victim = s.target->GetVictim();
+                if (victim && victim != bot && victim->IsPlayer()
+                    && (PlayerbotAI::IsTank(static_cast<Player*>(victim))
+                        || leotheras::DemonTank(bot, s.target) == victim))
+                    acted = RestoreHealerSalvation(ai, m, s);
+            }
         }
         else
         {
