@@ -1,4 +1,6 @@
 #include "playerbot/encounters/morogrim/morogrim.h"
+#include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/EncounterSpread.h"
 #include "playerbot/BotMovement.h"
 #include "Entities/DynamicObject.h"
 #include "playerbot/EncounterReadyPlan.h"

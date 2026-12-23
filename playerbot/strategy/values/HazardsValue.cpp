@@ -1,4 +1,5 @@
 #include "playerbot/encounters/nightbane/nightbane.h"
+#include "playerbot/SharedDamagePositioning.h"
 
 #include "playerbot/playerbot.h"
 #include "HazardsValue.h"

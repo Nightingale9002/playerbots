@@ -1,4 +1,7 @@
 #include "playerbot/playerbot.h"
+#include "playerbot/TankCarryMovement.h"
+#include "playerbot/CombatMovementState.h"
+#include "playerbot/EncounterSpread.h"
 #include "playerbot/GruulStrategy.h"
 #include "playerbot/GruulScatter.h"
 #include "playerbot/GruulFormation.h"

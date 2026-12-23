@@ -1,4 +1,5 @@
 // c++ -std=c++17 tests/EncounterCombatTest.cpp -o /tmp/encounter-test && /tmp/encounter-test
+#include "../playerbot/encounters/kargath/kargath.h"
 #include "../playerbot/TargetCastAdmission.h"
 #include "../playerbot/BossBurstControl.h"
 #include "../playerbot/EncounterCombat.h"
@@ -6,6 +7,10 @@
 #include <cstdio>
 
 using namespace ai::encountercombat;
+
+static_assert(ai::kargath::Matches(540, 16808));
+static_assert(!ai::kargath::Matches(540, 16809));
+static_assert(!ai::kargath::Matches(541, 16808));
 
 // Check the server callback and default arguments without linking the game.
 using CastGate = bool (*)(Unit*, SpellEntry const*, Item*, Unit*, std::uint32_t);

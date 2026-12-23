@@ -5,7 +5,7 @@
 #include "playerbot/TargetRulePolicy.h"
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/encounters/malacrass/malacrass.h"
-#include "playerbot/KargathArena.h"
+#include "playerbot/encounters/kargath/kargath.h"
 #include "playerbot/encounters/janalai/janalai.h"
 #include "playerbot/encounters/akilzon/akilzon.h"
 #include "playerbot/encounters/vexallus/vexallus.h"

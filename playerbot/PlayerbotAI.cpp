@@ -1,4 +1,5 @@
 #include "playerbot/WeaponEnchantPolicy.h"
+#include "playerbot/SharedDamagePositioning.h"
 #include "playerbot/encounters/leotheras/leotheras.h"
 #include "playerbot/encounters/hydross/hydross.h"
 #include "playerbot/GruulStrategy.h"
@@ -23,7 +24,7 @@
 #include "playerbot/encounters/janalai/janalai.h"
 #include "playerbot/encounters/malacrass/malacrass.h"
 #include "playerbot/BigBadWolfKite.h"
-#include "playerbot/KargathArena.h"
+#include "playerbot/encounters/kargath/kargath.h"
 #include "playerbot/encounters/kaelthas/kaelthas.h"
 #include "AI/BaseAI/UnitAI.h"
 #include "playerbot/EncounterPositioning.h"
@@ -122,7 +123,6 @@
 
 using namespace ai;
 
-static bool EnterKargathArena(PlayerbotAI* ai);
 
 std::vector<std::string>& split(const std::string &s, char delim, std::vector<std::string> &elems);
 std::vector<std::string> split(const std::string &s, char delim);
@@ -1343,91 +1343,6 @@ static void NoteTankFacing(Player* bot, bool anchorVictim, Unit* victim, Unit* c
         bot->GetGUIDLow(), anchorVictim ? "victim" : "target",
         victim ? victim->GetGUIDLow() : 0u, current ? current->GetGUIDLow() : 0u,
         victim && bot->CanReachWithMeleeAttack(victim) ? 1 : 0);
-}
-
-static bool EnterKargathArena(PlayerbotAI* ai)
-{
-    Player* bot = ai->GetBot();
-    if (!ai::kargath::Active(bot) || !bot->IsAlive() || PlayerbotAI::IsTank(bot)) return false;
-    auto const bounds = ai::kargath::Bounds(bot);
-    if (!bounds || !bounds->hasBounds) return false;
-
-    float const px = bot->GetPositionX(), py = bot->GetPositionY();
-    float const distance = bossarena::Dist2d(px, py, bounds->bx, bounds->by);
-    if (distance <= bounds->brad || !ai->CanMove()) return false;
-
-    auto& motion = *bot->GetMotionMaster();
-    MotionMaster::MovementScope scope(motion, MovementOwner::Arena);
-    if (!motion.CanChangeMovement()) return false;
-    if (motion.OwnsBotMovement(MovementOwner::Arena)) return true;
-    if (ai->IsResurrectingPartyMember() || ai->IsCurrentHealUseful()) return false;
-
-    // Enter at the nearby edge with enough room for the regular combat positioning.
-    float const fraction = std::max(0.0f, bounds->brad - 4.0f) / distance;
-    float x = bounds->bx + (px - bounds->bx) * fraction;
-    float y = bounds->by + (py - bounds->by) * fraction;
-    float z = bot->GetPositionZ();
-    ai::spread::Point seat;
-    ai::spread::Profile profile;
-    if (Unit* boss = ai::kargath::ActiveBoss(bot); boss && ai::spread::Slot(bot, seat, profile, boss))
-    {
-        x = seat.x;
-        y = seat.y;
-        z = seat.z;
-    }
-    else
-        bot->UpdateAllowedPositionZ(x, y, z);
-    std::vector<ai::pullback::Point> checked;
-    if (!ai::pullback::MoveAllowed(bot, x, y, z, &checked) || checked.size() < 2
-        || !bossarena::Inside(*bounds, checked.back().x, checked.back().y)) return false;
-
-    ai->InterruptSpell(false, true);
-    if (bot->IsNonMeleeSpellCasted(false, false, true)) return false;
-    Movement::PointsArray path;
-    for (auto const& point : checked) path.emplace_back(point.x, point.y, point.z);
-    motion.MovePath(path, FORCED_MOVEMENT_RUN, false, false);
-    return motion.OwnsBotMovement(MovementOwner::Arena);
-}
-
-static void UpdateKargathTankPosition(PlayerbotAI* ai)
-{
-    using namespace ai::kargath;
-    Player* bot = ai->GetBot();
-    if (!bot->IsAlive() || !PlayerbotAI::IsTank(bot) || !ai->CanMove() || !ai->CanMoveDuringFsmCast()) return;
-    Unit* boss = ActiveBoss(bot);
-    if (!boss || boss->GetVictim() != bot) return;
-    if (boss->AI() && boss->AI()->GetCombatScriptStatus()) return;
-    if (IsRescueTarget(bot, bot->GetVictim())) return;
-
-    auto& motion = *bot->GetMotionMaster();
-    MotionMaster::MovementScope scope(motion, MovementOwner::Arena);
-    if (motion.OwnsBotMovement(MovementOwner::Arena) || !motion.CanChangeMovement()) return;
-
-    auto const bounds = Bounds(bot);
-    if (!bounds || !bounds->hasBounds) return;
-    // Keep the boss between the tank's melee position and the reinforcement corridor.
-    float x, y, z;
-    TankPoint(bot, boss, x, y, z);
-    if (bossarena::Dist2d(bot->GetPositionX(), bot->GetPositionY(), x, y) <= 0.75f)
-    {
-        if (motion.HoldBotPosition(MovementOwner::Arena))
-        {
-            if (bot->HasInArcAt(bot->GetPositionX(), bot->GetPositionY(), CorridorBearing, boss))
-            {
-                if (std::abs(std::remainder(bot->GetOrientation() - CorridorBearing, 2.0f * ai::spread::Pi)) > 0.1f)
-                    bot->SetFacingTo(CorridorBearing);
-            }
-            else if (!bot->HasInArc(boss))
-                bot->SetFacingToObject(boss);
-        }
-        return;
-    }
-
-    std::vector<ai::pullback::Point> checked;
-    bool complete = false;
-    if (bossarena::Inside(*bounds, x, y) && ai::pullback::MoveAllowed(bot, x, y, z, &checked,
-        false, nullptr, nullptr, &complete))
-        ai::pullback::MoveFacingEnemy(bot, checked, boss, false, Movement::PathOrigin::Navmesh, complete);
 }
 
 void PlayerbotAI::UpdateFaceTarget(uint32 elapsed, bool minimal)
@@ -3206,7 +3121,7 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
 
     // Only update the internal ai when no reaction is running and the internal ai can be updated
     if (!ai->UpdateAIReaction(0, doMinimalReaction, bot->IsTaxiFlying())
-        && !EnterKargathArena(ai) && ai->CanUpdateAIInternal())
+        && !ai::kargath::EnterArena(ai) && ai->CanUpdateAIInternal())
     {
         // Update the delay with the spell cast time
         Spell* currentSpell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
@@ -3226,7 +3141,7 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
             if (!ai::kargath::Active(bot)) bossarena::Tick(ai);
             if (!minimal && !ai->IsRaidReadyHolding() && ai->AllowActivity() && ai->TryAutoAttack())
                 return;
-            UpdateKargathTankPosition(ai);
+            ai::kargath::UpdateTankPosition(ai);
             Creature* akilzon = ai::akilzon::ActiveBoss(bot);
             if (!akilzon || !ai::akilzon::RecoverBoss(ai, akilzon))
             {

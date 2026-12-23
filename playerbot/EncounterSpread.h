@@ -3,7 +3,8 @@
 #include "playerbot/EncounterSpreadLifecycle.h"
 #include "playerbot/EncounterGroup.h"
 #include "playerbot/GroundPacking.h"
-#include "playerbot/KargathArena.h"
+#include "playerbot/BossArena.h"
+#include "playerbot/encounters/kargath/kargath.h"
 #include "playerbot/SlotDistribution.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/CastAvoidance.h"
@@ -111,8 +112,6 @@ namespace ai { namespace spread {
         Unit* enemy=bot->GetMap()->GetCreature(boss);
         return enemy && enemy->IsAlive() && partypos::EngagedByParty(bot,enemy);
     }
-    enum class RouteEnd { Exact, Advance };
-
     inline bool Route(Player* member,Point const& p,Movement::PointsArray& path,float& cost,float tolerance,
         char const** failure=nullptr, RouteEnd end = RouteEnd::Exact, bool* complete=nullptr,
         bool allowHazardExit=false)
@@ -440,7 +439,7 @@ namespace ai { namespace spread {
     {
         Profile const& profile=plan.profile;
         Rule rule=profile.geometry;
-        if (boss->GetMapId() != 540 || boss->GetEntry() != NPC_KARGATH_BLADEFIST)
+        if (!kargath::Matches(boss->GetMapId(), boss->GetEntry()))
             rule.separation=rule.bounceDistance+0.05f;
         float const tolerance=rule.arrivalTolerance;
         std::vector<Player*> melee,healers,ranged;
@@ -450,7 +449,7 @@ namespace ai { namespace spread {
         auto const inGroupRange=[&](Point const& a,Point const& b)
         {
             if(!WithinEncounterGroupRange(a,b,membership,tolerance))return false;
-            if(boss->GetMapId()==540 && boss->GetEntry()==NPC_KARGATH_BLADEFIST
+            if(kargath::Matches(boss->GetMapId(), boss->GetEntry())
                 && !InnerMember(partypos::RoleOf(players.at(a.tag),boss),profile)
                 && !InnerMember(partypos::RoleOf(players.at(b.tag),boss),profile))
                 return Distance(a,b)>=kargath::BacklineSeparation+2*tolerance;

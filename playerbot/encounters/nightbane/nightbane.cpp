@@ -1,4 +1,8 @@
 #include "playerbot/playerbot.h"
+#include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/CombatMovementState.h"
+#include "playerbot/EncounterSpread.h"
+#include "playerbot/EncounterCombat.h"
 #include "playerbot/encounters/nightbane/nightbane.h"
 #include "NightbaneTerraceGrid.h"
 #include "playerbot/EncounterPositioning.h"
@@ -1280,5 +1284,48 @@ namespace ai::nightbane
             if (!MakeSlot(p,f,slot) || std::hypot(p->GetPositionX()-slot.x,p->GetPositionY()-slot.y)>2.0f) return false;
         }
         return true;
+    }
+}
+
+namespace ai::encountercombat::airphase
+{
+    Player* MainTank(Player* bot)
+    {
+        return nightbane::MainTank(bot);
+    }
+
+    bool Airborne(Player* bot)
+    {
+        return nightbane::Airborne(bot);
+    }
+
+    Creature* RecoveryBoss(Player* bot)
+    {
+        return nightbane::CollectorRecoveryBoss(bot);
+    }
+
+    Creature* GroundBoss(Player* bot)
+    {
+        return nightbane::GroundTankBoss(bot);
+    }
+
+    Creature* PickupBoss(Player* bot, bool& landing)
+    {
+        return nightbane::TankPickupBoss(bot, landing);
+    }
+
+    bool IgnoresThreat(Player* bot, Unit* target)
+    {
+        return nightbane::IgnoresThreat(bot, target);
+    }
+
+    bool IsSummon(Player* bot, Unit* target)
+    {
+        return nightbane::IsSummonedSkeleton(bot, target);
+    }
+
+    bool Tick(PlayerbotAI* ai, bool& moving)
+    {
+        return nightbane::Tick(ai, moving);
     }
 }

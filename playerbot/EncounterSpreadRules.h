@@ -1,4 +1,5 @@
 #pragma once
+#include "playerbot/encounters/kargath/kargath.h"
 #include "playerbot/playerbot.h"
 #include "playerbot/EncounterSpreadPolicy.h"
 #include "playerbot/BossPullGeometry.h"
@@ -220,23 +221,7 @@ namespace ai { namespace spread {
             next[key]=p;
         } while(rows->NextRow());
 
-        // Kargath shares the Curator seat solver around the prescribed fight point.
-        // Arena movement puts the tank opposite the reinforcement corridor.
-        Profile kargath;
-        kargath.center = {ai::kargath::BossX, ai::kargath::BossY, ai::kargath::BossZ};
-        kargath.centerSet = true;
-        kargath.tankBearing = ai::kargath::TankBearing;
-        kargath.geometry.distanceMode = true;
-        kargath.geometry.radiusMin = 10.0f;
-        kargath.geometry.radiusMax = 20.0f;
-        kargath.geometry.separation = 7.0f;
-        kargath.geometry.pairDistanceMax = 35.0f;
-        kargath.moveMask = 30u;
-        kargath.countMask = 31u;
-        kargath.layout.unified = true;
-        kargath.layout.liveMelee = true;
-        kargath.layout.innerRoleMask = 3u;
-        next[{540, 16808}] = kargath;
+        next[{ai::kargath::MapId, ai::kargath::BossId}] = ai::kargath::Formation();
         next[{568, 23574}] = akilzon;
         snapshot.swap(next);return snapshot;
     }

@@ -21,6 +21,7 @@
 #include "playerbot/encounters/curator/curator.h"
 #include "playerbot/BossBurstControl.h"
 #include "playerbot/EncounterTactics.h"
+#include "playerbot/encounters/kargath/kargath.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "Combat/ThreatManager.h"
 #include "Spells/SpellMgr.h"

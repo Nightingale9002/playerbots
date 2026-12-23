@@ -348,4 +348,26 @@ namespace ai::encountercombat
         bool TryAreaSlow(PlayerbotAI* ai);
         bool TickBombs(PlayerbotAI* ai);
     }
+
+    namespace airphase
+    {
+        Player* MainTank(Player* bot);
+        bool Airborne(Player* bot);
+        Creature* RecoveryBoss(Player* bot);
+        Creature* GroundBoss(Player* bot);
+        Creature* PickupBoss(Player* bot, bool& landing);
+        bool IgnoresThreat(Player* bot, Unit* target);
+        bool IsSummon(Player* bot, Unit* target);
+        bool Tick(PlayerbotAI* ai, bool& moving);
+    }
+
+    namespace arena
+    {
+        bool Active(Player* bot);
+        Unit* ActiveBoss(Player* bot);
+        bool SingleTarget(Player* bot);
+        bool ImmediatePickup(Player* bot, Unit* target);
+        bool DeferRearPickup(Player* bot, Unit* target);
+        bool AllowsPickup(Player* bot, Unit* target);
+    }
 }

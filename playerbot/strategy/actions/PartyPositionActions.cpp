@@ -4,6 +4,10 @@
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/EncounterSpread.h"
 #include "playerbot/EncounterPositioning.h"
+#include "playerbot/SharedDamagePositioning.h"
+#include "playerbot/TankCarryMovement.h"
+#include "playerbot/encounters/akilzon/akilzon.h"
+#include "playerbot/encounters/zuljin/zuljin.h"
 #include "playerbot/BotMovement.h"
 #include "Movement/MoveSpline.h"
 
@@ -17,22 +21,6 @@ namespace
         // keeps its tighter horizontal tolerance.
         return partypos::TankWallAssigned(bot) ? 0.25f : 0.5f;
     }
-
-    void TraceMurmurMove(Player* bot, char const* reason)
-    {
-        using namespace encounterposition::mechanics;
-        if (!bot || bot->GetMapId() != 555 || !MurmurActive(bot)) return;
-        std::lock_guard<std::mutex> lock(Mutex());
-        auto it = States().find(bot->GetGUIDLow());
-        if (it == States().end()) return;
-        uint32 const now = WorldTimer::getMSTime();
-        if (it->second.moveAt && WorldTimer::getMSTimeDiff(it->second.moveAt, now) < 2000) return;
-        it->second.moveAt = now ? now : 1;
-        sLog.outError("[MURMUR-MOVE] guid=%u inst=%u result=%s moving=%u casting=%u x=%.3f y=%.3f z=%.3f",
-            bot->GetGUIDLow(), bot->GetInstanceId(), reason, uint32(bot->IsMoving()),
-            uint32(bot->IsNonMeleeSpellCasted(false, false, true)),
-            bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
-    }
 }
 
 bool MoveToPartySlotAction::isPossible()
@@ -41,7 +29,7 @@ bool MoveToPartySlotAction::isPossible()
     partypos::Slot slot;
     char const* reason = nullptr;
     if (!partypos::SlotFor(bot, slot, &reason))
-    { TraceMurmurMove(bot, reason ? reason : "no-slot"); return false; }
+    { encounterposition::mechanics::TraceMurmurMove(bot, reason ? reason : "no-slot"); return false; }
     // 座位：到达容差/读条门/坦克步进都在 ExecuteSeatMove() 内判定（原 Spread 语义）。
     if (reason && std::strcmp(reason, "seats") == 0) return true;
     partypos::MechanicActiveFn active = partypos::MechanicActiveProvider();
@@ -96,7 +84,7 @@ bool MoveToPartySlotAction::Execute(Event& event)
                 bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), slot.x, slot.y, slot.z,
                 uint32(bot->IsMoving()), uint32(bot->IsNonMeleeSpellCasted(false, false, true)));
         }
-        if (murmur) TraceMurmurMove(bot, reason);
+        if (murmur) encounterposition::mechanics::TraceMurmurMove(bot, reason);
         if (storm && traceStorm)
             sLog.outError("[AKILZON-STACK] inst=%u tick=%u bot=%u target=%u result=%s x=%.3f y=%.3f",
                 bot->GetInstanceId(), WorldTimer::getMSTime(), bot->GetGUIDLow(),
@@ -110,7 +98,7 @@ bool MoveToPartySlotAction::Execute(Event& event)
     }
     if (!storm && !partypos::SlotFor(bot, slot, &reason))
     {
-        TraceMurmurMove(bot, reason ? reason : "no-slot");
+        encounterposition::mechanics::TraceMurmurMove(bot, reason ? reason : "no-slot");
         return false;
     }
 

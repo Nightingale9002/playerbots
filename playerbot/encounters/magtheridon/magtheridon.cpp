@@ -1,4 +1,5 @@
 #include "playerbot/encounters/magtheridon/magtheridon.h"
+#include "playerbot/EncounterSpread.h"
 #include "playerbot/EncounterPullCountdown.h"
 #include "playerbot/HealingStrategy.h"
 #include "playerbot/BotHazardEscape.h"

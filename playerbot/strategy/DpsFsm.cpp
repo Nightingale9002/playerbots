@@ -5,7 +5,6 @@
 #include "playerbot/BossOpening.h"
 #include <cctype>
 #include "playerbot/strategy/FsmPullActions.h"
-#include "playerbot/KargathArena.h"
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/strategy/actions/ReachTargetActions.h"
@@ -155,8 +154,8 @@ namespace ai
         {
             if (!bot->IsInCombat() || !PlayerbotAI::IsTank(bot))
                 return false;
-            if (ai::kargath::Active(bot) && ai::kargath::NeedsImmediatePickup(bot, target)) return false;
-            if (ai::kargath::DeferRearPickup(bot, target)) return true;
+            if (encountercombat::arena::ImmediatePickup(bot, target)) return false;
+            if (encountercombat::arena::DeferRearPickup(bot, target)) return true;
             if (!bot->HasInArc(target)) return false;
 
             float const x = bot->GetPositionX(), y = bot->GetPositionY();
@@ -1137,10 +1136,6 @@ namespace
                 && magtheridon::AllowsAttack(bot, target));
     }
 
-    bool KargathSingleTarget(Player* bot)
-    {
-        return ai::kargath::Active(bot) && !PlayerbotAI::IsTank(bot) && !PlayerbotAI::IsHeal(bot);
-    }
     size_t GauntletAoeCount(Player* bot)
     {
         size_t count = 0;
@@ -1153,12 +1148,12 @@ namespace
     //   诊断日志仍然打 pack10/pack30 原值，不混用。
     int AoeCount10(Snapshot const& s, BotMem* m)
     {
-        if (KargathSingleTarget(s.bot)) return 0;
+        if (encountercombat::arena::SingleTarget(s.bot)) return 0;
         return s.aoe10;
     }
     int AoeCount30(Snapshot const& s, BotMem* m)
     {
-        if (KargathSingleTarget(s.bot)) return 0;
+        if (encountercombat::arena::SingleTarget(s.bot)) return 0;
         return s.aoe30;
     }
     float AoERange(BotMem* m) { return float(TP(m, "aoe_range", 11.0)); }
@@ -4617,7 +4612,7 @@ namespace
             || bot->IsNonMeleeSpellCasted(false, false, true)
             || ai->SkillIssuedThisTick() || m->castThisTick) return false;
         auto const& attackers = ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>("attackers")->Get();
-        bool const bossFight = nightbane::MainTank(bot) || std::any_of(attackers.begin(), attackers.end(), [&](ObjectGuid guid)
+        bool const bossFight = encountercombat::airphase::MainTank(bot) || std::any_of(attackers.begin(), attackers.end(), [&](ObjectGuid guid)
         {
             Creature* enemy = ai->GetCreature(guid);
             return enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot)
@@ -6855,7 +6850,7 @@ namespace ai
             return false;
         // [2026-12-11 站长口径] 夜之魇空中阶段刷骷髅那一段不再铺暴风雪（改魔爆术），
         //   所以这里也不再把"空中骷髅波"当成减速职责。
-        if (nightbane::Airborne(s.bot)) return false;
+        if (encountercombat::airphase::Airborne(s.bot)) return false;
         // Explicit slowing duty may cover the tank's pack; other automatic
         // downranking remains limited to a mage that is actually being chased.
         return TP(m, "slow_role", -1.0) >= 1.0 || s.target->GetVictim() == s.bot;
@@ -9741,7 +9736,7 @@ namespace ai
         if (!prof || prof->count <= 0 || !prof->dots[0]) return false;
         int const cap = prof->maxTargets > 0 ? prof->maxTargets : int(TP(m, "multidot_max", 5.0));
         int const minTargets = prof->minEngaged > 0 ? prof->minEngaged : int(TP(m, "multidot_min_targets", 2.0));
-        if (cap <= 1 || minTargets <= 1 || s.engaged30 < minTargets || KargathSingleTarget(s.bot))
+        if (cap <= 1 || minTargets <= 1 || s.engaged30 < minTargets || encountercombat::arena::SingleTarget(s.bot))
             return false;
         char const* const name = prof->dots[0];
         uint32 const id = SpellId(ai, s.bot, m, name, false);
@@ -10888,7 +10883,7 @@ namespace ai
 
         // 减速需求（`slow_role`）：暴风雪（1 级一样减速、蓝耗低得多；中心点就是这堆怪）
         // [2026-12-11 站长口径] 夜之魇空中刷骷髅段不放暴风雪（改魔爆术）。
-        if (TP(m, "slow_role", 0.0) >= 1.0 && !nightbane::Airborne(s.bot))
+        if (TP(m, "slow_role", 0.0) >= 1.0 && !encountercombat::airphase::Airborne(s.bot))
         {
             uint32 const slowRank = uint32(TP(m, "aoe_slow_rank", 1.0) + 0.5);
             uint32 const blizzardId = SpellIdAtRank(ai, m, "blizzard", slowRank ? slowRank : 1);
@@ -17766,7 +17761,7 @@ namespace ai
 
         // Kargath's opening can cost several healing casts while Restoration
         // rebuilds its four totems. Cover the tank before optional upkeep.
-        if (cfg->totems && role != 3 && ai::kargath::Active(s.bot))
+        if (cfg->totems && role != 3 && encountercombat::arena::Active(s.bot))
             for (HealTgt const& patient : list)
                 if (patient.tank && HealOneTarget(ai, m, s, cfg, patient, tankPct, goalPct, lowMana, State::Tank))
                     return TickResult::Acted;
@@ -18735,7 +18730,7 @@ namespace ai
                 || combatcontrol::IsImmuneToTaunt(enemy))
                 continue;
             if (!PossibleAttackTargetsValue::AllowsTarget(enemy, bot) || enemy->HasBreakableByDamageCrowdControlAura()
-                || !partypos::EngagedByParty(bot, enemy) || ai::kargath::DeferRearPickup(bot, enemy))
+                || !partypos::EngagedByParty(bot, enemy) || encountercombat::arena::DeferRearPickup(bot, enemy))
                 return false;
             Unit* victim = enemy->GetVictim();
             if (!victim || victim == bot) continue;
@@ -18762,7 +18757,7 @@ namespace ai
         (void)JanalaiAoeReady(s.bot);
         // The outer survival hook reaches this before the collector recovery
         // tick. Apply the same ground/add-tank gate at the shared spell entry.
-        if (nightbane::CollectorRecoveryBoss(s.bot) || encountercombat::HoldConsecration(s.bot)
+        if (encountercombat::airphase::RecoveryBoss(s.bot) || encountercombat::HoldConsecration(s.bot)
             || (s.bot->IsMounted() && encountercombat::gauntlet::WantsMount(s.bot))) return false;
         if (s.casting) return false;
         bool const campOpening = encountercombat::gauntlet::CampOpening(s.bot) || encountercombat::CollectorWave(s.bot);
@@ -18977,7 +18972,7 @@ namespace ai
         // decisions still use Decide(), including the opener's ownership.
         if (!tanksplit::AllowsPullAttack(bot, tgt)) return false;
         if (!encountergroup::AllowsTarget(bot, tgt)) return false;
-        if (!ai::kargath::AllowsTarget(bot, tgt) || ai::kargath::DeferRearPickup(bot, tgt))
+        if (!encountercombat::arena::AllowsPickup(bot, tgt))
             return false;
 
         s.target = tgt;
@@ -19091,7 +19086,7 @@ namespace ai
 
     static bool TickNightbaneCollectorRecovery(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
-        Creature* boss = nightbane::CollectorRecoveryBoss(bot);
+        Creature* boss = encountercombat::airphase::RecoveryBoss(bot);
         return boss && TickCollectorManaRecovery(ai, m, bot, boss, "nightbane-collector-recovery");
     }
 
@@ -19160,7 +19155,7 @@ namespace ai
         TankKind const kind = TankKindOf(ai, m);
         if (!target || !PossibleAttackTargetsValue::AllowsTarget(target, s.bot)
             || ai::nalorakk::DeferPickup(s.bot, target)
-            || ai::kargath::DeferRearPickup(s.bot, target)
+            || encountercombat::arena::DeferRearPickup(s.bot, target)
             || partypos::TankWallAssigned(s.bot) || aurahazard::Active(s.bot) || partypos::CastCoverActive(s.bot)
             || (kind != TankKind::WarriorProt && kind != TankKind::Bear))
             return release();
@@ -19292,7 +19287,7 @@ namespace ai
             || (pull && pull->IsPlayerRangedPullTarget(target));
         bool const playerPush = pull && pull->IsPlayerPushTarget(target);
         auto& motion = *bot->GetMotionMaster();
-        MovementOwner const moveOwner = rescue && ai::kargath::Active(bot)
+        MovementOwner const moveOwner = rescue && encountercombat::arena::Active(bot)
             ? MovementOwner::Arena : rescue && encountercombat::gauntlet::Active(bot)
                 ? MovementOwner::Reaction : MovementOwner::Combat;
         MotionMaster::MovementScope movementOwner(motion, moveOwner);
@@ -19501,7 +19496,7 @@ namespace ai
         bool const playerMarked = group->IsPlayerTargetIcon(skullIndex);
         if (!skull || !bot->CanAttack(skull)
             || (!playerMarked && (!bot->IsInCombat() || !partypos::EngagedByParty(bot, skull)))
-            || ai::kargath::DeferRearPickup(bot, skull)
+            || encountercombat::arena::DeferRearPickup(bot, skull)
             || !PossibleAttackTargetsValue::IsPossibleTarget(skull, bot, sPlayerbotAIConfig.sightDistance, false)) return false;
 
         // Follow an already selected skull, or switch to one this tank is holding.
@@ -20182,8 +20177,8 @@ namespace ai
         Creature* const phoenixFocus = encountercombat::DedicatedTankAdd(bot);
         if (phoenixFocus && (s.target != phoenixFocus || bot->GetVictim() != phoenixFocus))
             TankFocusTarget(ai, m, s, phoenixFocus);
-        if (s.target && (!ai::kargath::AllowsTarget(bot, s.target) || ai::kargath::DeferRearPickup(bot, s.target)))
-            if (Unit* boss = ai::kargath::ActiveBoss(bot))
+        if (s.target && (!encountercombat::arena::AllowsPickup(bot, s.target)))
+            if (Unit* boss = encountercombat::arena::ActiveBoss(bot))
                 TankFocusTarget(ai, m, s, boss);
 
         uint32 const nowMs = WorldTimer::getMSTime();
@@ -20220,7 +20215,7 @@ namespace ai
 
         // Ground duty belongs to the planned Nightbane main tank. Residual
         // skeleton rescues must not delay rebuilding threat after landing.
-        if (Creature* boss = nightbane::GroundTankBoss(bot))
+        if (Creature* boss = encountercombat::airphase::GroundBoss(bot))
         {
             TankFocusTarget(ai, m, s, boss);
             adds.assign(1, boss);
@@ -20296,7 +20291,7 @@ namespace ai
                 ++onMe;
                 continue;
             }
-            if (ai::kargath::DeferRearPickup(bot, u)) continue;
+            if (encountercombat::arena::DeferRearPickup(bot, u)) continue;
             // [2026-11-20 站长口径·双坦分流] 归属判据统一在 `tanksplit::Decide()`（见 TankSplit.h）：
             //   队友坦只拉着 1 只 ⇒ 继续跳过（[2026-11-17] 的"不抢"口径不变）；
             //   他同时拉着 >=2 只 ⇒ 他超载，这只**允许我接**（否则先手那名坦把两只都拉住后，
@@ -23387,7 +23382,7 @@ namespace ai
     static bool TickBossTankPickup(PlayerbotAI* ai, BotMem* m, Player* bot, Creature* released)
     {
         bool landing=false;
-        Creature* boss=released ? released : nightbane::TankPickupBoss(bot,landing);
+        Creature* boss=released ? released : encountercombat::airphase::PickupBoss(bot,landing);
         if (!boss) return false;
         m->holdThisTick=true;
         m->holdIntent=released ? "leotheras-pickup" : landing ? "nightbane-landing-reserve" : "nightbane-landing-pickup";
@@ -23442,7 +23437,7 @@ namespace ai
 
     static bool TickNightbaneSupport(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
-        Player* tank = nightbane::MainTank(bot);
+        Player* tank = encountercombat::airphase::MainTank(bot);
         if (!tank || bot->IsNonMeleeSpellCasted(false,false,true) || ai->SkillIssuedThisTick()) return false;
         if (Group* group=bot->GetGroup())
             for (GroupReference* ref=group->GetFirstMember();ref;ref=ref->next())
@@ -24253,7 +24248,7 @@ namespace ai
         {
             case CLASS_MAGE:
                 // [2026-12-11 站长口径] 夜之魇空中刷骷髅段：魔爆术，不放暴风雪。
-                if (nightbane::Airborne(s.bot)) return CastSelfCentered(ai, m, s, "arcane explosion");
+                if (encountercombat::airphase::Airborne(s.bot)) return CastSelfCentered(ai, m, s, "arcane explosion");
                 return ground("blizzard");
             case CLASS_HUNTER: return ground("volley");
             case CLASS_WARLOCK:
@@ -24400,7 +24395,7 @@ namespace ai
             {
                 // [2026-12-11 站长口径] 夜之魇**空中阶段刷骷髅**这一段：法师 AoE 只放魔爆术，
                 //   不放暴风雪，也不站到远程环上（站位见 `nightbane::SkeletonWorkingPosition`）。
-                if (nightbane::Airborne(s.bot)) return CastSelfCentered(ai, m, s, "arcane explosion");
+                if (encountercombat::airphase::Airborne(s.bot)) return CastSelfCentered(ai, m, s, "arcane explosion");
                 if (m->spec == Spec::Fire)
                     return TickFireAoe(ai, m, s, EvalThreat(m, s), false) == TickResult::Acted;
                 if (melee && TryCast(ai, m, s, "arcane explosion", nullptr)) return true;
@@ -24528,7 +24523,7 @@ namespace ai
         if (!bot->IsInCombat() || PlayerbotAI::IsHeal(bot) || PlayerbotAI::IsTank(bot)
             || !ai->HasStrategy("aoe", BotState::BOT_STATE_COMBAT)) return false;
         if (bot->IsNonMeleeSpellCasted(false, false, true) || bot->HasGCD(nullptr)
-            || ai->SkillIssuedThisTick() || KargathSingleTarget(bot)) return false;
+            || ai->SkillIssuedThisTick() || encountercombat::arena::SingleTarget(bot)) return false;
         // 暗牧没有 AoE（多目标由 TryMultiDotLayer() 处理）。
         if (bot->getClass() == CLASS_PRIEST && m->spec == Spec::Shadow) return false;
 
@@ -26432,7 +26427,7 @@ namespace ai
             return pickup == encountercombat::Pickup::Wait;
         auto const mode = PossibleAttackTargetsValue::IgnoreModeOf(enemy);
         if (!targetpolicy::Allows(mode, true) || targetpolicy::IgnoresThreat(mode)
-            || encountertactics::IgnoresThreat(enemy) || nightbane::IgnoresThreat(member, enemy)) return false;
+            || encountertactics::IgnoresThreat(enemy) || encountercombat::airphase::IgnoresThreat(member, enemy)) return false;
         if (Player* owner = encountergroup::Owner(member, enemy))
         {
             bool const held = owner->IsAlive() && enemy->getThreatManager().getThreat(owner) > 0.0f;
@@ -26783,7 +26778,7 @@ namespace ai
         s.target = ch->m_targets.getUnitTarget();
         if (!s.target) s.target = bot->GetVictim();
         s.aoeLayer = true;
-        if (!AoeWantBlizzard(ai, m, s) || KargathSingleTarget(bot)
+        if (!AoeWantBlizzard(ai, m, s) || encountercombat::arena::SingleTarget(bot)
             || !encountercombat::gauntlet::AllowsAoe(bot, s.target)) return false;
         float x, y, z;
         ch->m_targets.getDestination(x, y, z);
@@ -26965,7 +26960,7 @@ namespace ai
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
         if (!bot || !bot->IsInCombat() || PlayerbotAI::IsHeal(bot) || PlayerbotAI::IsTank(bot)
-            || !SpecHasMultiDot(m) || KargathSingleTarget(bot)) return false;
+            || !SpecHasMultiDot(m) || encountercombat::arena::SingleTarget(bot)) return false;
         if (bot->IsNonMeleeSpellCasted(false, false, true) || bot->HasGCD(nullptr)
             || ai->SkillIssuedThisTick()) return false;
         Snapshot s;
@@ -27096,7 +27091,7 @@ namespace ai
             }
             Unit* const focus = bot->GetVictim();
             if (focus && focus->IsAlive()
-                && (encountercombat::AllowAddRescore(focus) || nightbane::IsSummonedSkeleton(bot, focus))
+                && (encountercombat::AllowAddRescore(focus) || encountercombat::airphase::IsSummon(bot, focus))
                 && TryThreatAllowedAoe(ai, m)) return DamageLayerResult::Acted;
             // 首领焦点下仍允许铺 DoT：AoE → 多目标 → 单目标 的同一回落链。
             if (TryMultiDotLayer(ai, m)) return DamageLayerResult::Acted;
@@ -27416,7 +27411,7 @@ namespace ai
             if ((!mechanic.ownsPosition || mechanic.allowsSupport)
                 && TickJanalaiWarlockRecovery(ai, m, bot)) return true;
             if (!playerPullMovement && (!mechanic.ownsPosition || mechanic.allowsSupport)
-                && !encountercombat::waves::AwaitingAdds(bot) && !nightbane::CollectorRecoveryBoss(bot)
+                && !encountercombat::waves::AwaitingAdds(bot) && !encountercombat::airphase::RecoveryBoss(bot)
                 && !encountercombat::HasCollectorRecovery(bot)
                 && TryBossMechanicDecision(ai, m))
                 return true;
@@ -28305,7 +28300,7 @@ namespace ai
         if (!bot->IsInCombat() && (phase == PositionPhase::Urgent || phase == PositionPhase::Mechanic))
         {
             bool moving=false;
-            if (nightbane::Tick(ai,moving))
+            if (encountercombat::airphase::Tick(ai,moving))
             {
                 result.ownsPosition=result.allowsSupport=true;
                 result.consumesTick=moving;
@@ -28600,7 +28595,7 @@ namespace ai
         if (UseBossManaPotion(ai, m, bot)) return true;
         if (TickNightbaneSupport(ai,m,bot)) return true;
         if ((mechanic.ownsPosition && !mechanic.allowsSupport)
-            || encountercombat::waves::AwaitingAdds(bot) || nightbane::CollectorRecoveryBoss(bot)
+            || encountercombat::waves::AwaitingAdds(bot) || encountercombat::airphase::RecoveryBoss(bot)
             || encountercombat::HasCollectorRecovery(bot)) return false;
         // Reuse the reaction movement priority for Boss reaches so a prior ordinary
         // reaction/formation cannot pin them. An owned mechanic slot still constrains

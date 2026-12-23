@@ -1,4 +1,5 @@
 #pragma once
+#include "playerbot/encounters/kargath/kargath.h"
 #include "playerbot/playerbot.h"
 #include "playerbot/EncounterSpreadRules.h"
 #include "playerbot/PullbackSafety.h"
@@ -123,7 +124,7 @@ namespace bossarena
         {
             // 目标越界 ⇒ 不追
             if (!Inside(*a, victim->GetPositionX(), victim->GetPositionY())
-                && !(map->GetId() == 540 && victim->GetEntry() == 16808))
+                && !ai::kargath::Matches(map->GetId(), victim->GetEntry()))
             {
                 bot->AttackStop();
                 bot->SetSelectionGuid(ObjectGuid());

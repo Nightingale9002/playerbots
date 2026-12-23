@@ -1,4 +1,5 @@
 #include "playerbot/encounters/leotheras/leotheras.h"
+#include "playerbot/EncounterSpread.h"
 #include "playerbot/EncounterCombat.h"
 #include "playerbot/BotMovement.h"
 #include "playerbot/PartySupply.h"

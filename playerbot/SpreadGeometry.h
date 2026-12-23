@@ -9,6 +9,7 @@
 // No boss entries, classes, database access, movement or combat side effects.
 namespace ai { namespace spread {
     constexpr float Pi = 3.14159265358979323846f;
+    enum class RouteEnd { Exact, Advance };
     struct Point { float x = 0, y = 0, z = 0, footprint = 0; unsigned tag = 0; };
     struct Rule
     {

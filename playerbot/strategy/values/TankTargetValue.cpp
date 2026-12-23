@@ -3,7 +3,7 @@
 #include "TankTargetValue.h"
 #include "PossibleAttackTargetsValue.h"
 #include "LeastHpTargetValue.h"
-#include "playerbot/KargathArena.h"
+#include "playerbot/encounters/kargath/kargath.h"
 #include "playerbot/strategy/TankSplit.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
 #include "playerbot/PartyPositionCoordinator.h"

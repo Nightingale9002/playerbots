@@ -1,4 +1,5 @@
 #include "playerbot/encounters/hydross/hydross.h"
+#include "playerbot/EncounterSpread.h"
 
 #include "playerbot/BotMovement.h"
 #include "playerbot/BotSpecialization.h"

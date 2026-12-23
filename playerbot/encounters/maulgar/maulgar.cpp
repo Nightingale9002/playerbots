@@ -1,4 +1,5 @@
 #include "playerbot/EncounterCombat.h"
+#include "playerbot/EncounterSpread.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/MeleeTargetEscape.h"
