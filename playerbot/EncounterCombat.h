@@ -18,6 +18,10 @@ namespace ai::partycontrol { struct ControlTask; }
 // ordering of competing rules stay behind this interface.
 namespace ai::encountercombat
 {
+    unsigned CountUnslowed(std::vector<Creature*> const& adds, float x, float y, float z, float radius);
+    bool HasImprovedBlizzard(Player* bot);
+    bool TryBlizzardSlow(PlayerbotAI* ai, std::vector<Creature*> const& adds, float x, float y, float z, bool rankOne = false);
+
     // Default alone falls through to ordinary targeting and threat rules.
     enum class Pickup { Default, Wait, Proceed };
     enum class Redirect { Default, Hold, Cast };

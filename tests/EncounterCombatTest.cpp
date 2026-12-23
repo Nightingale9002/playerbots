@@ -4,6 +4,7 @@
 #include "../playerbot/BossBurstControl.h"
 #include "../playerbot/EncounterCombat.h"
 #include "../playerbot/EncounterPullCountdown.h"
+#include "../playerbot/encounters/morogrim/morogrim.h"
 #include "../playerbot/QuagmirranGeometry.h"
 #include <type_traits>
 #include <cstdio>
@@ -127,6 +128,33 @@ static_assert(waves::Entries::Required(false) == 10 && waves::Entries::Required(
 
 int main()
 {
+    unsigned owners[2]{};
+    bool needed[2]{true, true};
+    ai::morogrim::AssignTraps(owners, needed, {1, 2, 3, 4});
+    if (owners[0] != 1 || owners[1] != 2) return 3;
+    ai::morogrim::AssignTraps(owners, needed, {2, 3, 4});
+    if (owners[0] != 3 || owners[1] != 2) return 3;
+    ai::morogrim::AssignTraps(owners, needed, {1, 2, 3, 4});
+    if (owners[0] != 3 || owners[1] != 2) return 3;
+    ai::morogrim::AssignTraps(owners, needed, {3});
+    if (owners[0] != 3 || owners[1]) return 3;
+    needed[0] = false;
+    ai::morogrim::AssignTraps(owners, needed, {4});
+    if (owners[0] || owners[1] != 4) return 3;
+    ai::morogrim::AssignTraps(owners, needed, {});
+    if (owners[0] || owners[1]) return 3;
+
+    unsigned posts[3]{};
+    bool all[3]{true, true, true};
+    ai::morogrim::AssignTraps(posts, all, {1,2,3,4});
+    ai::morogrim::AssignTraps(posts, all, {2,3,4});
+    if (posts[0]!=4 || posts[1]!=2 || posts[2]!=3) return 4;
+    ai::morogrim::PackCount pack;
+    if (pack.Add(0,false,true) || pack.Add(1,false,true) || pack.Add(0,false,true)
+        || !pack.Add(0,false,true)) return 5;
+    pack = {};
+    if (pack.Add(0,true,false) || pack.Add(1,true,false) || !pack.Add(1,true,false)) return 6;
+
     waves::Entries entries;
     entries.Begin(42, 1);
     entries.entered.insert(7);

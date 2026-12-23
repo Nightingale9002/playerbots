@@ -557,53 +557,6 @@ bool NeedsFrostTrapPlacement(Player* bot) {
             && !bot->GetGameObject(FrostTrapSpell) && Hatchlings(bot).empty();
     }
 
-unsigned CountUnslowed(std::vector<Creature*> const& hatchlings, float x, float y, float z, float radius) {
-        unsigned count = 0;
-        for (Creature* hatchling : hatchlings)
-            if (!targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(hatchling))
-                && hatchling->GetMaxNegativeAuraModifier(SPELL_AURA_MOD_DECREASE_SPEED) == 0
-                && hatchling->GetDistance(x, y, z, DIST_CALC_NONE) <= radius * radius)
-                ++count;
-        return count;
-    }
-
-bool TryImprovedBlizzard(PlayerbotAI* ai, Player* bot, std::vector<Creature*> const& hatchlings) {
-        // These are the override scripts used by the core Blizzard hit handler.
-        if (!bot->HasOverrideScript(836) && !bot->HasOverrideScript(988) && !bot->HasOverrideScript(989))
-            return false;
-
-        float x, y, z;
-        if (!PickupPoint(bot, x, y, z)) return false;
-
-        uint32 spellId = ai->GetAiObjectContext()->GetValue<uint32>("spell id", "blizzard")->Get();
-        SpellEntry const* spell = nullptr;
-        // Let native cast checks choose the highest learned rank we can use now.
-        for (; spellId; spellId = sSpellMgr.GetPrevSpellInChain(spellId))
-        {
-            spell = sSpellTemplate.LookupEntry<SpellEntry>(spellId);
-            if (spell && bot->HasSpell(spellId) && bot->IsSpellReady(*spell)
-                && ai->CanCastSpell(spellId, x, y, z, 0))
-                break;
-        }
-        if (!spellId) return false;
-
-        float radius = GetSpellRadius(sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[EFFECT_INDEX_0]));
-        bot->ApplySpellMod(spellId, SPELLMOD_RADIUS, radius, false);
-        if (radius <= 0.0f)
-            return false;
-
-        unsigned const count = CountUnslowed(hatchlings, x, y, z, radius);
-        if (count < MinSlowTargets
-            || !dpsfsm::CanStartDamageArea(bot, spell, x, y, z)
-            || !ai->CastSpell(spellId, x, y, z))
-            return false;
-
-        PlayerbotAI::RecordSpellCast(bot->GetObjectGuid(), spellId);
-        sLog.outDebug("[ZA] Janalai hatchling slow bot=%s spell=%u pickup=%.2f/%.2f/%.2f targets=%u",
-            bot->GetName(), spellId, x, y, z, count);
-        return true;
-    }
-
 bool TryFrostTrap(PlayerbotAI* ai, Player* bot, std::vector<Creature*> const& hatchlings) {
         SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(FrostTrapSpell);
         if (!spell || !bot->HasSpell(FrostTrapSpell) || !bot->IsSpellReady(*spell)
@@ -643,7 +596,7 @@ bool TryFrostTrap(PlayerbotAI* ai, Player* bot, std::vector<Creature*> const& ha
         Position destination;
         bot->GetFirstCollisionPosition(destination, radius, bot->GetOrientation());
         float const x = destination.x, y = destination.y, z = destination.z;
-        unsigned const count = CountUnslowed(hatchlings, x, y, z, slowRadius);
+        unsigned const count = encountercombat::CountUnslowed(hatchlings, x, y, z, slowRadius);
         if (!preplace && count < MinSlowTargets)
             return false;
 
@@ -669,7 +622,11 @@ bool TryAreaSlow(PlayerbotAI* ai, std::vector<Creature*> const& hatchlings) {
         switch (bot->getClass())
         {
             case CLASS_MAGE:
-                return hatchlings.size() >= MinSlowTargets && TryImprovedBlizzard(ai, bot, hatchlings);
+            {
+                float x, y, z;
+                return hatchlings.size() >= MinSlowTargets && encountercombat::HasImprovedBlizzard(bot)
+                    && PickupPoint(bot, x, y, z) && encountercombat::TryBlizzardSlow(ai, hatchlings, x, y, z);
+            }
             case CLASS_HUNTER:
                 return TryFrostTrap(ai, bot, hatchlings);
             default:

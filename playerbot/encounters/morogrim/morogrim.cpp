@@ -1,6 +1,7 @@
 #include "playerbot/encounters/morogrim/morogrim.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/EncounterSpread.h"
+#include "playerbot/EncounterCombat.h"
 #include "playerbot/BotMovement.h"
 #include "Entities/DynamicObject.h"
 #include "playerbot/EncounterReadyPlan.h"
@@ -26,8 +27,15 @@ namespace ai::morogrim
         // GetDistance2d(x,y,DIST_CALC_NONE) returns squared yards.
         constexpr float PackRadiusSq=8.f*8.f;
         // Lane zero (paladin first) covers the high-X approach.
-        constexpr Point Posts[] = {{410,-717,-7.36f}, {385,-715,-12.70f}};
-        constexpr Point InterceptTrap{413,-717,-7.42f};
+        constexpr Point Posts[] = {{413,-716,-7.40f}, {382,-716.5f,-13.24f}};
+        constexpr Point InterceptTrap{416,-716,-7.44f};
+        constexpr unsigned Middle = 2;
+        // Navmesh samples around Pack. Movement and facing stay with MoveToPoint.
+        constexpr Point Ring[] = {
+            {402.50f,-721.f,-8.01f}, {401.18f,-717.82f,-8.29f}, {398.f,-716.50f,-9.10f},
+            {394.82f,-717.82f,-10.05f}, {393.50f,-721.f,-10.48f}, {394.82f,-724.18f,-10.15f},
+            {398.f,-725.50f,-9.24f}, {401.18f,-724.18f,-8.30f}
+        };
         constexpr unsigned Globule = 21913;
         bool Tomb(Unit* u)
         {
@@ -66,12 +74,15 @@ namespace ai::morogrim
         std::vector<unsigned> openingHealers, directOrder;
         unsigned dedicated[2]{};
         std::map<unsigned, uint32> lastGrave;
-        unsigned main = 0, tank[2]{}, hunter[2]{};
+        std::vector<unsigned> hunters, refused;
+        unsigned main = 0, tank[2]{}, hunter[3]{}, blizzard[3]{};
+        bool firstField = false;
+        int ringStep = -1;
         uint32 checked = 0;
         std::map<ObjectGuid, unsigned> side, incoming;
         uint32 lastSpawn=0;
         std::vector<ObjectGuid> globules;
-        bool returning[2]{}, trap[2]{}, shouted[2]{};
+        bool returning[2]{}, trap[3]{}, shouted[2]{};
         bool paladin[2]{};
         bool packHeld = true;
         uint32 retreat = 0;
@@ -96,12 +107,9 @@ namespace ai::morogrim
                     s->paladin[filled]=paladin;
                     s->tank[filled++]=r.member.guid;
                 }
-        unsigned hunters = 0;
         for (auto const& r : roster)
-        {
-            if (!r.human && r.member.classId == CLASS_HUNTER && hunters < 2)
-                s->hunter[hunters++] = r.member.guid;
-        }
+            if (!r.human && r.member.classId == CLASS_HUNTER)
+                s->hunters.push_back(r.member.guid);
         // Prefer direct heals on the boss and leave chain heal available for the raid.
         unsigned hot=0;
         for (bool shaman : {false,true})
@@ -183,19 +191,155 @@ namespace ai::morogrim
             while (count<2) s.dedicated[count++]=0;
         }
 
-        // Both collectors and the AoE check use the same live field. The
-        // first Consecration at the intercept post belongs to one lane only.
+        DynamicObject* Consecration(Player* paladin)
+        {
+            if (!paladin || !paladin->IsAlive() || !paladin->GetPlayerbotAI()) return nullptr;
+            uint32 const id = paladin->GetPlayerbotAI()->GetAiObjectContext()
+                ->GetValue<uint32>("spell id","consecration")->Get();
+            DynamicObject* field = id ? paladin->GetDynObject(id) : nullptr;
+            return field && field->IsInWorld() && field->GetDuration() && field->GetRadius() > 0.f ? field : nullptr;
+        }
+
         void RallyInConsecration(Creature* boss, State& s)
         {
-            if (!s.paladin[0] || s.paladin[1] || !s.returning[1] || !s.loose.IsEmpty()) return;
-            Player* paladin=boss->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,s.tank[0]));
-            if (!paladin || !paladin->IsAlive() || !paladin->GetPlayerbotAI()) return;
-            uint32 const id=paladin->GetPlayerbotAI()->GetAiObjectContext()
-                ->GetValue<uint32>("spell id","consecration")->Get();
-            DynamicObject* field=id ? paladin->GetDynObject(id) : nullptr;
-            if (!field || !field->IsInWorld() || !field->GetDuration() || field->GetRadius()<=0.f
-                || partypos::ReachedPoint2d(field,Posts[0].x,Posts[0].y,botmove::MoveOptions{}.tolerance)) return;
-            s.center={field->GetPositionX(),field->GetPositionY(),field->GetPositionZ()};
+            if (!s.paladin[0] || s.paladin[1] || s.side.empty() || !s.loose.IsEmpty()) return;
+            auto* field = Consecration(boss->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,s.tank[0])));
+            if (!field) return;
+            if (partypos::ReachedPoint2d(field, Posts[0].x, Posts[0].y, botmove::MoveOptions{}.tolerance))
+            {
+                // Also recognize a field cast by the ordinary tank rotation.
+                s.firstField = true;
+                s.center = Pack;
+            }
+            else if (s.returning[1])
+                s.center = {field->GetPositionX(), field->GetPositionY(), field->GetPositionZ()};
+        }
+
+        enum class Circle { Return, Hold, Moving };
+        Circle CirclePack(PlayerbotAI* ai, State& s)
+        {
+            Player* bot = ai->GetBot();
+            auto* field = Consecration(bot);
+            if (!field || field->GetDuration() < 1000 || (!At(bot, Pack) && s.ringStep < 0)
+                || !partypos::ReachedPoint2d(field, Pack.x, Pack.y, botmove::MoveOptions{}.tolerance)
+                || !ai->CanMove() || ai->IsJumping()) return Circle::Return;
+
+            bool slowed = true;
+            Creature* face = nullptr;
+            float nearest = PackRadiusSq;
+            std::vector<Creature*> close;
+            for (auto const& pair : s.side)
+            {
+                Creature* add = bot->GetMap()->GetCreature(pair.first);
+                if (!add || !add->IsAlive() || add->GetVictim() != bot) continue;
+                float const distance = add->GetDistance(bot, true, DIST_CALC_NONE);
+                if (distance > PackRadiusSq) continue;
+                if (add->GetMaxNegativeAuraModifier(SPELL_AURA_MOD_DECREASE_SPEED) >= 0) slowed = false;
+                if (add->CanReachWithMeleeAttack(bot)) close.push_back(add);
+                if (!face || distance < nearest) { face = add; nearest = distance; }
+            }
+            if (!face) return Circle::Return;
+            auto holdFacing = [&]()
+            {
+                botmove::Hold(bot, MovementOwner::BossMechanic);
+                if (!bot->HasInArc(face, 0.5f)) botmove::Face(bot, face);
+                return Circle::Hold;
+            };
+            if (!slowed) return holdFacing();
+            // Use the same legal forward/strafe facing the core will send.
+            auto safe = [&](Point const& goal)
+            {
+                float const facing = Movement::MoveSplineInit::PlayerMovementFacing(
+                    {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()},
+                    {goal.x,goal.y,goal.z}, bot->GetAngle(face));
+                for (Creature* add : close)
+                    if (std::cos(bot->GetAngle(add) - facing) < -0.001f) return false;
+                return true;
+            };
+            if (s.ringStep < 0)
+            {
+                for (int i = 0; i < 8; ++i)
+                    if (safe(Ring[i])) { s.ringStep = i; break; }
+                if (s.ringStep < 0) return holdFacing();
+            }
+            if (At(bot, Ring[s.ringStep])) s.ringStep = (s.ringStep + 1) % 8;
+            auto const& goal = Ring[s.ringStep];
+            if (!safe(goal)) return holdFacing();
+            auto inside = [field](Movement::PointsArray const& path)
+            {
+                return std::all_of(path.begin(), path.end(), [field](auto const& p)
+                {
+                    return field->GetDistance(p.x,p.y,p.z,DIST_CALC_NONE) <= field->GetRadius()*field->GetRadius();
+                });
+            };
+            MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
+            botmove::Reserve(bot, MovementOwner::BossMechanic);
+            if (!encounterposition::MoveToPoint(bot, goal, inside, face)) return holdFacing();
+            dpsfsm::TickTankMovingInstants(ai,true);
+            return Circle::Moving;
+        }
+
+        void RefreshTraps(Creature* boss, State& s, bool const (&needed)[3])
+        {
+            std::vector<unsigned> available;
+            if (!needed[0] && !needed[1] && !needed[Middle])
+            {
+                s.hunter[0] = s.hunter[1] = s.hunter[Middle] = 0;
+                return;
+            }
+            auto const* trap = sSpellTemplate.LookupEntry<SpellEntry>(13809);
+            if (trap)
+                for (unsigned id : s.hunters)
+                {
+                    if (std::find(s.refused.begin(), s.refused.end(), id) != s.refused.end()) continue;
+                    Player* hunter = boss->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER, id));
+                    if (!hunter || !hunter->IsInWorld() || !hunter->IsAlive() || hunter->isRealPlayer() || !hunter->GetPlayerbotAI()
+                        || Tomb(hunter) || hunter->IsFalling() || hunter->hasUnitState(UNIT_STAT_ROOT) || hunter->hasUnitState(UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL)
+                        || !hunter->HasSpell(trap->Id) || hunter->GetGameObject(trap->Id)) continue;
+                    // A normal shot's GCD must not change who is running to the post.
+                    uint32 spell, category, gcd;
+                    bool permanent;
+                    hunter->GetCooldownRemainingMs(*trap, spell, category, gcd, permanent);
+                    if (!permanent && !spell && !category && hunter->GetPower(POWER_MANA) >= Spell::CalculatePowerCost(trap, hunter))
+                        available.push_back(id);
+                }
+            AssignTraps(s.hunter, needed, available);
+        }
+
+        bool CoverSlow(PlayerbotAI* ai, State& s)
+        {
+            Player* bot = ai->GetBot();
+            if (s.incoming.empty() || !encountercombat::HasImprovedBlizzard(bot)) return false;
+            for (unsigned lane : {Middle, 0u, 1u})
+            {
+                if (lane == Middle ? !s.firstField : s.returning[lane]) continue;
+                if (lane != Middle && (s.trap[lane] || s.hunter[lane])) continue;
+                if (s.blizzard[lane])
+                {
+                    Player* mage = bot->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER, s.blizzard[lane]));
+                    Spell* cast = mage ? mage->GetCurrentSpell(CURRENT_CHANNELED_SPELL) : nullptr;
+                    if (cast && sSpellMgr.GetFirstSpellInChain(cast->m_spellInfo->Id) == 10)
+                    {
+                        if (mage == bot) return true;
+                        continue;
+                    }
+                    s.blizzard[lane] = 0;
+                }
+                if (bot->IsMoving() || bot->HasGCD(nullptr) || ai->SkillIssuedThisTick()
+                    || bot->IsNonMeleeSpellCasted(false, false, true)) continue;
+                std::vector<Creature*> fish;
+                for (auto const& pair : s.incoming)
+                    if (lane == Middle || pair.second == lane)
+                        if (Creature* add = bot->GetMap()->GetCreature(pair.first); add && add->IsAlive())
+                            fish.push_back(add);
+                auto const& post = lane == Middle ? Pack : Posts[lane];
+                if (fish.size() >= 2 && encountercombat::TryBlizzardSlow(ai, fish, post.x, post.y, post.z, true))
+                {
+                    s.blizzard[lane] = bot->GetGUIDLow();
+                    return true;
+                }
+            }
+            return false;
         }
 
         void Observe(Creature* boss, State& s)
@@ -220,9 +364,17 @@ namespace ai::morogrim
                     if (!s.lastSpawn || WorldTimer::getMSTimeDiff(s.lastSpawn,now)>10000)
                     {
                         s.incoming.clear();
+                        s.refused.clear();
+                        s.firstField = false;
+                        s.ringStep = -1;
+                        s.hunter[Middle] = s.blizzard[Middle] = 0;
+                        s.trap[Middle] = false;
                         s.center=Pack;
                         for (unsigned lane=0;lane<2;++lane)
+                        {
                             s.returning[lane]=s.trap[lane]=s.shouted[lane]=false;
+                            s.hunter[lane]=s.blizzard[lane]=0;
+                        }
                     }
                     s.lastSpawn=now;
                     s.incoming.emplace(add->GetObjectGuid(),s.side.at(add->GetObjectGuid()));
@@ -266,7 +418,7 @@ namespace ai::morogrim
             }
             s.loose=loose ? loose->GetObjectGuid() : ObjectGuid();
             if (loose) s.center={loose->GetPositionX(),loose->GetPositionY(),loose->GetPositionZ()};
-            else if (s.side.empty()) { s.center=Pack; s.retreat=0; }
+            else if (s.side.empty()) { s.center=Pack; s.retreat=0; s.firstField=false; s.ringStep=-1; }
             for (unsigned i=0;i<2;++i)
             {
                 if (!seen[i]) s.trap[i]=s.shouted[i]=false;
@@ -274,6 +426,10 @@ namespace ai::morogrim
                 else if (!seen[i]) s.returning[i]=false;
             }
             RallyInConsecration(boss,s);
+            bool const needed[3] = {seen[0] && !s.returning[0] && !s.trap[0],
+                                    seen[1] && !s.returning[1] && !s.trap[1],
+                                    s.firstField && !s.incoming.empty() && !s.trap[Middle]};
+            RefreshTraps(boss, s, needed);
         }
     }
 
@@ -385,6 +541,7 @@ namespace ai::morogrim
             Creature* add=bot->GetMap()->GetCreature(s->loose);
             return !add || !bot->IsWithinDistInMap(add,8.f);
         }
+        if (lane == 0 && s->firstField) return !At(bot, Pack);
         if (intercept ? !At(bot,Posts[lane]) : (!At(bot,Posts[lane]) && !At(bot,s->center))) return true;
         for (auto const& pair:s->side)
             if (Creature* add=bot->GetMap()->GetCreature(pair.first); add && add->IsAlive() &&
@@ -401,16 +558,20 @@ namespace ai::morogrim
         areaReady=false;
         if (s->retreat) return boss; // Don't immediately break the rescue root.
         // Let the shared AoE admission check each spell's actual footprint.
-        unsigned ready=0;
+        PackCount counts;
         for (auto const& pair:s->side)
         {
             Creature* add=bot->GetMap()->GetCreature(pair.first);
-            if (!add || !add->IsAlive() || add->GetDistance2d(s->center.x,s->center.y,DIST_CALC_NONE)>PackRadiusSq) continue;
+            if (!add || !add->IsAlive()) continue;
             Unit* tank=add->GetVictim();
-            if (tank && tank->IsPlayer() && (tank->GetGUIDLow()==s->tank[0] || tank->GetGUIDLow()==s->tank[1])
-                && !AttackAction::WaitingForTankThreat(bot->GetPlayerbotAI(),bot,add)) ++ready;
+            if (!tank || !tank->IsPlayer()) continue;
+            int const lane=s->Lane(static_cast<Player*>(tank));
+            if (lane < 0) continue;
+            bool const middle=add->GetDistance2d(s->center.x,s->center.y,DIST_CALC_NONE)<=PackRadiusSq;
+            bool const nearTank=add->GetDistance2d(tank->GetPositionX(),tank->GetPositionY(),DIST_CALC_NONE)<=PackRadiusSq;
+            if ((!middle && !nearTank) || AttackAction::WaitingForTankThreat(bot->GetPlayerbotAI(),bot,add)) continue;
+            if (counts.Add(lane,middle,nearTank)) { areaReady=true; break; }
         }
-        areaReady=ready>=3;
         return boss;
     }
 
@@ -536,7 +697,14 @@ namespace ai::morogrim
             bool incoming=cover;
             for (auto const& pair:s->incoming)
                 if (pair.second==unsigned(lane)) {incoming=true;break;}
-            if (s->loose.IsEmpty() && !s->returning[lane] && (cover || incoming))
+            if (lane == 0 && s->firstField && s->loose.IsEmpty() && !s->side.empty())
+            {
+                Circle const action = CirclePack(ai, *s);
+                if (action != Circle::Return) return action == Circle::Moving;
+                s->ringStep = -1;
+                if (Move(ai,Pack)) return true;
+            }
+            else if (s->loose.IsEmpty() && !s->returning[lane] && (cover || incoming))
             {
                 Point const& post=cover ? Pack : Posts[lane];
                 if (Move(ai,post)) return true;
@@ -586,22 +754,33 @@ namespace ai::morogrim
             {
                 // The GCD ends well before the ground effect's own cooldown.
                 uint32 const id=ai->GetAiObjectContext()->GetValue<uint32>("spell id","consecration")->Get();
-                return id && bot->IsSpellReady(id) && !HoldConsecration(bot)
-                    && ai->CastSpell("consecration",bot);
+                if (!id || !bot->IsSpellReady(id) || HoldConsecration(bot)
+                    || !ai->CastSpell("consecration",bot)) return false;
+                if (!lane && !s->paladin[1] && At(bot,Posts[0]) && s->loose.IsEmpty())
+                {
+                    s->firstField = true;
+                    s->center = Pack;
+                }
+                return true;
             }
             return false;
         }
-        if (bot->getClass()==CLASS_HUNTER)
-            for (unsigned i=0;i<2;++i)
-                if (s->hunter[i]==id && !s->trap[i] && !s->returning[i])
-                    for (auto const& pair:s->incoming)
-                        if (pair.second==i)
-                        {
-                            Point const& trap=i==0 && s->paladin[0] && Available(bot,*s,1) ? InterceptTrap : Posts[i];
-                            if (Move(ai,trap)) return true;
-                            if (At(bot,trap) && ai->CastSpell("frost trap",bot)) {s->trap[i]=true;return true;}
-                            break;
-                        }
+        if (bot->getClass()==CLASS_MAGE && CoverSlow(ai, *s)) return true;
+        if (bot->getClass()==CLASS_HUNTER && !s->incoming.empty())
+            for (unsigned i=0;i<3;++i)
+            {
+                if (s->hunter[i]!=id || s->trap[i] || (i!=Middle && s->returning[i])) continue;
+                Point const& trap = i==Middle ? Pack :
+                    (i==0 && s->paladin[0] && Available(bot,*s,1) ? InterceptTrap : Posts[i]);
+                if (Move(ai,trap)) return true;
+                if (!At(bot,trap)) break;
+                if (bot->HasGCD(nullptr) || ai->SkillIssuedThisTick()
+                    || bot->IsNonMeleeSpellCasted(false, false, true)) return true;
+                if (ai->CastSpell("frost trap",bot)) {s->trap[i]=true;return true;}
+                s->refused.push_back(id);
+                s->hunter[i] = 0;
+                break;
+            }
         if (std::find(s->openingHealers.begin(),s->openingHealers.end(),id)!=s->openingHealers.end())
         {
             Player* tank=bot->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,s->main));

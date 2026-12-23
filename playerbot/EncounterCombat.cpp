@@ -1,4 +1,9 @@
 #include "playerbot/EncounterCombat.h"
+#include "playerbot/strategy/DpsFsm.h"
+#include "playerbot/strategy/AiObjectContext.h"
+#include "playerbot/TargetRulePolicy.h"
+#include "Spells/SpellMgr.h"
+#include "Server/DBCStores.h"
 #include "playerbot/playerbot.h"
 #include "playerbot/PlayerbotAI.h"
 #include "Entities/Creature.h"
@@ -16,6 +21,54 @@
 
 namespace ai::encountercombat
 {
+    unsigned CountUnslowed(std::vector<Creature*> const& adds, float x, float y, float z, float radius)
+    {
+        unsigned count = 0;
+        for (Creature* add : adds)
+            if (!targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(add))
+                && add->GetMaxNegativeAuraModifier(SPELL_AURA_MOD_DECREASE_SPEED) == 0
+                && add->GetDistance(x, y, z, DIST_CALC_NONE) <= radius * radius)
+                ++count;
+        return count;
+    }
+
+    bool HasImprovedBlizzard(Player* bot)
+    {
+        return bot->HasOverrideScript(836) || bot->HasOverrideScript(988) || bot->HasOverrideScript(989);
+    }
+
+    bool TryBlizzardSlow(PlayerbotAI* ai, std::vector<Creature*> const& adds, float x, float y, float z, bool rankOne)
+    {
+        Player* bot = ai->GetBot();
+        uint32 spellId = rankOne ? 10u : ai->GetAiObjectContext()->GetValue<uint32>("spell id", "blizzard")->Get();
+        SpellEntry const* spell = nullptr;
+        // Let native cast checks choose the highest learned rank we can use now.
+        for (; spellId; spellId = sSpellMgr.GetPrevSpellInChain(spellId))
+        {
+            spell = sSpellTemplate.LookupEntry<SpellEntry>(spellId);
+            if (spell && bot->HasSpell(spellId) && bot->IsSpellReady(*spell)
+                && ai->CanCastSpell(spellId, x, y, z, 0))
+                break;
+        }
+        if (!spellId) return false;
+
+        float radius = GetSpellRadius(sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[EFFECT_INDEX_0]));
+        bot->ApplySpellMod(spellId, SPELLMOD_RADIUS, radius, false);
+        if (radius <= 0.0f)
+            return false;
+
+        unsigned const count = CountUnslowed(adds, x, y, z, radius);
+        if (count < 2
+            || !dpsfsm::CanStartDamageArea(bot, spell, x, y, z)
+            || !ai->CastSpell(spellId, x, y, z))
+            return false;
+
+        PlayerbotAI::RecordSpellCast(bot->GetObjectGuid(), spellId);
+        sLog.outDebug("[AREA-SLOW] Blizzard bot=%s spell=%u pickup=%.2f/%.2f/%.2f targets=%u",
+            bot->GetName(), spellId, x, y, z, count);
+        return true;
+    }
+
     Pickup PickupFor(Player* member, Creature* enemy)
     {
         // Pack AoE is gated separately. A random fixate also needs no tank.

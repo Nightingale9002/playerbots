@@ -100,9 +100,6 @@ enum class WarlockPhase { None, Boss, Hatcher, Hatchlings };
     void KeepTankTarget(PlayerbotAI* ai, Creature* target);
     bool TryPickup(PlayerbotAI* ai, instance_zulaman* instance, std::vector<Creature*> const& adds);
     bool NeedsFrostTrapPlacement(Player* bot);
-    unsigned CountUnslowed(std::vector<Creature*> const& hatchlings,
-        float x, float y, float z, float radius);
-    bool TryImprovedBlizzard(PlayerbotAI* ai, Player* bot, std::vector<Creature*> const& hatchlings);
     bool TryFrostTrap(PlayerbotAI* ai, Player* bot, std::vector<Creature*> const& hatchlings);
     bool TryAreaSlow(PlayerbotAI* ai, std::vector<Creature*> const& hatchlings);
 

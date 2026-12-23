@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <memory>
 #include <vector>
 
@@ -10,6 +11,37 @@ namespace ai::encountergroup { struct ReadyMember; }
 namespace ai::morogrim
 {
     constexpr unsigned Map = 548, Boss = 21213, Lurker = 21920;
+    // Reserve both existing assignments before filling a vacancy. A returning
+    // hunter cannot displace a substitute already running to the post.
+    template<std::size_t N>
+    inline void AssignTraps(unsigned (&owners)[N], bool const (&needed)[N],
+        std::vector<unsigned> const& available)
+    {
+        for (unsigned lane = 0; lane < N; ++lane)
+        {
+            bool keep = false;
+            if (needed[lane])
+                for (unsigned id : available)
+                    if (owners[lane] == id) { keep = true; break; }
+            if (!keep) owners[lane] = 0;
+        }
+        for (unsigned lane = 0; lane < N; ++lane)
+            if (needed[lane] && !owners[lane])
+                for (unsigned id : available)
+                    if (std::find(owners, owners + N, id) == owners + N) { owners[lane] = id; break; }
+    }
+
+    struct PackCount
+    {
+        unsigned middle = 0, held[2]{};
+        bool Add(unsigned lane, bool atMiddle, bool nearTank)
+        {
+            if (atMiddle) ++middle;
+            if (nearTank) ++held[lane];
+            return middle >= 3 || held[lane] >= 3;
+        }
+    };
+
     struct State;
     std::shared_ptr<State> Bind(Creature* boss, unsigned mainTank, std::vector<encountergroup::ReadyMember> const& roster);
     bool ManagesSummon(Player* bot, Creature* enemy);
