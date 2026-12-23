@@ -233,6 +233,9 @@ namespace tanksplit
     }
 
     // 主判据：这只目标归不归我拉。
+    // Live opening assignments, limited to the puller's current attackers.
+    std::map<Unit*, Player*> OpeningShares(Player* bot, PullPlan const& plan);
+
     Verdict Decide(Player* bot, Unit* mob);
 
     inline bool AllowsPullAttack(Player* bot, Unit* mob)

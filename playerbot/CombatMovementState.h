@@ -17,6 +17,12 @@ namespace ai::combatmovement
 {
     struct BotState
     {
+        struct KnockbackReturn
+        {
+            uint32 at = 0, map = 0, instance = 0;
+            ObjectGuid victim;
+            ai::spread::Point origin;
+        } knockback;
         // Explicit in-combat push is independent of the noncombat opening queue.
         ObjectGuid combatPushTarget, combatPushRequester;
         std::vector<ObjectGuid> combatPushHeld;

@@ -116,7 +116,7 @@ namespace ai::tankorders
                 if (!InContext(owner, group->first, order.map, order.instance)
                     || !InContext(requester, group->first, order.map, order.instance)
                     || owner->isRealPlayer() || !owner->GetPlayerbotAI() || !PlayerbotAI::IsTank(owner)) return true;
-                if (!order.target) return false;
+                if (!order.target) return order.returnToRally && WorldTimer::getMSTimeDiff(order.at, now) >= 30000;
                 if (!order.gathering.empty() && order.gatherPoint.set
                     && WorldTimer::getMSTimeDiff(order.at, now) < 45000) return false;
                 Unit* target = owner->GetMap()->GetUnit(order.target);
@@ -230,7 +230,7 @@ namespace ai::tankorders
         {
             Player* tank = ref->getSource();
             if (!InContext(tank, groupId, bot->GetMapId(), bot->GetInstanceId())
-                || !tank->IsWithinDistInMap(requester, 60.0f)) continue;
+                || (!returnToRally && !tank->IsWithinDistInMap(requester, 60.0f))) continue;
             if (!PlayerbotAI::IsTank(tank))
             {
                 if (groupOpening)
@@ -500,14 +500,48 @@ namespace ai::tankorders
                 if (order.owner == bot->GetObjectGuid() && order.returnToRally && SameMap(order, bot)) order.returnStarted = true;
     }
 
-    inline bool ShouldReturn(Player* bot)
+    // Fan out only after the opener accepted the order. Peers receive a
+    // destination without an attack target, so none can start another pull.
+    inline void ShareReturn(Player* bot, Player* requester)
+    {
+        if (!bot || !bot->GetGroup() || !requester) return;
+        uint32 const group = bot->GetGroup()->GetId();
+        std::lock_guard<std::mutex> lock(Mutex());
+        auto& orders = Orders()[group];
+        auto const it = std::find_if(orders.begin(), orders.end(), [&](Order const& order)
+            { return order.owner == bot->GetObjectGuid() && order.returnToRally && SameMap(order, bot); });
+        if (it == orders.end()) return;
+        Order peer = *it;
+        peer.kind = "pullback peer";
+        peer.target.Clear();
+        peer.returnStarted = false;
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* tank = ref->getSource();
+            if (!InContext(tank, group, peer.map, peer.instance) || tank == bot || tank->isRealPlayer()
+                || !PlayerbotAI::IsTank(tank) || !Authorized(tank, requester)) continue;
+            peer.owner = tank->GetObjectGuid();
+            orders.erase(std::remove_if(orders.begin(), orders.end(), [&](Order const& other)
+                { return other.owner == peer.owner; }), orders.end());
+            orders.push_back(peer);
+            tank->GetPlayerbotAI()->WakeForManualCommand();
+        }
+    }
+
+    inline bool ShouldReturn(Player* bot, bool& peer)
     {
         if (!bot || !bot->GetGroup()) return false;
         std::lock_guard<std::mutex> lock(Mutex());
         Prune(WorldTimer::getMSTime());
         auto group = Orders().find(bot->GetGroup()->GetId());
-        return group != Orders().end() && std::any_of(group->second.begin(), group->second.end(),
-            [&](Order const& order) { return order.owner == bot->GetObjectGuid() && order.returnToRally && !order.returnStarted && SameMap(order, bot); });
+        if (group == Orders().end()) return false;
+        for (Order const& order : group->second)
+            if (order.owner == bot->GetObjectGuid() && order.returnToRally && !order.returnStarted && SameMap(order, bot))
+            {
+                peer = order.kind == "pullback peer";
+                return true;
+            }
+        return false;
     }
 
     inline Player* Requester(Player* bot)

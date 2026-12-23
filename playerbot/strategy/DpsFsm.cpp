@@ -630,6 +630,9 @@ namespace
         bool mechanicPositionChecked = false;
         bool encounterFocusChecked = false;
         bool aoeLayerChecked = false;
+        // A failed chain must not be proposed again by the single-target
+        // rotation after the AoE layer already found breakable control.
+        std::set<std::pair<uint32, ObjectGuid>> controlledChains;
         ai::encounterposition::Result mechanicPosition;
         bool positionSlotAttempted = false;
         bool positionSlotOwned = false;
@@ -2979,6 +2982,12 @@ namespace
                     && !JanalaiAoeReady(bot)) return reject(7, enemy);
                 if (damage && !defensive && enemy == primary && !JanalaiDamageReady(bot, enemy)) return reject(6, enemy);
                 if (!damage) return true;
+                if (checkPack && enemy->HasBreakableByDamageCrowdControlAura())
+                {
+                    if (jumpTarget)
+                        Mem(bot->GetGUIDLow())->controlledChains.emplace(spell->Id, jumpTarget->GetObjectGuid());
+                    return reject(2, enemy);
+                }
                 if (!encountertactics::AllowsGroupDamage(bot, enemy, groupTargets)) return reject(1, enemy);
                 bool const elite = AttackAction::IsEliteThreatTarget(enemy);
                 // Protection and the ordinary 50% allowance cannot spend an
@@ -2986,7 +2995,7 @@ namespace
                 if (!scenario && elite && AttackAction::WaitingForTankThreat(ai, bot, enemy, spell)) return reject(3, enemy);
                 if (!checkPack) { ++hits; continue; }
                 if (!PossibleAttackTargetsValue::AllowsTarget(enemy, bot)) return reject(1, enemy);
-                if (enemy->HasBreakableByDamageCrowdControlAura()) return reject(2, enemy);
+
                 if (!scenario && !defensive)
                 {
                     bool const held = !elite && !ai::encountercombat::gauntlet::ProtectedAoe(bot, enemy)
@@ -3144,6 +3153,8 @@ namespace
         if (knownSpell && !s.bot->HasSpell(knownSpell)) return false;
         if (dpsfsm::IsForbiddenRankOneHeal(id)) return false;
         Unit* tgt = selfTarget ? selfTarget : (target ? target : s.target);
+        if (tgt && !m->controlledChains.empty() && m->controlledChains.count({id, tgt->GetObjectGuid()}))
+            return false;
         auto swipeFailure = [&](char const* stage, uint32 result = 0)
         {
             if (id == 26997 && !s.bot->HasGCD(nullptr) && std::getenv("PB_TACTIC_TRACE"))
@@ -8248,42 +8259,17 @@ namespace ai
                 return TickResult::Acted;
         }
 
-        // 2) 平射马上落地：只能打瞬发；**多重 → 奥射**，都没有就空着等这一发（读稳固等于白送平射）
-        //    [2026-11-01 站长口径] 登记为有意等（平射时间轴窗口）：这一手的价值就是"什么都别放"。
-        //    [2026-12-05 站长口径] 多重是瞬发且每 GCD 伤害最高，这一档也要先试它；
-        //      瞬发施法不会挂起平射（`Unit::_UpdateSpells()` 先跑 `_UpdateAutoRepeatSpell()`，
-        //      此时瞬发法术已是 FINISHED，不触发 m_AutoRepeatFirstCast），所以没有平射代价。
-        if (s.autoRemainMs <= land)
-        {
-            if (s.multiReady && TryCast(ai, m, s, "multi-shot", s.target))
-                return TickResult::Acted;
-            if (s.arcaneReady && TryCast(ai, m, s, "arcane shot", s.target))
-                return TickResult::Acted;
-            return HoldWait(m, "autoshot-window");
-        }
-
-        // 3) 窗口放不下稳固、但够一发瞬发：多重 → 奥射 → 否则空着
-        if (s.autoRemainMs < steadyWindow)
-        {
-            if (s.multiReady && TryCast(ai, m, s, "multi-shot", s.target))
-                return TickResult::Acted;
-            if (s.arcaneReady && TryCast(ai, m, s, "arcane shot", s.target))
-                return TickResult::Acted;
-            return HoldWait(m, "autoshot-window");
-        }
-
-        // 4) 窗口够：多重 → 稳固填充（移动中读条会被取消 ⇒ 不读稳固）
-        //   [2026-12-05 站长口径] **多重是单体循环的一部分**（瞬发、10 秒 CD 的伤害 shot），
-        //   旧表只在第 3 档（平射窗口）里放它，而那一档完全取决于决策 tick 上 `autoRemainMs` 的落点：
-        //   核心 `Unit::_UpdateAutoRepeatSpell()` 在施法/移动期间挂起平射（`m_AutoRepeatFirstCast`），
-        //   而 `Unit::GetAutoRepeatRemainingMs()` 在这段时间**直接返回 500**（不是真实剩余）；
-        //   施法结束后平射冷却已经走掉一截，只剩"装填 ≥500ms"这条约束 ⇒ 同样的稳固读条
-        //   下一个决策 tick 可能读到 500（第 2 档）、也可能读到真实剩余落进第 3 档。
-        //   慢武器/平射窗口边缘时第 3 档很少出现，云端 2026-12-05 的兽王单体战多重只有 0~1 发。
-        //   这里让第 4 档也先试多重再读稳固：多重是瞬发，不占读条、不丢平射，按 10 秒 CD 进入循环。
+        // One Multi-Shot attempt per center. If it would break control, use
+        // the same decision for a legal single shot. Never clip a pending auto.
         if (s.multiReady && TryCast(ai, m, s, "multi-shot", s.target))
             return TickResult::Acted;
-        if (!s.moving && TryCast(ai, m, s, "steady shot", s.target))
+        bool const blocked = s.target && !m->controlledChains.empty()
+            && m->controlledChains.count({SpellId(ai, s.bot, m, "multi-shot", false), s.target->GetObjectGuid()});
+        bool const shortWindow = s.autoRemainMs <= land || s.autoRemainMs < steadyWindow;
+        if ((!shortWindow || (blocked && !s.bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL)))
+            && !s.moving && TryCast(ai, m, s, "steady shot", s.target))
+            return TickResult::Acted;
+        if ((shortWindow || blocked) && s.arcaneReady && TryCast(ai, m, s, "arcane shot", s.target))
             return TickResult::Acted;
 
         // 5) 兜底：窗口不明/技能都没好 ⇒ 有意空着，别让引擎插一手把平射顶掉
@@ -8480,11 +8466,9 @@ namespace ai
 
             case State::Aoe:
                 CommandPetAttack(s);
-                // 箭雨（地面）→ 多重 → 回落到 Maintain 计时器表
+                // 箭雨未放出时直接进入含多重射击的单体循环。
                 if (!s.moving && TryCastAt(ai, m, s, "volley",
                         s.target->GetPositionX(), s.target->GetPositionY(), s.target->GetPositionZ(), s.target))
-                    result = TickResult::Acted;
-                else if (s.multiReady && TryCast(ai, m, s, "multi-shot", s.target))
                     result = TickResult::Acted;
                 else
                     result = TickHunterMaintain(ai, m, s);
@@ -20156,6 +20140,7 @@ namespace ai
             if (Unit* focus = encountergroup::Focus(bot))
                 if (s.target != focus) TankFocusTarget(ai, m, s, focus);
         auto const pullPlan = tanksplit::GetPullPlan(bot);
+        auto const openingShares = tanksplit::OpeningShares(bot, pullPlan);
         if (s.target && !tanksplit::AllowsPullAttack(bot, s.target))
         {
             bot->AttackStop();
@@ -20218,6 +20203,11 @@ namespace ai
         //   除了"零仇恨的新怪"，fresh），也要接管"正在打队友、但不在我身上"的怪（rescue）。
         //   实测 onme=3 / adds=12 时另外 9 只在打队友，坦克却只盯零仇恨的站桩怪 ⇒ 队友被打死。
         //   设 0 = 回旧行为（只接管 fresh），便于 A/B。
+        if (!assignment.ownsTargets && !assignedBoss && !sharedBoss && !phoenixFocus)
+            for (auto const& share : openingShares)
+                if (share.second == bot && std::find(adds.begin(), adds.end(), share.first) == adds.end())
+                    adds.push_back(share.first);
+
         double const tankPickupAdds = TP(m, "tank_pickup_adds", 1.0);
         float const rescueHp = float(TP(m, "tank_rescue_hp", 40.0));
         float const rescueRange = float(TP(m, "tank_rescue_range", 8.0));
@@ -20259,13 +20249,16 @@ namespace ai
                 if (u->GetVictim() == bot) ++onMe;
                 continue;
             }
+            auto const share = openingShares.find(u);
+            if (share != openingShares.end() && share->second != bot) continue;
+            bool const assignedPickup = share != openingShares.end();
             Unit* const victim = u->GetVictim();
             bool const friendlyVictim = victim && victim != bot
                 && ((victim->GetTypeId() == TYPEID_PLAYER && bot->IsFriend(victim)) || ai::IsPartyEscort(bot, victim));
             float const d = bot->GetDistance(u);
             // The creature template can list melee damage while its AI stays at range.
             bool const melee = friendlyVictim && TankRescueMelee(u, victim);
-            bool const urgent = friendlyVictim && urgentPickup(victim, d, melee);
+            bool const urgent = friendlyVictim && (assignedPickup || urgentPickup(victim, d, melee));
             if (friendlyVictim && !urgent && !heldThreatStable)
                 continue;
             float const mine = u->getThreatManager().getThreat(bot);
@@ -25484,6 +25477,15 @@ namespace ai
         auto& movement = combatmovement::StateOf(bot);
         auto& carry = movement.tankGatherCarry;
         constexpr auto owner = MovementOwner::Pullback;
+        // Gather movement normally consumes this update. Give a newly
+        // assigned pickup to the tank rotation before moving to the main mob.
+        if (order.commandId && order.owner != bot->GetObjectGuid())
+            for (auto const& share : tanksplit::OpeningShares(bot, tanksplit::GetPullPlan(bot)))
+                if (share.second == bot)
+                {
+                    tankcarry::Stop(bot, carry, owner);
+                    return false;
+                }
         if (movement.tankGatherCommandId != order.commandId || movement.tankGatherCommandPart != order.commandPart)
         {
             tankcarry::Stop(bot, carry, owner);
@@ -26030,6 +26032,37 @@ namespace ai
         if (!TickRuleDebuffRecovery(ai,m,bot)) ai::partysupply::TryEmergencyConsumable(ai);
     }
 
+    static bool ReturnAfterKnockback(PlayerbotAI* ai, Player* bot)
+    {
+        auto& movement = combatmovement::StateOf(bot);
+        auto& back = movement.knockback;
+        if (!back.at) return false;
+        auto& motion = *bot->GetMotionMaster();
+        if (motion.IsBotKnockback() || bot->IsFalling() || bot->movespline->IsFalling()
+            || bot->hasUnitState(UNIT_STAT_PROPELLED) || ai->IsJumping()) return false;
+        Unit* victim = bot->GetVictim();
+        auto const& p = back.origin;
+        if (!bot->IsAlive() || !bot->IsInCombat() || bot->GetTransport() || bot->IsInWater()
+            || back.map != bot->GetMapId() || back.instance != bot->GetInstanceId()
+            || WorldTimer::getMSTimeDiff(back.at, WorldTimer::getMSTime()) > 8000
+            || (back.victim && (!victim || back.victim != victim->GetObjectGuid()))
+            || movement.combatPushTarget || movement.manualPullbackUntil
+            || partypos::MechanicOwnsPosition(bot) || partypos::TankWallAssigned(bot)
+            || partypos::TacticalSpreadAssigned(bot) || partypos::TrackedConeActive(bot)
+            || partypos::ReachedPoint2d(bot, p.x, p.y, 1.0f)
+            || !partypos::SafeFromHazards(bot, p.x, p.y))
+        {
+            back.at = 0;
+            return false;
+        }
+        MotionMaster::MovementScope owner(motion, MovementOwner::Formation);
+        if (!ai->CanMove() || !motion.CanChangeMovement() || bot->IsNonMeleeSpellCasted(false,false,true))
+            return false;
+        if (encounterposition::mechanics::MoveToPoint(bot, p, victim, 1.0f)) return true;
+        back.at = 0;
+        return false;
+    }
+
     bool TickSurvival(PlayerbotAI* ai)
     {
         if (ai && ai->GetBot())
@@ -26267,6 +26300,12 @@ namespace ai
             }
         }
 
+        if (ReturnAfterKnockback(ai, bot))
+        {
+            (void)TickSurvivalInstants(ai, m, bot);
+            m->holdThisTick = true;
+            return true;
+        }
         return TickSurvivalInstants(ai, m, bot);
     }
 
@@ -28630,6 +28669,7 @@ namespace ai
         m->mechanicPositionChecked = false;
         m->encounterFocusChecked = false;
         m->aoeLayerChecked = false;
+        m->controlledChains.clear();
         m->mechanicPosition = {};
         m->positionSlotAttempted = false;
         m->positionSlotOwned = false;

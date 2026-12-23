@@ -2,9 +2,69 @@
 #include "playerbot/encounters/akilzon/akilzon.h"
 #include "playerbot/encounters/magtheridon/magtheridon.h"
 #include "playerbot/strategy/TankSplit.h"
+#include "playerbot/strategy/generic/PullStrategy.h"
+#include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 
 namespace tanksplit
 {
+    std::map<Unit*, Player*> OpeningShares(Player* bot, PullPlan const& plan)
+    {
+        std::map<Unit*, Player*> shares;
+        if (!plan.started || plan.handoff || !bot->GetGroup() || plan.puller == bot->GetObjectGuid()
+            || WorldTimer::getMSTimeDiff(plan.at, WorldTimer::getMSTime()) >= kGiveWayMs
+            || ai::akilzon::GauntletActive(bot) || ai::encountergroup::Active(bot)) return shares;
+        Player* puller = bot->GetMap()->GetPlayer(plan.puller);
+        if (!UsableTank(puller) || !SameParty(bot, puller) || puller->getAttackers().size() < 2
+            || !bot->IsWithinDistInMap(puller, kPeerRange)) return shares;
+        std::vector<Unit*> pack;
+        for (Unit* mob : puller->getAttackers())
+        {
+            if (!mob || !mob->IsAlive() || !mob->IsInWorld() || mob->GetTypeId() != TYPEID_UNIT
+                || mob->GetVictim() != puller || !puller->IsWithinDistInMap(mob, kPeerRange)
+                || mob->GetObjectGuid() == plan.target || PullOwner(puller, mob)
+                || ai::encountergroup::HasAssignedOwner(puller, mob)
+                || static_cast<Creature*>(mob)->IsWorldBoss() || ai::magtheridon::Handles(mob)
+                || mob->HasBreakableByDamageCrowdControlAura()
+                || ai::PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(mob, puller)) continue;
+            pack.push_back(mob);
+        }
+        if (pack.empty()) return shares;
+        // Use the same reference point and ordering for all tanks. Reserve one
+        // pickup per peer, then recompute after the victims actually change.
+        std::sort(pack.begin(), pack.end(), [](Unit* a, Unit* b) { return a->GetObjectGuid() < b->GetObjectGuid(); });
+        std::vector<std::pair<int, Player*>> peers;
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* peer = ref->getSource();
+            if (!UsableTank(peer) || peer == puller || peer->isRealPlayer() || !peer->GetPlayerbotAI()
+                || !puller->IsWithinDistInMap(peer, kPeerRange) || peer->HasCharmer()
+                || peer->hasUnitState(UNIT_STAT_LOST_CONTROL) || peer->IsBeingTeleported()) continue;
+            ai::PullStrategy* pull = ai::PullStrategy::Get(peer->GetPlayerbotAI());
+            if (pull && (pull->HasPendingManualPull() || pull->IsPlayerPullback())) continue;
+            peers.emplace_back(HeldCount(puller, peer), peer);
+        }
+        std::sort(peers.begin(), peers.end(), [](auto const& a, auto const& b)
+        {
+            return a.first != b.first ? a.first < b.first : a.second->GetGUIDLow() < b.second->GetGUIDLow();
+        });
+        int remaining = HeldCount(puller, puller);
+        for (auto const& peer : peers)
+        {
+            if (peer.first + 1 >= remaining) break;
+            for (Unit* mob : pack)
+            {
+                if (shares.count(mob) || !peer.second->CanAttack(mob)
+                    || !ai::PossibleAttackTargetsValue::AllowsTarget(mob, peer.second)) continue;
+                shares.emplace(mob, peer.second);
+                --remaining;
+                break;
+            }
+        }
+        if (!shares.empty())
+            for (Unit* mob : pack) shares.emplace(mob, puller);
+        return shares;
+    }
+
     Verdict Decide(Player* bot, Unit* mob)
     {
         Verdict v;

@@ -309,7 +309,15 @@ namespace
         auto const escort = tankpullhealer::Select(bot, holder);
         if (escort.healer) plan.healer = escort.healer->GetObjectGuid();
         plan.sharedHealer = escort.sharedHealer;
-        // This plan only schedules healing. Each tank needs its own movement order.
+        // Wake the other tanks for their normal opening formation, never issue
+        // a second attack order or move a player directly from this command.
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* peer = ref->getSource();
+            if (peer && peer != bot && peer->IsInWorld() && peer->IsAlive() && peer->IsInMap(bot)
+                && !peer->isRealPlayer() && PlayerbotAI::IsTank(peer) && peer->GetPlayerbotAI())
+                peer->GetPlayerbotAI()->WakeForManualCommand();
+        }
         tanksplit::SetPullPlan(bot, plan);
     }
 }
@@ -523,7 +531,6 @@ bool PullRequestAction::Execute(Event& event)
 
     if (manualTank)
     {
-        SetPullEscort(ai, target, requester);
         strategy->BeginFeedback(requester, target);
         response.strategy = strategy;
     }
@@ -614,6 +621,7 @@ bool PullRequestAction::Execute(Event& event)
         posMap.erase("pull");
 
     strategy->RequestPull(target);
+    if (manualTank) SetPullEscort(ai, target, requester);
     response.keepManualTarget = true;
     // [2026-11-25 站长口径] 准备开怪 ⇒ 立刻停止吃喝（摘光环 + 站起来）。
     ai::StopFoodDrink(bot);

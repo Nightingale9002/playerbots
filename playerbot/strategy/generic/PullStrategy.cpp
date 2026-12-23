@@ -1,5 +1,6 @@
 
 #include "playerbot/playerbot.h"
+#include "playerbot/strategy/TankSplit.h"
 #include "playerbot/EncounterPullCountdown.h"
 #include "playerbot/encounters/hydross/hydross.h"
 #include "playerbot/strategy/PassiveMultiplier.h"
@@ -632,7 +633,17 @@ void PullStrategy::ReportPreparationWait(Unit* target, char const* reason, std::
 
 void PullStrategy::OnPullStarted()
 {
-    if (IsManualPullTarget(GetTarget())) manualPullAt = time(0);
+    if (IsManualPullTarget(GetTarget()))
+    {
+        manualPullAt = time(0);
+        Player* bot = ai->GetBot();
+        auto plan = tanksplit::GetPullPlan(bot, true);
+        if (plan.puller == bot->GetObjectGuid() && plan.target == GetTarget()->GetObjectGuid())
+        {
+            plan.at = WorldTimer::getMSTime();
+            tanksplit::SetPullPlan(bot, plan);
+        }
+    }
     if (playerPullback && !playerPullbackReturning)
     {
         RecordPlayerPullbackPath();

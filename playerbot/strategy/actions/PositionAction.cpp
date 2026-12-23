@@ -56,11 +56,13 @@ bool PositionAction::Execute(Event& event)
         std::string command, action, radiusText, extra;
         input >> command >> action;
         bool const immediate = action.empty();
-        ObjectGuid const commandTarget = event.hasPullTarget() ? event.getPullTarget() : requester->GetSelectionGuid();
+        bool const combatReturn = (immediate || action == "go") && (bot->IsInCombat() || IsTankCombatPickup(ai));
+        ObjectGuid const commandTarget = combatReturn ? ObjectGuid() :
+            (event.hasPullTarget() ? event.getPullTarget() : requester->GetSelectionGuid());
         if ((immediate || action == "go") && !event.getPullAssignee())
         {
             auto const assignment = tankorders::Assign(bot, requester, commandTarget,
-                immediate ? "pullback" : "pullback go", event.getCommandId(), event.getCommandPart(), true);
+                immediate && !combatReturn ? "pullback" : "pullback go", event.getCommandId(), event.getCommandPart(), true);
             if (!assignment.fresh) return true;
             if (!assignment.tank)
             {
@@ -108,7 +110,7 @@ bool PositionAction::Execute(Event& event)
                     return false;
                 }
             }
-            if (requester->GetDistance(bot) > 60.0f)
+            if (!immediate && requester->GetDistance(bot) > 60.0f)
             {
                 ai->TellPlayer(requester, "请在坦克 60 码内设置拉回位置。");
                 return false;
@@ -147,7 +149,7 @@ bool PositionAction::Execute(Event& event)
             // [2026-12-10 站长口径 v6] 战斗中 pullback = **只回位**，不顺带拉新怪：
             //   回位点仍是下面统一使用的 `tankorders::GetRally()`（= 下令者当时站的位置），
             //   只有脱战时才允许"开怪→把怪带回"。
-            if (!bot->IsInCombat())
+            if (!combatReturn)
             {
                 Event pullEvent("pull", "", requester);
                 pullEvent.SetPullAssignment(bot->GetObjectGuid(), event.getPullTarget());
@@ -167,7 +169,8 @@ bool PositionAction::Execute(Event& event)
                     return false;
                 }
                 tankorders::MarkReturning(bot);
-                ai->TellPlayer(requester, "我来开怪，随后把怪带回共同接怪点。");
+                tankorders::ShareReturn(bot, requester);
+                ai->TellPlayer(requester, "我来开怪，其他坦克一起回到接怪点。");
                 return true;
             }
         }
@@ -191,7 +194,7 @@ bool PositionAction::Execute(Event& event)
         }
         if ((immediate || action == "go") && !(input >> extra) && st.manualPullbackSet
             && st.manualPullbackMap == bot->GetMapId() && st.manualPullbackInstance == bot->GetInstanceId()
-            && bot->IsInCombat() && bot->GetDistance(st.manualPullbackX, st.manualPullbackY, st.manualPullbackZ) <= 60.0f)
+            && combatReturn)
         {
             auto const rally = tankorders::GetRally(bot);
             if (rally.set)
@@ -221,7 +224,8 @@ bool PositionAction::Execute(Event& event)
                 if (enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot)
                     && enemy->GetVictim() == bot)
                     st.manualPullbackHeld.push_back(enemy->GetObjectGuid());
-            ai->TellPlayer(requester, "已接收战斗拉回：立即侧移返回指定区域，一次走完整段路线。");
+            tankorders::ShareReturn(bot, requester);
+            ai->TellPlayer(requester, "已通知同队机器人坦克一起拉回指定区域。");
             sLog.outError("[PLAYER-PULLBACK] bot=%u map=%u inst=%u phase=start center=(%.2f,%.2f,%.2f) radius=%.1f",
                 bot->GetGUIDLow(), bot->GetMapId(), bot->GetInstanceId(), st.manualPullbackX,
                 st.manualPullbackY, st.manualPullbackZ, st.manualPullbackRadius);
@@ -298,12 +302,19 @@ bool PositionAction::Execute(Event& event)
 void ai::SyncAssignedPullback(PlayerbotAI* ai)
 {
     Player* bot = ai->GetBot();
-    if (!tankorders::ShouldReturn(bot)) return;
+    bool peer = false;
+    if (!tankorders::ShouldReturn(bot, peer)) return;
     PullStrategy* pull = PullStrategy::Get(ai);
-    if (pull && pull->IsPlayerPullback()) { tankorders::MarkReturning(bot); return; }
-    bool const opening = pull && pull->GetOpeningMode() == PullStrategy::OpeningMode::Ranged && pull->GetTarget();
+    if (peer && pull && pull->HasTarget())
+    {
+        Event event("shared pullback");
+        PullEndAction end(ai);
+        end.Execute(event);
+    }
+    if (!peer && pull && pull->IsPlayerPullback()) { tankorders::MarkReturning(bot); return; }
+    bool const opening = !peer && pull && pull->GetOpeningMode() == PullStrategy::OpeningMode::Ranged && pull->GetTarget();
     // Only this tank's explicit pullback order can request a return.
-    if (!opening && (!bot->IsInCombat() || bot->getAttackers().empty())) return;
+    if (!peer && !opening && (!bot->IsInCombat() || bot->getAttackers().empty())) return;
     auto const rally = tankorders::GetRally(bot);
     Player* requester = tankorders::Requester(bot);
     if (!rally.set || !requester) return;
@@ -336,6 +347,7 @@ void ai::SyncAssignedPullback(PlayerbotAI* ai)
         // ManualPull keeps the 110-priority reservation and the new pullback can
         // never move while its 30s timer still suppresses the whole update.
         if (pull) pull->ClearManualPull();
+        bot->GetMotionMaster()->StopOwnedBotMovement(MovementOwner::ManualPullback);
         st.manualPullbackHeld.clear();
         for (Unit* enemy : bot->getAttackers())
             if (enemy && enemy->IsAlive() && enemy->GetVictim() == bot)
@@ -407,7 +419,7 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
             bot->GetGUIDLow(), bot->GetMapId(), bot->GetInstanceId(), reason);
         if (owner) ai->TellPlayer(owner, std::string("[pullback] ") + message);
     };
-    if (!st.manualPullbackSet || !PlayerbotAI::IsTank(bot) || !bot->IsAlive() || (!afterPull && !bot->IsInCombat())
+    if (!st.manualPullbackSet || !PlayerbotAI::IsTank(bot) || !bot->IsAlive() || (!afterPull && !bot->IsInCombat() && !tankorders::HasActiveReturn(bot))
         || (afterPull && (!pull->GetTarget() || !pull->GetTarget()->IsAlive()
             || !pull->GetTarget()->IsInWorld() || !pull->GetTarget()->IsInMap(bot)
             || pull->GetTarget()->GetCombatManager().IsInEvadeMode()))

@@ -507,6 +507,26 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     bot->GetMotionMaster()->BeginBotMovementUpdate();
     MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Ordinary);
 
+    // The server spline owns the real launch point, even if the first AI
+    // update sees the player halfway through the knockback. Keep the original
+    // ground position across consecutive knockbacks.
+    if (bot->IsInCombat() && bot->IsAlive() && !IsRealPlayer() && !bot->GetTransport()
+        && bot->GetMotionMaster()->IsBotKnockback() && bot->movespline->Initialized())
+    {
+        auto& back = ai::combatmovement::StateOf(bot).knockback;
+        uint32 const now = WorldTimer::getMSTime();
+        if (!back.at || back.map != bot->GetMapId() || back.instance != bot->GetInstanceId()
+            || WorldTimer::getMSTimeDiff(back.at, now) > 8000)
+        {
+            auto const& spline = bot->movespline->_Spline();
+            auto const& start = spline.getPoint(spline.first());
+            back.origin.x = start.x; back.origin.y = start.y; back.origin.z = start.z;
+            back.map = bot->GetMapId(); back.instance = bot->GetInstanceId();
+            back.victim = bot->GetVictim() ? bot->GetVictim()->GetObjectGuid() : ObjectGuid();
+        }
+        back.at = now ? now : 1;
+    }
+
     // Also clear sickness restored from older saved bot state on login.
     if (!bot->isRealPlayer() && bot->HasAura(SPELL_ID_PASSIVE_RESURRECTION_SICKNESS))
         bot->RemoveAurasDueToSpell(SPELL_ID_PASSIVE_RESURRECTION_SICKNESS);
@@ -2480,6 +2500,7 @@ void PlayerbotAI::UpdatePlayerPullFollow(bool cancel)
     Player* tank = nullptr;
     uint64 commandId = 0;
     bool closeFollow = false;
+    bool const escortTank = IsTank(bot);
     if (Group* group = bot->GetGroup(); group && bot->IsAlive() && !IsRealPlayer())
     {
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
@@ -2496,6 +2517,12 @@ void PlayerbotAI::UpdatePlayerPullFollow(bool cancel)
                 tank = member;
                 commandId = pull->GetPlayerPullCommandId();
                 closeFollow = malacrass::OpeningControlOwner(bot, pull->GetTarget());
+                if (escortTank)
+                {
+                    PullStrategy* own = PullStrategy::Get(this);
+                    if ((own && (own->HasTarget() || own->IsPlayerPullback()))
+                        || ai::combatmovement::StateOf(bot).manualPullbackUntil) cancel = true;
+                }
                 if (bot->IsInCombat() || IsTankCombatPickup(memberAI)
                     || ai::encountergroup::HasPrepullPost(bot))
                     cancel = true;
@@ -2514,15 +2541,15 @@ void PlayerbotAI::UpdatePlayerPullFollow(bool cancel)
     // A later follow command or combat ends this bot's participation in the
     // opening formation. Do not rejoin the old opening when combat ends.
     // This also handles follow arriving before the first pull-follow update.
-    // A fresh pull command has a new id and may use the 25-yard rule again.
+    // A fresh command can join the formation again.
     if (tank && tankGuid == m_cancelledPlayerPullTank && commandId == m_cancelledPlayerPullCommandId)
     {
         tank = nullptr;
         tankGuid.Clear();
     }
     // [2026-12-09 站长口径] 手动拉怪时其他人跟坦克：掉队阈值 30 码。
-    float const followDistance = closeFollow ? GetRange("follow") : 30.0f;
-    bool const tooFar = tank && bot->GetDistance(tank) > followDistance;
+    float const followDistance = escortTank ? 2.0f : closeFollow ? GetRange("follow") : 30.0f;
+    bool const tooFar = tank && ((escortTank && tank->IsMoving()) || bot->GetDistance(tank) > followDistance);
     if (m_playerPullFollowTank != tankGuid || (tank && !tooFar))
         motion.StopOwnedBotMovement(MovementOwner::Follow);
     m_playerPullFollowTank = tankGuid;
