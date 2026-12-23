@@ -1,3 +1,7 @@
+#include "playerbot/EncounterCombat.h"
+#include "playerbot/playerbot.h"
+#include "playerbot/PlayerbotAI.h"
+#include "playerbot/ServerFacade.h"
 // Migrated from playerbot/ZuljinTactics.h (file-architecture move only).
 #include "playerbot/encounters/zuljin/zuljin.h"
 
@@ -300,3 +304,135 @@ Player* ProtectionTarget(Player* bot) {
     }
 
 } // ai::zuljin
+
+namespace ai::encountercombat
+{
+    bool CastPenalty(Player* bot) { return zuljin::Eagle(bot); }
+    bool OwnCurseOnly(Player* bot, Unit* target) { return zuljin::EagleCurseTarget(bot, target); }
+    bool NeedsDirectHeal(float hp, float emergency) { return zuljin::EagleNeedsDirectHeal(hp, emergency); }
+    bool PureHot(SpellEntry const* spell) { return zuljin::PureHot(spell); }
+    char const* EmergencyHeal(unsigned playerClass) { return zuljin::EagleBigHealName(uint8(playerClass)); }
+    Player* ProtectionTarget(Player* bot) { return zuljin::ProtectionTarget(bot); }
+    void TraceProtection(Player* bot, Player* target, unsigned spell)
+    {
+        sLog.outError("[ZULJIN-PROTECTION] caster=%u target=%u spell=%u claw=%u rush=%u",
+            bot->GetGUIDLow(), target->GetGUIDLow(), spell,
+            uint32(target->HasAura(zuljin::ClawRage)), uint32(target->HasAura(zuljin::LynxRush)));
+    }
+
+    static Player* MassDispeller(Player* bot, std::vector<Player*> const& affected, LastGroupDispel lastCast)
+    {
+        if (affected.size() < 2) return nullptr;
+        time_t wave = time(nullptr);
+        for (Player* member : affected)
+            if (auto* aura = member->GetSpellAuraHolder(zuljin::Paralysis))
+                wave = std::min(wave, time_t(aura->GetAuraApplyTime()));
+        Player* selected = nullptr;
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* priest = ref->getSource();
+            if (!priest || !priest->IsAlive() || !priest->IsInWorld() || !priest->IsInMap(bot)
+                || priest->getClass() != CLASS_PRIEST || !priest->GetPlayerbotAI()) continue;
+            if (lastCast(priest) >= wave) return nullptr;
+            SpellEntry const* spell = sServerFacade.LookupSpellInfo(zuljin::MassDispel);
+            if (spell && priest->HasSpell(spell->Id) && priest->IsSpellReady(spell->Id)
+                && !priest->hasUnitState(UNIT_STAT_STUNNED | UNIT_STAT_FLEEING | UNIT_STAT_CONFUSED)
+                && !priest->HasAuraType(SPELL_AURA_MOD_SILENCE)
+                && priest->GetPower(POWER_MANA) >= Spell::CalculatePowerCost(spell, priest)
+                && (!selected || priest->GetGUIDLow() < selected->GetGUIDLow())) selected = priest;
+        }
+        return selected;
+    }
+
+    static bool MassCasting(Player* bot)
+    {
+        if (!bot->GetGroup()) return false;
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            if (Player* member = ref->getSource(); member && member->IsAlive() && member->IsInMap(bot))
+                if (Spell* cast = member->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+                    cast && cast->m_spellInfo->Id == zuljin::MassDispel) return true;
+        return false;
+    }
+
+    static DispelPoint MassDispelPoint(PlayerbotAI* ai, std::vector<Player*> const& affected)
+    {
+        Player* bot = ai->GetBot();
+        SpellEntry const* spell = sServerFacade.LookupSpellInfo(zuljin::MassDispel);
+        float radius = GetSpellRadius(sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[0]));
+        bot->ApplySpellMod(spell->Id, SPELLMOD_RADIUS, radius, false);
+        std::vector<G3D::Vector3> points;
+        for (Player* member : affected)
+            points.emplace_back(member->GetPositionX(), member->GetPositionY(), member->GetPositionZ());
+        auto centers = zuljin::DispelCenters(points, std::max(0.0f, radius - 0.25f));
+        return BestDispelPoint(points, centers, radius, [&](G3D::Vector3 const& point)
+        {
+            SpellCastResult result = SPELL_CAST_OK;
+            return ai->CanCastSpell(spell->Id, point.x, point.y, point.z,
+                0, true, nullptr, false, false, false, &result) || result == SPELL_FAILED_SPELL_IN_PROGRESS;
+        });
+    }
+
+    unsigned ReservedDispelAura(Player* bot, LastGroupDispel lastCast)
+    {
+        auto const affected = zuljin::ParalysisTargets(bot);
+        return !affected.empty() && (MassCasting(bot) || MassDispeller(bot, affected, lastCast))
+            ? zuljin::Paralysis : 0;
+    }
+
+    DispelPlan PlanGroupDispel(PlayerbotAI* ai, bool instantOnly, LastGroupDispel lastCast)
+    {
+        Player* bot = ai->GetBot();
+        Creature* boss = zuljin::ActiveBoss(bot);
+        if (!boss || !boss->HasAura(zuljin::BearForm)) return {};
+        DispelPlan plan;
+        plan.affected = zuljin::ParalysisTargets(bot);
+        if (plan.affected.empty()) return {};
+        Player* mass = MassDispeller(bot, plan.affected, lastCast);
+        auto const action = ChooseDispel(mass != nullptr, mass == bot, instantOnly);
+        if (action == DispelAction::None || MassCasting(bot)) return {};
+        if (action == DispelAction::Area)
+        {
+            plan.area = MassDispelPoint(ai, plan.affected);
+            if (plan.area.covered < 2) return {};
+        }
+        else
+        {
+            if (bot->IsNonMeleeSpellCasted(false, false, true)) return {};
+            std::sort(plan.affected.begin(), plan.affected.end(), [](Player* a, Player* b)
+            {
+                return a->GetSpellAuraHolder(zuljin::Paralysis)->GetAuraDuration()
+                    < b->GetSpellAuraHolder(zuljin::Paralysis)->GetAuraDuration();
+            });
+        }
+        plan.boss = boss;
+        return plan;
+    }
+
+    void TraceDispel(Player* bot, DispelPlan const& plan, Player* single)
+    {
+        if (single)
+            sLog.outError("[ZULJIN-SINGLE-DISPEL] caster=%u target=%u remaining=%u",
+                bot->GetGUIDLow(), single->GetGUIDLow(), uint32(plan.affected.size()));
+        else
+            sLog.outError("[ZULJIN-MASS-DISPEL] caster=%u affected=%u covered=%u xyz=%.2f,%.2f,%.2f",
+                bot->GetGUIDLow(), uint32(plan.affected.size()), plan.area.covered,
+                plan.area.x, plan.area.y, plan.area.z);
+    }
+
+    std::vector<DamageCandidate> PenaltyCasts(Player* bot, Unit* target,
+        std::function<float(SpellEntry const*)> const& damage)
+    {
+        std::vector<DamageCandidate> candidates;
+        for (SpellEntry const* spell : zuljin::EagleDamageSpells(bot, target))
+        {
+            bool const channel = IsChanneledSpell(spell);
+            Spell probe(bot, spell, false);
+            uint32 const occupied = channel ? uint32(std::max(1000, GetSpellDuration(spell)))
+                : std::max(1500u, GetSpellCastTime(spell, bot, &probe));
+            int const priority = CastPriority(zuljin::PeriodicOffense(spell), channel);
+            candidates.push_back({spell, priority, damage(spell) / float(occupied)});
+        }
+        std::stable_sort(candidates.begin(), candidates.end(), PreferCast);
+        return candidates;
+    }
+}

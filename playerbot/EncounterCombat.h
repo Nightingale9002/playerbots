@@ -1,5 +1,6 @@
 #pragma once
 #include <cmath>
+#include <ctime>
 #include <functional>
 #include <vector>
 #include <set>
@@ -198,12 +199,24 @@ namespace ai::encountercombat
     char const* EmergencyHeal(unsigned playerClass);
     Player* ProtectionTarget(Player* bot);
     void TraceProtection(Player* bot, Player* target, unsigned spell);
-    Creature* GroupDispelBoss(Player* bot);
-    std::vector<Player*> GroupDispelTargets(Player* bot);
-    unsigned GroupDebuff();
-    unsigned GroupDispelSpell();
+    using LastGroupDispel = std::time_t (*)(Player*);
+    unsigned ReservedDispelAura(Player* bot, LastGroupDispel lastCast);
     struct DispelPoint { unsigned covered = 0; float x = 0, y = 0, z = 0; };
-    DispelPoint PlanGroupDispel(PlayerbotAI* ai, std::vector<Player*> const& affected);
+    enum class DispelAction { None, Area, Single };
+    constexpr DispelAction ChooseDispel(bool assigned, bool self, bool instantOnly)
+    {
+        if (!assigned) return DispelAction::Single;
+        return self && !instantOnly ? DispelAction::Area : DispelAction::None;
+    }
+    struct DispelPlan
+    {
+        Creature* boss = nullptr;
+        DispelPoint area;
+        std::vector<Player*> affected;
+    };
+    // A null boss means no cast. Area and ordered single casts are mutually exclusive.
+    DispelPlan PlanGroupDispel(PlayerbotAI* ai, bool instantOnly, LastGroupDispel lastCast);
+    void TraceDispel(Player* bot, DispelPlan const& plan, Player* single);
 
     template<class Point, class CanCast>
     DispelPoint BestDispelPoint(std::vector<Point> const& points, std::vector<Point> const& centers,

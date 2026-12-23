@@ -111,6 +111,11 @@ static_assert(!waves::PreferSeed(100, 2, 1, 100, 3, 9));
 static_assert(waves::PreferSeed(100, 3, 1, 100, 3, 9));
 static_assert(!waves::PreferSeed(100, 3, 9, 100, 3, 9));
 
+static_assert(ChooseDispel(true, true, false) == DispelAction::Area);
+static_assert(ChooseDispel(true, false, false) == DispelAction::None);
+static_assert(ChooseDispel(true, true, true) == DispelAction::None);
+static_assert(ChooseDispel(false, false, true) == DispelAction::Single);
+
 int main()
 {
     // The first center is blocked. Exact radius is excluded, ties keep the first castable center.

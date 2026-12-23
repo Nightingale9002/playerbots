@@ -310,7 +310,7 @@ namespace
         std::map<ObjectGuid, uint32> immuneDamageTargets; // Target GUID and the damage spell it rejected.
         std::map<uint32, time_t> lastOk;       // 技能 id → 上次成功时间
         uint32 hbLast = 0;                     // 这只 bot 上次打心跳的时间
-        time_t zuljinMassDispelAt = 0;
+        time_t groupDispelAt = 0;
         bool insideFsm = false; // Scoped origin: native self-cast API is also used by this FSM.
         bool castThisTick = false;
         // [2026-10-31 站长口径] 本 tick 状态机**有意空着**（TickResult::Hold）：引擎这一手也不许动。
@@ -15672,38 +15672,9 @@ namespace ai
 
     // 有没有"该我驱散"的负面效果：分配给谁就驱散谁（神圣牧 = 团队 + 驱散）。
     //   `heal_role` 3 = 只做驱散；0/1/2 都允许驱散（站长口径：神圣牧 = 团队 + 驱散，驱散优先级最高）。
-    static Player* ZuljinMassDispeller(Player* bot, std::vector<Player*> const& affected)
+    static time_t LastGroupDispelAt(Player* priest)
     {
-        if (affected.size() < 2) return nullptr;
-        time_t wave = time(nullptr);
-        for (Player* member : affected)
-            if (auto* aura = member->GetSpellAuraHolder(encountercombat::GroupDebuff()))
-                wave = std::min(wave, time_t(aura->GetAuraApplyTime()));
-        Player* selected = nullptr;
-        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-        {
-            Player* priest = ref->getSource();
-            if (!priest || !priest->IsAlive() || !priest->IsInWorld() || !priest->IsInMap(bot)
-                || priest->getClass() != CLASS_PRIEST || !priest->GetPlayerbotAI()) continue;
-            if (Mem(priest->GetGUIDLow())->zuljinMassDispelAt >= wave) return nullptr;
-            SpellEntry const* spell = sServerFacade.LookupSpellInfo(encountercombat::GroupDispelSpell());
-            if (spell && priest->HasSpell(spell->Id) && Ready(priest, spell->Id)
-                && !priest->hasUnitState(UNIT_STAT_STUNNED | UNIT_STAT_FLEEING | UNIT_STAT_CONFUSED)
-                && !priest->HasAuraType(SPELL_AURA_MOD_SILENCE)
-                && priest->GetPower(POWER_MANA) >= Spell::CalculatePowerCost(spell, priest)
-                && (!selected || priest->GetGUIDLow() < selected->GetGUIDLow())) selected = priest;
-        }
-        return selected;
-    }
-
-    static bool ZuljinMassCasting(Player* bot)
-    {
-        if (!bot->GetGroup()) return false;
-        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-            if (Player* member = ref->getSource(); member && member->IsAlive() && member->IsInMap(bot))
-                if (Spell* cast = member->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-                    cast && cast->m_spellInfo->Id == encountercombat::GroupDispelSpell()) return true;
-        return false;
+        return Mem(priest->GetGUIDLow())->groupDispelAt;
     }
 
     static bool HealTryDispel(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealCfg const* cfg,
@@ -15711,14 +15682,12 @@ namespace ai
     {
         if (!cfg->dispelMagic && !cfg->cureDisease && !cfg->curePoison && !cfg->removeCurse)
             return false;
-        auto const paralysis = encountercombat::GroupDispelTargets(s.bot);
-        bool const massFirst = !paralysis.empty()
-            && (ZuljinMassCasting(s.bot) || ZuljinMassDispeller(s.bot, paralysis));
+        unsigned const reserved = encountercombat::ReservedDispelAura(s.bot, LastGroupDispelAt);
         for (HealTgt const& h : list)
         {
             if (!h.u)
                 continue;
-            if (cfg->dispelMagic && !(massFirst && h.u->HasAura(encountercombat::GroupDebuff()))
+            if (cfg->dispelMagic && !(reserved && h.u->HasAura(reserved))
                 && ai->HasAuraToDispel(h.u, DISPEL_MAGIC))
             {
                 if (CastChecked(ai, m, s, cfg->dispelMagic, h.u))
@@ -22970,42 +22939,34 @@ namespace ai
                 }
             }
         if ((bot->getClass() == CLASS_PRIEST || bot->getClass() == CLASS_PALADIN) && !ai->SkillIssuedThisTick())
-            if (Creature* boss = encountercombat::GroupDispelBoss(bot))
+        {
+            auto const plan = encountercombat::PlanGroupDispel(ai, instantOnly, LastGroupDispelAt);
+            if (plan.boss)
             {
-                auto affected = encountercombat::GroupDispelTargets(bot);
-                Player* mass = ZuljinMassDispeller(bot, affected);
-                Snapshot support; support.bot = bot; support.target = boss;
-                if (!instantOnly && mass == bot && !ZuljinMassCasting(bot))
+                Snapshot support; support.bot = bot; support.target = plan.boss;
+                if (plan.area.covered)
                 {
-                    auto const best = encountercombat::PlanGroupDispel(ai, affected);
-                    unsigned const covered = best.covered;
-                    if (covered >= 2)
+                    // Dispel before ordinary damage; preserve useful healing.
+                    for (CurrentSpellTypes slot : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+                        if (Spell* cast = bot->GetCurrentSpell(slot); cast && cast->CanBeInterrupted()
+                            && !PlayerbotAI::IsHealSpell(cast->m_spellInfo)) bot->InterruptSpell(slot, false);
+                    auto const& point = plan.area;
+                    if (TryCastAt(ai, m, support, "mass dispel", point.x, point.y, point.z))
                     {
-                        // Dispel before ordinary damage; preserve useful healing.
-                        for (CurrentSpellTypes slot : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
-                            if (Spell* cast = bot->GetCurrentSpell(slot); cast && cast->CanBeInterrupted()
-                                && !PlayerbotAI::IsHealSpell(cast->m_spellInfo)) bot->InterruptSpell(slot, false);
-                    }
-                    if (covered >= 2 && TryCastAt(ai, m, support, "mass dispel", best.x, best.y, best.z))
-                    {
-                        m->zuljinMassDispelAt = time(nullptr);
-                        sLog.outError("[ZULJIN-MASS-DISPEL] caster=%u affected=%u covered=%u xyz=%.2f,%.2f,%.2f",
-                            bot->GetGUIDLow(), uint32(affected.size()), covered, best.x, best.y, best.z);
+                        m->groupDispelAt = time(nullptr);
+                        encountercombat::TraceDispel(bot, plan, nullptr);
                         return true;
                     }
                 }
-                if (!mass && !ZuljinMassCasting(bot) && !bot->IsNonMeleeSpellCasted(false, false, true))
-                {
-                    std::sort(affected.begin(), affected.end(), [](Player* a, Player* b)
-                    { return a->GetSpellAuraHolder(encountercombat::GroupDebuff())->GetAuraDuration() < b->GetSpellAuraHolder(encountercombat::GroupDebuff())->GetAuraDuration(); });
-                    for (Player* member : affected)
+                else
+                    for (Player* member : plan.affected)
                         if (TryCast(ai, m, support, bot->getClass() == CLASS_PRIEST ? "dispel magic" : "cleanse", member))
                         {
-                            sLog.outError("[ZULJIN-SINGLE-DISPEL] caster=%u target=%u remaining=%u", bot->GetGUIDLow(), member->GetGUIDLow(), uint32(affected.size()));
+                            encountercombat::TraceDispel(bot, plan, member);
                             return true;
                         }
-                }
             }
+        }
         if (bot->getClass() == CLASS_PALADIN && bot->IsInCombat() && !ai->SkillIssuedThisTick()
             && encountercombat::gauntlet::Active(bot))
         {
