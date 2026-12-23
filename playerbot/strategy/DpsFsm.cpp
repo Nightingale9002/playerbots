@@ -20110,6 +20110,24 @@ namespace ai
         TankKind const kind = TankKindOf(ai, m);
         if (kind == TankKind::None)
             return TickResult::Decline;
+        // A released bear may help a healer, but never drop form under attack.
+        if (kind == TankKind::Bear && bot->getAttackers().empty() && encountergroup::ReleasedTank(bot)
+            && !ai->SkillIssuedThisTick() && !bot->IsNonMeleeSpellCasted(false))
+        {
+            uint32 const id = SpellId(ai, bot, m, "innervate", false);
+            if (id && Ready(bot,id) && !GcdActive(bot,id))
+                if (Player* healer = InnervateOomHealer(ai,bot,m); healer && bot->IsWithinLOSInMap(healer))
+                {
+                    auto const* form = sServerFacade.LookupSpellInfo(SpellId(ai,bot,m,"dire bear form",false));
+                    auto const* gift = sServerFacade.LookupSpellInfo(id);
+                    if (form && gift && bot->GetPower(POWER_MANA) >= Spell::CalculatePowerCost(form,bot)
+                        + Spell::CalculatePowerCost(gift,bot))
+                    {
+                        bot->RemoveSpellsCausingAura(SPELL_AURA_MOD_SHAPESHIFT);
+                        if (TryCast(ai,m,s,"innervate",healer)) return TickResult::Acted;
+                    }
+                }
+        }
         if (assignedBoss && kind == TankKind::Bear && TankIsBearForm(bot)
             && (assignedBoss->GetVictim() != bot || assignedBoss->getThreatManager().getThreat(bot) <= 0.0f))
         {

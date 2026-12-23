@@ -35,6 +35,7 @@ namespace ai::encountergroup
     bool AllowsTarget(Player* bot,Unit* target);
     bool HasAssignedOwner(Player* bot,Unit* target);
     Player* Owner(Player* bot,Unit* target);
+    bool ReleasedTank(Player* bot,Unit* assistTarget = nullptr);
     bool IsOwner(Player* bot,Unit* target);
     bool AllowsHealing(Player* bot,Unit* target);
     bool IsAssignedTank(Player* bot,Unit* patient);

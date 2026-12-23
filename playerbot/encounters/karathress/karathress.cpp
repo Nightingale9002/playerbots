@@ -27,27 +27,27 @@ namespace ai::karathress
         constexpr unsigned Order[] = {Hunter, Shaman, Priest, Boss};
         constexpr unsigned Lurker = 22119, Bat = 22120;
         // The main tank opens from the slope, then brings Karathress and
-        // Sharkkis down to the lower floor. The other two tanks start at home.
+        // Sharkkis onto the right platform. The other two tanks start at home.
         constexpr spread::Point Launch = {489,-550,-7.61f};
-        constexpr spread::Point Posts[] = {{484,-504,-13.16f}, {505,-498,-13.16f}, {502,-585,-7.14f}};
-        constexpr spread::Point Sidestep[] = {{478,-509,-13.16f}, {509,-505,-13.16f}, {494,-584,-7.14f}};
-        constexpr spread::Point Regroup = {492,-516,-13.16f};
-        constexpr spread::Point StormShot = {493,-544,-9.37f};
-        constexpr unsigned Redirects[] = {Shaman,Hunter,Priest};
+        constexpr spread::Point Posts[] = {{491,-580,-7.14f}, {510,-553,-7.15f}, {488,-504,-13.16f}};
+        constexpr spread::Point Sidestep[] = {{496,-588,-7.14f}, {505,-545,-8.86f}, {479,-509,-13.16f}};
+        constexpr spread::Point Regroup = {496,-560,-7.14f};
+        constexpr spread::Point PriestShot = {490,-547,-8.52f};
+        constexpr unsigned Redirects[] = {Priest,Shaman,Hunter};
         constexpr spread::Point ShotSites[] = {
-            {500,-523,-13.16f}, {491,-546,-8.81f}, {492,-558,-7.30f}
+            {490,-528,-13.16f}, {493,-544,-9.37f}, {491,-546,-8.81f}
         };
         // Same order as HealerPosts. Only the isolated healer follows Caribdis.
         constexpr spread::Point HealingSites[] = {
-            {510,-519,-13.16f}, {500,-520,-13.16f}, {503,-556,-7.14f},
-            {507,-522,-13.16f}, {506,-517,-13.16f}, {503,-524,-13.16f}, {510,-524,-13.16f}
+            {507,-563,-7.14f}, {498,-572,-7.14f}, {492,-521,-13.16f},
+            {504,-563,-7.14f}, {498,-563,-7.14f}, {501,-575,-7.14f}, {507,-575,-7.14f}
         };
         // Stay outside the 45 yd volley while covering both Spitfire origins.
         constexpr spread::Point RangedSites[] = {
-            {503,-521,-13.16f}, {505,-523,-13.16f}, {501,-523,-13.16f}, {507,-520,-13.16f},
-            {500,-517,-13.16f}, {508,-518,-13.16f}, {506,-525,-13.16f}, {502,-519,-13.16f},
-            {504,-518,-13.16f}, {508,-524,-13.16f}, {504,-516,-13.16f}, {499,-522,-13.16f},
-            {502,-516,-13.16f}, {509,-521,-13.16f}, {505,-520,-13.16f}
+            {498,-566,-7.14f}, {498,-569,-7.14f}, {498,-575,-7.14f}, {501,-563,-7.14f},
+            {501,-566,-7.14f}, {501,-569,-7.14f}, {501,-572,-7.14f}, {504,-566,-7.14f},
+            {504,-569,-7.14f}, {504,-572,-7.14f}, {504,-575,-7.14f}, {507,-566,-7.14f},
+            {507,-569,-7.14f}, {507,-572,-7.14f}, {510,-568,-7.14f}
         };
     }
 
@@ -200,8 +200,8 @@ namespace ai::karathress
 
     char const* GuardDuty(State const& s, unsigned guid)
     {
-        if (guid == s.tank[Storm]) return "左上接萨满，与主坦分开。";
-        if (guid == s.tank[Caster]) return "右上远拉卡莉蒂丝，远离大团。";
+        if (guid == s.tank[Storm]) return "右上接萨满，与主坦分开。";
+        if (guid == s.tank[Caster]) return "左下远拉卡莉蒂丝，远离大团。";
         return "机动接怪。";
     }
 
@@ -325,6 +325,26 @@ namespace ai::karathress
             || (s->ranged.count(id) && (s->Actor(bot,Shaman) || s->Actor(bot,Hunter)));
     }
 
+    bool CanAssist(Player* bot, Unit* target)
+    {
+        if (!bot || bot->GetMapId() != Map || (target && target->GetEntry() != Boss)) return false;
+        auto s = Active(bot);
+        if (!s) return false;
+        unsigned const id = bot->GetGUIDLow();
+        if (id == s->tank[Storm])
+        {
+            if (s->Actor(bot,Shaman)) return false;
+        }
+        else if (id != s->tank[Caster] || s->Actor(bot,Priest)) return false;
+        if (!target) return true;
+
+        Creature* boss = s->Actor(bot,Boss);
+        Player* main = s->Tank(bot,Main);
+        if (!main || target != boss || boss->GetVictim() != main) return false;
+        float const threat = boss->getThreatManager().getThreat(main);
+        return threat > 0 && boss->getThreatManager().getThreat(bot) < AttackAction::ThreatCeiling(bot,threat);
+    }
+
     bool TankTargets(Player* bot, std::vector<Unit*>& out)
     {
         auto s = Active(bot);
@@ -351,6 +371,9 @@ namespace ai::karathress
             if (auto* c = s->Actor(bot,Shaman)) out.push_back(c);
         }
         else return false;
+        if (out.empty())
+            if (Creature* boss = s->Actor(bot,Boss); boss && CanAssist(bot,boss))
+                out.push_back(boss);
         return true;
     }
 
@@ -375,7 +398,7 @@ namespace ai::karathress
         if (entry != Boss && entry != Shaman && entry != Hunter && entry != Priest) return true;
         auto s = Active(bot);
         if (!s || s->Actor(bot,entry) != target) return true;
-        if (PlayerbotAI::IsTank(bot)) return Owner(bot,target) == bot;
+        if (PlayerbotAI::IsTank(bot)) return Owner(bot,target) == bot || CanAssist(bot,target);
         if (bot->GetGUIDLow() == s->kicker && s->Actor(bot,Priest)) return entry == Priest;
         for (unsigned next : Order)
             if (auto* c = s->Actor(bot,next)) return target == c;
@@ -421,22 +444,26 @@ namespace ai::karathress
             {
                 bool const armed = bot->HasAura(34477);
                 bool const ready = !armed && bot->IsSpellReady(34477);
-                bool const inCastRange = bot->IsWithinDistInMap(receiver,30.f);
+                bool const inCastRange = bot->IsWithinDistInMap(receiver,30.f) && bot->IsWithinLOSInMap(receiver);
                 bool const inShotRange = bot->IsWithinDistInMap(guard,35.f) && bot->IsWithinLOSInMap(guard,true);
                 // The ordinary damage rotation waits for threat and cannot
                 // close the distance for the very shots that establish it.
-                if (ready && inCastRange && !bot->HasGCD(nullptr) && bot->IsWithinLOSInMap(receiver)
-                    && ai->CastSpell(34477,receiver,nullptr,false)) return true;
-                if (armed && inShotRange && misdirection::Shoot(ai,receiver,guard)) return true;
-                if ((armed || ready) && (!inShotRange || (ready && !inCastRange))
+                if (ready && inCastRange)
+                {
+                    if (bot->HasGCD(nullptr)) return true;
+                    if (ai->CastSpell(34477,receiver,nullptr,false)) return true;
+                }
+                bool const redirected = armed && bot->getHostileRefManager().GetThreatRedirectionTarget() == receiver;
+                if (redirected && inShotRange && (bot->HasGCD(nullptr) || misdirection::Shoot(ai,receiver,guard))) return true;
+                if (((redirected && !inShotRange) || (ready && !inCastRange))
                     && ai->CanMove() && !ai->IsJumping() && !bot->IsNonMeleeSpellCasted(false))
                 {
                     MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
                     botmove::Reserve(bot,MovementOwner::BossMechanic);
                     // Arm on the lower floor, then step onto the slope for a clear shot.
                     if (ready && !inCastRange) return botmove::MoveTo(bot,receiver,25.f);
-                    if (it->second == Shaman && !partypos::ReachedPoint2d(bot,StormShot.x,StormShot.y,botmove::MoveOptions{}.tolerance))
-                        return botmove::MoveTo(bot,StormShot.x,StormShot.y,StormShot.z);
+                    if (it->second == Priest && !partypos::ReachedPoint2d(bot,PriestShot.x,PriestShot.y,botmove::MoveOptions{}.tolerance))
+                        return botmove::MoveTo(bot,PriestShot.x,PriestShot.y,PriestShot.z);
                     if (botmove::MoveTo(bot,guard,25.f))
                         return true;
                 }

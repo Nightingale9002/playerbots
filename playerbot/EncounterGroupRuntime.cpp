@@ -1187,6 +1187,11 @@ namespace ai::encountergroup
         auto const found=state->actors.find(target->GetEntry());
         return found!=state->actors.end() && found->second==target->GetObjectGuid()?ResolveOwner(bot,*state,target->GetEntry()):nullptr;
     }
+    bool ReleasedTank(Player* bot,Unit* assistTarget)
+    {
+        return karathress::CanAssist(bot,assistTarget);
+    }
+
     bool IsOwner(Player* bot,Unit* target)
     {
         if(Player* assigned=leotheras::DemonTank(bot,target))return assigned==bot;

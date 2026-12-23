@@ -31,6 +31,7 @@ namespace ai::karathress
     bool Tick(PlayerbotAI* ai);
     bool TankTargets(Player* bot, std::vector<Unit*>& out);
     Unit* Focus(Player* bot, bool melee);
+    bool CanAssist(Player* bot, Unit* target);
     bool AllowsDamage(Player* bot, Unit* target);
 }
 namespace ai::encountergroup { std::shared_ptr<karathress::State> CouncilState(Player* bot); }
