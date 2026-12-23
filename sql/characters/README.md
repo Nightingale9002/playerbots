@@ -1,5 +1,7 @@
 # PlayerBots 角色库 SQL 索引
 
+瓦斯琪：[20261223_vashj_targets.sql](20261223_vashj_targets.sql)。角色库需要 ignore_mode 的 Add 位。分区清理两种元素，长脚由远程风筝，孢子蝠和毒区不作为集火目标。只新增缺失标记，首领和精英沿用默认规则。
+
 深水领主：[20261223_karathress_targets.sql](20261223_karathress_targets.sql)。角色库须支持 ignore_mode 的 Add 位。只新增缺失的飞火图腾、旋风、地缚和清毒图腾标记，保留已有行。
 
 盲眼者火抗术士：[20261222_leotheras_fire_gear.sql](20261222_leotheras_fire_gear.sql)。角色库须有固定装备和宝石表。先补 128 档术士第 3 页原始快照，再仅对完整匹配旧装备和旧宝石的方案更新护腕、双饰品、披风及 8 颗耐力宝石。最终为 19 槽、4 条宝石计划。保留手调值，无需手动目录的表。

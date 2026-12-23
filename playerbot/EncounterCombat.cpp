@@ -1,3 +1,4 @@
+#include "playerbot/encounters/vashj/vashj.h"
 #include "playerbot/encounters/karathress/karathress.h"
 #include "playerbot/EncounterCombat.h"
 #include "playerbot/HealingStrategy.h"
@@ -42,7 +43,7 @@ namespace ai::encountercombat
 {
     bool OwnsMisdirection(Player* bot)
     {
-        return karathress::OwnsRedirect(bot) || gruul::OwnsMisdirection(bot) || council::OwnsRedirect(bot);
+        return vashj::Shielded(bot) || karathress::OwnsRedirect(bot) || gruul::OwnsMisdirection(bot) || council::OwnsRedirect(bot);
     }
 
     bool UsesWorkingPositionSweep(Player const* bot)
@@ -226,6 +227,7 @@ namespace ai::encountercombat
 
     Player* SpecialHealingAnchor(Player* bot)
     {
+        if (Player* kite=vashj::Kiter(bot)) return kite;
         return leotheras::HealingAnchor(bot);
     }
 
@@ -303,6 +305,8 @@ namespace ai::encountercombat
     {
         Player* bot = ai->GetBot();
         bool ready = false;
+        if (Unit* focus = vashj::Focus(bot,melee)) return {focus,FocusMode::Single};
+        if (vashj::Shielded(bot)) return {nullptr,FocusMode::Hold};
         if (Unit* focus = karathress::Focus(bot,melee))
             return {focus, FocusMode::Single};
         if (Creature* boss = morogrim::DamageFocus(bot, ready))
@@ -328,7 +332,7 @@ namespace ai::encountercombat
 
     TankAssignment TankTargets(Player* bot, Unit* current, std::vector<Unit*>& targets)
     {
-        if (karathress::TankTargets(bot, targets))
+        if (vashj::TankTargets(bot, targets) || karathress::TankTargets(bot, targets))
             return {true, targets.empty() || targets.front() == current ? nullptr : targets.front()};
         if (morogrim::TankTargets(bot, targets))
         {
@@ -373,6 +377,11 @@ namespace ai::encountercombat
     Player* NatureResistanceAnchor(Player* hunter)
     {
         return hydross::ResistanceTank(hunter, false);
+    }
+
+    bool MaintainTremor(Player* bot)
+    {
+        return vashj::Shielded(bot);
     }
 
     Player* FrostTotemAnchor(Player* bot)
@@ -618,7 +627,7 @@ namespace ai::targetadmission
     bool AllowsEncounterAttack(Player* bot, Unit* caster, Unit* target)
     {
         if (!leotheras::AllowsTarget(bot, caster, target)) return false;
-        if (!karathress::AllowsDamage(bot,target)) return false;
+        if (vashj::HoldBoss(bot,target) || !karathress::AllowsDamage(bot,target)) return false;
         if (!hydross::AllowsAttack(bot, target)) return false;
         if (!AllowsMaulgarTarget(bot, caster, target)) return false;
         if(bot && !maulgaropening::AllowsAttack(bot,caster,target))return false;
@@ -708,6 +717,7 @@ namespace ai::targetadmission
     {
         // Assignment governs intentional attacks and taunts. Native tank splash
         // may clip another assigned guard, and redirected shots feed the pickup tank.
+        if (direct && (damage || taunt) && vashj::HoldBoss(bot,target)) return false;
         if ((taunt || (damage && (direct || !PlayerbotAI::IsTank(bot))))
             && !karathress::AllowsDamage(bot,target)
             && !(caster == bot && misdirection::RedirectedShot(bot,target,spell))) return false;

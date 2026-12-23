@@ -1,3 +1,4 @@
+#include "playerbot/encounters/vashj/vashj.h"
 #include "playerbot/encounters/karathress/karathress.h"
 #include "playerbot/encounters/nightbane/nightbane.h"
 #include "playerbot/encounters/leotheras/leotheras.h"
@@ -52,6 +53,7 @@ namespace ai::encountergroup
             ReadyDuties duties;
             lurker::Layout posts;
             std::shared_ptr<morogrim::State> tide;
+            std::shared_ptr<vashj::State> lady;
             std::shared_ptr<karathress::State> council;
             ObjectGuid westGuardian;
             uint32 fishingRequested=0, fishingStarts=0, fishingDriver=0;
@@ -221,6 +223,11 @@ namespace ai::encountergroup
             for(auto const& md:state.duties.misdirection)
                 RaidSay(scope,MemberName(scope,md.first)+"：误导给"+MemberName(scope,md.second)
                     +"，等法师施法成功后开指定目标并耗尽误导。");
+            if (state.lady)
+            {
+                RaidSay(scope,"瓦斯琪：静电跑外圈。护盾阶段分区清元素，污染核心传给中继和发生器旁队员。破盾后避毒集火首领。");
+                return;
+            }
             if (state.council)
             {
                 RaidSay(scope,"主坦兼拉猎人及其宠物。盗贼跟副熊打断治疗波。其余输出优先飞火图腾，再打猎人→萨满→卡莉蒂丝→深水领主。避开旋风。");
@@ -550,7 +557,8 @@ namespace ai::encountergroup
         Creature* const requestedBoss=requester->GetMap()->GetCreature(requester->GetSelectionGuid());
         bool const tide=requester->GetMapId()==morogrim::Map && requestedBoss && requestedBoss->GetEntry()==morogrim::Boss;
         bool const council=requester->GetMapId()==karathress::Map && requestedBoss && requestedBoss->GetEntry()==karathress::Boss;
-        if(!tide && !council && !UsesPrepullReadyPlan(requester)){refreshGear();return;}
+        bool const lady=requester->GetMapId()==vashj::MapId && requestedBoss && requestedBoss->GetEntry()==vashj::Boss;
+        if(!tide && !council && !lady && !UsesPrepullReadyPlan(requester)){refreshGear();return;}
         bool const ten=requester->GetMapId()!=565;
         (void)spread::Profiles();
         ReadyState next;
@@ -611,7 +619,7 @@ namespace ai::encountergroup
                     spread::EncounterGroupSpec spec;
                     spec.map=requester->GetMapId();spec.encounterEntry=selected->GetEntry();
                     spec.name="raid";spec.targets={selected->GetEntry()};
-                    if (tide || council)
+                    if (tide || council || lady)
                     {
                         auto roster=next.roster;
                         if (std::none_of(roster.begin(),roster.end(),[](auto const& r){return r.member.tank && r.mainTank;}))
@@ -622,7 +630,8 @@ namespace ai::encountergroup
                         if (next.duties.plan.valid)
                         {
                             unsigned main=next.duties.plan.owners.at(selected->GetEntry());
-                            if (tide) next.tide=morogrim::Bind(selected,main,roster);
+                            if (lady) next.lady=vashj::Bind(selected,main,roster);
+                            else if (tide) next.tide=morogrim::Bind(selected,main,roster);
                             else if (!(next.council=karathress::Bind(selected,main,roster)))
                             {
                                 next.duties.plan.valid=false;
@@ -793,6 +802,15 @@ namespace ai::encountergroup
         auto it=readyStates.find(Scope(bot));
         if (it==readyStates.end() || it->second.stale || !it->second.duties.plan.valid) return {};
         return it->second.tide;
+    }
+
+    std::shared_ptr<vashj::State> VashjState(Player* bot)
+    {
+        if (!Eligible(bot) || bot->GetMapId()!=vashj::MapId) return {};
+        std::lock_guard<std::mutex> lock(mutex);
+        auto it=readyStates.find(Scope(bot));
+        if (it==readyStates.end() || it->second.stale || !it->second.duties.plan.valid) return {};
+        return it->second.lady;
     }
 
     std::shared_ptr<karathress::State> CouncilState(Player* bot)

@@ -1,0 +1,775 @@
+#include "playerbot/encounters/vashj/vashj.h"
+#include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/EncounterSpread.h"
+#include "playerbot/BotMovement.h"
+#include "playerbot/EncounterReadyPlan.h"
+#include "playerbot/strategy/DpsFsm.h"
+#include "AI/ScriptDevAI/include/sc_grid_searchers.h"
+#include "AI/ScriptDevAI/include/sc_instance.h"
+#include "Entities/GameObject.h"
+#include "Entities/Item.h"
+#include "Loot/LootMgr.h"
+#include "Spells/Spell.h"
+#include "Server/WorldSession.h"
+#include "Server/WorldPacket.h"
+#include "Entities/Pet.h"
+#include "playerbot/HunterMisdirection.h"
+#include <algorithm>
+#include <cmath>
+#include <map>
+
+namespace ai::vashj
+{
+    namespace
+    {
+        constexpr unsigned Enchanted=21958, Tainted=22009, Elite=22055, Strider=22056;
+        constexpr unsigned StaticCharge=38280, Barrier=38112, Core=31088, Spores=22207;
+        constexpr float X=29.83f, Y=-923.27f, Z=42.9f;
+        constexpr float Tau=6.2831853f;
+        using Point = spread::Point;
+
+        Point Ring(float angle, float radius)
+        {
+            return {X + radius*std::cos(angle),Y + radius*std::sin(angle),radius < 24.f ? Z : 41.5f};
+        }
+
+        Player* Member(Player* bot,unsigned id)
+        {
+            Player* p = id ? bot->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,id)) : nullptr;
+            return p && p->IsAlive() && p->IsInWorld() && p->GetGroup()==bot->GetGroup() ? p : nullptr;
+        }
+
+        bool Move(Player* bot,Point p,float tolerance=1.6f)
+        {
+            if (partypos::ReachedPoint2d(bot,p.x,p.y,tolerance)) return false;
+            MotionMaster::MovementScope scope(*bot->GetMotionMaster(),MovementOwner::BossMechanic);
+            botmove::Reserve(bot,MovementOwner::BossMechanic);
+            return botmove::MoveTo(bot,p.x,p.y,p.z,{false,tolerance});
+        }
+
+        bool Approach(Player* bot,Unit* target,float range)
+        {
+            MotionMaster::MovementScope scope(*bot->GetMotionMaster(),MovementOwner::BossMechanic);
+            botmove::Reserve(bot,MovementOwner::BossMechanic);
+            return botmove::MoveTo(bot,target,range);
+        }
+    }
+
+    struct State
+    {
+        ObjectGuid boss;
+        unsigned main=0, phase=1;
+        std::vector<unsigned> tanks, healers, ranged, runners;
+        std::map<unsigned,float> angle;
+        std::vector<ObjectGuid> nearby;
+        ObjectGuid corpse, tainted, strider;
+        unsigned collector=0, kiter=0, redirect=0;
+        std::map<ObjectGuid,unsigned> pickups;
+        uint32 scan=0, itemAt=0;
+        unsigned looter=0, relay=0, carrier=0;
+        Point relayPost{};
+        uint32 relayAt=0, stunAt=0;
+        std::vector<unsigned> hunters, guards;
+
+        Creature* Get(Player* bot,ObjectGuid guid) const
+        {
+            return guid ? bot->GetMap()->GetAnyTypeCreature(guid) : nullptr;
+        }
+
+        void Refresh(Player* bot,Creature* lady)
+        {
+            uint32 now=WorldTimer::getMSTime();
+            if (scan && WorldTimer::getMSTimeDiff(scan,now)<150) return;
+            scan=now;
+            bool const shield=lady->HasAura(Barrier) || lady->HasFlag(UNIT_FIELD_FLAGS,UNIT_FLAG_PACIFIED);
+            unsigned next=shield ? 2 : phase==2 ? 3 : phase;
+            if (next!=phase)
+            {
+                phase=next;
+                sLog.outString("[VASHJ] phase=%u hp=%.1f",phase,lady->GetHealthPercent());
+            }
+            if (phase==1) return;
+            CreatureList list;
+            GetCreatureListWithEntryInGrid(list,lady,{Enchanted,Elite,Strider,Spores},120.f);
+            if (phase==2) GetCreatureListWithEntryInGrid(list,lady,Tainted,120.f);
+            nearby.clear();
+            ObjectGuid nextStrider;
+            ObjectGuid found;
+            for (Creature* c:list)
+            {
+                if (c->GetEntry()==Tainted)
+                {
+                    if (c->IsAlive()) found=c->GetObjectGuid();
+                    else if (c->GetObjectGuid()==tainted && c->m_loot) corpse=tainted;
+                }
+                if (c->IsAlive())
+                {
+                    nearby.push_back(c->GetObjectGuid());
+                    if (c->GetEntry()==Strider && (!nextStrider || c->GetObjectGuid()==strider)) nextStrider=c->GetObjectGuid();
+                    if (c->GetEntry()==Elite)
+                    {
+                        auto& pickup=pickups[c->GetObjectGuid()];
+                        Player* pal=Member(bot,collector);
+                        if (pal && c->GetVictim()==pal && pal->IsWithinDistInMap(c,8.f) && pickup!=collector)
+                        {
+                            pickup=collector;
+                            sLog.outString("[VASHJ] elite=%u held=%s",c->GetGUIDLow(),pal->GetName());
+                        }
+                        if (!Member(bot,pickup))
+                        {
+                            float best=1000.f;
+                            for (unsigned id:tanks)
+                                if (Player* t=Member(bot,id);t && t!=pal)
+                                {
+                                    float d=t->GetDistance(c);
+                                    for (auto const& prior:pickups)
+                                        if (prior.second==id)
+                                            if (auto* other=Get(bot,prior.first);other && other->IsAlive()) d+=150.f;
+                                    if (d<best) {best=d; pickup=id;}
+                                }
+                            if (!pickup && pal) pickup=collector;
+                        }
+                    }
+                }
+            }
+            // Reserve a ranged kiter before assigning the first core runners.
+            if (!nextStrider && !Member(bot,kiter))
+                for (unsigned id:ranged)
+                    if (Player* p=Member(bot,id);p && p->getClass()==CLASS_WARLOCK && id!=relay && id!=looter
+                        && !p->GetItemByEntry(Core)) { kiter=id;break; }
+            if (nextStrider!=strider || (nextStrider && !Member(bot,kiter)))
+            {
+                strider=nextStrider;
+                redirect=0;
+                if (Creature* walker=Get(bot,strider))
+                {
+                    float best=1000.f;
+                    kiter=0;
+                    for (unsigned id:ranged)
+                    {
+                        Player* p=Member(bot,id);
+                        if (!p || id==relay || id==looter || p->GetItemByEntry(Core)
+                            || std::find(guards.begin(),guards.end(),id)!=guards.end()) continue;
+                        float score=p->GetDistance(walker)+(p->getClass()==CLASS_WARLOCK ? 0.f : 500.f);
+                        if (auto* add=Get(bot,tainted);add && add->IsAlive()
+                            && std::find(hunters.begin(),hunters.end(),id)!=hunters.end()) score+=400.f;
+                        if (score<best) {best=score;kiter=id;}
+                    }
+                    if (Player* p=Member(bot,kiter))
+                        sLog.outString("[VASHJ] strider=%u kite=%s",walker->GetGUIDLow(),p->GetName());
+                }
+            }
+            if (found && found!=tainted)
+            {
+                tainted=found;
+                hunters.clear();
+                Creature* mob=Get(bot,found);
+                if (!mob) return;
+                for (unsigned id:ranged)
+                    if (auto* player=Member(bot,id); player && id!=relay && id!=kiter && !player->GetItemByEntry(Core)
+                        && std::find(guards.begin(),guards.end(),id)==guards.end())
+                        hunters.push_back(id);
+                std::sort(hunters.begin(),hunters.end(),[&](unsigned a,unsigned b) {
+                    return mob->GetDistance(Member(bot,a)) < mob->GetDistance(Member(bot,b));
+                });
+                if (hunters.size()>3) hunters.resize(3);
+                // A single nearby sentry may assist. Keep the other sectors staffed.
+                float nearest=85.f;
+                unsigned assist=0;
+                for (unsigned id:guards)
+                    if (auto* p=Member(bot,id);p && id!=relay && !p->GetItemByEntry(Core))
+                    {
+                        float d=mob->GetDistance(p);
+                        if (d<nearest) {nearest=d;assist=id;}
+                    }
+                if (assist) hunters.push_back(assist);
+                sLog.outString("[VASHJ] tainted=%u at %.1f %.1f runners=%u",mob->GetGUIDLow(),
+                    mob->GetPositionX(),mob->GetPositionY(),unsigned(hunters.size()));
+            }
+        }
+    };
+
+    std::shared_ptr<State> Bind(Creature* boss,unsigned main,std::vector<encountergroup::ReadyMember> const& roster)
+    {
+        auto s=std::make_shared<State>();
+        s->main=main;
+        s->boss=boss->GetObjectGuid();
+        std::vector<unsigned> sentries;
+        for (auto const& r:roster)
+        {
+            unsigned const id=r.member.guid;
+            if (r.member.tank)
+            {
+                s->tanks.push_back(id);
+                if (!s->collector && r.member.classId==CLASS_PALADIN) s->collector=id;
+            }
+            else if (r.member.healer) s->healers.push_back(id);
+            else if (!r.human && r.member.classId!=CLASS_WARRIOR && r.member.classId!=CLASS_ROGUE)
+            {
+                s->ranged.push_back(id);
+                if (s->guards.size()<4 && (r.member.classId==CLASS_MAGE || r.member.classId==CLASS_PRIEST))
+                    s->guards.push_back(id);
+                if (r.member.classId==CLASS_HUNTER) sentries.push_back(id);
+            }
+        }
+        for (unsigned id:sentries)
+            if (s->guards.size()<6 && s->guards.size()+4<s->ranged.size()) s->guards.push_back(id);
+        for (size_t i=0;i<s->healers.size();++i) s->angle[s->healers[i]]=Tau*i/s->healers.size();
+        for (size_t i=0;i<s->ranged.size();++i)
+        {
+            s->angle[s->ranged[i]]=Tau*(i+.5f)/s->ranged.size();
+            if (std::find(s->guards.begin(),s->guards.end(),s->ranged[i])==s->guards.end())
+                s->runners.push_back(s->ranged[i]);
+        }
+        return s;
+    }
+
+    namespace
+    {
+        std::shared_ptr<State> Active(Player* bot)
+        {
+            if (!bot || bot->GetMapId()!=MapId || !bot->GetGroup()) return {};
+            auto s=encountergroup::VashjState(bot);
+            Creature* lady=s ? s->Get(bot,s->boss) : nullptr;
+            if (!lady || !lady->IsAlive() || !lady->IsInCombat() || lady->GetCombatManager().IsInEvadeMode()) return {};
+            s->Refresh(bot,lady);
+            return s;
+        }
+
+        bool Chosen(State const& s,unsigned id)
+        {
+            return std::find(s.hunters.begin(),s.hunters.end(),id)!=s.hunters.end();
+        }
+    }
+
+    Player* Kiter(Player* bot)
+    {
+        auto s=Active(bot);
+        return s && s->phase==2 ? Member(bot,s->kiter) : nullptr;
+    }
+
+    bool Shielded(Player* bot)
+    {
+        auto s=Active(bot);
+        return s && s->phase==2;
+    }
+
+    bool HoldBoss(Player* bot,Unit* enemy)
+    {
+        return enemy && enemy->GetEntry()==Boss && Shielded(bot);
+    }
+
+    bool OwnsPost(Player* bot)
+    {
+        auto s=Active(bot);
+        return s && (s->angle.count(bot->GetGUIDLow()) || bot->HasAura(StaticCharge));
+    }
+
+    bool HealDuty(Player* bot, Player*& tank, bool& dedicated)
+    {
+        auto s=Active(bot);
+        if (!s) return false;
+        auto it=std::find(s->healers.begin(),s->healers.end(),bot->GetGUIDLow());
+        if (it==s->healers.end()) return false;
+        bool const main=it-s->healers.begin()<2;
+        tank=main ? Member(bot,s->phase==2 ? s->collector : s->main) : nullptr;
+        dedicated=main && it==s->healers.begin();
+        return true;
+    }
+
+    bool TankTargets(Player* bot,std::vector<Unit*>& out)
+    {
+        auto s=Active(bot);
+        if (!s) return false;
+        if (s->phase==2)
+        {
+            for (auto guid:s->nearby)
+                if (auto* c=s->Get(bot,guid); c && c->IsAlive() && c->GetEntry()==Elite)
+                    if (s->pickups[guid]==bot->GetGUIDLow()) out.push_back(c);
+            if (out.empty())
+                for (auto guid:s->nearby)
+                    if (auto* c=s->Get(bot,guid); c && c->IsAlive() && c->GetEntry()==Elite)
+                        out.push_back(c);
+            return true;
+        }
+        if (bot->GetGUIDLow()==s->main) out.push_back(s->Get(bot,s->boss));
+        for (auto guid:s->nearby)
+            if (auto* c=s->Get(bot,guid);c && c->IsAlive() && c->GetEntry()==Elite) out.push_back(c);
+        if (out.empty()) out.push_back(s->Get(bot,s->boss));
+        return true;
+    }
+
+    Unit* Focus(Player* bot,bool melee)
+    {
+        auto s=Active(bot);
+        if (!s) return nullptr;
+        if (s->phase!=2) return s->Get(bot,s->boss);
+        if (bot->GetGUIDLow()==s->kiter)
+            if (auto* c=s->Get(bot,s->strider);c && c->IsAlive()) return c;
+        if (Chosen(*s,bot->GetGUIDLow()))
+            if (auto* mob=s->Get(bot,s->tainted);mob && mob->IsAlive()) return mob;
+        bool const guard=std::find(s->guards.begin(),s->guards.end(),bot->GetGUIDLow())!=s->guards.end();
+        float best=10000.f;
+        Creature* pick=nullptr;
+        for (auto guid:s->nearby)
+        {
+            auto* c=s->Get(bot,guid);
+            if (!c || !c->IsAlive()) continue;
+            float d=bot->GetDistance(c);
+            float score=d;
+            if (c->GetEntry()==Elite && melee) score-=450.f;
+            else if (c->GetEntry()==Enchanted && d<(guard ? 29.f : 32.f))
+            {
+                float r=c->GetDistance2d(X,Y);
+                score=d*.4f+r-(guard ? 120.f : 0.f);
+                if (r<23.f && guard) score-=300.f;
+            }
+            else if (c->GetEntry()==Strider && !melee && (guard ? d<30.f : guid==s->strider))
+                score-=guard ? 35.f : 350.f;
+            else if (c->GetEntry()==Elite && (!guard || d<28.f)) score+=guard ? 60.f : -15.f;
+            else continue;
+            if (score<best) {best=score;pick=c;}
+        }
+        return pick;
+    }
+
+
+    namespace
+    {
+        GameObject* Generator(Player* bot,unsigned index)
+        {
+            auto* instance=dynamic_cast<ScriptedInstance*>(bot->GetMap()->GetInstanceData());
+            if (!instance) return nullptr;
+            GameObject* go=instance->GetSingleGameObjectFromStorage(185051+index,true);
+            return go && go->IsSpawned() && !go->HasFlag(GAMEOBJECT_FLAGS,GO_FLAG_NO_INTERACT|GO_FLAG_IN_USE) ? go : nullptr;
+        }
+
+        Point Station(GameObject* go)
+        {
+            float a=std::atan2(go->GetPositionY()-Y,go->GetPositionX()-X);
+            return {go->GetPositionX()+2.6f*std::cos(a),go->GetPositionY()+2.6f*std::sin(a),41.5f};
+        }
+
+        // The stair lip can cut a throw even when both endpoints are in range.
+        // Evaluate only on assignment, then check the actual recipient before use.
+        bool RelayPoint(Player* from,Player* to,Point end,Point& result)
+        {
+            float x=from->GetPositionX(), y=from->GetPositionY();
+            float d=std::hypot(end.x-x,end.y-y);
+            float heading=std::atan2(end.y-y,end.x-x);
+            for (float step:{37.f,32.f,27.f,22.f,17.f,12.f,7.f})
+            {
+                if (step==37.f ? d>step : step>=d) continue;
+                for (float turn:{0.f,.32f,-.32f,.65f,-.65f,1.f,-1.f})
+                {
+                    if (step==37.f && turn!=0.f) break;
+                    Point p{x+std::min(d,step)*std::cos(heading+turn),
+                        y+std::min(d,step)*std::sin(heading+turn),Z};
+                    if (std::hypot(end.x-p.x,end.y-p.y)>=d-.1f
+                        || !partypos::TerrainOK(from->GetMap(),Z+2.f,p.x,p.y,p.z)
+                        || std::hypot(std::hypot(p.x-x,p.y-y),p.z-from->GetPositionZ())>38.f
+                        || !from->IsWithinLOS(p.x,p.y,p.z+to->GetCollisionHeight())) continue;
+                    result=p;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        bool LootCore(Player* bot,Creature* dead)
+        {
+            if (!dead->m_loot || !dead->m_loot->CanLoot(bot)) return false;
+            LootItemList items;
+            dead->m_loot->GetLootItemsListFor(bot,items);
+            for (LootItem* item:items)
+            {
+                if (item->itemId!=Core) continue;
+                uint8 slot=uint8(item->lootSlot);
+                ObjectGuid guid=dead->GetObjectGuid();
+                WorldPacket open(CMSG_LOOT,8);
+                open << guid;
+                bot->GetSession()->HandleLootOpcode(open);
+                if (bot->GetLootGuid()!=guid) return false;
+                WorldPacket store(CMSG_AUTOSTORE_LOOT_ITEM,1);
+                store << slot;
+                bot->GetSession()->HandleAutostoreLootItemOpcode(store);
+                if (bot->GetLootGuid()==guid)
+                {
+                    WorldPacket release(CMSG_LOOT_RELEASE,8);
+                    release << guid;
+                    bot->GetSession()->HandleLootReleaseOpcode(release);
+                }
+                return bot->GetItemByEntry(Core)!=nullptr;
+            }
+            return false;
+        }
+
+        bool CoreDuty(Player* bot,State& s)
+        {
+            unsigned const id=bot->GetGUIDLow();
+            uint32 now=WorldTimer::getMSTime();
+            if (Item* item=bot->GetItemByEntry(Core))
+            {
+                if (s.carrier!=id)
+                {
+                    Player* current=Member(bot,s.carrier);
+                    if (current && current->GetItemByEntry(Core)) return true;
+                    s.carrier=id;
+                    s.relay=0;
+                    sLog.outString("[VASHJ] carrier=%s",bot->GetName());
+                }
+                if (bot->IsNonMeleeSpellCasted(false) || (s.itemAt && WorldTimer::getMSTimeDiff(s.itemAt,now)<600)) return true;
+                GameObject* goal=nullptr;
+                for (unsigned i=0;i<4;++i)
+                    if (auto* go=Generator(bot,i);go && (!goal || bot->GetDistance(go)<bot->GetDistance(goal))) goal=go;
+                if (!goal) return true;
+                if (goal->IsAtInteractDistance(bot) && goal->CanUseNow(bot))
+                {
+                    SpellCastTargets targets;
+                    targets.setGOTarget(goal);
+                    targets.m_targetMask=TARGET_FLAG_GAMEOBJECT;
+                    s.itemAt=now;
+                    bot->CastItemUseSpell(item,targets,0,1);
+                    sLog.outString("[VASHJ] use=%u by=%s locked=%u",goal->GetEntry(),bot->GetName(),
+                        unsigned(goal->HasFlag(GAMEOBJECT_FLAGS,GO_FLAG_NO_INTERACT)));
+                    return true;
+                }
+                Player* receiver=Member(bot,s.relay);
+                if (!receiver)
+                {
+                    // Rank recipients by distance to the nominal landing point.
+                    float const distance=bot->GetDistance2d(goal->GetPositionX(),goal->GetPositionY());
+                    float const fraction=distance<37.f ? 1.f : 32.f/distance;
+                    Point p{bot->GetPositionX()+(goal->GetPositionX()-bot->GetPositionX())*fraction,
+                        bot->GetPositionY()+(goal->GetPositionY()-bot->GetPositionY())*fraction, Z};
+                    if (fraction==1.f) p=Station(goal);
+                    float best=1000.f;
+                    for (unsigned candidate:s.ranged)
+                    {
+                        Player* other=Member(bot,candidate);
+                        if (!other || other==bot || candidate==s.kiter || other->GetItemByEntry(Core)) continue;
+                        float score=other->GetDistance2d(p.x,p.y);
+                        if (std::find(s.guards.begin(),s.guards.end(),candidate)!=s.guards.end()) score+=30.f;
+                        if (score<best) { best=score; receiver=other; }
+                    }
+                    if (!receiver || !RelayPoint(bot,receiver,Station(goal),p))
+                    {
+                        s.itemAt=now;
+                        return true;
+                    }
+                    s.relayPost=p;
+                    s.relay=receiver->GetGUIDLow();
+                    s.relayAt=now;
+                    sLog.outString("[VASHJ] relay=%s from=%s %.1f %.1f to %.1f %.1f %.1f",receiver->GetName(),bot->GetName(),
+                        bot->GetPositionX(),bot->GetPositionY(),p.x,p.y,p.z);
+                }
+                if ((!partypos::ReachedPoint2d(receiver,s.relayPost.x,s.relayPost.y,2.f)
+                        && !goal->IsAtInteractDistance(receiver))
+                    || !bot->IsWithinDistInMap(receiver,39.f) || !bot->IsWithinLOSInMap(receiver))
+                {
+                    if (WorldTimer::getMSTimeDiff(s.relayAt,now)>8000)
+                    {
+                        sLog.outString("[VASHJ] delayed=%s %.1f %.1f %.1f range=%.1f los=%u",receiver->GetName(),
+                            receiver->GetPositionX(),receiver->GetPositionY(),receiver->GetPositionZ(),
+                            bot->GetDistance(receiver),unsigned(bot->IsWithinLOSInMap(receiver)));
+                        s.relayAt=now;
+                    }
+                    return true;
+                }
+                SpellCastTargets targets;
+                targets.setUnitTarget(receiver);
+                s.itemAt=now;
+                bot->CastItemUseSpell(item,targets,0,0);
+                sLog.outString("[VASHJ] pass=%s to=%s",bot->GetName(),receiver->GetName());
+                return true;
+            }
+            if (s.relay==id)
+            {
+                if (!Member(bot,s.carrier) && WorldTimer::getMSTimeDiff(s.itemAt,now)>2000) s.relay=0;
+                else
+                {
+                    if (partypos::ReachedPoint2d(bot,s.relayPost.x,s.relayPost.y,1.f)) return true;
+                    MotionMaster::MovementScope scope(*bot->GetMotionMaster(),MovementOwner::BossMechanic);
+                    botmove::Reserve(bot,MovementOwner::BossMechanic);
+                    char const* reason=nullptr;
+                    if (!encounterposition::MoveToPoint(bot,s.relayPost,{},nullptr,1.f,false,&reason)
+                        && WorldTimer::getMSTimeDiff(s.relayAt,now)>2000)
+                    {
+                        sLog.outString("[VASHJ] blocked=%s why=%s",bot->GetName(),reason ? reason : "unknown");
+                        s.relayAt=now;
+                    }
+                    return true;
+                }
+            }
+            Creature* dead=s.Get(bot,s.corpse);
+            if (!dead || !dead->m_loot || dead->IsAlive()) return false;
+            if (!Member(bot,s.looter))
+            {
+                float best=1000.f;
+                for (unsigned candidate:s.runners)
+                    if (auto* other=Member(bot,candidate);other && candidate!=s.kiter && dead->m_loot->CanLoot(other))
+                    {
+                        float d=other->GetDistance(dead);
+                        if (d<best) {best=d;s.looter=candidate;}
+                    }
+            }
+            if (id!=s.looter) return false;
+            if (!bot->IsWithinDistInMap(dead,3.f)) return Approach(bot,dead,1.5f);
+            if (!bot->IsNonMeleeSpellCasted(false) && LootCore(bot,dead))
+            {
+                sLog.outString("[VASHJ] loot=%s",bot->GetName());
+                s.corpse.Clear();
+                s.tainted.Clear();
+                s.looter=0;
+            }
+            return true;
+        }
+    }
+
+    bool Tick(PlayerbotAI* ai)
+    {
+        Player* bot=ai->GetBot();
+        if (!bot || !bot->IsAlive() || bot->isRealPlayer()) return false;
+        auto s=Active(bot);
+        if (!s) return false;
+        auto* boss=s->Get(bot,s->boss);
+        unsigned const id=bot->GetGUIDLow();
+        bool tank=PlayerbotAI::IsTank(bot);
+        bool const healer=PlayerbotAI::IsHeal(bot);
+        auto it=s->angle.find(id);
+        if (s->phase==2 && CoreDuty(bot,*s)) return true;
+        if (!ai->CanMove() || ai->IsJumping()) return false;
+        if (s->phase==3)
+            for (auto guid:s->nearby)
+                if (auto* c=s->Get(bot,guid);c && c->GetEntry()==Spores && bot->IsWithinDistInMap(c,6.f))
+                {
+                    float a=c->GetAngle(bot);
+                    Point safe{c->GetPositionX()+10.f*std::cos(a),c->GetPositionY()+10.f*std::sin(a),bot->GetPositionZ()};
+                    if (partypos::TerrainOK(bot->GetMap(),safe.z,safe.x,safe.y,safe.z) && Move(bot,safe)) return true;
+                }
+        if (bot->HasAura(StaticCharge) && boss->GetVictim()!=bot)
+        {
+            float angle=std::atan2(bot->GetPositionY()-Y,bot->GetPositionX()-X);
+            if (Move(bot,Ring(angle,38.f))) return true;
+            return it==s->angle.end();
+        }
+        if (s->phase!=2)
+        {
+            if (tank && !bot->CanReachWithMeleeAttack(boss))
+            {
+                if (Approach(bot,boss,1.5f))
+                {
+                    dpsfsm::TickTankMovingInstants(ai,true);
+                    return true;
+                }
+            }
+            if (it==s->angle.end() || bot->IsNonMeleeSpellCasted(false)) return false;
+            if (healer)
+                if (Player* main=Member(bot,s->main); main && main->GetHealthPercent()<90.f
+                    && bot->IsWithinDistInMap(main,36.f) && bot->IsWithinLOSInMap(main)) return false;
+            Point p=Ring(it->second,healer ? 15.f : 24.f);
+            if (s->phase==3)
+                for (auto guid:s->nearby)
+                    if (auto* c=s->Get(bot,guid);c && c->GetEntry()==Spores && c->GetDistance2d(p.x,p.y)<8.f) return false;
+            return Move(bot,p);
+        }
+        if (tank)
+        {
+            Player* pal=Member(bot,s->collector);
+            for (auto guid:s->nearby)
+            {
+                auto* c=s->Get(bot,guid);
+                if (!c || c->GetEntry()!=Elite || !c->IsAlive()) continue;
+                Player* assigned=Member(bot,s->pickups[guid]);
+                if (!assigned || assigned==pal) continue;
+                if (bot==pal && c->GetVictim()!=bot && c->GetDistance2d(X,Y)>24.f && !bot->CanReachWithMeleeAttack(c))
+                {
+                    if (bot->GetVictim() && bot->CanReachWithMeleeAttack(bot->GetVictim())) continue;
+                    Move(bot,Ring(0.f,5.f),3.f);
+                    return true;
+                }
+                if (assigned==bot)
+                {
+                    if (c->GetVictim()!=bot && c->GetVictim()!=pal)
+                    {
+                        if (bot->getClass()==CLASS_DRUID)
+                            for (uint32 spell:{6795u,16979u})
+                                if (bot->IsSpellReady(spell) && ai->CanCastSpell(spell,c,EFFECT_MASK_ALL)
+                                    && ai->CastSpell(spell,c)) return true;
+                        if (!bot->CanReachWithMeleeAttack(c)) return Approach(bot,c,2.f);
+                    }
+                    else if (pal && bot->GetDistance(pal)>4.f) return Approach(bot,pal,2.f);
+                }
+                if (bot==pal && c->GetVictim()==assigned && bot->IsWithinDistInMap(c,18.f)
+                    && bot->IsSpellReady(31789) && ai->CanCastSpell(31789,assigned,EFFECT_MASK_ALL)
+                    && ai->CastSpell(31789,assigned))
+                {
+                    sLog.outString("[VASHJ] handoff=%u from=%s to=%s",c->GetGUIDLow(),assigned->GetName(),bot->GetName());
+                    return true;
+                }
+            }
+        }
+        if (Chosen(*s,id))
+            if (auto* mob=s->Get(bot,s->tainted);mob && mob->IsAlive())
+            {
+                if (bot->IsWithinDistInMap(mob,28.f) && bot->IsWithinLOSInMap(mob))
+                {
+                    if (!bot->IsNonMeleeSpellCasted(false) && !bot->HasGCD(nullptr))
+                    {
+                        botmove::Face(bot,mob);
+                        if (bot->getClass()==CLASS_WARLOCK && ai->CastSpell("searing pain",mob)) return true;
+                        if (bot->getClass()==CLASS_MAGE && ai->CastSpell("fire blast",mob)) return true;
+                        if (bot->getClass()==CLASS_SHAMAN && ai->CastSpell("lightning bolt",mob)) return true;
+                        if (bot->getClass()==CLASS_HUNTER && ai->CastSpell("arcane shot",mob)) return true;
+                    }
+                    return false;
+                }
+                Point p=Ring(std::atan2(mob->GetPositionY()-Y,mob->GetPositionX()-X),73.f);
+                return partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z) && Move(bot,p);
+            }
+        if (Creature* walker=s->Get(bot,s->strider);walker && walker->IsAlive())
+        {
+            Player* kite=Member(bot,s->kiter);
+            float d=bot->GetDistance(walker);
+            if (kite==bot)
+            {
+                if (d<21.f && !walker->HasAuraType(SPELL_AURA_MOD_STUN))
+                {
+                    float a=std::atan2(bot->GetPositionY()-Y,bot->GetPositionX()-X);
+                    float b=std::atan2(walker->GetPositionY()-Y,walker->GetPositionX()-X);
+                    Point p=Ring(a+(std::sin(a-b)>=0.f ? .52f : -.52f),43.f);
+                    if (bot->IsNonMeleeSpellCasted(false)) bot->InterruptNonMeleeSpells(false);
+                    if (Move(bot,p)) return true;
+                }
+                if (bot->IsNonMeleeSpellCasted(false)) return false;
+                if (d>31.f && walker->GetDistance2d(X,Y)>50.f)
+                {
+                    float a=std::atan2(walker->GetPositionY()-Y,walker->GetPositionX()-X);
+                    Move(bot,Ring(a+.43f,30.f),2.f);
+                    return true;
+                }
+                if (d<30.f && bot->getClass()==CLASS_WARLOCK && !bot->HasGCD(nullptr))
+                {
+                    botmove::Face(bot,walker);
+                    if (ai->CastSpell("searing pain",walker)) return true;
+                }
+            }
+            if (kite && kite!=bot && bot->getClass()==CLASS_HUNTER && !bot->IsNonMeleeSpellCasted(false))
+            {
+                if (bot->HasAura(34477) && misdirection::Shoot(ai,kite,walker)) return true;
+                if (!s->redirect && d<70.f && !bot->HasGCD(nullptr) && bot->IsSpellReady(34477)
+                    && ai->CanCastSpell(34477,kite,EFFECT_MASK_ALL) && ai->CastSpell(34477,kite))
+                {
+                    s->redirect=id;
+                    sLog.outString("[VASHJ] misdirect=%s to=%s",bot->GetName(),kite->GetName());
+                    return true;
+                }
+            }
+            if (bot->getClass()==CLASS_SHAMAN && !healer && d<20.f && !walker->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED)
+                && bot->IsSpellReady(25464) && !bot->IsNonMeleeSpellCasted(false))
+            {
+                botmove::Face(bot,walker);
+                if (ai->CanCastSpell(25464,walker,EFFECT_MASK_ALL) && ai->CastSpell(25464,walker)) return true;
+            }
+        }
+        if (bot->IsNonMeleeSpellCasted(false)) return false;
+        uint32 const now=WorldTimer::getMSTime();
+        if ((!s->stunAt || WorldTimer::getMSTimeDiff(s->stunAt,now)>800) && !bot->HasGCD(nullptr))
+            for (ObjectGuid guid:s->nearby)
+            {
+                Creature* c=s->Get(bot,guid);
+                if (!c || !c->IsAlive() || c->GetEntry()!=Strider || c->HasAuraType(SPELL_AURA_MOD_STUN)) continue;
+                uint32 spell=bot->getClass()==CLASS_PALADIN ? 10308 : bot->getClass()==CLASS_WARLOCK ? 30414 :
+                    bot->getClass()==CLASS_HUNTER ? 19577 :
+                    bot->getClass()==CLASS_DRUID && tank ? 8983 : 0;
+                if (!spell || !bot->HasSpell(spell) || !bot->IsSpellReady(spell) || bot->GetDistance(c)>30.f) continue;
+                bool cast=false;
+                if (spell==19577)
+                {
+                    Pet* pet=bot->GetPet();
+                    if (pet && pet->GetVictim()==c && pet->IsWithinDistInMap(c,7.f))
+                        cast=ai->CanCastSpell(spell,bot,EFFECT_MASK_ALL) && ai->CastSpell(spell,bot);
+                }
+                else if (spell==30414)
+                    cast=ai->CastSpell(spell,c->GetPositionX(),c->GetPositionY(),c->GetPositionZ());
+                else if (bot->IsWithinDistInMap(c,10.f))
+                {
+                    botmove::Face(bot,c);
+                    cast=ai->CanCastSpell(spell,c,EFFECT_MASK_ALL) && ai->CastSpell(spell,c);
+                }
+
+                if (cast)
+                {
+                    s->stunAt=now;
+                    sLog.outString("[VASHJ] control=%u by=%s",spell,bot->GetName());
+                    return true;
+                }
+            }
+        if (it==s->angle.end()) return false;
+        if (healer) return Move(bot,Ring(it->second,15.f),3.f);
+        auto guard=std::find(s->guards.begin(),s->guards.end(),id);
+        if (guard!=s->guards.end())
+        {
+            if (Unit* add=Focus(bot,false);add && add->GetEntry()==Enchanted && bot->IsWithinDistInMap(add,29.f)
+                && bot->IsWithinLOSInMap(add) && bot->getClass()==CLASS_PRIEST && !bot->HasGCD(nullptr))
+            {
+                botmove::Face(bot,add);
+                for (uint32 spell:{25375u,32996u,25387u})
+                    if (bot->IsSpellReady(spell) && (spell!=32996 || add->GetHealth()<1400)
+                        && ai->CanCastSpell(spell,add,EFFECT_MASK_ALL) && ai->CastSpell(spell,add)) return true;
+            }
+            if (Unit* add=Focus(bot,false);add && add->GetEntry()==Enchanted && bot->IsWithinDistInMap(add,28.f)
+                && bot->IsWithinLOSInMap(add)) return false;
+            Point p=Ring(Tau*((guard-s->guards.begin())+.5f)/s->guards.size(),18.f);
+            if (Move(bot,p,3.f)) return true;
+            return false;
+        }
+        Unit* target=Focus(bot,false);
+        if (target && target->GetEntry()==Strider)
+        {
+            float d=bot->GetDistance(target);
+            if (id!=s->kiter && (d<11.f || (target->GetVictim()==bot && d<24.f)) && !target->HasAuraType(SPELL_AURA_MOD_STUN))
+            {
+                float a=target->GetAngle(bot);
+                Point p{bot->GetPositionX()+14.f*std::cos(a),bot->GetPositionY()+14.f*std::sin(a),Z};
+                if (partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z) && Move(bot,p)) return true;
+            }
+            if (d>30.f)
+            {
+                float a=std::atan2(target->GetPositionY()-Y,target->GetPositionX()-X);
+                float r=target->GetDistance2d(X,Y);
+                if (r>53.f)
+                {
+                    Move(bot,Ring(a,18.f),3.f);
+                    return true;
+                }
+                Point p=Ring(a,std::min(24.f,std::max(12.f,r-23.f)));
+                if (partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)) return Move(bot,p,3.f);
+                return false;
+            }
+            if (bot->getClass()==CLASS_HUNTER && !target->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED)
+                && bot->IsSpellReady(5116) && !bot->HasGCD(nullptr))
+            {
+                botmove::Face(bot,target);
+                if (ai->CanCastSpell(5116,target,EFFECT_MASK_ALL) && ai->CastSpell(5116,target)) return true;
+            }
+            return false;
+        }
+        if (target)
+        {
+            if (bot->IsWithinDistInMap(target,29.f) && bot->IsWithinLOSInMap(target)) return false;
+            return Approach(bot,target,24.f);
+        }
+        auto index=std::find(s->ranged.begin(),s->ranged.end(),id)-s->ranged.begin();
+        if (index<4)
+            if (auto* go=Generator(bot,unsigned(index)))
+                return Move(bot,Station(go));
+        auto runner=std::find(s->runners.begin(),s->runners.end(),id);
+        if (runner!=s->runners.end())
+        {
+            float a=Tau*(runner-s->runners.begin())/s->runners.size();
+            return Move(bot,Ring(a,41.f),3.f);
+        }
+        return Move(bot,Ring(it->second,24.f),3.f);
+    }
+}

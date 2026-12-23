@@ -1,0 +1,23 @@
+#pragma once
+#include <memory>
+#include <vector>
+class Player;
+class PlayerbotAI;
+class Creature;
+class Unit;
+namespace ai::encountergroup { struct ReadyMember; }
+namespace ai::vashj
+{
+    constexpr unsigned MapId = 548, Boss = 21212;
+    struct State;
+    std::shared_ptr<State> Bind(Creature* boss, unsigned main, std::vector<encountergroup::ReadyMember> const& roster);
+    bool Tick(PlayerbotAI* ai);
+    bool OwnsPost(Player* bot);
+    bool HealDuty(Player* bot, Player*& tank, bool& dedicated);
+    bool TankTargets(Player* bot, std::vector<Unit*>& out);
+    bool HoldBoss(Player* bot, Unit* enemy);
+    Unit* Focus(Player* bot, bool melee);
+    Player* Kiter(Player* bot);
+    bool Shielded(Player* bot);
+}
+namespace ai::encountergroup { std::shared_ptr<vashj::State> VashjState(Player* bot); }

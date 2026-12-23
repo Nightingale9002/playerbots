@@ -1,3 +1,4 @@
+#include "playerbot/encounters/vashj/vashj.h"
 #include "playerbot/encounters/karathress/karathress.h"
 #include "playerbot/WeaponEnchantPolicy.h"
 #include "playerbot/SharedDamagePositioning.h"
@@ -2975,7 +2976,7 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
         ai->ResetAIInternalUpdateDelay();
         return;
     }
-    if (ai::karathress::Tick(ai) || ai::morogrim::Tick(ai)) { ai->ResetAIInternalUpdateDelay(); return; }
+    if (ai::vashj::Tick(ai) || ai::karathress::Tick(ai) || ai::morogrim::Tick(ai)) { ai->ResetAIInternalUpdateDelay(); return; }
     if (ai::hydross::Tick(ai)) { ai->ResetAIInternalUpdateDelay(); return; }
     if(ai::magtheridon::Tick(ai)){ai->ResetAIInternalUpdateDelay();return;}
     if(ai::gruul::Tick(ai)){ai->ResetAIInternalUpdateDelay();return;}

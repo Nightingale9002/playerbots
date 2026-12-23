@@ -1,3 +1,4 @@
+#include "playerbot/encounters/vashj/vashj.h"
 #include "playerbot/encounters/karathress/karathress.h"
 #include "Groups/Group.h"
 #include "Spells/Spell.h"
@@ -23,6 +24,8 @@ ai::healing::Strategy ai::healing::For(Player* bot)
 {
     Player* patient=nullptr;
     bool pressure=false, dedicated=false;
+    if (bot && vashj::HealDuty(bot,patient,dedicated))
+        return {true,patient,dedicated ? patient : nullptr,!dedicated,100.f,true,patient!=nullptr,dedicated};
     if (bot && (karathress::HealDuty(bot,patient,pressure,dedicated)
         || morogrim::HealDuty(bot,patient,pressure,dedicated)))
         return {true, patient, pressure ? patient : nullptr, !dedicated, 100.f, true, pressure, dedicated && pressure};

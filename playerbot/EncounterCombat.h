@@ -179,6 +179,7 @@ namespace ai::encountercombat
     bool UsesTankRotation(Unit const* target);
     bool HasResistanceGear(Player* tank);
     Player* NatureResistanceAnchor(Player* hunter);
+    bool MaintainTremor(Player* bot);
     Player* FrostTotemAnchor(Player* bot);
     Player* FrostCoverageAnchor(Player* bot);
     bool NeedsFrostAura(Player* bot);

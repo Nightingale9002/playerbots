@@ -1,6 +1,7 @@
 #include "playerbot/EncounterPositioning.h"
 #include "playerbot/encounters/nightbane/nightbane.h"
 #include "playerbot/encounters/morogrim/morogrim.h"
+#include "playerbot/encounters/vashj/vashj.h"
 #include "playerbot/encounters/karathress/karathress.h"
 #include "AI/ScriptDevAI/include/sc_instance.h"
 #include "AI/ScriptDevAI/scripts/eastern_kingdoms/zulaman/zulaman.h"
@@ -2064,7 +2065,7 @@ namespace ai
 
             inline bool MechanicActive(Player* bot)
             {
-                if (karathress::OwnsPost(bot)) return true;
+                if (vashj::OwnsPost(bot) || karathress::OwnsPost(bot)) return true;
                 if (nightbane::Active(bot)) return true;
                 // Morogrim owns only the assigned posts. Melee DPS must be
                 // able to chase back from a grave through normal combat movement.
