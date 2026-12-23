@@ -483,11 +483,11 @@ namespace ai::gruul::formation
     inline float Angle(unsigned sector,unsigned rank,unsigned count)
     {
         float const width=2*Pi/Sectors;
-        return BearingOffset+sector*width+((rank+1.0f)/(count+1.0f)-0.5f)*width*0.8f;
+        return BearingOffset+sector*width+((rank+0.5f)/std::max(1u,count)-0.5f)*width;
     }
     inline float SeatAngleStep(unsigned count)
     {
-        return 0.8f*2*Pi/(Sectors*(count+1.0f));
+        return 2*Pi/(Sectors*std::max(1u,count));
     }
     inline bool OwnBearing(float angle,unsigned sector,unsigned rank,unsigned count)
     {
@@ -1416,12 +1416,7 @@ namespace ai::gruul
         Point OuterPoint(Player* p,Member const& member,Creature* boss,State const& s,float angle)
         {
             float radius=NormalRadius(p,member,boss,s,angle);
-            if(member.role.member.healer && s.normalLayoutReady && member.normalPlanned)
-            {
-                float const planned=std::hypot(member.normalPlanPoint.x-s.center.x,member.normalPlanPoint.y-s.center.y);
-                if(planned>HurtfulClearance(p,boss)+formation::ArrivalTolerance)radius=std::min(radius,planned);
-            }
-            else if(!member.role.member.healer && (s.initialPositioned || s.scatter))
+            if(!member.role.member.healer && (s.initialPositioned || s.scatter))
             {
                 Point const target=Position(boss);
                 radius=formation::PatientRadius(target.x-s.center.x,target.y-s.center.y,target.z-s.center.z,angle,radius);
@@ -1431,7 +1426,7 @@ namespace ai::gruul
         Point NormalPoint(Player* p,Member const& member,Creature* boss,State const& s)
         {
             float const angle=formation::Angle(member.sector,member.seatRank,member.seatCount);
-            if(!member.inner)return member.normalPlanned?member.normalPlanPoint:OuterPoint(p,member,boss,s,angle);
+            if(!member.inner)return OuterPoint(p,member,boss,s,angle);
             if(p==Off(p,s,Main(p,s)))return {boss->GetPositionX()+7,boss->GetPositionY(),boss->GetPositionZ()};
             Point const center=Position(boss);
             if(member.normalPlanned)
@@ -1449,11 +1444,23 @@ namespace ai::gruul
                 float const offset=0.35f*formation::SeatAngleStep(member.seatCount);
                 std::array<Point,3> outer{{OuterPoint(p,member,boss,s,angle),
                     OuterPoint(p,member,boss,s,angle-offset),OuterPoint(p,member,boss,s,angle+offset)}};
+                // Rank the validated board point alongside the outer rings. A
+                // primary healer's range is bounded by the assigned patient.
+                Point const anchor=s.initialPositioned?Position(boss):s.center;
                 std::vector<Point> out;
-                if(member.normalPlanned)out.push_back(member.normalPlanPoint);
-                for(float fraction:{1.0f,0.9f,0.8f,0.7f,0.55f,0.4f})
+                out.reserve(22);
+                for(float fraction:{1.0f,0.95f,0.9f,0.8f,0.7f,0.55f,0.4f})
                     for(Point const& point:outer)
                         out.push_back({s.center.x+fraction*(point.x-s.center.x),s.center.y+fraction*(point.y-s.center.y),s.center.z});
+                if(member.normalPlanned)out.push_back(member.normalPlanPoint);
+                // Preserve the central lane when distances differ only by rounding.
+                auto band=[&](Point const& p)
+                {
+                    float const x=p.x-anchor.x,y=p.y-anchor.y;
+                    return std::round(4.0f*std::sqrt(x*x+y*y));
+                };
+                std::stable_sort(out.begin(),out.end(),[&](Point const& a,Point const& b)
+                    {return band(a)>band(b);});
                 return out;
             }
             std::vector<Point> out{NormalPoint(p,member,boss,s)};

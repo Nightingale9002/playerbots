@@ -1,4 +1,5 @@
 #include "playerbot/EncounterCombat.h"
+#include <tuple>
 #include "playerbot/encounters/magtheridon/magtheridon.h"
 #include "playerbot/EncounterSpread.h"
 #include "playerbot/EncounterPullCountdown.h"
@@ -51,7 +52,6 @@ namespace ai::magtheridon
         // Banish 读条约 1.5 秒；剩余不足 1.5 秒就预刷新，避免 aura 断档期间火魔自由行动。
         constexpr int32 BanishRefreshMs = 1500;
         constexpr MovementOwner PositionOwner = MovementOwner::BossMechanic;
-        constexpr uint32 HumanCubeGraceMs = 700;
         constexpr uint32 BossPreparationMs = 15000;
         constexpr float SeatTolerance = 1.8f;
         constexpr unsigned InnerCubeCount = 2, EntranceCube = 4;
@@ -96,7 +96,6 @@ namespace ai::magtheridon
             uint32 selected = 0, lastClick = 0;
             std::vector<uint32> blockedUsers;
 
-            uint32 Partner(uint32 user) const { return users[users[0] == user ? 1 : 0]; }
             bool RouteBlocked(uint32 user) const
             {
                 return std::find(blockedUsers.begin(), blockedUsers.end(), user) != blockedUsers.end();
@@ -510,8 +509,30 @@ namespace ai::magtheridon
                 // One near-cube healer per round, leaving the main tank
                 // healer and the other side's healer free throughout.
                 if (i == 1 || i == 3 || i == EntranceCube) std::swap(cube.users[0], cube.users[1]);
-                for (uint32 guid : cube.users) Role(raid, guid)->cube = int(i);
+                for (uint32& guid : cube.users)
+                {
+                    Duty* user = Role(raid, guid);
+                    if (user->human) guid = 0;
+                    else user->cube = int(i);
+                }
             }
+            // Preserve every bot already in the rotation before filling vacant slots.
+            for (unsigned i = 0; i < raid.cubes.size(); ++i)
+                for (uint32& guid : raid.cubes[i].users)
+                {
+                    if (guid) continue;
+                    Duty* best = nullptr;
+                    auto priority = [&](Duty const& d)
+                    {
+                        return std::make_tuple(d.ranged ? 0 : d.healer ? 2 : 1,
+                            d.healTank != 0, d.guid);
+                    };
+                    for (Duty& d : raid.duties)
+                        if (!d.human && d.cube < 0 && d.tank < 0 && (!best || priority(d) < priority(*best))) best = &d;
+                    if (!best) continue;
+                    guid = best->guid;
+                    best->cube = int(i);
+                }
 
             // Leave the three P1 tank healers available for their P2 assignments.
             for (auto it = healers.begin() + raid.tanks.size(); it != healers.end(); ++it)
@@ -591,7 +612,7 @@ namespace ai::magtheridon
         Player* AvailableCubeUser(Player* scope, Raid const& raid, uint32 guid, bool retainDuringPreparation = false)
         {
             Player* player = Member(scope, guid);
-            if (!player || !Inside(player, scope->GetMap()->GetGameObject(raid.door))
+            if (!player || player->isRealPlayer() || !Inside(player, scope->GetMap()->GetGameObject(raid.door))
                 || player->IsBeingTeleported() || !player->IsSelfMover()
                 || player->HasAura(Exhaustion) || player->HasAura(Grasp)
                 || player->HasAuraType(SPELL_AURA_SPIRIT_OF_REDEMPTION))
@@ -607,7 +628,7 @@ namespace ai::magtheridon
             }
             if (player->hasUnitState(unavailable)) return nullptr;
             Duty const* duty = Role(raid, guid);
-            return duty && (duty->tank < 0 || !raid.tankHasAdds[unsigned(duty->tank)]) ? player : nullptr;
+            return duty && !duty->human && duty->tank != 0 && (duty->tank < 0 || !raid.tankHasAdds[unsigned(duty->tank)]) ? player : nullptr;
         }
 
         bool PrepareBoss(Raid const& raid, uint32 releaseRemaining);
@@ -823,7 +844,7 @@ namespace ai::magtheridon
             for (unsigned ci = 0; ci < raid.cubes.size() && ci < kept.size(); ++ci)
             {
                 Cube& cube = raid.cubes[ci];
-                if (!window || !raid.window || !cube.users[0] || !cube.users[1]) continue;
+                if (!window || !raid.window) continue;
                 // Pre-nova retention ignores transient knockback; once Nova is channeling
                 // the selected user must be strictly usable or be replaced immediately
                 // (live-33 round0: soft-retained Aurole could not click, cube0 stayed empty).
@@ -832,18 +853,6 @@ namespace ai::magtheridon
                     || std::find(picked.begin(), picked.end(), cube.selected) != picked.end()) continue;
                 picked.push_back(cube.selected);
                 kept[ci] = true;
-                if (!raid.nova || !selected->isRealPlayer() || now - raid.novaAt < HumanCubeGraceMs) continue;
-                uint32 const partner = cube.Partner(cube.selected);
-                if (Player* backup = AvailableCubeUser(scope, raid, partner); backup && !backup->isRealPlayer()
-                    && !cube.RouteBlocked(partner) && std::none_of(raid.cubes.begin(), raid.cubes.end(),
-                        [&cube, partner](Cube const& other) { return &cube != &other && other.selected == partner; }))
-                {
-                    if (partner != cube.selected)
-                        sLog.outError("[MAG-CUBE-SELECT] cube=%u round=%u old=%u new=%u window=%u novaRemaining=%u",
-                            ci, raid.round, cube.selected, partner, uint32(window), raid.novaRemaining);
-                    cube.selected = partner;
-                    picked.back() = partner;
-                }
             }
             // Pass 2: assign cubes that have no retained user.
             for (unsigned ci = 0; ci < raid.cubes.size() && ci < kept.size(); ++ci)
@@ -857,7 +866,7 @@ namespace ai::magtheridon
                             ci, raid.round, cube.selected, value, uint32(window), raid.novaRemaining);
                     cube.selected = value;
                 };
-                if (!window || !cube.users[0] || !cube.users[1])
+                if (!window)
                 {
                     assign(0);
                     continue;
@@ -931,7 +940,7 @@ namespace ai::magtheridon
                 Player* member = Member(scope, slot.guid.GetCounter());
                 if (member && member->IsGameMaster()) continue;
                 if (!member || !Role(raid, slot.guid.GetCounter()) || !Inside(member, door)
-                    || member->GetHealth() != member->GetMaxHealth())
+                    || !encounterpull::ResourceReady(member->GetHealth(), member->GetMaxHealth()))
                     return false;
                 ++present;
             }
@@ -956,7 +965,12 @@ namespace ai::magtheridon
                 {
                     Player* member = Member(scope, duty.guid);
                     Point const& seat = *duty.openingDpsSeat;
-                    if (!member || !partypos::ReachedPoint2d(member, seat.x, seat.y, SeatTolerance)) return false;
+                    if (!member || !partypos::ReachedPoint2d(member, seat.x, seat.y, SeatTolerance))
+                    {
+                        if (ThrottleLog("mag-open-" + std::to_string(scope->GetInstanceId()), WorldTimer::tickTime(), 5000))
+                            sLog.outString("[MAG-OPEN] inst=%u waiting=position guid=%u", scope->GetInstanceId(), duty.guid);
+                        return false;
+                    }
                 }
             return true;
         }
@@ -1431,11 +1445,7 @@ namespace ai::magtheridon
             if (!go) return CubeAction::None;
             uint32 const now = WorldTimer::tickTime();
             Point const here = Position(bot);
-            if (cube.selected != duty.guid)
-            {
-                Player* primary = Member(bot, cube.selected);
-                if (!primary || !primary->isRealPlayer()) return CubeAction::None;
-            }
+            if (cube.selected != duty.guid) return CubeAction::None;
             if (duty.approachCube != cubeIndex || duty.approachRound != raid.round
                 || duty.approachHazardVersion != raid.hazardVersion)
             {
@@ -2003,7 +2013,8 @@ namespace ai::magtheridon
         return {raid->adds[preferred], raid->adds[preferred == first ? first + 1 : first]};
     }
 
-    void ReadyCheck(Player* leader, std::vector<encountergroup::ReadyMember> const& roster)
+    void ReadyCheck(Player* leader, std::vector<encountergroup::ReadyMember> const& roster,
+        void (*whisper)(Player*, unsigned, std::string const&))
     {
         if (!Eligible(leader) || InProgress(leader)) return;
         Raid next;
@@ -2018,7 +2029,7 @@ namespace ai::magtheridon
             Player* member = Member(leader, guid);
             return member ? std::string(member->GetName()) : std::string("<offline>");
         };
-        Announce(leader, "全员进门补满，副坦到各自导魔者旁再开怪。主坦 " + name(next.tanks[0]) + " 接门口导魔者，再接马瑟里顿。");
+        Announce(leader, "全员进门，生命和法力达到95%，副坦到各自导魔者旁再开怪。主坦 " + name(next.tanks[0]) + " 接门口导魔者，再接马瑟里顿。");
         for (unsigned i = 0; i < next.tanks.size(); ++i)
         {
             auto const tank = next.tanks[i];
@@ -2026,20 +2037,35 @@ namespace ai::magtheridon
             std::string duty = std::to_string(i + 1) + "T " + name(tank) + "，治疗 " + name(healer->guid);
             if (i)
             {
-                Point const& seat = next.openingTankSeats[i];
-                duty += "，开场站位（" + std::to_string(int(std::lround(seat.x))) + "，"
-                    + std::to_string(int(std::lround(seat.y))) + "）";
+                duty += i == 1 ? "，从入口面向首领的左侧，靠门导魔者" : "，从入口面向首领的右侧，靠门导魔者";
                 for (Duty const& hunter : next.duties)
                     if (hunter.hunter == int(i - 1)) duty += "，误导 " + name(hunter.guid);
             }
             Announce(leader, duty);
         }
-        for (unsigned i = 0; i < next.cubes.size(); ++i)
+        unsigned vacancies = 0;
+        for (Cube const& cube : next.cubes)
+            vacancies += std::count(cube.users.begin(), cube.users.end(), 0u);
+        Announce(leader, vacancies
+            ? "魔方由机器人负责，轮班还缺" + std::to_string(vacancies) + "人，届时尝试由其他机器人补位。"
+            : "魔方由两组机器人轮流引导，真人无需点击。");
+        for (Duty const& duty : next.duties)
         {
-            Cube const& cube = next.cubes[i];
-            Announce(leader, "距 Boss 坦位第" + std::to_string(i + 1) + "近魔方（"
-                + std::to_string(int(std::lround(cube.station.x))) + "，" + std::to_string(int(std::lround(cube.station.y)))
-                + "） " + name(cube.users[0]) + " / " + name(cube.users[1]) + "，按轮次交替引导。");
+            if (!duty.human) continue;
+            std::string task;
+            if (duty.tank == 0)
+                task = "你是主坦。等倒数结束后接门口导魔者，首领解封后接玛瑟里顿。";
+            else if (duty.tank > 0)
+                task = std::string("从入口面向首领，请提前站到") + (duty.tank == 1 ? "左" : "右")
+                    + "侧靠门的导魔者 10 码内。开战后接住同侧两只。";
+            else if (duty.hunter >= 0)
+                task = std::string("从入口面向首领，开战后请误导给") + name(next.tanks[duty.hunter + 1])
+                    + "，射击" + (duty.hunter == 0 ? "左" : "右") + "侧靠里的导魔者。";
+            else if (duty.healTank)
+                task = "开场请主刷" + name(duty.healTank) + "，保持坦克满血。";
+            if (std::find(next.wardens.begin(), next.wardens.end(), duty.guid) != next.wardens.end())
+                task += "请打断导魔者的黑暗治愈。";
+            if (!task.empty()) whisper(leader, duty.guid, "【玛瑟里顿】" + task + "魔方由机器人负责。");
         }
         {
             std::string wardens;
@@ -2049,6 +2075,14 @@ namespace ai::magtheridon
                 Announce(leader, "黑暗治愈打断专责（保护整个集火组，其他打断者可补位）：" + wardens);
         }
         *Store().Get(Key(leader), WorldTimer::tickTime()) = std::move(next);
+    }
+
+    bool HasPrepullPost(Player* bot)
+    {
+        if (!bot || bot->GetMapId() != MapId || bot->IsInCombat()) return false;
+        auto raid = Find(bot);
+        Duty const* duty = raid && !raid->started && !raid->ended ? Role(*raid, bot->GetGUIDLow()) : nullptr;
+        return duty && !duty->human && (duty->tank > 0 || duty->hunter >= 0 || duty->openingDpsSeat.has_value());
     }
 
     bool ReadyForCheck(Player* bot)

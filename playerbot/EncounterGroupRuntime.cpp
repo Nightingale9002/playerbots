@@ -122,12 +122,26 @@ namespace ai::encountergroup
             std::sort(result.begin(),result.end(),[](auto const& a,auto const& b){return a.member.guid<b.member.guid;});
             return result;
         }
-        void RaidSay(Player* scope,std::string const& text)
+        Player* RaidSpeaker(Player* scope)
         {
             Player* speaker=scope;
             for(GroupReference* ref=scope->GetGroup()->GetFirstMember();ref;ref=ref->next())
                 if(Player* p=ref->getSource();Eligible(p) && p->IsInMap(scope) && !Human(p)
                     && (speaker==scope || p->GetGUIDLow()<speaker->GetGUIDLow()))speaker=p;
+            return speaker;
+        }
+        void WhisperDuty(Player* scope,unsigned guid,std::string const& text)
+        {
+            Player* member=scope->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,guid));
+            if(!Eligible(member) || !Human(member) || !member->GetSession()
+                || member->GetGroup()!=scope->GetGroup() || !member->IsInMap(scope))return;
+            Player* speaker=RaidSpeaker(scope);
+            if(!Human(speaker) && speaker->GetSession())
+                speaker->Whisper(text,LANG_UNIVERSAL,member->GetObjectGuid());
+        }
+        void RaidSay(Player* scope,std::string const& text)
+        {
+            Player* speaker=RaidSpeaker(scope);
             WorldPacket packet;
             ChatHandler::BuildChatPacket(packet,CHAT_MSG_RAID,text.c_str(),LANG_UNIVERSAL,CHAT_TAG_NONE,
                 speaker->GetObjectGuid(),speaker->GetName());
@@ -157,6 +171,11 @@ namespace ai::encountergroup
             }
             auto const& plan=state.duties.plan;
             std::string const encounter=(state.single || state.gruul)?ActorName(scope,state.actors,plan.specs.front().encounterEntry):"莫加尔议会";
+            auto personal=[&](unsigned guid,std::string const& text)
+            {
+                RaidSay(scope,text);
+                if(!state.temporary)WhisperDuty(scope,guid,"【"+encounter+"】"+text);
+            };
             char const* prefix=!state.temporary?"就位确认：":state.plannedPull?"正常开怪：":"意外开怪：";
             RaidSay(scope,prefix+encounter
                 +(state.temporary?"本场临时职责已锁定，第":"职责已锁定，第")+std::to_string(state.generation)
@@ -178,11 +197,11 @@ namespace ai::encountergroup
                     +"个；远程按各自有效输出距离分配中外层。全团完整规划后再跑位，规划预留到位误差，实际至少8码；落石优先按通用规则逃离。");
                 char const* names[]={"主坦","痛苦打击副坦","后备坦"};
                 for(unsigned i=0;i<3;++i)if(state.duties.gruulTanks[i])
-                    RaidSay(scope,MemberName(scope,state.duties.gruulTanks[i])+"："+names[i]+"，取消拯救祝福。");
+                    personal(state.duties.gruulTanks[i],MemberName(scope,state.duties.gruulTanks[i])+"："+names[i]+"，取消拯救祝福。");
                 for(auto const& heal:state.duties.gruulHealers)
-                    RaidSay(scope,MemberName(scope,heal.first)+"：治疗，"+(heal.second?"主刷"+MemberName(scope,heal.second)+"并支援另一坦，双坦尽量满血。":"团刷与机动，优先救急。"));
+                    personal(heal.first,MemberName(scope,heal.first)+"：治疗，"+(heal.second?"主刷"+MemberName(scope,heal.second)+"并支援另一坦，双坦尽量满血。":"团刷与机动，优先救急。"));
                 for(auto const& md:state.duties.misdirection)
-                    RaidSay(scope,MemberName(scope,md.first)+"：误导给"+MemberName(scope,md.second)+"，就位后开格鲁尔并耗尽误导。");
+                    personal(md.first,MemberName(scope,md.first)+"：误导给"+MemberName(scope,md.second)+"，就位后开格鲁尔并耗尽误导。");
                 RaidSay(scope,"输出格鲁尔：近战圈内仇恨低于痛苦打击坦，圈外低于主坦。平时8码尽量分散、同小队相邻、保持治疗覆盖；击飞后只按生存分散，坦克安全回中。碎裂结算后恢复岗位。");
                 return;
             }
@@ -192,18 +211,18 @@ namespace ai::encountergroup
                 auto const shared=plan.coOwners.find(owner.first);
                 auto holders=shared==plan.coOwners.end()?std::set<unsigned>{owner.second}:shared->second;
                 for(unsigned guid:holders)
-                {tanks.insert(guid);RaidSay(scope,MemberName(scope,guid)+"：坦克，负责"+ActorName(scope,state.actors,owner.first)+"。");}
+                {tanks.insert(guid);personal(guid,MemberName(scope,guid)+"：坦克，负责"+ActorName(scope,state.actors,owner.first)+"。");}
             }
             for(auto const& m:state.roster)
                 if(m.member.tank && tanks.insert(m.member.guid).second)
-                    RaidSay(scope,MemberName(scope,m.member.guid)+"：副坦，"
+                    personal(m.member.guid,MemberName(scope,m.member.guid)+"：副坦，"
                         +(state.council?karathress::GuardDuty(*state.council,m.member.guid):"按Boss机制接怪并协助主坦。"));
             for(unsigned healer:plan.healers)
             {
                 if (state.council)
                 {
                     unsigned patient=karathress::OpeningPatient(*state.council,healer);
-                    RaidSay(scope,MemberName(scope,healer)+"：治疗，"+(patient?"起手主刷"+MemberName(scope,patient)+"。":"团刷，优先补灾难之箭。"));
+                    personal(healer,MemberName(scope,healer)+"：治疗，"+(patient?"起手主刷"+MemberName(scope,patient)+"。":"团刷，优先补灾难之箭。"));
                     continue;
                 }
                 std::set<unsigned> patients;
@@ -218,10 +237,10 @@ namespace ai::encountergroup
                 for(unsigned patient:patients)line+=MemberName(scope,patient)+" ";
                 auto const mage=plan.owners.find(18832);
                 if(mage!=plan.owners.end() && patients.count(mage->second))line+="，法师坦时刻满血";
-                RaidSay(scope,line+"。");
+                personal(healer,line+"。");
             }
             for(auto const& md:state.duties.misdirection)
-                RaidSay(scope,MemberName(scope,md.first)+"：误导给"+MemberName(scope,md.second)
+                personal(md.first,MemberName(scope,md.first)+"：误导给"+MemberName(scope,md.second)
                     +"，等法师施法成功后开指定目标并耗尽误导。");
             if (state.lady)
             {
@@ -242,6 +261,8 @@ namespace ai::encountergroup
                 for(unsigned guid:plan.assignment.membersPerGroup[g])
                 {
                     if(plan.healers.count(guid) || tanks.count(guid))continue;
+                    if(!state.temporary && !state.single && !targets.empty())
+                        WhisperDuty(scope,guid,"【"+encounter+"】请按顺序攻击"+targets+"。");
                     std::string const name=MemberName(scope,guid)+" ";
                     if(line.size()+name.size()+targets.size()>220 && line!=prefix)
                     {RaidSay(scope,line+"；目标顺序："+targets+"。");line=prefix;}
@@ -490,7 +511,7 @@ namespace ai::encountergroup
         if(requester->GetMapId()==magtheridon::MapId)
         {
             refreshGear();
-            magtheridon::ReadyCheck(requester,ReadyRoster(requester));
+            magtheridon::ReadyCheck(requester,ReadyRoster(requester),WhisperDuty);
             return;
         }
         auto const hydrossRoles = hydross::OnReadyCheck(requester);
@@ -922,7 +943,8 @@ namespace ai::encountergroup
     {
         if (!Eligible(member) || member->IsInCombat() || !member->GetGroup()
             || !member->GetGroup()->IsRaidGroup()) return false;
-        if (karathress::HasPrepullPost(member) || leotheras::HasPrepullPost(member)) return true;
+        if (magtheridon::HasPrepullPost(member) || karathress::HasPrepullPost(member)
+            || leotheras::HasPrepullPost(member)) return true;
         if (member->GetMapId()!=lurker::MapId || Human(member)) return false;
         std::lock_guard<std::mutex> lock(mutex);
         auto raid=readyStates.find(Scope(member));

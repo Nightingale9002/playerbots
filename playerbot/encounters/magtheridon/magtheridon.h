@@ -3,6 +3,7 @@
 #include "playerbot/HazardModel.h"
 #include <array>
 #include <vector>
+#include <string>
 
 class PlayerbotAI;
 class Spell;
@@ -11,8 +12,10 @@ namespace ai::encountergroup { struct ReadyMember; }
 namespace ai::magtheridon
 {
     constexpr uint32 MapId = 544;
-    void ReadyCheck(Player* leader, std::vector<encountergroup::ReadyMember> const& roster);
+    void ReadyCheck(Player* leader, std::vector<encountergroup::ReadyMember> const& roster,
+        void (*whisper)(Player*, unsigned, std::string const&));
     bool ReadyForCheck(Player* player);
+    bool HasPrepullPost(Player* player);
     bool Handles(Unit const* target);
     bool IsChanneler(Unit const* target);
     bool ReadyToPull(Player* player, Unit* target);

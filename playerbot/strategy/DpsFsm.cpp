@@ -26614,7 +26614,8 @@ namespace ai
             // Council archers have their own firing positions and timed shots.
             if (encountercombat::council::OwnsRedirect(bot)) return false;
             TryOpeningMisdirection(ai, Mem(bot->GetGUIDLow()), bot);
-            return true;
+            // A hunter with a reserved post must still run the encounter movement tick.
+            return !encountergroup::HasPrepullPost(bot);
         }
         Player* tank = PendingPickup(bot);
         if (!tank)

@@ -69,7 +69,8 @@ namespace ai::encountercombat
 {
     bool OwnsMisdirection(Player* bot)
     {
-        return vashj::Shielded(bot) || karathress::OwnsRedirect(bot) || gruul::OwnsMisdirection(bot) || council::OwnsRedirect(bot);
+        return vashj::Shielded(bot) || karathress::OwnsRedirect(bot) || gruul::OwnsMisdirection(bot)
+            || council::OwnsRedirect(bot) || magtheridon::HasPrepullPost(bot);
     }
 
     bool UsesWorkingPositionSweep(Player const* bot)
