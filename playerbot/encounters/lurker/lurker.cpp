@@ -448,10 +448,22 @@ namespace ai::lurker
             if (bot->GetPlayerbotAI()->IsJumping()) return true;
             botmove::Reserve(bot,MovementOwner::BossMechanic);
             if (!bot->movespline->Finalized()) return true;
+            auto approach = [&](float x, float y, float z)
+            {
+                // A projected route can end back at the swimmer. Do not accept
+                // a stationary spline or let a ground recovery step replace it.
+                float const before = std::hypot(x-bot->GetPositionX(),y-bot->GetPositionY());
+                return encounterposition::MoveToPoint(bot, {x,y,z}, [&](Movement::PointsArray const& path)
+                {
+                    return !path.empty() && std::hypot(x-path.back().x,y-path.back().y) < before;
+                }, nullptr, botmove::MoveOptions{}.tolerance, false, nullptr,
+                    spread::RouteEnd::Exact, nullptr, false);
+            };
             auto climb = [&](Station const& bank)
             {
                 if (partypos::ReachedPoint2d(bot,bank.x,bank.y,botmove::MoveOptions{}.tolerance)) return false;
-                if (botmove::MoveTo(bot,bank.x,bank.y,bank.z)) return true;
+                if (post.OnIsland() ? approach(bank.x,bank.y,bank.z) : botmove::MoveTo(bot,bank.x,bank.y,bank.z))
+                    return true;
                 // A full jump can clear the edge and land beyond the
                 // chosen lip. Dry ground is the goal of this step.
                 return botmove::JumpTo(bot,bank.x,bank.y,bank.z,false,
@@ -468,16 +480,44 @@ namespace ai::lurker
             // bank after a knockback. Never change the assigned combat post.
             unsigned alternate = mobile;
             float best = std::numeric_limits<float>::max();
+            Station const* nearest = &edge;
             for (unsigned i = 0; i < mobile; ++i)
             {
                 Post const other{i,0};
                 if (other.OnIsland() != post.OnIsland() || (post.OnIsland() && other.Island()!=post.Island())) continue;
                 auto const& bank = stations[i];
-                if (&bank == &edge || &bank == &site || partypos::ReachedPoint2d(bot,bank.x,bank.y,botmove::MoveOptions{}.tolerance)) continue;
                 float const distance = bot->GetDistance2d(bank.x,bank.y);
+                if (distance < bot->GetDistance2d(nearest->x,nearest->y)) nearest = &bank;
+                if (&bank == &edge || &bank == &site || partypos::ReachedPoint2d(bot,bank.x,bank.y,botmove::MoveOptions{}.tolerance)) continue;
                 if (distance < best) { best = distance; alternate = i; }
             }
-            return alternate != mobile && climb(stations[alternate]);
+            if (alternate != mobile && climb(stations[alternate])) return true;
+            if (!post.OnIsland()) return false;
+
+            // Whirl can leave a caster beyond a single jump on the far side
+            // of the platform. Approach the near lip from the swimmer's side.
+            float const dx = bot->GetPositionX()-nearest->x, dy = bot->GetPositionY()-nearest->y;
+            float const distance = std::hypot(dx,dy);
+            // A swimmer pinned under the lip also needs space to jump.
+            constexpr float takeoff = 4.0f;
+            float const x = distance > 0 ? nearest->x + dx * takeoff / distance : edge.waterX;
+            float const y = distance > 0 ? nearest->y + dy * takeoff / distance : edge.waterY;
+            if (partypos::ReachedPoint2d(bot,x,y,botmove::MoveOptions{}.tolerance)) return false;
+            float bed = INVALID_HEIGHT;
+            float const water = bot->GetTerrain()->GetWaterLevel(x,y,nearest->z,&bed);
+            if (water > INVALID_HEIGHT && bed > INVALID_HEIGHT && water-bed > bot->GetCollisionHeight()
+                && approach(x,y,water-bot->GetSwimDepthForWaterDepth(water-bed))) return true;
+
+            // Missing water polygons cannot authorize a straight swim. Let
+            // JumpAction validate a shorter landing that advances to this bank.
+            if (distance <= takeoff) return false;
+            return botmove::JumpTo(bot,nearest->x,nearest->y,nearest->z,false,
+                [bot,nearest,distance](WorldPosition const& landing, std::vector<WorldPosition> const&)
+                {
+                    return std::hypot(landing.getX()-nearest->x,landing.getY()-nearest->y)
+                            + botmove::MoveOptions{}.tolerance < distance
+                        && partypos::SafeFromHazards(bot,landing.getX(),landing.getY());
+                });
         }
         if (partypos::ReachedPoint2d(bot,site.x,site.y,botmove::MoveOptions{}.tolerance))
         {
