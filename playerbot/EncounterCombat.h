@@ -11,7 +11,7 @@ class Player;
 class PlayerbotAI;
 class Unit;
 struct SpellEntry;
-namespace ai::delrissa { struct Task; }
+namespace ai::partycontrol { struct ControlTask; }
 
 // The rotation asks about combat decisions. Encounter identity, phase and
 // ordering of competing rules stay behind this interface.
@@ -186,9 +186,9 @@ namespace ai::encountercombat
         bool active, bolts;
         unsigned nextBolts, boltsEnd;
     };
-    VolleyWindow VolleyFor(Player* bot, std::vector<delrissa::Task>* controls = nullptr);
+    VolleyWindow VolleyFor(Player* bot, std::vector<partycontrol::ControlTask>* controls = nullptr);
     bool PullPreparationReady(Player* bot, Unit* target);
-    unsigned ControlRenewal(Player* bot, delrissa::Task const& task, unsigned castMs);
+    unsigned ControlRenewal(Player* bot, partycontrol::ControlTask const& task, unsigned castMs);
     bool HasUncontrolledAttacker(Player* bot);
 
     bool CastPenalty(Player* bot);
@@ -370,4 +370,17 @@ namespace ai::encountercombat
         bool DeferRearPickup(Player* bot, Unit* target);
         bool AllowsPickup(Player* bot, Unit* target);
     }
+
+    enum class ControlResult { Inactive, Interrupted, Assigned };
+    ControlResult AssignedControls(Player* bot, std::vector<partycontrol::ControlTask>& tasks,
+        std::function<bool(Unit*)> const& interrupt);
+    Unit* AssignedEnergy(Player* bot);
+    bool HoldWand(Player* bot);
+    Creature* OverloadBoss(Player* bot);
+    bool AllowsTankHealing(Player* bot, Unit* patient);
+    bool HoldCleanse(unsigned debuff, Player* patient);
+    bool ChannelerPullReady(Player* bot, Unit* target);
+    bool IsChanneler(Unit const* target);
+    Player* ChannelerTank(Player* bot, Unit* target);
+    bool PrepareBanish(PlayerbotAI* ai, Unit* target, unsigned spell);
 }

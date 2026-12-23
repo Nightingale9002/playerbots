@@ -1,7 +1,6 @@
 #include "playerbot/EncounterCombat.h"
 // Migrated from playerbot/Janalai*.h (file-architecture move only; bombgrid static state is now single-instance).
 #include "playerbot/encounters/janalai/janalai.h"
-#include "playerbot/encounters/janalai/JanalaiBombPoints.h"
 
 #include "playerbot/playerbot.h"
 #include <iterator>

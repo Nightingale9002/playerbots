@@ -1,3 +1,4 @@
+#include "playerbot/EncounterCombat.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 // Migrated from playerbot/VexallusTactics.h (file-architecture move only).
@@ -453,5 +454,27 @@ namespace ai::vexallus
         ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Set(target->GetObjectGuid());
         bot->SetSelectionGuid(target->GetObjectGuid());
         return true;
+    }
+}
+
+namespace ai::encountercombat
+{
+    Unit* AssignedEnergy(Player* bot)
+    {
+        auto const plan = vexallus::Current(bot);
+        if (!plan.active) return nullptr;
+        Unit* target = nullptr;
+        for (auto const& task : plan.tasks)
+            if (task.owner == bot->GetObjectGuid()) target = bot->GetMap()->GetUnit(task.target);
+        if (!target || !vexallus::LiveEnergy(target) || !vexallus::AllowsTarget(target, bot)) return nullptr;
+        return target;
+    }
+
+    bool HoldWand(Player* bot) { return vexallus::WandResting(bot); }
+    Creature* OverloadBoss(Player* bot) { return vexallus::OverloadBoss(bot); }
+    bool AllowsTankHealing(Player* bot, Unit* patient) { return vexallus::AllowsHealing(bot, patient); }
+    bool HoldCleanse(unsigned debuff, Player* patient)
+    {
+        return debuff == vexallus::Feedback && vexallus::HoldFeedbackCleanse(patient);
     }
 }

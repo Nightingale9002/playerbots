@@ -407,7 +407,7 @@ namespace ai::encountercombat
         return AllowsFocus(bot, target) && !ReservedAdd(bot, target);
     }
 
-    VolleyWindow VolleyFor(Player* bot, std::vector<delrissa::Task>* controls)
+    VolleyWindow VolleyFor(Player* bot, std::vector<partycontrol::ControlTask>* controls)
     {
         auto plan = malacrass::Current(bot);
         if (controls) controls->swap(plan.controls);
@@ -420,7 +420,7 @@ namespace ai::encountercombat
             || malacrass::PreparationReady(bot);
     }
 
-    unsigned ControlRenewal(Player* bot, delrissa::Task const& task, unsigned castMs)
+    unsigned ControlRenewal(Player* bot, partycontrol::ControlTask const& task, unsigned castMs)
     {
         return malacrass::RenewBefore(bot, task, castMs);
     }

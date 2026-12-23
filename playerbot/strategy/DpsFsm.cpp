@@ -1123,19 +1123,6 @@ namespace
     }
 
     int   AoEPack(BotMem* m)  { return int(TP(m, "aoe_pack", 3.0)); }
-    std::array<ObjectGuid, 2> GroupDamageTargets(Player* bot)
-    {
-        return bot && bot->IsInWorld() && bot->GetMapId() == magtheridon::MapId
-            ? magtheridon::DamageFocus(bot) : std::array<ObjectGuid, 2>{};
-    }
-
-    bool AllowsGroupDamage(Player* bot, Unit* target, std::array<ObjectGuid, 2> const& targets)
-    {
-        return targets.front().IsEmpty()
-            || (std::find(targets.begin(), targets.end(), target->GetObjectGuid()) != targets.end()
-                && magtheridon::AllowsAttack(bot, target));
-    }
-
     size_t GauntletAoeCount(Player* bot)
     {
         size_t count = 0;
@@ -1852,8 +1839,8 @@ namespace
                 PlayerbotAI* ai = caster->GetPlayerbotAI();
                 if (ai && hostileTarget && castTarget != u->GetVictim() && !AttackAction::IsDamageArea(cur->m_spellInfo))
                 {
-                    auto const group = GroupDamageTargets(caster);
-                    if (!group.back().IsEmpty() && AllowsGroupDamage(caster, castTarget, group)
+                    auto const group = encountertactics::GroupDamageTargets(caster);
+                    if (!group.back().IsEmpty() && encountertactics::AllowsGroupDamage(caster, castTarget, group)
                         && !AttackAction::WaitingForTankThreat(ai, caster, castTarget, cur->m_spellInfo))
                         continue;
                 }
@@ -1925,10 +1912,10 @@ namespace
             return;
         std::vector<Unit*> list;
         CountHostilesNear(ai, s.bot, float(TP(m, "nearby_range", 30.0)), &list, true);
-        auto const groupTargets = GroupDamageTargets(s.bot);
+        auto const groupTargets = encountertactics::GroupDamageTargets(s.bot);
         if (!groupTargets.front().IsEmpty())
             list.erase(std::remove_if(list.begin(), list.end(), [&](Unit* target)
-                { return !AllowsGroupDamage(s.bot, target, groupTargets); }), list.end());
+                { return !encountertactics::AllowsGroupDamage(s.bot, target, groupTargets); }), list.end());
         if (list.empty())
             return;
         std::sort(list.begin(), list.end(), [](Unit* a, Unit* b)
@@ -2272,10 +2259,10 @@ namespace
             float const radius10 = AoeRadiusForSpec(bot, m, false, 10.0f);
             float const radius30 = AoeRadiusForSpec(bot, m, true, 30.0f);
             int pack10 = 0, pack30 = 0, eng10 = 0, eng30 = 0, aoe10 = 0, aoe30 = 0;
-            auto const groupTargets = GroupDamageTargets(bot);
+            auto const groupTargets = encountertactics::GroupDamageTargets(bot);
             for (Unit* u : nearUnits)
             {
-                if (!u || !AllowsGroupDamage(bot, u, groupTargets)) continue;
+                if (!u || !encountertactics::AllowsGroupDamage(bot, u, groupTargets)) continue;
                 bool const engaged = IsEngagedHostile(u);
                 float const toBot = bot->GetDistance(u);
                 if (toBot <= 10.0f) { ++pack10; if (engaged) ++eng10; }
@@ -2978,7 +2965,7 @@ namespace
             }
             return false;
         };
-        auto const groupTargets = GroupDamageTargets(bot);
+        auto const groupTargets = encountertactics::GroupDamageTargets(bot);
         for (Unit* enemy : units)
             if (enemy && enemy->IsAlive() && enemy->IsInMap(bot) && bot->CanAttack(enemy)
                 && !enemy->GetCombatManager().IsInEvadeMode()
@@ -2991,7 +2978,7 @@ namespace
                     && !JanalaiAoeReady(bot)) return reject(7, enemy);
                 if (damage && !defensive && enemy == primary && !JanalaiDamageReady(bot, enemy)) return reject(6, enemy);
                 if (!damage) return true;
-                if (!AllowsGroupDamage(bot, enemy, groupTargets)) return reject(1, enemy);
+                if (!encountertactics::AllowsGroupDamage(bot, enemy, groupTargets)) return reject(1, enemy);
                 bool const elite = AttackAction::IsEliteThreatTarget(enemy);
                 // Protection and the ordinary 50% allowance cannot spend an
                 // elite's threat margin, including during channel rechecks.
@@ -6861,7 +6848,7 @@ namespace ai
         if (!s.target)                                     return State::Idle;
 
         // [2026-10-31 站长口径] 先保命：血太低先撤（风筝），不做"站桩换血"
-        if (s.selfHp < float(TP(m, "flee_hp", 30.0)) && !vexallus::OverloadBoss(s.bot)
+        if (s.selfHp < float(TP(m, "flee_hp", 30.0)) && !encountercombat::OverloadBoss(s.bot)
             && fleerules::HasDanger(s.bot, s.target))
             return State::Flee;
 
@@ -9369,10 +9356,10 @@ namespace ai
         if (std::any_of(blast.begin(), blast.end(), [](Unit* victim)
             { return encountercombat::waves::IsHatchling(victim); }) && !JanalaiAoeReady(s.bot)) return false;
         unsigned passed = 0;
-        auto const groupTargets = GroupDamageTargets(s.bot);
+        auto const groupTargets = encountertactics::GroupDamageTargets(s.bot);
         for (Unit* victim : blast)
         {
-            if (!AllowsGroupDamage(s.bot, victim, groupTargets)
+            if (!encountertactics::AllowsGroupDamage(s.bot, victim, groupTargets)
                 || !PossibleAttackTargetsValue::AllowsTarget(victim, s.bot)
                 || victim->HasBreakableByDamageCrowdControlAura()) return false;
             if (encountercombat::gauntlet::Active(s.bot) && !partypos::EngagedByParty(s.bot, victim)) return false;
@@ -15583,7 +15570,7 @@ namespace ai
                 }
                 continue;
             }
-            if (h.tank && !vexallus::AllowsHealing(bot, u)) continue;
+            if (h.tank && !encountercombat::AllowsTankHealing(bot, u)) continue;
             out.push_back(h);
         }
         if (duty.tank && !tankGuid)
@@ -19675,7 +19662,7 @@ namespace ai
         if (!candidate) return false;
         // A heroic pair may start on one existing stack. Finish both assigned
         // sparks before using its native recovery, then allow the normal purge.
-        if (candidate.rule.debuff == vexallus::Feedback && vexallus::HoldFeedbackCleanse(candidate.target)) return false;
+        if (encountercombat::HoldCleanse(candidate.rule.debuff, candidate.target)) return false;
         if (candidate.waitGcd)
         {
             m->state = State::Dispel;
@@ -21297,7 +21284,7 @@ namespace ai
                     prepLog(armor[0], "aura");
                 }
                 // Optional upkeep must not hold party readiness while its cooldown runs.
-                if (m->spec == Spec::Frost && !vexallus::OverloadBoss(bot)
+                if (m->spec == Spec::Frost && !encountercombat::OverloadBoss(bot)
                     && Ready(bot, SpellId(ai, bot, m, "ice barrier", false))
                     && prepBuff("ice barrier"))
                     return TickResult::Acted;
@@ -22499,7 +22486,7 @@ namespace ai
             return TraceAdmissionDecision(ai, target, "waiting-manual-push", !CanExecutePreparedPull(ai, target));
         auto openingHeld = [&]()
         {
-            return target && (!encountercombat::RotationReady(bot, target) || !magtheridon::ReadyToPull(bot, target)
+            return target && (!encountercombat::RotationReady(bot, target) || !encountercombat::ChannelerPullReady(bot, target)
                 || !encounterpull::CanOpen(bot, target));
         };
         BotMem* m = Mem(bot->GetGUIDLow());
@@ -22607,7 +22594,7 @@ namespace ai
     {
         Player* bot = ai->GetBot();
         if (!bot->GetGroup() || bot->IsInCombat() || target->IsInCombat() || !target->IsCreature()
-            || magtheridon::IsChanneler(target)) return;
+            || encountercombat::IsChanneler(target)) return;
         PullStrategy* pull = PullStrategy::Get(ai);
         if (!pull || !pull->IsPullPendingToStart() || pull->GetTarget() != target
             || pull->IsPlayerPullback() || !pull->IsBossOpening(target)) return;
@@ -22640,7 +22627,7 @@ namespace ai
             return TraceAdmissionDecision(ai, target, "execute-invalid-local-target", false, 1);
         auto admitOpening = [&](char const* reason, int managed)
         {
-            if (!encountercombat::RotationReady(bot, target) || !magtheridon::ReadyToPull(bot, target))
+            if (!encountercombat::RotationReady(bot, target) || !encountercombat::ChannelerPullReady(bot, target))
                 return TraceAdmissionDecision(ai, target, "execute-encounter-prep", false, managed);
             if (!encounterpull::CanOpen(bot, target))
                 return TraceAdmissionDecision(ai, target, encounterpull::WaitingForResources(bot)
@@ -23471,7 +23458,7 @@ namespace ai
     static bool TickInterrupt(PlayerbotAI* ai, BotMem* m, std::vector<Unit*> const* encounterCasts = nullptr);
 
     static bool TryAssignedControls(PlayerbotAI* ai, BotMem* m,
-        std::vector<delrissa::Task> const& tasks, bool malacrassTasks = false)
+        std::vector<partycontrol::ControlTask> const& tasks, bool malacrassTasks = false)
     {
         Player* bot = ai->GetBot();
         Snapshot s;
@@ -23534,30 +23521,21 @@ namespace ai
     static bool TryDelrissaControls(PlayerbotAI* ai, BotMem* m)
     {
         Player* bot = ai->GetBot();
-        auto const plan = delrissa::Current(bot);
-        if (!plan.active) return false;
-        // Share one ready interrupter for a visible heal; never spend a reserved CC.
-        for (auto const& guid : plan.actors)
-        {
-            Unit* target = bot->GetMap()->GetUnit(guid);
-            if (!target || delrissa::Reserved(bot, target)
-                || !PossibleAttackTargetsValue::IsHealerCaster(target)) continue;
+        std::vector<partycontrol::ControlTask> tasks;
+        auto const result = encountercombat::AssignedControls(bot, tasks, [&](Unit* target) {
             interrupts::Decision const decision = interrupts::Select(ai);
-            if (decision.target == target && TickInterrupt(ai, m)) return true;
-        }
-        return TryAssignedControls(ai, m, plan.controls);
+            return decision.target == target && TickInterrupt(ai, m);
+        });
+        return result == encountercombat::ControlResult::Interrupted
+            || (result == encountercombat::ControlResult::Assigned && TryAssignedControls(ai, m, tasks));
     }
 
 
     static bool TryVexallusEnergy(PlayerbotAI* ai, BotMem* m)
     {
         Player* bot = ai->GetBot();
-        auto const plan = vexallus::Current(bot);
-        if (!plan.active) return false;
-        Unit* target = nullptr;
-        for (auto const& task : plan.tasks)
-            if (task.owner == bot->GetObjectGuid()) target = bot->GetMap()->GetUnit(task.target);
-        if (!target || !vexallus::LiveEnergy(target) || !vexallus::AllowsTarget(target, bot)) return false;
+        Unit* target = encountercombat::AssignedEnergy(bot);
+        if (!target) return false;
         if (bot->IsNonMeleeSpellCasted(false, false, true)) return false;
         Snapshot s;
         if (PlayerbotAI::IsTank(bot))
@@ -23581,7 +23559,7 @@ namespace ai
                 return TryCast(ai, m, s, "arcane shot", target);
             case CLASS_WARLOCK:
             case CLASS_PRIEST:
-                return bot->GetVictim() == target && !vexallus::WandResting(bot) && TryWandAttack(ai, m, s);
+                return bot->GetVictim() == target && !encountercombat::HoldWand(bot) && TryWandAttack(ai, m, s);
             default:
                 return false; // Existing melee/other class rotation handles its assigned spark.
         }
@@ -23590,7 +23568,7 @@ namespace ai
     static bool TryVexallusOverloadSupport(PlayerbotAI* ai, BotMem* m)
     {
         Player* bot = ai->GetBot();
-        Creature* boss = vexallus::OverloadBoss(bot);
+        Creature* boss = encountercombat::OverloadBoss(bot);
         if (!boss) return false;
         bool const previous = m->insideFsm;
         m->insideFsm = true;
@@ -23878,7 +23856,7 @@ namespace ai
         if (m->priorityControlsChecked) return false;
         m->priorityControlsChecked = true;
         Player* bot = ai->GetBot();
-        std::vector<delrissa::Task> controls;
+        std::vector<partycontrol::ControlTask> controls;
         auto const plan = encountercombat::VolleyFor(bot, &controls);
         if (plan.active)
         {
@@ -24531,11 +24509,11 @@ namespace ai
         CountHostilesNear(ai, bot, 60.0f, &candidates, true);
         int const probeMax = int(TP(m, "aoe_probe_max", 6.0));
         if (probeMax <= 0) return false;
-        auto const groupTargets = GroupDamageTargets(bot);
+        auto const groupTargets = encountertactics::GroupDamageTargets(bot);
         if (!groupTargets.front().IsEmpty())
         {
             candidates.erase(std::remove_if(candidates.begin(), candidates.end(), [&](Unit* target)
-                { return !AllowsGroupDamage(bot, target, groupTargets); }), candidates.end());
+                { return !encountertactics::AllowsGroupDamage(bot, target, groupTargets); }), candidates.end());
             // Cleave buffs do not carry damage targets until the next swing.
             // Start group cleave only when both targets can take direct damage.
             if (candidates.size() < groupTargets.size()
@@ -24623,12 +24601,12 @@ namespace ai
         // An explicit skull/prio5 focus owns this cast even when the encounter
         // planner holds its own focus target.
         if (required) return admitted(required) ? required : nullptr;
-        auto const groupTargets = GroupDamageTargets(bot);
+        auto const groupTargets = encountertactics::GroupDamageTargets(bot);
         if (!groupTargets.front().IsEmpty())
         {
             auto const groupAdmitted = [&](Unit* target)
             {
-                return target && AllowsGroupDamage(bot, target, groupTargets) && admitted(target);
+                return target && encountertactics::AllowsGroupDamage(bot, target, groupTargets) && admitted(target);
             };
             if (Unit* victim = bot->GetVictim(); groupAdmitted(victim)) return victim;
             for (ObjectGuid const& guid : groupTargets)
@@ -24676,7 +24654,7 @@ namespace ai
         Unit* previous = bot->GetVictim();
         while (Unit* target = SelectSingleDamageTarget(ai, m, encounterFocus, &refused, required, probe))
         {
-            auto const group = GroupDamageTargets(bot);
+            auto const group = encountertactics::GroupDamageTargets(bot);
             bool const sameDamageGroup = !group.back().IsEmpty() && previous
                 && std::find(group.begin(), group.end(), previous->GetObjectGuid()) != group.end()
                 && std::find(group.begin(), group.end(), target->GetObjectGuid()) != group.end();
@@ -24684,7 +24662,7 @@ namespace ai
                 && previous && previous != target && previous->IsAlive()
                 && AttackAction::WaitingForTankThreat(ai, bot, previous);
             bool const switchedOnEncounterGate = sameDamageGroup && previous != target && previous->IsAlive()
-                && !AllowsGroupDamage(bot, previous, group);
+                && !encountertactics::AllowsGroupDamage(bot, previous, group);
             // Suspension preserves the victim. Once the single-target layer admits
             // it again, restore melee swings without bypassing the threat gate.
             bool const resumeMelee = previous == target && IsMeleeSpec(m->spec)
@@ -25391,7 +25369,7 @@ namespace ai
         std::vector<char const*> protection;
         if (dying && bot->getClass() == CLASS_WARRIOR) protection = { "shield wall", "last stand" };
         if (dying && bot->getClass() == CLASS_DRUID && TankIsBearForm(bot)) protection = { "frenzied regeneration" };
-        if (support.selfHp < 35.0f && bot->getClass() == CLASS_MAGE && !vexallus::OverloadBoss(bot)) protection = { "ice barrier" };
+        if (support.selfHp < 35.0f && bot->getClass() == CLASS_MAGE && !encountercombat::OverloadBoss(bot)) protection = { "ice barrier" };
         if (support.selfHp < 35.0f && bot->getClass() == CLASS_HUNTER) protection = { "deterrence" };
         if (support.selfHp < 35.0f && bot->getClass() == CLASS_DRUID && !TankIsBearForm(bot)) protection = { "barkskin" };
         if (support.selfHp < TP(m, "loh_save_hp", 25.0) && bot->getClass() == CLASS_PALADIN
@@ -26057,7 +26035,7 @@ namespace ai
         BotMem* m = Mem(bot->GetGUIDLow());
         // [2026-12-10 站长口径] 躲避窗口里宠物一起躲，安全后由输出路径重新下令攻击。
         RecallPetWhileEscaping(bot);
-        if (bot->getClass() == CLASS_MAGE && vexallus::OverloadBoss(bot)
+        if (bot->getClass() == CLASS_MAGE && encountercombat::OverloadBoss(bot)
             && bot->GetSpellAuraHolder(45438, bot->GetObjectGuid()) && bot->GetSession())
         {
             WorldPacket packet(CMSG_CANCEL_AURA, 4);
@@ -26302,7 +26280,7 @@ namespace ai
             if (PlayerbotAI* tankAi=member->GetPlayerbotAI())
                 if (PullStrategy* pull=PullStrategy::Get(tankAi))
                     if (pull->IsPullPendingToStart() && pull->GetTarget() && pull->GetTarget()->IsAlive()
-                        && pull->IsBossOpening(pull->GetTarget()) && !magtheridon::IsChanneler(pull->GetTarget()))
+                        && pull->IsBossOpening(pull->GetTarget()) && !encountercombat::IsChanneler(pull->GetTarget()))
                     {
                         tank=member;
                         break;
@@ -26321,10 +26299,10 @@ namespace ai
                     }
             if (!enemy || !enemy->IsCreature() || !enemy->IsAlive() || !enemy->IsInCombat()
                 || enemy->GetVictim()!=member || enemy->IsIgnoringMisdirection()
-                || magtheridon::IsChanneler(enemy)
+                || encountercombat::IsChanneler(enemy)
                 || !(bosshealing::IsBoss(static_cast<Creature*>(enemy)) || partypos::IsBossLike(enemy)))
                 continue;
-            if (Player* owner=magtheridon::AssignedTank(bot,enemy); owner && owner!=member) continue;
+            if (Player* owner=encountercombat::ChannelerTank(bot,enemy); owner && owner!=member) continue;
             if (encountercombat::UsesTankRotation(enemy) && encountercombat::AssignedBossTank(bot,enemy)!=member) continue;
             tank=member;
             boss=enemy;
@@ -26722,7 +26700,7 @@ namespace ai
                         || !bot->IsWithinLOSInMap(target, true)) continue;
                     castTarget = bot;
                 }
-                if (!magtheridon::PrepareAbyssalBanish(ai, target, id)) return true;
+                if (!encountercombat::PrepareBanish(ai, target, id)) return true;
                 // A failed range/LOS probe is local to this candidate and tick.
                 if (!CastChecked(ai, m, s, name, castTarget, nullptr, true, id)) continue;
                 m->ccCastAt = safeNow;
@@ -27040,11 +27018,11 @@ namespace ai
     {
         Player* bot = ai->GetBot();
         if (bot->IsNonMeleeSpellCasted(false, false, true) || ai->SkillIssuedThisTick()) return DamageLayerResult::Deferred;
-        auto const group = GroupDamageTargets(bot);
+        auto const group = encountertactics::GroupDamageTargets(bot);
         if (!group.back().IsEmpty())
             if (Unit* victim = bot->GetVictim(); victim && victim->IsAlive()
                 && std::find(group.begin(), group.end(), victim->GetObjectGuid()) != group.end()
-                && (!AllowsGroupDamage(bot, victim, group) || AttackAction::WaitingForTankThreat(ai, bot, victim)))
+                && (!encountertactics::AllowsGroupDamage(bot, victim, group) || AttackAction::WaitingForTankThreat(ai, bot, victim)))
             {
                 // Target selection can recover melee swings and range while
                 // the spell GCD is still running.

@@ -7,12 +7,10 @@
 #include "Maps/Map.h"
 #include "playerbot/EncounterSpreadPolicy.h"
 #include "playerbot/SpreadGeometry.h"
-#include "playerbot/encounters/delrissa/delrissa.h"
-#include "playerbot/encounters/vexallus/vexallus.h"
-#include "playerbot/encounters/kaelthas/kaelthas.h"
 #include "Spells/Spell.h"
 #include "Database/DatabaseEnv.h"
 #include "Util/Timer.h"
+#include <array>
 #include <map>
 #include <mutex>
 #include <string>
@@ -64,23 +62,9 @@ namespace encountertactics
         return static_cast<Creature*>(marked);
     }
 
-    inline bool IgnoresThreat(Unit* target)
-    {
-        if (!target) return false;
-        if (ai::kaelthas::PhaseTwo(target)) return true;
-        if (ai::delrissa::RandomThreat(target)) return true;
-        if (ai::vexallus::EnergyThreatIrrelevant(target)) return true;
-        // Zuljin resets threat on entering eagle form, then stays stunned at
-        // the center while the vortices attack independently of boss threat.
-        if (target->GetTypeId() == TYPEID_UNIT && target->GetEntry() == 23863
-            && target->IsAlive() && target->IsInCombat() && target->HasAura(42606)) return true;
-        size_t count = 0;
-        auto const* rules = ai::spread::CombatRules(count);
-        for (size_t i = 0; i < count; ++i)
-            if (rules[i].mapId == target->GetMapId() && rules[i].ignoreThreat
-                && (rules[i].entry == target->GetEntry() || rules[i].priorityAdd == target->GetEntry())) return true;
-        return false;
-    }
+    bool IgnoresThreat(Unit* target);
+    std::array<ObjectGuid, 2> GroupDamageTargets(Player* bot);
+    bool AllowsGroupDamage(Player* bot, Unit* target, std::array<ObjectGuid, 2> const& targets);
 
     inline bool AllowsHealingTarget(Unit const* target)
     {

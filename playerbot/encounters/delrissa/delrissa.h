@@ -1,3 +1,4 @@
+#include "playerbot/PartyControl.h"
 #pragma once
 
 #include "playerbot/playerbot.h"
@@ -22,7 +23,7 @@ namespace ai::delrissa {
 
     constexpr uint32 MapId = 585, Boss = 24560, FakeDeath = 29266;
 
-struct Task { ObjectGuid owner, target; uint32 spell=0; char const* name=""; };
+    using Task = partycontrol::ControlTask;
 
 
     struct Plan

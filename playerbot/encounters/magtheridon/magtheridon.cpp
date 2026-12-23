@@ -1,3 +1,4 @@
+#include "playerbot/EncounterCombat.h"
 #include "playerbot/encounters/magtheridon/magtheridon.h"
 #include "playerbot/EncounterSpread.h"
 #include "playerbot/EncounterPullCountdown.h"
@@ -2576,5 +2577,16 @@ namespace ai::magtheridon
             }
         }
         return false;
+    }
+}
+
+namespace ai::encountercombat
+{
+    bool ChannelerPullReady(Player* bot, Unit* target) { return magtheridon::ReadyToPull(bot, target); }
+    bool IsChanneler(Unit const* target) { return magtheridon::IsChanneler(target); }
+    Player* ChannelerTank(Player* bot, Unit* target) { return magtheridon::AssignedTank(bot, target); }
+    bool PrepareBanish(PlayerbotAI* ai, Unit* target, unsigned spell)
+    {
+        return magtheridon::PrepareAbyssalBanish(ai, target, spell);
     }
 }

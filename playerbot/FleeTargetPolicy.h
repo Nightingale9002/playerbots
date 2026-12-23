@@ -3,8 +3,6 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "playerbot/strategy/values/LastMovementValue.h"
-#include "playerbot/encounters/janalai/janalai.h"
-#include "playerbot/encounters/magtheridon/magtheridon.h"
 #include "MotionGenerators/MotionMaster.h"
 #include "Movement/MoveSpline.h"
 #include "Entities/DynamicObject.h"
@@ -15,17 +13,7 @@
 
 namespace ai::fleerules
 {
-    inline bool Ignored(Player* bot, Unit* enemy)
-    {
-        if (!enemy) return false;
-        if (magtheridon::IgnoresFlee(enemy) || targetpolicy::IgnoresFlee(PossibleAttackTargetsValue::IgnoreModeOf(enemy))) return true;
-        // Ordinary creatures never drive automatic flight. Low-level elites use
-        // the core's player-relative trivial test, including native boss levels.
-        // This is flee-only: target admission, threat and mechanic escapes stay
-        // with their existing policies and higher-priority movement owners.
-        return bot && enemy->GetTypeId() == TYPEID_UNIT
-            && (!static_cast<Creature*>(enemy)->IsElite() || enemy->IsTrivialForTarget(bot));
-    }
+    bool Ignored(Player* bot, Unit* enemy);
 
     // [2026-12-10 站长口径] **被恐惧/自己正在逃跑的怪不算追兵**：它会自己跑开，
     //   不需要 bot 再"远离"；以前把它当追兵 ⇒ 两边一起跑、bot 越逃越远。
@@ -61,19 +49,7 @@ namespace ai::fleerules
         return pursued ? closest : (Ignored(bot, fallback) ? nullptr : fallback);
     }
 
-    inline bool HasDanger(Player* bot, Unit* fallback = nullptr)
-    {
-        if (!bot) return false;
-        // Janalai's fixed collection positions own ordinary pursuit decisions.
-        // Ground and bomb escapes use their own higher-priority movement path.
-        if (janalai::HoldAgainstHatchlings(bot)) return false;
-        if (Source(bot, fallback)) return true;
-        if (fallback) return false;
-        for (Unit* enemy : bot->getAttackers())
-            if (Pursuing(bot, enemy)) return false;
-        // Preserve resource/health decisions when there is no pursuing enemy.
-        return true;
-    }
+    bool HasDanger(Player* bot, Unit* fallback = nullptr);
 
     inline bool AutomaticSource(std::string const& source)
     {

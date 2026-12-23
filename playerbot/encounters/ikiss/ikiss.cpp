@@ -1,4 +1,5 @@
 #include "playerbot/encounters/ikiss/ikiss.h"
+#include "playerbot/BotMovementPrimitives.h"
 
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/PullbackSafety.h"

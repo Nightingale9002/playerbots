@@ -1,3 +1,4 @@
+#include "playerbot/EncounterCombat.h"
 #include "playerbot/strategy/DpsFsm.h"
 // Migrated from playerbot/DelrissaTactics.h + DelrissaControlPolicy.h (file-architecture move only).
 #include "playerbot/encounters/delrissa/delrissa.h"
@@ -295,5 +296,25 @@ namespace ai::delrissa
         ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Set(target->GetObjectGuid());
         bot->SetSelectionGuid(target->GetObjectGuid());
         return true;
+    }
+}
+
+namespace ai::encountercombat
+{
+    ControlResult AssignedControls(Player* bot, std::vector<partycontrol::ControlTask>& tasks,
+        std::function<bool(Unit*)> const& interrupt)
+    {
+        auto plan = delrissa::Current(bot);
+        if (!plan.active) return ControlResult::Inactive;
+        // Share one ready interrupter for a visible heal without spending reserved CC.
+        for (auto const& guid : plan.actors)
+        {
+            Unit* target = bot->GetMap()->GetUnit(guid);
+            if (!target || delrissa::Reserved(bot, target)
+                || !PossibleAttackTargetsValue::IsHealerCaster(target)) continue;
+            if (interrupt(target)) return ControlResult::Interrupted;
+        }
+        tasks.swap(plan.controls);
+        return ControlResult::Assigned;
     }
 }

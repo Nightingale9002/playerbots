@@ -1,7 +1,5 @@
 #pragma once
 #include "playerbot/EncounterGroupRuntime.h"
-#include "playerbot/encounters/akilzon/akilzon.h"
-#include "playerbot/encounters/magtheridon/magtheridon.h"
 #include "playerbot/TankPullOrders.h"
 
 // ============================================================================
@@ -235,116 +233,7 @@ namespace tanksplit
     }
 
     // 主判据：这只目标归不归我拉。
-    inline Verdict Decide(Player* bot, Unit* mob)
-    {
-        Verdict v;
-        if (!bot || !mob)
-        {
-            v.take = false;
-            v.why  = "taken-by-peer";
-            return v;
-        }
-        // [2026-12-10 站长口径] **无敌/不可攻击的召唤物不需要拉**：王子斧头（17650）
-        //   和地狱火中继（17645）这类目标打不死，坦克应该正常打 boss，而不是被分去拉它们。
-        if (!bot->CanAttack(mob) || mob->GetEntry() == 17650)
-        {
-            v.take = false;
-            v.why  = "invincible-summon";
-            return v;
-        }
-        // Combat duties (including co-owners) supersede the one-tank opening
-        // order. Otherwise the puller's old claim suppresses assigned tanks.
-        if (ai::encountergroup::HasAssignedOwner(bot, mob))
-        {
-            v.owner = ai::encountergroup::Owner(bot, mob);
-            v.take = v.owner == bot;
-            v.why = "encounter-group-assigned";
-            return v;
-        }
-        // Magtheridon：指派坦克存活时由上方的 encounter-group 归属裁决（各坦只拉自己的
-        // 导魔者/Boss）；指派坦克死亡或失效后任意存活坦克可接手，已被另一坦拉住时仍按
-        // 负载上限判据避免来回换手（magtheridon::Tick → TakeoverAdd 负责分配剩余孤儿）。
-        if (ai::magtheridon::Handles(mob) && !ai::magtheridon::IgnoresFlee(mob))
-        {
-            if (Player* holder = HeldByPeer(bot, mob))
-            {
-                v.owner = holder;
-                int const holderLoad = HeldCount(bot, holder);
-                int const myLoad = HeldCount(bot, bot);
-                v.take = holderLoad >= kOverload && myLoad + 1 < holderLoad;
-                v.why = v.take ? "assigned" : "taken-by-peer";
-            }
-            else
-            {
-                v.take = true;
-                v.why = "assigned";
-            }
-            LogSplit(bot, mob, v.why, v.owner);
-            return v;
-        }
-        if (Player* assigned = PullOwner(bot, mob))
-        {
-            // Transfer threat while the outgoing tank opens the next pack.
-            v.take = assigned == bot;
-            v.owner = assigned;
-            v.why = v.take ? "manual-pull-assigned" : "manual-pull-peer";
-            return v;
-        }
-        if (Player* assigned = ai::akilzon::GauntletAssignedTank(bot, mob))
-        {
-            v.take = assigned == bot;
-            v.owner = assigned;
-            v.why = "gauntlet-stage-assigned";
-            LogSplit(bot, mob, v.why, v.owner);
-            return v;
-        }
-        if (Player* holder = HeldByPeer(bot, mob))
-        {
-            v.owner = holder;
-            // The gauntlet gathers in one Consecration. Do not split an
-            // already held pack merely to balance the number of enemies.
-            if (ai::akilzon::GauntletActive(bot))
-            {
-                v.take = false;
-                v.why = "gauntlet-held";
-                LogSplit(bot, mob, v.why, v.owner);
-                return v;
-            }
-            int const holderLoad = HeldCount(bot, holder);
-            int const myLoad = HeldCount(bot, bot);
-            // 队友坦超载（同时拉着 >=2 只）**且分完一只后我仍不比他多** ⇒ 分一只过来。
-            // 条件 `myLoad + 1 < holderLoad`（不是 `<`）是为了**不来回抢**：
-            //   · 0 只 vs 2 只 ⇒ 1 < 2，接（卡拉赞双目标就是这个形态）；
-            //   · 1 只 vs 2 只 ⇒ 2 < 2 不成立，不接（3 只怪分 2/1 本来就是对半，再抢就成
-            //     你抢我一只、我抢你一只的无限换手）；
-            //   · 1 只 vs 3 只 ⇒ 2 < 3，接 ⇒ 变 2/2 后自然停手。
-            if (holderLoad < kOverload || myLoad + 1 >= holderLoad)
-            {
-                v.take = false;
-                v.why  = "taken-by-peer";
-            }
-            LogSplit(bot, mob, v.why, v.owner);
-            return v;
-        }
-        if (!HasPeerTankNear(bot))
-            v.why = "single-tank";
-        else if (ai::akilzon::GauntletActive(bot))
-        {
-            Player* assigned = ai::akilzon::GauntletTank(bot);
-            if (!ai::akilzon::InsideConsecration(mob, ai::akilzon::GauntletConsecration(bot)))
-                for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-                {
-                    Player* tank = ref->getSource();
-                    if (UsableTank(tank) && tank->IsInMap(bot)
-                        && (!assigned || tank->GetDistance(mob) < assigned->GetDistance(mob))) assigned = tank;
-                }
-            v.take = assigned == bot;
-            v.owner = assigned;
-            v.why = "gauntlet-pickup";
-        }
-        LogSplit(bot, mob, v.why, v.owner);
-        return v;
-    }
+    Verdict Decide(Player* bot, Unit* mob);
 
     inline bool AllowsPullAttack(Player* bot, Unit* mob)
     {
@@ -361,33 +250,5 @@ namespace tanksplit
     // 让位：我手里已经有怪、而队里还有空着的队友坦 ⇒ 这个**新**目标先交给他。
     // 只在"我对它还没有任何威胁"的新目标上调用；我自己的当前目标永远不经过这里。
     // 队友坦 kGiveWayMs 内没动手 ⇒ 返回 false（我自己拉，不把怪晾着）。
-    inline bool GiveWayToIdlePeer(Player* bot, Unit* mob)
-    {
-        if (!bot || !mob)
-            return false;
-        if (ai::encountergroup::HasAssignedOwner(bot, mob)) return false;
-        if (ai::akilzon::GauntletActive(bot)) return false;
-        static thread_local std::map<uint32, uint32> sinceAt;   // bot guid → 第一次让位的时刻
-        uint32& since = sinceAt[bot->GetGUIDLow()];
-        Player* idle = nullptr;
-        bool active = false;
-        if (bot->IsInWorld() && HeldCount(bot, bot) > 0)
-        {
-            idle = IdlePeerTank(bot);
-            active = (idle != nullptr);
-        }
-        if (!active)
-        {
-            since = 0;
-            return false;
-        }
-        uint32 const raw = WorldTimer::getMSTime();
-        uint32 const now = raw ? raw : 1;
-        if (!since)
-            since = now;
-        if (WorldTimer::getMSTimeDiff(since, now) >= kGiveWayMs)
-            return false;          // 等够了：队友坦没接，我自己上
-        LogSplit(bot, mob, "taken-by-peer", idle);
-        return true;
-    }
+    bool GiveWayToIdlePeer(Player* bot, Unit* mob);
 }

@@ -9,6 +9,13 @@
 #include <tuple>
 
 namespace ai { namespace partycontrol {
+    struct ControlTask
+    {
+        ObjectGuid owner, target;
+        uint32 spell = 0;
+        char const* name = "";
+    };
+
     constexpr uint32 GreaterEarthElemental = 15352;
     constexpr uint32 AngeredEarth = 36213;
 

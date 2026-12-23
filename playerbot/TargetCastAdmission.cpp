@@ -20,6 +20,7 @@
 #include "playerbot/encounters/akilzon/akilzon.h"
 #include "playerbot/NalorakkTactics.h"
 #include "playerbot/encounters/kaelthas/kaelthas.h"
+#include "playerbot/encounters/vexallus/vexallus.h"
 #include "playerbot/BossHealingThreat.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/PartyControl.h"
