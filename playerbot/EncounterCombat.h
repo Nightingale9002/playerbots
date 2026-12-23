@@ -67,7 +67,7 @@ namespace ai::encountercombat
 
     bool HoldSpellForMana(Player* bot, Unit* target, SpellEntry const* spell);
     unsigned ManaReserve(Player* bot);
-    bool RecallPet(Player* bot);
+    bool RecallPet(Player* bot, Unit* target=nullptr);
     bool HoldThreatRelief(Player* bot);
     bool HasFireResistanceDuty(Player* bot);
 
@@ -135,6 +135,12 @@ namespace ai::encountercombat
         return along > 0.f && along <= length + reach && std::abs(cross) <= reach;
     }
 
+    // One current binding and one unused item cooldown for a resurrection.
+    constexpr bool ReserveSoulstone(unsigned earlierReady, bool covered)
+    {
+        return earlierReady < (covered ? 1u : 2u);
+    }
+    bool SoulstoneReserved(Player* bot);
     enum class SoulstoneRole { Preferred, Healer, Tank, Other, Skip };
 
     constexpr SoulstoneRole SoulstonePriority(bool preferred, bool self, bool covered,

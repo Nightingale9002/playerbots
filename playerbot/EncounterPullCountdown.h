@@ -17,6 +17,7 @@ namespace encounterpull
     // Returns false while the raid is still restoring health or mana.
     bool Begin(Player* scope, std::uint32_t durationMs = 10000);
     void Cancel(Player* scope);
+    Unit* ResolveTarget(Player* requester, Unit* selected);
     bool CanOpen(Player* scope, Unit* target);
     bool HoldsOpening(Player* scope, Unit* target);
     bool WaitingForResources(Player* scope);

@@ -18,6 +18,7 @@
 #include "playerbot/strategy/TankSplit.h"
 #include "playerbot/CombatMovementState.h"
 #include "playerbot/EncounterCombat.h"
+#include "playerbot/EncounterPullCountdown.h"
 
 using namespace ai;
 
@@ -332,6 +333,15 @@ bool PullRequestAction::Execute(Event& event)
         && (ranged || push || source == "do");
     bool const manualTank = manual && ai->IsTank(bot);
     Unit* target = GetTarget(event);
+    if (manualTank && ranged && target && !event.getPullAssignee())
+    {
+        target = encounterpull::ResolveTarget(requester,target);
+        if (!target)
+        {
+            ai->TellPlayerNoFacing(requester, "首领仍被放逐，附近没有可攻击的缚法者。");
+            return false;
+        }
+    }
     if (manualTank && target && !event.getPullAssignee())
     {
         // pull/push share the tank roster and still have one opener for the selected target.
@@ -1166,7 +1176,7 @@ bool PullEndAction::Execute(Event& event)
             {
                 creatureAI->SetReactState(strategy->GetPetReactState());
                 Unit* target = ai->GetUnit(AI_VALUE(ObjectGuid, "current target"));
-                if (creatureAI->GetReactState() != REACT_PASSIVE && target)
+                if (creatureAI->GetReactState() != REACT_PASSIVE && target && !ai::encountercombat::RecallPet(bot,target))
                     creatureAI->AttackStart(target);
             }
         }

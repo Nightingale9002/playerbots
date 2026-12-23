@@ -1,6 +1,7 @@
 
 #include "playerbot/playerbot.h"
 #include "PartyMemberToHeal.h"
+#include "playerbot/strategy/paladin/PaladinAuraPolicy.h"
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/DecisionWeights.h"
 #include "playerbot/PartyEscort.h"
@@ -309,6 +310,8 @@ ObjectGuid PartyMemberToProtect::Calculate()
         if (pVictim->IsPlayer())
         {
             Player* playerVictim = static_cast<Player*>(pVictim);
+            if (bot->getClass()==CLASS_PALADIN && !paladinaura::AllowsProtection(playerVictim))
+                continue;
             if (ai->IsTank(playerVictim) && pVictim->GetHealthPercent() > 25)
                 continue;
             if ((ai->IsMelee(playerVictim) || playerVictim->getClass() != CLASS_HUNTER)

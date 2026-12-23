@@ -215,27 +215,47 @@ namespace ai { namespace partysupply
         return 0;
     }
 
-    inline bool TrySoulstone(PlayerbotAI* ai)
+    inline bool SoulstoneBound(Player* member)
+    {
+        for (uint32 id : {20707u,20762u,20763u,20764u,20765u,27239u})
+            if (member->HasAura(id)) return true;
+        return false;
+    }
+
+    inline ItemPrototype const* ReadySoulstone(Player* bot, uint8* slot=nullptr)
+    {
+        uint32 const id=SoulstoneItemFor(bot->GetLevel());
+        auto const* proto=id ? sObjectMgr.GetItemPrototype(id) : nullptr;
+        if (!proto || bot->CanUseItem(proto)!=EQUIP_ERR_OK) return nullptr;
+        for (uint8 i=0; i<MAX_ITEM_PROTO_SPELLS; ++i)
+        {
+            auto const& use=proto->Spells[i];
+            if (!use.SpellId || use.SpellTrigger!=ITEM_SPELLTRIGGER_ON_USE
+                || !SoulstoneSpell(sSpellTemplate.LookupEntry<SpellEntry>(use.SpellId))
+                || !bot->IsSpellReady(use.SpellId,proto)) continue;
+            if (slot) *slot=i;
+            return proto;
+        }
+        return nullptr;
+    }
+
+    inline bool TrySoulstone(PlayerbotAI* ai, Player* dedicated=nullptr)
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
         if (!bot || bot->isRealPlayer() || bot->getClass() != CLASS_WARLOCK || bot->GetLevel() < 18
-            || !bot->GetGroup() || !Available(bot) || OpeningWindow(bot)) return false;
-
-        uint32 const itemId = SoulstoneItemFor(bot->GetLevel());
-        ItemPrototype const* proto = itemId ? sObjectMgr.GetItemPrototype(itemId) : nullptr;
-        if (!proto || bot->CanUseItem(proto) != EQUIP_ERR_OK) return false;
-        uint8 spellIndex = 0;
-        uint32 fullSpell = 0;
-        for (uint8 index = 0; index < MAX_ITEM_PROTO_SPELLS; ++index)
+            || !bot->GetGroup()) return false;
+        if (dedicated)
         {
-            auto const& use = proto->Spells[index];
-            if (!use.SpellId || use.SpellTrigger != ITEM_SPELLTRIGGER_ON_USE) continue;
-            if (!SoulstoneSpell(sSpellTemplate.LookupEntry<SpellEntry>(use.SpellId))) continue;
-            spellIndex = index;
-            fullSpell = use.SpellId;
-            break;
+            if (!bot->IsInWorld() || !bot->IsAlive() || bot->IsStunned() || bot->IsMounted()
+                || bot->IsBeingTeleported() || bot->IsTaxiFlying()) return false;
         }
-        if (!fullSpell || !bot->IsSpellReady(fullSpell, proto)) return false;
+        else if (!Available(bot) || OpeningWindow(bot)) return false;
+        uint8 spellIndex=0;
+        auto const* proto=ReadySoulstone(bot,&spellIndex);
+        if (!proto) return false;
+        uint32 const itemId=proto->ItemId;
+        uint32 const fullSpell=proto->Spells[spellIndex].SpellId;
+        bool const reserved=!dedicated && encountercombat::SoulstoneReserved(bot);
 
         // Active casts have no aura yet. Cancellation releases the target
         // on the next scan without a timer or persistent group state.
@@ -257,9 +277,11 @@ namespace ai { namespace partysupply
             Player* member = sObjectMgr.GetPlayer(slot.guid);
             if (!member || !member->IsAlive() || !member->IsInWorld()
                 || !bot->IsInMap(member) || !bot->IsWithinDistInMap(member, 30.0f)) continue;
+            if (dedicated && member!=dedicated) continue;
+            bool const preferred=dedicated || encountercombat::HasFireResistanceDuty(member);
+            if ((reserved && !preferred) || !bot->IsWithinLOSInMap(member)) continue;
             auto const rank = encountercombat::SoulstonePriority(
-                encountercombat::HasFireResistanceDuty(member), member == bot,
-                ai->HasAura("soulstone resurrection", member),
+                preferred, member == bot, SoulstoneBound(member),
                 std::find(pending.begin(), pending.end(), member) != pending.end(),
                 PlayerbotAI::IsHeal(member), PlayerbotAI::IsTank(member));
             if (rank == encountercombat::SoulstoneRole::Skip) continue;
@@ -287,7 +309,7 @@ namespace ai { namespace partysupply
         SpellCastTargets targets;
         targets.setUnitTarget(target);
         bot->CastItemUseSpell(stone, targets, 0, spellIndex);
-        bool const bound = ai->HasAura("soulstone resurrection", target);
+        bool const bound = SoulstoneBound(target);
         if (bound)
             sLog.outString("[PB-SUPPLY] bot=%s soulstone=%u target=%s bound=1",
                 bot->GetName(), fullSpell, target->GetName());

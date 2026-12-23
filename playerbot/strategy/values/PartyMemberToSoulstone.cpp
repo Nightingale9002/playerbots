@@ -1,6 +1,7 @@
 #include "playerbot/playerbot.h"
 #include "PartyMemberToSoulstone.h"
 #include "playerbot/ServerFacade.h"
+#include "playerbot/EncounterCombat.h"
 
 using namespace ai;
 
@@ -89,6 +90,7 @@ ObjectGuid PartyMemberToSoulstone::Calculate()
 
     if (group)
     {
+        if (encountercombat::SoulstoneReserved(bot)) return ObjectGuid();
         // FindPartyMember automatically prioritizes healers over tanks
         FindSoulstoneTarget finder(ai, this);
         Unit* target = FindPartyMember(finder);

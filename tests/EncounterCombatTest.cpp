@@ -60,6 +60,8 @@ static_assert(PeriodicTickDue(1400, 1400, 1400));
 static_assert(!PeriodicTickDue(1401, 2000, 1400));
 static_assert(!PeriodicTickDue(1400, 1399, 1400));
 
+static_assert(ReserveSoulstone(0,false) && ReserveSoulstone(1,false) && !ReserveSoulstone(2,false));
+static_assert(ReserveSoulstone(0,true) && !ReserveSoulstone(1,true));
 static_assert(SoulstonePriority(true, true, false, false, false, false) == SoulstoneRole::Preferred);
 static_assert(SoulstonePriority(true, false, false, true, false, false) == SoulstoneRole::Skip);
 static_assert(SoulstonePriority(true, false, true, false, false, false) == SoulstoneRole::Skip);

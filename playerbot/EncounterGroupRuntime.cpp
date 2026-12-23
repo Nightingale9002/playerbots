@@ -1152,7 +1152,7 @@ namespace ai::encountergroup
     }
     bool HasAssignedOwner(Player* bot,Unit* target)
     {
-        if(leotheras::DemonTank(bot,target))return true;
+        if(leotheras::Holder(bot,target) || leotheras::DemonTank(bot,target))return true;
         if(karathress::Owner(bot,target))return true;
         if(morogrim::Owner(bot,target))return true;
         if(GuardianOwner(bot,target))return true;
@@ -1189,11 +1189,12 @@ namespace ai::encountergroup
     }
     bool ReleasedTank(Player* bot,Unit* assistTarget)
     {
-        return karathress::CanAssist(bot,assistTarget);
+        return karathress::CanAssist(bot,assistTarget) || leotheras::AssistBoss(bot,assistTarget);
     }
 
     bool IsOwner(Player* bot,Unit* target)
     {
+        if(Player* assigned=leotheras::Holder(bot,target))return assigned==bot;
         if(Player* assigned=leotheras::DemonTank(bot,target))return assigned==bot;
         if(Player* assigned=karathress::Owner(bot,target))return assigned==bot;
         if(Player* assigned=morogrim::Owner(bot,target))return assigned==bot;
@@ -1380,13 +1381,18 @@ namespace encounterpull
         }
     }
 
+    Unit* ResolveTarget(Player* requester, Unit* selected)
+    {
+        return ai::leotheras::PullTarget(requester,selected);
+    }
+
     bool CanOpen(Player* scope, Unit* target)
     {
         if (!scope || !target || !scope->GetGroup() || !scope->GetGroup()->IsRaidGroup()
             || !scope->IsInMap(target) || !scope->GetMap()->IsRaid()
             || scope->GetMap()->GetMaxPlayers() != 25 || ai::maulgarmovement::PreparationTarget(target))
             return true;
-        if (!partypos::IsBossLike(target) && !ai::magtheridon::IsChanneler(target))
+        if (!partypos::IsBossLike(target) && !ai::magtheridon::IsChanneler(target) && !ai::leotheras::IsBinder(target))
             return true;
         if (partypos::EngagedByParty(scope, target))
         {

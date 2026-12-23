@@ -183,7 +183,7 @@ bool ReachPartyMemberToResurrectAction::Execute(Event& event)
 
     float x, y, z;
     if (!partypos::FindNearestCombatPosition(bot, target, 0.0f, std::max(0.0f, maximum - 0.5f),
-        x, y, z, false, true))
+        x, y, z, false, true, false, false, false, {}, &resurrectionSweep))
         return false;
 
     return !partypos::ReachedPoint2d(bot, x, y, 0.25f)

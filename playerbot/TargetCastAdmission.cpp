@@ -107,7 +107,9 @@ namespace ai { namespace targetadmission {
     bool AllowsPetAutonomousAttack(Unit* caster, Unit* target)
     {
         Player* bot = Controller(caster);
-        if (!bot || bot->getClass() != CLASS_HUNTER || caster != bot->GetPet()) return true;
+        if (!bot || caster != bot->GetPet()) return true;
+        if (encountercombat::RecallPet(bot,target)) return false;
+        if (bot->getClass() != CLASS_HUNTER) return true;
         // Automatic assist/retaliation/LOS may follow the owner's admitted fight,
         // never choose another pack. Explicit pet commands still use AllowsAttack.
         PlayerbotAI* ai = bot->GetPlayerbotAI();

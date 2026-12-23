@@ -248,6 +248,7 @@ namespace ai
 
     class ReachPartyMemberToResurrectAction : public ReachTargetAction
     {
+        partypos::CombatPositionSweep resurrectionSweep;
     public:
         ReachPartyMemberToResurrectAction(PlayerbotAI* ai) : ReachTargetAction(ai, "reach party member to resurrect") {}
         bool Execute(Event& event) override;

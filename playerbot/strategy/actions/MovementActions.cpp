@@ -2039,8 +2039,9 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
     }
 #endif
 
-    // Find jump shortcut
-    if (ai->HasStrategy("follow jump", BotState::BOT_STATE_NON_COMBAT) && ai->AllowActivity())
+    // Skip random shortcut sampling per raid follower. Explicit jumps and drops above still work.
+    if (!bot->GetMap()->IsRaid() && ai->HasStrategy("follow jump", BotState::BOT_STATE_NON_COMBAT)
+        && ai->AllowActivity())
     {
         WorldPosition botPos(bot);
         if (!botPos.isInWater())

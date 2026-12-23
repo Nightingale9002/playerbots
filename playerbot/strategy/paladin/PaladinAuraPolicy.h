@@ -3,6 +3,7 @@
 
 namespace ai::paladinaura
 {
+    bool AllowsProtection(Player* target);
     bool AllowsCollectorRecoverySpell(Player* bot, Unit const* boss, SpellEntry const* spell);
 
     inline bool HasBlessingOfProtection(Unit const* unit)

@@ -1,4 +1,5 @@
 #pragma once
+#include <vector>
 
 class Creature;
 class Player;
@@ -16,8 +17,13 @@ namespace ai::leotheras
     unsigned InnerManaReserve(Player* bot);
     bool ReserveMana(Player* bot, Unit* target, SpellEntry const* spell);
     bool InEncounterArea(Player* member);
+    bool SoulstoneReserved(Player* bot);
     bool FireGearFor(Player* member);
     bool IsBoss(Unit const* boss);
+    bool IsBinder(Unit const* target);
+    Unit* PullTarget(Player* requester, Unit* selected);
+    bool AssistBoss(Player* bot, Unit* target);
+    bool TankTargets(Player* bot, std::vector<Unit*>& targets);
     bool Humanoid(Unit const* boss);
     bool TryRedirect(PlayerbotAI* ai, bool& handled);
     bool HoldConsecration(Player* bot);
@@ -28,7 +34,7 @@ namespace ai::leotheras
     bool Whirling(Unit* enemy);
     bool HoldThreatRelief(Player* bot);
     bool PreloadDot(Player* bot, Unit* boss, unsigned firstRank);
-    bool RecallPet(Player* bot);
+    bool RecallPet(Player* bot, Unit* target=nullptr);
     bool BleedingPlayer(Unit* patient);
     bool BleedDue(Unit* patient, unsigned withinMs);
     bool Whispered(Player* bot);

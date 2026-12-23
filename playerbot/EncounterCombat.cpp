@@ -1,6 +1,8 @@
 #include "playerbot/encounters/vashj/vashj.h"
 #include "playerbot/encounters/karathress/karathress.h"
 #include "playerbot/EncounterCombat.h"
+#include "playerbot/AiFactory.h"
+#include "playerbot/strategy/paladin/PaladinAuraPolicy.h"
 #include "playerbot/HealingStrategy.h"
 #include "playerbot/HunterMisdirection.h"
 #include "playerbot/encounters/gruul/gruul.h"
@@ -38,6 +40,30 @@
 #include "Spells/SpellAuras.h"
 #include "Groups/Group.h"
 #include <algorithm>
+
+bool ai::paladinaura::AllowsProtection(Player* target)
+{
+    // Only the marked player can kill their demon. Protection disarms
+    // weapon attacks, including ranged attacks, for the duration.
+    if (!encountercombat::Isolated(target)) return true;
+    switch (target->getClass())
+    {
+        case CLASS_WARRIOR:
+        case CLASS_ROGUE:
+        case CLASS_HUNTER:
+            return false;
+        case CLASS_PALADIN:
+            return AiFactory::GetPlayerSpecTab(target)==0; // Holy
+        case CLASS_DRUID:
+            if (target->GetShapeshiftForm()==FORM_CAT || target->GetShapeshiftForm()==FORM_BEAR
+                || target->GetShapeshiftForm()==FORM_DIREBEAR) return false;
+            return AiFactory::GetPlayerSpecTab(target)!=1; // Feral
+        case CLASS_SHAMAN:
+            return AiFactory::GetPlayerSpecTab(target)!=1; // Enhancement
+        default:
+            return true;
+    }
+}
 
 namespace ai::encountercombat
 {
@@ -164,14 +190,19 @@ namespace ai::encountercombat
         return leotheras::InnerManaReserve(bot);
     }
 
-    bool RecallPet(Player* bot)
+    bool RecallPet(Player* bot, Unit* target)
     {
-        return leotheras::RecallPet(bot);
+        return leotheras::RecallPet(bot,target);
     }
 
     bool HoldThreatRelief(Player* bot)
     {
         return leotheras::HoldThreatRelief(bot);
+    }
+
+    bool SoulstoneReserved(Player* bot)
+    {
+        return leotheras::SoulstoneReserved(bot);
     }
 
     bool HasFireResistanceDuty(Player* bot)
@@ -332,8 +363,10 @@ namespace ai::encountercombat
 
     TankAssignment TankTargets(Player* bot, Unit* current, std::vector<Unit*>& targets)
     {
-        if (vashj::TankTargets(bot, targets) || karathress::TankTargets(bot, targets))
-            return {true, targets.empty() || targets.front() == current ? nullptr : targets.front()};
+        if (vashj::TankTargets(bot, targets) || karathress::TankTargets(bot, targets)
+            || leotheras::TankTargets(bot, targets))
+            return {true, targets.empty() || (targets.front() == current && (!leotheras::IsBoss(current)
+                || (bot->GetVictim() == current && bot->hasUnitState(UNIT_STAT_MELEE_ATTACKING)))) ? nullptr : targets.front()};
         if (morogrim::TankTargets(bot, targets))
         {
             if (targets.empty()) return {true, nullptr};
@@ -648,6 +681,8 @@ namespace ai::targetadmission
 
     bool EncounterSpell::AllowsStart() const
     {
+        if (caster==bot && target->IsPlayer() && (spell->Id==1022 || spell->Id==5599 || spell->Id==10278)
+            && !paladinaura::AllowsProtection(static_cast<Player*>(target))) return false;
         bool const preload=caster==bot && bot->getClass()==CLASS_WARLOCK && leotheras::IsBoss(target)
             && leotheras::PreloadDot(bot,target,sSpellMgr.GetFirstSpellInChain(spell->Id));
         if (!preload && !leotheras::AllowsTarget(bot, caster, target)) return false;
@@ -718,7 +753,7 @@ namespace ai::targetadmission
         // Assignment governs intentional attacks and taunts. Native tank splash
         // may clip another assigned guard, and redirected shots feed the pickup tank.
         if (direct && (damage || taunt) && vashj::HoldBoss(bot,target)) return false;
-        if (taunt && karathress::CanAssist(bot,target)) return false;
+        if (taunt && (karathress::CanAssist(bot,target) || leotheras::AssistBoss(bot,target))) return false;
         if ((taunt || (damage && (direct || !PlayerbotAI::IsTank(bot))))
             && !karathress::AllowsDamage(bot,target)
             && !(caster == bot && misdirection::RedirectedShot(bot,target,spell))) return false;

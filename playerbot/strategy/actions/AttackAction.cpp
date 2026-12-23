@@ -1256,6 +1256,7 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
 
 bool AttackAction::PetAttack(Player* requester, Unit* target)
 {
+    if (encountercombat::RecallPet(bot,target)) return false;
     if (!PossibleAttackTargetsValue::AllowsTarget(target, bot)) return false;
     // If we're done waiting to attack and there's mobs to cc, we can't use defensive/aggressive
     // because non passive pets will ignore our cc

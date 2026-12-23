@@ -13,7 +13,9 @@
 #include "playerbot/BotHazardEscape.h"
 #include "playerbot/strategy/AiObjectContext.h"
 #include "playerbot/strategy/DpsFsm.h"
+#include "playerbot/strategy/TankSplit.h"
 #include "AI/ScriptDevAI/include/sc_instance.h"
+#include "AI/ScriptDevAI/scripts/outland/coilfang_reservoir/serpent_shrine/serpent_shrine.h"
 #include "AI/ScriptDevAI/include/sc_grid_searchers.h"
 #include "Spells/SpellAuras.h"
 #include "Spells/SpellMgr.h"
@@ -25,6 +27,7 @@ namespace ai::leotheras
     namespace
     {
         constexpr unsigned MapId=548, Leo=21215, Shadow=21875, Inner=21857;
+        constexpr unsigned Binder=21806, Banished=37546;
         constexpr unsigned Spin=37640, Whisper=37676, Demon=37673;
         constexpr int StopBeforeResetMs=2500;
 
@@ -472,13 +475,13 @@ namespace ai::leotheras
 
         // On a one-second pursuit a runner 25 yd away can be hit only
         // along the current chase. Give that lane a planning frame of lead.
-        bool InSweep(Player* bot, Creature* boss, bool laneOnly=false)
+        bool InSweep(Player* bot, Creature* boss)
         {
             float const x=bot->GetPositionX()-boss->GetPositionX();
             float const y=bot->GetPositionY()-boss->GetPositionY();
             float const reach=Sweep+bot->GetCombatReach();
             constexpr float oneSecond=15.f+Sweep;
-            auto const range = encountercombat::PursuitRange(x*x+y*y, reach, oneSecond, 22.5f, laneOnly);
+            auto const range = encountercombat::PursuitRange(x*x+y*y, reach, oneSecond, 22.5f, false);
             if (range != encountercombat::Pursuit::CheckLane)
                 return range == encountercombat::Pursuit::Escape;
             Unit* victim=boss->GetVictim();
@@ -497,7 +500,7 @@ namespace ai::leotheras
             Creature* boss=instance ? instance->GetSingleCreatureFromStorage(Leo,true) : nullptr;
             if (!boss || !boss->HasAura(37546) || !bot->IsWithinDistInMap(boss,95.f)) return false;
             CreatureList nearby;
-            GetCreatureListWithEntryInGrid(nearby,boss,21806,90.f);
+            GetCreatureListWithEntryInGrid(nearby,boss,Binder,90.f);
             Creature* nearest=nullptr;
             float closest=0.f;
             std::vector<hazard::Hazard> zones;
@@ -575,14 +578,15 @@ namespace ai::leotheras
             return nullptr;
         }
 
-        Player* Warlock(Player* bot)
+        Player* Warlock(Player* bot, bool includeUnavailable=false)
         {
             Player* best=nullptr;
             for (GroupReference* it=bot->GetGroup()->GetFirstMember();it;it=it->next())
             {
                 Player* p=it->getSource();
-                if (!p || p->getClass()!=CLASS_WARLOCK || !p->IsAlive() || !p->IsInMap(bot)
-                    || !p->GetPlayerbotAI() || p->isRealPlayer() || p->HasCharmer() || Whispered(p)) continue;
+                if (!p || p->getClass()!=CLASS_WARLOCK || !p->IsInMap(bot)
+                    || !p->GetPlayerbotAI() || p->isRealPlayer()
+                    || (!includeUnavailable && (!p->IsAlive() || p->HasCharmer() || Whispered(p)))) continue;
                 if (!best || p->GetResistance(SPELL_SCHOOL_FIRE)>best->GetResistance(SPELL_SCHOOL_FIRE)
                     || (p->GetResistance(SPELL_SCHOOL_FIRE)==best->GetResistance(SPELL_SCHOOL_FIRE)
                         && p->GetGUIDLow()<best->GetGUIDLow())) best=p;
@@ -844,6 +848,38 @@ namespace ai::leotheras
         return boss && boss->IsAlive() && boss->IsWithinDistInMap(member,85.f);
     }
 
+    bool SoulstoneReserved(Player* bot)
+    {
+        if (!bot || bot->getClass()!=CLASS_WARLOCK || !bot->IsInWorld() || bot->GetMapId()!=MapId
+            || !bot->GetGroup() || !bot->GetGroup()->IsRaidGroup()) return false;
+        auto* instance=dynamic_cast<ScriptedInstance*>(bot->GetInstanceData());
+        if (!instance || instance->GetData(TYPE_LEOTHERAS_EVENT)>=DONE) return false;
+
+        // Reserve before reaching the room. An earlier boss can otherwise
+        // consume the entire raid's 30-minute item cooldowns.
+        Player* tank=Warlock(bot,true);
+        bool const covered=tank && partysupply::SoulstoneBound(tank);
+        unsigned earlier=0;
+        for (auto* ref=bot->GetGroup()->GetFirstMember(); ref; ref=ref->next())
+        {
+            Player* p=ref->getSource();
+            if (!p || p->getClass()!=CLASS_WARLOCK || p->isRealPlayer() || !p->GetPlayerbotAI()
+                || !p->IsAlive() || !p->IsInMap(bot) || p->GetGUIDLow()>=bot->GetGUIDLow()) continue;
+            if (partysupply::ReadySoulstone(p)) ++earlier;
+        }
+        return encountercombat::ReserveSoulstone(earlier,covered);
+    }
+
+    static bool BindTank(Player* bot)
+    {
+        if (bot->getClass()!=CLASS_WARLOCK || bot->isRealPlayer() || !bot->GetPlayerbotAI()
+            || bot->HasGCD(nullptr) || bot->IsNonMeleeSpellCasted(false,false,true)) return false;
+        Player* tank=Warlock(bot,true);
+        if (!tank || !tank->IsAlive() || tank->HasCharmer() || Whispered(tank)
+            || partysupply::SoulstoneBound(tank)) return false;
+        return partysupply::TrySoulstone(bot->GetPlayerbotAI(),tank);
+    }
+
     bool FireGearFor(Player* member)
     {
         return member && member->getClass()==CLASS_WARLOCK && InEncounterArea(member) && Warlock(member)==member;
@@ -854,6 +890,30 @@ namespace ai::leotheras
         return boss && boss->GetTypeId()==TYPEID_UNIT && boss->GetEntry()==Leo && boss->GetMapId()==MapId;
     }
 
+    bool IsBinder(Unit const* target)
+    {
+        return target && target->GetMapId()==MapId && target->IsCreature() && target->GetEntry()==Binder;
+    }
+
+    Unit* PullTarget(Player* requester, Unit* selected)
+    {
+        if (!requester || !IsBoss(selected) || !selected->HasAura(Banished)
+            || !selected->IsAlive() || !requester->IsInMap(selected)) return selected;
+        // Resolve before assigning the order so every tank sees the same GUID.
+        // All three binders spawn within 11 yd of the banished boss.
+        CreatureList guards;
+        GetCreatureListWithEntryInGrid(guards,selected,Binder,16.f);
+        Creature* best=nullptr;
+        for (Creature* guard : guards)
+        {
+            if (!guard->IsAlive() || guard->GetCombatManager().IsInEvadeMode()
+                || !requester->CanAttack(guard) || !guard->IsVisibleForOrDetect(requester,requester->GetCamera().GetBody(),true))
+                continue;
+            if (!best || requester->GetDistance(guard)<requester->GetDistance(best)) best=guard;
+        }
+        return best;
+    }
+
     bool Humanoid(Unit const* boss)
     {
         return IsBoss(boss) && !boss->HasAura(37546) && !boss->HasAura(Demon);
@@ -861,11 +921,59 @@ namespace ai::leotheras
 
     Player* Holder(Player* member, Unit* boss)
     {
-        if (!Humanoid(boss) || Whirling(boss) || !member->GetGroup()) return nullptr;
+        if (!member || !Humanoid(boss) || Whirling(boss) || !member->GetGroup()) return nullptr;
         Unit* victim=boss->GetVictim();
         if (!victim || victim->GetTypeId()!=TYPEID_PLAYER) return nullptr;
         Player* tank=static_cast<Player*>(victim);
         return tank->GetGroup()==member->GetGroup() && PlayerbotAI::IsTank(tank) ? tank : nullptr;
+    }
+
+    bool AssistBoss(Player* bot, Unit* target)
+    {
+        if (!IsBoss(target) || !target->IsInCombat() || !target->IsAlive() || Whirling(target)
+            || !bot || !PlayerbotAI::IsTank(bot) || Whispered(bot) || !bot->IsInMap(target)) return false;
+        Player* owner=target->HasAura(Demon) ? DemonTank(bot,target) : Holder(bot,target);
+        if (!owner || owner==bot || target->GetVictim()!=owner) return false;
+        float const threat=target->getThreatManager().getThreat(owner);
+        return threat>0.f && target->getThreatManager().getThreat(bot)<AttackAction::ThreatCeiling(bot,threat);
+    }
+
+    bool TankTargets(Player* bot, std::vector<Unit*>& targets)
+    {
+        Creature* boss=Active(bot);
+        if (!boss || boss->HasAura(Banished) || Whirling(boss) || Whispered(bot)) return false;
+        Player* owner=boss->HasAura(Demon) ? DemonTank(bot,boss) : Holder(bot,boss);
+        if (!owner) return false; // Keep all three interceptors available during a reset.
+        if (owner==bot || AssistBoss(bot,boss)) targets.push_back(boss);
+        return true;
+    }
+
+    static bool BringIn(PlayerbotAI* ai, Creature* boss)
+    {
+        Player* bot=ai->GetBot();
+        auto& motion=*bot->GetMotionMaster();
+        bool const moving=motion.OwnsBotMovement(MovementOwner::BossMechanic)
+            && motion.GetCurrentMovementGeneratorType()!=CHASE_MOTION_TYPE && !bot->movespline->Finalized();
+        float const radius=moving ? 18.f : 25.f;
+        uint32 left=0;
+        if (boss->GetHealthPercent()<=15.f || Holder(bot,boss)!=bot || bot->GetVictim()!=boss
+            || partypos::ReachedPoint2d(boss,RoomCenter.x,RoomCenter.y,radius)
+            || partypos::ReachedPoint2d(bot,RoomCenter.x,RoomCenter.y,12.f)
+            || !ai->CanMove() || ai->IsJumping() || PrepareSpin(boss)
+            || (Remaining(boss,Forecast::Form,left) && left<=SpreadLead)
+            || !tanksplit::HasSecuredMob(*boss,*bot,tanksplit::ThreatLead(*boss,*bot)))
+        {
+            if (moving) botmove::StopOwned(bot,MovementOwner::BossMechanic);
+            return false;
+        }
+        if (!moving)
+        {
+            if (!movementplanning::Frame::Allowed() || !bot->CanReachWithMeleeAttack(boss)) return false;
+            MotionMaster::MovementScope scope(motion,MovementOwner::BossMechanic);
+            if (!encounterposition::MoveToPoint(bot,RoomCenter,{},boss,12.f,true)) return false;
+        }
+        dpsfsm::TickTankMovingInstants(ai,true);
+        return true;
     }
 
     // Observe the actual aura edge. A transformation may end a spin early.
@@ -1110,9 +1218,10 @@ namespace ai::leotheras
         return Humanoid(target);
     }
 
-    bool RecallPet(Player* bot)
+    bool RecallPet(Player* bot, Unit* target)
     {
         if (!bot || !bot->GetPet() || bot->GetMapId()!=MapId || Whispered(bot)) return false;
+        if (IsBinder(target) || IsBinder(bot->GetVictim()) || IsBinder(bot->GetPet()->GetVictim())) return true;
         Creature* boss=Active(bot);
         if (!boss) return false;
         if (!Humanoid(boss)) return DemonEnding(boss,5000);
@@ -1215,6 +1324,7 @@ namespace ai::leotheras
     bool AllowsTarget(Player* bot, Unit* caster, Unit* target)
     {
         if (!bot || !target || bot->GetMapId()!=MapId || bot->isRealPlayer()) return true;
+        if (caster!=bot && IsBinder(target)) return false;
         if (target->GetEntry()==Inner) return caster==bot && PersonalTarget(bot,target);
         if (target->GetEntry()!=Leo && target->GetEntry()!=Shadow) return true;
         if (Whispered(bot)) return false;
@@ -1248,7 +1358,7 @@ namespace ai::leotheras
     {
         if (requester->GetMapId()!=MapId || !requester->GetGroup()) return;
         auto* selected=requester->GetMap()->GetCreature(requester->GetSelectionGuid());
-        bool const requested=selected && (selected->GetEntry()==21806 || IsBoss(selected));
+        bool const requested=selected && (IsBinder(selected) || IsBoss(selected));
         auto state=OpeningFor(requester,requested);
         if (!state) return;
         *state=Opening{};
@@ -1295,6 +1405,8 @@ namespace ai::leotheras
         if (member->GetMapId()!=MapId || !member->GetGroup()) return true;
         auto state=OpeningFor(member,false);
         if (!state || !state->preparing) return true;
+        // Ready holding suppresses normal non-combat preparation.
+        if (move && !member->IsInCombat() && BindTank(member)) return false;
         auto it=state->destinations.find(member->GetGUIDLow());
         if (it==state->destinations.end()) return true;
         auto goal=it->second.point;
@@ -1375,22 +1487,26 @@ namespace ai::leotheras
                     && motion.GetCurrent() && motion.GetCurrent()->GetCurrentTarget()==boss
                     && !static_cast<ChaseMovementGenerator const*>(motion.GetCurrent())->IsCombat())
                     botmove::StopOwned(bot,MovementOwner::BossMechanic);
-                if (RefreshTankBleed(ai,boss)) return true;
+                if (BringIn(ai,boss) || RefreshTankBleed(ai,boss)) return true;
             }
         }
         bool const healer=PlayerbotAI::IsHeal(bot);
         bool const melee=!healer && !PlayerbotAI::IsTank(bot) && !ai->IsRanged(bot);
         bool const burn=boss->GetHealthPercent()<15.f;
-        bool const hold=melee && !spinning && !burn && PrepareSpin(boss);
+        // During the final burn keep the damage window, then step just
+        // beyond the sweep before its earliest possible start.
+        uint32 untilSpin=0;
+        bool const hold=melee && !spinning && Remaining(boss,Forecast::Whirl,untilSpin)
+            && untilSpin<=(burn ? 3000u : SpreadLead);
         // Spread only while the boss is untargetable. The human tank and
         // the shadow receiver must be ready to attack on the first frame.
         bool const splitSpread=burn && !melee && Splitting(boss) && !FireGearFor(bot);
         if ((!burn || splitSpread) && !PlayerbotAI::IsTank(bot) && (!melee || hold || spinning)
             && TakeSector(ai,boss)) return true;
-        // A healer can be in the next sweep even if a different player is
-        // being chased. Outside that lane, keep healing even within 25 yd.
-        bool const dodge=spinning && InSweep(bot,boss,healer && boss->GetVictim()!=bot);
-        bool const outer=!burn && !spinning && tank!=bot && Humanoid(boss) && !PlayerbotAI::IsTank(bot)
+        // Healers also need one second of clearance when the next turn
+        // changes direction. Beyond that, only the pursuit lane retreats.
+        bool const dodge=spinning && InSweep(bot,boss);
+        bool const outer=!spinning && tank!=bot && Humanoid(boss) && !PlayerbotAI::IsTank(bot)
             && (!melee || hold);
         // Keep a loose perimeter. A player with aggro must let the tank
         // catch up instead of dragging the boss through the back line.
@@ -1405,7 +1521,7 @@ namespace ai::leotheras
             }
             else if (spinning) Avoid(hazards,bot,boss,Sweep);
             if (tank && tank!=bot) Avoid(hazards,bot,tank,ChaosRadius);
-            if (outer) Avoid(hazards,bot,boss,HumanAvoidance);
+            if (outer) Avoid(hazards,bot,boss,burn && melee ? Sweep+5.f : HumanAvoidance);
             // The spinner crosses 7.5 yd between ordinary planning frames.
             // Give a stationary raider one shared, bounded escape probe now.
             // Keep moving splines on the existing validation/replan cadence.
@@ -1418,7 +1534,7 @@ namespace ai::leotheras
                 }
                 // A radial exit beside the shadow tank can put melee back
                 // on the same blocked approach on every chase attempt.
-                if (burn && melee && !spinning && tank && bot->CanAttack(boss))
+                if (burn && melee && !hold && !spinning && tank && bot->CanAttack(boss))
                 {
                     G3D::Vector3 const target(boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ());
                     botmove::HazardEscapeSearch search;
@@ -1448,6 +1564,8 @@ namespace ai::leotheras
                 return true;
             }
         }
+        // Rebind only a living recipient, never chase or interrupt a dodge.
+        if (!spinning && !bot->IsMoving() && bot->getAttackers().empty() && BindTank(bot)) return true;
         if (demon==boss && tank==bot) FormClock(bot,boss);
         bool const preload=!demon && !dodge && Preloading(bot,boss);
         if (preload && Preload(ai,boss)) return true;

@@ -3,6 +3,7 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/PlayerbotAI.h"
 #include "playerbot/DebuffRecoveryPolicy.h"
+#include "playerbot/strategy/paladin/PaladinAuraPolicy.h"
 #include "Database/DatabaseEnv.h"
 #include "Groups/Group.h"
 #include "Maps/Map.h"
@@ -317,7 +318,7 @@ namespace ai::debuff_recovery
                 SpellAuraHolder* holder = Affected(target, rule);
                 Candidate c = Make(bot, boss, target, rule, action);
                 if (!holder || !Available(bot, c, now) || !CanClear(action, c.spell, holder)) continue;
-                if (action == Action::BlessingOfProtection && (PlayerbotAI::IsTank(target)
+                if (action == Action::BlessingOfProtection && (!paladinaura::AllowsProtection(target) || PlayerbotAI::IsTank(target)
                     || boss->GetVictim() == target || SelfRecovery(target, boss, rule, now))) continue;
                 if (Castable(ai, bot, target, c.spell, c.waitGcd)) return c;
             }

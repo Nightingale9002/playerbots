@@ -118,7 +118,8 @@ bool FollowAction::isUseful()
     }
 
     // maybe jump is faster?
-    if (ai->HasStrategy("follow jump", BotState::BOT_STATE_NON_COMBAT) && ai->AllowActivity())
+    if (!bot->GetMap()->IsRaid() && ai->HasStrategy("follow jump", BotState::BOT_STATE_NON_COMBAT)
+        && ai->AllowActivity())
     {
         return true;
     }

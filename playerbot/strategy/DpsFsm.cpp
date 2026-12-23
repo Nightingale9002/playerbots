@@ -25270,7 +25270,7 @@ namespace ai
             if (!member || !member->IsInMap(bot) || member->getAttackers().empty()
                 || paladinaura::HasBlessingOfProtection(member)) continue;
             bool const saveReady = canSave && !member->HasAura(33206)
-                && (!paladin || !paladinaura::HasForbearance(member));
+                && (!paladin || (!paladinaura::HasForbearance(member) && paladinaura::AllowsProtection(member)));
             // A stun only covers one attacker. Protect the victim first
             // when multiple enemies have reached melee range.
             unsigned melee = 0;
