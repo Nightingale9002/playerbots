@@ -1,3 +1,4 @@
+#include "playerbot/encounters/karathress/karathress.h"
 #include "playerbot/encounters/nightbane/nightbane.h"
 #include "playerbot/encounters/leotheras/leotheras.h"
 #include "playerbot/PlayerbotAIConfig.h"
@@ -51,6 +52,7 @@ namespace ai::encountergroup
             ReadyDuties duties;
             lurker::Layout posts;
             std::shared_ptr<morogrim::State> tide;
+            std::shared_ptr<karathress::State> council;
             ObjectGuid westGuardian;
             uint32 fishingRequested=0, fishingStarts=0, fishingDriver=0;
             std::vector<ReadyMember> roster;
@@ -192,9 +194,16 @@ namespace ai::encountergroup
             }
             for(auto const& m:state.roster)
                 if(m.member.tank && tanks.insert(m.member.guid).second)
-                    RaidSay(scope,MemberName(scope,m.member.guid)+"：副坦，按Boss机制接怪并协助主坦。");
+                    RaidSay(scope,MemberName(scope,m.member.guid)+"：副坦，"
+                        +(state.council?karathress::GuardDuty(*state.council,m.member.guid):"按Boss机制接怪并协助主坦。"));
             for(unsigned healer:plan.healers)
             {
+                if (state.council)
+                {
+                    unsigned patient=karathress::OpeningPatient(*state.council,healer);
+                    RaidSay(scope,MemberName(scope,healer)+"：治疗，"+(patient?"起手主刷"+MemberName(scope,patient)+"。":"团刷，优先补灾难之箭。"));
+                    continue;
+                }
                 std::set<unsigned> patients;
                 if(state.single)patients=tanks;
                 for(uint32 entry:plan.specs[plan.membership.at(healer)].targets)
@@ -212,6 +221,11 @@ namespace ai::encountergroup
             for(auto const& md:state.duties.misdirection)
                 RaidSay(scope,MemberName(scope,md.first)+"：误导给"+MemberName(scope,md.second)
                     +"，等法师施法成功后开指定目标并耗尽误导。");
+            if (state.council)
+            {
+                RaidSay(scope,"输出：飞火图腾优先，萨满→猎人→卡莉蒂丝→深水领主。打断治疗波，避开旋风。");
+                return;
+            }
             for(unsigned g=0;g<plan.specs.size();++g)
             {
                 std::string const prefix="输出：";
@@ -535,7 +549,8 @@ namespace ai::encountergroup
         }
         Creature* const requestedBoss=requester->GetMap()->GetCreature(requester->GetSelectionGuid());
         bool const tide=requester->GetMapId()==morogrim::Map && requestedBoss && requestedBoss->GetEntry()==morogrim::Boss;
-        if(!tide && !UsesPrepullReadyPlan(requester)){refreshGear();return;}
+        bool const council=requester->GetMapId()==karathress::Map && requestedBoss && requestedBoss->GetEntry()==karathress::Boss;
+        if(!tide && !council && !UsesPrepullReadyPlan(requester)){refreshGear();return;}
         bool const ten=requester->GetMapId()!=565;
         (void)spread::Profiles();
         ReadyState next;
@@ -596,7 +611,7 @@ namespace ai::encountergroup
                     spread::EncounterGroupSpec spec;
                     spec.map=requester->GetMapId();spec.encounterEntry=selected->GetEntry();
                     spec.name="raid";spec.targets={selected->GetEntry()};
-                    if (tide)
+                    if (tide || council)
                     {
                         auto roster=next.roster;
                         if (std::none_of(roster.begin(),roster.end(),[](auto const& r){return r.member.tank && r.mainTank;}))
@@ -604,7 +619,15 @@ namespace ai::encountergroup
                                 if (r.member.tank && r.member.classId==CLASS_DRUID) {r.mainTank=true;break;}
                         next.duties=BuildRaidReadyDuties(spec,roster);
                         if (next.duties.plan.valid)
-                            next.tide=morogrim::Bind(selected,next.duties.plan.owners.at(morogrim::Boss),roster);
+                        {
+                            unsigned main=next.duties.plan.owners.at(selected->GetEntry());
+                            if (tide) next.tide=morogrim::Bind(selected,main,roster);
+                            else if (!(next.council=karathress::Bind(selected,main,roster)))
+                            {
+                                next.duties.plan.valid=false;
+                                next.duties.error="深水领主需要三名坦克和三名存活的护卫。";
+                            }
+                        }
                     }
                     else next.duties=BuildTenReadyDuties(spec,next.roster);
                 }
@@ -764,6 +787,15 @@ namespace ai::encountergroup
         auto it=readyStates.find(Scope(bot));
         if (it==readyStates.end() || it->second.stale || !it->second.duties.plan.valid) return {};
         return it->second.tide;
+    }
+
+    std::shared_ptr<karathress::State> CouncilState(Player* bot)
+    {
+        if (!Eligible(bot) || bot->GetMapId()!=karathress::Map) return {};
+        std::lock_guard<std::mutex> lock(mutex);
+        auto it=readyStates.find(Scope(bot));
+        if (it==readyStates.end() || it->second.stale || !it->second.duties.plan.valid) return {};
+        return it->second.council;
     }
 
     bool MoveLurker(Player* bot)
@@ -1098,6 +1130,7 @@ namespace ai::encountergroup
     bool HasAssignedOwner(Player* bot,Unit* target)
     {
         if(leotheras::DemonTank(bot,target))return true;
+        if(karathress::Owner(bot,target))return true;
         if(morogrim::Owner(bot,target))return true;
         if(GuardianOwner(bot,target))return true;
         if(magtheridon::AssignedTank(bot,target))return true;
@@ -1113,6 +1146,7 @@ namespace ai::encountergroup
     {
         if(Player* assigned=leotheras::Holder(bot,target))return assigned;
         if(Player* assigned=leotheras::DemonTank(bot,target))return assigned;
+        if(Player* assigned=karathress::Owner(bot,target))return assigned;
         if(Player* assigned=morogrim::Owner(bot,target))return assigned;
         if(Player* assigned=GuardianOwner(bot,target))return assigned;
         if(Player* assigned=magtheridon::AssignedTank(bot,target))return assigned;
@@ -1133,6 +1167,7 @@ namespace ai::encountergroup
     bool IsOwner(Player* bot,Unit* target)
     {
         if(Player* assigned=leotheras::DemonTank(bot,target))return assigned==bot;
+        if(Player* assigned=karathress::Owner(bot,target))return assigned==bot;
         if(Player* assigned=morogrim::Owner(bot,target))return assigned==bot;
         if(Player* assigned=GuardianOwner(bot,target))return assigned==bot;
         if(Player* assigned=magtheridon::AssignedTank(bot,target))return assigned==bot;
@@ -1192,6 +1227,7 @@ namespace ai::encountergroup
     Player* PlannedOwner(Player* bot, Unit* target)
     {
         if (!target) return nullptr;
+        if (Player* assigned = karathress::Owner(bot, target)) return assigned;
         if (Player* assigned = magtheridon::AssignedTank(bot, target)) return assigned;
         if (Player* assigned = hydross::AssignedBossTank(bot, target)) return assigned;
         return PlannedOwner(bot, target->GetEntry());

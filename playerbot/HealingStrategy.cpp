@@ -1,3 +1,4 @@
+#include "playerbot/encounters/karathress/karathress.h"
 #include "Groups/Group.h"
 #include "Spells/Spell.h"
 #include "Spells/SpellMgr.h"
@@ -11,7 +12,8 @@ ai::healing::Strategy ai::healing::For(Player* bot)
 {
     Player* patient=nullptr;
     bool pressure=false, dedicated=false;
-    if (bot && morogrim::HealDuty(bot,patient,pressure,dedicated))
+    if (bot && (karathress::HealDuty(bot,patient,pressure,dedicated)
+        || morogrim::HealDuty(bot,patient,pressure,dedicated)))
         return {true, patient, pressure ? patient : nullptr, !dedicated, 100.f, true, pressure, dedicated && pressure};
     if (magtheridon::OwnsHealing(bot))
     {

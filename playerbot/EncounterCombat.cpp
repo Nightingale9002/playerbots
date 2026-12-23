@@ -1,4 +1,6 @@
+#include "playerbot/encounters/karathress/karathress.h"
 #include "playerbot/EncounterCombat.h"
+#include "playerbot/HunterMisdirection.h"
 #include "playerbot/encounters/gruul/gruul.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/strategy/AiObjectContext.h"
@@ -39,7 +41,7 @@ namespace ai::encountercombat
 {
     bool OwnsMisdirection(Player* bot)
     {
-        return gruul::OwnsMisdirection(bot) || council::OwnsRedirect(bot);
+        return karathress::OwnsRedirect(bot) || gruul::OwnsMisdirection(bot) || council::OwnsRedirect(bot);
     }
 
     bool UsesWorkingPositionSweep(Player const* bot)
@@ -98,7 +100,9 @@ namespace ai::encountercombat
     Pickup PickupFor(Player* member, Creature* enemy)
     {
         // Pack AoE is gated separately. A random fixate also needs no tank.
-        if (morogrim::ManagesSummon(member, enemy) || leotheras::Whirling(enemy))
+        if ((enemy && enemy->GetMapId() == karathress::Map &&
+            (enemy->GetEntry() == karathress::Fire || enemy->GetEntry() == karathress::Cyclone))
+            || morogrim::ManagesSummon(member, enemy) || leotheras::Whirling(enemy))
             return Pickup::Proceed;
         Player* tank = leotheras::DemonTank(member, enemy);
         if (!tank) return Pickup::Default;
@@ -298,6 +302,8 @@ namespace ai::encountercombat
     {
         Player* bot = ai->GetBot();
         bool ready = false;
+        if (Unit* focus = karathress::Focus(bot,melee))
+            return {focus, FocusMode::Single};
         if (Creature* boss = morogrim::DamageFocus(bot, ready))
             return {boss, DamageMode(true, false, ready)};
 
@@ -321,6 +327,8 @@ namespace ai::encountercombat
 
     TankAssignment TankTargets(Player* bot, Unit* current, std::vector<Unit*>& targets)
     {
+        if (karathress::TankTargets(bot, targets))
+            return {true, targets.empty() || targets.front() == current ? nullptr : targets.front()};
         if (morogrim::TankTargets(bot, targets))
         {
             if (targets.empty()) return {true, nullptr};
@@ -423,7 +431,7 @@ namespace ai::encountercombat
 
     bool PreparingPack(Player* bot)
     {
-        return hydross::CollectorWave(bot) || morogrim::Collecting(bot);
+        return karathress::Collecting(bot) || hydross::CollectorWave(bot) || morogrim::Collecting(bot);
     }
 
     bool UsesCollectedPack(Player* bot)
@@ -609,6 +617,7 @@ namespace ai::targetadmission
     bool AllowsEncounterAttack(Player* bot, Unit* caster, Unit* target)
     {
         if (!leotheras::AllowsTarget(bot, caster, target)) return false;
+        if (!karathress::AllowsDamage(bot,target)) return false;
         if (!hydross::AllowsAttack(bot, target)) return false;
         if (!AllowsMaulgarTarget(bot, caster, target)) return false;
         if(bot && !maulgaropening::AllowsAttack(bot,caster,target))return false;
@@ -684,6 +693,11 @@ namespace ai::targetadmission
 
     bool EncounterSpell::AllowsHostileEffect(bool damage, bool taunt) const
     {
+        // Assignment governs intentional attacks and taunts. Native tank splash
+        // may clip another assigned guard, and redirected shots feed the pickup tank.
+        if ((taunt || (damage && (direct || !PlayerbotAI::IsTank(bot))))
+            && !karathress::AllowsDamage(bot,target)
+            && !(caster == bot && misdirection::RedirectedShot(bot,target,spell))) return false;
         if ((damage || taunt) && !hydross::AllowsTarget(bot, target)
             && (direct || taunt || caster != bot || !hydross::AllowsCollectorSplash(bot, target, spell)))
             return false;
