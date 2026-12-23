@@ -1813,7 +1813,26 @@ namespace ai
                         if (!zuljin::EagleSpread(member)) continue;
                         float const maximum = healer ? 12.0f : ZuljinEagleRange(member, boss);
                         float const spread = 2.0f * zuljin::VortexRadius() + 1.0f;
-                        if (zuljin::WallRole(member))
+                        if (!zuljin::WallRole(member))
+                        {
+                            // Stage off the incoming bridge leg. A new fixate takes
+                            // priority above, so late runners never backtrack here.
+                            constexpr float joinX = 136.0f, joinY = 695.0f;
+                            partypos::Slot join;
+                            if ((healer || maximum <= 0.0f
+                                || std::hypot(joinX - boss->GetPositionX(), joinY - boss->GetPositionY()) <= maximum)
+                                && ZulAmanGround(member, boss, joinX, joinY, boss->GetPositionZ(), join)
+                                && boss->IsWithinLOS(join.x, join.y, join.z + member->GetCollisionHeight(), true))
+                            {
+                                PathFinder path(member);
+                                if (path.calculate(join.x, join.y, join.z) && path.IsPathComplete())
+                                {
+                                    plan.slots[member->GetGUIDLow()] = join;
+                                    continue;
+                                }
+                            }
+                        }
+                        else
                         {
                             // Wall stops replace the free-flight clearance check here only.
                             // Keep stationary healers near enough to cover the inner ring.
@@ -1876,7 +1895,7 @@ namespace ai
                             plan.slots[member->GetGUIDLow()] = candidate.slot; break;
                         }
                     }
-                    sLog.outError("[ZULJIN-EAGLE-LAYOUT] inst=%u group=%u mode=wall-kite assigned=%u",
+                    sLog.outError("[ZULJIN-EAGLE-LAYOUT] inst=%u group=%u mode=shared-entry assigned=%u",
                         bot->GetInstanceId(), bot->GetGroup()->GetId(), uint32(plan.slots.size()));
                 }
                 auto const seat = plan.slots.find(bot->GetGUIDLow());
@@ -1885,7 +1904,7 @@ namespace ai
                 // A short sidestep can end in a usable firing position. Avoid
                 // crossing back through the vortex just to regain the exact seat.
                 float const range = std::hypot(out.x - boss->GetPositionX(), out.y - boss->GetPositionY());
-                float const drift = zuljin::WallRole(bot) ? 3.0f : zuljin::VortexRadius() + 1.0f;
+                float const drift = zuljin::WallRole(bot) ? 3.0f : 0.8f;
                 if (partypos::ReachedPoint2d(bot, out.x, out.y, drift)
                     && bot->GetDistance(boss) <= range && bot->IsWithinLOSInMap(boss, true)
                     && partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY()))

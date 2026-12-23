@@ -72,27 +72,37 @@ bool CastFits(float distance, float radius, float speed, uint32 castMs, uint32 m
         return speed > 0 && distance > radius + speed * (float(castMs) + float(marginMs)) / 1000.0f;
     }
 
-bool EagleSpread(Player* bot) {
-        PlayerbotAI* ai = bot ? bot->GetPlayerbotAI() : nullptr;
-        return ai && !PlayerbotAI::IsTank(bot) && (PlayerbotAI::IsHeal(bot) || !ai->IsMelee(bot));
-    }
+// Use the active combat role for hybrids. A wall caster holds the wings,
+// melee hold at weapon range, and only the mobile group joins the circuit.
+enum class EagleDuty { Melee, Wall, Mobile };
 
-bool WallRole(Player* bot) {
-        // Hunters lose Auto Shot and Steady Shot on the move. In Eagle,
-        // warlocks and priests can keep periodic effects up while kiting.
-        if (!EagleSpread(bot)) return false;
+static EagleDuty Duty(Player* bot) {
+        PlayerbotAI* ai = bot ? bot->GetPlayerbotAI() : nullptr;
+        if (!ai || PlayerbotAI::IsTank(bot)) return EagleDuty::Melee;
+        if (PlayerbotAI::IsHeal(bot))
+            return bot->getClass() == CLASS_DRUID || bot->getClass() == CLASS_PRIEST
+                ? EagleDuty::Mobile : EagleDuty::Wall;
         switch (bot->getClass())
         {
-            case CLASS_HUNTER:
-            case CLASS_MAGE:
-            case CLASS_SHAMAN:
-            case CLASS_PALADIN: return true;
-            default: return false;
+            case CLASS_HUNTER: // Auto Shot / Steady Shot
+            case CLASS_MAGE:   // Arcane Missiles / wand
+                return EagleDuty::Wall;
+            case CLASS_WARLOCK: // damage curses / Corruption
+            case CLASS_PRIEST:  // Shadow Word: Pain
+                return EagleDuty::Mobile;
+            case CLASS_SHAMAN:  // Enhancement swings; Elemental has no safe direct filler.
+            case CLASS_DRUID:   // Feral swings; Balance can maintain Insect Swarm.
+                return ai->IsMelee(bot) ? EagleDuty::Melee : EagleDuty::Mobile;
+            default: // warriors, rogues and Retribution
+                return EagleDuty::Melee;
         }
     }
 
+bool EagleSpread(Player* bot) { return Duty(bot) != EagleDuty::Melee; }
+bool WallRole(Player* bot) { return Duty(bot) == EagleDuty::Wall; }
+
 Unit* ChasingVortex(Player* bot) {
-        if (!bot || WallRole(bot)) return nullptr;
+        if (!bot || Duty(bot) != EagleDuty::Mobile) return nullptr;
         for (Unit* enemy : bot->getAttackers())
             if (enemy && enemy->GetEntry() == Vortex && enemy->IsAlive() && enemy->GetVictim() == bot
                 && enemy->HasAura(VortexAura)) return enemy;
@@ -122,7 +132,28 @@ bool KitePoint(Player* bot, Unit* vortex, EaglePoint& out) {
                 [&](auto const& a, auto const& b) { return distance(a) < distance(b); }) - std::begin(circuit);
         }
         auto const& next = circuit[state->next];
-        if (partypos::ReachedPoint2d(bot, next.x, next.y, 1.5f)) state->next = (state->next + 1) % count;
+        auto const& after = circuit[(state->next + 1) % count];
+        auto passed = [&](Player* runner)
+        {
+            // On joining, the nearest vertex can already be behind the runner.
+            return partypos::ReachedPoint2d(runner, next.x, next.y, 1.5f)
+                || (runner->GetPositionX() - next.x) * (after.x - next.x)
+                 + (runner->GetPositionY() - next.y) * (after.y - next.y) > 0.0f;
+        };
+        bool advance = passed(bot);
+        // Turn together with nearby runners. Never stop to wait for another
+        // fixate or cut across the circuit to catch a distant player.
+        if (!advance)
+            for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* peer = ref->getSource();
+                if (!peer || peer == bot || !peer->IsInWorld() || !peer->IsAlive() || !peer->IsInMap(bot)
+                    || !partypos::ReachedPoint2d(peer, bot->GetPositionX(), bot->GetPositionY(), 5.0f)
+                    || !passed(peer) || !ChasingVortex(peer)) continue;
+                advance = true;
+                break;
+            }
+        if (advance) state->next = (state->next + 1) % count;
         // Skip one obstructed waypoint only. The common movement layer still
         // checks the complete path and owns emergency escape.
         for (size_t i = 0; i < 2; ++i)
@@ -138,7 +169,7 @@ bool KitePoint(Player* bot, Unit* vortex, EaglePoint& out) {
     }
 
 static bool SingleChase(Player* bot, Unit* source) {
-        if (source->GetVictim() != bot || bot->GetHealthPercent() < 50.0f || !WallRole(bot))
+        if (source->GetVictim() != bot || bot->GetHealthPercent() < 50.0f || Duty(bot) == EagleDuty::Mobile)
             return false;
         for (Unit* other : bot->getAttackers())
             if (other && other != source && other->GetEntry() == Vortex && other->IsAlive()
@@ -148,6 +179,11 @@ static bool SingleChase(Player* bot, Unit* source) {
 
 bool TakeOwnVortex(Player* bot, Unit* source) {
         if (!SingleChase(bot, source)) return false;
+        if (!WallRole(bot))
+        {
+            Creature* boss = ActiveBoss(bot);
+            return boss && bot->CanReachWithMeleeAttack(boss);
+        }
         for (auto const& seat : WallSeats)
             if (partypos::ReachedPoint2d(bot, seat.x, seat.y, 3.0f)) return true;
         return false;
@@ -201,7 +237,7 @@ bool EagleReturnSafe(Player* bot, Movement::PointsArray const& path) {
     bool const wall = std::any_of(std::begin(WallSeats), std::end(WallSeats), [&](WallSeat const& seat)
         { return std::hypot(end.x - seat.x, end.y - seat.y) <= 1.0f; });
     for (Creature* vortex : Vortexes(bot))
-        if (!(wall && SingleChase(bot, vortex))
+        if (!(wall && WallRole(bot) && SingleChase(bot, vortex))
             && VortexPathNear(vortex, end.x, end.y, radius, horizon)) return false;
     return true;
 }
@@ -299,8 +335,14 @@ bool PeriodicOffense(SpellEntry const* spell) {
             {
                 case SPELL_AURA_PERIODIC_DAMAGE:
                 case SPELL_AURA_PERIODIC_DAMAGE_PERCENT:
-                case SPELL_AURA_PERIODIC_LEECH:
-                case SPELL_AURA_PERIODIC_TRIGGER_SPELL: return true;
+                case SPELL_AURA_PERIODIC_LEECH: return true;
+                case SPELL_AURA_PERIODIC_TRIGGER_SPELL:
+                    // The trigger aura itself is not proof of damage. Keep
+                    // damaging channels (including Arcane Missiles) eligible.
+                    if (auto const* tick = sSpellTemplate.LookupEntry<SpellEntry>(spell->EffectTriggerSpell[i]))
+                        for (uint32 j = 0; j < MAX_EFFECT_INDEX; ++j)
+                            if (IsSpellEffectDamage(*tick, SpellEffectIndex(j))) return true;
+                    break;
                 default: break;
             }
         return false;
@@ -325,9 +367,10 @@ bool AllowsEagleSpell(Player* bot, SpellEntry const* spell) {
             }
             return true;
         }
-        // Native melee/ranged attacks do not raise Energy Storm's helpful or
-        // harmful spell proc flags. This includes weapon shots and abilities.
-        if (spell->DmgClass == SPELL_DAMAGE_CLASS_MELEE || spell->DmgClass == SPELL_DAMAGE_CLASS_RANGED)
+        // Mirror Spell::PrepareMasksForProcSystem. Even a magic-class ability
+        // (e.g. Thunder Clap) can use the ability rather than spell proc flag.
+        if (spell->DmgClass == SPELL_DAMAGE_CLASS_MELEE || spell->DmgClass == SPELL_DAMAGE_CLASS_RANGED
+            || spell->HasAttribute(SPELL_ATTR_IS_ABILITY) || spell->HasAttribute(SPELL_ATTR_EX3_SUPPRESS_CASTER_PROCS))
             return true;
         for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
         {

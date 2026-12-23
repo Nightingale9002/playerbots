@@ -361,7 +361,7 @@ namespace hazard
             || !source->HasAura(value.spell))
             return 0;
 
-        // Only a stationary role at a wall may take its own single fixate.
+        // Melee in reach and stationary casters at a wall can take a single fixate.
         if (source->GetEntry() == 24136 && value.spell == 43120)
             return ai::zuljin::TakeOwnVortex(bot, source) ? 0 : DODGE_ALL;
 
