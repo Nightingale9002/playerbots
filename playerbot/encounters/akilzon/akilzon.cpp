@@ -6,6 +6,9 @@
 #include "playerbot/BotMovement.h"
 #include "playerbot/WorldPosition.h"
 #include "MotionGenerators/PathFinder.h"
+#include "Grids/CellImpl.h"
+#include "Grids/GridNotifiers.h"
+#include "Grids/GridNotifiersImpl.h"
 
 #include <cstring>
 #include <mutex>
@@ -1144,14 +1147,17 @@ bool RecoverBoss(PlayerbotAI* ai, Creature* boss) {
 
 std::vector<Creature*> LiveEagles(Creature* boss) {
         std::vector<Creature*> eagles;
-        auto& store = boss->GetMap()->GetObjectsStore();
-        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+        // Cover the platform and airborne patrols, even when the tank moves the boss.
+        constexpr float x = 375.0f, y = 1405.0f, radius = 65.0f;
+        auto collect = [&](Creature* eagle)
         {
-            Creature* eagle = it->second;
             if (eagle && eagle->GetEntry() == Eagle && eagle->IsAlive() && eagle->IsInWorld()
-                && eagle->GetSpawnerGuid() == boss->GetObjectGuid())
+                && eagle->GetSpawnerGuid() == boss->GetObjectGuid()
+                && eagle->GetDistance2d(x, y, DIST_CALC_NONE) <= radius * radius)
                 eagles.push_back(eagle);
-        }
+        };
+        MaNGOS::CreatureWorker<decltype(collect)> worker(boss, collect);
+        Cell::VisitAllObjects(x, y, boss->GetMap(), worker, radius, true);
         return eagles;
     }
 

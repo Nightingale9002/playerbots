@@ -1887,7 +1887,7 @@ namespace ai
             }
 
 
-            // Nalorakk（阿曼尼熊）：在 (-80, 1322, 41) 附近的平台固定带位。
+            // Nalorakk（阿曼尼熊）：在 (-80, 1322, 41) 附近的平台固定站位。
             //   入口在 Y 增大的一侧，首领朝 Y 减小方向，背朝入口。
             //   坦克在正面，近战、治疗和远程按既有后扇区展开。
             //   首领尚未上平台时沿用当前位置，地面高度由公共入口修正。
@@ -1953,13 +1953,9 @@ namespace ai
                 if (boss->GetEntry() == NPC_MALACRASS) return false;
                 if (boss->GetEntry() == NPC_HALAZZI) return HalazziLashSlot(bot, boss, out);
                 if (boss->GetEntry() == NPC_JANALAI) return janalai::PositionSlot(bot, boss, out);
-                auto members = ZulAmanMembers(bot);
-                bool const eagle = boss->GetEntry() == NPC_AKILZON;
-                bool const tank = PlayerbotAI::IsTank(bot);
-                bool const melee = partypos::RoleOf(bot, boss) == partypos::ROLE_MELEE;
                 float const x = boss->GetPositionX(), y = boss->GetPositionY(), z = boss->GetPositionZ();
 
-                if (eagle)
+                if (boss->GetEntry() == NPC_AKILZON)
                 {
                     if (Player* target = AkilzonStormTarget(boss))
                     {
@@ -1976,7 +1972,9 @@ namespace ai
                     }
                     return AkilzonStormSeat(bot, fight, out, failure);
                 }
-                else if (auto const& charge = fight.instance->GetBearCharge(); nalorakk::SurgeReturning(boss))
+                bool const tank = PlayerbotAI::IsTank(bot);
+                bool const melee = partypos::RoleOf(bot, boss) == partypos::ROLE_MELEE;
+                if (auto const& charge = fight.instance->GetBearCharge(); nalorakk::SurgeReturning(boss))
                 {
                     float const bx = bot->GetPositionX(), by = bot->GetPositionY(), bz = bot->GetPositionZ();
                     if (ActiveBearCharge(charge) && melee && !tank && charge.target != bot->GetObjectGuid())
@@ -2012,12 +2010,14 @@ namespace ai
                 float const cz = bearPlatform ? NalorakkFightZ : z;
                 if (tank)
                 {
-                    float const offset = victim == bot ? 0.0f : 0.25f;
+                    // Both tanks hold the same front bearing across Surge and taunt swaps.
+                    float const offset = bearPlatform || victim == bot ? 0.0f : 0.25f;
                     float const reach = bot->GetCombinedCombatReach(boss, true) * 0.70f;
                     return ZulAmanGround(bot, boss, cx + reach * std::cos(front + offset),
                         cy + reach * std::sin(front + offset), cz, out);
                 }
 
+                auto members = ZulAmanMembers(bot);
                 members.erase(std::remove_if(members.begin(), members.end(), [melee, boss](Player* member)
                 {
                     auto const role = partypos::RoleOf(member, boss);
@@ -2163,26 +2163,6 @@ namespace ai
                 return true;
             }
             auto const fight = mechanics::FindZulAmanFight(bot);
-            if (fight.boss && fight.boss->GetEntry() == NPC_NALORAKK
-                && fight.boss->GetPositionZ() > mechanics::NalorakkPlatformZ)
-            {
-                // On the fight platform the held aggro tank drags the bear to the
-                // fixed fight point, whether a pull command or a direct engage
-                // started the fight. Seat geometry stays in ZulAmanSlot.
-                if (!PlayerbotAI::IsTank(bot) || fight.boss->GetVictim() != bot) return false;
-                partypos::Slot fixed;
-                if (!mechanics::ZulAmanSlot(bot, fight, fixed)) return false;
-                if (std::abs(seat.x - fixed.x) > 0.01f || std::abs(seat.y - fixed.y) > 0.01f
-                    || std::abs(seat.z - fixed.z) > 0.01f) return false;
-                float cx = mechanics::NalorakkFightX, cy = mechanics::NalorakkFightY;
-                float cz = mechanics::NalorakkFightZ;
-                fight.boss->UpdateGroundPositionZ(cx, cy, cz);
-                out.boss = fight.boss;
-                out.center = {cx, cy, cz};
-                out.seat = {seat.x, seat.y, seat.z};
-                out.tolerance = ai::spread::BossCarryTolerance;
-                return true;
-            }
             if (!fight.boss || fight.boss->GetEntry() != NPC_JANALAI
                 || janalai::AssignTanks(bot).main != bot || !janalai::OnPlatform(bot)
                 || fight.boss->HasAura(42621)
