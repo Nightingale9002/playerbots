@@ -23,19 +23,13 @@ namespace ai::morogrim
         constexpr Point Main{399,-740,-8.05f}, Rear{395,-731,-10.10f};
         constexpr Point Raid[] = {{396,-714,-9.64f}, {397,-714,-9.35f},
                                   {396,-715,-9.66f}, {397,-715,-9.37f}};
-        constexpr Point Pack{398,-721,-9.17f};
+        constexpr Point Pack{397,-717,-9.40f};
         // GetDistance2d(x,y,DIST_CALC_NONE) returns squared yards.
         constexpr float PackRadiusSq=8.f*8.f;
         // Lane zero (paladin first) covers the high-X approach.
         constexpr Point Posts[] = {{413,-716,-7.40f}, {382,-716.5f,-13.24f}};
         constexpr Point InterceptTrap{416,-716,-7.44f};
         constexpr unsigned Middle = 2;
-        // Navmesh samples around Pack. Movement and facing stay with MoveToPoint.
-        constexpr Point Ring[] = {
-            {402.50f,-721.f,-8.01f}, {401.18f,-717.82f,-8.29f}, {398.f,-716.50f,-9.10f},
-            {394.82f,-717.82f,-10.05f}, {393.50f,-721.f,-10.48f}, {394.82f,-724.18f,-10.15f},
-            {398.f,-725.50f,-9.24f}, {401.18f,-724.18f,-8.30f}
-        };
         constexpr unsigned Globule = 21913;
         bool Tomb(Unit* u)
         {
@@ -77,7 +71,6 @@ namespace ai::morogrim
         std::vector<unsigned> hunters, refused;
         unsigned main = 0, tank[2]{}, hunter[3]{}, blizzard[3]{};
         bool firstField = false;
-        int ringStep = -1;
         uint32 checked = 0;
         std::map<ObjectGuid, unsigned> side, incoming;
         uint32 lastSpawn=0;
@@ -215,68 +208,16 @@ namespace ai::morogrim
                 s.center = {field->GetPositionX(), field->GetPositionY(), field->GetPositionZ()};
         }
 
-        enum class Circle { Return, Hold, Moving };
-        Circle CirclePack(PlayerbotAI* ai, State& s)
+        // The bear can chase a leak independently. Keep the paladin's field
+        // on the raid for adds already in range, including during a grave.
+        bool GuardMiddle(Player* bot, State const& s)
         {
-            Player* bot = ai->GetBot();
-            auto* field = Consecration(bot);
-            if (!field || field->GetDuration() < 1000 || (!At(bot, Pack) && s.ringStep < 0)
-                || !partypos::ReachedPoint2d(field, Pack.x, Pack.y, botmove::MoveOptions{}.tolerance)
-                || !ai->CanMove() || ai->IsJumping()) return Circle::Return;
-
-            bool slowed = true;
-            Creature* face = nullptr;
-            float nearest = PackRadiusSq;
-            std::vector<Creature*> close;
-            for (auto const& pair : s.side)
-            {
-                Creature* add = bot->GetMap()->GetCreature(pair.first);
-                if (!add || !add->IsAlive() || add->GetVictim() != bot) continue;
-                float const distance = add->GetDistance(bot, true, DIST_CALC_NONE);
-                if (distance > PackRadiusSq) continue;
-                if (add->GetMaxNegativeAuraModifier(SPELL_AURA_MOD_DECREASE_SPEED) >= 0) slowed = false;
-                if (add->CanReachWithMeleeAttack(bot)) close.push_back(add);
-                if (!face || distance < nearest) { face = add; nearest = distance; }
-            }
-            if (!face) return Circle::Return;
-            auto holdFacing = [&]()
-            {
-                botmove::Hold(bot, MovementOwner::BossMechanic);
-                if (!bot->HasInArc(face, 0.5f)) botmove::Face(bot, face);
-                return Circle::Hold;
-            };
-            if (!slowed) return holdFacing();
-            // Use the same legal forward/strafe facing the core will send.
-            auto safe = [&](Point const& goal)
-            {
-                float const facing = Movement::MoveSplineInit::PlayerMovementFacing(
-                    {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()},
-                    {goal.x,goal.y,goal.z}, bot->GetAngle(face));
-                for (Creature* add : close)
-                    if (std::cos(bot->GetAngle(add) - facing) < -0.001f) return false;
-                return true;
-            };
-            if (s.ringStep < 0)
-            {
-                for (int i = 0; i < 8; ++i)
-                    if (safe(Ring[i])) { s.ringStep = i; break; }
-                if (s.ringStep < 0) return holdFacing();
-            }
-            if (At(bot, Ring[s.ringStep])) s.ringStep = (s.ringStep + 1) % 8;
-            auto const& goal = Ring[s.ringStep];
-            if (!safe(goal)) return holdFacing();
-            auto inside = [field](Movement::PointsArray const& path)
-            {
-                return std::all_of(path.begin(), path.end(), [field](auto const& p)
-                {
-                    return field->GetDistance(p.x,p.y,p.z,DIST_CALC_NONE) <= field->GetRadius()*field->GetRadius();
-                });
-            };
-            MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
-            botmove::Reserve(bot, MovementOwner::BossMechanic);
-            if (!encounterposition::MoveToPoint(bot, goal, inside, face)) return holdFacing();
-            dpsfsm::TickTankMovingInstants(ai,true);
-            return Circle::Moving;
+            if (s.Lane(bot) != 0 || !s.paladin[0] || s.paladin[1] || s.side.empty()) return false;
+            bool const partner = Available(bot, s, 1);
+            if (!s.firstField && partner) return false;
+            if (s.loose.IsEmpty() || partner) return true;
+            Creature* loose = bot->GetMap()->GetCreature(s.loose);
+            return loose && loose->GetDistance2d(Pack.x, Pack.y, DIST_CALC_NONE) <= PackRadiusSq;
         }
 
         void RefreshTraps(Creature* boss, State& s, bool const (&needed)[3])
@@ -366,7 +307,6 @@ namespace ai::morogrim
                         s.incoming.clear();
                         s.refused.clear();
                         s.firstField = false;
-                        s.ringStep = -1;
                         s.hunter[Middle] = s.blizzard[Middle] = 0;
                         s.trap[Middle] = false;
                         s.center=Pack;
@@ -417,8 +357,10 @@ namespace ai::morogrim
                 if (!loose || score>best) { loose=add; best=score; }
             }
             s.loose=loose ? loose->GetObjectGuid() : ObjectGuid();
-            if (loose) s.center={loose->GetPositionX(),loose->GetPositionY(),loose->GetPositionZ()};
-            else if (s.side.empty()) { s.center=Pack; s.retreat=0; s.firstField=false; s.ringStep=-1; }
+            if (loose && loose->GetDistance2d(Pack.x,Pack.y,DIST_CALC_NONE)>PackRadiusSq)
+                s.center={loose->GetPositionX(),loose->GetPositionY(),loose->GetPositionZ()};
+            else if (loose || (s.firstField && !s.side.empty())) s.center=Pack;
+            else if (s.side.empty()) { s.center=Pack; s.retreat=0; s.firstField=false; }
             for (unsigned i=0;i<2;++i)
             {
                 if (!seen[i]) s.trap[i]=s.shouted[i]=false;
@@ -536,16 +478,27 @@ namespace ai::morogrim
         int const lane=s->Lane(bot);
         bool const intercept=lane==0 && s->paladin[0] && !s->returning[0] && Available(bot,*s,1)
             && std::any_of(s->incoming.begin(),s->incoming.end(),[](auto const& pair){return pair.second==0;});
-        if (!s->loose.IsEmpty())
+        bool const guard = GuardMiddle(bot, *s);
+        if (guard)
+        {
+            if (!At(bot, Pack)) return true;
+            if (s->firstField) return false;
+        }
+        else if (!s->loose.IsEmpty())
         {
             Creature* add=bot->GetMap()->GetCreature(s->loose);
             return !add || !bot->IsWithinDistInMap(add,8.f);
         }
-        if (lane == 0 && s->firstField) return !At(bot, Pack);
-        if (intercept ? !At(bot,Posts[lane]) : (!At(bot,Posts[lane]) && !At(bot,s->center))) return true;
-        for (auto const& pair:s->side)
+        if (!guard && (intercept ? !At(bot,Posts[lane]) : (!At(bot,Posts[lane]) && !At(bot,s->center)))) return true;
+        // The high-X wave reaches 50 yd about 6.8 s after spawn. Its first
+        // ticks still hit the approach, while the cooldown finishes near 15 s.
+        auto const& targets = intercept ? s->incoming : s->side;
+        for (auto const& pair:targets)
+        {
+            if (intercept && pair.second != 0) continue;
             if (Creature* add=bot->GetMap()->GetCreature(pair.first); add && add->IsAlive() &&
-                bot->IsWithinDistInMap(add,30.f)) return false;
+                bot->IsWithinDistInMap(add,intercept ? 50.f : 30.f)) return false;
+        }
         return true;
     }
 
@@ -567,7 +520,9 @@ namespace ai::morogrim
             if (!tank || !tank->IsPlayer()) continue;
             int const lane=s->Lane(static_cast<Player*>(tank));
             if (lane < 0) continue;
-            bool const middle=add->GetDistance2d(s->center.x,s->center.y,DIST_CALC_NONE)<=PackRadiusSq;
+            // A loose straggler can move the rescue destination. The original
+            // pack stays eligible even when its tank is in a watery grave.
+            bool const middle=add->GetDistance2d(Pack.x,Pack.y,DIST_CALC_NONE)<=PackRadiusSq;
             bool const nearTank=add->GetDistance2d(tank->GetPositionX(),tank->GetPositionY(),DIST_CALC_NONE)<=PackRadiusSq;
             if ((!middle && !nearTank) || AttackAction::WaitingForTankThreat(bot->GetPlayerbotAI(),bot,add)) continue;
             if (counts.Add(lane,middle,nearTank)) { areaReady=true; break; }
@@ -677,7 +632,8 @@ namespace ai::morogrim
                     return botmove::MoveTo(bot,orb,2.f);
                 }
             // Keep normal rescue skills available while the encounter owns the chase.
-            if (Creature* loose=LooseTarget(bot))
+            bool const guard = GuardMiddle(bot, *s);
+            if (Creature* loose = guard ? nullptr : LooseTarget(bot))
             {
                 auto& motion=*bot->GetMotionMaster();
                 MotionMaster::MovementScope scope(motion,MovementOwner::BossMechanic);
@@ -697,12 +653,12 @@ namespace ai::morogrim
             bool incoming=cover;
             for (auto const& pair:s->incoming)
                 if (pair.second==unsigned(lane)) {incoming=true;break;}
-            if (lane == 0 && s->firstField && s->loose.IsEmpty() && !s->side.empty())
+            if (guard)
             {
-                Circle const action = CirclePack(ai, *s);
-                if (action != Circle::Return) return action == Circle::Moving;
-                s->ringStep = -1;
                 if (Move(ai,Pack)) return true;
+                if (!At(bot,Pack)) return false;
+                if (Unit* victim = bot->GetVictim(); victim && !bot->HasInArc(victim))
+                    botmove::Face(bot,victim);
             }
             else if (s->loose.IsEmpty() && !s->returning[lane] && (cover || incoming))
             {
