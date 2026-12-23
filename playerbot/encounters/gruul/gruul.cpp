@@ -2,9 +2,10 @@
 #include "playerbot/TankCarryMovement.h"
 #include "playerbot/CombatMovementState.h"
 #include "playerbot/EncounterSpread.h"
-#include "playerbot/GruulStrategy.h"
-#include "playerbot/GruulScatter.h"
-#include "playerbot/GruulFormation.h"
+#include "playerbot/encounters/gruul/gruul.h"
+#include "playerbot/EncounterCombat.h"
+#include <algorithm>
+#include <cstddef>
 #include "playerbot/EncounterReadyPlan.h"
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/EncounterPositioning.h"
@@ -39,6 +40,596 @@
 #include <functional>
 #include <mutex>
 #include <tuple>
+
+namespace ai::gruul::scatter
+{
+    constexpr unsigned Limit=25;
+    struct Point { float x=0,y=0,z=0; };
+    inline float Distance(Point a,Point b)
+    {float x=a.x-b.x,y=a.y-b.y,z=a.z-b.z;return std::sqrt(x*x+y*y+z*z);}
+    // Built only on a slow-stack/speed/control change. Remaining() is O(1).
+    struct Budget
+    {
+        std::array<float,6> suffix{};
+        unsigned start=0,steps=0;
+        void Build(unsigned now,float baseSpeed,unsigned stack)
+        {
+            start=now;steps=stack<5?5-stack:0;suffix.fill(0);
+            for(int i=int(steps)-1;i>=0;--i)
+                suffix[i]=suffix[i+1]+baseSpeed*std::max(0.0f,1.0f-0.2f*(stack+i));
+        }
+        float Remaining(unsigned now) const
+        {
+            float t=float(now-start)*0.001f;unsigned i=unsigned(t);
+            return i>=steps?0.0f:suffix[i]-(suffix[i]-suffix[i+1])*(t-i);
+        }
+        float SecondsRemaining(unsigned now) const
+        {return std::max(0.0f,float(steps)-float(now-start)*0.001f);}
+    };
+    struct Actor
+    {
+        Point point;
+        float health=1,absorb=0,reserve=0,reach=1.5f,distance=0,preferred=0;
+        bool movable=false,emitter=true,skill=false;
+        Point skillPoint;
+    };
+    struct Score { unsigned deaths=0;float worst=0,total=0,margin=0; };
+    inline bool Better(Score a,Score b)
+    {
+        if(a.deaths!=b.deaths)return a.deaths<b.deaths;
+        if(std::fabs(a.margin-b.margin)>0.001f)return a.margin<b.margin;
+        if(std::fabs(a.total-b.total)>0.1f)return a.total<b.total;
+        return a.worst+0.005f<b.worst;
+    }
+    struct Plan
+    {
+        unsigned count=0,pairs=0,candidates=0,accepted=0;
+        std::array<Actor,Limit> actors{};
+        std::array<bool,Limit> moved{};
+        std::array<std::array<float,Limit>,Limit> base{},edges{};
+        std::array<float,Limit> damage{};
+        bool HasWork() const
+        {
+            for(unsigned i=0;i<count;++i)
+                if(actors[i].movable && (actors[i].distance>0.1f || actors[i].skill))return true;
+            return false;
+        }
+        float Edge(unsigned from,unsigned to,float distance) const
+        {
+            return actors[from].emitter?base[from][to]*std::max(0.0f,
+                1.0f-std::max(0.0f,distance-actors[from].reach)/20.0f):0.0f;
+        }
+        Score Risk(std::array<float,Limit> const& values) const
+        {
+            Score s;
+            for(unsigned i=0;i<count;++i)
+            {
+                float const hit=std::max(0.0f,values[i]-actors[i].absorb)+actors[i].reserve;
+                float const risk=hit/std::max(1.0f,actors[i].health);
+                s.deaths+=risk>=1.0f;s.worst=std::max(s.worst,risk);
+                s.margin+=std::pow(std::max(0.0f,risk-0.85f),2.0f);
+                s.total+=std::max(0.0f,values[i]-actors[i].absorb);
+            }
+            return s;
+        }
+        void Snapshot()
+        {
+            pairs=candidates=accepted=0;damage.fill(0);moved.fill(false);
+            for(unsigned i=0;i<count;++i)for(unsigned j=i+1;j<count;++j)
+            {
+                float d=Distance(actors[i].point,actors[j].point);++pairs;
+                damage[j]+=(edges[i][j]=Edge(i,j,d));
+                damage[i]+=(edges[j][i]=Edge(j,i,d));
+            }
+        }
+        void Relocate(unsigned i,Point point)
+        {
+            float incoming=0;
+            for(unsigned j=0;j<count;++j)if(i!=j)
+            {
+                float d=Distance(point,actors[j].point);++pairs;
+                float outgoing=Edge(i,j,d),in=Edge(j,i,d);
+                damage[j]+=outgoing-edges[i][j];incoming+=in;
+                edges[i][j]=outgoing;edges[j][i]=in;
+            }
+            actors[i].point=point;damage[i]=incoming;
+        }
+        // Only native-admitted endpoints enter this batch. Enumerate all <=16
+        // subsets using Gray order (one actor changes per step), then recompute
+        // the selected subset exactly before publication. Unchecked targets
+        // elsewhere in the joint proposal never contribute to this risk score.
+        bool CommitBatch(std::array<unsigned,4> const& ids,std::array<Point,4> const& goals,unsigned size)
+        {
+            if(!size || size>4)return false;
+            for(unsigned k=0;k<size;++k)
+            {
+                if(ids[k]>=count || !actors[ids[k]].movable)return false;
+                for(unsigned j=0;j<k;++j)if(ids[k]==ids[j])return false;
+            }
+            Plan trial=*this;trial.pairs=0;
+            Score best=Risk(damage);unsigned chosen=0,previous=0;
+            for(unsigned n=1;n<(1u<<size);++n)
+            {
+                unsigned mask=n^(n>>1),delta=mask^previous,k=0;
+                while(!(delta&(1u<<k)))++k;
+                trial.Relocate(ids[k],mask&(1u<<k)?goals[k]:actors[ids[k]].point);
+                Score score=trial.Risk(trial.damage);++candidates;
+                if(Better(score,best)){chosen=mask;best=score;}
+                previous=mask;
+            }
+            pairs+=trial.pairs;
+            if(!chosen)return false;
+            trial=*this;trial.pairs=0;
+            for(unsigned k=0;k<size;++k)if(chosen&(1u<<k))trial.actors[ids[k]].point=goals[k];
+            trial.Snapshot();pairs+=trial.pairs;
+            if(!Better(trial.Risk(trial.damage),Risk(damage)))return false;
+            for(unsigned k=0;k<size;++k)if(chosen&(1u<<k))
+            {actors[ids[k]].point=goals[k];moved[ids[k]]=true;++accepted;}
+            damage=trial.damage;edges=trial.edges;
+            return true;
+        }
+        // Four movable actors in a rotating window, six candidates each. A
+        // blocked actor cannot starve the rest of the raid. Validate first
+        // choices across the window before retrying alternate directions.
+        // Only the moved actor's incident edges change; at most four native
+        // probes per call, including projected endpoints that fail rescoring.
+        template<class Candidates,class Validate>
+        void Improve(Candidates make,Validate validate,unsigned begin=0)
+        {
+            if(!HasWork() || Risk(damage).total<=0.1f)return;
+            struct Option {Point point;Score score;};
+            struct Work {unsigned pick=0,size=0,next=0;bool done=false;std::array<Option,6> ranked{};};
+            std::array<Work,4> work{};unsigned jobs=0;
+            unsigned probes=0;
+            auto tryNext=[&](Work& job)
+            {
+                unsigned const pick=job.pick;
+                if(job.done || job.next==job.size || probes>=4)return;
+                Point goal=job.ranked[job.next++].point;++probes;
+                if(!validate(pick,goal))return;
+                std::array<float,Limit> bestOut{},bestIn{},bestValues=damage;
+                bestValues[pick]=0;
+                for(unsigned j=0;j<count;++j)if(j!=pick)
+                {
+                    float d=Distance(goal,actors[j].point);++pairs;
+                    bestOut[j]=Edge(pick,j,d);bestIn[j]=Edge(j,pick,d);
+                    bestValues[j]+=bestOut[j]-edges[pick][j];bestValues[pick]+=bestIn[j];
+                }
+                if(!Better(Risk(bestValues),Risk(damage)))return;
+                actors[pick].point=goal;damage=bestValues;moved[pick]=true;++accepted;
+                job.done=true;
+                for(unsigned j=0;j<count;++j)if(j!=pick)
+                {edges[pick][j]=bestOut[j];edges[j][pick]=bestIn[j];}
+            };
+            for(unsigned offset=0;offset<count && jobs<work.size();++offset)
+            {
+                unsigned const pick=(begin+offset)%count;
+                if(moved[pick] || !actors[pick].movable || (actors[pick].distance<=0.1f && !actors[pick].skill))continue;
+                auto& job=work[jobs++];job.pick=pick;
+                auto const options=make(pick);
+                Score const current=Risk(damage);
+                for(Point const& candidate:options)
+                {
+                    ++candidates;
+                    bool skill=actors[pick].skill && Distance(candidate,actors[pick].skillPoint)<0.01f;
+                    if(!skill && Distance(candidate,actors[pick].point)>actors[pick].distance+0.001f)continue;
+                    bool duplicate=Distance(candidate,actors[pick].point)<0.01f;
+                    for(unsigned k=0;k<job.size;++k)duplicate|=Distance(candidate,job.ranked[k].point)<0.01f;
+                    if(duplicate)continue;
+                    auto values=damage;float incoming=0;
+                    for(unsigned j=0;j<count;++j)if(j!=pick)
+                    {
+                        float d=Distance(candidate,actors[j].point);++pairs;
+                        values[j]+=Edge(pick,j,d)-edges[pick][j];incoming+=Edge(j,pick,d);
+                    }
+                    values[pick]=incoming;Score score=Risk(values);
+                    if(Better(score,current) && job.size<job.ranked.size())job.ranked[job.size++]={candidate,score};
+                }
+                // Better deliberately has score tolerances, so it is not a
+                // strict weak ordering for std::sort.
+                for(unsigned i=0;i<job.size;++i)
+                    for(unsigned j=i+1;j<job.size;++j)
+                        if(Better(job.ranked[j].score,job.ranked[i].score))std::swap(job.ranked[i],job.ranked[j]);
+                // Rank the next actor after committing this one: its best
+                // direction must account for already reserved destinations.
+                tryNext(job);
+            }
+            for(unsigned round=1;round<6 && probes<4;++round)
+                for(unsigned turn=0;turn<jobs && probes<4;++turn)
+                    tryNext(work[turn]);
+        }
+        // Build a joint destination proposal before admitting any native path.
+        // Global expansion seeds can cross coordinate descent's local minima;
+        // bounded refinement reduces deaths, safety deficits, then total damage.
+        // Proposals are unchecked: only native-admitted actual endpoints may
+        // enter CommitBatch, which compares again before publishing a subset.
+        Plan Propose(bool joint=true) const
+        {
+            Plan best=*this;
+            best.pairs=best.candidates=best.accepted=0;best.moved.fill(false);
+            if(!HasWork() || Risk(damage).total<=0.1f)return best;
+            unsigned workPairs=0,workCandidates=0;
+            Point center{};
+            for(unsigned i=0;i<count;++i)
+            {center.x+=actors[i].point.x;center.y+=actors[i].point.y;center.z+=actors[i].point.z;}
+            center.x/=count;center.y/=count;center.z/=count;
+            for(unsigned seed=0;joint && seed<3;++seed)
+            {
+                Plan trial=*this;
+                for(unsigned i=0;i<count;++i)if(actors[i].movable && actors[i].distance>0.1f)
+                {
+                    Point const p=actors[i].point;
+                    float dx=p.x-center.x,dy=p.y-center.y,d=std::hypot(dx,dy);
+                    if(d<0.01f){float a=i*2.39996323f;dx=std::cos(a);dy=std::sin(a);d=1;}
+                    float step=seed==0?d*0.5f:seed==1?d:actors[i].distance;
+                    step=std::min(step,actors[i].distance);
+                    trial.actors[i].point={p.x+dx*step/d,p.y+dy*step/d,p.z};++workCandidates;
+                }
+                trial.Snapshot();workPairs+=trial.pairs;
+                if(Better(trial.Risk(trial.damage),best.Risk(best.damage)))best=trial;
+            }
+            for(unsigned sweep=0;sweep<2;++sweep)
+            {
+                bool changed=false;
+                for(unsigned i=0;i<count;++i)if(actors[i].movable && actors[i].distance>0.1f)
+                {
+                    Point const origin=actors[i].point,p=best.actors[i].point;
+                    float fx=0,fy=0;
+                    for(unsigned j=0;j<count;++j)if(i!=j)
+                    {
+                        float dx=p.x-best.actors[j].point.x,dy=p.y-best.actors[j].point.y;
+                        float scale=(best.edges[i][j]+best.edges[j][i])/(dx*dx+dy*dy+1);
+                        fx+=dx*scale;fy+=dy*scale;
+                    }
+                    float angle=std::hypot(fx,fy)>0.01f?std::atan2(fy,fx)
+                        :std::atan2(origin.y-center.y,origin.x-center.x)+i*2.39996323f;
+                    Point chosen=p;auto chosenValues=best.damage;
+                    std::array<float,Limit> chosenOut{},chosenIn{};
+                    Score score=best.Risk(best.damage);
+                    for(unsigned option=0;option<13;++option)
+                    {
+                        Point candidate=origin;
+                        if(option)
+                        {
+                            float a=angle+((option-1)%6)*1.0471975512f;
+                            float distance=actors[i].distance*(option<=6?1.0f:0.5f);
+                            candidate={origin.x+distance*std::cos(a),origin.y+distance*std::sin(a),origin.z};
+                        }
+                        ++workCandidates;
+                        if(Distance(candidate,p)<0.01f)continue;
+                        auto values=best.damage;values[i]=0;
+                        std::array<float,Limit> out{},in{};
+                        for(unsigned j=0;j<count;++j)if(i!=j)
+                        {
+                            float d=Distance(candidate,best.actors[j].point);++workPairs;
+                            out[j]=best.Edge(i,j,d);in[j]=best.Edge(j,i,d);
+                            values[j]+=out[j]-best.edges[i][j];values[i]+=in[j];
+                        }
+                        Score next=best.Risk(values);
+                        if(Better(next,score)){score=next;chosen=candidate;chosenValues=values;chosenOut=out;chosenIn=in;}
+                    }
+                    if(Distance(chosen,p)>0.01f)
+                    {
+                        changed=true;best.actors[i].point=chosen;best.damage=chosenValues;
+                        for(unsigned j=0;j<count;++j)if(i!=j)
+                        {best.edges[i][j]=chosenOut[j];best.edges[j][i]=chosenIn[j];}
+                    }
+                }
+                if(!changed || best.Risk(best.damage).deaths==0)break;
+            }
+            // A healer can trade surplus geometric spacing for an earlier cast,
+            // only when the shorter endpoint preserves survival and safety.
+            // This is a preference, never a hard escape-distance restriction.
+            for(unsigned i=0;i<count;++i)if(actors[i].movable && actors[i].preferred>0)
+            {
+                Point const origin=actors[i].point,p=best.actors[i].point;
+                float const d=Distance(origin,p),step=actors[i].preferred;
+                if(d<=step)continue;
+                Plan trial=best;trial.pairs=0;
+                trial.Relocate(i,{origin.x+(p.x-origin.x)*step/d,origin.y+(p.y-origin.y)*step/d,origin.z+(p.z-origin.z)*step/d});
+                workPairs+=trial.pairs;
+                Score const before=best.Risk(best.damage),after=trial.Risk(trial.damage);
+                if(after.deaths<=before.deaths && after.margin<=before.margin+0.001f)best=trial;
+            }
+            best.accepted=0;
+            for(unsigned i=0;i<count;++i)
+            {best.moved[i]=actors[i].movable && Distance(actors[i].point,best.actors[i].point)>0.1f;best.accepted+=best.moved[i];}
+            best.pairs=workPairs;best.candidates=workCandidates;
+            return best;
+        }
+    };
+}
+
+namespace ai::gruul::formation
+{
+    constexpr unsigned Sectors=5,InnerSlots=5;
+    constexpr float Pi=3.14159265358979323846f;
+    constexpr float BearingOffset=Pi/10;
+    constexpr float MinimumSpacing=8.0f,ArrivalTolerance=0.75f;
+    constexpr unsigned MainSector=2,OffSector=0;
+    struct Seat
+    {
+        unsigned guid=0,subgroup=0,sector=0,rank=0,count=0,requestedSector=Sectors;
+        bool inner=false,healer=false;
+    };
+    struct LayoutMember
+    {
+        unsigned guid=0,sector=0;
+        bool inner=false,healer=false;
+        float minimum=0,maximum=0;
+
+        bool operator==(LayoutMember const& other) const
+        {
+            return guid==other.guid && sector==other.sector && inner==other.inner
+                && healer==other.healer && minimum==other.minimum && maximum==other.maximum;
+        }
+    };
+
+    class RouteSearchBudget
+    {
+        static constexpr unsigned Limit=3;
+        std::uint32_t windowStart=0;
+        unsigned searches=0;
+    public:
+        bool Available(std::uint32_t worldTick) const
+        {
+            return searches<Limit || worldTick-windowStart>=50;
+        }
+
+        void Record(std::uint32_t worldTick)
+        {
+            if (!searches || worldTick-windowStart>=50)
+            {
+                windowStart=worldTick;
+                searches=0;
+            }
+            ++searches;
+        }
+    };
+
+    inline std::uint32_t RouteRetryDeadline(std::uint32_t now, bool blocked)
+    {
+        std::uint32_t deadline=now+(blocked?3000u:1000u);
+        return deadline?deadline:1;
+    }
+
+    inline bool RouteRetryDue(std::uint32_t now, std::uint32_t deadline)
+    {
+        return !deadline || now-deadline<0x80000000u;
+    }
+
+    struct LayoutPoint {unsigned guid=0,sector=0,slot=0;float x=0,y=0;};
+    inline LayoutPoint InnerPoint(unsigned sector)
+    {
+        // Five melee slots, including the existing +/-7 yd tank anchors.
+        // Keeping every slot at seven yards cannot preserve the opposite tank
+        // anchors and eight-yard separation for all five occupied slots.
+        static std::array<std::array<float,2>,Sectors> const points{{
+            {{7,0}},{{0,9.6f}},{{-7,0}},{{-5,-9.4f}},{{5,-9.4f}}
+        }};
+        return {0,sector,0,points[sector][0],points[sector][1]};
+    }
+    inline std::array<LayoutPoint,5> PartyPoints(unsigned sector,bool occupiedInner,float outward=0)
+    {
+        float const center=BearingOffset+sector*2*Pi/Sectors;
+        std::array<float,5> const radius{{25,21,21,33,33}};
+        std::array<float,5> const offset{{0,-22*Pi/180,22*Pi/180,-12*Pi/180,12*Pi/180}};
+        std::array<LayoutPoint,5> out{};
+        for(unsigned i=0;i<out.size();++i)
+            out[i]={0,sector,i,(radius[i]+outward)*std::cos(center+offset[i]),(radius[i]+outward)*std::sin(center+offset[i])};
+        if(occupiedInner)out[0]=InnerPoint(sector);
+        return out;
+    }
+    inline std::vector<LayoutPoint> Layout(std::vector<LayoutMember> members)
+    {
+        // Assign the whole board before anybody moves. A failed assignment
+        // publishes no partial layout and cannot strand the remaining members.
+        if(members.size()!=Sectors*5)return {};
+        // Growth expands native melee reach. Preserve the board's spacing
+        // while keeping its middle ring outside every outer actor's minimum.
+        float outward=0;
+        for(unsigned sector=0;sector<Sectors;++sector)
+        {
+            std::vector<float> minimums;
+            for(auto const& m:members)if(m.sector==sector && !m.inner)minimums.push_back(m.minimum);
+            std::sort(minimums.begin(),minimums.end());
+            if(minimums.size()>1)outward=std::max(outward,minimums[1]-21.0f+0.01f);
+        }
+        std::vector<LayoutPoint> out;
+        for(unsigned sector=0;sector<Sectors;++sector)
+        {
+            std::vector<LayoutMember> party;
+            for(auto const& m:members)if(m.sector==sector)party.push_back(m);
+            if(party.size()!=5)return {};
+            unsigned inner=0;
+            for(auto const& m:party)inner+=m.inner;
+            if(inner>1)return {};
+            auto const points=PartyPoints(sector,inner!=0,outward);
+            // Support occupies an inner/middle seat. Among DPS, shorter native
+            // output intervals are assigned first, leaving outer seats to the
+            // members whose sustained rotation can use them.
+            std::sort(party.begin(),party.end(),[](LayoutMember const& a,LayoutMember const& b){
+                if(a.inner!=b.inner)return a.inner;
+                if(a.healer!=b.healer)return a.healer;
+                if(a.maximum!=b.maximum)return a.maximum<b.maximum;
+                return a.guid<b.guid;
+            });
+            std::array<unsigned,5> order{{0,1,2,3,4}};
+            bool assigned=false;
+            do
+            {
+                bool valid=true;
+                for(unsigned i=0;i<party.size();++i)
+                {
+                    auto const& m=party[i];auto const& p=points[order[i]];
+                    float const radius=std::hypot(p.x,p.y);
+                    valid=valid && (!m.inner || order[i]==0) && (m.inner || !inner || order[i]!=0)
+                        && std::isfinite(m.minimum) && std::isfinite(m.maximum)
+                        && radius>=m.minimum && radius<=m.maximum;
+                }
+                if(!valid)continue;
+                for(unsigned i=0;i<party.size();++i)
+                {auto point=points[order[i]];point.guid=party[i].guid;out.push_back(point);}
+                assigned=true;break;
+            }while(std::next_permutation(order.begin(),order.end()));
+            if(!assigned)return {};
+        }
+        float const minimum=MinimumSpacing+2*ArrivalTolerance;
+        for(unsigned i=0;i<out.size();++i)for(unsigned j=i+1;j<out.size();++j)
+            if(std::hypot(out[i].x-out[j].x,out[i].y-out[j].y)<minimum)return {};
+        return out;
+    }
+    inline unsigned Sector(unsigned ordinal) { return ordinal/5; }
+    inline float Angle(unsigned sector,unsigned rank,unsigned count)
+    {
+        float const width=2*Pi/Sectors;
+        return BearingOffset+sector*width+((rank+1.0f)/(count+1.0f)-0.5f)*width*0.8f;
+    }
+    inline float SeatAngleStep(unsigned count)
+    {
+        return 0.8f*2*Pi/(Sectors*(count+1.0f));
+    }
+    inline bool OwnBearing(float angle,unsigned sector,unsigned rank,unsigned count)
+    {
+        return std::fabs(std::remainder(angle-Angle(sector,rank,count),2*Pi))<0.5f*SeatAngleStep(count);
+    }
+    inline unsigned SectorAt(float angle)
+    {
+        float relative=std::fmod(angle-BearingOffset+Pi/Sectors,2*Pi);
+        if(relative<0)relative+=2*Pi;
+        return std::min(Sectors-1,unsigned(relative/(2*Pi/Sectors)));
+    }
+    inline std::vector<Seat> Assign(std::vector<Seat> seats,unsigned main,unsigned off)
+    {
+        std::sort(seats.begin(),seats.end(),[](Seat const& a,Seat const& b){
+            return a.subgroup!=b.subgroup?a.subgroup<b.subgroup:a.guid<b.guid;
+        });
+        std::array<unsigned,Sectors> population{},inner{},healers{};
+        for(auto& s:seats)s.sector=Sectors;
+        bool configured=seats.size()==Sectors*5;
+        for(auto const& seat:seats)configured= configured && seat.requestedSector<Sectors;
+        if(configured)
+        {
+            std::array<unsigned,Sectors> requestedPopulation{};
+            for(auto const& seat:seats)++requestedPopulation[seat.requestedSector];
+            for(unsigned count:requestedPopulation)configured=configured && count==5;
+        }
+        auto place=[&](Seat& seat,unsigned sector)
+        {
+            seat.sector=sector;++population[sector];
+            if(seat.inner)++inner[sector];
+            if(seat.healer)++healers[sector];
+        };
+        auto reserve=[&](unsigned guid,unsigned sector)
+        {
+            auto tank=std::find_if(seats.begin(),seats.end(),[&](Seat const& s){return s.guid==guid;});
+            if(tank!=seats.end() && tank->sector==Sectors)place(*tank,sector);
+        };
+        if(configured)
+            for(auto& seat:seats)place(seat,seat.requestedSector);
+        else
+        {
+            reserve(main,MainSector);reserve(off,OffSector);
+        }
+        // Balance inner seats first, including any inner healers before other
+        // inner members. Then fill outer healers and finally the remaining seats.
+        // Party/GUID order stays stable within each pass and in the result.
+        for(unsigned pass=0;pass<4;++pass)for(auto& seat:seats)
+        {
+            unsigned const phase=seat.inner?(seat.healer?0u:1u):(seat.healer?2u:3u);
+            if(seat.sector!=Sectors || phase!=pass)continue;
+            unsigned best=0;
+            std::array<unsigned,3> bestKey{{~0u,~0u,~0u}};
+            for(unsigned sector=0;sector<Sectors;++sector)if(population[sector]<5)
+            {
+                // Among equally full inner sectors, keep the current role even
+                // too, so later outer healers have capacity in every sector.
+                std::array<unsigned,3> const key=seat.inner
+                    ?std::array<unsigned,3>{{inner[sector],seat.healer?healers[sector]:population[sector]-healers[sector],population[sector]}}
+                    :std::array<unsigned,3>{{seat.healer?healers[sector]:population[sector],population[sector],0}};
+                if(key<bestKey){best=sector;bestKey=key;}
+            }
+            place(seat,best);
+        }
+        std::array<std::array<unsigned,2>,Sectors> counts{};
+        for(auto& s:seats)s.rank=counts[s.sector][s.inner?0:1]++;
+        for(auto& s:seats)s.count=counts[s.sector][s.inner?0:1];
+        return seats;
+    }
+    inline float Radius(bool inner,bool healer,float maximum)
+    {
+        return std::max(0.0f,maximum-(inner?0.75f:1.5f));
+    }
+    inline float PatientRadius(float dx,float dy,float dz,float angle,float range)
+    {
+        float const projection=dx*std::cos(angle)+dy*std::sin(angle);
+        float const discriminant=range*range-dz*dz-(dx*dx+dy*dy-projection*projection);
+        return discriminant<0?0.0f:std::max(0.0f,projection+std::sqrt(discriminant));
+    }
+    struct Polar {float angle=0,fraction=1;};
+    inline std::vector<Polar> Candidates(unsigned sector,bool fixed=false,float bearing=0)
+    {
+        std::vector<Polar> out;
+        float const center=BearingOffset+sector*2*Pi/Sectors;
+        // Keep candidates inside their sector, including its usable edges.
+        // The former 80% angular span excluded valid seats under the 8 yd gate.
+        std::array<float,7> const offsets{{-0.98f,-0.8f,-0.4f,0.0f,0.4f,0.8f,0.98f}};
+        for(unsigned radial=0;radial<5;++radial)
+            for(unsigned angular=0;angular<(fixed?1u:offsets.size());++angular)
+                out.push_back({fixed?bearing:center+offsets[angular]*Pi/Sectors,0.4f+0.15f*radial});
+        return out;
+    }
+    struct SpacingScore {std::vector<float> nearest;double total=0;};
+    template<class Point> bool Separated(Point point,std::vector<Point> const& references,float minimum=MinimumSpacing)
+    {
+        if(!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z)
+            || !std::isfinite(minimum) || minimum<0)return false;
+        double const squaredMinimum=double(minimum)*minimum;
+        for(auto const& other:references)
+        {
+            if(!std::isfinite(other.x) || !std::isfinite(other.y) || !std::isfinite(other.z))return false;
+            double const dx=double(point.x)-other.x,dy=double(point.y)-other.y;
+            if(dx*dx+dy*dy<squaredMinimum)return false;
+        }
+        return true;
+    }
+    template<class Point> SpacingScore Score(Point point,std::vector<Point> const& references)
+    {
+        SpacingScore out;
+        for(auto const& other:references)
+        {
+            float const dx=point.x-other.x,dy=point.y-other.y,dz=point.z-other.z;
+            float const distance=std::sqrt(dx*dx+dy*dy+dz*dz);
+            out.nearest.push_back(distance);out.total+=distance;
+        }
+        std::sort(out.nearest.begin(),out.nearest.end());return out;
+    }
+    inline bool Better(SpacingScore const& a,SpacingScore const& b)
+    {
+        // Radius is deliberately absent: spread means distance between people.
+        for(unsigned i=0;i<std::min(a.nearest.size(),b.nearest.size());++i)
+            if(a.nearest[i]!=b.nearest[i])return a.nearest[i]>b.nearest[i];
+        return a.total>b.total;
+    }
+    template<class Point> struct Ranked {Point point;SpacingScore spacing;};
+    template<class Point,class Admit> std::vector<Ranked<Point>> RankCandidates(
+        std::vector<Point> const& candidates,std::vector<Point> const& references,Admit admit)
+    {
+        std::vector<Ranked<Point>> out;
+        for(Point point:candidates)
+            if(std::isfinite(point.x) && std::isfinite(point.y) && std::isfinite(point.z) && admit(point)
+                && std::isfinite(point.x) && std::isfinite(point.y) && std::isfinite(point.z))
+                out.push_back({point,Score(point,references)});
+        std::stable_sort(out.begin(),out.end(),[](auto const& a,auto const& b){return Better(a.spacing,b.spacing);});
+        return out;
+    }
+    template<class Point,class Route> int Choose(std::vector<Ranked<Point>> const& ranked,
+        unsigned begin,unsigned budget,Route route)
+    {
+        for(unsigned i=begin;i<ranked.size() && i-begin<budget;++i)if(route(ranked[i].point))return int(i);
+        return -1;
+    }
+}
 
 namespace ai::gruul
 {
@@ -1652,97 +2243,13 @@ namespace ai::gruul
         return s && s->normalLayoutReady && std::all_of(s->members.begin(),s->members.end(),
             [](Member const& m){return m.normalPlanned;});
     }
-    bool OwnsFormation(Player* member,Unit* boss)
-    {
-        if(!Eligible(member) || !boss || boss->GetEntry()!=19044 || !boss->IsInMap(member)
-            || !boss->IsAlive() || !boss->IsInCombat())return false;
-        std::lock_guard<std::recursive_mutex> lock(mutex);
-        State const* state=Find(member);
-        return state && state->boss==boss->GetObjectGuid();
-    }
-    bool OwnsPosition(Player* bot)
-    {
-        std::lock_guard<std::recursive_mutex> lock(mutex);State* s=Find(bot);
-        Creature* boss=s?bot->GetMap()->GetCreature(s->boss):nullptr;
-        return boss && boss->IsAlive() && boss->IsInCombat()
-            && partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY())
-            && (s->scatter || NormalPositionActive(bot,*s));
-    }
     bool OwnsMisdirection(Player* bot)
     {
         std::lock_guard<std::recursive_mutex> lock(mutex);State* s=Find(bot);
         Creature* boss=s?bot->GetMap()->GetCreature(s->boss):nullptr;
         return boss && boss->IsAlive() && s->duties.misdirection.count(bot->GetGUIDLow());
     }
-    bool TankThreat(Player* bot,Unit* target,unsigned rank,float& threat)
-    {
-        if(!Eligible(bot) || !target || target->GetEntry()!=19044 || !target->IsInMap(bot))return false;
-        std::lock_guard<std::recursive_mutex> lock(mutex);State* s=Find(bot);
-        if(!s || s->boss!=target->GetObjectGuid())return false;
-        Player* main=Main(bot,*s);Player* off=Off(bot,*s,main);
-        Player* tank=rank==1 || bot==off || !target->CanReachWithMeleeAttack(bot)?main:off;
-        threat=tank && tank->IsAlive() && (tank==main || target->CanReachWithMeleeAttack(tank))
-            ?target->getThreatManager().getThreat(tank):0;
-        return true;
-    }
-    bool AllowsTaunt(Player* bot,Unit* target)
-    {
-        if(!Eligible(bot) || !target || target->GetEntry()!=19044)return true;
-        std::lock_guard<std::recursive_mutex> lock(mutex);State* s=Find(bot);
-        return !s || target->GetObjectGuid()!=s->boss || (Main(bot,*s)==bot
-            && (!s->stageEntrance || target->IsInCombat() || ManualOpening(bot,target)));
-    }
-    bool ThreatHold(Player* bot,Unit* target,bool& hold,bool* control)
-    {
-        if(!Eligible(bot) || !target || target->GetEntry()!=19044 || !target->IsInMap(bot))return false;
-        std::lock_guard<std::recursive_mutex> lock(mutex);State* s=Find(bot);
-        if(!s || target->GetObjectGuid()!=s->boss)return false;
-        hold=false;if(control)*control=false;
-        if(s->stageEntrance && !target->IsInCombat() && !ManualOpening(bot,target))
-        {hold=true;return true;}
-        if(PlayerbotAI::IsHeal(bot))return true;
-        Player* main=Main(bot,*s);Player* off=Off(bot,*s,main);
-        Player* actor=bot;
-        if(bot->getClass()==CLASS_HUNTER && bot->HasAura(34477))
-            if(Unit* receiver=bot->getHostileRefManager().GetThreatRedirectionTarget();receiver && receiver->IsAlive()
-                && receiver->IsInMap(bot) && std::find(s->duties.gruulTanks.begin(),s->duties.gruulTanks.end(),receiver->GetGUIDLow())!=s->duties.gruulTanks.end())
-                actor=Resolve(bot,receiver->GetGUIDLow());
-        if(actor==main && main)return true;
-        if (actor && PlayerbotAI::IsTank(actor) && (actor != off || target->GetTypeId() != TYPEID_UNIT
-            || !static_cast<Creature const*>(target)->IsWorldBoss())) return true;
-        if(control)*control=true;
-        float self=actor?target->getThreatManager().getThreat(actor):0,mt=main?target->getThreatManager().getThreat(main):0;
-        // Protect the native holder's lead while the other tank builds second.
-        // MD is governed by the receiving tank's threat, not the hunter's.
-        if(actor==off && off){hold=target->GetVictim()!=main || mt<=self*1.08f+200;return true;}
-        if(actor!=bot){hold=!main || target->GetVictim()!=main || mt<=self*1.08f+200;return true;}
-        // Keep MD above this gate: its damage belongs to the receiving tank.
-        // Only the initial carry can hold damage for position. Cave-in escapes
-        // and later recentering keep the ordinary threat gates below.
-        if (!PlayerbotAI::IsTank(bot) && !s->initialPositioned && !s->scatter
-            && spread::BossDamagePending({target->GetPositionX(),target->GetPositionY(),target->GetPositionZ()},
-                {s->center.x,s->center.y,s->center.z}))
-        {hold=true;return true;}
-        // [2026-12-11 站长口径] **不给单独 boss 做额外仇恨门限**：Gruul 的伤害准入交回通用门
-        //   （`AttackAction::WaitingForTankThreat()`：起手 lead 阶梯 / 100% 停手 / 90% 继续）。
-        //   这里返回 false = "本策略不接管"，只保留上面的角色职责（主副坦、MD 接收者）、
-        //   `control` 输出，以及上面已经处理过的初始带位位移 hold。
-        return false;
-    }
-    Player* FullHealthPatient(Player* bot)
-    {
-        std::lock_guard<std::recursive_mutex> lock(mutex);State* s=Find(bot);
-        if(!s || !s->started || !s->duties.plan.healers.count(bot->GetGUIDLow()))return nullptr;
-        Player* main=Main(bot,*s);Player* off=Off(bot,*s,main);
-        auto duty=s->duties.gruulHealers.find(bot->GetGUIDLow());
-        Player* primary=duty==s->duties.gruulHealers.end()?nullptr:Resolve(bot,duty->second);
-        Player* urgent=nullptr;
-        for(Player* p:{main,off})if(p && p->IsAlive() && (!urgent || p->GetHealthPercent()<urgent->GetHealthPercent()))urgent=p;
-        if(urgent && urgent->GetHealthPercent()<70)return urgent;
-        if(primary && primary->IsAlive())return primary;
-        return urgent && urgent->GetHealthPercent()<95?urgent:nullptr;
-    }
-    bool PreSilence(Player* bot)
+    static bool PreSilence(Player* bot)
     {
         std::lock_guard<std::recursive_mutex> lock(mutex);State* s=Find(bot);
         if(!s || !s->started || s->scatter)return false;
@@ -1752,7 +2259,7 @@ namespace ai::gruul
         uint32 elapsed=WorldTimer::getMSTimeDiff(s->silenceAt?s->silenceAt:s->combatAt,WorldTimer::getMSTime());
         return elapsed>=(s->silenceAt?27000u:107000u);
     }
-    bool PreparingShatter(Player* bot)
+    static bool PreparingShatter(Player* bot)
     {
         std::lock_guard<std::recursive_mutex> lock(mutex);State* s=Find(bot);
         if(!s || !s->started)return false;
@@ -1761,24 +2268,9 @@ namespace ai::gruul
         uint32 elapsed=WorldTimer::getMSTimeDiff(s->phaseAt?s->phaseAt:s->combatAt,WorldTimer::getMSTime());
         return elapsed>=(s->phaseAt?62000u:27000u);
     }
-    float HealthGoal(Player* healer,Unit* patient)
-    {
-        std::lock_guard<std::recursive_mutex> lock(mutex);State* s=Find(healer);
-        if(!s || !s->started || !patient || !patient->IsPlayer() || !patient->IsAlive()
-            || !patient->IsInMap(healer) || !s->duties.plan.healers.count(healer->GetGUIDLow())
-            || !s->duties.plan.membership.count(patient->GetGUIDLow()))return 0;
-        // Hurtful Strike must land on a topped-up off tank between Shatters too.
-        if(patient==Off(healer,*s,Main(healer,*s)))return 100.0f;
-        return PreparingShatter(healer)?100.0f:90.0f;
-    }
     bool EncounterInProgress(Player const* scope)
     {
         return scope && scope->IsInWorld() && scope->GetMapId()==565 && InProgress(scope->GetMap()->GetInstanceData());
-    }
-    bool EntranceReady(Player* scope,Unit* boss)
-    {
-        return !boss || boss->GetEntry()!=19044 || boss->IsInCombat() || !Eligible(scope)
-            || RaidInside(scope,EntranceGate(scope));
     }
     bool WaitAtClosedGate(PlayerbotAI* ai)
     {
@@ -1975,5 +2467,110 @@ namespace ai::gruul
             return true;
         }
         return SupportThreat(ai,*s,boss);
+    }
+}
+
+namespace ai::encountercombat
+{
+    bool EntranceReady(Player* scope,Unit* boss)
+    {
+        return !boss || boss->GetEntry()!=19044 || boss->IsInCombat() || !gruul::Eligible(scope)
+            || gruul::RaidInside(scope,gruul::EntranceGate(scope));
+    }
+    bool OwnsFormation(Player* member,Unit* boss)
+    {
+        if(!gruul::Eligible(member) || !boss || boss->GetEntry()!=19044 || !boss->IsInMap(member)
+            || !boss->IsAlive() || !boss->IsInCombat())return false;
+        std::lock_guard<std::recursive_mutex> lock(gruul::mutex);
+        gruul::State const* state=gruul::Find(member);
+        return state && state->boss==boss->GetObjectGuid();
+    }
+    bool OwnsPosition(Player* bot)
+    {
+        std::lock_guard<std::recursive_mutex> lock(gruul::mutex);gruul::State* s=gruul::Find(bot);
+        Creature* boss=s?bot->GetMap()->GetCreature(s->boss):nullptr;
+        return boss && boss->IsAlive() && boss->IsInCombat()
+            && partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY())
+            && (s->scatter || gruul::NormalPositionActive(bot,*s));
+    }
+    bool TankThreat(Player* bot,Unit* target,unsigned rank,float& threat)
+    {
+        if(!gruul::Eligible(bot) || !target || target->GetEntry()!=19044 || !target->IsInMap(bot))return false;
+        std::lock_guard<std::recursive_mutex> lock(gruul::mutex);gruul::State* s=gruul::Find(bot);
+        if(!s || s->boss!=target->GetObjectGuid())return false;
+        Player* main=gruul::Main(bot,*s);Player* off=gruul::Off(bot,*s,main);
+        Player* tank=rank==1 || bot==off || !target->CanReachWithMeleeAttack(bot)?main:off;
+        threat=tank && tank->IsAlive() && (tank==main || target->CanReachWithMeleeAttack(tank))
+            ?target->getThreatManager().getThreat(tank):0;
+        return true;
+    }
+    bool AllowsTaunt(Player* bot,Unit* target)
+    {
+        if(!gruul::Eligible(bot) || !target || target->GetEntry()!=19044)return true;
+        std::lock_guard<std::recursive_mutex> lock(gruul::mutex);gruul::State* s=gruul::Find(bot);
+        return !s || target->GetObjectGuid()!=s->boss || (gruul::Main(bot,*s)==bot
+            && (!s->stageEntrance || target->IsInCombat() || gruul::ManualOpening(bot,target)));
+    }
+    ThreatDecision ThreatFor(Player* bot,Unit* target)
+    {
+        if(!gruul::Eligible(bot) || !target || target->GetEntry()!=19044 || !target->IsInMap(bot))return {};
+        std::lock_guard<std::recursive_mutex> lock(gruul::mutex);gruul::State* s=gruul::Find(bot);
+        if(!s || target->GetObjectGuid()!=s->boss)return {};
+        if(s->stageEntrance && !target->IsInCombat() && !gruul::ManualOpening(bot,target))
+            return {ThreatAction::Hold, false};
+        if(PlayerbotAI::IsHeal(bot))return {ThreatAction::Allow, false};
+        Player* main=gruul::Main(bot,*s);Player* off=gruul::Off(bot,*s,main);
+        Player* actor=bot;
+        if(bot->getClass()==CLASS_HUNTER && bot->HasAura(34477))
+            if(Unit* receiver=bot->getHostileRefManager().GetThreatRedirectionTarget();receiver && receiver->IsAlive()
+                && receiver->IsInMap(bot) && std::find(s->duties.gruulTanks.begin(),s->duties.gruulTanks.end(),receiver->GetGUIDLow())!=s->duties.gruulTanks.end())
+                actor=gruul::Resolve(bot,receiver->GetGUIDLow());
+        if(actor==main && main)return {ThreatAction::Allow, false};
+        if (actor && PlayerbotAI::IsTank(actor) && (actor != off || target->GetTypeId() != TYPEID_UNIT
+            || !static_cast<Creature const*>(target)->IsWorldBoss())) return {ThreatAction::Allow, false};
+        float self=actor?target->getThreatManager().getThreat(actor):0,mt=main?target->getThreatManager().getThreat(main):0;
+        // Protect the native holder's lead while the other tank builds second.
+        // MD is governed by the receiving tank's threat, not the hunter's.
+        if (actor==off && off)
+            return {(target->GetVictim()!=main || mt<=self*1.08f+200) ? ThreatAction::Hold : ThreatAction::Allow, true};
+        if (actor!=bot)
+            return {(!main || target->GetVictim()!=main || mt<=self*1.08f+200) ? ThreatAction::Hold : ThreatAction::Allow, true};
+        // Keep MD above this gate: its damage belongs to the receiving tank.
+        // Only the initial carry can hold damage for position. Cave-in escapes
+        // and later recentering keep the ordinary threat gates below.
+        if (!PlayerbotAI::IsTank(bot) && !s->initialPositioned && !s->scatter
+            && spread::BossDamagePending({target->GetPositionX(),target->GetPositionY(),target->GetPositionZ()},
+                {s->center.x,s->center.y,s->center.z}))
+            return {ThreatAction::Hold, true};
+        // Ordinary damage uses the shared threat limits.
+        return {};
+    }
+    Player* AssignedTankPatient(Player* bot)
+    {
+        std::lock_guard<std::recursive_mutex> lock(gruul::mutex);gruul::State* s=gruul::Find(bot);
+        if(!s || !s->started || !s->duties.plan.healers.count(bot->GetGUIDLow()))return nullptr;
+        Player* main=gruul::Main(bot,*s);Player* off=gruul::Off(bot,*s,main);
+        auto duty=s->duties.gruulHealers.find(bot->GetGUIDLow());
+        Player* primary=duty==s->duties.gruulHealers.end()?nullptr:gruul::Resolve(bot,duty->second);
+        Player* urgent=nullptr;
+        for(Player* p:{main,off})if(p && p->IsAlive() && (!urgent || p->GetHealthPercent()<urgent->GetHealthPercent()))urgent=p;
+        if(urgent && urgent->GetHealthPercent()<70)return urgent;
+        if(primary && primary->IsAlive())return primary;
+        return urgent && urgent->GetHealthPercent()<95?urgent:nullptr;
+    }
+    float HealingGoal(Player* healer,Unit* patient)
+    {
+        std::lock_guard<std::recursive_mutex> lock(gruul::mutex);gruul::State* s=gruul::Find(healer);
+        if(!s || !s->started || !patient || !patient->IsPlayer() || !patient->IsAlive()
+            || !patient->IsInMap(healer) || !s->duties.plan.healers.count(healer->GetGUIDLow())
+            || !s->duties.plan.membership.count(patient->GetGUIDLow()))return 0;
+        // Hurtful Strike must land on a topped-up off tank between Shatters too.
+        if(patient==gruul::Off(healer,*s,gruul::Main(healer,*s)))return 100.0f;
+        return gruul::PreparingShatter(healer)?100.0f:90.0f;
+    }
+    PreventiveHealing PrepareHealing(Player* bot)
+    {
+        if (gruul::PreparingShatter(bot)) return PreventiveHealing::Raid;
+        return gruul::PreSilence(bot) ? PreventiveHealing::Tanks : PreventiveHealing::None;
     }
 }

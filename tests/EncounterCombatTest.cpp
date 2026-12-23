@@ -11,6 +11,15 @@
 
 using namespace ai::encountercombat;
 
+// A positive exemption only short-circuits a non-immune spell.
+// A hold always wins, including when the actor needs no threat monitoring.
+static_assert(!ThreatDecision{}.Applies() && !ThreatDecision{}.OverridesSpell(false));
+static_assert(!ThreatDecision{}.OverridesSpell(true));
+static_assert(ThreatDecision{ThreatAction::Allow, false}.OverridesSpell(false));
+static_assert(!ThreatDecision{ThreatAction::Allow, true}.OverridesSpell(true));
+static_assert(ThreatDecision{ThreatAction::Hold, false}.OverridesSpell(true));
+static_assert(ThreatDecision{ThreatAction::Hold, true}.Holds());
+
 static_assert(ai::kargath::Matches(540, 16808));
 static_assert(!ai::kargath::Matches(540, 16809));
 static_assert(!ai::kargath::Matches(541, 16808));

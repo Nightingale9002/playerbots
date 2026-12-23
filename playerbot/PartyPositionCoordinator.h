@@ -4,7 +4,7 @@
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/GroundPacking.h"
-#include "playerbot/GruulStrategy.h"
+#include "playerbot/EncounterCombat.h"
 #include "playerbot/EncounterSpreadPolicy.h"
 #include "playerbot/PartyEscort.h"
 #include <cstdlib>
@@ -3532,7 +3532,7 @@ namespace partypos
         }
 
         uint32 groupId = group->GetId();
-        if (!danger || ai::gruul::OwnsFormation(leader, danger))
+        if (!danger || ai::encountercombat::OwnsFormation(leader, danger))
         {
             std::scoped_lock lock(PlanMutex());
             Plans().erase(groupId);

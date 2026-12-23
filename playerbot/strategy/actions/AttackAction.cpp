@@ -1,4 +1,4 @@
-#include "playerbot/GruulStrategy.h"
+#include "playerbot/EncounterCombat.h"
 #include "playerbot/encounters/leotheras/leotheras.h"
 
 #include "playerbot/playerbot.h"
@@ -450,8 +450,8 @@ bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* targe
     if (!ai || !bot || !bot->IsInWorld()) return false;
     // A stale corpse/despawned selection must not hold the non-combat engine.
     if (target && (!target->IsInWorld() || !target->IsAlive() || !target->IsInMap(bot))) return false;
-    bool gruulHold=false,gruulControl=false;
-    if(gruul::ThreatHold(bot,target,gruulHold,&gruulControl))return gruulControl;
+    if (auto const decision = encountercombat::ThreatFor(bot, target); decision.Applies())
+        return decision.control;
     // Off-tank threat is owned by encounter duties. An assigned pull owner
     // or another tank holding the target does not create an off-tank duty.
     if (ai->IsTank(bot)) return false;
@@ -1213,8 +1213,8 @@ bool AttackAction::WaitingForCastThreat(Player* bot, Unit* target, SpellEntry co
         || ai->IsInterruptableSpellCasting(target, spell->Id, EFFECT_MASK_ALL)) return false;
     if (!immune && PossibleAttackTargetsValue::IsOrderedFocus(target, bot)
         && !target->IsInCombat() && !target->getThreatManager().getCurrentVictim()) return false;
-    bool gruulHold = false;
-    if (gruul::ThreatHold(bot, target, gruulHold) && (gruulHold || !immune)) return gruulHold;
+    if (auto const decision = encountercombat::ThreatFor(bot, target); decision.OverridesSpell(immune))
+        return decision.Holds();
 
     std::set<uint32> path;
     double const extra = CompleteSpellThreat(bot, target, spell, path, 1, true);
@@ -1246,8 +1246,8 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
     if (!target || !ShouldControlThreat(ai, bot, target, eliteArea))
         return false;
 
-    bool gruulHold = false;
-    if (gruul::ThreatHold(bot, target, gruulHold)) return gruulHold;
+    if (auto const decision = encountercombat::ThreatFor(bot, target); decision.Applies())
+        return decision.Holds();
 
     // Explicit focus on an unengaged mob keeps its normal pull behavior.
     if (!eliteArea && PossibleAttackTargetsValue::IsOrderedFocus(target, bot)

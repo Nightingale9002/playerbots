@@ -17,7 +17,7 @@
 #include "playerbot/TankPullHealer.h"
 #include "playerbot/strategy/TankSplit.h"
 #include "playerbot/CombatMovementState.h"
-#include "playerbot/GruulStrategy.h"
+#include "playerbot/EncounterCombat.h"
 #include "playerbot/encounters/magtheridon/magtheridon.h"
 
 using namespace ai;
@@ -397,7 +397,7 @@ bool PullRequestAction::Execute(Event& event)
         return false;
     }
 
-    if (!gruul::EntranceReady(bot,target))
+    if (!encountercombat::EntranceReady(bot,target))
     {
         reply("未执行：等全团存活并进到格鲁尔闸门内侧后再起手。");
         return false;

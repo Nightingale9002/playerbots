@@ -11,7 +11,8 @@
 #include "playerbot/encounters/maulgar/maulgar.h"
 #include "playerbot/EncounterGroupPlan.h"
 #include "playerbot/EncounterReadyPlan.h"
-#include "playerbot/GruulStrategy.h"
+#include "playerbot/encounters/gruul/gruul.h"
+#include "playerbot/EncounterCombat.h"
 #include "playerbot/encounters/janalai/janalai.h"
 #include "playerbot/EncounterSpreadRules.h"
 #include "playerbot/EncounterSpread.h"
@@ -690,7 +691,7 @@ namespace ai::encountergroup
         if(scope->GetMapId()==565 && boss->GetEntry()==19044)
         {
             Plan plan;return ReadyPlan(scope,plan,nullptr,nullptr,nullptr,true) && plan.owners.count(19044)
-                && gruul::EntranceReady(scope,boss) && gruul::FormationReady(scope);
+                && encountercombat::EntranceReady(scope,boss) && gruul::FormationReady(scope);
         }
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -1232,7 +1233,7 @@ namespace ai::encountergroup
     {
         if (Player* patient=nightbane::FullHealthPatient(bot)) return patient;
         if (!bot || bot->GetMapId() != 565) return nullptr;
-        if(Player* tank=gruul::FullHealthPatient(bot))return tank;
+        if(Player* tank=encountercombat::AssignedTankPatient(bot))return tank;
         std::lock_guard<std::mutex> lock(mutex);
         Runtime const* state = Current(bot);
         if (!state || !state->plan.healers.count(bot->GetGUIDLow())

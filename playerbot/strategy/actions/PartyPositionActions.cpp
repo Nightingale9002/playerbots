@@ -1,4 +1,4 @@
-#include "playerbot/GruulStrategy.h"
+#include "playerbot/EncounterCombat.h"
 #include "playerbot/playerbot.h"
 #include "PartyPositionActions.h"
 #include "playerbot/PartyPositionCoordinator.h"
@@ -25,7 +25,7 @@ namespace
 
 bool MoveToPartySlotAction::isPossible()
 {
-    if(gruul::OwnsPosition(bot))return false;
+    if(encountercombat::OwnsPosition(bot))return false;
     partypos::Slot slot;
     char const* reason = nullptr;
     if (!partypos::SlotFor(bot, slot, &reason))

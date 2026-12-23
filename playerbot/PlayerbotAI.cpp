@@ -2,7 +2,7 @@
 #include "playerbot/SharedDamagePositioning.h"
 #include "playerbot/encounters/leotheras/leotheras.h"
 #include "playerbot/encounters/hydross/hydross.h"
-#include "playerbot/GruulStrategy.h"
+#include "playerbot/encounters/gruul/gruul.h"
 #include "playerbot/EncounterMovementLock.h"
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/encounters/lurker/lurker.h"

@@ -1,4 +1,5 @@
 #include "playerbot/EncounterCombat.h"
+#include "playerbot/encounters/gruul/gruul.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/strategy/AiObjectContext.h"
 #include "playerbot/TargetRulePolicy.h"
@@ -21,6 +22,16 @@
 
 namespace ai::encountercombat
 {
+    bool OwnsMisdirection(Player* bot)
+    {
+        return gruul::OwnsMisdirection(bot) || council::OwnsRedirect(bot);
+    }
+
+    bool UsesWorkingPositionSweep(Player const* bot)
+    {
+        return gruul::EncounterInProgress(bot);
+    }
+
     unsigned CountUnslowed(std::vector<Creature*> const& adds, float x, float y, float z, float radius)
     {
         unsigned count = 0;

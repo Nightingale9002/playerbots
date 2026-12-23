@@ -1,4 +1,3 @@
-#include "playerbot/GruulStrategy.h"
 #include "playerbot/EncounterCombat.h"
 #include "playerbot/EncounterPullCountdown.h"
 #include "playerbot/HealingPlan.h"
@@ -7750,7 +7749,7 @@ namespace ai
         }
         if (!ai->CanMove() || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
         uint32 const now = WorldTimer::getMSTime();
-        auto* sweep = gruul::EncounterInProgress(bot) ? &m->workingPositionSweep : &m->attackRangeSweep;
+        auto* sweep = encountercombat::UsesWorkingPositionSweep(bot) ? &m->workingPositionSweep : &m->attackRangeSweep;
         uint32 const retry = sweep && sweep->Pending() ? 500 : 750;
         if ((sweep && !movementplanning::Frame::Allowed())
             || (m->hunterRangeMoveAt && WorldTimer::getMSTimeDiff(m->hunterRangeMoveAt, now) < retry))
@@ -14433,7 +14432,7 @@ namespace ai
     static HealDuty HealAssignedDutyFor(Player* bot, BotMem* m, healing::Strategy const& strategy)
     {
         HealDuty duty{int(TP(m, "heal_role", 0.0) + 0.5), nullptr};
-        if(Player* tank=gruul::FullHealthPatient(bot))return {1,tank};
+        if(Player* tank=encountercombat::AssignedTankPatient(bot))return {1,tank};
         if (strategy.raidHealing && duty.role != 3) return {2, nullptr};
         // Group triage already identifies both conventional and ranged owners.
         // Do not replace it with a tank from another group in the raid allocator.
@@ -15489,7 +15488,7 @@ namespace ai
                 h.rescuePriority=h.hpPct<h.emergencyHp;
             }
             h.priorityHealGoal = ai::bosshealpriority::Goal(u, priorityHealRules);
-            h.priorityHealGoal = std::max(h.priorityHealGoal, gruul::HealthGoal(bot,u));
+            h.priorityHealGoal = std::max(h.priorityHealGoal, encountercombat::HealingGoal(bot,u));
             if (u->IsPlayer() && !(s.healing.fixedDuty && s.healing.raidHealing))
                 h.priorityHealGoal = std::max(h.priorityHealGoal, s.healing.healthGoal);
             if (fullHealthPatient==u || sprayPatient==u) h.priorityHealGoal=100.0f;
@@ -16901,7 +16900,7 @@ namespace ai
         if (bosshealpriority::NeedsHealing(cur->m_targets.getUnitTarget())
             || encountercombat::PeriodicDamageDue(cur->m_targets.getUnitTarget(),cur->GetCastedTime())) return false;
         if (Unit* patient=cur->m_targets.getUnitTarget(); patient
-            && patient->GetHealthPercent()<gruul::HealthGoal(s.bot,patient)) return false;
+            && patient->GetHealthPercent()<encountercombat::HealingGoal(s.bot,patient)) return false;
         if (Unit* patient = cur->m_targets.getUnitTarget(); patient
             && encountergroup::FullHealthPatient(s.bot) == patient
             && patient->GetHealth() < patient->GetMaxHealth()) return false;
@@ -17642,8 +17641,9 @@ namespace ai
         // when the emergency heal is momentarily unavailable. A Boss strategy
         // prefix alone does not mark a dispel as life-saving.
         if (emergencyPending) return HoldWait(m, "heal emergency");
-        if (gruul::PreSilence(s.bot) || gruul::PreparingShatter(s.bot))
-            for (HealTgt const& h : list) if (h.tank || gruul::PreparingShatter(s.bot))
+        auto const prepare = encountercombat::PrepareHealing(s.bot);
+        if (prepare != encountercombat::PreventiveHealing::None)
+            for (HealTgt const& h : list) if (h.tank || prepare == encountercombat::PreventiveHealing::Raid)
             {
                 // Native readiness, mana, GCD, aura ownership and cast admission
                 // stay in the existing healing executor. Rescue above wins.
@@ -22571,7 +22571,7 @@ namespace ai
         Player* bot = ai ? ai->GetBot() : nullptr;
         if (!bot || !target || !bot->IsInWorld() || !bot->GetMap())
             return TraceAdmissionDecision(ai, target, "execute-invalid-input", false);
-        if (!gruul::EntranceReady(bot, target))
+        if (!encountercombat::EntranceReady(bot, target))
             return TraceAdmissionDecision(ai, target, "execute-gruul-entrance", false);
         BotMem* m = Mem(bot->GetGUIDLow());
         if(encountercombat::council::TimedOpening(target))
@@ -25146,7 +25146,7 @@ namespace ai
         Player* bot=ai?ai->GetBot():nullptr;
         if(!bot || !bot->IsAlive() || !bot->IsInWorld() || bot->HasCharmer() || bot->IsMoving()
             || bot->hasUnitState(UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL|UNIT_STAT_ROOT|UNIT_STAT_PROPELLED)
-            || (!encounterOwned && !gruul::OwnsPosition(bot)) || ai->SkillIssuedThisTick())return false;
+            || (!encounterOwned && !encountercombat::OwnsPosition(bot)) || ai->SkillIssuedThisTick())return false;
         BotMem* m=Mem(bot->GetGUIDLow());
         if(m->spec==Spec::Unknown)m->spec=DetectSpec(ai);
         if(!HealCfgFor(bot->getClass(),m->spec))return false;
@@ -25570,7 +25570,7 @@ namespace ai
         // It may use the same instant rescue executor without opting into an
         // FSM rotation or releasing the higher-priority escape path.
         if (!OwnsMaintenance(ai)
-            && !gruul::OwnsPosition(bot)
+            && !encountercombat::OwnsPosition(bot)
             && !bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::MeleeEscape)) return false;
         return TickSurvivalInstants(ai, Mem(bot->GetGUIDLow()), bot);
     }
@@ -26257,7 +26257,7 @@ namespace ai
     {
         Group* group=bot->GetGroup();
         if (bot->getClass()!=CLASS_HUNTER || !group || !bot->GetMap()->IsDungeon()
-            || gruul::OwnsMisdirection(bot) || encountercombat::council::OwnsRedirect(bot))
+            || encountercombat::OwnsMisdirection(bot))
             return false;
 
         if (bot->IsInCombat())
@@ -28294,7 +28294,7 @@ namespace ai
         // [2026-12-04] 只要 boss 策略已经为这个 bot 安排站位（格鲁尔专属，
         // 或机制层 MechanicActiveProvider 激活），通用整团站位就跳过；
         // 不用 MechanicOwnsPosition，因为它也包含通用 plan 自身的 slot。
-        bool const bossOwnsSeat = gruul::OwnsPosition(bot)
+        bool const bossOwnsSeat = encountercombat::OwnsPosition(bot)
             || (partypos::MechanicActiveProvider() && partypos::MechanicActiveProvider()(bot));
         if (phase == PositionPhase::Urgent
             && ai::encounterposition::mechanics::MurmurMayShareAuraHazard(bot))
@@ -28352,8 +28352,8 @@ namespace ai
                 || partypos::TacticalSpreadAssigned(bot);
         }
         // Mechanic ownership selects this executor too. Only the generic
-        // formation yields to it; Gruul has its own movement executor.
-        if (executeSlot && !gruul::OwnsPosition(bot)
+        // formation yields to the encounter movement executor.
+        if (executeSlot && !encountercombat::OwnsPosition(bot)
             && (phase != PositionPhase::Formation || !bossOwnsSeat) && !m->positionSlotAttempted)
         {
             m->positionSlotAttempted = true;

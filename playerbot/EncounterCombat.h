@@ -25,6 +25,32 @@ namespace ai::encountercombat
     // Default alone falls through to ordinary targeting and threat rules.
     enum class Pickup { Default, Wait, Proceed };
     enum class Redirect { Default, Hold, Cast };
+    // Only Default delegates to ordinary threat rules. A controlled actor
+    // can still be allowed to attack (for example, the second tank).
+    enum class ThreatAction { Default, Allow, Hold };
+    struct ThreatDecision
+    {
+        ThreatAction action = ThreatAction::Default;
+        bool control = false;
+        constexpr bool Applies() const { return action != ThreatAction::Default; }
+        constexpr bool Holds() const { return action == ThreatAction::Hold; }
+        constexpr bool OverridesSpell(bool immune) const { return Holds() || (Applies() && !immune); }
+    };
+    ThreatDecision ThreatFor(Player* bot, Unit* target);
+    bool TankThreat(Player* bot, Unit* target, unsigned rank, float& threat);
+    bool AllowsTaunt(Player* bot, Unit* target);
+    bool OwnsMisdirection(Player* bot);
+
+    bool EntranceReady(Player* bot, Unit* boss);
+    bool OwnsFormation(Player* bot, Unit* boss);
+    bool OwnsPosition(Player* bot);
+    bool UsesWorkingPositionSweep(Player const* bot);
+
+    enum class PreventiveHealing { None, Tanks, Raid };
+    PreventiveHealing PrepareHealing(Player* bot);
+    Player* AssignedTankPatient(Player* bot);
+    float HealingGoal(Player* healer, Unit* patient);
+
     Pickup PickupFor(Player* member, Creature* enemy);
     Redirect RedirectThreat(PlayerbotAI* ai);
     bool CanRebuffAsOffTank(Player* bot, Unit* target);
