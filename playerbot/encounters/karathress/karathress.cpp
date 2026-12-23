@@ -247,13 +247,23 @@ namespace ai::karathress
             if (pair && guard && guard->IsInCombat() && !guard->IsIgnoringMisdirection()
                 && (guard->GetVictim() != pair || guard->getThreatManager().getThreat(pair) < 1500.f))
             {
-                if (bot->HasAura(34477))
-                {
-                    if (misdirection::Shoot(ai,pair,guard)) return true;
-                }
-                else if (bot->IsSpellReady(34477) && !bot->HasGCD(nullptr) && bot->IsWithinDistInMap(pair,30.f)
-                    && bot->IsWithinDistInMap(guard,35.f) && bot->IsWithinLOSInMap(pair)
+                bool const armed = bot->HasAura(34477);
+                bool const ready = !armed && bot->IsSpellReady(34477);
+                bool const inCastRange = bot->IsWithinDistInMap(pair,30.f);
+                bool const inShotRange = bot->IsWithinDistInMap(guard,35.f);
+                // The ordinary damage rotation waits for threat and cannot
+                // close the distance for the very shots that establish it.
+                if (ready && inCastRange && !bot->HasGCD(nullptr) && bot->IsWithinLOSInMap(pair)
                     && ai->CastSpell(34477,pair,nullptr,false)) return true;
+                if (armed && inShotRange && misdirection::Shoot(ai,pair,guard)) return true;
+                if ((armed || ready) && (!inShotRange || (ready && !inCastRange))
+                    && ai->CanMove() && !ai->IsJumping() && !bot->IsNonMeleeSpellCasted(false))
+                {
+                    MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
+                    botmove::Reserve(bot,MovementOwner::BossMechanic);
+                    if (!inShotRange ? botmove::MoveTo(bot,guard,30.f) : botmove::MoveTo(bot,pair,25.f))
+                        return true;
+                }
             }
         }
 
