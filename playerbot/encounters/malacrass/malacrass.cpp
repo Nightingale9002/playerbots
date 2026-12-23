@@ -1,6 +1,10 @@
 #include "playerbot/strategy/DpsFsm.h"
 // Migrated from playerbot/MalacrassTactics.h (file-architecture move only).
 #include "playerbot/encounters/malacrass/malacrass.h"
+#include <set>
+#include "Grids/CellImpl.h"
+#include "Grids/GridNotifiers.h"
+#include "Grids/GridNotifiersImpl.h"
 
 namespace ai::malacrass {
 
@@ -52,7 +56,7 @@ bool IsActor(Unit* unit) {
 Creature* ActiveBoss(Player* bot) {
         if (!bot || !bot->IsInWorld() || !bot->IsAlive() || !bot->GetGroup()
             || bot->GetMapId() != MapId) return nullptr;
-        auto* instance = dynamic_cast<instance_zulaman*>(bot->GetMap()->GetInstanceData());
+        auto* instance = dynamic_cast<ScriptedInstance*>(bot->GetMap()->GetInstanceData());
         Creature* boss = instance ? instance->GetSingleCreatureFromStorage(Boss, true) : nullptr;
         if (!boss || !boss->IsInWorld() || !boss->IsAlive()) return nullptr;
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
@@ -82,11 +86,18 @@ int AuraRemaining(Unit* target, uint32 spell, int* maximum) {
     }
 
 bool ControlEligible(delrissa::Slot const& slot, Creature* target) {
+        if (targetpolicy::IgnoresControl(PossibleAttackTargetsValue::IgnoreModeOf(target))) return false;
         auto const* spell = sSpellTemplate.LookupEntry<SpellEntry>(slot.spell);
         if (!spell || (spell->TargetCreatureType && !(spell->TargetCreatureType & target->GetCreatureTypeMask())))
             return false;
         if (AuraRemaining(target, slot.spell) > 0) return true;
-        if (target->IsImmuneToSpell(spell, false, 0, slot.owner)) return false;
+        if (Spell* cast = partycontrol::ActiveCast(slot.owner); cast && cast->m_spellInfo
+            && cast->m_targets.getUnitTargetGuid() == target->GetObjectGuid()
+            && sSpellMgr.GetFirstSpellInChain(cast->m_spellInfo->Id) == sSpellMgr.GetFirstSpellInChain(slot.spell))
+            return true;
+        if (slot.owner->GetPower(POWER_MANA) < Spell::CalculatePowerCost(spell, slot.owner)) return false;
+        if (slot.owner->IsSpellOnPermanentCooldown(*spell) || slot.owner->GetSpellCooldownLeftMs(*spell) > 0
+            || target->IsImmuneToSpell(spell, false, 0, slot.owner)) return false;
         for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
             if (delrissa::ControlEffect(spell, i)
                 && !target->IsImmuneToSpellEffect(spell, SpellEffectIndex(i), false)) return true;
@@ -103,10 +114,46 @@ bool IsSmallAdd(Creature* creature, Creature* boss) {
             || (creature->GetEntry() == Snake && source.IsGameObject() && source.GetEntry() == SnakeTrap);
     }
 
+// An announced assignment protects the opening cast, not an indefinite wait
+// for an unreachable or otherwise unavailable caster. Only count combat time.
+struct ControlAttempt
+{
+    ObjectGuid target, owner;
+    uint32 since = 0;
+    std::set<ObjectGuid> failed;
+
+    void Observe(ObjectGuid helper, bool engaged, bool executing, uint32 now)
+    {
+        if (target != helper || !engaged || executing)
+        {
+            *this = {};
+            target = helper;
+        }
+        else if (since && WorldTimer::getMSTimeDiff(since, now) >= 8000)
+        {
+            failed.insert(owner);
+            since = 0;
+        }
+    }
+
+    void Assign(ObjectGuid caster, uint32 now)
+    {
+        if (caster.IsEmpty()) since = 0;
+        else if (!since || owner != caster) since = now ? now : 1;
+        owner = caster;
+    }
+};
+
 Plan Current(Player* bot) {
         Creature* boss = ActiveBoss(bot);
         if (!bot || !bot->GetGroup() || bot->GetMapId() != MapId) return {};
-        struct State { uint32 at = 0, started = 0, logged = 0; bool siphon = false; Plan plan; };
+        struct State
+        {
+            uint32 at = 0, started = 0, logged = 0;
+            bool siphon = false;
+            Plan plan;
+            std::array<ControlAttempt, 4> attempts{};
+        };
         static std::mutex mutex;
         static std::map<std::pair<uint32, uint32>, State> states;
         std::lock_guard<std::mutex> lock(mutex);
@@ -144,31 +191,40 @@ Plan Current(Player* bot) {
         state.siphon = siphon;
 
         std::array<Creature*, 4> helpers{};
-        Creature* small = nullptr;
-        auto& store = bot->GetMap()->GetObjectsStore();
-        for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+        auto* instance = static_cast<ScriptedInstance*>(bot->GetMap()->GetInstanceData());
+        for (uint32 entry = NPC_ALYSON; entry <= NPC_KORAGG; ++entry)
         {
-            Creature* creature = it->second;
-            if (!creature || !creature->IsInWorld() || !creature->IsAlive()) continue;
-            int const group = GroupOf(creature->GetEntry());
-            if (group >= 0 && creature->GetSpawnerGuid() == plan.boss) helpers[group] = creature;
-            else if (IsSmallAdd(creature, boss) && bot->CanAttack(creature))
-                if (!small || std::make_pair(creature->GetHealth(), creature->GetGUIDLow())
-                    < std::make_pair(small->GetHealth(), small->GetGUIDLow())) small = creature;
+            Creature* helper = instance->GetSingleCreatureFromStorage(entry, true);
+            if (helper && helper->IsInWorld() && helper->IsAlive() && helper->GetSpawnerGuid() == plan.boss)
+                helpers[GroupOf(entry)] = helper;
         }
+        Creature* small = nullptr;
+        auto collect = [&](Creature* creature)
+        {
+            if (IsSmallAdd(creature, boss) && bot->CanAttack(creature)
+                && (!small || std::make_pair(creature->GetHealth(), creature->GetGUIDLow())
+                    < std::make_pair(small->GetHealth(), small->GetGUIDLow()))) small = creature;
+        };
+        MaNGOS::CreatureWorker<decltype(collect)> worker(boss, collect);
+        Cell::VisitAllObjects(boss->GetPositionX(), boss->GetPositionY(), bot->GetMap(), worker, 65.0f, true);
         if (small) plan.focus = small->GetObjectGuid();
         for (Creature* helper : helpers) if (helper) plan.actors.push_back(helper->GetObjectGuid());
 
         std::array<partycontrol::ControlExecution, 4> executions{};
         for (unsigned t = 0; t < helpers.size(); ++t)
+        {
             if (helpers[t]) executions[t] = partycontrol::ObserveLongControl(bot, helpers[t]);
+            state.attempts[t].Observe(helpers[t] ? helpers[t]->GetObjectGuid() : ObjectGuid(),
+                boss->IsInCombat(), bool(executions[t]), now);
+        }
 
         static char const* names[] = {"polymorph", "hibernate", "banish", "shackle undead"};
         std::vector<delrissa::Slot> slots;
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->getSource();
-            if (!delrissa::Member(member, bot) || !member->GetPlayerbotAI() || PlayerbotAI::IsTank(member)) continue;
+            if (!delrissa::Member(member, bot) || !member->GetPlayerbotAI() || member->isRealPlayer() || PlayerbotAI::IsTank(member)
+                || !member->IsWithinDistInMap(boss, 80.0f)) continue;
             for (auto const* name : names)
                 if (uint32 id = delrissa::Known(member, name)) slots.push_back({member, id, name, 100});
         }
@@ -176,9 +232,10 @@ Plan Current(Player* bot) {
         { return std::make_pair(a.owner->GetGUIDLow(), a.spell) < std::make_pair(b.owner->GetGUIDLow(), b.spell); });
         std::array<std::vector<delrissa::ControlEdge>, 4> edges;
         for (unsigned t = 0; t < helpers.size(); ++t)
-            if (helpers[t])
+            if (helpers[t] && !PossibleAttackTargetsValue::IsPlayerSkullMarked(helpers[t], bot))
                 for (unsigned s = 0; s < slots.size(); ++s)
-                    if (ControlEligible(slots[s], helpers[t]))
+                    if (!state.attempts[t].failed.count(slots[s].owner->GetObjectGuid())
+                        && ControlEligible(slots[s], helpers[t]))
                     {
                         // A real player's cast/aura owns its target just like a
                         // bot's. Ability or assignment alone is not execution.
@@ -211,16 +268,25 @@ Plan Current(Player* bot) {
                 }
                 if (id) plan.controls.push_back({slot.owner->GetObjectGuid(), helpers[t]->GetObjectGuid(), id, slot.name});
             }
-        // Bot assignments remain available for a first cast or replacement,
-        // but only real execution removes a helper from the kill queue.
+        for (unsigned t = 0; t < helpers.size(); ++t)
+        {
+            ObjectGuid caster;
+            if (boss->IsInCombat() && !executions[t] && assignment[t] >= 0)
+                caster = slots[assignment[t]].owner->GetObjectGuid();
+            state.attempts[t].Assign(caster, now);
+        }
+        // A missing class, death, immunity or a lost assignment leaves a kill
+        // target. Never race a controller's first cast with a damage order.
         Creature* uncontrolled = nullptr;
         for (unsigned t = 0; t < helpers.size(); ++t)
         {
             Creature* helper = helpers[t];
-            if (!helper || executions[t]) continue;
+            if (!helper || executions[t] || std::any_of(plan.controls.begin(), plan.controls.end(),
+                [&](auto const& task) { return task.target == helper->GetObjectGuid(); })) continue;
             plan.uncontrolled.push_back(helper->GetObjectGuid());
             // A dead banisher's remaining aura still makes the add invulnerable.
-            if (PossibleAttackTargetsValue::IsImmuneToDamage(helper, bot)) continue;
+            if (!targetpolicy::Allows(PossibleAttackTargetsValue::IgnoreModeOf(helper), false)
+                || PossibleAttackTargetsValue::IsImmuneToDamage(helper, bot)) continue;
             if (!uncontrolled || helper->GetObjectGuid() == state.plan.focus
                 || (uncontrolled->GetObjectGuid() != state.plan.focus
                     && std::make_pair(helper->GetHealth(), helper->GetGUIDLow())
@@ -246,11 +312,71 @@ Plan Current(Player* bot) {
         return plan;
     }
 
+static bool Protected(Player* bot, Unit* target, Plan const& plan) {
+        return plan.active && target->GetSpawnerGuid() == plan.boss
+            && (std::any_of(plan.controls.begin(), plan.controls.end(), [&](auto const& task)
+                { return task.target == target->GetObjectGuid(); }) || partycontrol::ObserveLongControl(bot, target));
+    }
+
 bool Reserved(Player* bot, Unit* target) {
         if (!target || GroupOf(target->GetEntry()) < 0 || !IsActor(target)) return false;
+        return Protected(bot, target, Current(bot));
+    }
+
+bool SingleTargetOpening(Player* bot, Unit* target) {
+        if (!IsActor(target)) return false;
         Plan const plan = Current(bot);
-        return plan.active && target->GetSpawnerGuid() == plan.boss
-            && bool(partycontrol::ObserveLongControl(bot, target));
+        if (!plan.active) return false;
+        if (!plan.controls.empty()) return true;
+        for (ObjectGuid const& guid : plan.actors)
+            if (guid != plan.boss)
+                if (Creature* helper = bot->GetMap()->GetCreature(guid); helper && Protected(bot, helper, plan))
+                    return true;
+        return false;
+    }
+
+bool HoldConsecration(Player* bot) {
+        if (!bot || bot->GetMapId() != MapId || bot->getClass() != CLASS_PALADIN) return false;
+        Plan const plan = Current(bot);
+        for (ObjectGuid const& guid : plan.actors)
+            if (guid != plan.boss)
+                if (Creature* helper = bot->GetMap()->GetCreature(guid); helper && helper->IsAlive()
+                    && bot->IsWithinDistInMap(helper, 10.0f) && Protected(bot, helper, plan)) return true;
+        return false;
+    }
+
+bool SeparatedControl(Player* bot, Unit* target) {
+        // An assignment protects casts immediately; only landed stationary CC
+        // warrants moving the pack. Include Banish and damage-breakable Shackle.
+        return target && GroupOf(target->GetEntry()) >= 0 && IsActor(target)
+            && (AuraRemaining(target, 118) || AuraRemaining(target, 2637)
+                || AuraRemaining(target, 710) || AuraRemaining(target, 9484)) && Reserved(bot, target);
+    }
+
+static bool HoldsBossWithBackup(Player* bot, Unit* boss) {
+        if (!boss || boss->GetVictim() != bot) return false;
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            if (Player* peer = ref->getSource(); peer != bot && delrissa::Member(peer, bot)
+                && PlayerbotAI::IsTank(peer) && peer->IsWithinDistInMap(boss, 80.0f))
+                return true;
+        return false;
+    }
+
+bool TankTargets(Player* bot, std::vector<Unit*>& targets) {
+        if (!bot || bot->GetMapId() != MapId) return false;
+        Creature* boss = ActiveBoss(bot);
+        if (!HoldsBossWithBackup(bot, boss)) return false;
+        targets.push_back(boss);
+        return true;
+    }
+
+Unit* HelperFocus(Player* bot) {
+        if (!bot || bot->GetMapId() != MapId || !bot->IsInCombat()) return nullptr;
+        Plan const plan = Current(bot);
+        if (!plan.active || plan.focus == plan.boss || GroupOf(plan.focus.GetEntry()) < 0) return nullptr;
+        Unit* helper = bot->GetMap()->GetUnit(plan.focus);
+        return helper && helper->IsAlive() && bot->CanAttack(helper)
+            && PossibleAttackTargetsValue::AllowsDamageTarget(helper, bot) ? helper : nullptr;
     }
 
 bool AllowsDamage(Player* bot, Unit* target) { return !Reserved(bot, target); }
@@ -259,7 +385,7 @@ bool BuffsReady(Player* bot) {
         bool mage = false;
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             if (Player* member = ref->getSource(); delrissa::Member(member, bot)
-                && delrissa::Known(member, "dampen magic")) mage = true;
+                && !member->isRealPlayer() && delrissa::Known(member, "dampen magic")) mage = true;
         if (!mage) return true;
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             if (Player* member = ref->getSource(); delrissa::Member(member, bot)
@@ -318,9 +444,12 @@ namespace ai::malacrass
         // Unassigned helpers take priority, then native summons, then the boss.
         Unit* target = bot->GetMap()->GetUnit(plan.focus);
         // The shared ignore rule keeps casting-only helpers out of tank duties.
-        if (target && PlayerbotAI::IsTank(bot)
-            && !targetpolicy::Allows(PossibleAttackTargetsValue::IgnoreModeOf(target), true))
-            target = bot->GetMap()->GetUnit(plan.boss);
+        if (PlayerbotAI::IsTank(bot))
+        {
+            Unit* boss = bot->GetMap()->GetUnit(plan.boss);
+            if (HoldsBossWithBackup(bot, boss) || !target
+                || !targetpolicy::Allows(PossibleAttackTargetsValue::IgnoreModeOf(target), true)) target = boss;
+        }
         Unit* ordered = bot->GetVictim();
         if (!PlayerbotAI::IsTank(bot) && ordered && PossibleAttackTargetsValue::IsOrderedFocus(ordered, bot)
             && PossibleAttackTargetsValue::AllowsDamageTarget(ordered, bot)) target = ordered;

@@ -37,6 +37,11 @@ struct Plan
     bool IsSmallAdd(Creature* creature, Creature* boss);
     Plan Current(Player* bot);
     bool Reserved(Player* bot, Unit* target);
+    bool SingleTargetOpening(Player* bot, Unit* target);
+    bool HoldConsecration(Player* bot);
+    bool SeparatedControl(Player* bot, Unit* target);
+    bool TankTargets(Player* bot, std::vector<Unit*>& targets);
+    Unit* HelperFocus(Player* bot);
     bool AllowsDamage(Player* bot, Unit* target);
     bool BuffsReady(Player* bot);
     bool AssignedControl(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target);

@@ -1008,8 +1008,8 @@ bool PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(Unit* target, Pl
 {
     // Pending casts protect the damage queue. Only an applied aura changes
     // which enemies the tank can carry with the pack.
-    return bot && partycontrol::HasTankSeparationControl(target)
-        && ShouldProtectCrowdControl(target, bot);
+    return bot && (malacrass::SeparatedControl(bot, target)
+        || (partycontrol::HasTankSeparationControl(target) && ShouldProtectCrowdControl(target, bot)));
 }
 namespace
 {

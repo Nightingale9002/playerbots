@@ -3,6 +3,7 @@
 #include "playerbot/strategy/TankSplit.h"
 #include "playerbot/EncounterPullCountdown.h"
 #include "playerbot/encounters/hydross/hydross.h"
+#include "playerbot/encounters/malacrass/malacrass.h"
 #include "playerbot/strategy/PassiveMultiplier.h"
 #include "playerbot/PullbackSafety.h"
 #include "playerbot/strategy/DpsFsm.h"
@@ -103,6 +104,10 @@ std::string PullStrategy::GetPullActionName() const
     // Once emission starts, keep the chosen spell despite its new cooldown.
     if (target && target->GetObjectGuid() == openingSpellTarget && !openingSpell.empty())
         return openingSpell;
+    // An explicit opener also authorizes shield bounces. Use the existing
+    // single-target seal/judgement opening when helpers need protection.
+    if (bot->getClass() == CLASS_PALADIN && malacrass::SingleTargetOpening(bot, target))
+        return "judgement";
     if (bot->getClass() == CLASS_PALADIN && ai->IsTank(bot) && target
         && (target->GetCreatureType() == CREATURE_TYPE_UNDEAD || target->GetCreatureType() == CREATURE_TYPE_DEMON)
         && ai->HasSpell("exorcism"))
@@ -235,7 +240,8 @@ std::string PullStrategy::GetPreActionName() const
     if (GetPullActionName() == "exorcism") return "";
     if (openingMode == OpeningMode::Push && ai->GetBot()->getClass() == CLASS_WARRIOR)
         return ai->GetBot()->GetShapeshiftForm() == FORM_BATTLESTANCE ? "" : "battle stance";
-    if (openingMode == OpeningMode::Push && ai->GetBot()->getClass() == CLASS_PALADIN)
+    if (ai->GetBot()->getClass() == CLASS_PALADIN
+        && (openingMode == OpeningMode::Push || GetPullActionName() == "judgement"))
     {
         // Push uses Judgement even when this strategy was created for Avenger's
         // Shield (which has no seal pre-action). An existing seal is sufficient.

@@ -457,14 +457,32 @@ bool PullRequestAction::Execute(Event& event)
     bool const manualOpening = manualTank;
     // Validate the named target before AllowManualPull installs the order.
     // The explicit opening can engage idle ignore-threat targets and break control.
-    bool const validTarget = manualOpening
-        ? PossibleTargetsValue::IsValid(target, bot, remoteOrder, true)
-            && AttackersValue::IsValid(target, bot, nullptr, false, false)
-            && PossibleAttackTargetsValue::IsPossibleTarget(target, bot, maxPullDistance, false, true)
-        : AttackersValue::IsValid(target, bot, nullptr, false);
-    if (!validTarget)
+    char const* rejected = nullptr;
+    if (!manualOpening)
     {
-        if (manual) reply("未执行：目标不满足可攻击条件，无法拉怪。");
+        if (!AttackersValue::IsValid(target, bot, nullptr, false)) rejected = "目标不满足可攻击条件";
+    }
+    else if (!PossibleTargetsValue::IsValid(target, bot, remoteOrder, true))
+    {
+        if (!target->IsInWorld() || !target->IsInMap(bot)) rejected = "目标不在当前地图或实例";
+        else if (!target->IsAlive()) rejected = "目标已死亡";
+        else if (!bot->CanAttack(target) || bot->IsFriend(target)) rejected = "目标当前不可攻击或为友方";
+        else if (!remoteOrder && !target->IsVisibleForOrDetect(bot, bot->GetCamera().GetBody(), true))
+            rejected = "坦克看不到目标，请靠近后重试";
+        else rejected = "目标当前不可选中";
+    }
+    else if (!AttackersValue::IsValid(target, bot, nullptr, false, false))
+        rejected = target->GetCombatManager().IsInEvadeMode() ? "目标正在闪避或归位" : "目标未通过敌对单位检查";
+    else if (!PossibleAttackTargetsValue::IsPossibleTarget(target, bot, maxPullDistance, false, true))
+    {
+        if (PossibleAttackTargetsValue::IsImmuneToDamage(target, bot)) rejected = "目标当前免疫伤害";
+        else if (!PossibleAttackTargetsValue::AllowsTarget(target, bot, true)) rejected = "目标受控制保护或遭遇分工限制";
+        else if (!bot->IsWithinDistInMap(target, maxPullDistance)) rejected = "目标超出当前实例内的拉怪范围";
+        else rejected = "目标归属或类型不允许拉怪";
+    }
+    if (rejected)
+    {
+        if (manual) reply(std::string("未执行：") + rejected + "（目标 " + std::to_string(target->GetEntry()) + "）。");
         else ai->TellPlayerNoFacing(requester, "目标不满足可攻击条件，无法拉怪。");
         return false;
     }

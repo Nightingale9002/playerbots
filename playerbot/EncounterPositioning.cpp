@@ -282,7 +282,14 @@ namespace ai
                 {
                     if (ours) controlled.push_back(c);
                 }
-                else if (c->GetVictim() == bot) held.push_back(c);
+                else if (c->GetVictim() == bot && !malacrass::Reserved(bot, c))
+                {
+                    // A stationary caster excluded from tank duties cannot be
+                    // translated with the tank's melee pack.
+                    if (malacrass::IsActor(c) && c->GetEntry() != malacrass::Boss
+                        && !targetpolicy::Allows(PossibleAttackTargetsValue::IgnoreModeOf(c), true)) continue;
+                    held.push_back(c);
+                }
             }
             if (controlled.empty() || held.empty()) return release();
             constexpr float clearance = 10.0f;
@@ -308,7 +315,12 @@ namespace ai
             };
             auto previous = pulls.find(bot->GetObjectGuid());
             Creature* target = nullptr;
-            if (previous != pulls.end())
+            // A ranged helper targeting the tank is not a reliable chase anchor.
+            // Steer the actual boss even while another target is selected.
+            if (bot->GetMapId() == malacrass::MapId)
+                for (Creature* mob : held)
+                    if (mob->GetEntry() == malacrass::Boss) { target = mob; break; }
+            if (!target && previous != pulls.end())
                 for (Creature* mob : held)
                     if (mob->GetObjectGuid() == previous->second.target) target = mob;
             if (!target)

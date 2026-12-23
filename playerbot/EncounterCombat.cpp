@@ -128,6 +128,7 @@ namespace ai::encountercombat
 
     Pickup PickupFor(Player* member, Creature* enemy)
     {
+        if (malacrass::Reserved(member, enemy)) return Pickup::Proceed;
         // Hatchers follow their egg route, not tank threat. Hatchlings have
         // their own per-target pickup gate; neither should freeze the raid.
         if (enemy && (janalai::IsHatcher(enemy) || enemy->GetEntry() == NPC_HATCHLING)
@@ -242,7 +243,8 @@ namespace ai::encountercombat
 
     bool HoldConsecration(Player* bot)
     {
-        return waves::AwaitingAdds(bot) || hydross::HoldConsecration(bot) || morogrim::HoldConsecration(bot) || leotheras::HoldConsecration(bot);
+        return waves::AwaitingAdds(bot) || malacrass::HoldConsecration(bot)
+            || hydross::HoldConsecration(bot) || morogrim::HoldConsecration(bot) || leotheras::HoldConsecration(bot);
     }
 
     bool PreferAgony(Unit* target)
@@ -340,6 +342,13 @@ namespace ai::encountercombat
     DamagePlan DamageTargets(PlayerbotAI* ai, bool melee, std::function<Unit*()> const& priority)
     {
         Player* bot = ai->GetBot();
+        if (Unit* helper = malacrass::HelperFocus(bot))
+        {
+            // Preserve player skull and priority-five summons (Fire Nova Totem).
+            Unit* marked = priority();
+            return {marked && PossibleAttackTargetsValue::AllowsDamageTarget(marked, bot)
+                ? marked : helper, FocusMode::Single};
+        }
         bool ready = false;
         if (Unit* focus = vashj::Focus(bot,melee)) return {focus,FocusMode::Single};
         if (vashj::Shielded(bot)) return {nullptr,FocusMode::Hold};
@@ -368,7 +377,7 @@ namespace ai::encountercombat
 
     TankAssignment TankTargets(Player* bot, Unit* current, std::vector<Unit*>& targets)
     {
-        if (vashj::TankTargets(bot, targets) || karathress::TankTargets(bot, targets)
+        if (malacrass::TankTargets(bot, targets) || vashj::TankTargets(bot, targets) || karathress::TankTargets(bot, targets)
             || leotheras::TankTargets(bot, targets))
             return {true, targets.empty() || (targets.front() == current && (!leotheras::IsBoss(current)
                 || (bot->GetVictim() == current && bot->hasUnitState(UNIT_STAT_MELEE_ATTACKING)))) ? nullptr : targets.front()};
