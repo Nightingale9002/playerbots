@@ -10863,7 +10863,7 @@ namespace ai
         //   为什么要指定 rank：`SpellId()` 一律顶到最高 rank，只放 7 级就只有一层火。
         // [2026-12-25 站长口径] 踏潮者鱼人：法师先放一次烈焰风暴，之后改打魔爆术
         // （魔爆不在射程/放不出时再尝试烈焰风暴）。
-        if (packFish && m->fireFlameToggle > 0 && CastSelfCentered(ai, m, s, "arcane explosion"))
+        if (packFish && m->fireFlameToggle >= 2 && CastSelfCentered(ai, m, s, "arcane explosion"))
             return TickResult::Acted;
         uint32 const fsTop = SpellIdAtRank(ai, m, "flamestrike", 7);
         uint32 const fsLow = SpellIdAtRank(ai, m, "flamestrike", 6);
@@ -24487,6 +24487,26 @@ namespace ai
                 // [2026-12-11 站长口径] 夜之魇**空中阶段刷骷髅**这一段：法师 AoE 只放魔爆术，
                 //   不放暴风雪，也不站到远程环上（站位见 `nightbane::SkeletonWorkingPosition`）。
                 if (encountercombat::airphase::Airborne(s.bot)) return CastSelfCentered(ai, m, s, "arcane explosion");
+                // [2026-12-25 站长口径] 烈焰风暴所有法师专精都可用（含 7 级/6 级两次叠加）：
+                //   踏潮者鱼人先铺两层烈焰风暴，再改打魔爆术；魔爆放不出才回退本专精循环。
+                if (encountercombat::IsPackSeedTarget(s.bot, s.target))
+                {
+                    if (m->fireFlameToggle < 2)
+                    {
+                        uint32 const fsTop = SpellIdAtRank(ai, m, "flamestrike", 7);
+                        uint32 const fsLow = SpellIdAtRank(ai, m, "flamestrike", 6);
+                        bool const alternate = fsTop && fsLow && fsTop != fsLow;
+                        uint32 const id = alternate ? ((m->fireFlameToggle % 2 == 0) ? fsTop : fsLow)
+                            : (fsTop ? fsTop : fsLow);
+                        if (id && CastIdAt(ai, m, s, id, s.target->GetPositionX(),
+                            s.target->GetPositionY(), s.target->GetPositionZ(), s.target))
+                        {
+                            ++m->fireFlameToggle;
+                            return true;
+                        }
+                    }
+                    if (CastSelfCentered(ai, m, s, "arcane explosion")) return true;
+                }
                 if (m->spec == Spec::Fire)
                     return TickFireAoe(ai, m, s, EvalThreat(m, s), false) == TickResult::Acted;
                 if (melee && TryCast(ai, m, s, "arcane explosion", nullptr)) return true;
