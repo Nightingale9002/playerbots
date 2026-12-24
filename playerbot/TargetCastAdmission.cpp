@@ -386,7 +386,10 @@ namespace ai { namespace targetadmission {
         // Native spell resolution already misses an evading creature. Ignore it
         // as collateral instead of letting it veto an otherwise legal area cast.
         if (target->GetTypeId() == TYPEID_UNIT && target->GetCombatManager().IsInEvadeMode()) return !direct;
-        if (damage && PossibleAttackTargetsValue::ProtectBreakableCC(target, bot)) return false;
+        // A protected secondary target must not veto an otherwise legal cast:
+        // skip it instead of rejecting the whole multi-target spell. Direct
+        // targets keep the original protection.
+        if (damage && PossibleAttackTargetsValue::ProtectBreakableCC(target, bot)) return !direct;
         // The engine chooses Multi-Shot/Volley secondary targets independently
         // of the FSM's primary target. Do not pull another pack with collateral.
         if (damage && !direct && bot->getClass() == CLASS_HUNTER

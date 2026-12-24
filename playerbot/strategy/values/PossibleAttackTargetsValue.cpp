@@ -904,8 +904,12 @@ bool PossibleAttackTargetsValue::IsCcMarked(Unit* target, Player* bot)
     if (!group)
         return false;
 
-    // 队伍标记 index：0=star(星星) 1=circle 2=diamond 3=triangle 4=moon 5=square 6=cross 7=skull
-    return group->GetTargetIcon(0) == target->GetObjectGuid();
+    // [2026-12-24 站长口径] 星星、菱形、三角、月亮都是控制标记。
+    // 队伍标记 index：0=star 1=circle 2=diamond 3=triangle 4=moon 5=square 6=cross 7=skull
+    for (int index : {0, 2, 3, 4})
+        if (group->GetTargetIcon(index) == target->GetObjectGuid())
+            return true;
+    return false;
 }
 
 bool PossibleAttackTargetsValue::IsControlEligible(Unit* target, Player* bot, bool existingControl)
@@ -1111,7 +1115,22 @@ bool PossibleAttackTargetsValue::MaintainStar(PlayerbotAI* ai, bool allowMovemen
     Player* bot = ai->GetBot();
     Group* group = bot->GetGroup();
     if (!group) return false;
-    Unit* markedTarget = ai->GetUnit(group->GetTargetIcon(0));
+    // Any control mark authorizes control; prefer the first mark that is not
+    // yet controlled so that a second mark still receives its refresh.
+    Unit* markedTarget = nullptr;
+    Unit* firstMarked = nullptr;
+    for (int index : {0, 2, 3, 4})
+    {
+        Unit* candidate = ai->GetUnit(group->GetTargetIcon(index));
+        if (!candidate) continue;
+        if (!firstMarked) firstMarked = candidate;
+        if (!StarControlled(candidate))
+        {
+            markedTarget = candidate;
+            break;
+        }
+    }
+    if (!markedTarget) markedTarget = firstMarked;
     if (!markedTarget) return false;
     std::vector<uint32> spells = StarControlSpells(bot);
     // Let this bot finish a control already selected on an earlier tick.

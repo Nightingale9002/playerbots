@@ -693,6 +693,9 @@ namespace
         uint32 prepWaitLogAt = 0;
         uint32 prepAdmissionLogAt = 0;
         bool prepWasReady = false;
+        // 上一次准备层扫描是否仍有缺项（团队/自身 buff 与角色形态）。
+        // 就位确认回复必须在最后一项补完之后才能亮绿灯。
+        bool prepPendingLast = false;
         bool prepResourcesReady = false;
         bool prepRecovering = false;
         bool prepDrinking = false;
@@ -2950,7 +2953,10 @@ namespace
                 {
                     if (jumpTarget)
                         Mem(bot->GetGUIDLow())->controlledChains.emplace(spell->Id, jumpTarget->GetObjectGuid());
-                    return reject(2, enemy);
+                    // [2026-12-24 站长口径] A multi-target spell blocked by
+                    // one controlled candidate skips that candidate instead of
+                    // refusing every area skill in the rotation.
+                    continue;
                 }
                 if (!encountertactics::AllowsGroupDamage(bot, enemy, groupTargets)) return reject(1, enemy);
                 bool const elite = AttackAction::IsEliteThreatTarget(enemy);
@@ -2958,7 +2964,11 @@ namespace
                 // elite's threat margin, including during channel rechecks.
                 if (!scenario && elite && AttackAction::WaitingForTankThreat(ai, bot, enemy, spell)) return reject(3, enemy);
                 if (!checkPack) { ++hits; continue; }
-                if (!PossibleAttackTargetsValue::AllowsTarget(enemy, bot)) return reject(1, enemy);
+                if (!PossibleAttackTargetsValue::AllowsTarget(enemy, bot))
+                {
+                    if (PossibleAttackTargetsValue::ProtectBreakableCC(enemy, bot)) continue;
+                    return reject(1, enemy);
+                }
 
                 if (!scenario && !defensive)
                 {
@@ -5106,7 +5116,17 @@ namespace
         float const distanceSq = s.bot->GetDistance(s.target, true, DIST_CALC_NONE);
         float const minimum = partypos::HunterMinimumShotCenterRange(s.bot, s.target);
         if (distanceSq < minimum * minimum)
+        {
+            // [2026-12-24 站长口径] 怪物贴脸（鱼斯拉猎人组常见）时不能站着：
+            // 切近战平砍并补猛禽/摔绊，拉开距离后再恢复射击。
+            if (s.bot->GetVictim() == s.target && !s.casting && !s.moving)
+            {
+                s.bot->Attack(s.target, true);
+                if (CastFirst(ai, m, s, { "raptor strike" })) return true;
+                if (CastFirst(ai, m, s, { "wing clip" })) return true;
+            }
             return false;
+        }
         float const maximum = partypos::UsableCombatCenterRange(s.bot, s.target, partypos::ROLE_RANGED);
         bool const inRange = distanceSq <= maximum * maximum;
         bool const executeWindow = s.targetHp <= BurstHp(m);
@@ -19273,9 +19293,12 @@ namespace ai
         }
         uint32 const previousSpline = s.bot->movespline->GetId();
         bool const issued = TryCast(ai, m, s, spell, target);
+        // [2026-12-24 站长口径] 熊冲锋施放后核心的 MoveCharge 不在同一 tick
+        // 立即可见：不能据此判失败并回落普通走路（会覆盖冲锋位移/动画）。
+        // 已接纳就占用本 tick，等核心冲锋生效。
         if (kind == TankKind::Bear && issued
             && (s.bot->movespline->Finalized() || s.bot->movespline->GetId() == previousSpline))
-            return false;
+            return true;
         if (issued)
             sLog.outError("[TANK-OPENER] guid=%u target=%u spell=%u combat=%u",s.bot->GetGUIDLow(),target->GetEntry(),id,uint32(s.bot->IsInCombat()));
         return issued;
@@ -21948,7 +21971,7 @@ namespace ai
         }
         if (ai->IsRaidReadyHolding())
             return !encounterpull::Active(bot)
-                && !encounterpull::ResourceReady(bot->GetPower(POWER_MANA), bot->GetMaxPower(POWER_MANA));
+                && !encounterpull::MemberManaReady(bot);
         return ManaNeedsRecovery(bot, m);
     }
 
@@ -22214,8 +22237,9 @@ namespace ai
     {
         if (!IsNonCombatRecovery(ai)) return false;
         Player* const bot = ai->GetBot();
-        if (!encounterpull::ResourceReady(bot->GetHealth(), bot->GetMaxHealth())
-            || !encounterpull::ResourceReady(bot->GetPower(POWER_MANA), bot->GetMaxPower(POWER_MANA))
+        BotMem* const stall = Mem(bot->GetGUIDLow());
+        if (!encounterpull::MemberResourceReady(bot)
+            || stall->prepPendingLast
             || bot->IsNonMeleeSpellCasted(false, false, true) || bot->HasGCD(nullptr))
             return false;
         if (bot->getClass() != CLASS_DRUID) return true;
@@ -22299,7 +22323,7 @@ namespace ai
             if (m->castThisTick || ai->SkillIssuedThisTick()
                 || bot->IsNonMeleeSpellCasted(false, false, true)) return true;
         }
-        bool const mana = raidReady ? !encounterpull::ResourceReady(bot->GetPower(POWER_MANA), bot->GetMaxPower(POWER_MANA))
+        bool const mana = raidReady ? !encounterpull::MemberManaReady(bot)
             : ManaNeedsRecovery(bot, m);
         bool const health = raidReady ? !encounterpull::ResourceReady(bot->GetHealth(), bot->GetMaxHealth())
             : bot->GetHealth() < bot->GetMaxHealth();
@@ -22721,6 +22745,19 @@ namespace ai
             return TraceAdmissionDecision(ai, target, "execute-invalid-local-target", false, 1);
         auto admitOpening = [&](char const* reason, int managed)
         {
+            // [2026-12-24 站长口径] 对玛瑟里顿的导魔者下达 pull 必须先进入
+            // 公共 10 秒倒数；导魔者站位/开怪队形在倒数期间补齐，不再用
+            // 队形未就绪来静默吞掉倒数请求。
+            if (encountercombat::IsChanneler(target))
+            {
+                if (!encounterpull::CanOpen(bot, target))
+                    return TraceAdmissionDecision(ai, target, encounterpull::WaitingForResources(bot)
+                        ? "execute-raid-resources" : "execute-raid-countdown", false, managed);
+                if (!encountercombat::ChannelerPullReady(bot, target))
+                    return TraceAdmissionDecision(ai, target, "execute-encounter-prep", false, managed);
+                TrackOpening(ai, target);
+                return TraceAdmissionDecision(ai, target, reason, true, managed);
+            }
             if (!encountercombat::RotationReady(bot, target) || !encountercombat::ChannelerPullReady(bot, target))
                 return TraceAdmissionDecision(ai, target, "execute-encounter-prep", false, managed);
             if (!encounterpull::CanOpen(bot, target))
@@ -27508,7 +27545,7 @@ namespace ai
                 if (!ai->IsRaidReadyHolding()) (void)TickTankMovingInstants(ai, m, bot);
                 return true;
             }
-            if (ai->IsRaidReadyHolding())
+            if (ai->IsRaidReadyHolding() && !ai->IsRaidReadyPreparing())
                 return true;
             if (PullStrategy* pull = PullStrategy::Get(ai); !pull || !pull->IsPullPendingToStart())
             {
@@ -27912,6 +27949,7 @@ namespace ai
                     m->prepReadyAt = 0;
                     if (PreparationNeedsRecovery(bot, m))
                     {
+                        m->prepPendingLast = true;
                         m->prepWasReady = false;
                         // [2026-11-05 修复] 德鲁伊回蓝必须人形：喝水/用物品在形态里做不了
                         //   （`DrinkAction` 与核心都不会替我们脱形态）⇒ 需要喝水时先把形态摘掉。
@@ -27950,6 +27988,7 @@ namespace ai
                     bool pending = false;
                     if (TickPrepCore(ai, m, ps, false, combatWindow, &pending) == TickResult::Acted)
                     {
+                        m->prepPendingLast = true;
                         m->prepWasReady = false;
                         return true;
                     }
@@ -27992,7 +28031,9 @@ namespace ai
                                 int(ps.casting), int(ps.gcd), int(formReady));
                         }
                     }
+                    m->prepPendingLast = pending || !formReady;
                     // Tank combat discovery must not start a pull while admission is waiting.
+                    if (ai->IsRaidReadyHolding()) return true;
                     if (prepIntent || ai->IsTank(bot))
                         return false;
                 }

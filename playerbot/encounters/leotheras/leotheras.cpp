@@ -1325,7 +1325,10 @@ namespace ai::leotheras
     {
         if (!bot || !target || bot->GetMapId()!=MapId || bot->isRealPlayer()) return true;
         if (caster!=bot && IsBinder(target)) return false;
-        if (target->GetEntry()==Inner) return caster==bot && PersonalTarget(bot,target);
+        // [2026-12-24 站长口径] 猎人心魔期间自己的宠物也要帮忙打；
+        // 否则 Inner 只放行本人施法者，宠物选怪被拒而一直站在首领旁。
+        if (target->GetEntry()==Inner)
+            return (caster==bot || caster==bot->GetPet()) && PersonalTarget(bot,target);
         if (target->GetEntry()!=Leo && target->GetEntry()!=Shadow) return true;
         if (Whispered(bot)) return false;
         if (target->GetEntry()==Shadow) return DemonTank(bot,target)==bot;
@@ -1478,7 +1481,9 @@ namespace ai::leotheras
                 && bot->GetPower(POWER_RAGE)<250 && !ai->SkillIssuedThisTick()
                 && bot->HasSpell(5229) && bot->IsSpellReady(5229))
                 ai->CastSpell(5229,bot);
-            if (spinning && TrackSpin(ai,boss)) return true;
+            // A tank fixated by the spin must flee like everyone else; only
+            // tanks the spinner is not currently chasing keep intercepting.
+            if (spinning && boss->GetVictim()!=bot && TrackSpin(ai,boss)) return true;
             if (!spinning)
             {
                 auto& motion=*bot->GetMotionMaster();

@@ -1379,12 +1379,28 @@ namespace encounterpull
                 if (botsOnly && ai::encountergroup::Human(member)) continue;
                 if (PlayerbotAI* ai = member->GetPlayerbotAI(); ai && ai->IsRaidReadyPreparing())
                     return false;
-                if (!member->IsAlive() || !ResourceReady(member->GetHealth(), member->GetMaxHealth())
-                    || !ResourceReady(member->GetPower(POWER_MANA), member->GetMaxPower(POWER_MANA)))
+                if (!member->IsAlive() || !MemberResourceReady(member))
                     return false;
             }
             return true;
         }
+    }
+    bool MemberManaReady(Player* member)
+    {
+        if (!member) return false;
+        std::uint32_t const current = member->GetPower(POWER_MANA);
+        std::uint32_t const maximum = member->GetMaxPower(POWER_MANA);
+        if (!maximum) return true;
+        bool const bear = member->getClass() == CLASS_DRUID
+            && (member->GetShapeshiftForm() == FORM_BEAR || member->GetShapeshiftForm() == FORM_DIREBEAR
+                || (PlayerbotAI::IsTank(member) && member->GetShapeshiftForm() != FORM_CAT));
+        if (bear) return std::uint64_t(current) * 100 >= std::uint64_t(maximum) * 35;
+        return ResourceReady(current, maximum);
+    }
+    bool MemberResourceReady(Player* member)
+    {
+        return member && ResourceReady(member->GetHealth(), member->GetMaxHealth())
+            && MemberManaReady(member);
     }
     bool Begin(Player* scope,uint32 durationMs)
     {

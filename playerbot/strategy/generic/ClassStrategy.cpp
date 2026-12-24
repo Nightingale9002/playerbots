@@ -65,8 +65,9 @@ namespace
         {
             if (Group* group = bot->GetGroup())
             {
-                if (!group->GetTargetIcon(0).IsEmpty())
-                    return true;
+                for (int index : {0, 2, 3, 4})
+                    if (!group->GetTargetIcon(index).IsEmpty())
+                        return true;
             }
         }
 

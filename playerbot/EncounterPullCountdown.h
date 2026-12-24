@@ -13,6 +13,10 @@ namespace encounterpull
     {
         return std::uint64_t(current) * 100 >= std::uint64_t(maximum) * 95;
     }
+    // [2026-12-24 站长口径] 熊坦法力只用于变身与技能，不按 95% 要求；
+    // 角色形态下法力几乎不回，门槛降到 35%，其余职业/形态维持 95%。
+    bool MemberManaReady(Player* member);
+    bool MemberResourceReady(Player* member);
 
     // Returns false while the raid is still restoring health or mana.
     bool Begin(Player* scope, std::uint32_t durationMs = 10000);

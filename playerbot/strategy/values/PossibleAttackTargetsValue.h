@@ -47,8 +47,8 @@ namespace ai
         // [aggro 2026-10-17] 带**骷髅标记**（RTI 0 = skull）的目标：全队约定的第一集火目标，最高优先。
         static bool IsSkullMarked(Unit* target, Player* bot);
         static bool IsPlayerSkullMarked(Unit* target, Player* bot);
-        // [2026-10-18 站长口径] "把星星标记作为控制标记，和骷髅头一致"
-        //   队伍标记 index 0 = 星星（星形）= **控制标记**；与骷髅（index 7 = 击杀标记）同一套读法：
+        // [2026-10-18 站长口径] "把星星标记作为控制标记，和骷髅头一致"；
+        // [2026-12-24 站长口径] 星星、菱形、三角、月亮（index 0/2/3/4）都是控制标记。
         //   标记是对象上的事实（group->GetTargetIcon），谁设的都算。
         static bool IsCcMarked(Unit* target, Player* bot);
         // Sustained control excludes priority 5 and native unattackable targets.

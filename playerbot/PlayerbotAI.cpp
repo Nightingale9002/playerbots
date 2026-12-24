@@ -2799,7 +2799,10 @@ bool PlayerbotAI::PrepareDecision(uint32 elapsed, bool minimal)
     if (IsRaidReadyHolding())
     {
         PullStrategy* const pull = PullStrategy::Get(this);
-        if (IsRaidReadyPreparing() || !pull || (!pull->IsPullPendingToStart() && !pull->HasPullStarted()))
+        // [2026-12-24 站长口径] 就位确认准备期继续允许准备层补 buff；
+        // 绿色回复后（IsRaidReadyPreparing 清除）才停手等倒数。
+        if (!IsRaidReadyPreparing()
+            && (!pull || (!pull->IsPullPendingToStart() && !pull->HasPullStarted())))
         {
             // Holding suppresses the ordinary rotation, including its pull
             // support. Allow only the friendly redirect during the countdown.
@@ -2947,6 +2950,38 @@ bool PlayerbotAI::PrepareDecision(uint32 elapsed, bool minimal)
                 sLog.outString("[BOT-MANUAL-PORTAL] %s requester=%s",
                     bot->GetName(), requester->GetName());
                 TellPlayer(requester, "传送门已开启。");
+                return false;
+            }
+        }
+    }
+
+    // [2026-12-24 站长口径] 兑现聊天词“修理机器人”：原站桩位置直接使用物品。
+    if (m_manualRepairBotUntil)
+    {
+        Player* requester = bot->GetMap()->GetPlayer(m_manualRepairBotOwner);
+        Item* repairItem = bot->GetItemByEntry(18232);
+        if (!repairItem) repairItem = bot->GetItemByEntry(34121);
+        if (time(nullptr) >= m_manualRepairBotUntil || !bot->IsAlive() || IsRealPlayer()
+            || !repairItem || bot->GetMapId() != m_manualRepairBotMap
+            || bot->GetInstanceId() != m_manualRepairBotInstance
+            || bot->IsBeingTeleported() || !requester || !requester->IsAlive()
+            || !requester->isRealPlayer() || !bot->GetGroup() || bot->GetGroup() != requester->GetGroup()
+            || !bot->IsWithinDistInMap(requester, 30.0f))
+            m_manualRepairBotUntil = 0;
+        else if (!bot->IsInCombat() && !requester->IsInCombat() && !m_skillTick.Issued()
+            && !bot->IsNonMeleeSpellCasted(false, false, true))
+        {
+            if (bot->IsMounted())
+                Unmount();
+            else
+            {
+                SpellCastTargets targets;
+                targets.setUnitTarget(bot);
+                bot->CastItemUseSpell(repairItem, targets, 0, 0);
+                m_manualRepairBotUntil = 0;
+                sLog.outString("[BOT-MANUAL-REPAIR] %s item=%u requester=%s",
+                    bot->GetName(), repairItem->GetEntry(), requester->GetName());
+                TellPlayer(requester, "修理机器人已原地放置。");
                 return false;
             }
         }
@@ -3303,6 +3338,7 @@ void PlayerbotAI::Reset(bool full)
     m_manualPowerInfusionUntil = 0;
     m_manualPartyHasteUntil = 0;
     m_manualPortalUntil = 0;
+    m_manualRepairBotUntil = 0;
 
     MotionMaster::MovementScope nativeMovement(*bot->GetMotionMaster(), MovementOwner::Native);
     bot->GetMotionMaster()->ResetBotMovement();
@@ -3545,6 +3581,32 @@ static bool CloserPortalMageExists(Player* bot, Player* requester)
     return false;
 }
 
+// [2026-12-24 站长口径] “修理机器人”是聊天词：让最近的可安放成员在原地使用
+// 工程学修理机器人（74A 型 18232 / 110G 型 34121）。只让一人响应。
+static bool HasRepairBotItem(Player* bot)
+{
+    return bot && (bot->GetItemByEntry(18232) || bot->GetItemByEntry(34121));
+}
+
+static bool CloserRepairBotExists(Player* bot, Player* requester)
+{
+    if (!bot || !requester || !requester->GetGroup()) return false;
+    float const mine = bot->GetDistance(requester);
+    for (GroupReference* ref = requester->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* mate = ref->getSource();
+        if (!mate || mate == bot || !mate->IsInWorld() || !mate->IsAlive()
+            || mate->IsBeingTeleported() || !mate->GetPlayerbotAI()
+            || !HasRepairBotItem(mate)) continue;
+        if (mate->GetMapId() != bot->GetMapId() || mate->GetInstanceId() != bot->GetInstanceId()) continue;
+        if (mate->IsInCombat() || !mate->IsWithinDistInMap(requester, 30.0f)) continue;
+        float const other = mate->GetDistance(requester);
+        if (other < mine - 0.01f || (std::fabs(other - mine) <= 0.01f && mate->GetGUIDLow() < bot->GetGUIDLow()))
+            return true;
+    }
+    return false;
+}
+
 void PlayerbotAI::HandleCommand(uint32 type, const std::string& text, Player& fromPlayer, const uint32 lang, uint64 commandId, uint32 commandPart)
 {
     if (!commandId) commandId = Event::NextCommandId();
@@ -3611,6 +3673,31 @@ void PlayerbotAI::HandleCommand(uint32 type, const std::string& text, Player& fr
             TellPlayer(&fromPlayer, bot->IsInCombat() || fromPlayer.IsInCombat()
                 ? "已记下开门请求，脱战后开沙塔斯传送门。"
                 : "收到，马上开沙塔斯传送门。");
+        }
+        return;
+    }
+
+    // [2026-12-24 站长口径] “修理机器人”：最近的可用成员原地安放，不移动。
+    std::string repairCommand = text;
+    trim(repairCommand);
+    if (lang != LANG_ADDON && repairCommand == "修理机器人"
+        && (type == CHAT_MSG_PARTY || type == CHAT_MSG_RAID || type == CHAT_MSG_RAID_LEADER
+            || type == CHAT_MSG_RAID_WARNING || type == CHAT_MSG_SAY || type == CHAT_MSG_YELL
+            || type == CHAT_MSG_WHISPER))
+    {
+        if (!IsRealPlayer() && bot->IsAlive() && bot->IsInWorld() && !bot->IsBeingTeleported()
+            && HasRepairBotItem(bot) && fromPlayer.isRealPlayer() && fromPlayer.IsAlive()
+            && fromPlayer.IsInWorld() && bot->GetGroup() && bot->GetGroup() == fromPlayer.GetGroup()
+            && bot->IsInMap(&fromPlayer) && bot->IsWithinDistInMap(&fromPlayer, 30.0f)
+            && !CloserRepairBotExists(bot, &fromPlayer))
+        {
+            m_manualRepairBotUntil = time(nullptr) + 120;
+            m_manualRepairBotOwner = fromPlayer.GetObjectGuid();
+            m_manualRepairBotMap = bot->GetMapId();
+            m_manualRepairBotInstance = bot->GetInstanceId();
+            TellPlayer(&fromPlayer, bot->IsInCombat() || fromPlayer.IsInCombat()
+                ? "已记下修理机器人请求，脱战后原地安放。"
+                : "收到，马上原地放修理机器人。");
         }
         return;
     }

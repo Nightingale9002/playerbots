@@ -1844,7 +1844,8 @@ namespace ai::magtheridon
             if (!raid.started)
             {
                 PullStrategy* pull = PullStrategy::Get(bot->GetPlayerbotAI());
-                if (index == 0 && duty.tank == 0 && pull && pull->IsManualPullTarget(target)
+                if (index >= 0 && duty.tank == int(TankForAdd[std::min<size_t>(unsigned(index), TankForAdd.size() - 1)])
+                    && pull && pull->IsManualPullTarget(target)
                     && (pull->IsPullPendingToStart() || pull->HasPullStarted()) && OpeningReady(bot, raid)
                     && encounterpull::CanOpen(bot, target)) return true;
                 return deny(BlockNotStarted);
@@ -2155,8 +2156,15 @@ namespace ai::magtheridon
         auto raid = Find(bot);
         if (!raid || raid->ended || raid->boss.IsEmpty()) return false;
         if (InProgress(bot)) return target->IsInCombat();
-        return !raid->started && target->GetObjectGuid() == raid->adds[0]
-            && bot->GetGUIDLow() == raid->tanks[0] && OpeningReady(bot, *raid);
+        if (raid->started) return false;
+        // [2026-12-24 站长口径] 对任意导魔者下达 pull 都应进入公共倒数：
+        // 把该导魔者交给它对应的接怪坦克，而不再只接受 0 号（门口）导魔者。
+        auto const it = std::find(raid->adds.begin(), raid->adds.end(), target->GetObjectGuid());
+        if (it == raid->adds.end()) return false;
+        unsigned const index = unsigned(it - raid->adds.begin());
+        unsigned const tank = TankForAdd[std::min<size_t>(index, TankForAdd.size() - 1)];
+        if (tank >= raid->tanks.size() || bot->GetGUIDLow() != raid->tanks[tank]) return false;
+        return OpeningReady(bot, *raid);
     }
 
     bool AllowsAttack(Player* bot, Unit* target)

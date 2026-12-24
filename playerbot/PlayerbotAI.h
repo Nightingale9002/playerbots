@@ -937,6 +937,11 @@ protected:
     ObjectGuid m_manualPortalOwner;
     uint32 m_manualPortalMap = 0;
     uint32 m_manualPortalInstance = 0;
+    // [2026-12-24 站长口径] 聊天词“修理机器人”：持工程修理机器人的成员原地安放。
+    time_t m_manualRepairBotUntil = 0;
+    ObjectGuid m_manualRepairBotOwner;
+    uint32 m_manualRepairBotMap = 0;
+    uint32 m_manualRepairBotInstance = 0;
     ObjectGuid m_playerPullFollowTank;
     ObjectGuid m_cancelledPlayerPullTank;
     uint64 m_cancelledPlayerPullCommandId = 0;

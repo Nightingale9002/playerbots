@@ -15,6 +15,7 @@
 #include "playerbot/HealingStrategy.h"
 #include <algorithm>
 #include "playerbot/HunterMisdirection.h"
+#include "playerbot/EncounterPullCountdown.h"
 #include <map>
 #include <cmath>
 
@@ -63,6 +64,8 @@ namespace ai::karathress
         uint32 checked = 0;
         uint32 engagedAt = 0;
         bool received[3]{};
+        // 引用的公共倒数终点：倒数中/刚结束时仍视为本场开怪流程。
+        uint32 redirectEnd = 0;
         ObjectGuid boltTarget;
         uint32 boltLaunch = 0;
 
@@ -173,7 +176,10 @@ namespace ai::karathress
                 for (unsigned entry : {Shaman,Hunter,Priest})
                     if (auto* guard = s->Actor(bot,entry))
                         engaged |= guard->IsInCombat() && !guard->GetCombatManager().IsInEvadeMode();
-                if (!engaged) return {};
+                uint32 const endsAt = encounterpull::EndsAt(bot);
+                bool const counting = encounterpull::Active(bot);
+                bool const justFinished = s->redirectEnd && endsAt == s->redirectEnd && !counting;
+                if (!engaged && !counting && !justFinished) return {};
             }
             s->Observe(bot,boss);
             return s;
@@ -439,13 +445,54 @@ namespace ai::karathress
             auto it = s->hunters.find(bot->GetGUIDLow());
             Creature* guard = it == s->hunters.end() ? nullptr : s->Actor(bot,it->second);
             Player* receiver = guard ? Owner(bot,guard) : nullptr;
-            if (receiver && guard && guard->IsInCombat() && !guard->IsIgnoringMisdirection()
-                && (guard->GetVictim() != receiver || guard->getThreatManager().getThreat(receiver) < 1500.f))
+            bool const counting = encounterpull::Active(bot);
+            uint32 const endsAt = encounterpull::EndsAt(bot);
+            if (receiver && guard && counting && !guard->IsInCombat())
+                s->redirectEnd = endsAt;
+            bool const justFinished = s->redirectEnd && endsAt == s->redirectEnd && !counting;
+            bool const opening = receiver && guard && !guard->IsInCombat() && (counting || justFinished);
+            bool const fight = receiver && guard && guard->IsInCombat() && !guard->IsIgnoringMisdirection()
+                && (guard->GetVictim() != receiver || guard->getThreatManager().getThreat(receiver) < 1500.f);
+            if (opening || fight)
             {
                 bool const armed = bot->HasAura(34477);
                 bool const ready = !armed && bot->IsSpellReady(34477);
                 bool const inCastRange = bot->IsWithinDistInMap(receiver,30.f) && bot->IsWithinLOSInMap(receiver);
                 bool const inShotRange = bot->IsWithinDistInMap(guard,35.f) && bot->IsWithinLOSInMap(guard,true);
+                bool const canMove = ai->CanMove() && !ai->IsJumping() && !bot->IsNonMeleeSpellCasted(false);
+                auto moveForShot = [&]() -> bool
+                {
+                    if (!canMove) return false;
+                    MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
+                    botmove::Reserve(bot,MovementOwner::BossMechanic);
+                    // Arm on the lower floor, then step onto the slope for a clear shot.
+                    if (it->second == Priest && !partypos::ReachedPoint2d(bot,PriestShot.x,PriestShot.y,botmove::MoveOptions{}.tolerance))
+                        return botmove::MoveTo(bot,PriestShot.x,PriestShot.y,PriestShot.z);
+                    return botmove::MoveTo(bot,guard,25.f);
+                };
+                if (counting)
+                {
+                    // [2026-12-24 站长口径] 倒数一开始就提前误导并跑位；
+                    // 倒数结束前只准备，不出手。只要在施法/射击范围内即可，
+                    // 不要求先跑到大团站位。
+                    if (ready)
+                    {
+                        if (!inCastRange)
+                        {
+                            if (canMove)
+                            {
+                                MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
+                                botmove::Reserve(bot,MovementOwner::BossMechanic);
+                                botmove::MoveTo(bot,receiver,25.f);
+                            }
+                            return true;
+                        }
+                        if (bot->HasGCD(nullptr)) return true;
+                        if (ai->CastSpell(34477,receiver,nullptr,false)) return true;
+                    }
+                    if (armed && !inShotRange) moveForShot();
+                    return true;
+                }
                 // The ordinary damage rotation waits for threat and cannot
                 // close the distance for the very shots that establish it.
                 if (ready && inCastRange)
@@ -455,17 +502,17 @@ namespace ai::karathress
                 }
                 bool const redirected = armed && bot->getHostileRefManager().GetThreatRedirectionTarget() == receiver;
                 if (redirected && inShotRange && (bot->HasGCD(nullptr) || misdirection::Shoot(ai,receiver,guard))) return true;
-                if (((redirected && !inShotRange) || (ready && !inCastRange))
-                    && ai->CanMove() && !ai->IsJumping() && !bot->IsNonMeleeSpellCasted(false))
+                if ((redirected && !inShotRange) || (ready && !inCastRange))
                 {
-                    MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
-                    botmove::Reserve(bot,MovementOwner::BossMechanic);
-                    // Arm on the lower floor, then step onto the slope for a clear shot.
-                    if (ready && !inCastRange) return botmove::MoveTo(bot,receiver,25.f);
-                    if (it->second == Priest && !partypos::ReachedPoint2d(bot,PriestShot.x,PriestShot.y,botmove::MoveOptions{}.tolerance))
-                        return botmove::MoveTo(bot,PriestShot.x,PriestShot.y,PriestShot.z);
-                    if (botmove::MoveTo(bot,guard,25.f))
+                    if (ready && !inCastRange)
+                    {
+                        if (!canMove) return true;
+                        MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
+                        botmove::Reserve(bot,MovementOwner::BossMechanic);
+                        botmove::MoveTo(bot,receiver,25.f);
                         return true;
+                    }
+                    if (canMove && moveForShot()) return true;
                 }
             }
         }
