@@ -25610,9 +25610,11 @@ namespace ai
                     pull->ClearManualPull();
                 }
         }
+        // [2026-12-24 站长口径] 副坦收到明确的手动拉怪/集怪命令后，命令优先于
+        // 战术分散、拉墙等普通站位所有权：集合途中不再因被分到站位的槽位而
+        // 走到一半回头。危险区与读条门仍然生效。
         if (!order.commandId || PlayerPullMovement(ai) || !ai->CanMove()
-            || bot->IsNonMeleeSpellCasted(false, false, true) || partypos::MechanicOwnsPosition(bot)
-            || partypos::TankWallAssigned(bot) || partypos::TacticalSpreadAssigned(bot) || aurahazard::Active(bot)) return false;
+            || bot->IsNonMeleeSpellCasted(false, false, true) || aurahazard::Active(bot)) return false;
 
         Unit* target = ai->GetUnit(order.target);
         bool const liveTarget = target && target->IsAlive() && target->IsInWorld() && target->IsInMap(bot);
