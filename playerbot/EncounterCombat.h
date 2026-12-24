@@ -208,6 +208,8 @@ namespace ai::encountercombat
     bool IsRecoveryTarget(Player* bot, Unit* victim);
     bool HoldCollectorCharge(Player* bot, Unit* target);
     bool IsPackSeedTarget(Player* bot, Unit* target);
+    // 踏潮者：鱼人已拉到坦位（聚怪完成）后，术士可以不等仇恨预铺种子。
+    bool PackGatheredForSeed(Player* bot);
     bool InPackExplosionRange(Player* bot, Unit* target);
 
     struct FlightState

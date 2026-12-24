@@ -532,6 +532,11 @@ namespace ai::encountercombat
             && morogrim::ManagesSummon(bot, static_cast<Creature*>(target));
     }
 
+    bool PackGatheredForSeed(Player* bot)
+    {
+        return morogrim::PackGathered(bot);
+    }
+
     bool InPackExplosionRange(Player* bot, Unit* target)
     {
         return target->GetEntry() == morogrim::Lurker && bot->IsWithinDistInMap(target, 10.f);

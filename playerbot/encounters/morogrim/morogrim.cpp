@@ -397,6 +397,13 @@ namespace ai::morogrim
         return s && Active(bot,*s);
     }
 
+    bool PackGathered(Player* bot)
+    {
+        if (!bot || bot->GetMapId()!=Map) return false;
+        auto s=encountergroup::TideState(bot);
+        return s && Active(bot,*s) && s->packHeld && !s->side.empty();
+    }
+
     bool ManagesSummon(Player* bot, Creature* enemy)
     {
         if (enemy->GetMapId()!=Map || (enemy->GetEntry()!=Lurker && enemy->GetEntry()!=Globule)) return false;

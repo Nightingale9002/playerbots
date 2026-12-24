@@ -52,8 +52,10 @@ namespace ai::morogrim
     bool RescueNova(Player* bot, Unit* target = nullptr);
     bool HoldConsecration(Player* bot);
     bool HealDuty(Player* bot, Player*& tank, bool& pressure, bool& dedicated);
-    bool Engaged(Player* bot);
-    bool Tick(PlayerbotAI* ai);
+bool Engaged(Player* bot);
+// [2026-12-25 站长口径] 本波鱼人已聚到坦位（聚怪完成，可预铺种子）。
+bool PackGathered(Player* bot);
+bool Tick(PlayerbotAI* ai);
     Creature* DamageFocus(Player* bot, bool& areaReady);
     bool TankTargets(Player* bot, std::vector<Unit*>& targets);
 }

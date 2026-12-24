@@ -31,6 +31,8 @@
 #include "Maps/Map.h"
 #include "Combat/ThreatManager.h"
 #include "Util/Timer.h"
+#include "Spells/Spell.h"
+#include "Spells/SpellMgr.h"
 #include "AI/ScriptDevAI/include/sc_grid_searchers.h"
 #include <tuple>
 
@@ -1431,6 +1433,22 @@ namespace encounterpull
             return clock.map == scope->GetMapId() && clock.instance == scope->GetInstanceId()
                 && clock.target == target->GetObjectGuid();
         }
+        // [2026-12-25 站长口径] 读条起手按读条时间预读：剩余时间 <= 施法时间时
+        // 放行开怪坦克自己的 opener 施法，让读条正好在倒数结束时落地。
+        uint32 PrecastMs(Player* scope, Unit* target)
+        {
+            if (!scope || !target || !scope->GetPlayerbotAI()) return 0;
+            ai::PullStrategy* pull = ai::PullStrategy::Get(scope->GetPlayerbotAI());
+            if (!pull || pull->GetTarget() != target || !pull->IsPullPendingToStart()) return 0;
+            std::string const name = pull->GetSpellName();
+            if (name.empty() || name == "melee") return 0;
+            uint32 const id = scope->GetPlayerbotAI()->GetAiObjectContext()
+                ->GetValue<uint32>("spell id", name)->Get();
+            SpellEntry const* info = id ? sServerFacade.LookupSpellInfo(id) : nullptr;
+            if (!info) return 0;
+            Spell probe(scope, info, false);
+            return GetSpellCastTime(info, scope, &probe);
+        }
     }
 
     Unit* ResolveTarget(Player* requester, Unit* selected)
@@ -1455,6 +1473,7 @@ namespace encounterpull
         }
 
         uint32 const now = WorldTimer::getMSTime();
+        uint32 const precast = PrecastMs(scope, target);
         bool started = false;
         bool held;
         {
@@ -1479,6 +1498,7 @@ namespace encounterpull
                 started = true;
             }
             held = int32(clock.end - now) > 0;
+            if (held && precast && int32(clock.end - now) <= int32(precast)) held = false;
         }
         if (!held) ai::encountergroup::RecordOpening(scope, target);
         if (started) ai::encountergroup::AnnounceCountdown(scope, OpeningDurationMs / 1000);
@@ -1500,12 +1520,14 @@ namespace encounterpull
     bool HoldsOpening(Player* scope, Unit* target)
     {
         if (!scope || !target || !scope->GetGroup() || partypos::EngagedByParty(scope, target)) return false;
+        uint32 const precast = PrecastMs(scope, target);
         bool held;
         {
             std::lock_guard<std::mutex> lock(countdownMutex);
             auto const clock = Find(scope);
             if (!clock || clock->waitingForResources || !Matches(*clock, scope, target)) return false;
             held = int32(clock->end - WorldTimer::getMSTime()) > 0;
+            if (held && precast && int32(clock->end - WorldTimer::getMSTime()) <= int32(precast)) held = false;
         }
         Tick(scope);
         return held;

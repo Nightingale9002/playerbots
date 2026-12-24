@@ -10848,7 +10848,8 @@ namespace ai
             return TickResult::Decline;
 
         bool const inMelee = s.dist <= float(TP(m, "aoe_melee_range", 10.0));
-        if (inMelee)
+        bool const packFish = encountercombat::IsPackSeedTarget(s.bot, s.target);
+        if (inMelee && !packFish)
         {
             // 近身收尾牌：冲击波 / 龙息（**学会了才放**：`SpellId` 取不到就自动跳过；
             //   两者仇恨更高，口径把它们定位成"适合收尾"）。
@@ -10860,6 +10861,10 @@ namespace ai
 
         // 静止目标：烈焰风暴**7 级与 6 级交替**（两级的地面火池互不覆盖，可以叠两层）。
         //   为什么要指定 rank：`SpellId()` 一律顶到最高 rank，只放 7 级就只有一层火。
+        // [2026-12-25 站长口径] 踏潮者鱼人：法师先放一次烈焰风暴，之后改打魔爆术
+        // （魔爆不在射程/放不出时再尝试烈焰风暴）。
+        if (packFish && m->fireFlameToggle > 0 && CastSelfCentered(ai, m, s, "arcane explosion"))
+            return TickResult::Acted;
         uint32 const fsTop = SpellIdAtRank(ai, m, "flamestrike", 7);
         uint32 const fsLow = SpellIdAtRank(ai, m, "flamestrike", 6);
         bool const alternate = (fsTop && fsLow && fsTop != fsLow);
@@ -24436,7 +24441,8 @@ namespace ai
         bool const dragonhawks = encountercombat::waves::Active(s.bot);
         // Stay stacked and use the actual fish as the seed host.
         if (s.bot->getClass()==CLASS_WARLOCK && encountercombat::IsPackSeedTarget(s.bot, s.target)
-            && !AttackAction::WaitingForTankThreat(ai,s.bot,s.target))
+            && (!AttackAction::WaitingForTankThreat(ai,s.bot,s.target)
+                || encountercombat::PackGatheredForSeed(s.bot)))
             return tryCleave(s.target);
         if (dragonhawks)
         {
@@ -26456,6 +26462,12 @@ namespace ai
                         && pull->IsBossOpening(pull->GetTarget()) && !encountercombat::IsChanneler(pull->GetTarget()))
                     {
                         tank=member;
+                        boss=pull->GetTarget();
+                        // [2026-12-25 站长口径] 所有 boss 在倒数开始时就释放误导；
+                        // 接收者优先使用本遭遇锁定的 boss 坦克（可以是真人）。
+                        if (Player* assigned=encountercombat::AssignedBossTank(bot,boss))
+                            if (assigned->IsAlive() && assigned->IsInWorld() && assigned->IsInMap(bot))
+                                tank=assigned;
                         break;
                     }
             Unit* enemy=member->GetVictim();
@@ -26481,7 +26493,7 @@ namespace ai
             boss=enemy;
         }
         if (!tank) return false;
-        if (boss)
+        if (boss && boss->IsInCombat())
         {
             uint32 const now=WorldTimer::getMSTime();
             if (m->redirectBoss!=boss->GetObjectGuid())

@@ -485,7 +485,11 @@ namespace ai::leotheras
             if (range != encountercombat::Pursuit::CheckLane)
                 return range == encountercombat::Pursuit::Escape;
             Unit* victim=boss->GetVictim();
-            return victim && encountercombat::InPursuitLane(x, y,
+            if (!victim) return false;
+            // [2026-12-25 站长口径] 被追角色和被追角色附近的人一起远离 boss。
+            float const victimRange=Sweep+5.f;
+            if (bot->GetDistance(victim,true,DIST_CALC_NONE)<=victimRange*victimRange) return true;
+            return encountercombat::InPursuitLane(x, y,
                 victim->GetPositionX()-boss->GetPositionX(), victim->GetPositionY()-boss->GetPositionY(), reach);
         }
 
@@ -1481,9 +1485,7 @@ namespace ai::leotheras
                 && bot->GetPower(POWER_RAGE)<250 && !ai->SkillIssuedThisTick()
                 && bot->HasSpell(5229) && bot->IsSpellReady(5229))
                 ai->CastSpell(5229,bot);
-            // A tank fixated by the spin must flee like everyone else; only
-            // tanks the spinner is not currently chasing keep intercepting.
-            if (spinning && boss->GetVictim()!=bot && TrackSpin(ai,boss)) return true;
+            if (spinning && TrackSpin(ai,boss)) return true;
             if (!spinning)
             {
                 auto& motion=*bot->GetMotionMaster();

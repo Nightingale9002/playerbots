@@ -186,8 +186,12 @@ namespace ai::tankorders
         // [2026-12-12 站长口径] 玩家主T：议会 18831 的职责坦克是真人时，真人不在 bot 的
         //   pull 队列里；这条命令仍然交给最近的 bot 坦克，由 MaulgarOpening 的读秒把
         //   法师坦先手、猎人误导（接收者=真人）整条链跑起来。只放这一个遭遇、且战斗未开始。
-        bool const humanCouncilPull = assignedTarget
-            && encountergroup::HumanMainTankCouncilPull(bot, assignedTarget);
+        // [2026-12-25 站长口径] 真人主坦时 pull 也要进入倒数：计划坦克是真人
+        // （不限于议会）时，由最近的 bot 坦克代持这条命令启动公共倒数，
+        // 不让 pull 因为"真人不在 bot 队列"而静默失效。
+        bool const humanCouncilPull = (assignedTarget
+            && encountergroup::HumanMainTankCouncilPull(bot, assignedTarget))
+            || (planned && planned->isRealPlayer());
         std::lock_guard<std::mutex> lock(Mutex());
         Prune(now);
         Claim& claim = Claims()[groupId][requester->GetObjectGuid()];
@@ -205,7 +209,8 @@ namespace ai::tankorders
         auto& orders = Orders()[groupId];
         ObjectGuid previousOwner;
         if (planned && !humanCouncilPull) previousOwner = planned->GetObjectGuid();
-        bool const groupOpening = mob && (kind == "pull" || kind == "push") && !planned && !humanCouncilPull;
+        bool const groupOpening = mob && (kind == "pull" || kind == "push")
+            && (!planned || humanCouncilPull);
         if (target && !groupOpening)
             for (Order const& order : orders)
                 if (!previousOwner && SameMap(order, bot) && order.target == target) { previousOwner = order.owner; break; }

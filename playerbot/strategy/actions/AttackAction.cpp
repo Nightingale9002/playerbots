@@ -1219,6 +1219,10 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
     if (IsUtilityBlizzard(damageSpell)) return false;
     if (misdirection::RedirectedShot(bot,target,damageSpell)) return false;
     if (target && bot && !encountercombat::waves::DamageReady(bot, target)) return true;
+    // [2026-12-25 站长口径] 踏潮者聚怪完成后，术士可以不等坦克仇恨先预铺腐蚀之种。
+    if (damageSpell && target && bot && sSpellMgr.GetFirstSpellInChain(damageSpell->Id) == 27243
+        && encountercombat::IsPackSeedTarget(bot, target) && encountercombat::PackGatheredForSeed(bot))
+        return false;
     if (damageSpell && damageSpell->Id==122 && target && encountercombat::RescueNova(bot,target)) return false;
     if (!target || !ShouldControlThreat(ai, bot, target, eliteArea))
         return false;

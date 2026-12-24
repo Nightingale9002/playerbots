@@ -907,28 +907,11 @@ namespace ai::encountercombat::waves
 
     bool AoeReady(Player* bot, Entries& (*entriesFor)(Player*))
     {
-        auto* instance = janalai::ActiveInstance(bot);
-        if (!instance) return true;
-        Player* collector = Collector(bot);
-        if (!collector) return PlayerbotAI::IsTank(bot);
-        Entries& entries = entriesFor(collector);
-        uint32 const wave = instance->GetJanalaiHatcherWaves();
-        entries.Begin(bot->GetInstanceId(), wave);
-        // Count each hatchling once on entering the collector's Consecration
-        // range. Deaths, later movement and temporary aggro loss cannot reclose it.
-        constexpr float radius = 8.0f;
-        unsigned const required = Entries::Required(bot->getClass() == CLASS_WARLOCK);
-        for (Creature* add : Hatchlings(bot))
-            if (!targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(add))
-                && collector->IsWithinDistInMap(add, radius)
-                && entries.entered.insert(add->GetObjectGuid().GetRawValue()).second
-                && PlayerbotAI::PullAdmissionTraceEnabled())
-                sLog.outError("[JANALAI-AOE-ENTRY] ms=%u inst=%u wave=%u collector=%u add=%u count=%u required=%u",
-                    WorldTimer::getMSTime(), bot->GetInstanceId(), wave, collector->GetGUIDLow(),
-                    add->GetGUIDLow(), uint32(entries.entered.size()),
-                    required);
-        // The collector keeps casting from the first add; only damage AOE waits.
-        return PlayerbotAI::IsTank(bot) || entries.entered.size() >= required;
+        // [2026-12-25 站长口径] 加亚莱小怪不再按出怪/集怪数量放行：
+        // 与通用波次一致，由公共仇恨门和 AOE 足迹准入决定。
+        (void)bot;
+        (void)entriesFor;
+        return true;
     }
 
     Unit* ControlTarget(PlayerbotAI* ai, bool melee)
@@ -1092,7 +1075,11 @@ namespace ai::encountercombat::waves
 
     bool DamageReady(Player* bot, Unit* target)
     {
-        return janalai::DamageTargetCollected(bot, target);
+        // [2026-12-25 站长口径] 通用仇恨与 AOE 范围放行；不再要求集怪坦
+        // 先持有每一只幼龙的仇恨。
+        (void)bot;
+        (void)target;
+        return true;
     }
 
     std::vector<Creature*> Hatchlings(Player* bot)
