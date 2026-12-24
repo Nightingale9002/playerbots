@@ -429,7 +429,7 @@ namespace ai::encountercombat
         bool AwaitingAdds(Player* bot);
         Player* ProtectionTarget(Player* bot);
         bool TryAreaSlow(PlayerbotAI* ai);
-        bool TickBombs(PlayerbotAI* ai);
+    bool TickBombs(PlayerbotAI* ai, bool* safeToCast = nullptr);
     }
 
     namespace airphase

@@ -17346,9 +17346,17 @@ namespace ai
         }
         if (!selected) return false;
         char const* fast = cfg->hotModel ? cfg->hotFill : cfg->flashHeal;
-        bool const cast = (fast && HealCastNamed(ai, m, s, fast, *selected, State::Raid))
-            || HealOneTarget(ai, m, s, cfg, *selected,
-                selected->priorityHealGoal, selected->priorityHealGoal, false, State::Raid);
+        // [2026-12-25 站长口径] 牧师在优先级治疗里先走常规选法（强效/恢复等按缺口选级），
+        // 快速治疗降为兜底，不再第一时间顶掉强效。
+        bool cast = false;
+        if (s.bot->getClass() == CLASS_PRIEST)
+            cast = HealOneTarget(ai, m, s, cfg, *selected,
+                    selected->priorityHealGoal, selected->priorityHealGoal, false, State::Raid)
+                || (fast && HealCastNamed(ai, m, s, fast, *selected, State::Raid));
+        else
+            cast = (fast && HealCastNamed(ai, m, s, fast, *selected, State::Raid))
+                || HealOneTarget(ai, m, s, cfg, *selected,
+                    selected->priorityHealGoal, selected->priorityHealGoal, false, State::Raid);
         if (cast && std::getenv("BOT_KARA_AUDIT"))
             sLog.outError("[PRIORITY-HEAL] healer=%u target=%u hp=%.1f goal=%.0f spell=%u",
                 s.bot->GetGUIDLow(), selected->u->GetGUIDLow(), selected->hpPct,
@@ -21211,7 +21219,8 @@ namespace ai
             }
             return prepSelf(item);
         };
-        auto prepAuraUp = [&](char const* item, Unit* unit) -> bool
+        auto prepAuraUp =
+        [&](char const* item, Unit* unit) -> bool
         {
             if (!combatWindow || inCombat)
                 return AuraStacks(ai, bot, m, item, unit) > 0;
@@ -21223,6 +21232,13 @@ namespace ai
             int32 const margin = duration > 120000 ? 30000 :
                 (duration > 0 ? std::min<int32>(5000, duration / 4) : 0);
             return TargetAuraRemain(ai, bot, m, item, unit) > margin;
+        };
+        auto prepAuraPresent = [&](char const* item, Unit* unit) -> bool
+        {
+            if (prepAuraUp(item, unit)) return true;
+            // [2026-12-25 站长口径] 已有野性赐福就视为已有野性印记，
+            // 不再对已被赐福覆盖的成员反复施放野性印记（castfailed 会让准备层永远 pending）。
+            return strcmp(item, "mark of the wild") == 0 && prepAuraUp("gift of the wild", unit);
         };
         // 缺才补；临战回执还要求光环剩余时间足以覆盖起手。
         auto prepBuff = [&](char const* item) -> bool
@@ -21240,8 +21256,8 @@ namespace ai
             {
                 return member && member->IsAlive() && member->IsInWorld() && member->IsInMap(bot)
                     && bot->GetDistance(member) <= 30.0f && bot->IsWithinLOSInMap(member)
-                    && !prepAuraUp(single, member)
-                    && (!partyId ? !prepAuraUp(party, member) : !member->HasAura(partyId))
+                    && !prepAuraPresent(single, member)
+                    && (!partyId ? !prepAuraPresent(party, member) : !member->HasAura(partyId))
                     && (!partyId || ai->CanCastSpell(partyId, member, 0));
             };
             if (needsBuff(bot))
@@ -22246,8 +22262,15 @@ namespace ai
         if (!IsNonCombatRecovery(ai)) return false;
         Player* const bot = ai->GetBot();
         BotMem* const stall = Mem(bot->GetGUIDLow());
+        // [2026-12-25 站长反馈] 某个 buff 反复施放失败（如野性印记 castfailed）时，
+        // 准备层会一直 pending；就位确认不能被它永久卡住（会让 pull 一直等
+        // “尚未完成开怪准备”）。失败达到 3 次的条目不作为未就绪的依据，
+        // 正常可补的 buff 仍要等补齐。
+        bool prepStuck = false;
+        for (auto const& failed : stall->prepFails)
+            if (failed.second >= 3) { prepStuck = true; break; }
         if (!encounterpull::MemberResourceReady(bot)
-            || stall->prepPendingLast
+            || (stall->prepPendingLast && !prepStuck)
             || bot->IsNonMeleeSpellCasted(false, false, true) || bot->HasGCD(nullptr))
             return false;
         if (bot->getClass() != CLASS_DRUID) return true;
@@ -26269,14 +26292,20 @@ namespace ai
             }
             return false;
         }
-        if (encountercombat::waves::TickBombs(ai))
+        bool bombSafe = false;
+        if (encountercombat::waves::TickBombs(ai, &bombSafe))
         {
             TickSurvivalInstants(ai, m, bot);
             // The bomb grid keeps BossMechanic movement ownership. A healer that
             // has reached and holds a safe point keeps the ordinary heal FSM.
             (void)TickStationaryEncounterHealingOwned(ai, true);
-            m->holdThisTick = true;
-            return true;
+            // [2026-12-25 站长口径] 已经躲到安全格点后允许继续输出/治疗/减速：
+            // 站位仍由炸弹网格持有，不再整段封锁输出；移动中仍由网格占用本 tick。
+            if (!bombSafe)
+            {
+                m->holdThisTick = true;
+                return true;
+            }
         }
         if (!ai->CanMove()) return TickSurvivalInstants(ai, m, bot);
         // Select the fatal encounter escape before lower-priority separation,

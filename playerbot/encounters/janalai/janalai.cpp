@@ -744,8 +744,9 @@ void Update(Player* bot, Creature* boss, State& state, bool throwing,
         state.throwing = throwing;
     }
 
-bool Tick(PlayerbotAI* ai) {
+bool Tick(PlayerbotAI* ai, bool* safeToCast) {
         Player* bot = ai ? ai->GetBot() : nullptr;
+        if (safeToCast) *safeToCast = false;
         auto* instance = ActiveInstance(bot);
         if (!instance) return false;
         Creature* boss = instance->GetSingleCreatureFromStorage(NPC_JANALAI, true);
@@ -824,12 +825,12 @@ bool Tick(PlayerbotAI* ai) {
                 member.spline = bot->movespline->GetId();
             }
         };
-        if (!state.warning) { hold(); return true; }
+        if (!state.warning) { hold(); if (safeToCast) *safeToCast = true; return true; }
         if (member.goal < state.points.size() && state.points[member.goal].safe)
         {
             Point const& point = state.points[member.goal];
             if (partypos::ReachedPoint2d(bot, point.x, point.y, 0.5f))
-            { hold(); return true; }
+            { hold(); if (safeToCast) *safeToCast = true; return true; }
             if (member.spline == bot->movespline->GetId() && !bot->movespline->Finalized()
                 && motion.OwnsBotMovement(MovementOwner::BossMechanic))
             {
@@ -856,6 +857,7 @@ bool Tick(PlayerbotAI* ai) {
             {
                 member.goal = index;
                 hold();
+                if (safeToCast) *safeToCast = true;
                 return true;
             }
             // Native navigation must not serialize the raid or other encounters
@@ -1118,8 +1120,8 @@ namespace ai::encountercombat::waves
         return Active(bot) && janalai::TryAreaSlow(ai, Hatchlings(bot));
     }
 
-    bool TickBombs(PlayerbotAI* ai)
+    bool TickBombs(PlayerbotAI* ai, bool* safeToCast)
     {
-        return janalai::bombgrid::Tick(ai);
+        return janalai::bombgrid::Tick(ai, safeToCast);
     }
 }

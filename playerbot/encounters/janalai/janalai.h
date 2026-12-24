@@ -141,7 +141,8 @@ namespace ai::janalai::bombgrid {
     // member's PathFinder never blocks other encounters sharing the grid code.
     void Update(Player* bot, Creature* boss, State& state, bool throwing,
         std::unique_lock<std::mutex>* lock = nullptr);
-    bool Tick(PlayerbotAI* ai);
+    // safeToCast: 到达/保持安全格点时置 true（炸弹威胁仍在，但可原地继续输出）。
+    bool Tick(PlayerbotAI* ai, bool* safeToCast = nullptr);
 
 } // ai::janalai::bombgrid
 
