@@ -12,6 +12,7 @@
 #include "playerbot/EnemyBuffGround.h"
 #include "playerbot/encounters/vexallus/vexallus.h"
 #include "playerbot/encounters/magtheridon/magtheridon.h"
+#include "playerbot/encounters/void_reaver/void_reaver.h"
 #include "playerbot/SharedDamagePolicy.h"
 #include "playerbot/encounters/zuljin/zuljin.h"
 #include "MotionGenerators/TargetedMovementGenerator.h"
@@ -33,7 +34,10 @@
 #include "Grids/GridNotifiers.h"
 #include "Grids/GridNotifiersImpl.h"
 #include "Grids/CellImpl.h"
+#include <array>
+#include <map>
 #include <set>
+#include <cstdlib>
 #include <ctime>
 
 using namespace ai;
@@ -195,6 +199,14 @@ void AddHazardValue::Set(Hazard hazard)
         AiAliveValue<std::list<Hazard>>(ai->GetAiObjectContext(), "stored hazards"));
     if (stored)
         stored->Add(std::move(hazard));
+}
+
+std::list<HazardPosition> HazardsValue::Get()
+{
+    // A short flight can start and finish inside the base cache interval.
+    auto result = CalculatedValue<std::list<HazardPosition>>::Get();
+    ai::void_reaver::AppendHazards(bot, result);
+    return result;
 }
 
 std::list<HazardPosition> HazardsValue::Calculate()
@@ -835,6 +847,13 @@ namespace ai::botmove
     bool RouteHazardBlocks(Player* bot,hazard::Hazard const& zone,float x,float y,float z)
     {
         if(!hazard::HazardBlocks(bot,zone,x,y,z))return false;
+        // Only routes supply the true floor height. Match pullback::Clear
+        // for idle aggro without changing XY-only positioning queries.
+        if (zone.kind == hazard::HazardKind::IdleMobCircle)
+        {
+            float const r = hazard::Reach(zone);
+            return (Point(x, y, z) - Point(zone.x, zone.y, zone.z)).squaredLength() < r * r;
+        }
         if(zone.kind==hazard::HazardKind::CastAoe)
             for(auto const& rule:castavoid::Rules(bot->GetMapId()))
                 if(rule.spell==zone.spell && rule.cover)
@@ -923,12 +942,13 @@ namespace ai::botmove
     {
         float const radius = hazard::Reach(zone);
         float const squared = radius * radius;
-        Point const center(zone.x, zone.y, 0.f);
+        bool const spherical = zone.kind == hazard::HazardKind::IdleMobCircle;
+        Point const center(zone.x, zone.y, zone.z);
         for (size_t i = 1; i < path.size(); ++i)
         {
             Point from = path[i - 1] - center;
             Point delta = path[i] - path[i - 1];
-            from.z = delta.z = 0.f;
+            if (!spherical) from.z = delta.z = 0.f;
             float const length = delta.squaredLength();
             if (length <= 1e-8f) continue;
             float const heading = from.dot(delta);
@@ -1030,7 +1050,8 @@ namespace ai::botmove
                 continue;
             }
             float const radius = hazard::Reach(zone);
-            obstacles.push_back({Point(zone.x, zone.y, zone.z), radius + 0.05f});
+            obstacles.push_back({Point(zone.x, zone.y, zone.z), radius + 0.05f,
+                zone.kind == hazard::HazardKind::IdleMobCircle});
         }
         if (!OutsideHazards(bot, hazards, end)) return false;
 
@@ -1267,6 +1288,46 @@ namespace ai::botmove
         return CollectRouteHazards(bot, nullptr);
     }
 
+    // Report one XY overlap per decision category, including routes now
+    // admitted. A rejection-only trace would lose the cross-floor cases.
+    static void AuditIdleRoute(Player* bot, std::vector<hazard::Hazard> const& hazards, Movement::PointsArray const& path)
+    {
+        if (bot->GetMapId() != 532 || !std::getenv("BOT_KARA_AUDIT")) return;
+        static thread_local std::map<uint32, std::array<uint32, 2>> logged;
+        auto& last = logged[bot->GetGUIDLow()];
+        uint32 const now = WorldTimer::getMSTime();
+        for (auto const& zone : hazards)
+        {
+            if (zone.kind != hazard::HazardKind::IdleMobCircle || !hazard::Dodges(bot, zone)) continue;
+            float const radius = hazard::Reach(zone);
+            bool const blocked = RouteHazardBlocks(bot, zone, path.back().x, path.back().y, path.back().z)
+                || !ClearsGroundObstacle(zone, path);
+            uint32& stamp = last[blocked];
+            if (stamp && WorldTimer::getMSTimeDiff(stamp, now) < 2000) continue;
+            // The nearest XY point can be on another floor. For an actual
+            // collision report a point inside the sphere on the offending leg.
+            for (size_t i = 1; i < path.size(); ++i)
+            {
+                Point const delta = path[i] - path[i - 1];
+                Point offset = Point(zone.x, zone.y, zone.z) - path[i - 1];
+                Point direction = delta;
+                if (!blocked) offset.z = direction.z = 0.f;
+                float const length2 = direction.squaredLength();
+                float const heading = offset.dot(direction);
+                if (blocked && heading <= 0.f && i + 1 < path.size()) continue;
+                float const t = length2 > 1e-8f ? std::clamp(heading / length2, 0.f, 1.f) : 0.f;
+                if ((offset - direction * t).squaredLength() > radius * radius) continue;
+                Point const probe = path[i - 1] + delta * t;
+                float const xy = std::hypot(probe.x - zone.x, probe.y - zone.y);
+                stamp = now ? now : 1;
+                sLog.outError("[KARA-IDLE-ROUTE] tick=%u inst=%u guid=%u source=" UI64FMTD " blocked=%u segment=%u radius=%.2f xy=%.2f dz=%.2f probe=%.2f,%.2f,%.2f obstacle=%.2f,%.2f,%.2f",
+                    now, bot->GetInstanceId(), bot->GetGUIDLow(), zone.source.GetRawValue(), uint32(blocked), uint32(i),
+                    radius, xy, probe.z - zone.z, probe.x, probe.y, probe.z, zone.x, zone.y, zone.z);
+                break;
+            }
+        }
+    }
+
     bool PlanGroundRoute(Unit& unit,Movement::MoveSplineInitArgs& args)
     {
         Player* bot=unit.IsPlayer()?static_cast<Player*>(&unit):nullptr;
@@ -1287,6 +1348,7 @@ namespace ai::botmove
             }
         }
         auto const hazards=CollectRouteHazards(bot, &args.path);
+        AuditIdleRoute(bot, hazards, args.path);
         if(HazardPathSafe(bot,hazards,args.path))return true;
         if(HazardRouteValidationScope::OnlyFor(bot))return false;
         if(!RouteAroundHazards(bot,hazards,args.path))return false;

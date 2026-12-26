@@ -207,6 +207,7 @@ namespace ai::encountercombat
     bool HasCollectorRecovery(Player* bot);
     bool IsRecoveryTarget(Player* bot, Unit* victim);
     bool HoldCollectorCharge(Player* bot, Unit* target);
+    uint64 FlameWave(Player* bot);
     bool IsPackSeedTarget(Player* bot, Unit* target);
     // 踏潮者：鱼人已拉到坦位（聚怪完成）后，术士可以不等仇恨预铺种子。
     bool PackGatheredForSeed(Player* bot);
@@ -426,6 +427,7 @@ namespace ai::encountercombat
         std::vector<Creature*> ArenaCreatures(Player* bot);
         bool Collecting(Player* bot);
         bool CollectorBossTarget(Player* bot, Unit* target);
+        bool CollectorRecovering(Player* bot);
         bool AwaitingAdds(Player* bot);
         Player* ProtectionTarget(Player* bot);
         bool TryAreaSlow(PlayerbotAI* ai);

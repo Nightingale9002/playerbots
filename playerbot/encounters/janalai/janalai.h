@@ -89,6 +89,7 @@ enum class WarlockPhase { None, Boss, Hatcher, Hatchlings };
     bool CollectorBossTarget(Player* bot, Unit* target);
     WarlockPhase WarlockWork(Player* bot);
     bool CollectorRecovering(Player* bot);
+    bool RescueNova(Player* bot, Unit* target);
     bool AllowsTarget(Player* bot, Unit* target);
     std::vector<Creature*> Hatchlings(Player* bot);
     bool HeldBy(Player* tank, Creature* add);

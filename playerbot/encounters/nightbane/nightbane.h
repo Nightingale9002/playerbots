@@ -11,6 +11,7 @@ namespace partypos { struct Slot; }
 namespace ai::nightbane
 {
     bool Active(Player* bot);
+    uint64 AirWave(Player* bot);
     bool Airborne(Player* bot);
     bool Slot(Player* bot, partypos::Slot& out);
     bool Tick(PlayerbotAI* ai, bool& moving, bool* holdActions = nullptr);

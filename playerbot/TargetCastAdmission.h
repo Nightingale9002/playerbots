@@ -41,6 +41,9 @@ namespace ai { namespace targetadmission {
     Player* Controller(Unit* caster);
     bool AllowsAttack(Unit* caster, Unit* target, bool* preserveTarget = nullptr);
     bool AllowsPetAutonomousAttack(Unit* caster, Unit* target);
+    bool AllowsOpeningBounce(Player* bot, Unit* primary, Unit* target);
+    bool AllowsOpeningChain(Player* bot, Unit* primary, SpellEntry const* spell);
+    bool AllowsConsecrationHit(Player* bot, Unit* target);
     bool IsReservedOpening(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target);
     bool IsManualOpening(Player* bot, Unit* caster, SpellEntry const* spell, Unit* primary);
     bool AllowsDirectSpell(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target, std::uint8_t mask);

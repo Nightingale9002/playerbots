@@ -787,6 +787,12 @@ namespace ai::nightbane
     {
         auto const f=Find(bot);return f.boss && !FreeToCollect(bot,f);
     }
+    uint64 AirWave(Player* bot)
+    {
+        auto const f=Find(bot);
+        // Match SkeletonsCollected: a roster replan cannot start a new wave.
+        return f.boss && Air(f) ? (uint64(f.boss->GetGUIDLow()) << 32) | (f.boss->AI()->GetScriptData() >> 8) : 0;
+    }
     bool Airborne(Player* bot) { auto const f=Find(bot);return f.boss && Air(f); }
     Player* MainTank(Player* bot) { return Find(bot).main; }
     Creature* GroundTankBoss(Player* bot)

@@ -98,6 +98,7 @@ namespace ai
     {
     public:
         HazardsValue(PlayerbotAI* ai, std::string name = "hazards") : CalculatedValue<std::list<HazardPosition>>(ai, name, 1) {}
+        std::list<HazardPosition> Get() override;
 
     private:
         std::list<HazardPosition> Calculate() override;

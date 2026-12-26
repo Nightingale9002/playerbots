@@ -1,6 +1,8 @@
 #include "playerbot/encounters/vashj/vashj.h"
 #include "playerbot/BotCombatRank.h"
 #include "playerbot/encounters/karathress/karathress.h"
+#include "playerbot/encounters/the_eye_kaelthas/the_eye_kaelthas.h"
+#include "playerbot/encounters/void_reaver/void_reaver.h"
 #include "playerbot/WeaponEnchantPolicy.h"
 #include "playerbot/SharedDamagePositioning.h"
 #include "playerbot/encounters/leotheras/leotheras.h"
@@ -416,6 +418,8 @@ PlayerbotAI::PlayerbotAI(Player* bot) :
 
 PlayerbotAI::~PlayerbotAI()
 {
+    ai::the_eye_kaelthas::Forget(this);
+    ai::void_reaver::Forget(this);
     bossstrategy::Forget(this);   // [BOSS 战策略 2026-10-16] 清掉本 bot 的挂载记录（见 BossStrategyHook.h）
 
     for (uint8 i = 0 ; i < (uint8)BotState::BOT_STATE_ALL; i++)
@@ -1841,6 +1845,8 @@ bool PlayerbotAI::CanEndCombat()
 void PlayerbotAI::OnCombatEnded()
 {
     if (!CanEndCombat()) return;
+    ai::the_eye_kaelthas::Forget(this);
+    ai::void_reaver::Forget(this);
     if (partyInCombat || !IsStateActive(BotState::BOT_STATE_NON_COMBAT))
     {
         // Finished combat must release the pull target/multiplier and chase
@@ -2053,6 +2059,8 @@ bool PlayerbotAI::UpdateCombatFollow()
 
 void PlayerbotAI::OnDeath()
 {
+    ai::the_eye_kaelthas::Forget(this);
+    ai::void_reaver::Forget(this);
     combatFollowTarget.Clear();
     MotionMaster::MovementScope nativeMovement(*bot->GetMotionMaster(), MovementOwner::Native);
     bot->GetMotionMaster()->ResetBotMovement();
@@ -2534,12 +2542,13 @@ void PlayerbotAI::UpdatePlayerPullFollow(bool cancel)
                 continue;
             PlayerbotAI* memberAI = member->GetPlayerbotAI();
             PullStrategy* pull = PullStrategy::Get(memberAI);
-            // A pullback brings the tank back to the party; keep the party in place.
-            if (pull && pull->HasAcceptedPlayerPull() && !pull->IsPlayerPullback())
+            if (pull && pull->HasAcceptedPlayerPull())
             {
+                closeFollow = malacrass::OpeningControlOwner(bot, pull->GetTarget())
+                    || PossibleAttackTargetsValue::OpeningMark(bot, pull->GetTarget());
+                if (pull->IsPlayerPullback() && !escortTank && !closeFollow) continue;
                 tank = member;
                 commandId = pull->GetPlayerPullCommandId();
-                closeFollow = malacrass::OpeningControlOwner(bot, pull->GetTarget());
                 if (escortTank)
                 {
                     PullStrategy* own = PullStrategy::Get(this);
@@ -2571,8 +2580,8 @@ void PlayerbotAI::UpdatePlayerPullFollow(bool cancel)
         tankGuid.Clear();
     }
     // [2026-12-09 站长口径] 手动拉怪时其他人跟坦克：掉队阈值 30 码。
-    float const followDistance = escortTank ? 2.0f : closeFollow ? GetRange("follow") : 30.0f;
-    bool const tooFar = tank && ((escortTank && tank->IsMoving()) || bot->GetDistance(tank) > followDistance);
+    float const followDistance = escortTank || closeFollow ? 2.0f : 30.0f;
+    bool const tooFar = tank && (((escortTank || closeFollow) && tank->IsMoving()) || bot->GetDistance(tank) > followDistance);
     if (m_playerPullFollowTank != tankGuid || (tank && !tooFar))
         motion.StopOwnedBotMovement(MovementOwner::Follow);
     m_playerPullFollowTank = tankGuid;
@@ -2639,7 +2648,9 @@ bool PlayerbotAI::GroupPullInProgress()
             || !member->IsInWorld() || !member->IsInMap(bot))
             continue;
         PullStrategy* pull = PullStrategy::Get(member->GetPlayerbotAI());
-        if (pull && pull->HasAcceptedPlayerPull() && !pull->IsPlayerPullback())
+        if (pull && pull->HasAcceptedPlayerPull() && (!pull->IsPlayerPullback() || IsTank(bot)
+            || malacrass::OpeningControlOwner(bot, pull->GetTarget())
+            || PossibleAttackTargetsValue::OpeningMark(bot, pull->GetTarget())))
             return true;
     }
     return false;
@@ -3112,6 +3123,15 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
                 ai->ResetAIInternalUpdateDelay();
                 return;
             }
+            // The collector stays in melee for mana until the first hatcher.
+            // Everyone else can take their opening posts before rescoring adds.
+            if (!PlayerbotAI::IsTank(bot) && zulaman.instance && !zulaman.instance->GetJanalaiHatcherWaves()
+                && dpsfsm::TickUrgentPosition(ai))
+            {
+                dpsfsm::TickEmergencyInstants(ai);
+                ai->ResetAIInternalUpdateDelay();
+                return;
+            }
             (void)dpsfsm::TickEncounterAddFocus(ai);
         }
     }
@@ -3270,6 +3290,11 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
 
 void PlayerbotAI::HandleTeleportAck()
 {
+    if (bot->IsBeingTeleportedFar())
+    {
+        ai::the_eye_kaelthas::Forget(this);
+        ai::void_reaver::Forget(this);
+    }
     MotionMaster::MovementScope nativeMovement(*bot->GetMotionMaster(), MovementOwner::Native);
     bot->GetMotionMaster()->ResetBotMovement();
     ResetTrackedMovement();
@@ -3966,8 +3991,12 @@ void PlayerbotAI::HandleCommand(uint32 type, const std::string& text, Player& fr
 void PlayerbotAI::HandleBotOutgoingPacket(const WorldPacket& packet)
 {
     bottrace::Packet(bot, packet);
+    ai::the_eye_kaelthas::Observe(bot, packet);
     if (packet.GetOpcode() == SMSG_SPELL_GO)
+    {
         ai::karathress::ObserveLaunch(bot, packet);
+        ai::void_reaver::ObserveLaunch(bot, packet);
+    }
     //if (packet.empty())
     //    return;
 

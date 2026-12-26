@@ -38,7 +38,37 @@
 #include <vector>
 #include <utility>
 
+#include "Movement/MoveSpline.h"
+#include <cstring>
+
 using namespace ai;
+
+namespace ai::eleaudit
+{
+    // Read the existing spell only. No path query, cast interruption or movement request.
+    bool Point(Player* bot, char const* source, float x, float y, float z, float tolerance, char const* phase)
+    {
+        static bool const enabled = []
+        {
+            char const* flag = std::getenv("BOT_ELE_AUDIT");
+            return flag && flag[0] == '1' && !flag[1];
+        }();
+        if (!enabled || !bot || bot->getClass() != CLASS_SHAMAN || bot->isRealPlayer()) return false;
+        Spell const* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        if (!cast || cast->getState() != SPELL_STATE_CASTING || cast->m_spellInfo->Id != 25449) return false;
+
+        // A unit anchor or a path without an arrival threshold is not a point arrival test.
+        int const reached = tolerance < 0.0f ? -1 : int(partypos::ReachedPoint2d(bot, x, y, tolerance));
+        sLog.outString("[BOT-ELE-AUDIT] ms=%u guid=%u map=%u inst=%u spell=25449 cast=%p stage=move source=%s phase=%s xyz=%.9g,%.9g,%.9g goal=%.9g,%.9g,%.9g dxy=%.9g tol=%.6g reached=%d requestedOwner=%u spline=%u done=%u moving=%u stack=%s",
+            WorldTimer::getMSTime(), bot->GetGUIDLow(), bot->GetMapId(), bot->GetInstanceId(),
+            static_cast<void const*>(cast), source, phase, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
+            x, y, z, partypos::Dist2d(bot->GetPositionX(), bot->GetPositionY(), x, y), tolerance, reached,
+            uint32(bot->GetMotionMaster()->RequestedBotMovementOwner()), bot->movespline->GetId(),
+            uint32(bot->movespline->Finalized()), uint32(bot->IsMoving()),
+            std::strcmp(phase, "request") == 0 ? MaNGOS::FormatBacktrace().c_str() : "-");
+        return true;
+    }
+}
 
 namespace
 {
@@ -1375,6 +1405,9 @@ Unit* MovementAction::GetMover(Player* bot)
 bool MovementAction::MoveTo2(const WorldPosition& endPos, bool idle, bool react, bool noPath, bool ignoreEnemyTargets)
 {
     MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Ordinary, true);
+    bool const auditMove = endPos.getMapId() == bot->GetMapId()
+        && eleaudit::Point(bot, "move-to", endPos.getX(), endPos.getY(), endPos.getZ(),
+            sPlayerbotAIConfig.targetPosRecalcDistance, "request");
     if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
     if (!ai::movementplanning::Frame::Allowed()) return bot->IsMoving();
     if (endPos.getMapId() == bot->GetMapId()
@@ -1416,6 +1449,9 @@ bool MovementAction::MoveTo2(const WorldPosition& endPos, bool idle, bool react,
 
     if (totalDistance < sPlayerbotAIConfig.targetPosRecalcDistance)
     {
+        if (auditMove)
+            eleaudit::Point(bot, "move-to", endPos.getX(), endPos.getY(), endPos.getZ(),
+                sPlayerbotAIConfig.targetPosRecalcDistance, "short-stop");
         if (!lastMove.lastPath.empty() && lastMove.lastPath.getBack().distance(endPos) <= totalDistance)
             lastMove.clear();
 
@@ -1513,7 +1549,14 @@ bool MovementAction::MoveTo2(const WorldPosition& endPos, bool idle, bool react,
             bot->SetStandState(UNIT_STAND_STATE_STAND);
 
         if (bot->IsNonMeleeSpellCasted(true, false, true))
+        {
+            if (auditMove)
+            {
+                auto const& goal = movePath.getBack();
+                eleaudit::Point(bot, "move-path", goal.getX(), goal.getY(), goal.getZ(), -1.0f, "before-interrupt");
+            }
             ai->InterruptSpell(false);
+        }
     }
 
     if (totalDistance > sPlayerbotAIConfig.reactDistance && !detailedMove)
@@ -1812,6 +1855,7 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
         return false;
     if (!ai->IsSafe(target))
         return MoveTo2(target);
+    eleaudit::Point(bot, "follow-anchor", target->GetPositionX(), target->GetPositionY(), target->GetPositionZ(), -1.0f, "request");
 
     MotionMaster &mm = *bot->GetMotionMaster();
 
@@ -2095,6 +2139,8 @@ bool MovementAction::ChaseTo(WorldObject* obj, float distance, float angle)
 {
     // Movement does not authorize an attack. Attack/cast admission is checked
     // when acting; reserved control targets must remain reachable.
+    if (obj)
+        eleaudit::Point(bot, "chase-anchor", obj->GetPositionX(), obj->GetPositionY(), obj->GetPositionZ(), -1.0f, "request");
     bool const defaultRange = distance <= 0.0f;
     if (obj && obj->IsUnit() && PlayerbotAI::IsTank(bot))
         if (Creature* boss = ai::nalorakk::ActiveBoss(bot); boss == obj && ai::nalorakk::SurgeReturning(boss))
@@ -2190,7 +2236,11 @@ bool MovementAction::ChaseTo(WorldObject* obj, float distance, float angle)
         if (!partypos::FindNearestCombatPosition(bot, target, minimum, maximum, x, y, z,
             false, rangedDps, true))
             return false;
-        if (partypos::ReachedPoint2d(bot, x, y, 0.5f)) return false;
+        if (partypos::ReachedPoint2d(bot, x, y, 0.5f))
+        {
+            eleaudit::Point(bot, "chase-point", x, y, z, 0.5f, "arrived");
+            return false;
+        }
 
         // Execute the admitted position, never convert it into an autonomous chase offset.
         return MoveTo(target->GetMapId(), x, y, z, false, IsReaction());
@@ -2458,6 +2508,8 @@ bool MovementAction::Flee(Unit *target, bool respectFleeRules)
             fleerules::Forget(ai);
             return false;
         }
+        if (!path.empty())
+            eleaudit::Point(bot, "pursuit", path.back().x, path.back().y, path.back().z, -1.0f, "request");
         bot->InterruptNonMeleeSpells(false);
         motion.MovePath(path, FORCED_MOVEMENT_RUN, false, false);
         if (!motion.OwnsBotMovement(MovementOwner::MeleeEscape) || bot->movespline->Finalized()) return false;

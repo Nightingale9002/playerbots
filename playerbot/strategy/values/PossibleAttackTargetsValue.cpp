@@ -1,6 +1,7 @@
 #include "playerbot/BossOpening.h"
 #include "playerbot/encounters/nightbane/nightbane.h"
 #include "playerbot/encounters/hydross/hydross.h"
+#include "playerbot/encounters/the_eye_kaelthas/the_eye_kaelthas.h"
 #include "playerbot/encounters/leotheras/leotheras.h"
 #include "playerbot/TargetRulePolicy.h"
 #include "playerbot/EncounterTactics.h"
@@ -1110,13 +1111,48 @@ bool PossibleAttackTargetsValue::ProtectStar(Unit* target, Player* bot)
         || bool(partycontrol::ObserveLongControl(bot, target, /*allowRescue=*/true));
 }
 
+Unit* PossibleAttackTargetsValue::OpeningMark(Player* bot, Unit* primary)
+{
+    Group* group = bot->GetGroup();
+    if (!group || !primary || !bot->GetPlayerbotAI() || PlayerbotAI::IsTank(bot)) return nullptr;
+    if (primary->GetEntry() == malacrass::Boss && bot->GetMapId() == malacrass::MapId)
+    {
+        auto const plan = malacrass::Current(bot);
+        if (plan.active && plan.boss == primary->GetObjectGuid())
+            for (auto const& task : plan.controls)
+                if (task.owner == bot->GetObjectGuid())
+                    if (Unit* marked = bot->GetMap()->GetUnit(task.target))
+                        if (marked->IsAlive() && !StarControlled(marked)) return marked;
+        return nullptr;
+    }
+    // Follow this controller's actual assignment even if an earlier icon
+    // belongs to another member or a different pack.
+    Spell* cast = partycontrol::ActiveCast(bot);
+    if (cast && partycontrol::IsLongControl(cast->m_spellInfo))
+        if (Unit* active = cast->m_targets.getUnitTarget())
+            if (active != primary && IsCcMarked(active, bot) && active->IsWithinDistInMap(primary, 30.f)
+                && !StarControlled(active)) return active;
+    auto const spells = StarControlSpells(bot);
+    for (int index : {0, 2, 3, 4})
+    {
+        Unit* marked = bot->GetPlayerbotAI()->GetUnit(group->GetTargetIcon(index));
+        if (!marked || marked == primary || !marked->IsWithinDistInMap(primary, 30.f)
+            || StarControlled(marked) || (primary->IsInCombat() && !partypos::EngagedByParty(bot, marked))) continue;
+        for (uint32 id : spells)
+            if (CanControlStarWith(bot, marked, id)) return marked;
+    }
+    return nullptr;
+}
+
 bool PossibleAttackTargetsValue::MaintainStar(PlayerbotAI* ai, bool allowMovement)
 {
     Player* bot = ai->GetBot();
     Group* group = bot->GetGroup();
     if (!group) return false;
-    // Any control mark authorizes control; prefer the first mark that is not
-    // yet controlled so that a second mark still receives its refresh.
+    // During a pull prefer the engaged mark this controller can actually
+    // handle. A different school on the first icon must not hide the next.
+    std::vector<uint32> spells = StarControlSpells(bot);
+    if (spells.empty()) return false;
     Unit* markedTarget = nullptr;
     Unit* firstMarked = nullptr;
     for (int index : {0, 2, 3, 4})
@@ -1124,7 +1160,8 @@ bool PossibleAttackTargetsValue::MaintainStar(PlayerbotAI* ai, bool allowMovemen
         Unit* candidate = ai->GetUnit(group->GetTargetIcon(index));
         if (!candidate) continue;
         if (!firstMarked) firstMarked = candidate;
-        if (!StarControlled(candidate))
+        if (!StarControlled(candidate) && partypos::EngagedByParty(bot, candidate)
+            && std::any_of(spells.begin(), spells.end(), [&](uint32 id) { return CanControlStarWith(bot, candidate, id); }))
         {
             markedTarget = candidate;
             break;
@@ -1132,7 +1169,6 @@ bool PossibleAttackTargetsValue::MaintainStar(PlayerbotAI* ai, bool allowMovemen
     }
     if (!markedTarget) markedTarget = firstMarked;
     if (!markedTarget) return false;
-    std::vector<uint32> spells = StarControlSpells(bot);
     // Let this bot finish a control already selected on an earlier tick.
     if (Spell* current = partycontrol::ActiveCast(bot))
         if (std::find(spells.begin(), spells.end(), current->m_spellInfo->Id) != spells.end()
@@ -1225,6 +1261,7 @@ int PossibleAttackTargetsValue::ThreatTier(Unit* target, Player* bot)
     // Keep a marked focus eligible for priority consumers; its precedence is
     // the independent skull condition in CompareFocusPriority, not a new tier.
     if (IsSkullMarked(target, bot)) return 5;
+    if (ai::the_eye_kaelthas::Priority(bot, target)) return 5;
     if (target && target->GetEntry()==17261 && nightbane::Handles(bot,target)) return 5;
     // Keep ordinary AoE selection ahead of single-target damage. The boss
     // outranks unmarked spawns without turning into a forced single target.

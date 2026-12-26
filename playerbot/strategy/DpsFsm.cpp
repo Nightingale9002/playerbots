@@ -572,6 +572,10 @@ namespace
         bool   fireScorchForce = false;
         bool   fireScorchResent = false;
         int    fireFlameToggle = 0;
+        uint64 flameWave = 0;
+        uint32 pendingWaveFlame = 0;
+        uint8 waveFlames = 0;
+        uint32 flameInstance = 0;
         int    fireBurstDone = 0;
         int    fireBurstRound = 0;
         bool   fireBurstWantIcy = false;
@@ -636,6 +640,7 @@ namespace
         // A failed chain must not be proposed again by the single-target
         // rotation after the AoE layer already found breakable control.
         std::set<std::pair<uint32, ObjectGuid>> controlledChains;
+        std::set<std::tuple<uint32, float, float, float>> unsafeAreas;
         ai::encounterposition::Result mechanicPosition;
         bool positionSlotAttempted = false;
         bool positionSlotOwned = false;
@@ -682,6 +687,8 @@ namespace
         //   prepSkipLogAt —— item → 上次打 `skip reason=` 日志的时刻（同一 bot 同一 item 10 秒最多一条，
         //                   但每个 item 的第一次失败一定可见 ⇒ 不静默）。
         uint32 prepCasts = 0;
+        uint32 pendingPrepSpell = 0;
+        std::string pendingPrepKey;
         // Short-lived route intent, not an attack target. Only the owning FSM casts.
         ObjectGuid prepDriver;
         ObjectGuid prepTarget;
@@ -723,9 +730,7 @@ namespace
         std::map<std::string, uint32> prepFailAt;
         uint32 lastCombatUpkeepAt = 0;
         std::map<std::string, uint32> prepSkipLogAt;
-        // [2026-11-02 站长口径·不许兜底] 准备项的**累计失败次数**：只用于 `[DPSFSM-PREP-FAIL]`
-        //   日志的 fails=<n> 字段（10 秒一条，带 id/ready/can/res/form/mana/auras 根因判据）。
-        //   **不**做"失败 N 次就放弃/降级"—— 放不出来就每 tick 继续试 + 长鸣，把问题暴露出来。
+        // Three hard failures release only this readiness barrier. Retries continue after backoff.
         std::map<std::string, uint32> prepFails;
         // 本场（= 同一个目标）的一次性开手：Aoe 起手只放一次火元素新星；开门准备只做一次
         bool   shAoeNova = false;
@@ -1455,12 +1460,12 @@ namespace
     //   （日志实测：`fails=1` 后紧跟 `shadowform ok`）。这类是**瞬时未就绪**，不是"学不会/光环错了"，
     //   所以：不计入 fails、不打 FAIL 长鸣（只记 skip reason=cooldown），下一 tick 照常重试。
     //   真正的故障（核心拒绝/前置不满足）仍然每 10 秒一条 `[DPSFSM-PREP-FAIL]`，带完整根因判据。
-    bool PrepFailureTransient(PlayerbotAI* ai, Player* bot, uint32 id)
+    bool PrepFailureTransient(PlayerbotAI* ai, Player* bot, uint32 id, Unit* target = nullptr)
     {
         if (!ai || !bot || !id)
             return false;
         SpellCastResult res = SPELL_FAILED_DONT_REPORT;
-        ai->CanCastSpell(id, bot, 0, false, nullptr, false, false, false, &res);
+        ai->CanCastSpell(id, target ? target : bot, 0, false, nullptr, false, false, false, &res);
         return res == SPELL_FAILED_NOT_READY;
     }
 
@@ -2870,6 +2875,16 @@ namespace
         return Mem(collector->GetGUIDLow())->waveEntries;
     }
 
+    static void SyncFlameWave(BotMem* m, Player* bot)
+    {
+        uint64 const wave = encountercombat::FlameWave(bot);
+        if (wave == m->flameWave && bot->GetInstanceId() == m->flameInstance) return;
+        m->flameWave = wave;
+        m->flameInstance = bot->GetInstanceId();
+        m->waveFlames = 0;
+        m->pendingWaveFlame = 0;
+    }
+
     bool FsmAreaCanAffect(Player* bot, SpellEntry const* spell, float x, float y, float z,
         bool checkPack = true, Unit* jumpTarget = nullptr, bool defensive = false, unsigned minTargets = 2)
     {
@@ -2883,6 +2898,22 @@ namespace
             || IsSpellHaveEffect(spell, SPELL_EFFECT_WEAPON_PERCENT_DAMAGE)
             || std::find(std::begin(spell->EffectApplyAuraName), std::end(spell->EffectApplyAuraName),
                 SPELL_AURA_PERIODIC_DAMAGE) != std::end(spell->EffectApplyAuraName);
+        // Repeated layers may try the same unsafe cast. Retain other centers
+        // and other spells, and re-evaluate the world on the next update.
+        BotMem* const memory = Mem(bot->GetGUIDLow());
+        bool const manualChain = jumpTarget && targetadmission::IsManualOpening(bot, bot, spell, jumpTarget);
+        if (manualChain && sSpellMgr.GetFirstSpellInChain(spell->Id) == 31935)
+            return targetadmission::AllowsOpeningChain(bot, jumpTarget, spell);
+        // Cover the legacy and arcane rotations as well as the shared area layer.
+        if (bot->getClass() == CLASS_MAGE && sSpellMgr.GetFirstSpellInChain(spell->Id) == 1449
+            && (encountercombat::UsesCollectedPack(bot) || encountercombat::airphase::Airborne(bot)))
+        {
+            SyncFlameWave(memory, bot);
+            if (memory->waveFlames < 2) return false;
+        }
+        if (damage && (jumpTarget
+            ? memory->controlledChains.count({spell->Id, jumpTarget->GetObjectGuid()})
+            : memory->unsafeAreas.count({spell->Id, x, y, z}))) return false;
         float radius = 0.0f;
         for (int i = 0; i < MAX_EFFECT_INDEX; ++i)
             radius = std::max(radius, GetSpellRadius(sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[i])));
@@ -2914,6 +2945,7 @@ namespace
         bool blizzardCanSlow = false;
         bool openingTargetFound = false;
         PlayerbotAI* const ai = bot->GetPlayerbotAI();
+        bool const consecration = bot->getClass() == CLASS_PALADIN && sSpellMgr.GetFirstSpellInChain(spell->Id) == 26573;
         bool const scenario = dpsfsm::SkipEngine(bot->GetGUIDLow());
         auto const reject = [&](uint32 reason, Unit* enemy = nullptr)
         {
@@ -2942,6 +2974,15 @@ namespace
                     : enemy->IsWithinLOS(x, y, z + bot->GetCollisionHeight(), true))
                 && ai::spelladmission::CanAffect(bot, spell, enemy))
             {
+                if (manualChain)
+                {
+                    if (enemy == jumpTarget || targetadmission::AllowsOpeningBounce(bot, jumpTarget, enemy)) continue;
+                    memory->controlledChains.emplace(spell->Id, jumpTarget->GetObjectGuid());
+                    return reject(4, enemy);
+                }
+                if (damage && needsBlizzardSlow && encountercombat::waves::IsHatchling(enemy)
+                    && !encountercombat::waves::Loose(bot, enemy) && !encountercombat::waves::AtPickup(bot, enemy))
+                    return reject(6, enemy);
                 if (damage && !defensive && !utilitySlow && encountercombat::waves::IsHatchling(enemy))
                 {
                     if (!waveChecked && !encountercombat::waves::AoeReady(bot, WaveEntries)) return reject(7, enemy);
@@ -2949,14 +2990,16 @@ namespace
                     if (!encountercombat::waves::DamageReady(bot, enemy)) return reject(6, enemy);
                 }
                 if (!damage) return true;
-                if (checkPack && enemy->HasBreakableByDamageCrowdControlAura())
+                if ((consecration && !targetadmission::AllowsConsecrationHit(bot, enemy))
+                    || PossibleAttackTargetsValue::ProtectBreakableCC(enemy, bot)
+                    || (!scenario && enemy != jumpTarget && !partypos::EngagedByParty(bot, enemy)
+                        && enemy->GetVictim() != bot))
                 {
                     if (jumpTarget)
-                        Mem(bot->GetGUIDLow())->controlledChains.emplace(spell->Id, jumpTarget->GetObjectGuid());
-                    // [2026-12-24 站长口径] A multi-target spell blocked by
-                    // one controlled candidate skips that candidate instead of
-                    // refusing every area skill in the rotation.
-                    continue;
+                        memory->controlledChains.emplace(spell->Id, jumpTarget->GetObjectGuid());
+                    else
+                        memory->unsafeAreas.emplace(spell->Id, x, y, z);
+                    return reject(4, enemy);
                 }
                 if (!encountertactics::AllowsGroupDamage(bot, enemy, groupTargets)) return reject(1, enemy);
                 bool const elite = AttackAction::IsEliteThreatTarget(enemy);
@@ -2966,7 +3009,6 @@ namespace
                 if (!checkPack) { ++hits; continue; }
                 if (!PossibleAttackTargetsValue::AllowsTarget(enemy, bot))
                 {
-                    if (PossibleAttackTargetsValue::ProtectBreakableCC(enemy, bot)) continue;
                     return reject(1, enemy);
                 }
 
@@ -2993,6 +3035,7 @@ namespace
                                 blizzardCanSlow = true;
                 }
             }
+        if (manualChain) return true;
         if (!checkPack) return hits > 0;
         if (needsBlizzardSlow && !blizzardCanSlow) return reject(8);
         // At least half the actual valid footprint must fit the shared budget.
@@ -3000,8 +3043,7 @@ namespace
         if (threatTargets && threatPassed * 2 < threatTargets) return reject(3);
         // Protection uses Consecration for single-target threat as well. Keep
         // the full footprint scan above: CC and target guards still apply.
-        bool const tankConsecration = ai && bot->getClass() == CLASS_PALADIN
-            && ai->IsTank(bot) && sSpellMgr.GetFirstSpellInChain(spell->Id) == 26573;
+        bool const tankConsecration = consecration && ai && ai->IsTank(bot);
         // A reserved chain opener engages its first enemy. Requiring enemies
         // already engaged by the party would make Avenger's Shield unable to
         // start a fight. The complete CC/target scan and primary threat gate still apply.
@@ -3013,6 +3055,7 @@ namespace
             && sSpellMgr.GetFirstSpellInChain(spell->Id) == 2643)
             || (bot->getClass() == CLASS_WARRIOR && spell->Id == 1680)))
             minTargets = 1;
+        if (tankConsecration && minTargets == 0) return true;
         if (damage) return chainOpening || ((tankConsecration || defensive) ? actualHits >= 1u : hits >= minTargets) || reject(5);
         return false;
     }
@@ -4329,6 +4372,32 @@ namespace
     bool UseManaPotion(BotMem* m, Snapshot& s);
 
     // ============================ 法师 ============================
+    // Threat is evaluated for the actual AOE spell at its cast entry.
+    static bool CastWaveFlamestrike(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* center)
+    {
+        SyncFlameWave(m, s.bot);
+        if (m->waveFlames >= 2 || !center || s.moving || s.casting) return false;
+        uint32 const rank = 7 - m->waveFlames;
+        uint32 const id = SpellIdAtRank(ai, m, "flamestrike", rank);
+        if (!id || sSpellMgr.GetSpellRank(id) != rank || !s.bot->HasSpell(id)) return false;
+        // Arm before CastIdAt because instant casts may complete synchronously.
+        m->pendingWaveFlame = id;
+        if (CastIdAt(ai, m, s, id, center->GetPositionX(), center->GetPositionY(),
+            center->GetPositionZ(), center)) return true;
+        m->pendingWaveFlame = 0;
+        return false;
+    }
+
+    bool CastSelfCentered(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* name);
+
+    static bool CastWaveArea(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* center)
+    {
+        if (CastWaveFlamestrike(ai, m, s, center)) return true;
+        return m->waveFlames == 2
+            && (!encountercombat::UsesCollectedPack(s.bot) || encountercombat::InPackExplosionRange(s.bot, center))
+            && CastSelfCentered(ai, m, s, "arcane explosion");
+    }
+
     bool TickMage(PlayerbotAI* ai, BotMem* m)
     {
         Snapshot s;
@@ -4398,6 +4467,12 @@ namespace
                 break;
 
             case State::Aoe:
+                if (encountercombat::airphase::Airborne(s.bot) || encountercombat::IsPackSeedTarget(s.bot, s.target))
+                {
+                    if (!CastWaveArea(ai, m, s, s.target) && !encountercombat::airphase::Airborne(s.bot))
+                        CastFirst(ai, m, s, { filler });
+                    break;
+                }
                 if (s.dist <= 10.0f && CastFirst(ai, m, s, { "blast wave" })) break;
                 if (s.dist <= 10.0f && TryCast(ai, m, s, "arcane explosion", nullptr)) break;
                 if (fire)
@@ -5763,7 +5838,21 @@ namespace ai
             std::lock_guard<std::mutex> lock(s_memMutex);
             auto const found = s_mem.find(caster->GetGUIDLow());
             if (found == s_mem.end()) return;
-            auto& successes = found->second->healCastSuccesses;
+            // The native SPELL_GO observer also receives non-healing casts.
+            BotMem& memory = *found->second;
+            if (spellId && spellId == memory.pendingWaveFlame)
+            {
+                memory.pendingWaveFlame = 0;
+                ++memory.waveFlames;
+            }
+            if (spellId && spellId == memory.pendingPrepSpell)
+            {
+                memory.pendingPrepSpell = 0;
+                memory.prepFails.erase(memory.pendingPrepKey);
+                memory.prepFailAt.erase(memory.pendingPrepKey);
+                ++memory.prepCasts;
+            }
+            auto& successes = memory.healCastSuccesses;
             auto const spell = successes.find(spellId);
             if (spell != successes.end()) ++spell->second;
         }
@@ -6130,6 +6219,9 @@ namespace ai
             m->fireScorchForce = false;
             m->fireScorchResent = false;
             m->fireFlameToggle = 0;
+            m->flameWave = 0;
+            m->pendingWaveFlame = 0;
+            m->waveFlames = 0;
             m->fireBurstDone = 0;
             m->fireBurstRound = 0;
             m->lastFireLog = 0;
@@ -6177,6 +6269,7 @@ namespace ai
             // [2026-11-02 站长口径] 全职业准备（TickPrep）的记账也跨轮清零：
             //   上一轮的失败退避/日志节流不能把新一轮的前几秒堵住。
             m->prepCasts = 0;
+            m->pendingPrepSpell = 0;
             m->prepFailAt.clear();
             m->prepSkipLogAt.clear();
             m->prepFails.clear();      // "连续 3 次放弃"只到本场结束：新一轮重新给机会
@@ -7628,7 +7721,12 @@ namespace ai
                 break;
 
             case State::Aoe:
-                // 奥法没有专门的群伤循环：近身魔爆术 → 远处暴风雪（学会了才放）→ 兜底奥冲。
+                if (encountercombat::airphase::Airborne(s.bot) || encountercombat::IsPackSeedTarget(s.bot, s.target))
+                {
+                    result = FsmResult(CastWaveArea(ai, m, s, s.target));
+                    break;
+                }
+                // 普通怪群仍走近身魔爆、远处暴风雪。
                 if (s.dist <= float(TP(m, "aoe_melee_range", 10.0))
                     && TryCast(ai, m, s, "arcane explosion", nullptr))
                     result = TickResult::Acted;
@@ -9289,7 +9387,8 @@ namespace ai
             return false;
         // 学会的那条是 27243（DoT/aura）；这里只拿它证明"学会了"，不拿它当爆炸数据。
         uint32 const learnedSeedId = SpellId(ai, s.bot, m, "seed of corruption", false);
-        if (!learnedSeedId || SeedOccupied(s.bot,s.target))
+        if (!learnedSeedId || m->controlledChains.count({learnedSeedId, s.target->GetObjectGuid()})
+            || SeedOccupied(s.bot,s.target))
             return false;
         SpellEntry const* seedSpell = sServerFacade.LookupSpellInfo(learnedSeedId);
         SpellEntry const* explosion = sServerFacade.LookupSpellInfo(ai::dpsfsm::policy::kSeedExplosionSpell);
@@ -9384,8 +9483,12 @@ namespace ai
             if (!encountercombat::waves::DamageReady(s.bot, victim)
                 || !encountertactics::AllowsGroupDamage(s.bot, victim, groupTargets)
                 || !PossibleAttackTargetsValue::AllowsTarget(victim, s.bot)
-                || victim->HasBreakableByDamageCrowdControlAura()) return false;
-            if (encountercombat::gauntlet::Active(s.bot) && !partypos::EngagedByParty(s.bot, victim)) return false;
+                || PossibleAttackTargetsValue::ProtectBreakableCC(victim, s.bot)
+                || (!dpsfsm::SkipEngine(s.bot->GetGUIDLow()) && !partypos::EngagedByParty(s.bot, victim)))
+            {
+                m->controlledChains.emplace(learnedSeedId, primary->GetObjectGuid());
+                return false;
+            }
             bool const elite = AttackAction::IsEliteThreatTarget(victim);
             bool const hatchling = encountercombat::waves::IsHatchling(victim);
             unsigned explosions = 1;
@@ -9479,10 +9582,19 @@ namespace ai
             && sSpellMgr.GetFirstSpellInChain(spell->Id) == 26573)
         {
             if (encountercombat::HoldConsecration(bot)) return false;
-            if (encountercombat::PreparingPack(bot)) return true;
+            if (encountercombat::PreparingPack(bot))
+                return FsmAreaCanAffect(bot, spell, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
+                    true, nullptr, false, 0);
         }
         if (encountercombat::council::Reserved(bot, spell, target)) return true;
-        if (targetadmission::IsManualOpening(bot, bot, spell, target)) return true;
+        if (targetadmission::IsManualOpening(bot, bot, spell, target))
+        {
+            for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
+                if (spell->EffectChainTarget[effect] > 1 && spell->EffectImplicitTargetA[effect] == TARGET_UNIT_ENEMY)
+                    return FsmAreaCanAffect(bot, spell, target->GetPositionX(), target->GetPositionY(),
+                        target->GetPositionZ(), true, target);
+            return true;
+        }
         if (AttackAction::IsDamageArea(spell)
             && WaitForAttackStrategy::ShouldWait(bot->GetPlayerbotAI(), spell, target, false)) return false;
         if (bot->getClass() == CLASS_MAGE && bot->GetPlayerbotAI()
@@ -10838,7 +10950,6 @@ namespace ai
         return State::Burn;
     }
 
-    // Threat is evaluated for the actual AOE spell at its cast entry.
     ai::dpsfsm::TickResult TickFireAoe(PlayerbotAI* ai, BotMem* m, Snapshot& s, ThreatLevel threat,
         bool allowSingleTarget = true)
     {
@@ -10850,7 +10961,10 @@ namespace ai
         bool const inMelee = s.dist <= float(TP(m, "aoe_melee_range", 10.0));
         bool const packFish = encountercombat::IsPackSeedTarget(s.bot, s.target);
         bool const nightbaneAir = encountercombat::airphase::Airborne(s.bot);
-        if (inMelee && !packFish && !nightbaneAir)
+        if (packFish || nightbaneAir)
+            return CastWaveArea(ai, m, s, s.target)
+                ? TickResult::Acted : TickResult::Decline;
+        if (inMelee)
         {
             // 近身收尾牌：冲击波 / 龙息（**学会了才放**：`SpellId` 取不到就自动跳过；
             //   两者仇恨更高，口径把它们定位成"适合收尾"）。
@@ -10862,10 +10976,6 @@ namespace ai
 
         // 静止目标：烈焰风暴**7 级与 6 级交替**（两级的地面火池互不覆盖，可以叠两层）。
         //   为什么要指定 rank：`SpellId()` 一律顶到最高 rank，只放 7 级就只有一层火。
-        // [2026-12-25 站长口径] 踏潮者鱼人：法师先放一次烈焰风暴，之后改打魔爆术
-        // （魔爆不在射程/放不出时再尝试烈焰风暴）。
-        if (packFish && m->fireFlameToggle >= 2 && CastSelfCentered(ai, m, s, "arcane explosion"))
-            return TickResult::Acted;
         uint32 const fsTop = SpellIdAtRank(ai, m, "flamestrike", 7);
         uint32 const fsLow = SpellIdAtRank(ai, m, "flamestrike", 6);
         bool const alternate = (fsTop && fsLow && fsTop != fsLow);
@@ -14625,12 +14735,15 @@ namespace ai
                         if (druid == end - 1) return {1, specialTank};
                         if (druid != end && druid >= healers.begin() + 2 * holders.size()) --extra;
                     }
-                    for (Player* tank : tanks)
-                    {
-                        if (std::find(holders.begin(), holders.end(), tank) != holders.end()) continue;
-                        if (!extra) return {1, tank};
-                        --extra;
-                    }
+                    // Keep boss owners fixed. Spare healers cover pressured off-tanks before idle ones.
+                    for (bool pressured : {true, false})
+                        for (Player* tank : tanks)
+                        {
+                            if (std::find(holders.begin(), holders.end(), tank) != holders.end()
+                                || pressured != !tank->getAttackers().empty()) continue;
+                            if (!extra) return {1, tank};
+                            --extra;
+                        }
                     return healers[i].role == 1 ? HealDuty{1, holders[i % holders.size()]} : HealDuty{2, nullptr};
                 }
                 return duty;
@@ -15457,7 +15570,7 @@ namespace ai
         Player* const fullHealthPatient=s.healing.focus;
         HealDuty const duty = HealDutyFor(bot, m, s.healing);
         bool const maintainBossTank = s.healing.maintainTankHot || (!s.healing.active && duty.role == 1 && duty.tank
-            && PartyInCombat(bot, false) && HealActiveBoss(ai));
+            && !duty.tank->getAttackers().empty() && PartyInCombat(bot, false) && HealActiveBoss(ai));
         uint32 const dutyTank = duty.tank ? duty.tank->GetGUIDLow() : 0;
         auto const priorityHealRules = ai::bosshealpriority::Rules();
         Unit* const sprayPatient = partypos::SprayPatient(bot);
@@ -16672,6 +16785,13 @@ namespace ai
             h.priorityTank = h.tank && h.hpPct < (h.maintainBossTank ? 100.0 : targetPct)
                 && (!s.healing.raidHealing || (raidWithTankDuty && h.u == duty.tank));
         }
+        // Only eligible, reachable patients remain. Keep player ordering and
+        // dedicated assignments intact when an add pack is beating on a tank.
+        if (std::any_of(patients.begin(), patients.end(), [&](HealTgt const& h)
+            { return h.tank && h.hpPct < targetPct && h.u->getAttackers().size() >= 2
+                && h.u->GetMaxNegativeAuraModifier(SPELL_AURA_MOD_HEALING_PCT) > -100; }))
+            patients.erase(std::remove_if(patients.begin(), patients.end(), [](HealTgt const& h)
+                { return h.u->GetObjectGuid().IsPet(); }), patients.end());
         unsigned highest = 0;
         for (HealTgt const& h : patients) highest = std::max(highest, HealTriagePriority(h));
         patients.erase(std::remove_if(patients.begin(), patients.end(), [&](HealTgt const& h)
@@ -19136,7 +19256,7 @@ namespace ai
 
     static bool TickJanalaiCollectorRecovery(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
-        if (!encountercombat::waves::AwaitingAdds(bot)) return false;
+        if (!encountercombat::waves::CollectorRecovering(bot)) return false;
         Creature* boss = encountercombat::waves::Current(bot).boss;
         return TickCollectorManaRecovery(ai, m, bot, boss, "janalai-collector-recovery");
     }
@@ -21144,7 +21264,30 @@ namespace ai
                 return duration <= 120000 || (info && info->procCharges > 0);
             return combatWindow || duration <= 0 || duration > 120000;
         };
-        auto markPending = [&]() { if (pending) *pending = true; };
+        auto markPending = [&](char const* item = nullptr)
+        {
+            if (!pending) return;
+            if (item)
+            {
+                auto const failed = m->prepFails.find(item);
+                if (failed != m->prepFails.end() && failed->second >= 3) return;
+            }
+            *pending = true;
+        };
+        // A cast request owns this update. Only its native success clears failures.
+        auto castPrep = [&](char const* item, Player* target, std::string const& key)
+        {
+            m->pendingPrepKey = key;
+            m->pendingPrepSpell = SpellId(ai, bot, m, item, false);
+            if (target ? TryCast(ai, m, s, item, target) : TryCastSelf(ai, m, s, item))
+            {
+                sLog.outError("[DPSFSM-PREP] %s spec=%s item=%s %s incombat=%d",
+                    bot->GetName(), SpecName(m->spec), key.c_str(), m->pendingPrepSpell ? "started" : "ok", int(inCombat));
+                return true;
+            }
+            m->pendingPrepSpell = 0;
+            return false;
+        };
         auto prepSelf = [&](char const* item) -> bool
         {
             if (!admitted(item))
@@ -21184,13 +21327,13 @@ namespace ai
             }
             if (blocked(item))
             {
-                markPending();
+                markPending(item);
                 prepLog(item, "cooldown");
                 return false;
             }
-            if (!TryCastSelf(ai, m, s, item))
+            if (!castPrep(item, nullptr, item))
             {
-                markPending();
+                markPending(item);
                 // [2026-11-02 站长口径] **瞬时未就绪（GCD 差一点）不能退避**：
                 //   原来先写 prepFailAt 再判瞬时 ⇒ 明明是"下 tick 就能放"，却被 5 秒退避挡住，
                 //   表现成"形态一直放不出来"。顺序改成：先判瞬时 ⇒ 记 cooldown、不写退避、下 tick 立刻重试。
@@ -21205,9 +21348,6 @@ namespace ai
                 prepLog(item, "castfailed");
                 return false;
             }
-            m->prepFailAt.erase(item);
-            PrepNoteOk(m, item);
-            prepLog(item, nullptr);
             return true;
         };
         auto prepSelfIfLearned = [&](char const* item) -> bool
@@ -21250,15 +21390,25 @@ namespace ai
             }
             return prepSelfIfLearned(item);
         };
+        auto buffKey = [](char const* item, Player* member)
+        {
+            return std::string(item) + "#" + std::to_string(member->GetGUIDLow());
+        };
         auto findBuffTarget = [&](char const* single, char const* party, uint32 partyId = 0) -> Player*
         {
             auto needsBuff = [&](Player* member)
             {
-                return member && member->IsAlive() && member->IsInWorld() && member->IsInMap(bot)
-                    && bot->GetDistance(member) <= 30.0f && bot->IsWithinLOSInMap(member)
-                    && !prepAuraPresent(single, member)
-                    && (!partyId ? !prepAuraPresent(party, member) : !member->HasAura(partyId))
-                    && (!partyId || ai->CanCastSpell(partyId, member, 0));
+                if (!member || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot)
+                    || bot->GetDistance(member) > 30.0f || !bot->IsWithinLOSInMap(member)
+                    || prepAuraPresent(single, member)
+                    || (partyId ? member->HasAura(partyId) : prepAuraPresent(party, member))) return false;
+                std::string const key = buffKey(partyId ? party : single, member);
+                if (blocked(key.c_str()))
+                {
+                    markPending(key.c_str());
+                    return false; // Continue scanning other members during this target's backoff.
+                }
+                return !partyId || ai->CanCastSpell(partyId, member, 0);
             };
             if (needsBuff(bot))
                 return bot;
@@ -21275,7 +21425,7 @@ namespace ai
                 return false;
             char const* item = single;
             Player* target = nullptr;
-            if (bot->GetGroup() && admitted(party) && !blocked(party))
+            if (bot->GetGroup() && admitted(party))
             {
                 uint32 const partyId = SpellId(ai, bot, m, party, false);
                 if (partyId && Ready(bot, partyId))
@@ -21293,27 +21443,16 @@ namespace ai
                 return false;
             if (!learned(item))
                 return false;
-            if (blocked(item))
-            {
-                markPending();
-                prepLog(item, "cooldown");
-                return false;
-            }
-            if (TryCast(ai, m, s, item, target))
-            {
-                m->prepFailAt.erase(item);
-                PrepNoteOk(m, item);
-                prepLog(item, nullptr);
-                return true;
-            }
-            markPending();
-            if (PrepFailureTransient(ai, bot, SpellId(ai, bot, m, item, false)))
+            std::string const key = buffKey(item, target);
+            if (castPrep(item, target, key)) return true;
+            markPending(key.c_str());
+            if (PrepFailureTransient(ai, bot, SpellId(ai, bot, m, item, false), target))
             {
                 prepLog(item, "cooldown");
                 return false;
             }
-            m->prepFailAt[item] = now;
-            uint32 const fails = ++m->prepFails[item];
+            m->prepFailAt[key] = now;
+            uint32 const fails = ++m->prepFails[key];
             PrepLogCastFail(ai, m, s, item, fails, State::Prep);
             prepLog(item, "castfailed");
             return false;
@@ -22262,15 +22401,8 @@ namespace ai
         if (!IsNonCombatRecovery(ai)) return false;
         Player* const bot = ai->GetBot();
         BotMem* const stall = Mem(bot->GetGUIDLow());
-        // [2026-12-25 站长反馈] 某个 buff 反复施放失败（如野性印记 castfailed）时，
-        // 准备层会一直 pending；就位确认不能被它永久卡住（会让 pull 一直等
-        // “尚未完成开怪准备”）。失败达到 3 次的条目不作为未就绪的依据，
-        // 正常可补的 buff 仍要等补齐。
-        bool prepStuck = false;
-        for (auto const& failed : stall->prepFails)
-            if (failed.second >= 3) { prepStuck = true; break; }
         if (!encounterpull::MemberResourceReady(bot)
-            || (stall->prepPendingLast && !prepStuck)
+            || stall->prepPendingLast
             || bot->IsNonMeleeSpellCasted(false, false, true) || bot->HasGCD(nullptr))
             return false;
         if (bot->getClass() != CLASS_DRUID) return true;
@@ -24301,7 +24433,11 @@ namespace ai
                 {
                     unsigned const hatchPriority = dragonhawks
                         ? encountercombat::waves::AddPriority(bot, add, packCaster, packWork) : 0u;
-                    return std::make_tuple(hatchPriority, !reachable(add), rescoreAdds ? add->GetHealth() : 0u,
+                    bool const hatch = dragonhawks && encountercombat::waves::IsHatchling(add);
+                    float const margin = hatch ? ThreatValue::GetTankThreat(ai, add)
+                        - add->getThreatManager().getThreat(bot) : 0.f;
+                    return std::make_tuple(hatchPriority, !reachable(add), hatch && margin <= 0.f,
+                        hatch && old != add, -margin, rescoreAdds ? add->GetHealth() : 0u,
                         distance, add->GetObjectGuid());
                 };
                 auto best = pick ? rank(pick, oldRange.distance) : decltype(rank(pick, 0.0f)){};
@@ -24382,21 +24518,7 @@ namespace ai
                 //   再改用魔爆术；都放不出才停手。
                 if (encountercombat::airphase::Airborne(s.bot))
                 {
-                    if (m->fireFlameToggle < 2)
-                    {
-                        uint32 const fsTop = SpellIdAtRank(ai, m, "flamestrike", 7);
-                        uint32 const fsLow = SpellIdAtRank(ai, m, "flamestrike", 6);
-                        bool const alternate = fsTop && fsLow && fsTop != fsLow;
-                        uint32 const id = alternate ? ((m->fireFlameToggle % 2 == 0) ? fsTop : fsLow)
-                            : (fsTop ? fsTop : fsLow);
-                        if (id && CastIdAt(ai, m, s, id, center->GetPositionX(),
-                            center->GetPositionY(), center->GetPositionZ(), center))
-                        {
-                            ++m->fireFlameToggle;
-                            return true;
-                        }
-                    }
-                    return CastSelfCentered(ai, m, s, "arcane explosion");
+                    return CastWaveArea(ai, m, s, center);
                 }
                 return ground("blizzard");
             case CLASS_HUNTER: return ground("volley");
@@ -24532,28 +24654,9 @@ namespace ai
                 // [2026-12-11 站长口径] 夜之魇**空中阶段刷骷髅**这一段不放暴风雪，也不站到远程环上
                 //   （站位见 `nightbane::SkeletonWorkingPosition`）。
                 // [2026-12-25 站长口径] 夜之魇同步：所有法师专精先用 7/6 两次烈焰风暴叠加，
-                //   再打魔爆术；放不出时本段仍只打魔爆，不回退暴风雪。
-                //   踏潮者鱼人同样先铺两层烈焰风暴，再改打魔爆术；魔爆放不出才回退本专精循环。
-                bool const nightbaneAir = encountercombat::airphase::Airborne(s.bot);
-                if (nightbaneAir || encountercombat::IsPackSeedTarget(s.bot, s.target))
-                {
-                    if (m->fireFlameToggle < 2)
-                    {
-                        uint32 const fsTop = SpellIdAtRank(ai, m, "flamestrike", 7);
-                        uint32 const fsLow = SpellIdAtRank(ai, m, "flamestrike", 6);
-                        bool const alternate = fsTop && fsLow && fsTop != fsLow;
-                        uint32 const id = alternate ? ((m->fireFlameToggle % 2 == 0) ? fsTop : fsLow)
-                            : (fsTop ? fsTop : fsLow);
-                        if (id && CastIdAt(ai, m, s, id, s.target->GetPositionX(),
-                            s.target->GetPositionY(), s.target->GetPositionZ(), s.target))
-                        {
-                            ++m->fireFlameToggle;
-                            return true;
-                        }
-                    }
-                    if (CastSelfCentered(ai, m, s, "arcane explosion")) return true;
-                    if (nightbaneAir) return false;
-                }
+                //   两次实际成功后才打魔爆，不回退暴风雪。
+                if (encountercombat::airphase::Airborne(s.bot) || encountercombat::IsPackSeedTarget(s.bot, s.target))
+                    return CastWaveArea(ai, m, s, s.target);
                 if (m->spec == Spec::Fire)
                     return TickFireAoe(ai, m, s, EvalThreat(m, s), false) == TickResult::Acted;
                 if (melee && TryCast(ai, m, s, "arcane explosion", nullptr)) return true;
@@ -24725,8 +24828,12 @@ namespace ai
         if (areas.empty()) return false;
         if (bot->getClass()==CLASS_MAGE && encountercombat::UsesCollectedPack(bot))
         {
-            // DamageFocus has admitted the pack. The spell still checks all
-            // targets in the native caster-centered radius before casting.
+            SyncFlameWave(m, bot);
+            // Try legal fish centers before spending the caster-centered GCD.
+            for (Snapshot& area : areas)
+                if (encountercombat::IsPackSeedTarget(bot, area.target)
+                    && CastWaveFlamestrike(ai, m, area, area.target)) return true;
+            if (m->waveFlames < 2) return false;
             for (Snapshot& area : areas)
                 if (encountercombat::InPackExplosionRange(bot, area.target))
                     return CastSelfCentered(ai,m,area,"arcane explosion");
@@ -24868,6 +24975,8 @@ namespace ai
                         bot->GetGUIDLow(), previous->GetGUIDLow(), target->GetGUIDLow(), bot->GetMapId(),
                         bot->GetInstanceId(), uint32(bot->HasGCD(nullptr)), switchedOnThreat ? "threat" : "encounter-admission");
             }
+            // A declined area pass must not send the spec straight back to State::Aoe.
+            if (m->aoeLayerChecked) m->encounterSingle = true;
             bot->SetSelectionGuid(target->GetObjectGuid());
             ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(), "current target", target->GetObjectGuid());
             ::AiSetValue<ObjectGuid>(ai->GetAiObjectContext(), "attack target", target->GetObjectGuid());
@@ -27697,7 +27806,7 @@ namespace ai
             }
             if (!playerPullMovement && TickJanalaiWarlockRecovery(ai, m, bot)) return true;
             if (!playerPullMovement && (!mechanic.ownsPosition || mechanic.allowsSupport)
-                && !encountercombat::waves::AwaitingAdds(bot) && !encountercombat::airphase::RecoveryBoss(bot)
+                && !encountercombat::waves::CollectorRecovering(bot) && !encountercombat::airphase::RecoveryBoss(bot)
                 && !encountercombat::HasCollectorRecovery(bot)
                 && TryBossMechanicDecision(ai, m))
                 return true;
@@ -28888,7 +28997,7 @@ namespace ai
         if (UseBossManaPotion(ai, m, bot)) return true;
         if (TickNightbaneSupport(ai,m,bot)) return true;
         if ((mechanic.ownsPosition && !mechanic.allowsSupport)
-            || encountercombat::waves::AwaitingAdds(bot) || encountercombat::airphase::RecoveryBoss(bot)
+            || encountercombat::waves::CollectorRecovering(bot) || encountercombat::airphase::RecoveryBoss(bot)
             || encountercombat::HasCollectorRecovery(bot)) return false;
         // Reuse the reaction movement priority for Boss reaches so a prior ordinary
         // reaction/formation cannot pin them. An owned mechanic slot still constrains
@@ -28925,7 +29034,16 @@ namespace ai
         m->encounterFocusChecked = false;
         m->encounterSingle = false;
         m->aoeLayerChecked = false;
+        // Disarm interrupted casts before an unrelated cast of the same rank.
+        if (m->pendingPrepSpell || m->pendingWaveFlame)
+        {
+            Spell* current = ai->GetBot()->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            uint32 const casting = current ? current->m_spellInfo->Id : 0;
+            if (m->pendingPrepSpell != casting) m->pendingPrepSpell = 0;
+            if (m->pendingWaveFlame != casting) m->pendingWaveFlame = 0;
+        }
         m->controlledChains.clear();
+        m->unsafeAreas.clear();
         m->mechanicPosition = {};
         m->positionSlotAttempted = false;
         m->positionSlotOwned = false;

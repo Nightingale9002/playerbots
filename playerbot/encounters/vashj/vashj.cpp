@@ -68,6 +68,7 @@ namespace ai::vashj
         uint32 scan=0, itemAt=0;
         unsigned looter=0, relay=0, carrier=0;
         Point relayPost{};
+        unsigned relayOption=0;
         uint32 relayAt=0, stunAt=0;
         std::vector<unsigned> hunters, guards;
 
@@ -117,15 +118,18 @@ namespace ai::vashj
                         }
                         if (!Member(bot,pickup))
                         {
-                            float best=1000.f;
+                            pickup=0;
+                            std::pair<unsigned,float> best{~0u,0.f};
                             for (unsigned id:tanks)
                                 if (Player* t=Member(bot,id);t && t!=pal)
                                 {
-                                    float d=t->GetDistance(c);
+                                    // Free tanks first, then bears, then travel distance.
+                                    unsigned rank=t->getClass()==CLASS_DRUID ? 0u : 1u;
                                     for (auto const& prior:pickups)
                                         if (prior.second==id)
-                                            if (auto* other=Get(bot,prior.first);other && other->IsAlive()) d+=150.f;
-                                    if (d<best) {best=d; pickup=id;}
+                                            if (auto* other=Get(bot,prior.first);other && other->IsAlive()) rank+=2;
+                                    auto score=std::make_pair(rank,t->GetDistance(c));
+                                    if (score<best) {best=score; pickup=id;}
                                 }
                             if (!pickup && pal) pickup=collector;
                         }
@@ -148,7 +152,8 @@ namespace ai::vashj
                     for (unsigned id:ranged)
                     {
                         Player* p=Member(bot,id);
-                        if (!p || id==relay || id==looter || p->GetItemByEntry(Core)
+                        if (!p || !p->GetPlayerbotAI() || !p->GetPlayerbotAI()->IsRanged(p)
+                            || id==relay || id==looter || p->GetItemByEntry(Core)
                             || std::find(guards.begin(),guards.end(),id)!=guards.end()) continue;
                         float score=p->GetDistance(walker)+(p->getClass()==CLASS_WARLOCK ? 0.f : 500.f);
                         if (auto* add=Get(bot,tainted);add && add->IsAlive()
@@ -166,23 +171,13 @@ namespace ai::vashj
                 Creature* mob=Get(bot,found);
                 if (!mob) return;
                 for (unsigned id:ranged)
-                    if (auto* player=Member(bot,id); player && id!=relay && id!=kiter && !player->GetItemByEntry(Core)
+                    if (auto* player=Member(bot,id); player && id!=relay && id!=looter && id!=kiter && !player->GetItemByEntry(Core)
                         && std::find(guards.begin(),guards.end(),id)==guards.end())
                         hunters.push_back(id);
                 std::sort(hunters.begin(),hunters.end(),[&](unsigned a,unsigned b) {
                     return mob->GetDistance(Member(bot,a)) < mob->GetDistance(Member(bot,b));
                 });
                 if (hunters.size()>3) hunters.resize(3);
-                // A single nearby sentry may assist. Keep the other sectors staffed.
-                float nearest=85.f;
-                unsigned assist=0;
-                for (unsigned id:guards)
-                    if (auto* p=Member(bot,id);p && id!=relay && !p->GetItemByEntry(Core))
-                    {
-                        float d=mob->GetDistance(p);
-                        if (d<nearest) {nearest=d;assist=id;}
-                    }
-                if (assist) hunters.push_back(assist);
                 sLog.outString("[VASHJ] tainted=%u at %.1f %.1f runners=%u",mob->GetGUIDLow(),
                     mob->GetPositionX(),mob->GetPositionY(),unsigned(hunters.size()));
             }
@@ -238,7 +233,13 @@ namespace ai::vashj
 
         bool Chosen(State const& s,unsigned id)
         {
+            if (s.strider && s.kiter==id) return false;
             return std::find(s.hunters.begin(),s.hunters.end(),id)!=s.hunters.end();
+        }
+
+        float GuardAngle(State const& s,size_t slot)
+        {
+            return Tau*(slot+.5f)/s.guards.size();
         }
     }
 
@@ -286,10 +287,8 @@ namespace ai::vashj
             for (auto guid:s->nearby)
                 if (auto* c=s->Get(bot,guid); c && c->IsAlive() && c->GetEntry()==Elite)
                     if (s->pickups[guid]==bot->GetGUIDLow()) out.push_back(c);
-            if (out.empty())
-                for (auto guid:s->nearby)
-                    if (auto* c=s->Get(bot,guid); c && c->IsAlive() && c->GetEntry()==Elite)
-                        out.push_back(c);
+            // An empty assignment is intentional after the paladin takes over.
+            // Returning all elites here makes the pickup tank reclaim the old one.
             return true;
         }
         if (bot->GetGUIDLow()==s->main) out.push_back(s->Get(bot,s->boss));
@@ -308,7 +307,10 @@ namespace ai::vashj
             if (auto* c=s->Get(bot,s->strider);c && c->IsAlive()) return c;
         if (Chosen(*s,bot->GetGUIDLow()))
             if (auto* mob=s->Get(bot,s->tainted);mob && mob->IsAlive()) return mob;
-        bool const guard=std::find(s->guards.begin(),s->guards.end(),bot->GetGUIDLow())!=s->guards.end();
+        auto const post=std::find(s->guards.begin(),s->guards.end(),bot->GetGUIDLow());
+        bool const guard=post!=s->guards.end();
+        if (!melee && !guard)
+            if (auto* c=s->Get(bot,s->strider);c && c->IsAlive()) return c;
         float best=10000.f;
         Creature* pick=nullptr;
         for (auto guid:s->nearby)
@@ -322,10 +324,19 @@ namespace ai::vashj
             {
                 float r=c->GetDistance2d(X,Y);
                 score=d*.4f+r-(guard ? 120.f : 0.f);
-                if (r<23.f && guard) score-=300.f;
+                if (guard)
+                {
+                    if (!bot->IsWithinLOSInMap(c)) continue;
+                    // Give each sector first claim on its own wave. Adjacent
+                    // guards can help if their lane is empty or a guard died.
+                    float const a=GuardAngle(*s,post-s->guards.begin());
+                    float const bearing=std::atan2(c->GetPositionY()-Y,c->GetPositionX()-X);
+                    if (std::cos(a-bearing)>=std::cos(Tau*.5f/s->guards.size())) score-=120.f;
+                    if (r<23.f) score-=300.f;
+                }
             }
-            else if (c->GetEntry()==Strider && !melee && (guard ? d<30.f : guid==s->strider))
-                score-=guard ? 35.f : 350.f;
+            else if (c->GetEntry()==Strider && !melee && guard && d<30.f)
+                score-=35.f;
             else if (c->GetEntry()==Elite && (!guard || d<28.f)) score+=guard ? 60.f : -15.f;
             else continue;
             if (score<best) {best=score;pick=c;}
@@ -352,28 +363,37 @@ namespace ai::vashj
 
         // The stair lip can cut a throw even when both endpoints are in range.
         // Evaluate only on assignment, then check the actual recipient before use.
-        bool RelayPoint(Player* from,Player* to,Point end,Point& result)
+        bool RelayPoint(Player* from,Player* to,Point end,Point& result,unsigned& option)
         {
             float x=from->GetPositionX(), y=from->GetPositionY();
             float d=std::hypot(end.x-x,end.y-y);
             float heading=std::atan2(end.y-y,end.x-x);
+            unsigned index=0;
             for (float step:{37.f,32.f,27.f,22.f,17.f,12.f,7.f})
             {
                 if (step==37.f ? d>step : step>=d) continue;
                 for (float turn:{0.f,.32f,-.32f,.65f,-.65f,1.f,-1.f})
                 {
                     if (step==37.f && turn!=0.f) break;
+                    if (index++<option) continue;
                     Point p{x+std::min(d,step)*std::cos(heading+turn),
                         y+std::min(d,step)*std::sin(heading+turn),Z};
                     if (std::hypot(end.x-p.x,end.y-p.y)>=d-.1f
                         || !partypos::TerrainOK(from->GetMap(),Z+2.f,p.x,p.y,p.z)
                         || std::hypot(std::hypot(p.x-x,p.y-y),p.z-from->GetPositionZ())>38.f
                         || !from->IsWithinLOS(p.x,p.y,p.z+to->GetCollisionHeight())) continue;
+                    option=index;
                     result=p;
                     return true;
                 }
             }
             return false;
+        }
+
+        bool CanReceiveCore(Player* player)
+        {
+            ItemPosCountVec dest;
+            return !player->GetItemByEntry(Core) && player->CanStoreNewItem(NULL_BAG,NULL_SLOT,dest,Core,1)==EQUIP_ERR_OK;
         }
 
         bool LootCore(Player* bot,Creature* dead)
@@ -415,6 +435,7 @@ namespace ai::vashj
                     Player* current=Member(bot,s.carrier);
                     if (current && current->GetItemByEntry(Core)) return true;
                     s.carrier=id;
+                    s.relayOption=0;
                     s.relay=0;
                     sLog.outString("[VASHJ] carrier=%s",bot->GetName());
                 }
@@ -447,12 +468,12 @@ namespace ai::vashj
                     for (unsigned candidate:s.ranged)
                     {
                         Player* other=Member(bot,candidate);
-                        if (!other || other==bot || candidate==s.kiter || other->GetItemByEntry(Core)) continue;
+                        if (!other || other==bot || candidate==s.kiter || !CanReceiveCore(other)) continue;
                         float score=other->GetDistance2d(p.x,p.y);
                         if (std::find(s.guards.begin(),s.guards.end(),candidate)!=s.guards.end()) score+=30.f;
                         if (score<best) { best=score; receiver=other; }
                     }
-                    if (!receiver || !RelayPoint(bot,receiver,Station(goal),p))
+                    if (!receiver || !RelayPoint(bot,receiver,Station(goal),p,s.relayOption))
                     {
                         s.itemAt=now;
                         return true;
@@ -463,9 +484,18 @@ namespace ai::vashj
                     sLog.outString("[VASHJ] relay=%s from=%s %.1f %.1f to %.1f %.1f %.1f",receiver->GetName(),bot->GetName(),
                         bot->GetPositionX(),bot->GetPositionY(),p.x,p.y,p.z);
                 }
-                if ((!partypos::ReachedPoint2d(receiver,s.relayPost.x,s.relayPost.y,2.f)
-                        && !goal->IsAtInteractDistance(receiver))
-                    || !bot->IsWithinDistInMap(receiver,39.f) || !bot->IsWithinLOSInMap(receiver))
+                bool const arrived=partypos::ReachedPoint2d(receiver,s.relayPost.x,s.relayPost.y,1.f);
+                bool const clear=bot->IsWithinDistInMap(receiver,39.f) && bot->IsWithinLOSInMap(receiver);
+                if (arrived && !clear)
+                {
+                    // The actual landing position can be occluded even when the sampled point was clear.
+                    sLog.outString("[VASHJ] relay-reject=%s option=%u range=%.1f los=%u",receiver->GetName(),
+                        s.relayOption,bot->GetDistance(receiver),unsigned(bot->IsWithinLOSInMap(receiver)));
+                    s.relay=0;
+                    s.itemAt=now;
+                    return true;
+                }
+                if (!clear || (!arrived && !goal->IsAtInteractDistance(receiver)))
                 {
                     if (WorldTimer::getMSTimeDiff(s.relayAt,now)>8000)
                     {
@@ -485,7 +515,12 @@ namespace ai::vashj
             }
             if (s.relay==id)
             {
-                if (!Member(bot,s.carrier) && WorldTimer::getMSTimeDiff(s.itemAt,now)>2000) s.relay=0;
+                Player* sender=Member(bot,s.carrier);
+                if ((!sender || !sender->GetItemByEntry(Core)) && WorldTimer::getMSTimeDiff(s.itemAt,now)>2000)
+                {
+                    s.relay=0;
+                    s.carrier=0;
+                }
                 else
                 {
                     if (partypos::ReachedPoint2d(bot,s.relayPost.x,s.relayPost.y,1.f)) return true;
@@ -507,7 +542,7 @@ namespace ai::vashj
             {
                 float best=1000.f;
                 for (unsigned candidate:s.runners)
-                    if (auto* other=Member(bot,candidate);other && candidate!=s.kiter && dead->m_loot->CanLoot(other))
+                    if (auto* other=Member(bot,candidate);other && candidate!=s.kiter && candidate!=s.relay && dead->m_loot->CanLoot(other) && CanReceiveCore(other))
                     {
                         float d=other->GetDistance(dead);
                         if (d<best) {best=d;s.looter=candidate;}
@@ -518,6 +553,7 @@ namespace ai::vashj
             if (!bot->IsNonMeleeSpellCasted(false) && LootCore(bot,dead))
             {
                 sLog.outString("[VASHJ] loot=%s",bot->GetName());
+                s.relayOption=0;
                 s.corpse.Clear();
                 s.tainted.Clear();
                 s.looter=0;
@@ -627,13 +663,31 @@ namespace ai::vashj
                 Point p=Ring(std::atan2(mob->GetPositionY()-Y,mob->GetPositionX()-X),73.f);
                 return partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z) && Move(bot,p);
             }
+        auto guard=std::find(s->guards.begin(),s->guards.end(),id);
+        if (guard!=s->guards.end())
+        {
+            Unit* add=Focus(bot,false);
+            if (add && add->GetEntry()==Enchanted)
+            {
+                if (bot->getClass()==CLASS_PRIEST && !bot->HasGCD(nullptr) && !bot->IsNonMeleeSpellCasted(false))
+                {
+                    botmove::Face(bot,add);
+                    for (uint32 spell:{25375u,32996u,25387u})
+                        if (bot->IsSpellReady(spell) && (spell!=32996 || add->GetHealth()<1400)
+                            && ai->CanCastSpell(spell,add,EFFECT_MASK_ALL) && ai->CastSpell(spell,add)) return true;
+                }
+                return false;
+            }
+        }
         if (Creature* walker=s->Get(bot,s->strider);walker && walker->IsAlive())
         {
             Player* kite=Member(bot,s->kiter);
             float d=bot->GetDistance(walker);
             if (kite==bot)
             {
-                if (d<21.f && !walker->HasAuraType(SPELL_AURA_MOD_STUN))
+                // Spend the stun window rebuilding distance, too. A stationary
+                // cast at the edge of the old 21-yard limit lets it close in.
+                if (d<24.f)
                 {
                     float a=std::atan2(bot->GetPositionY()-Y,bot->GetPositionX()-X);
                     float b=std::atan2(walker->GetPositionY()-Y,walker->GetPositionX()-X);
@@ -642,11 +696,10 @@ namespace ai::vashj
                     if (Move(bot,p)) return true;
                 }
                 if (bot->IsNonMeleeSpellCasted(false)) return false;
-                if (d>31.f && walker->GetDistance2d(X,Y)>50.f)
+                if (d>30.f && walker->GetDistance2d(X,Y)>50.f)
                 {
                     float a=std::atan2(walker->GetPositionY()-Y,walker->GetPositionX()-X);
-                    Move(bot,Ring(a+.43f,30.f),2.f);
-                    return true;
+                    return Move(bot,Ring(a+.43f,30.f),2.f);
                 }
                 if (d<30.f && bot->getClass()==CLASS_WARLOCK && !bot->HasGCD(nullptr))
                 {
@@ -707,20 +760,9 @@ namespace ai::vashj
             }
         if (it==s->angle.end()) return false;
         if (healer) return Move(bot,Ring(it->second,15.f),3.f);
-        auto guard=std::find(s->guards.begin(),s->guards.end(),id);
         if (guard!=s->guards.end())
         {
-            if (Unit* add=Focus(bot,false);add && add->GetEntry()==Enchanted && bot->IsWithinDistInMap(add,29.f)
-                && bot->IsWithinLOSInMap(add) && bot->getClass()==CLASS_PRIEST && !bot->HasGCD(nullptr))
-            {
-                botmove::Face(bot,add);
-                for (uint32 spell:{25375u,32996u,25387u})
-                    if (bot->IsSpellReady(spell) && (spell!=32996 || add->GetHealth()<1400)
-                        && ai->CanCastSpell(spell,add,EFFECT_MASK_ALL) && ai->CastSpell(spell,add)) return true;
-            }
-            if (Unit* add=Focus(bot,false);add && add->GetEntry()==Enchanted && bot->IsWithinDistInMap(add,28.f)
-                && bot->IsWithinLOSInMap(add)) return false;
-            Point p=Ring(Tau*((guard-s->guards.begin())+.5f)/s->guards.size(),18.f);
+            Point p=Ring(GuardAngle(*s,guard-s->guards.begin()),18.f);
             if (Move(bot,p,3.f)) return true;
             return false;
         }

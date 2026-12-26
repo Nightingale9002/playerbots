@@ -117,6 +117,60 @@ namespace ai { namespace targetadmission {
             && AllowsAttack(caster, target) && !dpsfsm::WaitingForPreparation(ai, target)
             && !AttackAction::WaitingForTankThreat(ai, bot, target);
     }
+    bool AllowsOpeningBounce(Player* bot, Unit* primary, Unit* target)
+    {
+        if (!primary || !target || PossibleAttackTargetsValue::IsCcMarked(target, bot)
+            || PossibleAttackTargetsValue::ProtectBreakableCC(target, bot)
+            || !PossibleAttackTargetsValue::AllowsDamageTarget(target, bot)) return false;
+        if (partypos::EngagedByParty(bot, target)) return true;
+        // Only the selected pack's registered spawn group shares the opener.
+        auto& spawns = bot->GetMap()->GetSpawnManager();
+        auto const pack = spawns.GetGroupIdForObject(primary->GetObjectGuid());
+        return pack && !target->IsInCombat() && spawns.GetGroupIdForObject(target->GetObjectGuid()) == pack;
+    }
+
+    bool AllowsConsecrationHit(Player* bot, Unit* target)
+    {
+        return partypos::EngagedByParty(bot, target)
+            && !PossibleAttackTargetsValue::IsCcMarked(target, bot)
+            && !PossibleAttackTargetsValue::ProtectBreakableCC(target, bot);
+    }
+
+    bool AllowsOpeningChain(Player* bot, Unit* primary, SpellEntry const* spell)
+    {
+        // Use the core's candidate collector and nearest-hop filter without
+        // preparing a cast, rolling hits or consuming a spell modifier.
+        struct Preview final : Spell
+        {
+            using Spell::Spell;
+            bool Safe(Player* owner, Unit* first, SpellEffectIndex index)
+            {
+                m_targets.setUnitTarget(first);
+                float minimum = 0.f, radius = 0.f;
+                GetChainJumpRange(m_spellInfo, index, minimum, radius);
+                UnitList candidates;
+                FillAreaTargets(candidates, radius, 0.f, PUSH_TARGET_CENTER, SPELL_TARGETS_CHAIN_ATTACKABLE);
+                candidates.remove_if([&](Unit* enemy)
+                {
+                    return enemy == first || !enemy->IsVisibleForOrDetect(owner, owner, false, false, true, false,
+                        m_spellInfo->HasAttribute(SPELL_ATTR_EX6_IGNORE_PHASE_SHIFT))
+                        || !CheckTarget(enemy, index, false, false);
+                });
+                candidates.push_front(first);
+                uint32 count = m_spellInfo->EffectChainTarget[index];
+                owner->ApplySpellMod(m_spellInfo->Id, SPELLMOD_JUMP_TARGETS, count, false);
+                FilterTargetMap(candidates, m_filteringScheme[index][0], count);
+                for (Unit* enemy : candidates)
+                    if (enemy != first && !AllowsOpeningBounce(owner, first, enemy)) return false;
+                return true;
+            }
+        };
+        for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+            if (spell->EffectChainTarget[i] > 1 && spell->EffectImplicitTargetA[i] == TARGET_UNIT_ENEMY)
+                return Preview(bot, spell, TRIGGERED_NONE).Safe(bot, primary, SpellEffectIndex(i));
+        return true;
+    }
+
     bool IsReservedOpening(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target)
     {
         // The preparation reservation holds generic attacks, not the opener it
@@ -283,6 +337,8 @@ namespace ai { namespace targetadmission {
         if (!bot || !spell || !target) return true;
         EncounterSpell const encounter{bot, caster, spell, target, mask, direct};
         if (!encounter.AllowsStart()) return false;
+        if (!direct && sSpellMgr.GetFirstSpellInChain(spell->Id) == 26573
+            && !AllowsConsecrationHit(bot, target)) return false;
         if (!AllowsUtility(bot, spell, target, mask)) return false;
         if (!AllowsPriorityControl(bot, caster, spell, target, mask)) return false;
         if (auto const decision = encounter.Opening()) return *decision;
@@ -321,15 +377,16 @@ namespace ai { namespace targetadmission {
                 && encountergroup::Owner(bot, target) != bot) return false;
         }
         if (direct && !AllowsAoePrimary(bot, spell, target)) return false;
-        // A manual command authorizes its original opener and native chain
-        // targets. Keep automatic rotations behind their ordinary safety gates.
+        // A manual command authorizes the primary. Recheck every actual
+        // bounce here, even when the pre-cast preview passed.
         bool chain = false;
         for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
             chain |= spell->EffectChainTarget[i] > 1 && spell->EffectImplicitTargetA[i] == TARGET_UNIT_ENEMY;
         Unit* const openingTarget = direct ? target : primary;
         if ((direct || chain) && IsManualOpening(bot, caster, spell, openingTarget)
             && IsReservedOpening(bot, caster, spell, openingTarget))
-            return !direct || PossibleAttackTargetsValue::AllowsDamageTarget(target, bot, true);
+            return direct ? PossibleAttackTargetsValue::AllowsDamageTarget(target, bot, true)
+                          : AllowsOpeningBounce(bot, openingTarget, target);
         if (!chaincc::Allows(caster, spell, openingTarget)) return false;
         if (!encounter.AllowsDirectEffects()) return false;
         if (bot->IsFriend(target))
@@ -386,13 +443,9 @@ namespace ai { namespace targetadmission {
         // Native spell resolution already misses an evading creature. Ignore it
         // as collateral instead of letting it veto an otherwise legal area cast.
         if (target->GetTypeId() == TYPEID_UNIT && target->GetCombatManager().IsInEvadeMode()) return !direct;
-        // A protected secondary target must not veto an otherwise legal cast:
-        // skip it instead of rejecting the whole multi-target spell. Direct
-        // targets keep the original protection.
-        if (damage && PossibleAttackTargetsValue::ProtectBreakableCC(target, bot)) return !direct;
-        // The engine chooses Multi-Shot/Volley secondary targets independently
-        // of the FSM's primary target. Do not pull another pack with collateral.
-        if (damage && !direct && bot->getClass() == CLASS_HUNTER
+        // CheckBotTargets admits the entire cast. It never removes a secondary hit.
+        if (damage && PossibleAttackTargetsValue::ProtectBreakableCC(target, bot)) return false;
+        if (damage && !direct && (bot->getClass() == CLASS_HUNTER || AttackAction::IsDamageArea(spell))
             && !partypos::EngagedByParty(bot, target)) return false;
         bool const assignedControl = AssignedControl(bot, caster, spell, target);
         bool const longControl = partycontrol::IsLongControl(spell);

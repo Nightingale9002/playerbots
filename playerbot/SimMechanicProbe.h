@@ -12,6 +12,11 @@
 #include "playerbot/AuraHazardRules.h"
 #include "playerbot/CastAvoidance.h"
 #include "playerbot/encounters/janalai/janalai.h"
+#include "AI/ScriptDevAI/scripts/eastern_kingdoms/zulaman/zulaman.h"
+#include <algorithm>
+#include <list>
+#include <set>
+#include <vector>
 #include <sstream>
 #include <limits>
 #include "Groups/Group.h"
@@ -19,6 +24,7 @@
 #include "Entities/Totem.h"
 #include "Entities/Pet.h"
 #include "Entities/GameObject.h"
+#include "Entities/CreatureLinkingMgr.h"
 #include "Server/WorldSession.h"
 #include "Server/Opcodes.h"
 #include "Movement/MoveSpline.h"
@@ -531,8 +537,13 @@ namespace simmechanic
         if (creature->GetMapId() == 568 && boss == 23863)
         {
             CreatureData const* data = sObjectMgr.GetCreatureData(creature->GetDbGuid());
-            return creature->GetEntry() >= 23877 && creature->GetEntry() <= 23880
-                && data && data->id == creature->GetEntry() && data->mapid == 568;
+            if (!data || data->id != creature->GetEntry() || data->mapid != 568) return false;
+            if (data->id >= 23877 && data->id <= 23880) return true;
+            // Only the opening pack is linked to Zul'jin. The approach has the same entry.
+            if (data->id != 23889) return false;
+            auto const* link = sCreatureLinkingMgr.GetLinkedTriggerInformation(creature);
+            auto const* master = link && link->masterDBGuid ? sObjectMgr.GetCreatureData(link->masterDBGuid) : nullptr;
+            return master && master->mapid == 568 && master->id == boss && (link->linkingFlag & FLAG_AGGRO_ON_AGGRO);
         }
         if (creature->GetMapId() == 568 && boss == 24239)
         {
@@ -1273,7 +1284,10 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
             if (!keep) return "roomclear requires a positive boss entry";
             bool const malacrass = bot->GetMapId() == 568 && keep == 24239;
             bool const zuljin = bot->GetMapId() == 568 && keep == 23863;
-            if (bot->GetMapId() != 532 && !malacrass && !zuljin)
+            bool const bear = bot->GetMapId() == 568 && keep == NPC_NALORAKK;
+            bool const dragonhawk = bot->GetMapId() == 568 && keep == NPC_JANALAI;
+            bool const platform = bear || dragonhawk;
+            if (bot->GetMapId() != 532 && !malacrass && !zuljin && !platform)
                 return "roomclear requires map532 or a supported native Zul'Aman test scene";
             if (bot->IsInCombat()) return "roomclear refuses an active fight";
             for (auto const& ref : bot->GetMap()->GetPlayers())
@@ -1284,43 +1298,166 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
                     if (Player* member = ref->getSource())
                         if (member->IsInMap(bot) && member->IsInCombat()) return "roomclear refuses an active party fight";
             Map* map = bot->GetMap();
-            if (malacrass || zuljin)
+            if (bot->GetMapId() == 532)
             {
-                // Load the native population before removing it, so approach
-                // movement cannot introduce untouched trash from another grid.
-                auto spawns = WorldDatabase.PQuery("SELECT position_x,position_y FROM creature WHERE map=568");
-                if (!spawns) return "roomclear has no native spawn inventory";
-                do
+                uint32 removed = 0, residual = 0, kept = 0, helpers = 0;
+                auto& store = map->GetObjectsStore();
+                std::vector<Creature*> unrelated;
+                for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
                 {
-                    Field* f = spawns->Fetch();
-                    map->ForceLoadGrid(f[0].GetFloat(), f[1].GetFloat());
-                } while (spawns->NextRow());
+                    Creature* c = it->second;
+                    if (!c || !c->IsAlive()) continue;
+                    if (c->GetEntry() == keep) { ++kept; continue; }
+                    if (NativeEncounterHelper(c, keep)) { ++helpers; continue; }
+                    unrelated.push_back(c);
+                }
+                // Despawn callbacks may change the creature store. Finish collecting
+                // before removing anything, as in the pre-entry cleanup above.
+                for (Creature* c : unrelated)
+                {
+                    c->ForcedDespawn();
+                    ++removed;
+                }
+                for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+                {
+                    Creature* c = it->second;
+                    if (c && c->IsAlive() && c->GetEntry() != keep && !NativeEncounterHelper(c, keep)) ++residual;
+                }
+                sLog.outError("[ROOMCLEAR] inst=%u keep=%u kept=%u removed=%u residual=%u helpers=%u",
+                    bot->GetInstanceId(), keep, kept, removed, residual, helpers);
+                return residual ? "roomclear residual creatures remain" : "roomclear instance holds only the boss and native helpers";
             }
-            uint32 removed = 0, residual = 0, kept = 0, helpers = 0;
-            auto& store = map->GetObjectsStore();
-            std::vector<Creature*> unrelated;
-            for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+            auto* za = dynamic_cast<instance_zulaman*>(bot->GetInstanceData());
+            if (!za) return "roomclear requires the native Zul'Aman instance";
+            // Malacrass includes the six entrance guards. Zul'jin includes the
+            // forty approach savages. The two circles meet at y=895.
+            auto const& checkpoint = aBearEventInfo[MAX_BEAR_WAVES - 1];
+            float const x = bear ? checkpoint.x : dragonhawk ? -34.316f : 120.f;
+            float const y = bear ? checkpoint.y : dragonhawk ? 1149.64f : malacrass ? 950.f : 770.f;
+            float const radius = bear ? checkpoint.aggroDist : dragonhawk ? 100.f : malacrass ? 55.f : 125.f;
+            for (float dx : {-radius, 0.f, radius})
+                for (float dy : {-radius, 0.f, radius})
+                    map->ForceLoadGrid(x + dx, y + dy);
+            std::vector<uint32> randomSpawns;
+            if (bear) randomSpawns = {5680052u, 5680053u};
+            if (malacrass) randomSpawns = {5680437u};
+            for (uint32 guid : randomSpawns)
             {
-                Creature* c = it->second;
-                if (!c || !c->IsAlive()) continue;
-                if (c->GetEntry() == keep) { ++kept; continue; }
-                if (NativeEncounterHelper(c, keep)) { ++helpers; continue; }
-                unrelated.push_back(c);
+                Creature* c = map->GetCreature(guid);
+                sLog.outError("[ROOMCLEAR-RANDOM] inst=%u keep=%u dbguid=%u id=0 entry=%u guid=%u alive=%u",
+                    bot->GetInstanceId(), keep, guid, c ? c->GetEntry() : 0, c ? c->GetGUIDLow() : 0, uint32(c && c->IsAlive()));
             }
-            if ((malacrass || zuljin) && (kept != 1 || helpers != 4))
-                return "roomclear is waiting for the original boss and four helpers";
-            // Despawn callbacks may change the creature store. Finish collecting
-            // before removing anything, as in the pre-entry cleanup above.
+            auto logActor = [&](char const* action, Creature* c)
+            {
+                auto const* data = sObjectMgr.GetCreatureData(c->GetDbGuid());
+                sLog.outError("[ROOMCLEAR-%s] inst=%u keep=%u guid=%u dbguid=%u id=%u entry=%u",
+                    action, bot->GetInstanceId(), keep, c->GetGUIDLow(), c->GetDbGuid(), data ? data->id : 0, c->GetEntry());
+            };
+            uint32 removed = 0, kept = 0, helpers = 0, savages = 0, eggs = 0, walls = 0;
+            std::set<uint32> spirits, assistants;
+            std::vector<Creature*> retained, unrelated;
+            auto inspect = [&]()
+            {
+                kept = helpers = savages = eggs = walls = 0;
+                spirits.clear();
+                assistants.clear();
+                retained.clear();
+                unrelated.clear();
+                auto classify = [&](Creature* c)
+                {
+                    if (!c || !c->IsAlive()) return;
+                    uint32 const entry = c->GetEntry();
+                    if (entry == keep) ++kept;
+                    else if (dragonhawk && (entry == NPC_DRAGONHAWK_EGG || entry == NPC_WORLD_TRIGGER_NOT_IMMUNE_PC
+                        || entry == 22515 || entry == NPC_EXTERIOR_INVISMAN || entry == 23813 || entry == NPC_KRAZ))
+                    {
+                        auto const* data = sObjectMgr.GetCreatureData(c->GetDbGuid());
+                        if (!data || data->mapid != 568 || data->id != entry) { unrelated.push_back(c); return; }
+                        if (entry == NPC_DRAGONHAWK_EGG) ++eggs;
+                        if (entry == NPC_WORLD_TRIGGER_NOT_IMMUNE_PC) ++walls;
+                        ++helpers;
+                    }
+                    else if (!platform && entry == NPC_EXTERIOR_INVISMAN)
+                        return; // Noncombat event markers are neither trash nor combat helpers.
+                    else if (!platform && NativeEncounterHelper(c, keep))
+                    {
+                        if (zuljin && entry == 23889) ++savages;
+                        else if (zuljin) spirits.insert(entry);
+                        if (malacrass) assistants.insert(entry);
+                        ++helpers;
+                    }
+                    else
+                    {
+                        unrelated.push_back(c);
+                        return;
+                    }
+                    retained.push_back(c);
+                };
+                struct RoomCheck
+                {
+                    Player* focus;
+                    float x, y, radius;
+                    WorldObject const& GetFocusObject() const { return *focus; }
+                    bool operator()(Unit* u) const
+                    {
+                        return u && u->GetObjectGuid().IsCreature()
+                            && u->GetDistance2d(x, y, DIST_CALC_NONE) <= radius * radius;
+                    }
+                } check{bot, x, y, radius};
+                std::list<Unit*> units;
+                MaNGOS::UnitListSearcher<RoomCheck> searcher(units, check);
+                Cell::VisitAllObjects(x, y, map, searcher, radius);
+                for (Unit* unit : units) classify(static_cast<Creature*>(unit));
+            };
+            auto ready = [&]()
+            {
+                Creature* boss = za->GetSingleCreatureFromStorage(keep, true);
+                if (kept != 1 || !boss || std::find(retained.begin(), retained.end(), boss) == retained.end()
+                    || boss->IsInCombat() || !boss->IsAlive()) return false;
+                auto const* data = sObjectMgr.GetCreatureData(boss->GetDbGuid());
+                if (!data || data->mapid != 568 || data->id != keep) return false;
+                if (bear)
+                    return boss->GetDbGuid() == 5680043 && boss->IsWithinDist3d(x, y, checkpoint.z, 5.f)
+                        && !boss->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PLAYER) && boss->GetHealth() == boss->GetMaxHealth();
+                if (dragonhawk) return boss->GetDbGuid() == 5680045 && eggs == 40 && walls == 4 && helpers == 53;
+                if (zuljin) return helpers == 12 && spirits.size() == 4 && savages == 8;
+                auto const& actual = za->GetMalacrassAddsEntryList();
+                return helpers == 4 && assistants.size() == 4 && assistants == std::set<uint32>(actual.begin(), actual.end());
+            };
+            inspect();
+            if (!ready()) return "roomclear waiting for native boss, prerequisites or helpers; nothing removed";
+            // Only remove audited trash spawns. In particular, a missing link
+            // must never turn one of the eight opening savages into trash.
             for (Creature* c : unrelated)
             {
-                c->ForcedDespawn();
-                ++removed;
+                uint32 const guid = c->GetDbGuid();
+                bool const trash = (bear && (guid == 5680048 || guid == 5680049 || guid == 5680052 || guid == 5680053))
+                    || (malacrass && (guid == 5680370 || guid == 5680371 || guid == 5680406
+                        || guid == 5680054 || guid == 5680409 || guid == 5680437))
+                    || (zuljin && c->GetEntry() == 23889 && guid >= 5680439 && guid <= 5680478);
+                if (c->IsInCombat() || !trash)
+                {
+                    logActor("BLOCK", c);
+                    return "roomclear unexpected room actor; nothing removed";
+                }
             }
-            for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
-            {
-                Creature* c = it->second;
-                if (c && c->IsAlive() && c->GetEntry() != keep && !NativeEncounterHelper(c, keep)) ++residual;
-            }
+            // Despawn callbacks may change the store. Resolve each remaining GUID anew.
+            std::vector<ObjectGuid> pending;
+            for (Creature* c : unrelated) pending.push_back(c->GetObjectGuid());
+            for (ObjectGuid guid : pending)
+                if (Creature* c = map->GetCreature(guid); c && c->IsAlive())
+                {
+                    logActor("REMOVE", c);
+                    c->ForcedDespawn();
+                    ++removed;
+                }
+            inspect();
+            uint32 const residual = uint32(unrelated.size());
+            for (Creature* c : retained) logActor("KEEP", c);
+            for (Creature* c : unrelated) logActor("RESIDUAL", c);
+            sLog.outError("[ROOMCLEAR-ZA] inst=%u keep=%u spirits=%u savages=%u assistants=%u eggs=%u walls=%u residual=%u",
+                bot->GetInstanceId(), keep, uint32(spirits.size()), savages, uint32(assistants.size()), eggs, walls, residual);
+            if (!ready()) return "roomclear lost native boss or helpers during cleanup";
             sLog.outError("[ROOMCLEAR] inst=%u keep=%u kept=%u removed=%u residual=%u helpers=%u",
                 bot->GetInstanceId(), keep, kept, removed, residual, helpers);
             return residual ? "roomclear residual creatures remain" : "roomclear instance holds only the boss and native helpers";

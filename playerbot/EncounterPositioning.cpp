@@ -45,6 +45,11 @@
 #include <mutex>
 #include <limits>
 
+namespace ai::eleaudit
+{
+    bool Point(Player* bot, char const* source, float x, float y, float z, float tolerance, char const* phase);
+}
+
 namespace ai
 {
     namespace encounterposition
@@ -235,7 +240,7 @@ namespace ai
         }
 
         // Global tank rule: move the held pack, not merely the tank's feet,
-        // at least ten yards clear of protected long crowd control.
+        // away from protected control and unpulled packs before using splash.
         inline bool TankCrowdControlPoint(Player* bot, FixedBossPoint& out)
         {
             struct Pull
@@ -248,7 +253,7 @@ namespace ai
             auto release = [&]() { pulls.erase(bot->GetObjectGuid()); return false; };
             if (!bot->IsAlive() || !bot->IsInWorld() || !bot->GetMap()
                 || !bot->IsInCombat() || !PlayerbotAI::IsTank(bot) || !bot->GetGroup()) return release();
-            std::vector<Creature*> controlled, held;
+            std::vector<Creature*> controlled, held, idle;
             // Match the common kill/control planner's local combat scope. Do
             // not enumerate the map store to discover this tank's nearby pack.
             CreatureList nearby;
@@ -259,12 +264,12 @@ namespace ai
             for (Creature* c : nearby)
             {
                 if (!c || !c->IsAlive() || !c->IsInWorld() || !c->IsInMap(bot)) continue;
-                // Only our engaged/controlled mobs or this tank's attackers can
-                // enter either list. Reject unrelated map residents before the
-                // faction and control planners, which may scan the party again.
+                // Do not replace a live boss's formation with an idle-pack
+                // detour. Malacrass explicitly needs separation in his hall.
                 // Sap and other controls applied before the pull need not put
                 // their target in combat. Include our party's auras as before.
                 bool ours = partypos::EngagedByParty(bot, c);
+                if (ours && !malacrass::IsActor(c) && partypos::IsBossLike(c)) return release();
                 if (!ours)
                     for (auto const& application : c->GetSpellAuraHolderMap())
                         if (auto const* aura = application.second; aura && !aura->IsDeleted()
@@ -274,7 +279,13 @@ namespace ai
                                     if (aura->GetCasterGuid() == member->GetObjectGuid()
                                         || (member->GetPet() && aura->GetCasterGuid() == member->GetPet()->GetObjectGuid()))
                                         ours = true;
-                if ((!ours && c->GetVictim() != bot) || bot->IsFriend(c)) continue;
+                if (bot->IsFriend(c)) continue;
+                if (!ours && c->GetVictim() != bot)
+                {
+                    if (!c->IsInCombat() && bot->IsEnemy(c) && bot->CanAttack(c)
+                        && c->CanAttackOnSight(bot) && !c->GetCombatManager().IsInEvadeMode()) idle.push_back(c);
+                    continue;
+                }
                 // [2026-12-10 站长口径] 只有**真正挂在怪身上的长控**才触发"带怪离控"：
                 //   之前把"队友正在读 CC"也算受控（`ObserveLongControl` 的 executing 分支），
                 //   实测法师刚开始读变形术、还没生效，坦克就把整包怪拖走十几码。
@@ -291,12 +302,25 @@ namespace ai
                     held.push_back(c);
                 }
             }
-            if (controlled.empty() || held.empty()) return release();
-            constexpr float clearance = 10.0f;
+            if (held.empty() || (controlled.empty() && idle.empty())) return release();
+            if (controlled.empty() && (partypos::TankWallAssigned(bot) || partypos::TacticalSpreadAssigned(bot)))
+                return release();
+            // Seed has the largest ordinary splash radius. Predict the translation
+            // of each held mob, not just the tank or the selected kill target.
+            constexpr float clearance = 15.0f;
             constexpr float maximumSeparation = 50.0f;
             constexpr float tolerance = 0.25f;
             auto clear = [&](Creature* target, ai::spread::Point const& center, float margin)
             {
+                for (Creature* mob : held)
+                    for (Creature* other : idle)
+                    {
+                        float const dx = center.x + mob->GetPositionX() - target->GetPositionX() - other->GetPositionX();
+                        float const dy = center.y + mob->GetPositionY() - target->GetPositionY() - other->GetPositionY();
+                        float const dz = center.z + mob->GetPositionZ() - target->GetPositionZ() - other->GetPositionZ();
+                        float const minimum = clearance + margin + mob->GetCombatReach() + other->GetCombatReach();
+                        if (dx*dx + dy*dy + dz*dz < minimum*minimum) return false;
+                    }
                 // A common translation checks every mob currently held by this
                 // tank; a second tank's independently held pack is not moved.
                 for (Creature* mob : held)
@@ -330,17 +354,27 @@ namespace ai
                 if (!target) target = held.front();
             }
             auto const here = ai::spread::At(target);
+            auto inHall = [&](ai::spread::Point const& point)
+            {
+                if (target->GetEntry() != malacrass::Boss) return true;
+                float x, y, z, facing;
+                target->GetRespawnCoord(x, y, z, &facing);
+                return std::hypot(point.x - x - 18.f * std::cos(facing),
+                    point.y - y - 18.f * std::sin(facing)) <= 12.f;
+            };
             auto reachable = [&](ai::spread::Point const& seat)
             {
                 Movement::PointsArray path;
                 float cost = 0.0f;
                 // CC needs a complete destination before taking its first step.
                 // A door prefix is useful for ordinary approach, not for this pull.
-                return ai::spread::Route(bot, seat, path, cost, tolerance);
+                return ai::spread::Route(bot, seat, path, cost, tolerance)
+                    && ai::pullback::PositionSafe(bot, seat.x, seat.y, seat.z);
             };
-            bool const separated = clear(target, here, 0.0f);
+            bool const separated = inHall(here) && clear(target, here, 0.0f);
             if (separated)
             {
+                if (controlled.empty()) return release();
                 if (previous == pulls.end()) return false;
                 Pull const pull{target->GetObjectGuid(), here, ai::spread::At(bot)};
                 pulls[bot->GetObjectGuid()] = pull;
@@ -348,6 +382,7 @@ namespace ai
                 return true;
             }
             if (previous != pulls.end() && previous->second.target == target->GetObjectGuid()
+                && inHall(previous->second.center) && inHall(previous->second.seat)
                 && clear(target, previous->second.center, tolerance)
                 && reachable(previous->second.seat))
             {
@@ -365,9 +400,18 @@ namespace ai
                     ai::spread::Point center{here.x + radius * std::cos(angle),
                         here.y + radius * std::sin(angle), here.z};
                     target->UpdateGroundPositionZ(center.x, center.y, center.z);
-                    if (!clear(target, center, tolerance)) continue;
+                    if (!inHall(center) || !clear(target, center, tolerance)) continue;
                     ai::spread::Point seat{center.x + reach * std::cos(angle),
                         center.y + reach * std::sin(angle), center.z};
+                    if (!inHall(seat)) continue;
+                    // Retreat from idle groups. A legal splash center alone
+                    // does not authorize walking past a new pack to reach it.
+                    if (!idle.empty() && std::any_of(idle.begin(), idle.end(), [&](Creature* other)
+                        {
+                            float const reach = other->GetAttackDistance(bot) + other->GetCombatReach() + bot->GetCombatReach();
+                            float const dx = seat.x - other->GetPositionX(), dy = seat.y - other->GetPositionY();
+                            return dx * dx + dy * dy < reach * reach;
+                        })) continue;
                     bot->UpdateGroundPositionZ(seat.x, seat.y, seat.z);
                     candidates.push_back({center, seat, ai::spread::Distance(ai::spread::At(bot), seat)});
                 }
@@ -2141,7 +2185,8 @@ namespace ai
                 if (fight.boss->GetEntry() == NPC_JANALAI)
                 {
                     partypos::Slot slot;
-                    return !PlayerbotAI::IsTank(bot) && ZulAmanSlot(bot, fight, slot)
+                    return (!PlayerbotAI::IsTank(bot) || (janalai::AssignTanks(bot).adds == bot
+                        && !janalai::CollectorRecovering(bot))) && ZulAmanSlot(bot, fight, slot)
                         && !partypos::ReachedPoint2d(bot, slot.x, slot.y, 1.5f);
                 }
                 if (fight.boss->GetEntry() == NPC_HALAZZI) return false;
@@ -2330,6 +2375,8 @@ namespace ai
         bool ExecuteSlotRoute(Player* bot, Movement::PointsArray const& path, float tolerance,
             Movement::PathOrigin origin)
         {
+            bool const auditEnd = !path.empty() && eleaudit::Point(bot, "slot-end",
+                path.back().x, path.back().y, path.back().z, tolerance, path.size() < 2 ? "short-path" : "route-end");
             if (path.size() < 2 || partypos::ReachedPoint2d(bot, path.back().x, path.back().y, tolerance))
                 return false;
 
@@ -2338,7 +2385,11 @@ namespace ai
             botmove::PathOptions options;
             options.origin = origin;
             options.playerMovement = true;
-            return botmove::ExecutePath(bot, path, options) && !bot->movespline->Finalized();
+            bool const running = botmove::ExecutePath(bot, path, options) && !bot->movespline->Finalized();
+            if (auditEnd)
+                eleaudit::Point(bot, "slot-end", path.back().x, path.back().y, path.back().z, tolerance,
+                    running ? "running" : "not-running");
+            return running;
         }
 
         // The caller selects the movement intent; seating only supplies the route.
@@ -2365,6 +2416,7 @@ namespace ai
                 route.bossCarryWasMoving = false;
             }
             if (!assigned) return false;
+            eleaudit::Point(bot, "seat", destination.x, destination.y, destination.z, profile.geometry.arrivalTolerance, "request");
             if (drivesBoss && profile.layout.slotFirst)
             {
                 DriveBossToPoint(ai, bot, boss, destination, profile, owner, adjustAt, logAt, reserved);

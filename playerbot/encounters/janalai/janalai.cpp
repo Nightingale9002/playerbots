@@ -329,7 +329,7 @@ static bool PickupSlot(Player* bot, Creature* boss, partypos::Slot& out)
     {
         bool const caster = janalai::IsPackCaster(member);
         bool const melee = partypos::RoleOf(member, boss) == partypos::ROLE_MELEE;
-        float const desired = caster ? (north ? 1.5f : 7.5f) : 0.0f;
+        float const desired = caster ? (north ? 7.0f : 2.0f) : 0.0f;
         int best = -1;
         float score = 11.0f;
         for (int i = 0; i < 10; ++i)
@@ -345,7 +345,8 @@ static bool PickupSlot(Player* bot, Creature* boss, partypos::Slot& out)
         // Rotating seat 4 toward west puts a 15-yard ranged seat
         // beyond the west firewall's safe edge; shorten that ray.
         float const radius = melee ? bot->GetCombinedCombatReach(boss, true) * 0.75f
-            : best == 4 ? 13.0f : 15.0f;
+            // Leave range for the 30-yard seed and Blizzard on either side.
+            : caster ? 9.5f : best == 4 ? 13.0f : 15.0f;
         x += radius * std::cos(angle); y += radius * std::sin(angle);
         return partypos::SafeFromHazards(bot, x, y) && GroundSlot(bot, boss, x, y, z, out);
     }
@@ -609,6 +610,38 @@ bool TryFrostTrap(PlayerbotAI* ai, Player* bot, std::vector<Creature*> const& ha
         return true;
     }
 
+static bool RearLeak(Creature* add) {
+        Unit* victim = add->GetVictim();
+        if (!victim || !victim->IsPlayer() || !victim->IsAlive()) return false;
+        auto* player = static_cast<Player*>(victim);
+        return !PlayerbotAI::IsTank(player) && (PlayerbotAI::IsHeal(player)
+            || (player->GetPlayerbotAI() && player->GetPlayerbotAI()->IsRanged(player)));
+    }
+
+bool RescueNova(Player* bot, Unit* target) {
+        if (!bot || bot->getClass() != CLASS_MAGE || !ActiveInstance(bot)
+            || (target && target->GetEntry() != NPC_HATCHLING)) return false;
+        Player* tank = AssignTanks(bot).adds;
+        if (!tank || !tank->IsAlive()) return false;
+        unsigned count = 0;
+        bool emergency = false;
+        for (Creature* add : Hatchlings(bot))
+        {
+            if (!bot->IsWithinDistInMap(add, 10.f) || !bot->IsWithinLOSInMap(add, true)) continue;
+            if (!RearLeak(add))
+            {
+                if (!tank->CanReachWithMeleeAttack(add)) return false;
+                continue;
+            }
+            if (add->hasUnitState(UNIT_STAT_ROOT)) continue;
+            Unit* victim = add->GetVictim();
+            if (add->CanReachWithMeleeAttack(victim)) emergency = true;
+            if (add->IsWithinDistInMap(victim, 8.f) && tank->IsWithinDistInMap(add, 30.f)
+                && tank->IsWithinLOSInMap(add, true)) ++count;
+        }
+        return emergency || count >= MinSlowTargets;
+    }
+
 bool TryAreaSlow(PlayerbotAI* ai, std::vector<Creature*> const& hatchlings) {
         Player* bot = ai->GetBot();
         if (ai->SkillIssuedThisTick()
@@ -619,9 +652,18 @@ bool TryAreaSlow(PlayerbotAI* ai, std::vector<Creature*> const& hatchlings) {
         {
             case CLASS_MAGE:
             {
-                float x, y, z;
-                return hatchlings.size() >= MinSlowTargets && encountercombat::HasImprovedBlizzard(bot)
-                    && PickupPoint(bot, x, y, z) && encountercombat::TryBlizzardSlow(ai, hatchlings, x, y, z, true);
+                if (hatchlings.empty()) return false;
+                if (bot->HasSpell(122) && bot->IsSpellReady(122) && !bot->HasGCD(nullptr)
+                    && RescueNova(bot, nullptr) && ai->CastSpell(122u, bot)) return true;
+                if (!encountercombat::HasImprovedBlizzard(bot)) return false;
+                std::vector<Creature*> leaks;
+                for (Creature* add : hatchlings)
+                    if (RearLeak(add) && UnslowedHatchling(add)) leaks.push_back(add);
+                if (leaks.size() < MinSlowTargets) return false;
+                for (Creature* add : leaks)
+                    if (encountercombat::TryBlizzardSlow(ai, leaks, add->GetPositionX(),
+                        add->GetPositionY(), add->GetPositionZ(), true)) return true;
+                return false;
             }
             case CLASS_HUNTER:
                 return TryFrostTrap(ai, bot, hatchlings);

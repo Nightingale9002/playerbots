@@ -68,6 +68,12 @@ bool ai::paladinaura::AllowsProtection(Player* target)
 
 namespace ai::encountercombat
 {
+    bool waves::CollectorRecovering(Player* bot)
+    {
+        // A live hatcher reserves the pickup lane before the first hatchling.
+        return janalai::CollectorRecovering(bot);
+    }
+
     bool OwnsMisdirection(Player* bot)
     {
         return vashj::Shielded(bot) || karathress::OwnsRedirect(bot) || gruul::OwnsMisdirection(bot)
@@ -476,7 +482,7 @@ namespace ai::encountercombat
 
     bool RescueNova(Player* bot, Unit* target)
     {
-        return morogrim::RescueNova(bot, target);
+        return morogrim::RescueNova(bot, target) || janalai::RescueNova(bot, target);
     }
 
     Creature* LooseTarget(Player* bot)
@@ -524,6 +530,11 @@ namespace ai::encountercombat
     {
         return target && target->GetEntry() == morogrim::Lurker && morogrim::Owner(bot, target)
             && morogrim::LooseTarget(bot) != target;
+    }
+
+    uint64 FlameWave(Player* bot)
+    {
+        return bot->GetMapId() == 548 ? morogrim::WaveStart(bot) : nightbane::AirWave(bot);
     }
 
     bool IsPackSeedTarget(Player* bot, Unit* target)

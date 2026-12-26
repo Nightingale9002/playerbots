@@ -7,6 +7,7 @@
 #include "playerbot/strategy/generic/PullStrategy.h"
 #include "playerbot/CombatMovementState.h"
 #include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/PartyControl.h"
 #include "playerbot/strategy/TankSplit.h"
 #include "playerbot/TankCarryMovement.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
@@ -451,6 +452,27 @@ bool ai::TickPlayerPullback(PlayerbotAI* ai)
                     finish("rescue", "已中止拉回，优先接怪救援队友。");
                     return false;
                 }
+        }
+    // The opener can be in flight before the linked targets enter combat.
+    // Do not start the return during that gap or while the first CC lands.
+    // Existing owner checks and emergency pickup take precedence above.
+    if (afterPull && !st.manualPullbackMoveAt && !st.manualPullbackRecovering)
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (!member || member == bot || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot)) continue;
+            // Do not spend the controller's cast time on the tank's windup.
+            // After the startup grace only a real opening control can hold us.
+            bool const grace = int32(st.manualPullbackUntil - now) > 27500;
+            Spell* cast = grace ? nullptr : partycontrol::ActiveCast(member);
+            if (!grace && (!cast || !partycontrol::IsLongControl(cast->m_spellInfo)
+                || cast->getState() != SPELL_STATE_CASTING)) continue;
+            Unit* mark = PossibleAttackTargetsValue::OpeningMark(member, pull->GetTarget());
+            if (cast && cast->m_targets.getUnitTarget() != mark) continue;
+            if (!mark || !member->IsWithinDistInMap(mark, 30.f) || !member->IsWithinLOSInMap(mark, true)) continue;
+            if (pull->GetTarget()->IsInCombat() && !partypos::EngagedByParty(bot, mark)) continue;
+            bot->GetMotionMaster()->HoldBotPosition(MovementOwner::ManualPullback);
+            return true;
         }
     // Remember the carried pack even when OT removes a mob from getAttackers.
     // With DPS held, only a real threat deficit needs a stationary recovery.

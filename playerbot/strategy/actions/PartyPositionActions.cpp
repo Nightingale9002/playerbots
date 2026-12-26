@@ -11,6 +11,11 @@
 
 using namespace ai;
 
+namespace ai::eleaudit
+{
+    bool Point(Player* bot, char const* source, float x, float y, float z, float tolerance, char const* phase);
+}
+
 namespace
 {
     float SlotArrivalTolerance(Player* bot)
@@ -30,6 +35,12 @@ bool MoveToPartySlotAction::isPossible()
     { encounterposition::mechanics::TraceMurmurMove(bot, reason ? reason : "no-slot"); return false; }
     // 座位：到达容差/读条门/坦克步进都在 ExecuteSeatMove() 内判定（原 Spread 语义）。
     if (reason && std::strcmp(reason, "seats") == 0) return true;
+    auto pending = [&](float tolerance)
+    {
+        if (!partypos::ReachedPoint2d(bot, slot.x, slot.y, tolerance)) return true;
+        eleaudit::Point(bot, "slot-check", slot.x, slot.y, slot.z, tolerance, "arrived");
+        return false;
+    };
     partypos::MechanicActiveFn active = partypos::MechanicActiveProvider();
     if (active && active(bot))
     {
@@ -43,16 +54,16 @@ bool MoveToPartySlotAction::isPossible()
         encounterposition::FixedBossPoint fixed;
         if (encounterposition::MechanicFixedBossPoint(bot, slot, fixed))
             return encounterposition::FixedBossPointPending(fixed)
-                || !partypos::ReachedPoint2d(bot, slot.x, slot.y, 0.25f);
+                || pending(0.25f);
         float const tolerance = ai::shareddamage::GetChoice(bot, shared)
             ? ai::shareddamage::ArrivalTolerance(bot) : encounterposition::AdvanceActive(bot)
                 ? ai::botmove::MoveOptions{}.tolerance : 0.5f;
-        return !partypos::ReachedPoint2d(bot, slot.x, slot.y, tolerance);
+        return pending(tolerance);
     }
     if ((partypos::TankWallAssigned(bot) || partypos::TacticalSpreadAssigned(bot))
         && bot->IsNonMeleeSpellCasted(false, false, true) && !encounterposition::SlotMayInterruptCast(ai))
         return false;
-    return !partypos::ReachedPoint2d(bot, slot.x, slot.y, SlotArrivalTolerance(bot));
+    return pending(SlotArrivalTolerance(bot));
 }
 
 bool MoveToPartySlotAction::Execute(Event& event)
@@ -109,6 +120,7 @@ bool MoveToPartySlotAction::Execute(Event& event)
     MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), owner);
     if (!bot->GetMotionMaster()->ReserveBotMovement(owner))
     {
+        eleaudit::Point(bot, "slot", slot.x, slot.y, slot.z, -1.0f, "reserve-denied");
         trace("reserve");
         return false;
     }
@@ -126,7 +138,9 @@ bool MoveToPartySlotAction::Execute(Event& event)
         if (bot->IsNonMeleeSpellCasted(false, false, true) && !encounterposition::SlotMayInterruptCast(ai)) return false;
         if (!ai->CanMove() || bot->hasUnitState(UNIT_STAT_PROPELLED) || bot->movespline->IsFalling() || ai->IsJumping()) return false;
         G3D::Vector3 const destination(slot.x, slot.y, slot.z);
-        if (partypos::ReachedPoint2d(bot, slot.x, slot.y, SlotArrivalTolerance(bot)))
+        float const arrival = SlotArrivalTolerance(bot);
+        eleaudit::Point(bot, "spread", slot.x, slot.y, slot.z, arrival, "request");
+        if (partypos::ReachedPoint2d(bot, slot.x, slot.y, arrival))
         { bot->GetMotionMaster()->HoldBotPosition(owner); return false; }
         if (!bot->movespline->Finalized() && (bot->movespline->FinalDestination() - destination).squaredLength() <= 0.0625f) return true;
         Movement::PointsArray path;
@@ -170,6 +184,7 @@ bool MoveToPartySlotAction::Execute(Event& event)
         float const tolerance = storm ? context.StormArrival : ai::shareddamage::GetChoice(bot, shared)
             ? ai::shareddamage::ArrivalTolerance(bot) : encounterposition::AdvanceActive(bot)
                 ? ai::botmove::MoveOptions{}.tolerance : 0.5f;
+        bool const auditSlot = eleaudit::Point(bot, "mechanic", slot.x, slot.y, slot.z, tolerance, "request");
         if (partypos::ReachedPoint2d(bot, slot.x, slot.y, tolerance))
         { bot->GetMotionMaster()->HoldBotPosition(owner); return false; }
         if (!ai->CanMove())
@@ -237,14 +252,18 @@ bool MoveToPartySlotAction::Execute(Event& event)
         Unit* prince = storm ? nullptr : PrinceTankWallTarget(bot);
         char const* result = nullptr;
         bool const moved = MoveToPoint(bot, goal, prince, tolerance, prince != nullptr,
-            (murmur || (storm && traceStorm) || sampleSlot) ? &result : nullptr,
+            (auditSlot || murmur || (storm && traceStorm) || sampleSlot) ? &result : nullptr,
             storm ? ai::spread::RouteEnd::Advance : ai::spread::RouteEnd::Exact);
         if (!result || std::strcmp(result, "continuing") != 0)
             trace(result ? result : moved ? "launched" : "route");
+        if (auditSlot)
+            eleaudit::Point(bot, "mechanic", slot.x, slot.y, slot.z, tolerance,
+                result ? result : moved ? "launched" : "route-denied");
         if (moved && interruptCast) encounterposition::InterruptSlotCast(ai, bot);
         return moved;
     }
-    else if (partypos::ReachedPoint2d(bot, slot.x, slot.y, 0.5f))
+    eleaudit::Point(bot, "formation", slot.x, slot.y, slot.z, 0.5f, "request");
+    if (partypos::ReachedPoint2d(bot, slot.x, slot.y, 0.5f))
         return false;
 
     // Check encounter hazards and idle aggro along the actual navmesh route.

@@ -73,7 +73,7 @@ namespace ai::morogrim
         bool firstField = false;
         uint32 checked = 0;
         std::map<ObjectGuid, unsigned> side, incoming;
-        uint32 lastSpawn=0;
+        uint32 lastSpawn=0, waveStart=0;
         std::vector<ObjectGuid> globules;
         bool returning[2]{}, trap[3]{}, shouted[2]{};
         bool paladin[2]{};
@@ -304,6 +304,7 @@ namespace ai::morogrim
                     // wave still needs damage, but cannot satisfy a new pickup.
                     if (!s.lastSpawn || WorldTimer::getMSTimeDiff(s.lastSpawn,now)>10000)
                     {
+                        s.waveStart=now;
                         s.incoming.clear();
                         s.refused.clear();
                         s.firstField = false;
@@ -388,6 +389,12 @@ namespace ai::morogrim
         if (tank && !tank->IsAlive()) tank=nullptr;
         pressure=tank && patient==s->main;
         return true;
+    }
+
+    uint32 WaveStart(Player* bot)
+    {
+        auto s=encountergroup::TideState(bot);
+        return s ? s->waveStart : 0;
     }
 
     bool Engaged(Player* bot)
