@@ -9,6 +9,8 @@
 #include "playerbot/strategy/TankSplit.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/EncounterStateStore.h"
+#include "playerbot/CombatMovementState.h"
+#include "playerbot/strategy/values/HazardsValue.h"
 // Migrated from playerbot/ZuljinTactics.h (file-architecture move only).
 #include "playerbot/encounters/zuljin/zuljin.h"
 
@@ -84,15 +86,34 @@ std::vector<Creature*> Vortexes(Player* bot) {
         auto* instance = dynamic_cast<ScriptedInstance*>(bot->GetMap()->GetInstanceData());
         Creature* boss = instance ? instance->GetSingleCreatureFromStorage(NPC_ZULJIN) : nullptr;
         if (!boss) return result;
-        CreatureList creatures;
-        auto check = [boss](Creature* c)
+        // Only share the boss-centred set of GUIDs within one map update.
+        // Positions, chases, active auras and each player's danger stay live.
+        struct Sources { uint32 tick = 0; std::vector<ObjectGuid> ids; };
+        uint32 const now = WorldTimer::tickTime();
+        auto& store = encounterstate::SharedStore<Sources>();
+        encounterstate::Key const key{reinterpret_cast<std::uintptr_t>(bot->GetMap()),
+            bot->GetInstanceId(), boss->GetGUIDLow()};
+        auto found = store.Find(key, now);
+        auto sources = found ? std::move(found) : store.Get(key, now);
+        if (!sources->tick || sources->tick != now)
         {
-            return c && c->GetEntry() == Vortex && c->IsAlive() && c->IsInWorld()
-                && c->HasAura(VortexAura) && c->GetDistance(boss, true, DIST_CALC_NONE) <= 60.0f * 60.0f;
-        };
-        MaNGOS::CreatureListSearcher<decltype(check)> searcher(creatures, check);
-        Cell::VisitAllObjects(boss, searcher, 60.0f, true);
-        return {creatures.begin(), creatures.end()};
+            CreatureList creatures;
+            auto check = [boss](Creature* c)
+            {
+                return c && c->GetEntry() == Vortex && c->IsAlive() && c->IsInWorld()
+                    && c->GetDistance(boss, true, DIST_CALC_NONE) <= 60.0f * 60.0f;
+            };
+            MaNGOS::CreatureListSearcher<decltype(check)> searcher(creatures, check);
+            Cell::VisitAllObjects(boss, searcher, 60.0f, true);
+            sources->ids.clear();
+            for (Creature* c : creatures) sources->ids.push_back(c->GetObjectGuid());
+            sources->tick = now;
+        }
+        result.reserve(sources->ids.size());
+        for (ObjectGuid guid : sources->ids)
+            if (Creature* c = bot->GetMap()->GetCreature(guid); c && c->IsAlive() && c->IsInWorld()
+                && c->HasAura(VortexAura)) result.push_back(c);
+        return result;
     }
 
 bool CastFits(float distance, float radius, float speed, uint32 castMs, uint32 marginMs) {
@@ -214,26 +235,90 @@ bool KitePoint(Player* bot, Unit* vortex, EaglePoint& out) {
         return false;
     }
 
-static bool SingleChase(Player* bot, Unit* source) {
-        if (source->GetVictim() != bot || bot->GetHealthPercent() < 50.0f || Duty(bot) == EagleDuty::Mobile)
-            return false;
-        for (Unit* other : bot->getAttackers())
-            if (other && other != source && other->GetEntry() == Vortex && other->IsAlive()
-                && other->GetVictim() == bot) return false;
-        return true;
-    }
-
-bool TakeOwnVortex(Player* bot, Unit* source) {
-        if (!SingleChase(bot, source)) return false;
-        if (!WallRole(bot))
+// PlayerbotAI records the native launch point even if knockback lands against
+// a wall. The ordinary return action can clear its request on the landing tick.
+static bool RecentPush(Player* bot, ai::spread::Point* origin = nullptr)
+{
+    struct Impact { uint32 tick = 0, at = 0; ai::spread::Point from; };
+    uint32 const now = WorldTimer::getMSTime();
+    auto& store = encounterstate::SharedStore<Impact>();
+    encounterstate::Key const key{reinterpret_cast<std::uintptr_t>(bot->GetMap()),
+        bot->GetInstanceId(), bot->GetGUIDLow()};
+    auto found = store.Find(key, now);
+    auto impact = found ? std::move(found) : store.Get(key, now);
+    uint32 const tick = WorldTimer::tickTime();
+    if (!impact->tick || impact->tick != tick)
+    {
+        impact->tick = tick;
+        auto const& back = combatmovement::StateOf(bot).knockback;
+        if (back.at && back.map == bot->GetMapId() && back.instance == bot->GetInstanceId())
         {
-            Creature* boss = ActiveBoss(bot);
-            return boss && bot->CanReachWithMeleeAttack(boss);
+            impact->at = back.at;
+            impact->from = back.origin;
         }
-        for (auto const& seat : WallSeats)
-            if (partypos::ReachedPoint2d(bot, seat.x, seat.y, 3.0f)) return true;
-        return false;
     }
+    if (!impact->at || WorldTimer::getMSTimeDiff(impact->at, now) > 2000) return false;
+    if (origin) *origin = impact->from;
+    return true;
+}
+
+// One stationary player can take one fixate. A vortex crossing the same
+// position counts even if it is already chasing a different player.
+static Unit* TakeOwnVortex(Player* bot, Creature* boss, std::vector<Creature*> const& winds, float reach)
+{
+    if (RecentPush(bot) || bot->GetHealthPercent() < 50.0f || !bot->movespline->Finalized()) return nullptr;
+    EagleDuty const duty = Duty(bot);
+    if (duty == EagleDuty::Mobile) return nullptr;
+    if (duty == EagleDuty::Wall)
+    {
+        if (std::none_of(std::begin(WallSeats), std::end(WallSeats), [bot](WallSeat const& seat)
+            { return partypos::ReachedPoint2d(bot, seat.x, seat.y, 3.0f); })) return nullptr;
+    }
+    else if (!bot->CanReachWithMeleeAttack(boss)) return nullptr;
+
+    Unit* own = nullptr;
+    for (Creature* wind : winds)
+    {
+        if (wind->GetVictim() == bot)
+        {
+            if (own) return nullptr;
+            own = wind;
+        }
+        else if (VortexPathNear(wind, bot->GetPositionX(), bot->GetPositionY(), reach,
+            2000 + bot->GetMap()->GetCurrentUpdateDiff())) return nullptr;
+    }
+    return own;
+}
+
+void VortexHazards(Player* bot, std::list<HazardPosition>& hazards)
+{
+    Creature* boss = ActiveBoss(bot);
+    if (!boss || !boss->HasAura(EagleForm)) return;
+    // Replace the generic aura snapshot once, before the planner tests any
+    // candidate. Do not keep a vanished GUID or a previous centre/radius.
+    hazards.remove_if([](HazardPosition const& zone)
+    {
+        return zone.info.kind == hazard::HazardKind::SelfAuraAoe && zone.info.spell == VortexAura;
+    });
+    auto const winds = Vortexes(bot);
+    if (winds.empty()) return;
+    float const radius = VortexRadius() + bot->GetObjectBoundingRadius();
+    Unit* take = TakeOwnVortex(bot, boss, winds, radius + hazard::HAZARD_MARGIN);
+    for (Creature* wind : winds)
+    {
+        if (wind == take) continue;
+        HazardPosition zone;
+        zone.first = WorldPosition(wind);
+        zone.info.kind = hazard::HazardKind::SelfAuraAoe;
+        zone.info.source = wind->GetObjectGuid();
+        zone.info.spell = VortexAura;
+        zone.info.x = wind->GetPositionX();
+        zone.info.y = wind->GetPositionY();
+        zone.info.z = wind->GetPositionZ();
+        zone.second = zone.info.radius = radius;
+        hazards.push_back(zone);
+    }
+}
 
 float VortexRadius() {
         SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(VortexDamage);
@@ -270,6 +355,21 @@ bool VortexPathNear(Unit* vortex, float x, float y, float radius, uint32 horizon
         return false;
     }
 
+// After stacked knockback, hold while two winds are within one pulse's
+// travel of the impact point. A lone departing wind must not stall melee.
+bool HoldEagleLanding(Player* bot, float x, float y)
+{
+    ai::spread::Point origin;
+    if (!RecentPush(bot, &origin) || ChasingVortex(bot)) return false;
+    float const reach = VortexRadius() + bot->GetObjectBoundingRadius() + hazard::HAZARD_MARGIN;
+    if (std::hypot(x - origin.x, y - origin.y) > reach) return false;
+    unsigned nearCount = 0;
+    for (Creature* wind : Vortexes(bot))
+        if (std::hypot(x - wind->GetPositionX(), y - wind->GetPositionY())
+            <= reach + wind->GetSpeed(MOVE_RUN) && ++nearCount == 2) return true;
+    return false;
+}
+
 bool EagleReturnSafe(Player* bot, Movement::PointsArray const& path) {
     if (!Eagle(bot)) return true;
     if (path.size() < 2) return false;
@@ -280,11 +380,22 @@ bool EagleReturnSafe(Player* bot, Movement::PointsArray const& path) {
     uint32 const horizon = uint32(length / speed * 1000) + 1000 + bot->GetMap()->GetCurrentUpdateDiff();
     float const radius = VortexRadius() + bot->GetObjectBoundingRadius() + 1.0f;
     auto const& end = path.back();
-    bool const wall = std::any_of(std::begin(WallSeats), std::end(WallSeats), [&](WallSeat const& seat)
-        { return std::hypot(end.x - seat.x, end.y - seat.y) <= 1.0f; });
+    if (HoldEagleLanding(bot, end.x, end.y)) return false;
+    bool const kiting = ChasingVortex(bot) != nullptr;
     for (Creature* vortex : Vortexes(bot))
-        if (!(wall && WallRole(bot) && SingleChase(bot, vortex))
-            && VortexPathNear(vortex, end.x, end.y, radius, horizon)) return false;
+    {
+        if (VortexPathNear(vortex, end.x, end.y, radius, horizon)) return false;
+        if (kiting) continue;
+        // Never take the single-hit exemption while returning. Check the
+        // actual navmesh legs and the already visible moving hazard.
+        for (size_t i = 1; i < path.size(); ++i)
+        {
+            auto const& a = path[i - 1];
+            auto const& b = path[i];
+            if (!pathsafety::NonIntrudingSegment2D(a.x, a.y, b.x, b.y,
+                vortex->GetPositionX(), vortex->GetPositionY(), radius)) return false;
+        }
+    }
     return true;
 }
 
@@ -486,6 +597,12 @@ Player* ProtectionTarget(Player* bot) {
 namespace ai::encountercombat
 {
     bool CastPenalty(Player* bot) { return zuljin::Eagle(bot); }
+    unsigned CastPenaltyDamage(Player* bot)
+    {
+        if (!CastPenalty(bot)) return 0;
+        auto const* zap = sSpellTemplate.LookupEntry<SpellEntry>(43137);
+        return zap ? uint32(zap->CalculateSimpleValue(EFFECT_INDEX_0)) : 0;
+    }
     bool OwnCurseOnly(Player* bot, Unit* target) { return zuljin::EagleCurseTarget(bot, target); }
     bool NeedsDirectHeal(float hp, float emergency) { return zuljin::EagleNeedsDirectHeal(hp, emergency); }
     bool PureHot(SpellEntry const* spell) { return zuljin::PureHot(spell); }

@@ -210,6 +210,7 @@ std::list<HazardPosition> HazardsValue::Get()
     auto result = CalculatedValue<std::list<HazardPosition>>::Get();
     ai::void_reaver::AppendHazards(bot, result);
     ai::malacrass::AppendHazards(bot, result);
+    if (bot && bot->GetMapId() == 568) ai::zuljin::VortexHazards(bot, result);
     return result;
 }
 
@@ -377,9 +378,8 @@ namespace hazard
             || !source->HasAura(value.spell))
             return 0;
 
-        // Melee in reach and stationary casters at a wall can take a single fixate.
-        if (source->GetEntry() == 24136 && value.spell == 43120)
-            return ai::zuljin::TakeOwnVortex(bot, source) ? 0 : DODGE_ALL;
+        // The live Eagle snapshot already excluded the one safe fixate.
+        if (source->GetEntry() == 24136 && value.spell == 43120) return DODGE_ALL;
 
         // Only the tank holds Phoenix Burn. All damage dealers and healers
         // leave its area; melee may wait safely for the egg instead of chasing.
@@ -484,7 +484,7 @@ namespace hazard
                 if (value.spell == 43120)
                     if (Unit* source = SourceUnit(bot, value); source && source->GetEntry() == 24136)
                         return ai::zuljin::VortexPathNear(source, x, y, reach,
-                            1500 + bot->GetMap()->GetCurrentUpdateDiff());
+                            2000 + bot->GetMap()->GetCurrentUpdateDiff());
                 return dx * dx + dy * dy <= reach * reach;
             case HazardKind::GroundAoe:
             case HazardKind::ScriptPoint:
@@ -937,7 +937,22 @@ namespace ai::botmove
             // enter native navigation below.
             float const speed=bot->GetSpeed(MOVE_RUN);
             if(!std::isfinite(speed) || speed<=0.0f)return nodes;
-            for(unsigned step=1;step<=2;++step)
+            // Stacked Eagle winds can cover both short rings on the arena
+            // side of a wall. Keep the same path-query budget and ordering.
+            unsigned rings = 2;
+            if (bot->GetMapId() == 568 && ai::zuljin::Eagle(bot))
+            {
+                unsigned overlap = 0;
+                for (auto const& zone : hazards)
+                    if (zone.kind == hazard::HazardKind::SelfAuraAoe && zone.spell == ai::zuljin::VortexAura
+                        && RouteHazardBlocks(bot, zone, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ())
+                        && ++overlap == 2)
+                    {
+                        rings = 3;
+                        break;
+                    }
+            }
+            for(unsigned step=1;step<=rings;++step)
                 for(unsigned i=0;i<16;++i)
                 {
                     float const angle=float(i)*2.0f*M_PI_F/16.0f;

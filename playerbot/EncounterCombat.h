@@ -258,6 +258,7 @@ namespace ai::encountercombat
     bool HasUncontrolledAttacker(Player* bot);
 
     bool CastPenalty(Player* bot);
+    unsigned CastPenaltyDamage(Player* bot);
     bool OwnCurseOnly(Player* bot, Unit* target);
     bool NeedsDirectHeal(float hp, float emergency);
     bool PureHot(SpellEntry const* spell);

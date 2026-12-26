@@ -3464,6 +3464,36 @@ namespace
         return false;
     }
 
+    // Energy Storm procs after DealHeal. Only the self heal's direct effect can
+    // count towards the caster's health here, never a crit or a later tick.
+    static bool HealSurvivesCastPenalty(Player* bot, Unit* target, SpellEntry const* spell)
+    {
+        if (!spell || !target) return true;
+        unsigned const damage = encountercombat::CastPenaltyDamage(bot);
+        if (!damage || bot->GetHealth() > damage) return true;
+        // Holy Shock's parent is a dummy. Use the friendly effect from Spell::EffectDummy.
+        uint32 heal = 0;
+        switch (spell->Id)
+        {
+            case 20473: heal = 25914; break;
+            case 20929: heal = 25913; break;
+            case 20930: heal = 25903; break;
+            case 27174: heal = 27175; break;
+            case 33072: heal = 33074; break;
+            default:
+                if (!healingpause::RestoresHealth(spell) || encountercombat::PureHot(spell)) return true;
+                break;
+        }
+        if (target != bot || bot->GetMaxHealth() <= damage) return false;
+        if (heal) spell = sServerFacade.LookupSpellInfo(heal);
+        if (!spell || spell->Effect[0] != SPELL_EFFECT_HEAL || ai::healcast::HasFiniteHealingMod(bot)) return false;
+        int32 const base = spell->CalculateSimpleValue(EFFECT_INDEX_0);
+        if (base <= 0 || spell->EffectDieSides[0] < 1) return false;
+        uint32 const raw = bot->SpellHealingBonusDone(bot, spell, EFFECT_INDEX_0, base, HEAL);
+        uint32 const gain = bot->SpellHealingBonusTaken(bot, spell, EFFECT_INDEX_0, raw, HEAL);
+        return gain > damage - bot->GetHealth();
+    }
+
     // Preflight the replacement BEFORE cancelling a useful cast. CheckCast does
     // not start a spell or spend resources; SpellStart remains authoritative.
     // Direct native casts preserve the survival movement generator for instants.
@@ -3477,6 +3507,7 @@ namespace
         Spell probe(bot, entry, false);
         uint32 const castMs = GetSpellCastTime(entry, bot, &probe);
         if ((instantOnly || encountercombat::MovingForCast(bot)) && castMs > 0) return false;
+        if (!HealSurvivesCastPenalty(bot, target, entry)) return false;
         if (healingpause::RestoresHealth(entry) && (healingpause::Active(ai)
             || !ai::bosshealing::Allows(bot, bot, target, entry, EFFECT_MASK_ALL))) return false;
         if (!ai::dpsfsm::CanStartDamageArea(bot, entry, target)) return false;
@@ -15256,6 +15287,7 @@ namespace ai
         SpellEntry const* healEntry = sServerFacade.LookupSpellInfo(id);
         std::unique_ptr<Spell> movementProbe(healEntry ? new Spell(s.bot, healEntry, false) : nullptr);
         int32 const healMs = healEntry ? GetSpellCastTime(healEntry, s.bot, movementProbe.get()) : 0;
+        if (!HealSurvivesCastPenalty(s.bot, tgt, healEntry)) return false;
         if (healMs > 0)
         {
             if (s.healing.maintainTankHot && tgt==s.healing.tank && IsSpellHaveEffect(healEntry,SPELL_EFFECT_HEAL)
@@ -15777,6 +15809,8 @@ namespace ai
             h.maxHp = u->GetMaxHealth() ? u->GetMaxHealth() : 1;
             h.hpPct = 100.0f * float(h.hp) / float(h.maxHp);
             h.emergencyHp = float(TP(m, "emergency_hp", 35.0));
+            // Don't spend a storm emergency heal (and its Zap) on a pet.
+            if (!u->IsPlayer() && h.hpPct < h.emergencyHp && encountercombat::CastPenalty(bot)) continue;
             if (u->GetTypeId()==TYPEID_PLAYER)
             {
                 h.emergencyHp=50.0f;
@@ -16749,6 +16783,12 @@ namespace ai
         Player* bot = s.bot;
         // Recovery healing must not spend combat rescue cooldowns.
         if (!PartyInCombat(bot, false)) return false;
+        bool const storm = encountercombat::CastPenalty(bot);
+        bool const selfRescue = storm && patient.u == bot && patient.rescuePriority;
+        if (selfRescue && cfg->shield && !ai->HasAura(cfg->shield, bot)
+            && EmergencyCast(ai, m, s, cfg->shield, bot, true)) return true;
+        if (selfRescue && cfg->instantHeal)
+            return EmergencyCast(ai, m, s, cfg->instantHeal, bot, true);
         if (patient.tank && patient.hpPct < 50.0f)
         {
             if (cfg->disc && !patient.u->HasAura(33206)
@@ -16777,13 +16817,18 @@ namespace ai
             }
         }
         // Both configured NS combinations are reserved for tank healing.
-        if (!patient.tank || !cfg->bigCdInstant || !cfg->bigCdHeal) return false;
+        if ((!patient.tank && !selfRescue) || !cfg->bigCdInstant || !cfg->bigCdHeal) return false;
+        // Save Nature's Swiftness for a real direct-heal emergency in the storm.
+        if (storm && !selfRescue && !encountercombat::NeedsDirectHeal(patient.hpPct, TP(m, "emergency_hp", 35.0)))
+            return false;
         uint32 const buff = SpellId(ai, bot, m, cfg->bigCdInstant, false);
         uint32 const heal = SpellId(ai, bot, m, cfg->bigCdHeal, false);
         SpellEntry const* entry = sServerFacade.LookupSpellInfo(heal);
         if (!buff || !entry || IsForbiddenRankOneHeal(heal)) return false;
+        if (storm && !HealSurvivesCastPenalty(bot, patient.u, entry)) return false;
         if (bot->HasAura(buff))
         {
+            if (storm && instantOnly && !EmergencySpellReady(ai, bot, heal, patient.u, true)) return false;
             if (!HealCastNamed(ai, m, s, cfg->bigCdHeal, patient, State::Emergency)) return false;
             if (cfg->hotModel)
             {
@@ -16847,6 +16892,21 @@ namespace ai
         return false;
     }
 
+    // The ordinary tank-duty filter removes non-tanks before triage. During
+    // Energy Storm keep a critical healer ahead of maintenance, but let an
+    // equally or more injured tank win if the caster can survive the Zap.
+    static HealTgt const* EagleSelfRescue(Player* bot, std::vector<HealTgt> const& patients)
+    {
+        if (bot->GetHealthPercent() >= 50.f || !encountercombat::CastPenalty(bot)) return nullptr;
+        auto const self = std::find_if(patients.begin(), patients.end(),
+            [bot](HealTgt const& h) { return h.u == bot && h.rescuePriority; });
+        if (self == patients.end()) return nullptr;
+        if (bot->GetHealth() > encountercombat::CastPenaltyDamage(bot)
+            && std::any_of(patients.begin(), patients.end(), [&](HealTgt const& h)
+                { return h.tank && h.hpPct <= self->hpPct; })) return nullptr;
+        return &*self;
+    }
+
     static void HealPrioritizeTanks(PlayerbotAI* ai, BotMem* m, Snapshot& s, HealCfg const* cfg,
         std::vector<HealTgt>& patients, bool tankDutyIdle = false)
     {
@@ -16897,7 +16957,8 @@ namespace ai
             { return HealTriagePriority(h) < highest; }), patients.end());
     }
 
-    static HealTgt const* HealLowestCurrent(std::vector<HealTgt> const& list, float& currentPct);
+    static HealTgt const* HealLowestCurrent(std::vector<HealTgt> const& list, float& currentPct,
+        HealTgt const* attempted = nullptr);
 
     // [2026-12-10 站长口径] 奶德回蓝：**先把激活给"没蓝的治疗"**（其他治疗法力缺口可容纳激活、同图 30 码、
     //   身上没有激活），都不缺蓝才按原逻辑给自己。每个 bot 2 秒最多扫一次组员（组员扫描不便宜）。
@@ -17386,6 +17447,15 @@ namespace ai
         if (!bot || ai->IsRealPlayer() || !bot->IsAlive() || !bot->IsInWorld()) return false;
         BotMem* m = Mem(bot->GetGUIDLow());
         if (!OwnsMaintenance(ai) || !bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+        // Recheck if wind damage made an already-started direct heal lethal.
+        if (Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            cast && cast->CanBeInterrupted() && cast->getState() == SPELL_STATE_CASTING
+            && !HealSurvivesCastPenalty(bot, cast->m_targets.getUnitTarget(), cast->m_spellInfo))
+        {
+            bot->InterruptSpell(CURRENT_GENERIC_SPELL, false);
+            m->healPending.active = m->healPending.opening = false;
+            return true;
+        }
         // First Aid can outlive the health deficit after another healer lands.
         // Do not spend the rest of its eight-second channel at full health.
         if (bot->IsInCombat() && bot->GetHealth() == bot->GetMaxHealth())
@@ -17415,13 +17485,14 @@ namespace ai
         return HealCancelRedundantCast(ai, m, s, cfg, patients);
     }
 
-    static HealTgt const* HealLowestCurrent(std::vector<HealTgt> const& list, float& currentPct)
+    static HealTgt const* HealLowestCurrent(std::vector<HealTgt> const& list, float& currentPct,
+        HealTgt const* attempted)
     {
         HealTgt const* lowest = nullptr;
         currentPct = 101.0f;
         for (HealTgt const& h : list)
         {
-            if (!h.u) continue;
+            if (!h.u || &h == attempted) continue;
             if (!lowest || HealTriagePriority(h) > HealTriagePriority(*lowest)
                 || (HealTriagePriority(h) == HealTriagePriority(*lowest) && h.hpPct < currentPct))
             { lowest = &h; currentPct = h.hpPct; }
@@ -17497,14 +17568,22 @@ namespace ai
     {
         using ai::dpsfsm::TickResult;
         if (s.casting) return HoldWait(m, "eagle healing");
-        float hp;
-        HealTgt const* lowest = HealLowestCurrent(patients, hp);
-        if (!s.moving && lowest && encountercombat::NeedsDirectHeal(hp, TP(m, "emergency_hp", 35.0)))
+        // Try the healer's real instant options even while kiting. Keep the
+        // whole list for another rescue or a HoT if the first action fails.
+        auto const* self = EagleSelfRescue(s.bot, patients);
+        double const emergency = TP(m, "emergency_hp", 35.0);
+        auto direct = [&](HealTgt const& patient)
         {
-            if (HealEmergencyCooldown(ai, m, s, cfg, *lowest)
-                || HealCastNamed(ai, m, s, encountercombat::EmergencyHeal(s.bot->getClass()), *lowest, State::Emergency))
-                return TickResult::Acted;
-        }
+            return !s.moving && encountercombat::NeedsDirectHeal(patient.hpPct, emergency)
+                && HealCastNamed(ai, m, s, encountercombat::EmergencyHeal(s.bot->getClass()), patient, State::Emergency);
+        };
+        if (self && (HealEmergencyCooldown(ai, m, s, cfg, *self, true) || direct(*self)))
+            return TickResult::Acted;
+        float hp;
+        HealTgt const* lowest = HealLowestCurrent(patients, hp, self);
+        if (lowest && encountercombat::NeedsDirectHeal(hp, emergency)
+            && (HealEmergencyCooldown(ai, m, s, cfg, *lowest, s.moving) || direct(*lowest)))
+            return TickResult::Acted;
         std::stable_sort(patients.begin(), patients.end(), [](HealTgt const& a, HealTgt const& b)
         {
             bool const ap = a.hpPct < a.priorityHealGoal, bp = b.hpPct < b.priorityHealGoal;
@@ -17722,6 +17801,12 @@ namespace ai
         int role = duty.role;    // 0=auto 1=tank 2=raid 3=dispel
         std::vector<HealTgt> list;
         HealCollectTargets(ai, m, s, list, true);
+        if (role != 3 && !s.casting && EagleSelfRescue(s.bot, list))
+        {
+            HealFlushPending(ai, m, s, now);
+            HealLogHps(m, s, now);
+            return HealZuljinEagle(ai, m, s, cfg, std::move(list));
+        }
         std::vector<HealTgt> const dispelPatients = list;
         // [2026-12-10 站长口径] 坦克不需要治疗时，专职刷T按团刷口径继续加别人（不挂机）。
         bool const tankDutyIdle = role == 1 && !HealTankNeedsCare(ai, m, s, duty, list);
@@ -25888,6 +25973,9 @@ namespace ai
         {
             std::vector<HealTgt> patients;
             HealCollectTargets(ai, m, support, patients, true);
+            if (auto const* self = EagleSelfRescue(bot, patients);
+                self && PlayerbotAI::IsHeal(bot) && HealInstantMayPreempt(ai, m, bot, *self, patients)
+                && HealEmergencyCooldown(ai, m, support, cfg, *self, true)) return true;
             std::vector<HealTgt> const allPatients = patients;
             HealPrioritizeTanks(ai, m, support, cfg, patients);
             float currentPct;
@@ -28102,7 +28190,7 @@ namespace ai
                 if (encountercombat::CastPenalty(bot) && !ai->SkillIssuedThisTick()
                     && !bot->HasGCD(nullptr) && !m->castThisTick && !healingpause::Active(ai)
                     && (bot->getClass() == CLASS_DRUID || bot->getClass() == CLASS_PRIEST
-                        || bot->getClass() == CLASS_WARLOCK) && !PlayerbotAI::IsTank(bot))
+                        || bot->getClass() == CLASS_WARLOCK || PlayerbotAI::IsHeal(bot)) && !PlayerbotAI::IsTank(bot))
                 {
                     Snapshot moving;
                     BuildSnapshot(ai, m, moving);

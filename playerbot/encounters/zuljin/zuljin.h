@@ -18,6 +18,9 @@
 #include <cmath>
 #include <limits>
 #include <vector>
+#include <list>
+
+namespace ai { struct HazardPosition; }
 
 namespace ai::zuljin {
 
@@ -45,7 +48,8 @@ namespace ai::zuljin {
     struct EaglePoint { float x, y, z; };
     bool KitePoint(Player* bot, Unit* vortex, EaglePoint& out);
     bool WallRole(Player* bot);
-    bool TakeOwnVortex(Player* bot, Unit* source);
+    void VortexHazards(Player* bot, std::list<HazardPosition>& hazards);
+    bool HoldEagleLanding(Player* bot, float x, float y);
     // Both wings and the fire gate. Keep the bridge approach clear.
     struct WallSeat { float x, y; };
     inline constexpr WallSeat EagleEntry{136.0f, 695.0f};

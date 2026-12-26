@@ -1961,6 +1961,12 @@ namespace ai
                 auto const seat = plan.slots.find(bot->GetGUIDLow());
                 if (seat == plan.slots.end()) return false;
                 out = seat->second;
+                // Stand on the safe landing instead of issuing a new path to
+                // the impact point. The survival layer owns an unsafe landing.
+                if (bot->movespline->Finalized() && zuljin::HoldEagleLanding(bot, out.x, out.y)
+                    && partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY()))
+                    return ZulAmanGround(bot, boss, bot->GetPositionX(), bot->GetPositionY(),
+                        bot->GetPositionZ(), out);
                 // A short sidestep can end in a usable firing position. Avoid
                 // crossing back through the vortex just to regain the exact seat.
                 float const range = std::hypot(out.x - boss->GetPositionX(), out.y - boss->GetPositionY());
