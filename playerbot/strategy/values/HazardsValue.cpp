@@ -22,6 +22,7 @@
 //   收集器需要 PartyPositionCoordinator / CastAvoidance / AuraHazardRules 的既有实现，
 //   放在 .cpp 才不会引出"头文件互相包含"的环。
 #include "playerbot/HazardModel.h"
+#include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/CleaveLearning.h"
 #include "playerbot/BotHazardEscape.h"
 #include "playerbot/BotMovement.h"
@@ -904,12 +905,48 @@ namespace ai::botmove
                         if(castavoid::SpellCovered(bot,{source,rule},x,y,z))return false;
         return true;
     }
-    bool OutsideHazards(Player* bot,std::vector<hazard::Hazard> const& hazards,Point const& point)
+    static hazard::Hazard const* BlockingZone(Player* bot,std::vector<hazard::Hazard> const& hazards,Point const& point)
     {
         for(auto const& zone:hazards)
-            if(RouteHazardBlocks(bot,zone,point.x,point.y,point.z))return false;
-        return true;
+            if(RouteHazardBlocks(bot,zone,point.x,point.y,point.z))return &zone;
+        return nullptr;
     }
+    bool OutsideHazards(Player* bot,std::vector<hazard::Hazard> const& hazards,Point const& point)
+    {
+        return !BlockingZone(bot,hazards,point);
+    }
+
+    // Only log a failed request, not every rejected edge of the waypoint
+    // search. Capture the actual blocking sample without replaying LOS tests.
+    struct RouteRefusal
+    {
+        hazard::Hazard const* zone = nullptr;
+        Point probe{0.f,0.f,0.f};
+
+        bool Blocked(hazard::Hazard const& z,Point const& p)
+        {
+            zone=&z;
+            probe=p;
+            return false;
+        }
+
+        bool Report(Player* bot,char const* reason,Point const& from,Point const& goal) const
+        {
+            if (!bot || !sPlayerbotAIConfig.simMode || !PlayerbotAI::PullAdmissionTraceEnabled()) return false;
+            static thread_local std::map<uint32,uint32> last;
+            uint32 const now=WorldTimer::getMSTime();
+            uint32& stamp=last[bot->GetGUIDLow()];
+            if (stamp && WorldTimer::getMSTimeDiff(stamp,now)<1000) return false;
+            stamp=now ? now : 1;
+            sLog.outString("[ROUTE-REFUSED] ms=%u map=%u inst=%u bot=%s guid=%u reason=%s from=%.2f,%.2f,%.2f goal=%.2f,%.2f,%.2f probe=%.2f,%.2f,%.2f kind=%d source=" UI64FMTD " spell=%u obstacle=%.2f,%.2f,%.2f reach=%.2f xy=%.2f",
+                now,bot->GetMapId(),bot->GetInstanceId(),bot->GetName(),bot->GetGUIDLow(),reason,
+                from.x,from.y,from.z,goal.x,goal.y,goal.z,probe.x,probe.y,probe.z,
+                zone ? int(zone->kind) : -1,zone ? zone->source.GetRawValue() : uint64(0),zone ? zone->spell : 0u,
+                zone ? zone->x : 0.f,zone ? zone->y : 0.f,zone ? zone->z : 0.f,
+                zone ? hazard::Reach(*zone) : 0.f,zone ? std::hypot(probe.x-zone->x,probe.y-zone->y) : -1.f);
+            return false;
+        }
+    };
     namespace
     {
         bool NativeHazardLeg(Player* bot,Point const& start,Point const& end,Movement::PointsArray& path,
@@ -1089,10 +1126,10 @@ namespace ai::botmove
         return clear();
     }
 
-    static bool ClearsGroundObstacle(Player* bot, hazard::Hazard const& zone, Movement::PointsArray const& path)
+    static bool ClearsGroundObstacle(Player* bot, hazard::Hazard const& zone, Movement::PointsArray const& path, Point* blocked=nullptr)
     {
         if (zone.kind == hazard::HazardKind::IdleMobCircle)
-            return ClearsIdleObserver(IdleObserver(bot, zone), path);
+            return ClearsIdleObserver(IdleObserver(bot, zone), path, blocked);
         float const radius = hazard::Reach(zone);
         float const squared = radius * radius;
         Point const center(zone.x, zone.y, 0.f);
@@ -1106,15 +1143,22 @@ namespace ai::botmove
             float const heading = from.dot(delta);
             if (from.squaredLength() <= squared)
             {
-                if (heading < 0.f) return false;
+                if (heading < 0.f)
+                {
+                    if (blocked) *blocked=path[i-1];
+                    return false;
+                }
             }
             else if (heading < 0.f && (from + delta * std::min(1.f, -heading / length)).squaredLength() <= squared)
+            {
+                if (blocked) *blocked=path[i-1]+(path[i]-path[i-1])*std::min(1.f,-heading/length);
                 return false;
+            }
         }
         return true;
     }
 
-    bool HazardRouteSafe(Player* bot,std::vector<hazard::Hazard> const& hazards,Movement::PointsArray const& path)
+    static bool CheckRoute(Player* bot,std::vector<hazard::Hazard> const& hazards,Movement::PointsArray const& path,RouteRefusal& refusal)
     {
         IdleSight sight(bot);
         if(path.empty() || !malacrass::HallPathAllowed(bot,path))return false;
@@ -1125,8 +1169,8 @@ namespace ai::botmove
             if (!OutsideHazards(bot, hazards, path.back())) return false;
             // Leaving an existing hazard never licenses crossing another pack.
             for (auto const& zone : hazards)
-                if (zone.kind == hazard::HazardKind::IdleMobCircle && !ClearsGroundObstacle(bot, zone, path))
-                    return false;
+                if (zone.kind == hazard::HazardKind::IdleMobCircle && !ClearsGroundObstacle(bot, zone, path, &refusal.probe))
+                    return refusal.Blocked(zone,refusal.probe);
             return true;
         }
         auto const now = time(nullptr);
@@ -1139,7 +1183,7 @@ namespace ai::botmove
             if (IsGroundObstacle(bot, zone))
             {
                 if (hazard::Dodges(bot, zone) && (!zone.expiresAt || now <= time_t(zone.expiresAt))
-                    && !ClearsGroundObstacle(bot, zone, path)) return false;
+                    && !ClearsGroundObstacle(bot, zone, path, &refusal.probe)) return refusal.Blocked(zone,refusal.probe);
                 continue;
             }
             // Every Nightbane route may cross Charred Earth. The final
@@ -1158,15 +1202,20 @@ namespace ai::botmove
                 {
                     auto const point=a+delta*(float(n)/float(samples));
                     bool const inside=RouteHazardBlocks(bot,zone,point.x,point.y,point.z);
-                    if(inside && outside)return false;
+                    if(inside && outside)return refusal.Blocked(zone,point);
                     // An unsafe origin may leave through the native prefix;
                     // after leaving, the route must never re-enter this hazard.
                     outside=outside || !inside;
                 }
             }
-            if(!outside || RouteHazardBlocks(bot,zone,path.back().x,path.back().y,path.back().z))return false;
+            if(!outside || RouteHazardBlocks(bot,zone,path.back().x,path.back().y,path.back().z))return refusal.Blocked(zone,path.back());
         }
         return true;
+    }
+    bool HazardRouteSafe(Player* bot,std::vector<hazard::Hazard> const& hazards,Movement::PointsArray const& path)
+    {
+        RouteRefusal refusal;
+        return CheckRoute(bot,hazards,path,refusal);
     }
     bool HazardPathSafe(Player* bot,std::vector<hazard::Hazard> const& hazards,Movement::PointsArray const& path,bool allowExit)
     {
@@ -1214,14 +1263,17 @@ namespace ai::botmove
             else
                 obstacles.push_back({Point(zone.x, zone.y, zone.z), hazard::Reach(zone) + 0.05f});
         }
-        if (!OutsideHazards(bot, hazards, end)) return false;
+        RouteRefusal refusal{BlockingZone(bot,hazards,end),end};
+        auto fail=[&](char const* reason) { return refusal.Report(bot,reason,start,end); };
+        if (refusal.zone) return fail("destination");
 
         auto addBlockers = [&](Movement::PointsArray const& route)
         {
             bool blocked = false;
             for (auto const* zone : idle)
             {
-                if (ClearsGroundObstacle(bot, *zone, route)) continue;
+                if (ClearsGroundObstacle(bot, *zone, route, &refusal.probe)) continue;
+                refusal.zone=zone;
                 blocked = true;
                 Point const center(zone->x, zone->y, zone->z);
                 float const radius = hazard::Reach(*zone) + 0.05f;
@@ -1235,29 +1287,34 @@ namespace ai::botmove
         for (unsigned attempt = 0; attempt != 2; ++attempt)
         {
             PathFinder finder(bot, true);
-            if (!finder.CalculateAvoiding(start, end, obstacles) || !finder.IsPathExecutable()
-                || (!complete && !finder.IsPathComplete())) return false;
+            if (!finder.CalculateAvoiding(start, end, obstacles)) return fail("navmesh");
+            if (!finder.IsPathExecutable()) return fail("unexecutable");
+            if (!complete && !finder.IsPathComplete()) return fail("incomplete");
             auto const& route = finder.getPath();
-            if (route.empty() || (!complete && (route.back() - end).length() > 1.f)
-                || !nightbane::RouteAllowed(bot, route) || !OutsideHazards(bot, hazards, route.back())) return false;
+            if (route.empty()) return fail("empty");
+            refusal={nullptr,route.back()};
+            if (!complete && (route.back() - end).length() > 1.f) return fail("endpoint-error");
+            if (!nightbane::RouteAllowed(bot, route)) return fail("nightbane");
+            if ((refusal.zone=BlockingZone(bot,hazards,route.back()))) return fail("projected-destination");
             // A detour can expose a different pack. Recheck its actual points
             // and allow at most one additional bounded native search.
             size_t const previousCount = obstacles.size();
             if (addBlockers(route))
             {
-                if (obstacles.size() == previousCount) return false;
+                if (obstacles.size() == previousCount) return fail("idle-repeat");
                 continue;
             }
-            if (needsOtherChecks && !HazardRouteSafe(bot, hazards, route))
+            if (needsOtherChecks && !CheckRoute(bot, hazards, route, refusal))
             {
-                if (needsWaypointDetour) *needsWaypointDetour = true;
+                if (!needsWaypointDetour) return fail("native-crossing");
+                *needsWaypointDetour = true;
                 return false;
             }
             if (complete) *complete = finder.IsPathComplete();
             path = route;
             return true;
         }
-        return false;
+        return fail("idle-detour");
     }
 
     bool FindGroundRoute(Player* bot, std::vector<hazard::Hazard> const& hazards,
@@ -1270,13 +1327,16 @@ namespace ai::botmove
     {
         IdleSight sight(bot);
         if(path.size()<2)return false;
-        if (malacrass::HallActive(bot) && !malacrass::InHall(path.back().x, path.back().y)) return false;
-        if(!nightbane::RouteAllowed(bot,path) || !OutsideHazards(bot,hazards,path.back()))return false;
+        RouteRefusal refusal{nullptr,path.back()};
+        auto fail=[&](char const* reason) { return refusal.Report(bot,reason,path.front(),path.back()); };
+        if (malacrass::HallActive(bot) && !malacrass::InHall(path.back().x, path.back().y)) return fail("hall");
+        if (!nightbane::RouteAllowed(bot,path)) return fail("nightbane");
+        if ((refusal.zone=BlockingZone(bot,hazards,path.back()))) return fail("destination");
         // Only damaging/aggro hazards constrain intermediate native legs. LOS,
         // heading and coverage apply once, to the final actual destination.
         std::vector<hazard::Hazard> routeHazards;
         for(auto const& zone:hazards)if(HazardChecksRoute(zone))routeHazards.push_back(zone);
-        if(HazardRouteSafe(bot,routeHazards,path))return true;
+        if(CheckRoute(bot,routeHazards,path,refusal))return true;
         bool const nativeObstacles = !query && UsesGroundObstacles(bot, routeHazards);
         if (nativeObstacles)
         {
@@ -1293,7 +1353,8 @@ namespace ai::botmove
             if (!needsWaypointDetour) return false;
         }
         for(hazard::Hazard const& zone:hazards)
-            if(RouteHazardBlocks(bot,zone,path.back().x,path.back().y,path.back().z))return false;
+            if(RouteHazardBlocks(bot,zone,path.back().x,path.back().y,path.back().z))
+                return RouteRefusal{&zone,path.back()}.Report(bot,"waypoint-destination",path.front(),path.back());
         // A visibility graph supplies detour waypoints; every selected edge is
         // then generated by the native navmesh and rechecked as a full polyline.
         Movement::PointsArray nodes{path.front(),path.back()};
@@ -1339,7 +1400,7 @@ namespace ai::botmove
             if(!valid || !HazardPathSafe(bot,hazards,route,escape))continue;
             path=std::move(route);return true;
         }
-        return false;
+        return fail("no-detour");
     }
     static HazardEscape EscapeFromHazardsImpl(Player* bot,std::vector<hazard::Hazard> const& hazards,
         HazardPathAdmission const& admits,HazardEscapeSearch const& search,HazardEscapeBudget* budget)
