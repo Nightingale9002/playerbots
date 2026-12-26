@@ -169,7 +169,7 @@ namespace ai::alar
                 [&](Point a, Point b) { return distance(a) < distance(b); });
         }
 
-        bool Move(Player* bot, Point goal, bool descend, float tolerance = 1.5f)
+        bool Move(Player* bot, Point goal, bool descend, float tolerance = 1.5f, Point const* jumpPost = nullptr)
         {
             if (!partypos::SafeFromHazards(bot, goal.x, goal.y)) return false;
             MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
@@ -184,7 +184,7 @@ namespace ai::alar
             // JumpAction owns collision, trajectory, landing and fall handling.
             if (descend && bot->GetPositionZ() > 3.f)
             {
-                Point const& low = NearestFloor(bot);
+                Point const& low = jumpPost ? *jumpPost : NearestFloor(bot);
                 if (botmove::JumpTo(bot, low.x, low.y, low.z, false,
                     [bot](WorldPosition const& p, std::vector<WorldPosition> const&)
                     {
@@ -249,7 +249,14 @@ namespace ai::alar
             if (bot->GetPositionZ() > 3.f)
             {
                 if (ai->IsJumping() || bot->IsFalling() || bot->hasUnitState(UNIT_STAT_PROPELLED)) return true;
-                return Move(bot, NearestFloor(bot), true);
+                // From the west wall the lower firing posts can be beyond
+                // JumpTowards sight range. The ramp foot is on the same floor.
+                Point const* low = &NearestFloor(bot);
+                for (Point const& foot : Ramp)
+                    if (bot->GetDistance2d(foot.x, foot.y) < bot->GetDistance2d(low->x, low->y)
+                        && partypos::SafeFromHazards(bot, foot.x, foot.y))
+                        low = &foot;
+                return Move(bot, *low, true, 1.5f, low);
             }
             // The off tank must be close enough for a melee taunt when Melt
             // lands. Leave charge recovery and fire avoidance to normal combat.
