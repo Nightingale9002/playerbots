@@ -149,7 +149,7 @@ bool CastFits(float distance, float radius, float speed, uint32 castMs, uint32 m
     }
 
 // Use the active combat role for hybrids. A wall caster holds the wings,
-// melee hold at weapon range, and only the mobile group joins the circuit.
+// melee hold at weapon range. Stacked fixates pull a wall caster onto the lower circuit.
 enum class EagleDuty { Melee, Wall, Mobile };
 
 static EagleDuty Duty(Player* bot) {
@@ -178,11 +178,24 @@ bool EagleSpread(Player* bot) { return Duty(bot) != EagleDuty::Melee; }
 bool WallRole(Player* bot) { return Duty(bot) == EagleDuty::Wall; }
 
 Unit* ChasingVortex(Player* bot) {
-        if (!bot || Duty(bot) != EagleDuty::Mobile) return nullptr;
+        if (!bot) return nullptr;
+        EagleDuty const duty = Duty(bot);
+        if (duty == EagleDuty::Melee) return nullptr;
+        Unit* first = nullptr;
+        unsigned count = 0;
         for (Unit* enemy : bot->getAttackers())
             if (enemy && enemy->GetEntry() == Vortex && enemy->IsAlive() && enemy->GetVictim() == bot
-                && enemy->HasAura(VortexAura)) return enemy;
-        return nullptr;
+                && enemy->HasAura(VortexAura))
+            {
+                if (duty == EagleDuty::Mobile) return enemy;
+                if (!first || enemy->GetObjectGuid() < first->GetObjectGuid()) first = enemy;
+                ++count;
+            }
+        if (count < 2) return nullptr;
+        // The slot can interrupt a cast. Finish a safe large heal already in flight.
+        if (Spell const* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL))
+            if (EagleBigHeal(cast->m_spellInfo) && CastWindow(bot, cast->GetCastedTime())) return nullptr;
+        return first;
     }
 
 // Clockwise from the fire gate. The bridge route leaves room for a second
@@ -203,14 +216,16 @@ bool KitePoint(Player* bot, Unit* vortex, EaglePoint& out) {
         uint32 const now = WorldTimer::tickTime();
         auto state = encounterstate::SharedStore<Leg>().Get(
             {reinterpret_cast<std::uintptr_t>(bot->GetMap()), bot->GetInstanceId(), bot->GetGUIDLow()}, now);
-        bool const newChase = state->chase != vortex->GetObjectGuid() || uint32(now - state->last) > 2000;
+        bool const wall = WallRole(bot);
+        bool const newChase = (wall ? !state->lower : state->chase != vortex->GetObjectGuid())
+            || uint32(now - state->last) > 2000;
         state->last = now;
         if (newChase)
         {
             // Sample the actual wind once, without relying on its previous victim.
             auto const& left = WallSeats[0];
-            state->lower = partypos::ReachedPoint2d(bot, EagleEntry.x, EagleEntry.y, 6.0f)
-                && std::hypot(vortex->GetPositionX() - left.x, vortex->GetPositionY() - left.y) <= 6.0f;
+            state->lower = wall || (partypos::ReachedPoint2d(bot, EagleEntry.x, EagleEntry.y, 6.0f)
+                && std::hypot(vortex->GetPositionX() - left.x, vortex->GetPositionY() - left.y) <= 6.0f);
         }
         auto const& circuit = state->lower ? platform : bridge;
         auto distance = [bot](EaglePoint const& p)
@@ -254,6 +269,10 @@ bool KitePoint(Player* bot, Unit* vortex, EaglePoint& out) {
             size_t const index = (state->next + i) % count;
             auto const& p = circuit[index];
             if (!partypos::SafeFromHazards(bot, p.x, p.y)) continue;
+            // Try the next clockwise point if the approach cuts through a wind.
+            // The movement layer checks the actual navmesh legs again.
+            if (wall && !EagleReturnSafe(bot, {{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()},
+                                              {p.x, p.y, p.z}})) continue;
             if (i >= 2 && (distance(p) > 24.0f || !partypos::SafeFromHazards(bot,
                 (bot->GetPositionX() + p.x) * 0.5f, (bot->GetPositionY() + p.y) * 0.5f))) continue;
             state->next = index;
@@ -410,10 +429,20 @@ bool EagleReturnSafe(Player* bot, Movement::PointsArray const& path) {
     auto const& end = path.back();
     if (HoldEagleLanding(bot, end.x, end.y)) return false;
     bool const kiting = ChasingVortex(bot) != nullptr;
+    bool const wall = WallRole(bot);
+    if (wall && !kiting && !bot->movespline->Finalized())
+    {
+        // Losing one fixate must not reverse a safe escape halfway through the leg.
+        auto const& goal = bot->movespline->FinalDestination();
+        if (partypos::Dist2d(end.x, end.y, goal.x, goal.y) > 1.5f
+            && std::any_of(std::begin(platform), std::end(platform), [&](EaglePoint const& p)
+                { return partypos::Dist2d(goal.x, goal.y, p.x, p.y) <= 1.5f; })
+            && partypos::SafeFromHazards(bot, goal.x, goal.y)) return false;
+    }
     for (Creature* vortex : Vortexes(bot))
     {
         if (VortexPathNear(vortex, end.x, end.y, radius, horizon)) return false;
-        if (kiting) continue;
+        if (kiting && !wall) continue;
         // Never take the single-hit exemption while returning. Check the
         // actual navmesh legs and the already visible moving hazard.
         for (size_t i = 1; i < path.size(); ++i)

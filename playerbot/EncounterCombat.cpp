@@ -309,7 +309,7 @@ namespace ai::encountercombat
 
     bool UsesPeriodicTriage(Player* bot)
     {
-        return bot->GetMapId() == 548 || bot->GetMapId() == 550;
+        return bot->GetMapId() == 548 || bot->GetMapId() == 550 || bot->GetMapId() == 568;
     }
 
     bool FireResistanceTankTarget(Unit const* target)
@@ -431,14 +431,28 @@ namespace ai::encountercombat
         return leotheras::InEncounterArea(bot);
     }
 
+    bool NeedsDirectPrecast(Unit* patient)
+    {
+        return zuljin::ClawPulse(patient) != nullptr;
+    }
+
     bool NeedsPeriodicHealing(Unit* patient)
     {
+        if (patient && patient->GetMapId() == 568)
+            return NeedsDirectPrecast(patient) || zuljin::RushBleed(patient);
         return leotheras::BleedingPlayer(patient)
             || (patient && patient->GetMapId() == 550 && void_reaver::Pounding(patient, 1000));
     }
 
     bool PeriodicDamageDue(Unit* patient, unsigned withinMs)
     {
+        if (patient && patient->GetMapId() == 568)
+        {
+            for (auto* aura : {zuljin::ClawPulse(patient), zuljin::RushBleed(patient)})
+                if (aura && PeriodicTickDue(aura->GetPeriodicTimer(), aura->GetAuraDuration(), withinMs))
+                    return true;
+            return false;
+        }
         return leotheras::BleedDue(patient, withinMs)
             || (patient && patient->GetMapId() == 550 && void_reaver::Pounding(patient, withinMs));
     }

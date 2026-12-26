@@ -99,6 +99,7 @@ namespace ai::encountercombat
     Player* SpecialHealingAnchor(Player* bot);
     bool MaintainHealerSalvation(Player* bot);
     bool NeedsPeriodicHealing(Unit* patient);
+    bool NeedsDirectPrecast(Unit* patient);
     bool PeriodicDamageDue(Unit* patient, unsigned withinMs);
 
     bool Isolated(Player* bot);

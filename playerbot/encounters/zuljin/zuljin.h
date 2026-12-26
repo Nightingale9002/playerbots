@@ -36,6 +36,24 @@ namespace ai::zuljin {
     constexpr uint32 Vortex = 24136, VortexAura = 43120, VortexDamage = 43121, MassDispel = 32375;
 
     Creature* ActiveBoss(Player* bot);
+    // The player keeps the mark longer than the boss keeps striking.
+    // Only the active strike train can justify a full-health pre-cast.
+    inline Aura* ClawPulse(Unit* patient)
+    {
+        if (!patient || !patient->IsPlayer() || patient->GetMapId() != 568
+            || !patient->HasAura(ClawRage, EFFECT_INDEX_1)
+            || patient->IsImmuneToDamage(SPELL_SCHOOL_MASK_NORMAL)) return nullptr;
+        Creature* boss = ActiveBoss(static_cast<Player*>(patient));
+        return boss && boss->GetVictim() == patient ? boss->GetAura(43149, EFFECT_INDEX_0) : nullptr;
+    }
+
+    inline Aura* RushBleed(Unit* patient)
+    {
+        auto* bleed = patient && patient->IsPlayer() && patient->GetMapId() == 568
+            ? patient->GetAura(LynxRush, EFFECT_INDEX_2) : nullptr;
+        return bleed && !patient->IsImmuneToDamage(SPELL_SCHOOL_MASK_NORMAL) ? bleed : nullptr;
+    }
+
     bool Eagle(Player* bot);
     bool HoldForThreatReset(Player* bot, Unit* target);
     bool ReserveDirectDamage(Unit* target, unsigned lifetimeMs);

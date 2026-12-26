@@ -17770,10 +17770,6 @@ namespace ai
             { return encountercombat::NeedsPeriodicHealing(h.u); })) return false;
         char const* direct=cfg->hotModel ? cfg->hotFill : cfg==&kHealPaladinHoly ? cfg->filler : cfg->flashHeal;
         int const castMs=direct ? CastMsWithMod(ai,m,s,direct,0) : 0;
-        // Preserve non-bleeding emergencies and prevent repeated HoTs from
-        // displacing a rescue when multiple patients share the same tier.
-        for (HealTgt const& h : list)
-            if (h.rescuePriority && !encountercombat::NeedsPeriodicHealing(h.u)) return false;
         Unit const* incoming[MAX_RAID_SIZE];
         size_t count=0;
         for (GroupReference* it=s.bot->GetGroup()->GetFirstMember(); it && count<MAX_RAID_SIZE; it=it->next())
@@ -17784,6 +17780,17 @@ namespace ai
             if (cast && cast->m_spellInfo && PlayerbotAI::IsHealSpell(cast->m_spellInfo))
                 incoming[count++]=cast->m_targets.getUnitTarget();
         }
+        // Start one direct heal on a fixated player before the first hit,
+        // even at full health. The other healers can still rescue teammates.
+        if (castMs > 100)
+            for (HealTgt const& h : list)
+                if (encountercombat::NeedsDirectPrecast(h.u)
+                    && std::find(incoming, incoming + count, h.u) == incoming + count
+                    && encountercombat::PeriodicDamageDue(h.u, castMs - 100))
+                    return HealCastNamed(ai, m, s, direct, h, State::Emergency);
+        // Other periodic effects must not displace unrelated emergencies.
+        for (HealTgt const& h : list)
+            if (h.rescuePriority && !encountercombat::NeedsPeriodicHealing(h.u)) return false;
         HealTgt const* selected=nullptr;
         float lowest=0.f;
         for (HealTgt const& h : list)
