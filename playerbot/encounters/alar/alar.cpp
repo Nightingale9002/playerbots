@@ -59,6 +59,7 @@ namespace ai::alar
         constexpr Point Floor[] = {{334,48,-2.63f}, {376,24,-2.63f}, {376,-24,-2.63f}, {334,-48,-2.63f}};
         // Keep healers back from the wall so the lip does not occlude the tank.
         constexpr Point Support[] = {{335,32,-2.38f}, {365,20,-2.38f}, {365,-20,-2.38f}, {334,-32,-2.38f}};
+        constexpr Point EmberPost{338,0,-2.63f};
         constexpr Point Pickup{329,3,-2.63f}, Outside{313,-1,-2.63f};
 
         Creature* Active(Player* bot)
@@ -147,6 +148,13 @@ namespace ai::alar
             return scene.stage == Stage::Ground || (scene.stage == Stage::Platform && scene.landed);
         }
 
+        // A rescue chase from below the gallery cuts through the lower hall.
+        // Let the platform route own the approach until melee can connect.
+        bool CanEngage(Player* bot, Creature* boss, Scene scene)
+        {
+            return Ready(scene) && (scene.stage != Stage::Platform || bot->CanReachWithMeleeAttack(boss));
+        }
+
         bool Move(Player* bot, Point goal, bool descend, float tolerance = 1.5f)
         {
             if (!partypos::SafeFromHazards(bot, goal.x, goal.y)) return false;
@@ -215,7 +223,7 @@ namespace ai::alar
         Scene const scene = Observe(boss);
         bool const tank = PlayerbotAI::IsTank(bot);
         Duty const d = tank ? Assign(bot, boss, scene) : Duty{};
-        if (bot->GetVictim() == boss && (!Ready(scene) || (tank && d.lead != bot)))
+        if (bot->GetVictim() == boss && (!Ready(scene) || (tank && (d.lead != bot || !CanEngage(bot, boss, scene)))))
             bot->AttackStop();
         if (tank && bot->GetVictim() && bot->GetVictim()->GetEntry() == Ember
             && (d.collector != bot || scene.stage == Stage::Retreat))
@@ -258,7 +266,15 @@ namespace ai::alar
         // Stay below the upper ring. Give the collector the normal pickup
         // movement even before it has a victim; never reserve its floor post.
         if (bot->GetPositionZ() > 3.f) return Move(bot, Floor[scene.platform], true);
-        if (bot == d.collector) return false;
+        if (bot == d.collector)
+        {
+            // Once an Ember is secured, bring it away from the fire team.
+            // An unclaimed add still gets normal tank pickup and movement.
+            Unit* add = bot->GetVictim();
+            if (add && add->GetEntry() == Ember && add->GetVictim() == bot)
+                Move(bot, EmberPost, false);
+            return false;
+        }
         if (bot->GetVictim() && bot->GetVictim()->GetEntry() == Ember) return false;
         Move(bot, PlayerbotAI::IsHeal(bot) ? Support[scene.platform] : Floor[scene.platform], false);
         return false;
@@ -279,6 +295,9 @@ namespace ai::alar
             // from outside the blast; never chase an unclaimed Ember.
             if (target->GetEntry() == Ember)
             {
+                // During flight the collector holds the pack. A detonation
+                // here can launch it onto the outer wall before Quills.
+                if (scene.stage == Stage::Platform) return false;
                 Unit* holder = target->GetVictim();
                 if (!holder || !holder->IsPlayer() || !PlayerbotAI::IsTank(static_cast<Player*>(holder)))
                     return false;
@@ -290,7 +309,7 @@ namespace ai::alar
                 || !bot->GetPlayerbotAI()->IsMelee(bot) || PlayerbotAI::IsHeal(bot);
         }
         Duty const d = Assign(bot, boss, scene);
-        return bot == (target == boss ? d.lead : d.collector);
+        return target == boss ? bot == d.lead && CanEngage(bot, boss, scene) : bot == d.collector;
     }
 
     bool Priority(Player* bot, Unit* target)
@@ -306,7 +325,7 @@ namespace ai::alar
         Scene const scene = Observe(boss);
         Duty const d = Assign(bot, boss, scene);
         handoff = nullptr;
-        if (d.lead == bot && Ready(scene) && bot->CanAttack(boss)
+        if (d.lead == bot && CanEngage(bot, boss, scene) && bot->CanAttack(boss)
             && PossibleAttackTargetsValue::AllowsDamageTarget(boss, bot))
         {
             targets.push_back(boss);
