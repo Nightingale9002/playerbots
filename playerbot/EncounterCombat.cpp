@@ -325,7 +325,7 @@ namespace ai::encountercombat
 
     bool RecallPet(Player* bot, Unit* target)
     {
-        return leotheras::RecallPet(bot,target);
+        return leotheras::RecallPet(bot,target) || zuljin::RecallPet(bot,target);
     }
 
     bool HoldThreatRelief(Player* bot)

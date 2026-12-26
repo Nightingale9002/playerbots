@@ -16,6 +16,7 @@
 #include "playerbot/encounters/gruul/gruul.h"
 #include "playerbot/EncounterCombat.h"
 #include "playerbot/encounters/janalai/janalai.h"
+#include "playerbot/encounters/zuljin/zuljin.h"
 #include "playerbot/EncounterSpreadRules.h"
 #include "playerbot/EncounterSpread.h"
 #include "playerbot/PlayerbotAI.h"
@@ -1240,6 +1241,8 @@ namespace ai::encountergroup
     }
     bool ReleasedTank(Player* bot,Unit* assistTarget)
     {
+        if (assistTarget && assistTarget->GetEntry() == zuljin::Boss)
+            return zuljin::RecoveryBoss(bot) == assistTarget;
         return karathress::CanAssist(bot,assistTarget) || leotheras::AssistBoss(bot,assistTarget);
     }
 

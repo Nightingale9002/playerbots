@@ -1,5 +1,7 @@
 #include "playerbot/EncounterPositioning.h"
+#include "Entities/Pet.h"
 #include "Movement/MoveSpline.h"
+#include "MotionGenerators/MovementGenerator.h"
 #include "playerbot/EncounterCombat.h"
 #include "playerbot/playerbot.h"
 #include "playerbot/PlayerbotAI.h"
@@ -32,13 +34,38 @@ bool AllowsPetSpell(Player* owner, uint32 spellId) {
         return (spellId != 24844 && (spellId < 25008 || spellId > 25012)) || !Eagle(owner);
     }
 
+bool RecallPet(Player* bot, Unit* target) {
+        if (!bot || !bot->GetPlayerbotAI() || bot->getClass() != CLASS_HUNTER || !bot->IsInWorld() || bot->GetMapId() != 568)
+            return false;
+        Pet* pet = bot->GetPet();
+        if (!pet || !pet->IsAlive() || !pet->IsInMap(bot) || !Eagle(bot)) return false;
+
+        // PetAI may assist again in the same update that launched MoveFollow.
+        // Let that trip finish, even if the pet has just crossed out of the wind.
+        MotionMaster* motion = pet->GetMotionMaster();
+        if (!pet->GetVictim() && !pet->movespline->Finalized() && motion
+            && motion->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE
+            && motion->GetCurrent()->GetCurrentTarget() == bot) return true;
+
+        // The hunter FSM already checks both positions on its untargeted call.
+        // Apply the same snapshot to autonomous assists and direct attack orders.
+        return target && (!partypos::SafeFromHazards(bot, pet->GetPositionX(), pet->GetPositionY())
+            || !partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY()));
+    }
+
 Creature* RecoveryBoss(Player* bot) {
         if (!bot || bot->getClass() != CLASS_PALADIN || !bot->IsInWorld() || bot->GetMapId() != 568
             || !PlayerbotAI::IsTank(bot)) return nullptr;
         Creature* boss = ActiveBoss(bot);
         if (!boss) return nullptr;
-        if (boss->HasAura(EagleForm)) return boss;
-        if (!tanksplit::HeldByPeer(bot, boss)) return nullptr;
+        bool const eagle = boss->HasAura(EagleForm);
+        if (!eagle && !tanksplit::HeldByPeer(bot, boss)) return nullptr;
+        // A stunned savage may have no current victim. Only the eight linked
+        // spawns count here, not the approach mobs with the same entry.
+        for (uint32 dbGuid = 5680479; dbGuid <= 5680486; ++dbGuid)
+            if (Creature* add = boss->GetMap()->GetCreature(dbGuid))
+                if (add->GetEntry() == 23889 && add->IsAlive() && add->IsInMap(boss)) return nullptr;
+        if (eagle) return boss;
         // Before the opening pack is dead, keep normal rescue and pickup decisions.
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             if (Player* member = ref->getSource(); member && !member->IsGameMaster() && member->IsInWorld() && member->IsInMap(bot))
