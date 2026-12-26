@@ -25,10 +25,28 @@ namespace ai::alar
         constexpr Point Gallery[] = {Lip[0], {364,78,19}, {389,66,20},
             Lip[1], {420,16,20}, {420,-16,20}, Lip[2], {389,-67,20}, {364,-79,19}, Lip[3]};
 
+        constexpr Point Ramp[] = {{299,38,-2.63f}, {299,-38,-2.63f}};
+        constexpr Point Ascent[][3] = {
+            {Ramp[0], {289,53,4.35f}, {307,65,12.11f}},
+            {Ramp[1], {289,-53,4.01f}, {307,-65,11.91f}}
+        };
+
         Point const& PlatformPost(Player* bot, unsigned platform)
         {
-            if (bot->GetPositionZ() < 14.f) return Gallery[3 * platform]; // climbing after quills
             auto dist = [bot](Point p) { return bot->GetDistance2d(p.x, p.y); };
+            // The floor also has walkable mesh directly beneath each lip.
+            // Enter by the nearer end of the requested gallery section and
+            // finish an ascent already in progress even if the boss moves.
+            if (bot->GetPositionZ() < 14.f)
+            {
+                unsigned const side = bot->GetPositionZ() > 0.f ? (bot->GetPositionY() < 0.f) : (platform >= 2);
+                auto const* ramp = Ascent[side];
+                if (dist(ramp[0]) > 18.f && dist(ramp[1]) > 18.f && dist(ramp[2]) > 18.f)
+                    return ramp[0];
+                auto const* nearPost = std::min_element(ramp, ramp + 3,
+                    [&](Point a, Point b) { return dist(a) < dist(b); });
+                return nearPost == ramp + 2 ? Gallery[side ? 9 : 0] : nearPost[1];
+            }
             auto const* nearest = std::min_element(Gallery, Gallery + 10,
                 [&](Point a, Point b) { return dist(a) < dist(b); });
             auto const* goal = Gallery + 3 * platform;
@@ -38,7 +56,6 @@ namespace ai::alar
         constexpr Point Floor[] = {{334,48,-2.63f}, {376,24,-2.63f}, {376,-24,-2.63f}, {334,-48,-2.63f}};
         // Keep healers back from the wall so the lip does not occlude the tank.
         constexpr Point Support[] = {{335,32,-2.38f}, {365,20,-2.38f}, {365,-20,-2.38f}, {334,-32,-2.38f}};
-        constexpr Point Ramp[] = {{299,38,-2.63f}, {299,-38,-2.63f}};
         constexpr Point Pickup{329,3,-2.63f}, Outside{313,-1,-2.63f};
 
         Creature* Active(Player* bot)
@@ -188,7 +205,8 @@ namespace ai::alar
         Duty const d = tank ? Assign(bot, boss, scene) : Duty{};
         if (bot->GetVictim() == boss && (!Ready(scene) || (tank && d.lead != bot)))
             bot->AttackStop();
-        if (tank && bot->GetVictim() && bot->GetVictim()->GetEntry() == Ember && d.collector != bot)
+        if (tank && bot->GetVictim() && bot->GetVictim()->GetEntry() == Ember
+            && (d.collector != bot || scene.stage == Stage::Retreat))
             bot->AttackStop();
         if (scene.stage == Stage::Diving || !partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY()))
             return false;
@@ -241,6 +259,8 @@ namespace ai::alar
         if (!boss) return true;
         Scene const scene = Observe(boss);
         if (target == boss && !Ready(scene)) return false;
+        // A dying Ember can knock its tank across the room into the quill ring.
+        if (target->GetEntry() == Ember && scene.stage == Stage::Retreat) return false;
         if (!PlayerbotAI::IsTank(bot))
         {
             // 34133 detonates on death. Only ranged attacks after pickup,
@@ -280,7 +300,7 @@ namespace ai::alar
             targets.push_back(boss);
             if (boss->GetVictim() && boss->GetVictim() != bot) handoff = boss;
         }
-        if (d.collector == bot)
+        if (d.collector == bot && scene.stage != Stage::Retreat)
         {
             CreatureList embers;
             GetCreatureListWithEntryInGrid(embers, bot, Ember, 90.f);
