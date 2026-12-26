@@ -3238,8 +3238,8 @@ namespace
         if (knownSpell && !s.bot->HasSpell(knownSpell)) return rejected("unknown");
         if (dpsfsm::IsForbiddenRankOneHeal(id)) return false;
         Unit* tgt = selfTarget ? selfTarget : (target ? target : s.target);
-        // A hostile totem rejects negative auras. Never spend a GCD retrying
-        // an immune DoT, but retain spells with an immediate damage component.
+        // Tanks retain their own rotations. A hostile totem still rejects
+        // pure negative auras even for a tank.
         if (tgt && tgt->GetTypeId() == TYPEID_UNIT && static_cast<Creature*>(tgt)->IsTotem())
         {
             SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
@@ -9935,7 +9935,8 @@ namespace ai
         if (!prof || prof->count <= 0 || !prof->dots[0]) return false;
         int const cap = prof->maxTargets > 0 ? prof->maxTargets : int(TP(m, "multidot_max", 5.0));
         int const minTargets = prof->minEngaged > 0 ? prof->minEngaged : int(TP(m, "multidot_min_targets", 2.0));
-        if (cap <= 1 || minTargets <= 1 || s.engaged30 < minTargets || encountercombat::arena::SingleTarget(s.bot))
+        if (cap <= 1 || minTargets <= 1 || s.engaged30 < minTargets || encountercombat::arena::SingleTarget(s.bot)
+            || encountercombat::QuickKillAdd(s.target))
             return false;
         char const* const name = prof->dots[0];
         uint32 const id = SpellId(ai, s.bot, m, name, false);
@@ -27692,17 +27693,35 @@ namespace ai
             ? DamageLayerResult::Single : DamageLayerResult::NoTarget;
     }
 
-    static bool TryTotemDamage(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    static bool TryQuickKillDamage(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
-        if (!s.target || s.target->GetTypeId() != TYPEID_UNIT || !static_cast<Creature*>(s.target)->IsTotem()
-            || s.casting || s.bot->HasGCD(nullptr) || !s.bot->CanAttack(s.target)) return false;
+        if (GcdLocked(s) || ai->SkillIssuedThisTick() || !encountercombat::QuickKillAdd(s.target)
+            || !s.bot->CanAttack(s.target)) return false;
+        // Keep the regular admission path for every attempt. Never stop a
+        // runner for a hard cast or claim the tick when all choices fail.
         switch (s.bot->getClass())
         {
-            case CLASS_HUNTER: return CastFirst(ai,m,s,{"arcane shot","steady shot"});
-            case CLASS_MAGE: return CastFirst(ai,m,s,{"fire blast","arcane blast","frostbolt"});
-            case CLASS_WARLOCK: return CastFirst(ai,m,s,{"shadowburn","incinerate","shadow bolt"});
-            case CLASS_PRIEST: return CastFirst(ai,m,s,{"mind blast","shadow word: death"});
-            case CLASS_SHAMAN: return CastFirst(ai,m,s,{"lightning bolt","earth shock"});
+            case CLASS_HUNTER:
+                return TryCast(ai,m,s,"arcane shot",nullptr)
+                    || (!s.moving && TryCast(ai,m,s,"steady shot",nullptr));
+            case CLASS_MAGE:
+                return CastFirst(ai,m,s,{"fire blast","ice lance"})
+                    || (!s.moving && CastFirst(ai,m,s,{"scorch","arcane blast","frostbolt"}));
+            case CLASS_WARLOCK:
+                return TryCast(ai,m,s,"shadowburn",nullptr)
+                    || (!s.moving && CastFirst(ai,m,s,{"incinerate","shadow bolt"}));
+            case CLASS_PRIEST:
+                if (ShadowDeathOk(ai,m,s) && TryCast(ai,m,s,"shadow word: death",nullptr)) return true;
+                if (s.moving) return false;
+                if (TryCast(ai,m,s,"mind blast",nullptr)) return true;
+                if (!AuraStacks(ai,s.bot,m,"shadowform",s.bot) && TryCast(ai,m,s,"smite",nullptr)) return true;
+                return s.bot->GetVictim() == s.target && !encountercombat::HoldWand(s.bot)
+                    && TryWandAttack(ai,m,s);
+            case CLASS_SHAMAN:
+                return CastFirst(ai,m,s,{"earth shock","frost shock"})
+                    || (m->spec == Spec::Elemental && !s.moving && TryCast(ai,m,s,"lightning bolt",nullptr));
+            case CLASS_DRUID:
+                return m->spec == Spec::Balance && !s.moving && CastFirst(ai,m,s,{"wrath","starfire"});
             default: return false;
         }
     }
@@ -28767,7 +28786,7 @@ namespace ai
                 DamageSpellFailures damageSpellFailures{s.target};
                 s.damageSpellFailures = &damageSpellFailures;
                 ai::dpsfsm::TickResult fsmResult = ai::dpsfsm::TickResult::Decline;
-                if (TryTotemDamage(ai, m, s))
+                if (TryQuickKillDamage(ai, m, s))
                     fsmResult = ai::dpsfsm::TickResult::Acted;
                 else if (m->spec == Spec::Frost)
                     fsmResult = TickFrostFsm(ai, m, s);

@@ -6,6 +6,7 @@
 #include "playerbot/encounters/the_eye_kaelthas/the_eye_kaelthas.h"
 #include "Movement/MoveSpline.h"
 #include "playerbot/EncounterCombat.h"
+#include "playerbot/BossHealingThreat.h"
 #include "playerbot/CombatControl.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "Combat/ThreatManager.h"
@@ -351,6 +352,20 @@ namespace ai::encountercombat
     bool PreferDirectDamage(Unit* target, unsigned lifetimeMs)
     {
         return leotheras::ReserveDirectDamage(target, lifetimeMs);
+    }
+
+    bool QuickKillAdd(Unit* target)
+    {
+        if (!target || target->GetTypeId() != TYPEID_UNIT || !target->IsAlive()) return false;
+        Creature* add = static_cast<Creature*>(target);
+        if (add->IsTotem()) return true;
+        // Vashj elementals have 6,986 HP. Curator flares were observed at 13,273.
+        // Use maximum health so a wounded elite never changes its rotation.
+        if (add->GetMaxHealth() > 14000 || add->GetEntry() == morogrim::Lurker
+            || waves::IsHatchling(add)) return false;
+        if (vashj::IsElemental(add) || curator::IsFlare(add)) return true;
+        return add->IsTemporarySummon() && !bosshealing::IsBoss(add)
+            && PossibleAttackTargetsValue::PriorityRankOf(add) == 5;
     }
 
     bool UsesTimedDoom(Unit const* target)
@@ -971,6 +986,11 @@ namespace ai::targetadmission
 
     bool EncounterSpell::AllowsStart() const
     {
+        // Apply to the chosen target only. A mixed direct + periodic spell
+        // still spends a cast on a DoT. Leave unrelated area hits alone.
+        if (direct && caster == bot && target->GetTypeId() == TYPEID_UNIT
+            && SpellHasPeriodicDamage(spell) && encountercombat::QuickKillAdd(target)
+            && !PlayerbotAI::IsTank(bot)) return false;
         if (caster==bot && target->IsPlayer() && (spell->Id==1022 || spell->Id==5599 || spell->Id==10278)
             && !paladinaura::AllowsProtection(static_cast<Player*>(target))) return false;
         bool const preload=caster==bot && bot->getClass()==CLASS_WARLOCK && leotheras::IsBoss(target)
