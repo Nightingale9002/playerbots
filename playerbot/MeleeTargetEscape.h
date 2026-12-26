@@ -2,10 +2,12 @@
 
 #include "playerbot/playerbot.h"
 #include "playerbot/BotMovementState.h"
+#include "playerbot/EncounterPositioning.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/PullbackSafety.h"
 #include "playerbot/FleeTargetPolicy.h"
 #include "playerbot/FleeManager.h"
+#include "playerbot/TargetCastAdmission.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "MotionGenerators/MotionMaster.h"
 #include "Movement/MoveSpline.h"
@@ -131,6 +133,14 @@ namespace ai::meleeescape
                 }
         if (!closest) { Release(bot, state); return false; }
         if (!ai->CanMove()) { Release(bot, state); return false; }
+
+        // Let an assigned Malacrass control land before ordinary melee clearance.
+        // Survival and encounter movement keep their own earlier checks.
+        if (Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            bot->GetMapId() == encounterposition::mechanics::ZulAmanMapId
+            && cast && cast->getState() == SPELL_STATE_CASTING && targetadmission::MaintainingControlCast(bot)
+            && targetadmission::AssignedControl(bot, bot, cast->m_spellInfo, cast->m_targets.getUnitTarget()))
+        { Release(bot, state); return false; }
 
         auto& motion = *bot->GetMotionMaster();
         MotionMaster::MovementScope owner(motion, MovementOwner::MeleeEscape);
