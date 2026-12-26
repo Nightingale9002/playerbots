@@ -1,4 +1,5 @@
 #include "playerbot/encounters/vashj/vashj.h"
+#include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/EncounterSpread.h"
 #include "playerbot/BotMovement.h"
@@ -16,6 +17,7 @@
 #include "playerbot/HunterMisdirection.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <map>
 
 namespace ai::vashj
@@ -65,6 +67,7 @@ namespace ai::vashj
         ObjectGuid corpse, tainted, strider;
         unsigned collector=0, kiter=0, redirect=0;
         std::map<ObjectGuid,unsigned> pickups;
+        std::map<ObjectGuid,uint32> handoffLogAt;
         uint32 scan=0, itemAt=0;
         unsigned looter=0, relay=0, carrier=0;
         Point relayPost{};
@@ -612,18 +615,17 @@ namespace ai::vashj
         if (tank)
         {
             Player* pal=Member(bot,s->collector);
+            bool returnToCenter=false;
             for (auto guid:s->nearby)
             {
                 auto* c=s->Get(bot,guid);
                 if (!c || c->GetEntry()!=Elite || !c->IsAlive()) continue;
                 Player* assigned=Member(bot,s->pickups[guid]);
                 if (!assigned || assigned==pal) continue;
-                if (bot==pal && c->GetVictim()!=bot && c->GetDistance2d(X,Y)>24.f && !bot->CanReachWithMeleeAttack(c))
-                {
-                    if (bot->GetVictim() && bot->CanReachWithMeleeAttack(bot->GetVictim())) continue;
-                    Move(bot,Ring(0.f,5.f),3.f);
-                    return true;
-                }
+                // A distant pickup must not preempt another bear's handoff.
+                if (bot==pal && c->GetVictim()!=bot && c->GetDistance2d(X,Y)>24.f && !bot->CanReachWithMeleeAttack(c)
+                    && (!bot->GetVictim() || !bot->CanReachWithMeleeAttack(bot->GetVictim())))
+                    returnToCenter=true;
                 if (assigned==bot)
                 {
                     if (c->GetVictim()!=bot && c->GetVictim()!=pal)
@@ -636,33 +638,40 @@ namespace ai::vashj
                     }
                     else if (pal && bot->GetDistance(pal)>4.f) return Approach(bot,pal,2.f);
                 }
-                if (bot==pal && c->GetVictim()==assigned && bot->IsWithinDistInMap(c,18.f)
-                    && bot->IsSpellReady(31789) && ai->CanCastSpell(31789,assigned,EFFECT_MASK_ALL)
-                    && ai->CastSpell(31789,assigned))
+                if (bot==pal && c->GetVictim()==assigned && bot->IsWithinDistInMap(c,18.f))
                 {
-                    sLog.outString("[VASHJ] handoff=%u from=%s to=%s",c->GetGUIDLow(),assigned->GetName(),bot->GetName());
-                    return true;
+                    static char const* const trace=std::getenv("PB_TACTIC_TRACE");
+                    bool const audit=sPlayerbotAIConfig.simMode && trace && *trace=='1';
+                    bool const front=audit && bot->HasInArc(assigned);
+                    bool const ready=bot->IsSpellReady(31789);
+                    SpellCastResult check=SPELL_FAILED_DONT_REPORT;
+                    bool const allowed=ready && ai->CanCastSpell(31789,assigned,EFFECT_MASK_ALL,true,nullptr,false,false,false,&check);
+                    if (allowed && ai->CastSpell(31789,assigned))
+                    {
+                        sLog.outString("[VASHJ] handoff=%u from=%s to=%s",c->GetGUIDLow(),assigned->GetName(),bot->GetName());
+                        return true;
+                    }
+                    if (audit)
+                    {
+                        uint32 const stamp=WorldTimer::getMSTime();
+                        uint32& last=s->handoffLogAt[guid];
+                        if (!last || WorldTimer::getMSTimeDiff(last,stamp)>=3000)
+                        {
+                            last=stamp;
+                            sLog.outString("[VASHJ] inst=%u elite=%u from=%s to=%s 31789 blocked=%s check=%d known=%d gcd=%d issued=%d frontBefore=%d dist=%.2f",
+                                bot->GetInstanceId(),c->GetGUIDLow(),assigned->GetName(),bot->GetName(),
+                                !ready?"not-ready":!allowed?"precheck":"cast",ready?int(check):-1,
+                                ai->HasSpell(31789),bot->HasGCD(nullptr),ai->SkillIssuedThisTick(),front,bot->GetDistance(assigned));
+                        }
+                    }
                 }
+            }
+            if (returnToCenter)
+            {
+                Move(bot,Ring(0.f,5.f),3.f);
+                return true;
             }
         }
-        if (Chosen(*s,id))
-            if (auto* mob=s->Get(bot,s->tainted);mob && mob->IsAlive())
-            {
-                if (bot->IsWithinDistInMap(mob,28.f) && bot->IsWithinLOSInMap(mob))
-                {
-                    if (!bot->IsNonMeleeSpellCasted(false) && !bot->HasGCD(nullptr))
-                    {
-                        botmove::Face(bot,mob);
-                        if (bot->getClass()==CLASS_WARLOCK && ai->CastSpell("searing pain",mob)) return true;
-                        if (bot->getClass()==CLASS_MAGE && ai->CastSpell("fire blast",mob)) return true;
-                        if (bot->getClass()==CLASS_SHAMAN && ai->CastSpell("lightning bolt",mob)) return true;
-                        if (bot->getClass()==CLASS_HUNTER && ai->CastSpell("arcane shot",mob)) return true;
-                    }
-                    return false;
-                }
-                Point p=Ring(std::atan2(mob->GetPositionY()-Y,mob->GetPositionX()-X),73.f);
-                return partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z) && Move(bot,p);
-            }
         auto guard=std::find(s->guards.begin(),s->guards.end(),id);
         if (guard!=s->guards.end())
         {
@@ -679,21 +688,67 @@ namespace ai::vashj
                 return false;
             }
         }
-        if (Creature* walker=s->Get(bot,s->strider);walker && walker->IsAlive())
+        Creature* walker=s->Get(bot,s->strider);
+        Player* kite=walker && walker->IsAlive() ? Member(bot,s->kiter) : nullptr;
+        Creature* tainted=Chosen(*s,id) ? s->Get(bot,s->tainted) : nullptr;
+        // Keep guard and core duties above this. A runner only helps if it
+        // can shoot from here; never divert it to chase the strider.
+        if (kite && kite!=bot && kite->getClass()==CLASS_WARLOCK && bot->getClass()==CLASS_HUNTER
+            && walker->IsInCombat() && !walker->IsIgnoringMisdirection() && bot->CanAttack(walker)
+            && walker->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)
+            && !bot->IsNonMeleeSpellCasted(false,false,true))
         {
-            Player* kite=Member(bot,s->kiter);
+            bool const shot=bot->IsWithinDistInMap(walker,35.f) && bot->IsWithinLOSInMap(walker,true);
+            bool const armed=bot->HasAura(34477);
+            if (armed && shot && bot->getHostileRefManager().GetThreatRedirectionTarget()==kite)
+            {
+                // Auto Shot on the previous add must not consume the redirect.
+                bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+                if (bot->HasGCD(nullptr) || misdirection::Shoot(ai,kite,walker)) return true;
+            }
+            else if (!armed && !s->redirect && walker->GetVictim()!=kite
+                && (shot || ((!tainted || !tainted->IsAlive()) && bot->GetDistance(walker)<70.f))
+                && !bot->HasGCD(nullptr) && bot->IsSpellReady(34477)
+                && ai->CanCastSpell(34477,kite,EFFECT_MASK_ALL) && ai->CastSpell(34477,kite))
+            {
+                bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+                s->redirect=id;
+                sLog.outString("[VASHJ] misdirect=%s to=%s strider=%u",bot->GetName(),kite->GetName(),walker->GetGUIDLow());
+                return true;
+            }
+        }
+        if (auto* mob=tainted;mob && mob->IsAlive())
+        {
+            if (bot->IsWithinDistInMap(mob,28.f) && bot->IsWithinLOSInMap(mob))
+            {
+                if (!bot->IsNonMeleeSpellCasted(false) && !bot->HasGCD(nullptr))
+                {
+                    botmove::Face(bot,mob);
+                    if (bot->getClass()==CLASS_WARLOCK && ai->CastSpell("searing pain",mob)) return true;
+                    if (bot->getClass()==CLASS_MAGE && ai->CastSpell("fire blast",mob)) return true;
+                    if (bot->getClass()==CLASS_SHAMAN && ai->CastSpell("lightning bolt",mob)) return true;
+                    if (bot->getClass()==CLASS_HUNTER && ai->CastSpell("arcane shot",mob)) return true;
+                }
+                return false;
+            }
+            Point p=Ring(std::atan2(mob->GetPositionY()-Y,mob->GetPositionX()-X),73.f);
+            return partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z) && Move(bot,p);
+        }
+        if (walker && walker->IsAlive())
+        {
             float d=bot->GetDistance(walker);
             if (kite==bot)
             {
-                // Spend the stun window rebuilding distance, too. A stationary
-                // cast at the edge of the old 21-yard limit lets it close in.
-                if (d<24.f)
+                // Build threat before circling. Keep the original retreat (even
+                // during a stun) when pursued, and avoid the close fear zone.
+                bool const pursued=walker->GetVictim()==bot;
+                if (d<24.f && (pursued || d<11.f))
                 {
                     float a=std::atan2(bot->GetPositionY()-Y,bot->GetPositionX()-X);
                     float b=std::atan2(walker->GetPositionY()-Y,walker->GetPositionX()-X);
                     Point p=Ring(a+(std::sin(a-b)>=0.f ? .52f : -.52f),43.f);
                     if (bot->IsNonMeleeSpellCasted(false)) bot->InterruptNonMeleeSpells(false);
-                    if (Move(bot,p)) return true;
+                    return Move(bot,p);
                 }
                 if (bot->IsNonMeleeSpellCasted(false)) return false;
                 if (d>30.f && walker->GetDistance2d(X,Y)>50.f)
@@ -701,21 +756,13 @@ namespace ai::vashj
                     float a=std::atan2(walker->GetPositionY()-Y,walker->GetPositionX()-X);
                     return Move(bot,Ring(a+.43f,30.f),2.f);
                 }
-                if (d<30.f && bot->getClass()==CLASS_WARLOCK && !bot->HasGCD(nullptr))
+                if (d<=30.f && bot->getClass()==CLASS_WARLOCK && bot->IsWithinLOSInMap(walker))
                 {
+                    if (!pursued && bot->IsMoving())
+                        botmove::StopOwned(bot,MovementOwner::BossMechanic);
+                    if (bot->HasGCD(nullptr)) return false;
                     botmove::Face(bot,walker);
                     if (ai->CastSpell("searing pain",walker)) return true;
-                }
-            }
-            if (kite && kite!=bot && bot->getClass()==CLASS_HUNTER && !bot->IsNonMeleeSpellCasted(false))
-            {
-                if (bot->HasAura(34477) && misdirection::Shoot(ai,kite,walker)) return true;
-                if (!s->redirect && d<70.f && !bot->HasGCD(nullptr) && bot->IsSpellReady(34477)
-                    && ai->CanCastSpell(34477,kite,EFFECT_MASK_ALL) && ai->CastSpell(34477,kite))
-                {
-                    s->redirect=id;
-                    sLog.outString("[VASHJ] misdirect=%s to=%s",bot->GetName(),kite->GetName());
-                    return true;
                 }
             }
             if (bot->getClass()==CLASS_SHAMAN && !healer && d<20.f && !walker->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED)
