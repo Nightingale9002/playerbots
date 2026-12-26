@@ -27446,6 +27446,70 @@ namespace ai
         return false;
     }
 
+    // Charmed players are deliberately absent from the damage queue. Offer
+    // single-target, non-damaging control directly from the party roster.
+    static bool TryCharmedMemberControl(PlayerbotAI* ai, BotMem* m)
+    {
+        Player* bot = ai->GetBot();
+        Group* group = bot->GetGroup();
+        if (!group || bot->HasCharmer() || !bot->GetMap()->IsDungeon()) return false;
+        char const* name = nullptr;
+        switch (bot->getClass())
+        {
+            case CLASS_MAGE: name = "polymorph"; break;
+            case CLASS_PALADIN: name = "hammer of justice"; break;
+            case CLASS_ROGUE: name = "blind"; break;
+            default: return false;
+        }
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (!member || member == bot || !member->HasCharmer()
+                || !PossibleAttackTargetsValue::CanStartCrowdControl(member, bot)
+                || partycontrol::Pending(bot, bot, member, partycontrol::StopsCast)
+                || partycontrol::PendingLongControl(bot, bot, member)) continue;
+
+            uint32 const id = SpellId(ai, bot, m, name, false);
+            SpellEntry const* spell = id ? sServerFacade.LookupSpellInfo(id) : nullptr;
+            if (!spell || !Ready(bot, id)) return false;
+            if (bot->getClass() == CLASS_MAGE)
+            {
+                // The current sheep may be missing from attack scans. Native
+                // single-target tracking covers ranks and polymorph variants.
+                for (auto const& held : bot->GetTrackedAuraTargets(TRACK_AURA_TYPE_SINGLE_TARGET))
+                    if (held.second != member->GetObjectGuid() && sSpellMgr.IsSingleTargetSpells(held.first, spell))
+                        return false;
+                std::vector<partycontrol::ControlTask> tasks;
+                if (encountercombat::VolleyFor(bot, &tasks).active)
+                    for (auto const& task : tasks)
+                        if (task.owner == bot->GetObjectGuid()) return false;
+            }
+            // Blind cannot be dispelled. Do not leave a player blinded after
+            // control returns, or start a sheep that will land too late.
+            int32 const lead = bot->getClass() == CLASS_ROGUE ? GetSpellDuration(spell)
+                : int32(GetSpellCastTime(spell, bot));
+            bool useful = false;
+            for (auto const& row : member->GetSpellAuraHolderMap())
+            {
+                auto const* aura = row.second;
+                if (!aura || aura->IsDeleted() || !aura->IsCharm()) continue;
+                int32 const left = aura->GetAuraDuration();
+                if (left < 0 || (left > 0 && left > lead)) { useful = true; break; }
+            }
+            if (!useful || (bot->getClass() != CLASS_PALADIN && member->HasAuraType(SPELL_AURA_PERIODIC_DAMAGE)))
+                continue;
+            Snapshot s;
+            s.bot = bot;
+            s.target = member;
+            if (!CastChecked(ai, m, s, name, member, nullptr, true, id)) continue;
+            m->ccCastAt = WorldTimer::getMSTime();
+            sLog.outError("[DPSFSM-CC] %s spell=%s charmed=%s guid=%u",
+                bot->GetName(), name, member->GetName(), member->GetGUIDLow());
+            return true;
+        }
+        return false;
+    }
+
     static bool TickControlLayer(PlayerbotAI* ai, BotMem* m)
     {
         Player* bot = ai->GetBot();
@@ -27464,7 +27528,7 @@ namespace ai
             m->castThisTick = true;
             return true;
         }
-        return TickCrowdControl(ai, m);
+        return TryCharmedMemberControl(ai, m) || TickCrowdControl(ai, m);
     }
 
     bool TickControl(PlayerbotAI* ai)

@@ -207,6 +207,10 @@ namespace ai { namespace targetadmission {
             {
                 if (targetpolicy::IgnoresControl(ignore)
                     && partycontrol::IsLongControlEffect(spell, SpellEffectIndex(i))) return false;
+                // A charmed group member is temporarily hostile. Spellsteal
+                // strips the raid's buffs and cannot remove the hostile charm.
+                if (spell->Effect[i] == SPELL_EFFECT_STEAL_BENEFICIAL_BUFF && target->IsPlayer()
+                    && target->HasCharmer() && bot->IsInGroup(static_cast<Player*>(target))) return false;
                 if (targetpolicy::IgnoresDecur(ignore)
                     && (spell->Effect[i] == SPELL_EFFECT_DISPEL
                         || spell->Effect[i] == SPELL_EFFECT_STEAL_BENEFICIAL_BUFF)) return false;
