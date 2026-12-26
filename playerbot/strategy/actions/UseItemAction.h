@@ -1,5 +1,6 @@
 #pragma once
 #include "playerbot/Refreshment.h"
+#include "playerbot/EncounterCombat.h"
 #include "GenericActions.h"
 #include "playerbot/ServerFacade.h"
 #include "playerbot/RandomItemMgr.h"
@@ -402,7 +403,8 @@ namespace ai
             if (!UseTargetedItemIdAction::isUseful())
                 return false;
 
-            if (bot->HasAura(11196))
+            // A volley is a series of direct hits, not a periodic aura on the player.
+            if (bot->HasAura(11196) || (bot->IsInCombat() && encountercombat::VolleyFor(bot).bolts))
                 return false;
 
             if (AI_VALUE(uint8, "my attacker count") > 0 || bot->HasAuraType(SPELL_AURA_PERIODIC_DAMAGE))

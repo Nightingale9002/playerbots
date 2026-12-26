@@ -16695,6 +16695,17 @@ namespace ai
                 && !ai->HasAura(cfg->sacrifice, sacrificeTank)
                 && s.power >= float(TP(m, "pal_sacrifice_mana", 20.0)))
             {
+                // Repeated raid hits would damage the healer both directly
+                // and through the tank. Don't start a transfer that overlaps.
+                auto const volley = ai::encountercombat::VolleyFor(s.bot);
+                if (volley.active)
+                {
+                    if (volley.bolts) return false;
+                    SpellEntry const* spell = sServerFacade.LookupSpellInfo(sacrificeId);
+                    if (spell && volley.nextBolts
+                        && int32(volley.nextBolts - WorldTimer::getMSTime()) <= GetSpellDuration(spell))
+                        return false;
+                }
                 if (CastFirst(ai, m, s, { cfg->sacrifice }, sacrificeTank))
                 {
                     m->state = State::Prep;
