@@ -2,6 +2,7 @@
 // Migrated from playerbot/MalacrassTactics.h (file-architecture move only).
 #include "playerbot/encounters/malacrass/malacrass.h"
 #include "playerbot/EncounterStateStore.h"
+#include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/strategy/values/HazardsValue.h"
 #include <map>
 #include "Grids/CellImpl.h"
@@ -145,6 +146,48 @@ Creature* ActiveBoss(Player* bot) {
                         && (boss->GetVictim() == ally || boss->getThreatManager().getThreat(ally) > 0)) return boss;
             }
         return nullptr;
+    }
+
+    bool HallActive(Player* bot)
+    {
+        if (!bot || !bot->IsInWorld() || bot->GetMapId() != MapId || !bot->IsInCombat()
+            || !bot->GetGroup() || bot->isRealPlayer()) return false;
+        auto* instance = bot->GetMap()->GetInstanceData();
+        return instance && instance->GetData(TYPE_MALACRASS) == IN_PROGRESS;
+    }
+
+    bool HallSlot(Player* bot, Creature* boss, partypos::Slot& out)
+    {
+        if (!HallActive(bot) || !boss || !boss->IsInCombat()) return false;
+        float const bx = bot->GetPositionX(), by = bot->GetPositionY();
+        bool const inside = InHall(bx, by);
+        uint8 const role = partypos::RoleOf(bot, boss);
+        if (inside && role != partypos::ROLE_HEALER) return false;
+
+        float x = std::clamp(bx, 110.0f, 124.0f);
+        float y = std::clamp(by, 934.0f, 959.0f);
+        if (role == partypos::ROLE_HEALER)
+        {
+            // Keep the three healing posts mutually visible across the middle aisle.
+            unsigned rank = 0;
+            for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+                if (Player* member = ref->getSource(); member && member->GetGUIDLow() < bot->GetGUIDLow()
+                    && member->IsInWorld() && member->GetMap() == bot->GetMap()
+                    && partypos::RoleOf(member, boss) == partypos::ROLE_HEALER) ++rank;
+            x = 112.0f + 5.0f * (rank % 3);
+            y = 953.0f;
+            if (inside && partypos::ReachedPoint2d(bot, x, y, 6.0f)) return false;
+        }
+
+        float z;
+        if (!partypos::AdjustForHazards(bot, x, y) || !InHall(x, y)
+            || !partypos::TerrainOK(bot->GetMap(), bot->GetPositionZ(), x, y, z)) return false;
+        out.guid = bot->GetGUIDLow();
+        out.role = role;
+        out.x = x;
+        out.y = y;
+        out.z = z;
+        return true;
     }
 
 int AuraRemaining(Unit* target, uint32 spell, int* maximum) {

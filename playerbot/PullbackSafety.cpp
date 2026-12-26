@@ -14,6 +14,7 @@
 #include "playerbot/TargetCastAdmission.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/encounters/janalai/janalai.h"
+#include "playerbot/encounters/malacrass/malacrass.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "playerbot/TankCarryPolicy.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
@@ -421,6 +422,7 @@ namespace ai { namespace pullback
             G3D::Vector3 const start(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
             if (!botmove::FindGroundRoute(bot, zones, start, end, candidate) || candidate.size() < 2)
                 return false;
+            if (!malacrass::HallPathAllowed(bot, candidate)) return false;
             if (!janalai::FirewallPathSafe(bot, candidate)) return false;
             auto const bounds = kargath::OccupiedBounds(bot);
             if (bounds && !bossarena::Inside(*bounds, candidate.back().x, candidate.back().y)) return false;
@@ -556,6 +558,7 @@ namespace ai { namespace pullback
             return false;
         };
         if (!janalai::FirewallPointSafe(bot, x, y)) return fail("janalai-firewall");
+        if (malacrass::HallActive(bot) && !malacrass::InHall(x, y)) return fail("malacrass-hall");
         auto const bounds = kargath::OccupiedBounds(bot);
         if (bounds && !bossarena::Inside(*bounds, x, y))
             return fail("arena-endpoint");
@@ -613,6 +616,7 @@ namespace ai { namespace pullback
         bool const gauntletRanged = akilzon::GauntletRangedPosition(bot);
         bool const janalaiActive = janalai::ActiveInstance(bot) != nullptr;
         if (!janalai::FirewallPointSafe(bot, x, y)) return fail("janalai-firewall");
+        if (malacrass::HallActive(bot) && !malacrass::InHall(x, y)) return fail("malacrass-hall");
         auto const bounds = kargath::OccupiedBounds(bot);
         if (bounds && !bossarena::Inside(*bounds, x, y)) return fail("arena-endpoint");
         // A requested route must contain checked points even before this bot enters combat.
@@ -625,6 +629,7 @@ namespace ai { namespace pullback
             return fail("navmesh");
         auto path = finder.getPath();
         if (path.empty()) return fail("empty-path");
+        if (!malacrass::HallPathAllowed(bot, path)) return fail("malacrass-hall-route");
         if (!janalai::FirewallPathSafe(bot, path)) return fail("janalai-firewall-route");
         if (bounds && !bossarena::Inside(*bounds, path.back().x, path.back().y))
             return fail("arena-route");
@@ -665,6 +670,7 @@ namespace ai { namespace pullback
     {
         if (detour) detour->clear();
         if (!bot || points.size() < 2) return false;
+        if (!malacrass::HallPathAllowed(bot, points)) return false;
         if (!janalai::FirewallPathSafe(bot, points)) return false;
         auto const bounds = kargath::OccupiedBounds(bot);
         if (bounds && !bossarena::Inside(*bounds, points.back().x, points.back().y))
@@ -702,6 +708,7 @@ namespace ai { namespace pullback
     {
         if (detour) detour->clear();
         if (!bot || points.size() < 2) return false;
+        if (!malacrass::HallPathAllowed(bot, points)) return false;
         if (!janalai::FirewallPathSafe(bot, points)) return false;
         // An explicit player return admits idle packs, like combat pull/push.
         // Its caller supplies the complete native navmesh route.

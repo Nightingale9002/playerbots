@@ -1117,7 +1117,7 @@ namespace ai::botmove
     bool HazardRouteSafe(Player* bot,std::vector<hazard::Hazard> const& hazards,Movement::PointsArray const& path)
     {
         IdleSight sight(bot);
-        if(path.empty())return false;
+        if(path.empty() || !malacrass::HallPathAllowed(bot,path))return false;
         // Keep native exit paths when a hazard appeared under the actor. The
         // obstacle-aware search can also choose a new route if this exit fails.
         if (!OutsideHazards(bot, hazards, path.front()))
@@ -1270,6 +1270,7 @@ namespace ai::botmove
     {
         IdleSight sight(bot);
         if(path.size()<2)return false;
+        if (malacrass::HallActive(bot) && !malacrass::InHall(path.back().x, path.back().y)) return false;
         if(!nightbane::RouteAllowed(bot,path) || !OutsideHazards(bot,hazards,path.back()))return false;
         // Only damaging/aggro hazards constrain intermediate native legs. LOS,
         // heading and coverage apply once, to the final actual destination.

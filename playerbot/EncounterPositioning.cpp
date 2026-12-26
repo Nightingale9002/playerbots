@@ -330,10 +330,12 @@ namespace ai
                 // A common translation checks every mob currently held by this
                 // tank; a second tank's independently held pack is not moved.
                 for (Creature* mob : held)
+                {
+                    float const x = center.x + mob->GetPositionX() - target->GetPositionX();
+                    float const y = center.y + mob->GetPositionY() - target->GetPositionY();
+                    if (mob != target && malacrass::IsActor(mob) && !malacrass::InHall(x, y)) return false;
                     for (Creature* cc : controlled)
                     {
-                        float const x = center.x + mob->GetPositionX() - target->GetPositionX();
-                        float const y = center.y + mob->GetPositionY() - target->GetPositionY();
                         float const z = center.z + mob->GetPositionZ() - target->GetPositionZ();
                         float const dx = x - cc->GetPositionX(), dy = y - cc->GetPositionY();
                         float const dz = z - cc->GetPositionZ();
@@ -341,6 +343,7 @@ namespace ai
                         if (std::hypot(dx, dy) < minimum
                             || std::sqrt(dx * dx + dy * dy + dz * dz) > maximumSeparation - margin) return false;
                     }
+                }
                 return true;
             };
             auto previous = pulls.find(bot->GetObjectGuid());
@@ -360,13 +363,23 @@ namespace ai
                 if (!target) target = held.front();
             }
             auto const here = ai::spread::At(target);
-            auto inHall = [&](ai::spread::Point const& point)
+            bool const malacrassActor = malacrass::IsActor(target);
+            bool const malacrassBoss = malacrassActor && target->GetEntry() == malacrass::Boss;
+            float const reach = target->GetCombinedCombatReach(bot);
+            constexpr float hallRadius = 12.0f;
+            float const seatRadius = hallRadius + reach * 0.5f;
+            ai::spread::Point hall{};
+            if (malacrassBoss)
             {
-                if (target->GetEntry() != malacrass::Boss) return true;
-                float x, y, z, facing;
-                target->GetRespawnCoord(x, y, z, &facing);
-                return std::hypot(point.x - x - 18.f * std::cos(facing),
-                    point.y - y - 18.f * std::sin(facing)) <= 12.f;
+                float facing;
+                target->GetRespawnCoord(hall.x, hall.y, hall.z, &facing);
+                hall.x += 18.f * std::cos(facing);
+                hall.y += 18.f * std::sin(facing);
+            }
+            auto inHall = [&](ai::spread::Point const& point, float radius)
+            {
+                if (malacrassActor && !malacrass::InHall(point.x, point.y)) return false;
+                return !malacrassBoss || std::hypot(point.x - hall.x, point.y - hall.y) <= radius;
             };
             auto reachable = [&](ai::spread::Point const& seat)
             {
@@ -379,7 +392,9 @@ namespace ai
                 return ai::spread::Route(bot, seat, path, cost, tolerance)
                     && ai::pullback::PositionSafe(bot, seat.x, seat.y, seat.z);
             };
-            bool const separated = inHall(here) && clear(target, here, 0.0f);
+            bool const separated = inHall(here, hallRadius)
+                && (!malacrassActor || malacrass::InHall(bot->GetPositionX(), bot->GetPositionY()))
+                && clear(target, here, 0.0f);
             if (separated)
             {
                 if (controlled.empty()) return release();
@@ -390,7 +405,7 @@ namespace ai
                 return true;
             }
             if (previous != pulls.end() && previous->second.target == target->GetObjectGuid()
-                && inHall(previous->second.center) && inHall(previous->second.seat)
+                && inHall(previous->second.center, hallRadius) && inHall(previous->second.seat, seatRadius)
                 && clear(target, previous->second.center, tolerance)
                 && reachable(previous->second.seat))
             {
@@ -399,21 +414,41 @@ namespace ai
             }
             struct Candidate { ai::spread::Point center, seat; float cost; };
             std::vector<Candidate> candidates;
+            auto consider = [&](ai::spread::Point center, float angle)
+            {
+                target->UpdateGroundPositionZ(center.x, center.y, center.z);
+                if (!inHall(center, hallRadius) || !clear(target, center, tolerance)) return;
+                ai::spread::Point seat{center.x + reach * std::cos(angle),
+                    center.y + reach * std::sin(angle), center.z};
+                if (!inHall(seat, seatRadius)) return;
+                bot->UpdateGroundPositionZ(seat.x, seat.y, seat.z);
+                candidates.push_back({center, seat, ai::spread::Distance(ai::spread::At(bot), seat)});
+            };
+            if (malacrassBoss && !controlled.empty())
+            {
+                // The safe side of the hall can lie beyond the last ring around the boss.
+                // Leave room for the tank to lead him one melee reach past the destination.
+                float dx = 0.0f, dy = 0.0f;
+                for (Creature* cc : controlled)
+                {
+                    dx += hall.x - cc->GetPositionX();
+                    dy += hall.y - cc->GetPositionY();
+                }
+                float const length = std::hypot(dx, dy);
+                if (length > 0.0f)
+                {
+                    float const scale = (seatRadius - reach - tolerance) / length;
+                    ai::spread::Point center{hall.x + dx * scale, hall.y + dy * scale, here.z};
+                    consider(center, std::atan2(center.y - here.y, center.x - here.x));
+                }
+            }
             float const bearing = target->GetAngle(bot);
-            float const reach = target->GetCombinedCombatReach(bot);
             for (float radius : {5.0f, 10.0f, 15.0f, 20.0f, 30.0f})
                 for (uint32 i = 0; i < 16; ++i)
                 {
                     float const angle = bearing + float(i) * float(M_PI) / 8.0f;
-                    ai::spread::Point center{here.x + radius * std::cos(angle),
-                        here.y + radius * std::sin(angle), here.z};
-                    target->UpdateGroundPositionZ(center.x, center.y, center.z);
-                    if (!inHall(center) || !clear(target, center, tolerance)) continue;
-                    ai::spread::Point seat{center.x + reach * std::cos(angle),
-                        center.y + reach * std::sin(angle), center.z};
-                    if (!inHall(seat)) continue;
-                    bot->UpdateGroundPositionZ(seat.x, seat.y, seat.z);
-                    candidates.push_back({center, seat, ai::spread::Distance(ai::spread::At(bot), seat)});
+                    consider({here.x + radius * std::cos(angle),
+                        here.y + radius * std::sin(angle), here.z}, angle);
                 }
             std::stable_sort(candidates.begin(), candidates.end(),
                 [](Candidate const& a, Candidate const& b) { return a.cost < b.cost; });
@@ -2099,7 +2134,7 @@ namespace ai
             {
                 Creature* boss = fight.boss;
                 if (boss->GetEntry() == NPC_ZULJIN) return ZuljinEagleSlot(bot, boss, out);
-                if (boss->GetEntry() == NPC_MALACRASS) return false;
+                if (boss->GetEntry() == NPC_MALACRASS) return malacrass::HallSlot(bot, boss, out);
                 if (boss->GetEntry() == NPC_HALAZZI) return HalazziLashSlot(bot, boss, out);
                 if (boss->GetEntry() == NPC_JANALAI) return janalai::PositionSlot(bot, boss, out);
                 float const x = boss->GetPositionX(), y = boss->GetPositionY(), z = boss->GetPositionZ();
@@ -2237,6 +2272,20 @@ namespace ai
                 }
                 if (zulaman.boss && zulaman.boss->GetEntry() == NPC_JANALAI)
                     return janalai::PositionActive(bot, zulaman.boss);
+                if (zulaman.boss && zulaman.boss->GetEntry() == NPC_MALACRASS)
+                {
+                    partypos::Slot slot;
+                    if (!malacrass::HallSlot(bot, zulaman.boss, slot)) return false;
+                    // Let the assigned caster land opening CC from the doorway.
+                    // Once it lands the caster can join the others in the hall.
+                    auto const plan = malacrass::Current(bot);
+                    if (!plan.bolts && !plan.lastBoltsEnd)
+                        for (auto const& task : plan.controls)
+                            if (task.owner == bot->GetObjectGuid()
+                                && !malacrass::AuraRemaining(bot->GetMap()->GetUnit(task.target), task.spell))
+                                return false;
+                    return true;
+                }
                 if (zulaman.boss && zulaman.boss->GetEntry() == NPC_HALAZZI)
                 {
                     partypos::Slot slot;
