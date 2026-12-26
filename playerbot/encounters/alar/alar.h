@@ -12,5 +12,6 @@ namespace ai::alar
     bool OwnsPost(Player* bot);
     bool TankTargets(Player* bot, std::vector<Unit*>& targets, Unit*& handoff);
     bool AllowsTarget(Player* bot, Unit* target);
+    bool FreeRangedDamage(Player* bot, Unit* target);
     bool Priority(Player* bot, Unit* target);
 }

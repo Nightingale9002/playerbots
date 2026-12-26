@@ -60,7 +60,9 @@ namespace ai::alar
         // Keep healers back from the wall so the lip does not occlude the tank.
         constexpr Point Support[] = {{335,32,-2.38f}, {365,20,-2.38f}, {365,-20,-2.38f}, {334,-32,-2.38f}};
         constexpr Point EmberPost{338,0,-2.63f};
-        constexpr Point Pickup{329,3,-2.63f}, Outside{313,-1,-2.63f};
+        // Rebirth knocks back within 15 yd. Keep the pickup closest but outside.
+        constexpr Point EmberRebirth{334,-29,-2.63f};
+        constexpr Point Pickup{314,-1,-2.63f}, Outside{305,-1,-2.63f};
 
         Creature* Active(Player* bot)
         {
@@ -133,10 +135,15 @@ namespace ai::alar
                 // Do not taunt back on aura expiry. If both are melted keep the
                 // current tank until a clean replacement actually exists.
                 auto holder = std::find(tanks.begin(), tanks.end(), boss->GetVictim());
-                auto clean = std::find_if(tanks.begin(), tanks.end(), [](Player* p) { return !p->HasAura(Melt); });
-                if (holder != tanks.end() && (!(*holder)->HasAura(Melt) || clean == tanks.end()))
+                auto rankClean = [&](Player* p)
+                {
+                    return std::make_tuple(p->HasAura(Melt), p == d.collector, boss->GetDistance(p));
+                };
+                auto clean = std::min_element(tanks.begin(), tanks.end(),
+                    [&](Player* a, Player* b) { return rankClean(a) < rankClean(b); });
+                if (holder != tanks.end() && ((!(*holder)->HasAura(Melt) && *holder != d.collector) || (*clean)->HasAura(Melt)))
                     d.lead = *holder;
-                else if (clean != tanks.end()) d.lead = *clean;
+                else d.lead = *clean;
                 if (d.lead == d.collector || !d.collector)
                     d.collector = tanks[0] != d.lead ? tanks[0] : tanks.size() > 1 ? tanks[1] : nullptr;
             }
@@ -245,7 +252,7 @@ namespace ai::alar
         }
         if (ai->IsJumping()) return true;
         if (scene.stage == Stage::Rebirth)
-            return Move(bot, d.lead == bot ? Pickup : Outside, true);
+            return Move(bot, d.lead == bot ? Pickup : d.collector == bot ? EmberRebirth : Outside, true);
         if (scene.stage == Stage::Retreat)
         {
             // The two possible landings after Quills are 0 and 3. Stage each
@@ -310,6 +317,16 @@ namespace ai::alar
         }
         Duty const d = Assign(bot, boss, scene);
         return target == boss ? bot == d.lead && CanEngage(bot, boss, scene) : bot == d.collector;
+    }
+
+    bool FreeRangedDamage(Player* bot, Unit* target)
+    {
+        // Phase one selects reachable melee targets ahead of ranged threat.
+        // The opening pickup, attack admission and elite AoE gates still apply.
+        return target && target->GetEntry() == Alar && target->GetMapId() == Eye
+            && target->HasAura(Flight) && Active(bot) == target
+            && Ready(Observe(static_cast<Creature*>(target)))
+            && !PlayerbotAI::IsTank(bot) && !target->CanReachWithMeleeAttack(bot);
     }
 
     bool Priority(Player* bot, Unit* target)
