@@ -160,15 +160,16 @@ Creature* ActiveBoss(Player* bot) {
     {
         if (!HallActive(bot) || !boss || !boss->IsInCombat()) return false;
         float const bx = bot->GetPositionX(), by = bot->GetPositionY();
-        bool const inside = InHall(bx, by);
+        // Guide the approach and forced re-entry only. Inside the hall a
+        // healer keeps the position reached by ordinary combat or escape.
+        if (InHall(bx, by)) return false;
         uint8 const role = partypos::RoleOf(bot, boss);
-        if (inside && role != partypos::ROLE_HEALER) return false;
 
         float x = std::clamp(bx, 110.0f, 124.0f);
         float y = std::clamp(by, 934.0f, 959.0f);
         if (role == partypos::ROLE_HEALER)
         {
-            // Keep the three healing posts mutually visible across the middle aisle.
+            // Spread the three approach destinations across the middle aisle.
             unsigned rank = 0;
             for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
                 if (Player* member = ref->getSource(); member && member->GetGUIDLow() < bot->GetGUIDLow()
@@ -176,7 +177,6 @@ Creature* ActiveBoss(Player* bot) {
                     && partypos::RoleOf(member, boss) == partypos::ROLE_HEALER) ++rank;
             x = 112.0f + 5.0f * (rank % 3);
             y = 953.0f;
-            if (inside && partypos::ReachedPoint2d(bot, x, y, 6.0f)) return false;
         }
 
         float z;

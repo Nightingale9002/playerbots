@@ -3,6 +3,7 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/BotMovementState.h"
 #include "playerbot/EncounterPositioning.h"
+#include "playerbot/PartyControl.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/PullbackSafety.h"
 #include "playerbot/FleeTargetPolicy.h"
@@ -34,7 +35,10 @@ namespace ai::meleeescape
         return enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot)
             && sServerFacade.IsHostileTo(bot, enemy) && partypos::EngagedByParty(bot, enemy)
             && PossibleAttackTargetsValue::IsMeleeAttacker(enemy, true)
-            && !fleerules::FleeingAway(enemy);
+            && !fleerules::FleeingAway(enemy)
+            // Only an active long control suppresses preventive clearance.
+            // A reservation or a pending cast cannot stop an enemy from kicking.
+            && !partycontrol::HasLongControl(enemy);
     }
 
     inline Unit* HealingAnchor(Player* bot)

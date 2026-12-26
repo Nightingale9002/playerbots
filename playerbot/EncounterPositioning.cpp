@@ -19,6 +19,8 @@
 #include "playerbot/EncounterCreatureSearch.h"
 #include "playerbot/playerbot.h"
 #include "playerbot/strategy/DpsFsm.h"
+#include "playerbot/strategy/TankSplit.h"
+#include "playerbot/strategy/generic/PullStrategy.h"
 #include "playerbot/EncounterSpread.h"
 #include "playerbot/EncounterSpreadPolicy.h"
 #include "playerbot/BossPullGeometry.h"
@@ -2742,6 +2744,22 @@ namespace ai
             return false;
         }
 
+        // The party can enter Malacrass's sight before the tank's opener lands.
+        // A nearby boss alone is not a pull order.
+        inline ObjectGuid OrderedMalacrassPull(Player* bot)
+        {
+            if (bot->GetMapId() != malacrass::MapId || !bot->GetGroup()) return {};
+            auto const plan = tanksplit::GetPullPlan(bot);
+            if (!plan.started || !plan.requester || !plan.puller || !plan.target.IsCreature()
+                || plan.target.GetEntry() != malacrass::Boss) return {};
+            Player* puller = bot->GetMap()->GetPlayer(plan.puller);
+            if (!puller || puller->GetGroup() != bot->GetGroup() || !puller->GetPlayerbotAI()) return {};
+            auto* order = PullStrategy::Get(puller->GetPlayerbotAI());
+            if (!order || !order->HasAcceptedPlayerPull() || !order->HasPullStarted()) return {};
+            Unit* target = order->GetTarget();
+            return target && target->GetObjectGuid() == plan.target ? plan.target : ObjectGuid();
+        }
+
         // Returns true while the avoid retreat owns this tick (the FSM must then
         // skip its own positioning decision), false otherwise.
         inline bool TickAddAvoidance(PlayerbotAI* ai)
@@ -2779,12 +2797,20 @@ namespace ai
             uint32 skippedSummonType = 0, skippedSpawnId = 0;
             ObjectGuid const currentTarget =
                 ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get();
-            auto& store = bot->GetMap()->GetObjectsStore();
-            for (auto it = store.begin<Creature>(); it != store.end<Creature>(); ++it)
+            ObjectGuid const opener = OrderedMalacrassPull(bot);
+            // Cover the idle-hostile query and the instance's visible range,
+            // including the same margin applied to each real aggro radius below.
+            float const radius = std::max(80.0f, bot->GetMap()->GetVisibilityDistance()) + AddAvoidMargin;
+            CreatureList nearby;
+            MaNGOS::AnyUnitInObjectRangeCheck check(bot, radius);
+            MaNGOS::CreatureListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(nearby, check);
+            Cell::VisitAllObjects(static_cast<WorldObject const*>(bot), searcher, radius);
+            for (Creature* c : nearby)
             {
-                Creature* c = it->second;
                 if (!c || !c->IsAlive() || !c->IsInWorld()) continue;
                 if (c == bot->GetVictim() || c->GetObjectGuid() == currentTarget) continue;
+                if (opener && (c->GetObjectGuid() == opener
+                    || (c->GetSpawnerGuid() == opener && malacrass::IsActor(c)))) continue;
                 if (c->IsInCombat() || c->GetVictim()) continue; // already fighting the group
                 if (!bot->IsEnemy(c) || !c->CanAttackOnSight(bot)) continue;
                 UnitAI* addAI = c->AI();
