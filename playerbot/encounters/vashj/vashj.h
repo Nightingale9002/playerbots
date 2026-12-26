@@ -17,6 +17,7 @@ namespace ai::vashj
     bool TankTargets(Player* bot, std::vector<Unit*>& out);
     bool HoldBoss(Player* bot, Unit* enemy);
     bool IsElemental(Unit const* target);
+    bool AssignedBlizzardSlow(Player* bot, Unit const* enemy);
     Unit* Focus(Player* bot, bool melee);
     Player* Kiter(Player* bot);
     bool Shielded(Player* bot);
