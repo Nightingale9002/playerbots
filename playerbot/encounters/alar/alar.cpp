@@ -1,0 +1,243 @@
+#include "playerbot/encounters/alar/alar.h"
+#include "playerbot/BotMovement.h"
+#include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
+#include "AI/ScriptDevAI/include/sc_grid_searchers.h"
+#include "AI/ScriptDevAI/include/sc_instance.h"
+#include <algorithm>
+#include <cmath>
+#include <tuple>
+
+namespace ai::alar
+{
+    namespace
+    {
+        constexpr unsigned Eye = 550, Alar = 19514, Ember = 19551;
+        constexpr unsigned Flight = 31514, Quills = 34229, Melt = 35410, Dive = 35367;
+        using Point = spread::Point;
+        // Upper lip and lower fire team. The inner posts are inside the ring
+        // of 24 quill impacts (radius 92 around 333.218,-0.5324, splash 35).
+        constexpr Point Lip[] = {{335,63,18}, {390,34,20}, {390,-34,20}, {333,-64,18}};
+        constexpr Point Floor[] = {{334,48,-2.63f}, {376,24,-2.63f}, {376,-24,-2.63f}, {334,-48,-2.63f}};
+        constexpr Point Ramp[] = {{299,38,-2.63f}, {299,-38,-2.63f}};
+        constexpr Point Pickup{329,3,-2.63f}, Outside{313,-1,-2.63f};
+
+        Creature* Active(Player* bot)
+        {
+            if (!bot || bot->GetMapId() != Eye || !bot->GetGroup() || !bot->IsInWorld()
+                || !bot->IsAlive() || bot->IsBeingTeleported()) return nullptr;
+            auto* instance = dynamic_cast<ScriptedInstance*>(bot->GetInstanceData());
+            Creature* boss = instance ? instance->GetSingleCreatureFromStorage(Alar, true) : nullptr;
+            if (!boss || !boss->IsAlive() || !boss->IsInCombat() || boss->GetCombatManager().IsInEvadeMode())
+                return nullptr;
+            return boss->getThreatManager().HasThreat(bot) || partypos::EngagedByParty(bot, boss) ? boss : nullptr;
+        }
+
+        enum class Stage { Platform, Retreat, Rebirth, Ground, Diving };
+        struct Scene
+        {
+            Stage stage;
+            unsigned platform = 0;
+            bool landed = false;
+        };
+
+        Scene Observe(Creature* boss)
+        {
+            // Flight is applied on aggro and removed by RemoveAllAurasOnDeath.
+            // Diving also goes to the high centre, but never has Flight.
+            if (boss->getStandState() == UNIT_STAND_STATE_DEAD) return {Stage::Rebirth};
+            if (!boss->HasAura(Flight))
+                return {boss->HasAura(Dive) || boss->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_UNINTERACTIBLE)
+                    ? Stage::Diving : Stage::Ground};
+            bool const landed = boss->movespline->Finalized();
+            auto const end = landed ? G3D::Vector3(boss->GetPositionX(), boss->GetPositionY(), boss->GetPositionZ())
+                : boss->movespline->FinalDestination();
+            if (!boss->HasAura(Quills))
+                for (unsigned i = 0; i < 4; ++i)
+                    if (std::hypot(end.x - Lip[i].x, end.y - Lip[i].y) < 8.f)
+                        return {Stage::Platform, i, landed};
+            return {Stage::Retreat};
+        }
+
+        struct Duty
+        {
+            Player* lead = nullptr;
+            Player* next = nullptr;
+            Player* collector = nullptr;
+        };
+
+        Duty Assign(Player* bot, Creature* boss, Scene scene)
+        {
+            // Keep the marked MT, then a second platform tank. Prefer a spare
+            // paladin for Embers. Recompute from living members on each decision.
+            std::vector<Player*> tanks;
+            for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* p = ref->getSource();
+                if (p && p->IsAlive() && p->IsInWorld() && p->IsInMap(bot) && !p->IsGameMaster()
+                    && !p->IsBeingTeleported() && PlayerbotAI::IsTank(p)) tanks.push_back(p);
+            }
+            if (tanks.empty()) return {};
+            auto rank = [main = bot->GetGroup()->GetMainTankGuid()](Player* p)
+            {
+                return std::make_tuple(p->GetObjectGuid() != main, p->getClass() == CLASS_PALADIN, p->GetGUIDLow());
+            };
+            std::sort(tanks.begin(), tanks.end(), [&](Player* a, Player* b) { return rank(a) < rank(b); });
+            Duty d{tanks[0], tanks.size() > 1 ? tanks[1] : nullptr, tanks.size() > 2 ? tanks.back() : nullptr};
+            if (scene.stage == Stage::Platform)
+            {
+                if (d.next && scene.platform % 2) std::swap(d.lead, d.next);
+            }
+            else if (scene.stage == Stage::Ground)
+            {
+                // Do not taunt back on aura expiry. If both are melted keep the
+                // current tank until a clean replacement actually exists.
+                auto holder = std::find(tanks.begin(), tanks.end(), boss->GetVictim());
+                auto clean = std::find_if(tanks.begin(), tanks.end(), [](Player* p) { return !p->HasAura(Melt); });
+                if (holder != tanks.end() && (!(*holder)->HasAura(Melt) || clean == tanks.end()))
+                    d.lead = *holder;
+                else if (clean != tanks.end()) d.lead = *clean;
+                if (d.lead == d.collector || !d.collector)
+                    d.collector = tanks[0] != d.lead ? tanks[0] : tanks.size() > 1 ? tanks[1] : nullptr;
+            }
+            return d;
+        }
+
+        bool Ready(Scene scene)
+        {
+            return scene.stage == Stage::Ground || (scene.stage == Stage::Platform && scene.landed);
+        }
+
+        bool Move(Player* bot, Point goal, bool descend)
+        {
+            if (!partypos::SafeFromHazards(bot, goal.x, goal.y)) return false;
+            MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
+            if (!botmove::Reserve(bot, MovementOwner::BossMechanic)) return false;
+            if (partypos::ReachedPoint2d(bot, goal.x, goal.y, 1.5f))
+            {
+                botmove::Hold(bot, MovementOwner::BossMechanic);
+                return false;
+            }
+
+            // Running to the floor via a ramp from the far lip takes >100 yd.
+            // JumpAction owns collision, trajectory, landing and fall handling.
+            if (descend && bot->GetPositionZ() > 3.f)
+            {
+                auto distance = [bot](Point p) { return bot->GetDistance2d(p.x, p.y); };
+                Point const& low = *std::min_element(Floor, Floor + 4,
+                    [&](Point a, Point b) { return distance(a) < distance(b); });
+                if (botmove::JumpTo(bot, low.x, low.y, low.z, false,
+                    [bot](WorldPosition const& p, std::vector<WorldPosition> const&)
+                    {
+                        return p.getZ() < bot->GetPositionZ() - 2.f && partypos::SafeFromHazards(bot, p.getX(), p.getY());
+                    })) return true;
+            }
+            return botmove::MoveTo(bot, goal.x, goal.y, goal.z, {false, 1.5f});
+        }
+    }
+
+    bool OwnsPost(Player* bot)
+    {
+        Creature* boss = Active(bot);
+        if (!boss) return false;
+        if (boss->getStandState() == UNIT_STAND_STATE_DEAD) return true;
+        return boss->HasAura(Flight) && (!bot->GetVictim() || bot->GetVictim()->GetEntry() != Ember);
+    }
+
+    bool Tick(PlayerbotAI* ai)
+    {
+        Player* bot = ai->GetBot();
+        Creature* boss = Active(bot);
+        if (!boss) return false;
+        Scene const scene = Observe(boss);
+        bool const tank = PlayerbotAI::IsTank(bot);
+        Duty const d = tank ? Assign(bot, boss, scene) : Duty{};
+        if (bot->GetVictim() == boss && (!Ready(scene) || (tank && d.lead != bot)))
+            bot->AttackStop();
+        if (tank && bot->GetVictim() && bot->GetVictim()->GetEntry() == Ember && d.collector != bot)
+            bot->AttackStop();
+        if (scene.stage == Stage::Diving || !partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY()))
+            return false;
+        if (scene.stage == Stage::Ground)
+        {
+            // The off tank must be close enough for a melee taunt when Melt
+            // lands. Leave charge recovery and fire avoidance to normal combat.
+            if (tank && bot != d.lead && bot != d.collector && !bot->CanReachWithMeleeAttack(boss)
+                && partypos::SafeFromHazards(bot, boss->GetPositionX(), boss->GetPositionY()))
+            {
+                MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
+                if (botmove::Reserve(bot, MovementOwner::BossMechanic))
+                    return botmove::MoveTo(bot, boss, 4.f);
+            }
+            return false;
+        }
+        if (ai->IsJumping()) return true;
+        if (scene.stage == Stage::Rebirth)
+            return Move(bot, d.lead == bot ? Pickup : Outside, true);
+        if (scene.stage == Stage::Retreat)
+        {
+            // The two possible landings after Quills are 0 and 3. Stage each
+            // tank on its own safe side until a real destination is visible.
+            if (bot != d.lead && bot != d.next && bot->GetDistance2d(333.218f, -0.5324f) < 53.f)
+                return false;
+            Point const goal = d.lead == bot ? Ramp[0] : d.next == bot ? Ramp[1] : Outside;
+            return Move(bot, goal, true);
+        }
+        if (d.lead == bot || d.next == bot)
+            return Move(bot, Lip[(scene.platform + (d.next == bot ? 1 : 0)) % 4], false);
+
+        // Stay below the upper ring. Free the collector and melee to pursue
+        // live Embers on the floor, and allow normal casts during repositioning.
+        if (bot->GetPositionZ() > 3.f) return Move(bot, Floor[scene.platform], true);
+        if (bot->GetVictim() && bot->GetVictim()->GetEntry() == Ember) return false;
+        Move(bot, Floor[scene.platform], false);
+        return false;
+    }
+
+    bool AllowsTarget(Player* bot, Unit* target)
+    {
+        if (!target || target->GetMapId() != Eye || (target->GetEntry() != Alar && target->GetEntry() != Ember)) return true;
+        Creature* boss = Active(bot);
+        if (!boss) return true;
+        Scene const scene = Observe(boss);
+        if (target == boss && !Ready(scene)) return false;
+        if (!PlayerbotAI::IsTank(bot))
+            return target != boss || scene.stage != Stage::Platform || !bot->GetPlayerbotAI()
+                || !bot->GetPlayerbotAI()->IsMelee(bot) || PlayerbotAI::IsHeal(bot);
+        Duty const d = Assign(bot, boss, scene);
+        return bot == (target == boss ? d.lead : d.collector);
+    }
+
+    bool Priority(Player* bot, Unit* target)
+    {
+        return target && target->GetEntry() == Ember && target->GetMapId() == Eye
+            && target->IsAlive() && target->IsInCombat() && Active(bot);
+    }
+
+    bool TankTargets(Player* bot, std::vector<Unit*>& targets, Unit*& handoff)
+    {
+        Creature* boss = Active(bot);
+        if (!boss) return false;
+        Scene const scene = Observe(boss);
+        Duty const d = Assign(bot, boss, scene);
+        handoff = nullptr;
+        if (d.lead == bot && Ready(scene) && bot->CanAttack(boss)
+            && PossibleAttackTargetsValue::AllowsDamageTarget(boss, bot))
+        {
+            targets.push_back(boss);
+            if (boss->GetVictim() && boss->GetVictim() != bot) handoff = boss;
+        }
+        if (d.collector == bot)
+        {
+            CreatureList embers;
+            GetCreatureListWithEntryInGrid(embers, bot, Ember, 90.f);
+            for (Creature* add : embers)
+                if (add->IsAlive() && add->IsInCombat() && bot->CanAttack(add)
+                    && partypos::EngagedByParty(bot, add) && PossibleAttackTargetsValue::AllowsDamageTarget(add, bot))
+                    targets.push_back(add);
+            auto rank = [bot](Unit* u) { return std::make_tuple(u->GetVictim() == bot, bot->GetDistance(u), u->GetGUIDLow()); };
+            std::sort(targets.begin(), targets.end(), [&](Unit* a, Unit* b) { return rank(a) < rank(b); });
+        }
+        return true;
+    }
+}

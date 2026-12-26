@@ -173,6 +173,7 @@ namespace ai::encountercombat
     {
         bool ownsTargets = false;
         Unit* focus = nullptr;
+        Unit* handoff = nullptr;
     };
     TankAssignment TankTargets(Player* bot, Unit* current, std::vector<Unit*>& targets);
     struct Recovery
@@ -221,6 +222,8 @@ namespace ai::encountercombat
         char const* traceDecision = nullptr;
     };
 
+    bool InterruptShielded(Unit const* target);
+    bool GravityFlight(Player const* bot);
     bool MovingForCast(Player const* bot);
     bool TickFlight(PlayerbotAI* ai, FlightState& state, bool& moving);
     Creature* DedicatedTankAdd(Player* bot);

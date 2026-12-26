@@ -8,6 +8,7 @@
 #include "playerbot/ServerFacade.h"
 #include "Combat/ThreatManager.h"
 #include "playerbot/CreatureThreatRules.h"
+#include "playerbot/encounters/void_reaver/void_reaver.h"
 
 using namespace ai;
 
@@ -97,6 +98,13 @@ float ThreatValue::GetTankThreat(PlayerbotAI* ai, Unit* target, uint32 rank)
 
     if (target->GetObjectGuid().IsPlayer())
         return 0;
+
+    // A knock-away can demote the current victim before the next swing.
+    if (!rank && target->GetMapId() == 550)
+    {
+        float ceiling = 0.0f;
+        if (void_reaver::TankCeiling(ai->GetBot(), target, ceiling)) return ceiling;
+    }
 
     // Ordinary damage uses the tank the enemy is actually attacking.
     // Before contact (or during an aggro loss), use the assigned or available tank below.

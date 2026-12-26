@@ -2,6 +2,7 @@
 #include "playerbot/EncounterCreatureSearch.h"
 
 #include "playerbot/playerbot.h"
+#include "playerbot/EncounterCombat.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "Groups/Group.h"
 #include "Maps/Map.h"
@@ -94,9 +95,7 @@ namespace encountertactics
     inline bool InterruptAllowed(Unit* target)
     {
         if (!target) return true;
-        // Blindeye's shield grants interrupt immunity. Break its native absorb
-        // with damage, then spend the assigned interrupt on the exposed cast.
-        if (target->GetMapId() == 565 && target->GetEntry() == 18836 && target->HasAura(33147)) return false;
+        if (ai::encountercombat::InterruptShielded(target)) return false;
         if (target->IsNonMeleeSpellCasted(false, false, true)
             && ai::targetpolicy::IgnoresInterrupt(ai::PossibleAttackTargetsValue::IgnoreModeOf(target))) return false;
         size_t count = 0;

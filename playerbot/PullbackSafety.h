@@ -9,10 +9,57 @@
 #include <map>
 #include <vector>
 
-namespace hazard { struct Hazard; }
 class Player;
 class Unit;
 class PlayerbotAI;
+namespace hazard
+{
+    struct Hazard;
+    bool SafeFromStoredHazardsAt(Player* bot, float x, float y, float z, bool applyEncounterPolicy);
+}
+
+namespace ai::botmove
+{
+    // Reuse predictions only within one synchronous plan. A patrol can
+    // contribute several different observer positions with the same GUID.
+    struct IdleSight
+    {
+        struct Sample { Unit* mob; G3D::Vector3 center, point; float facing; bool detected; };
+        Player* bot;
+        std::vector<Sample> samples;
+        static thread_local IdleSight* active;
+        static thread_local bool screening;
+        struct Screen
+        {
+            bool previous = screening;
+            Screen() { screening = true; }
+            ~Screen() { screening = previous; }
+        };
+        IdleSight* previous = active;
+        explicit IdleSight(Player* player) : bot(player)
+        {
+            if (!previous || previous->bot != bot) active = this;
+        }
+        ~IdleSight() { active = previous; }
+    };
+
+    struct IdleObserver
+    {
+        Player* bot;
+        Unit* mob;
+        G3D::Vector3 center;
+        float radius;
+
+        IdleObserver(Player* player, Unit* source, G3D::Vector3 const& origin, float range);
+        IdleObserver(Player* player, hazard::Hazard const& zone);
+        bool Detects(G3D::Vector3 const& point) const;
+    };
+
+    // Pullback permits leaving an initially occupied region. Navigation
+    // additionally requires each exit leg to move away from its observer.
+    bool ClearsIdleObserver(IdleObserver const& observer, Movement::PointsArray const& path,
+        G3D::Vector3* blocked = nullptr, bool allowInitialExit = false);
+}
 
 namespace ai { namespace pullback
 {

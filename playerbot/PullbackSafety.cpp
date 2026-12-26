@@ -43,51 +43,47 @@ namespace ai { namespace pullback
 
         Point At(Unit* unit) { return {unit->GetPositionX(), unit->GetPositionY(), unit->GetPositionZ()}; }
         float Distance(Point a, Point b) { return SegmentDistance(a, b, b); }
-        float ObstacleDistance(Point p, Obstacle const& obstacle)
+        // Bounds only discard distant probes. Visibility is from the creature
+        // (including its projected patrol) to the proposed player position.
+        bool Detects(Player* bot, Point p, Obstacle const& obstacle, FailureDetails* failure)
         {
-            float best = Distance(p, obstacle.points.front());
+            if (obstacle.points.empty() || Outside(p, obstacle)) return false;
+            Creature* mob = bot->GetMap()->GetCreature(ObjectGuid(obstacle.sourceGuid));
+            if (!mob || !mob->AI()) return false;
+            G3D::Vector3 const candidate(p.x, p.y, p.z);
+            auto sees = [&](Point observer)
+            {
+                float const distance = Distance(p, observer);
+                if (distance > obstacle.radius || !botmove::IdleObserver(bot, mob,
+                    {observer.x, observer.y, observer.z}, obstacle.radius).Detects(candidate)) return false;
+                if (failure && !failure->reason)
+                {
+                    RecordObstacleFailure(failure, "idle-endpoint", p, obstacle, distance);
+                    failure->obstacle = observer;
+                }
+                return true;
+            };
+            if (sees(obstacle.points.front())) return true;
             for (size_t i = 1; i < obstacle.points.size(); ++i)
-                best = std::min(best, SegmentDistance(p, obstacle.points[i - 1], obstacle.points[i]));
-            return best;
+            {
+                Point const a = obstacle.points[i-1], b = obstacle.points[i];
+                G3D::Vector3 const delta(b.x-a.x, b.y-a.y, b.z-a.z);
+                float const length2 = delta.squaredLength();
+                if (length2 == 0.f) continue;
+                float const t = G3D::Vector3(p.x-a.x, p.y-a.y, p.z-a.z).dot(delta) / length2;
+                if (t > 0.f && t < 1.f && sees({a.x+t*delta.x, a.y+t*delta.y, a.z+t*delta.z})) return true;
+                if (sees(b)) return true;
+            }
+            return false;
         }
 
-
-        bool RouteSafe(Player* bot, Movement::PointsArray const& path, std::vector<Obstacle> const& obstacles,
-            bool checkHazards = true, FailureDetails* failure = nullptr)
+        bool IdleClear(Player* bot, Point p, std::vector<Obstacle> const& obstacles, FailureDetails* failure = nullptr)
         {
-            if (path.empty()) return false;
-            auto const& end = path.back();
-            if (!Clear({end.x, end.y, end.z}, obstacles, failure)) return false;
-            if (checkHazards && !partypos::SafeFromHazards(bot, end.x, end.y))
-            {
-                if (failure && !failure->reason)
-                { failure->reason = "hazard-endpoint"; failure->probe = {end.x, end.y, end.z}; }
-                return false;
-            }
-            // Exit permission is per obstacle, never for the entire route.
             for (auto const& obstacle : obstacles)
-            {
-                if (obstacle.points.empty()) continue;
-                auto const& start = path.front();
-                bool outside = ObstacleDistance({start.x, start.y, start.z}, obstacle) > obstacle.radius;
-                for (size_t i = 1; i < path.size(); ++i)
-                {
-                    auto const& a = path[i-1]; auto const delta = path[i]-a;
-                    unsigned const samples = std::max(1u, unsigned(std::ceil(delta.length()/0.5f)));
-                    for (unsigned n = 1; n <= samples; ++n)
-                    {
-                        auto const p = a+delta*(float(n)/float(samples));
-                        Point const probe{p.x,p.y,p.z};
-                        float const distance = ObstacleDistance(probe, obstacle);
-                        bool const inside = distance <= obstacle.radius;
-                        if (inside && outside)
-                        { RecordObstacleFailure(failure, "idle-route", probe, obstacle, distance); return false; }
-                        outside = outside || !inside;
-                    }
-                }
-            }
+                if (Detects(bot, p, obstacle, failure)) return false;
             return true;
         }
+
         std::vector<hazard::Hazard> LiveRouteHazards(Player* bot)
         {
             std::vector<hazard::Hazard> result;
@@ -102,7 +98,7 @@ namespace ai { namespace pullback
         bool LiveHazardRouteSafe(Player* bot, Movement::PointsArray const& path, FailureDetails* failure = nullptr)
         {
             if (path.empty()) return false;
-            bool const endpointSafe = partypos::SafeFromHazards(bot, path.back().x, path.back().y);
+            bool const endpointSafe = hazard::SafeFromStoredHazardsAt(bot, path.back().x, path.back().y, path.back().z, true);
             if (!endpointSafe && !failure) return false;
             if (!bot->GetPlayerbotAI()) return endpointSafe;
             auto const routeHazards = LiveRouteHazards(bot);
@@ -120,7 +116,7 @@ namespace ai { namespace pullback
             {
                 auto const& end = path.back();
                 for (auto const& info : routeHazards)
-                    if (hazard::HazardBlocks(bot, info, end.x, end.y, bot->GetPositionZ()))
+                    if (hazard::HazardBlocks(bot, info, end.x, end.y, end.z))
                     {
                         record("hazard-endpoint", {end.x, end.y, end.z}, {info.x, info.y, info.z}, info,
                             std::hypot(end.x - info.x, end.y - info.y));
@@ -206,39 +202,110 @@ namespace ai { namespace pullback
 
         // PathFinder accepts circles. Cover each swept segment with overlapping
         // circles, widening them just enough to close the gaps at their edges.
-        void AppendCircles(std::vector<Obstacle> const& obstacles, std::vector<hazard::Hazard>& zones)
+        void AppendCircles(Obstacle const& obstacle, std::vector<hazard::Hazard>& zones,
+            Movement::PointsArray const* route)
         {
-            for (auto const& obstacle : obstacles)
+            if (obstacle.points.empty()) return;
+            hazard::Hazard circle{};
+            circle.kind = hazard::HazardKind::IdleMobCircle;
+            circle.source = ObjectGuid(obstacle.sourceGuid);
+            auto add = [&](Point p, float radius)
             {
-                if (obstacle.points.empty()) continue;
-                hazard::Hazard circle{};
-                circle.kind = hazard::HazardKind::IdleMobCircle;
-                circle.source = ObjectGuid(obstacle.sourceGuid);
-                auto add = [&](Point p, float radius)
+                circle.x = p.x; circle.y = p.y; circle.z = p.z; circle.radius = radius;
+                zones.push_back(circle);
+            };
+            float const radius = obstacle.radius;
+            add(obstacle.points.front(), radius);
+            for (size_t i = 1; i < obstacle.points.size(); ++i)
+            {
+                auto const a = obstacle.points[i-1], b = obstacle.points[i];
+                float const length = Distance(a, b);
+                if (length <= 0.f) continue;
+                unsigned const steps = std::max(1u, unsigned(std::ceil(length / std::max(1.f, radius * 0.5f))));
+                float const r = std::hypot(radius, length / (2.f * steps));
+                zones.back().radius = std::max(zones.back().radius, r);
+                for (unsigned j = 1; j <= steps; ++j)
                 {
-                    circle.x = p.x; circle.y = p.y; circle.z = p.z; circle.radius = radius;
-                    zones.push_back(circle);
-                };
-                float const radius = obstacle.radius;
-                add(obstacle.points.front(), radius);
-                for (size_t i = 1; i < obstacle.points.size(); ++i)
+                    float const t = float(j) / steps;
+                    add({a.x+(b.x-a.x)*t, a.y+(b.y-a.y)*t, a.z+(b.z-a.z)*t}, r);
+                }
+                // A widened circle cannot extend the creature's real detection
+                // range. Include the closest interior patrol position for a
+                // grazing route. Project onto the plane normal to the patrol;
+                // the two ends are already represented above. No LOS here.
+                if (!route) continue;
+                G3D::Vector3 const origin(a.x, a.y, a.z);
+                G3D::Vector3 const axis = (G3D::Vector3(b.x, b.y, b.z) - origin) / length;
+                float best = radius * radius, along = 0.f;
+                for (size_t k = 1; k < route->size(); ++k)
                 {
-                    auto const a = obstacle.points[i-1], b = obstacle.points[i];
-                    float const length = Distance(a, b);
-                    unsigned const steps = std::max(1u, unsigned(std::ceil(length / std::max(1.f, radius * 0.5f))));
-                    float const r = std::hypot(radius, length / (2.f * steps));
-                    zones.back().radius = std::max(zones.back().radius, r);
-                    for (unsigned j = 1; j <= steps; ++j)
-                    {
-                        float const t = float(j) / steps;
-                        add({a.x+(b.x-a.x)*t, a.y+(b.y-a.y)*t, a.z+(b.z-a.z)*t}, r);
-                    }
+                    auto const from = (*route)[k-1] - origin, delta = (*route)[k] - (*route)[k-1];
+                    auto const side = delta - axis * delta.dot(axis);
+                    float const len2 = side.squaredLength();
+                    float const t = len2 > 1e-8f ? std::clamp(-from.dot(side) / len2, 0.f, 1.f) : 0.5f;
+                    auto const offset = from + delta * t;
+                    float const u = offset.dot(axis);
+                    if (u <= 0.f || u >= length) continue;
+                    float const d2 = (offset - axis * u).squaredLength();
+                    if (d2 <= best) { best = d2; along = u; }
+                }
+                if (along > 0.f && along != std::round(along * steps / length) * length / steps)
+                {
+                    auto const center = origin + axis * along;
+                    // Keep the end last for the next leg's radius adjustment.
+                    add({center.x, center.y, center.z}, radius);
+                    std::iter_swap(zones.end() - 1, zones.end() - 2);
                 }
             }
         }
 
+        void AppendCircles(std::vector<Obstacle> const& obstacles, std::vector<hazard::Hazard>& zones,
+            Movement::PointsArray const* route)
+        {
+            for (auto const& obstacle : obstacles) AppendCircles(obstacle, zones, route);
+        }
+
+        // Endpoints are checked separately, including the precise closest
+        // point on each patrol segment. Use the same patrol centers as native
+        // detours; LOS is evaluated only on overlapping runs of the route.
+        bool RouteSafe(Player* bot, Movement::PointsArray const& path, std::vector<Obstacle> const& obstacles,
+            FailureDetails* failure = nullptr)
+        {
+            if (path.empty()) return false;
+            std::vector<hazard::Hazard> patrol;
+            for (auto const& obstacle : obstacles)
+            {
+                if (obstacle.points.empty()) continue;
+                Creature* mob = bot->GetMap()->GetCreature(ObjectGuid(obstacle.sourceGuid));
+                if (!mob || !mob->AI()) continue;
+                auto clear = [&](Point center)
+                {
+                    botmove::IdleObserver const observer(bot, mob, {center.x, center.y, center.z}, obstacle.radius);
+                    G3D::Vector3 hit;
+                    if (botmove::ClearsIdleObserver(observer, path, &hit, true)) return true;
+                    Point const probe{hit.x, hit.y, hit.z};
+                    if (failure && !failure->reason)
+                    {
+                        RecordObstacleFailure(failure, "idle-route", probe, obstacle, Distance(probe, center));
+                        failure->obstacle = center;
+                    }
+                    return false;
+                };
+                if (obstacle.points.size() == 1)
+                {
+                    if (!clear(obstacle.points.front())) return false;
+                    continue;
+                }
+                patrol.clear();
+                AppendCircles(obstacle, patrol, &path);
+                for (auto const& zone : patrol)
+                    if (!clear({zone.x, zone.y, zone.z})) return false;
+            }
+            return true;
+        }
+
         std::vector<Obstacle> LiveObstacles(Player* bot, Movement::PointsArray const* path = nullptr,
-            Unit* permittedIdleTarget = nullptr, bool navigation = false)
+            Unit* permittedIdleTarget = nullptr, bool navigation = false, Point const* destination = nullptr)
         {
             std::vector<Obstacle> obstacles;
             PlayerbotAI* ai = bot ? bot->GetPlayerbotAI() : nullptr;
@@ -269,7 +336,7 @@ namespace ai { namespace pullback
                 bool operator()(Unit* unit) const
                 {
                     return unit && unit->IsCreature() && unit->IsInWorld() && unit->IsAlive()
-                        && !unit->IsInCombat() && unit->IsInMap(bot) && bot->CanAttack(unit)
+                        && !unit->IsInCombat() && unit->IsInMap(bot) && unit->AI()
                         && unit->IsWithinDist3d(center.x, center.y, center.z, range)
                         && NeedsAggroClearance(unit) && !partypos::EngagedByParty(bot, unit);
                 }
@@ -316,7 +383,7 @@ namespace ai { namespace pullback
                     obstacles.push_back(std::move(obstacle));
                 }
             };
-            Point center = At(bot);
+            Point center = destination ? *destination : At(bot);
             scan(center);
             if (path)
                 for (size_t i = 1; i < path->size(); ++i)
@@ -345,10 +412,10 @@ namespace ai { namespace pullback
             if (original.size() < 2 || !movementplanning::Frame::Allowed() || !bot->GetPlayerbotAI()
                 || bot->isRealPlayer() || bot->GetTransport()) return false;
             auto const& end = original.back();
-            if (!partypos::SafeFromHazards(bot, end.x, end.y)) return false;
+            if (!hazard::SafeFromStoredHazardsAt(bot, end.x, end.y, end.z, true)) return false;
 
             auto zones = LiveRouteHazards(bot);
-            AppendCircles(obstacles, zones);
+            AppendCircles(obstacles, zones, &original);
             if (!botmove::UsesGroundObstacles(bot, zones)) return false;
             Movement::PointsArray candidate;
             G3D::Vector3 const start(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
@@ -363,7 +430,8 @@ namespace ai { namespace pullback
             if (!ignoreIdleAdds)
             {
                 auto const nearby = LiveObstacles(bot, &candidate, permittedIdleTarget);
-                if (!RouteSafe(bot, candidate, nearby, false)) return false;
+                auto const& finish = candidate.back();
+                if (!IdleClear(bot, {finish.x,finish.y,finish.z}, nearby) || !RouteSafe(bot, candidate, nearby)) return false;
             }
             if (!LiveHazardRouteSafe(bot, candidate)) return false;
             result.swap(candidate);
@@ -378,7 +446,7 @@ namespace ai { namespace pullback
     {
         if (bot && bot->IsInWorld() && !bot->isRealPlayer() && bot->GetMap()->IsDungeon()
             && (!bot->IsInCombat() || sPlayerbotAIConfig.combatMoveSafetyEnabled))
-            AppendCircles(LiveObstacles(bot, path, nullptr, true), zones);
+            AppendCircles(LiveObstacles(bot, path, nullptr, true), zones, path);
     }
 
     static bool ScheduledApproach(Player* bot, Unit* unit)
@@ -497,24 +565,34 @@ namespace ai { namespace pullback
 
     bool PositionSafe(Player* bot, float x, float y, float z, FailureDetails* failure)
     {
-        return EncounterBoundsAllow(bot,x,y,z,failure) && Clear({x,y,z},LiveObstacles(bot),failure);
+        Point const point{x,y,z};
+        return EncounterBoundsAllow(bot,x,y,z,failure)
+            && IdleClear(bot, point, LiveObstacles(bot, nullptr, nullptr, false, &point), failure);
     }
 
     std::function<bool(float,float)> IdlePositionCheck(Player* bot, std::list<Unit*> const& nearby)
     {
-        std::vector<hazard::Hazard> idle;
+        auto obstacles = LiveObstacles(bot);
+        std::set<uint64> seen;
+        for (auto const& obstacle : obstacles) seen.insert(obstacle.sourceGuid);
         for (Unit* unit : nearby)
         {
             hazard::Hazard h;
-            if (hazard::IdleMobHazard(bot,unit,h)) idle.push_back(std::move(h));
+            if (!unit || !unit->IsCreature() || !seen.insert(unit->GetObjectGuid().GetRawValue()).second
+                || !hazard::IdleMobHazard(bot,unit,h)) continue;
+            Obstacle obstacle;
+            obstacle.sourceGuid = unit->GetObjectGuid().GetRawValue();
+            obstacle.sourceEntry = unit->GetEntry();
+            obstacle.points.push_back(At(unit));
+            obstacle.radius = unit->GetAttackDistance(bot);
+            Bound(obstacle);
+            obstacles.push_back(std::move(obstacle));
         }
-        return [bot, obstacles=LiveObstacles(bot), idle=std::move(idle)](float x,float y)
+        return [bot, obstacles=std::move(obstacles)](float x,float y)
         {
-            float const z=bot->GetPositionZ();
-            if (!EncounterBoundsAllow(bot,x,y,z,nullptr) || !Clear({x,y,z},obstacles)) return false;
-            for (auto const& h : idle)
-                if (hazard::HazardBlocks(bot,h,x,y,z)) return false;
-            return true;
+            float z = bot->GetPositionZ();
+            if (!partypos::TerrainOK(bot->GetMap(), z, x, y, z)) return false;
+            return EncounterBoundsAllow(bot,x,y,z,nullptr) && IdleClear(bot,{x,y,z},obstacles);
         };
     }
     bool MoveAllowed(Player* bot, float x, float y, float z, std::vector<Point>* checkedPath, bool ignoreIdleAdds,
@@ -550,14 +628,16 @@ namespace ai { namespace pullback
         if (!janalai::FirewallPathSafe(bot, path)) return fail("janalai-firewall-route");
         if (bounds && !bossarena::Inside(*bounds, path.back().x, path.back().y))
             return fail("arena-route");
+        botmove::IdleSight sight(bot);
         std::vector<Obstacle> obstacles;
         bool safe = true;
         if (!ignoreIdleAdds)
         {
             obstacles = LiveObstacles(bot, &path, permittedIdleTarget);
-            if (!Clear({x, y, z}, obstacles, failure)) return fail("idle-endpoint");
+            if (!IdleClear(bot, {x, y, z}, obstacles, failure)) return fail("idle-endpoint");
             auto const& end = path.back();
-            if (!Clear({end.x, end.y, end.z}, obstacles, failure)) return fail("idle-path-endpoint");
+            if ((end.x != x || end.y != y || end.z != z)
+                && !IdleClear(bot, {end.x, end.y, end.z}, obstacles, failure)) return fail("idle-path-endpoint");
             if (path.size() == 1)
             {
                 if (Distance(At(bot), {end.x, end.y, end.z}) > 0.5f) return fail("single-point-path");
@@ -565,7 +645,7 @@ namespace ai { namespace pullback
             else
             {
                 path.front() = G3D::Vector3(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
-                safe = RouteSafe(bot, path, obstacles, false, failure);
+                safe = RouteSafe(bot, path, obstacles, failure);
             }
         }
         if (!safe || !LiveHazardRouteSafe(bot, path, failure))
@@ -594,11 +674,12 @@ namespace ai { namespace pullback
         Movement::PointsArray path;
         for (Point const& p : points) path.emplace_back(p.x, p.y, p.z);
         path.front() = G3D::Vector3(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+        botmove::IdleSight sight(bot);
         std::vector<Obstacle> const obstacles = LiveObstacles(bot, &path);
         auto const& end = path.back();
         FailureDetails failure;
-        bool const allowed = Clear({end.x, end.y, end.z}, obstacles, &failure)
-            && (RouteSafe(bot, path, obstacles, false, &failure)
+        bool const allowed = IdleClear(bot, {end.x, end.y, end.z}, obstacles, &failure)
+            && (RouteSafe(bot, path, obstacles, &failure)
                 || (detour && TryGroundDetour(bot, path, obstacles, false, nullptr, *detour)));
         if (!allowed && bot->GetMapId() == 532 && std::getenv("BOT_KARA_AUDIT"))
         {

@@ -15,6 +15,7 @@
 #include "playerbot/BotMovementPrimitives.h"   // 公共移动框架 ai::botmove
 #include "Server/DBCStores.h"   // [2026-11-23] AOE 半径取 spellradius.dbc（sSpellRadiusStore）
 #include "playerbot/playerbot.h"
+#include "playerbot/strategy/druid/WildBuff.h"
 #include "playerbot/AiFactory.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/HunterMisdirection.h"
@@ -1417,7 +1418,7 @@ namespace
     //   便于直接定位（SpellId 是否为 0、是否就绪、CanCastSpell 结果码、当前形态、蓝量、身上光环名单）。
     //   绝不做"连续 N 次就放弃/改人形"的静默降级 —— 那只会把问题藏起来。
     void PrepLogCastFail(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* item, uint32 fails,
-        ai::dpsfsm::State lastState)
+        ai::dpsfsm::State lastState, Unit* target = nullptr)
     {
         Player* bot = s.bot ? s.bot : (ai ? ai->GetBot() : nullptr);
         if (!bot || !m)
@@ -1431,11 +1432,26 @@ namespace
         last = now;
 
         uint32 const id = SpellId(ai, bot, m, item, false);
+        if (!target) target = bot;
         SpellCastResult res = SPELL_FAILED_DONT_REPORT;
         bool const can = id
-            ? ai->CanCastSpell(id, bot, 0, false, nullptr, false, false, false, &res) : false;
+            ? ai->CanCastSpell(id, target, 0, false, nullptr, false, false, false, &res) : false;
+        std::string details;
+        if (ai::wildbuff::IsWild(item))
+        {
+            details = " target=" + std::to_string(target->GetObjectGuid().GetRawValue()) + " wild_id:ms=";
+            bool found = false;
+            for (uint32 rank : ai::wildbuff::ranks)
+                if (auto* holder = target->GetSpellAuraHolder(rank))
+                {
+                    if (found) details += ",";
+                    details += std::to_string(rank) + ":" + std::to_string(holder->GetAuraDuration());
+                    found = true;
+                }
+            if (!found) details += "none";
+        }
         std::string auras;
-        for (auto const& itr : bot->GetSpellAuraHolderMap())
+        for (auto const& itr : target->GetSpellAuraHolderMap())
         {
             SpellAuraHolder* holder = itr.second;
             SpellEntry const* proto = holder ? holder->GetSpellProto() : nullptr;
@@ -1448,11 +1464,11 @@ namespace
             auras += proto->SpellName[0];
         }
         sLog.outError("[DPSFSM-PREP-FAIL] %s spec=%s item=%s fails=%u reason=%s last=%s "
-            "id=%u ready=%d can=%d res=%d form=%u mana=%.0f auras=[%s]",
+            "id=%u ready=%d can=%d res=%d form=%u mana=%.0f auras=[%s]%s",
             bot->GetName(), ai::dpsfsm::SpecName(m->spec), item, fails,
             id ? "castfailed" : "notlearned", ai::dpsfsm::StateName(lastState),
             id, (id && bot->IsSpellReady(id)) ? 1 : 0, can ? 1 : 0, int(res),
-            uint32(bot->GetShapeshiftForm()), bot->GetPowerPercent(), auras.c_str());
+            uint32(bot->GetShapeshiftForm()), bot->GetPowerPercent(), auras.c_str(), details.c_str());
     }
 
     // [2026-11-02 根因·实测] `[DPSFSM-PREP-FAIL]` 抓到的暗牧/鸟德/防骑"castfailed"其实都是
@@ -20677,17 +20693,23 @@ namespace ai
         if (st == State::Prep && TickUpkeep(ai, m, s, /*requiresTankForm=*/true) == TickResult::Acted)
             return TickResult::Acted;
 
-        // Follow the live council assignment even if the old victim is still
-        // an otherwise valid tank. Ordinary rescue deliberately ignores that case.
-        if (!needPrep && !survivalNeeded && encountergroup::Active(bot))
-            if (Unit* assigned=encountergroup::Focus(bot); assigned && assigned->GetVictim()
-                && assigned->GetVictim()!=bot && encountergroup::IsOwner(bot,assigned)
-                && TryHandoffTaunt(ai,m,s,kind,assigned))
+        // Explicit transfers may replace a valid tank. Ordinary rescue may not.
+        if (!needPrep && !survivalNeeded)
+        {
+            Unit* assigned = assignment.handoff;
+            if (!assigned && encountergroup::Active(bot))
+            {
+                Unit* focus = encountergroup::Focus(bot);
+                if (focus && encountergroup::IsOwner(bot, focus)) assigned = focus;
+            }
+            if (assigned && assigned->GetVictim() && assigned->GetVictim() != bot
+                && TryHandoffTaunt(ai, m, s, kind, assigned))
             {
                 ++m->tankTaunts;
-                TankFocusTarget(ai,m,s,assigned);
+                TankFocusTarget(ai, m, s, assigned);
                 return TickResult::Acted;
             }
+        }
 
         // Form swaps run inside the owning FSM, before generic threat upkeep.
         // The same admission also rejects an off-duty tank's ordinary taunt.
@@ -21373,13 +21395,6 @@ namespace ai
                 (duration > 0 ? std::min<int32>(5000, duration / 4) : 0);
             return TargetAuraRemain(ai, bot, m, item, unit) > margin;
         };
-        auto prepAuraPresent = [&](char const* item, Unit* unit) -> bool
-        {
-            if (prepAuraUp(item, unit)) return true;
-            // [2026-12-25 站长口径] 已有野性赐福就视为已有野性印记，
-            // 不再对已被赐福覆盖的成员反复施放野性印记（castfailed 会让准备层永远 pending）。
-            return strcmp(item, "mark of the wild") == 0 && prepAuraUp("gift of the wild", unit);
-        };
         // 缺才补；临战回执还要求光环剩余时间足以覆盖起手。
         auto prepBuff = [&](char const* item) -> bool
         {
@@ -21392,23 +21407,33 @@ namespace ai
         };
         auto buffKey = [](char const* item, Player* member)
         {
+            if (ai::wildbuff::IsWild(item)) item = "mark of the wild";
             return std::string(item) + "#" + std::to_string(member->GetGUIDLow());
         };
-        auto findBuffTarget = [&](char const* single, char const* party, uint32 partyId = 0) -> Player*
+        auto findBuffTarget = [&](char const* single, char const* party, uint32 partyId = 0, bool preview = false) -> Player*
         {
+            ai::wildbuff::Offer offer;
+            bool const wild = ai::wildbuff::IsWild(single);
+            uint32 const candidate = wild ? (partyId ? partyId : SpellId(ai, bot, m, single, false)) : 0;
             auto needsBuff = [&](Player* member)
             {
-                if (!member || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot)
-                    || bot->GetDistance(member) > 30.0f || !bot->IsWithinLOSInMap(member)
-                    || prepAuraPresent(single, member)
-                    || (partyId ? member->HasAura(partyId) : prepAuraPresent(party, member))) return false;
+                if (!member || !member->IsAlive() || member->IsGameMaster() || !member->IsInWorld() || !member->IsInMap(bot)
+                    || bot->GetDistance(member) > 30.0f) return false;
+                if (wild)
+                {
+                    if (!candidate || ai::wildbuff::Covered(bot, member, candidate, offer, combatWindow ? 30000 : 0))
+                        return false;
+                }
+                else if (prepAuraUp(single, member)
+                    || (partyId ? member->HasAura(partyId) : prepAuraUp(party, member))) return false;
+                if (!bot->IsWithinLOSInMap(member)) return false;
                 std::string const key = buffKey(partyId ? party : single, member);
                 if (blocked(key.c_str()))
                 {
                     markPending(key.c_str());
                     return false; // Continue scanning other members during this target's backoff.
                 }
-                return !partyId || ai->CanCastSpell(partyId, member, 0);
+                return preview || !partyId || ai->CanCastSpell(partyId, member, 0);
             };
             if (needsBuff(bot))
                 return bot;
@@ -21444,7 +21469,15 @@ namespace ai
             if (!learned(item))
                 return false;
             std::string const key = buffKey(item, target);
+            auto covered = [&]()
+            {
+                ai::wildbuff::Offer offer;
+                return ai::wildbuff::IsWild(item)
+                    && ai::wildbuff::Covered(bot, target, SpellId(ai, bot, m, item, false), offer, combatWindow ? 30000 : 0);
+            };
+            if (covered()) return false;
             if (castPrep(item, target, key)) return true;
+            if (covered()) return false;
             markPending(key.c_str());
             if (PrepFailureTransient(ai, bot, SpellId(ai, bot, m, item, false), target))
             {
@@ -21453,7 +21486,7 @@ namespace ai
             }
             m->prepFailAt[key] = now;
             uint32 const fails = ++m->prepFails[key];
-            PrepLogCastFail(ai, m, s, item, fails, State::Prep);
+            PrepLogCastFail(ai, m, s, item, fails, State::Prep, target);
             prepLog(item, "castfailed");
             return false;
         };
@@ -21568,7 +21601,9 @@ namespace ai
                 ShapeshiftForm const want = DrWantedForm(ai, m);
                 ShapeshiftForm const cur = bot->GetShapeshiftForm();
                 bool const motwLearned = learned("mark of the wild") || learned("gift of the wild");
-                bool const motwGap = motwLearned && !inCombat && findBuffTarget("mark of the wild", "gift of the wild");
+                uint32 const gift = !inCombat && bot->GetGroup() ? SpellId(ai, bot, m, "gift of the wild", false) : 0;
+                bool const motwGap = !inCombat && (findBuffTarget("mark of the wild", "gift of the wild")
+                    || (gift && Ready(bot, gift) && findBuffTarget("mark of the wild", "gift of the wild", gift, true)));
 
                 if (motwGap && (cur == FORM_NONE || DrInRoleForm(want, cur)))
                 {
@@ -22133,8 +22168,15 @@ namespace ai
             return false;
         }
         if (ai->IsRaidReadyHolding())
-            return !encounterpull::Active(bot)
-                && !encounterpull::MemberManaReady(bot);
+        {
+            if (encounterpull::Active(bot)) return false;
+            // The bear threshold applies after shifting. Finish ordinary mana
+            // recovery in caster form before paying for the shift.
+            if (ai->IsRaidReadyPreparing() && bot->getClass() == CLASS_DRUID
+                && bot->GetShapeshiftForm() == FORM_NONE && PlayerbotAI::IsTank(bot))
+                return ManaNeedsRecovery(bot, m);
+            return !encounterpull::MemberManaReady(bot);
+        }
         return ManaNeedsRecovery(bot, m);
     }
 
@@ -22157,6 +22199,11 @@ namespace ai
             m->prepDrinking = m->prepRecovering = false;
             return false;
         }
+        // Do not undo a ready bear's form at the ordinary 80% drink threshold.
+        if (bot->getClass() == CLASS_DRUID
+            && (bot->GetShapeshiftForm() == FORM_BEAR || bot->GetShapeshiftForm() == FORM_DIREBEAR))
+            if (PlayerbotAI* ai = bot->GetPlayerbotAI(); ai && ai->IsRaidReadyPreparing())
+                return NeedsManaRecovery(ai);
         m->prepRecovering = ManaNeedsRecovery(bot, m);
         return m->prepRecovering;
     }
@@ -22486,7 +22533,7 @@ namespace ai
             if (m->castThisTick || ai->SkillIssuedThisTick()
                 || bot->IsNonMeleeSpellCasted(false, false, true)) return true;
         }
-        bool const mana = raidReady ? !encounterpull::MemberManaReady(bot)
+        bool const mana = raidReady ? NeedsManaRecovery(ai)
             : ManaNeedsRecovery(bot, m);
         bool const health = raidReady ? !encounterpull::ResourceReady(bot->GetHealth(), bot->GetMaxHealth())
             : bot->GetHealth() < bot->GetMaxHealth();
@@ -22508,8 +22555,10 @@ namespace ai
         if (!mana && !health) return false;
         if (bot->getClass() == CLASS_DRUID && bot->GetShapeshiftForm() != FORM_NONE)
         {
-            // Shifting back spends mana. Once in the role form, finish by passive regeneration.
-            if (raidReady) return false;
+            // Below the ready floor a bear needs to drink in caster form.
+            if (raidReady && !(ai->IsRaidReadyPreparing() && mana
+                && (bot->GetShapeshiftForm() == FORM_BEAR || bot->GetShapeshiftForm() == FORM_DIREBEAR)))
+                return false;
             ShapeshiftForm const want = DrWantedForm(ai, m);
             if (DrInRoleForm(want, bot->GetShapeshiftForm())) m->prepOrigForm = uint8(want);
             bot->RemoveSpellsCausingAura(SPELL_AURA_MOD_SHAPESHIFT);
@@ -27524,6 +27573,66 @@ namespace ai
         return true;
     }
 
+    // A successful action consumes the tick. Only a quiet, fully prepared
+    // update may acknowledge the window, including for the pull driver.
+    static bool TickPreparationAck(PlayerbotAI* ai, BotMem* m, Player* bot, uint32 prepNow, bool prepIntent)
+    {
+        bool const combatWindow = prepIntent && m->prepResourcesReady;
+        Snapshot ps;
+        ps.bot = bot;
+        ps.casting = bot->IsNonMeleeSpellCasted(false, false, true);
+        ps.gcd = bot->HasGCD(nullptr);
+        ps.power = bot->GetPowerPercent();
+        bool pending = false;
+        if (TickPrepCore(ai, m, ps, false, combatWindow, &pending) == TickResult::Acted)
+        {
+            m->prepPendingLast = true;
+            m->prepWasReady = false;
+            return true;
+        }
+        // [2026-11-05 修复] 德鲁伊的回执必须等**角色形态回位**：为补 MotW / 喝水
+        //   主动脱掉的形态还在补时，这一 tick 不能报 ready —— 否则队伍会在坦克
+        //   “光着身子/猫形态”时开拉。形态技能没学会时 want=FORM_NONE ⇒ 不拦。
+        bool formReady = true;
+        if (bot->getClass() == CLASS_DRUID)
+        {
+            ShapeshiftForm const wantDruid = DrWantedForm(ai, m);
+            ShapeshiftForm const curDruid = bot->GetShapeshiftForm();
+            // 熊的两种形态都算“回位”（巨熊/熊）；技能没学会时 want=NONE ⇒ 不拦。
+            formReady = (wantDruid == FORM_NONE)
+                || (wantDruid == FORM_DIREBEAR
+                    && (curDruid == FORM_DIREBEAR || curDruid == FORM_BEAR))
+                || curDruid == wantDruid;
+        }
+        if (combatWindow && !pending && !ps.casting && !ps.gcd && formReady)
+        {
+            m->prepReadyAt = prepNow;
+            if (!m->prepWasReady)
+                sLog.outError("[DPSFSM-PREP-WINDOW] %s phase=ready map=%u inst=%u stage=%u target=" UI64FMTD,
+                    bot->GetName(), m->prepMap, m->prepInstance, uint32(m->prepStage),
+                    m->prepTarget.GetRawValue());
+            m->prepWasReady = true;
+        }
+        else
+        {
+            m->prepWasReady = false;
+            // [2026-11-08] 诊断：为什么没写准备回执。10 秒节流，只打一次原因组合，
+            //   用于定位"坦克等自己的 fsm-pending"到底卡在哪一项。
+            if (!m->prepWaitLogAt
+                || WorldTimer::getMSTimeDiff(m->prepWaitLogAt, prepNow) >= 10000)
+            {
+                m->prepWaitLogAt = prepNow;
+                sLog.outError("[DPSFSM-PREP-ACK] %s no-ack map=%u inst=%u stage=%u "
+                    "combatWindow=%d intent=%d resources=%d pending=%d casting=%d gcd=%d formReady=%d",
+                    bot->GetName(), bot->GetMapId(), bot->GetInstanceId(), uint32(m->prepStage),
+                    int(combatWindow), int(prepIntent), int(m->prepResourcesReady), int(pending),
+                    int(ps.casting), int(ps.gcd), int(formReady));
+            }
+        }
+        m->prepPendingLast = pending || !formReady;
+        return false;
+    }
+
     static bool TickInner(PlayerbotAI* ai)
         {
             if (!ai || !ai->GetBot())
@@ -27738,6 +27847,21 @@ namespace ai
             if (TickPull(ai))
             {
                 m->holdThisTick = m->openingHoldThisTick = true;
+                // PrepareForPull may be waiting for this very tank. TickPull
+                // owns the update, so the ordinary preparation pass below is
+                // unreachable. Publish the real ack for the next admission.
+                if (m->prepDriver == bot->GetObjectGuid() && m->prepResourcesReady
+                    && m->prepBlockedAt.count(bot->GetGUIDLow()) && !ai->SkillIssuedThisTick()
+                    && (!ai->IsRaidReadyHolding() || ai->IsRaidReadyPreparing()))
+                {
+                    uint32 const now = WorldTimer::getMSTime();
+                    uint32 const prepNow = now ? now : 1;
+                    if (NativePullReservation(bot, m, prepNow) && !PartyInCombat(bot, false))
+                    {
+                        m->prepReadyAt = 0;
+                        if (TickPreparationAck(ai, m, bot, prepNow, true)) return true;
+                    }
+                }
                 if (!ai->IsRaidReadyHolding()) (void)TickTankMovingInstants(ai, m, bot);
                 return true;
             }
@@ -28141,7 +28265,6 @@ namespace ai
                     uint32 const rawNow = WorldTimer::getMSTime();
                     uint32 const prepNow = rawNow ? rawNow : 1;
                     bool const prepIntent = CombatPrepActive(bot, m, prepNow);
-                    bool const combatWindow = prepIntent && m->prepResourcesReady;
                     m->prepReadyAt = 0;
                     if (PreparationNeedsRecovery(bot, m))
                     {
@@ -28176,58 +28299,7 @@ namespace ai
                         }
                         return false;
                     }
-                    Snapshot ps;
-                    ps.bot = bot;
-                    ps.casting = bot->IsNonMeleeSpellCasted(false, false, true);
-                    ps.gcd = bot->HasGCD(nullptr);
-                    ps.power = bot->GetPowerPercent();
-                    bool pending = false;
-                    if (TickPrepCore(ai, m, ps, false, combatWindow, &pending) == TickResult::Acted)
-                    {
-                        m->prepPendingLast = true;
-                        m->prepWasReady = false;
-                        return true;
-                    }
-                    // [2026-11-05 修复] 德鲁伊的回执必须等**角色形态回位**：为补 MotW / 喝水
-                    //   主动脱掉的形态还在补时，这一 tick 不能报 ready —— 否则队伍会在坦克
-                    //   “光着身子/猫形态”时开拉。形态技能没学会时 want=FORM_NONE ⇒ 不拦。
-                    bool formReady = true;
-                    if (bot->getClass() == CLASS_DRUID)
-                    {
-                        ShapeshiftForm const wantDruid = DrWantedForm(ai, m);
-                        ShapeshiftForm const curDruid = bot->GetShapeshiftForm();
-                        // 熊的两种形态都算“回位”（巨熊/熊）；技能没学会时 want=NONE ⇒ 不拦。
-                        formReady = (wantDruid == FORM_NONE)
-                            || (wantDruid == FORM_DIREBEAR
-                                && (curDruid == FORM_DIREBEAR || curDruid == FORM_BEAR))
-                            || curDruid == wantDruid;
-                    }
-                    if (combatWindow && !pending && !ps.casting && !ps.gcd && formReady)
-                    {
-                        m->prepReadyAt = prepNow;
-                        if (!m->prepWasReady)
-                            sLog.outError("[DPSFSM-PREP-WINDOW] %s phase=ready map=%u inst=%u stage=%u target=" UI64FMTD,
-                                bot->GetName(), m->prepMap, m->prepInstance, uint32(m->prepStage),
-                                m->prepTarget.GetRawValue());
-                        m->prepWasReady = true;
-                    }
-                    else
-                    {
-                        m->prepWasReady = false;
-                        // [2026-11-08] 诊断：为什么没写准备回执。10 秒节流，只打一次原因组合，
-                        //   用于定位"坦克等自己的 fsm-pending"到底卡在哪一项。
-                        if (!m->prepWaitLogAt
-                            || WorldTimer::getMSTimeDiff(m->prepWaitLogAt, prepNow) >= 10000)
-                        {
-                            m->prepWaitLogAt = prepNow;
-                            sLog.outError("[DPSFSM-PREP-ACK] %s no-ack map=%u inst=%u stage=%u "
-                                "combatWindow=%d intent=%d resources=%d pending=%d casting=%d gcd=%d formReady=%d",
-                                bot->GetName(), bot->GetMapId(), bot->GetInstanceId(), uint32(m->prepStage),
-                                int(combatWindow), int(prepIntent), int(m->prepResourcesReady), int(pending),
-                                int(ps.casting), int(ps.gcd), int(formReady));
-                        }
-                    }
-                    m->prepPendingLast = pending || !formReady;
+                    if (TickPreparationAck(ai, m, bot, prepNow, prepIntent)) return true;
                     // Tank combat discovery must not start a pull while admission is waiting.
                     if (ai->IsRaidReadyHolding()) return true;
                     if (prepIntent || ai->IsTank(bot))
@@ -28387,7 +28459,7 @@ namespace ai
                 // [2026-10-30] 心跳，10 秒一条；pol/eng/mov/melee 用于定位"白字平砍变少"。
                 //   [2026-10-31 S1] pol 改为"这一轮是否走策略表"（mode=1/2/3）——原先是读 policy 布尔，
                 //   现在只是 DecisionMode 的一个投影；字段名保持不变，避免打断既有解析脚本。
-                sLog.outError("[DPSFSM-HB] %s spec=%s state=%s pol=%d incombat=%d target=%s hp=%.0f res=%.0f auras=%u dup=%u ticks=%u casts=%u eng=%u mov=%u melee=%u",
+                sLog.outError("[DPSFSM-HB] %s spec=%s state=%s pol=%d incombat=%d target=%s hp=%.0f res=%.0f auras=%u dup=%u ticks=%u casts=%u eng=%u mov=%u melee=" UI64FMTD,
                     bot->GetName(), SpecName(m->spec), StateName(m->state),
                     0, bot->IsInCombat() ? 1 : 0,
                     bot->GetVictim() ? bot->GetVictim()->GetName() : "-", bot->GetHealthPercent(), bot->GetPowerPercent(),

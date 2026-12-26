@@ -1083,7 +1083,7 @@ namespace dpspolicy
                         //   "没进候选"还是"估值算低了"——这条日志直接把 dmg / actSec / cost / score 摊开。
                         if (m->flags.insert(std::string("est:") + c.name).second)
                             sLog.outError("[DPS-EST] %s spec=%s spell=%s dmg=%.0f actSec=%.2f cost=%d score=%.1f",
-                                s.bot->GetName(), ai::dpsfsm::SpecName(m->spec), c.name, dmg, actSec,
+                                s.bot->GetName(), ai::dpsfsm::SpecName(m->spec), c.name.c_str(), dmg, actSec,
                                 dpsvalue::EffectiveCost(s.bot, c), score);
                     }
                     if (score > bestAutoScore)

@@ -1,6 +1,8 @@
 #include "playerbot/BossOpening.h"
 #include "playerbot/encounters/nightbane/nightbane.h"
 #include "playerbot/encounters/hydross/hydross.h"
+#include "playerbot/encounters/solarian/solarian.h"
+#include "playerbot/encounters/alar/alar.h"
 #include "playerbot/encounters/the_eye_kaelthas/the_eye_kaelthas.h"
 #include "playerbot/encounters/leotheras/leotheras.h"
 #include "playerbot/TargetRulePolicy.h"
@@ -798,6 +800,7 @@ bool PossibleAttackTargetsValue::AllowsTarget(Unit* target, Player* bot, bool ma
 bool PossibleAttackTargetsValue::AllowsTargetWithoutControl(Unit* target, Player* bot, bool manualPull, bool utility)
 {
     if (!target || !bot || target->GetTypeId() != TYPEID_UNIT) return true;
+    if (target->GetMapId() == 550 && (!solarian::AllowsTarget(target) || !alar::AllowsTarget(bot, target))) return false;
     // [2026-12-11 站长口径] **设计上不可选中/不可交互的怪永远不是攻击目标**。
     //   例：王子 60% 之后的地狱火（17646）`UnitFlags = UNIT_FLAG_UNINTERACTIBLE(0x02000000)`，
     //   核心 `Unit::CanAttackServerside()` 的拒绝掩码里就含这一位 —— 它本来就不能被选中。
@@ -852,7 +855,9 @@ bool PossibleAttackTargetsValue::AllowsTargetWithoutControl(Unit* target, Player
 
 bool PossibleAttackTargetsValue::AllowsDamageTarget(Unit* target, Player* bot, bool manualPull)
 {
-    return target && bot && maulgartarget::Allows(target->GetMapId(), target->GetEntry(),
+    return target && bot && (target->GetMapId() != 550 || (the_eye_kaelthas::AllowsAdvisor(bot, target)
+        && the_eye_kaelthas::AllowsLateDamage(bot, target)))
+        && maulgartarget::Allows(target->GetMapId(), target->GetEntry(),
         bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot), false)
         && AllowsTarget(target, bot, manualPull) && !IsImmuneToDamage(target, bot);
 }
@@ -1261,6 +1266,7 @@ int PossibleAttackTargetsValue::ThreatTier(Unit* target, Player* bot)
     // Keep a marked focus eligible for priority consumers; its precedence is
     // the independent skull condition in CompareFocusPriority, not a new tier.
     if (IsSkullMarked(target, bot)) return 5;
+    if (target && target->GetMapId() == 550 && alar::Priority(bot, target)) return 5;
     if (ai::the_eye_kaelthas::Priority(bot, target)) return 5;
     if (target && target->GetEntry()==17261 && nightbane::Handles(bot,target)) return 5;
     // Keep ordinary AoE selection ahead of single-target damage. The boss

@@ -66,6 +66,7 @@ namespace ai::encountergroup
             uint32 checked=0,combatChecked=0;
             bool started=false,stale=false,notified=false;
             bool single=false,gruul=false,temporary=false,plannedPull=false;
+            bool tenPlayerPlan=false;
             ObjectGuid releasedTarget, releasedOwner;
             uint32 releasedAt=0;
             std::string combatRejected;
@@ -79,9 +80,16 @@ namespace ai::encountergroup
             return bot && bot->IsInWorld() && bot->GetMap() && bot->GetGroup()
                 && !bot->IsBeingTeleported();
         }
-        bool UsesPrepullReadyPlan(Player* member)
+        std::size_t ExpectedReadyMembers(Player* scope)
         {
-            return member->GetMapId()==565 || member->GetGroup()->GetMembersCount()==10;
+            // Keep unavailable slots in the expected count. ReadyRoster must
+            // still reject a missing member, never infer an observer from absence.
+            auto const& slots=scope->GetGroup()->GetMemberSlots();
+            return slots.size()-std::count_if(slots.begin(),slots.end(),[&](auto const& slot)
+            {
+                Player* p=scope->GetMap()->GetPlayer(slot.guid);
+                return p && p->IsGameMaster();
+            });
         }
         bool Human(Player* player)
         { return !player->GetPlayerbotAI() || player->GetPlayerbotAI()->IsRealPlayer(); }
@@ -576,11 +584,14 @@ namespace ai::encountergroup
         bool const tide=requester->GetMapId()==morogrim::Map && requestedBoss && requestedBoss->GetEntry()==morogrim::Boss;
         bool const council=requester->GetMapId()==karathress::Map && requestedBoss && requestedBoss->GetEntry()==karathress::Boss;
         bool const lady=requester->GetMapId()==vashj::MapId && requestedBoss && requestedBoss->GetEntry()==vashj::Boss;
-        if(!tide && !council && !lady && !UsesPrepullReadyPlan(requester)){refreshGear();return;}
         bool const ten=requester->GetMapId()!=565;
+        bool const tenPlayerPlan=ten && !tide && !council && !lady;
+        auto const expected=ExpectedReadyMembers(requester);
+        if(tenPlayerPlan && expected!=10){refreshGear();return;}
         (void)spread::Profiles();
         ReadyState next;
         next.single=ten;
+        next.tenPlayerPlan=tenPlayerPlan;
         next.roster=ReadyRoster(requester);
         auto const specs=ten?std::vector<spread::EncounterGroupSpec>{}:spread::EncounterGroups(565,18831);
         Creature* selected=requester->GetMap()->GetCreature(requester->GetSelectionGuid());
@@ -623,7 +634,7 @@ namespace ai::encountergroup
         if(!selected || !selected->IsAlive() || !entries.count(selected->GetEntry()))
             next.duties.error=ten?"无法唯一识别当前Boss，请选中Boss后再次发起就位确认。"
                 :"请选择莫加尔、助手或格鲁尔，再次发起就位确认以锁定职责。";
-        else if(next.roster.size()!=std::size_t(group->GetMembersCount()-std::count_if(group->GetMemberSlots().begin(),group->GetMemberSlots().end(),[&](auto const& slot){Player* p=requester->GetMap()->GetPlayer(slot.guid);return p && p->IsGameMaster();})))
+        else if(next.roster.size()!=expected)
             next.duties.error="全体团员须在线并位于同一副本，才能锁定Boss职责。";
         else
         {
@@ -990,10 +1001,12 @@ namespace ai::encountergroup
             }
         }
         // Combat discovery also creates state for raids without a pre-pull plan.
-        if(!UsesPrepullReadyPlan(member))return true;
         {
             std::lock_guard<std::mutex> lock(mutex);
-            if(readyStates.find(Scope(member))==readyStates.end())return true;
+            auto const it=readyStates.find(Scope(member));
+            if(it==readyStates.end())return true;
+            // Read the ready-check decision, not every raid slot on each retry.
+            if(member->GetMapId()!=565 && !it->second.tenPlayerPlan)return true;
         }
         Plan plan;
         return ReadyPlan(member,plan);

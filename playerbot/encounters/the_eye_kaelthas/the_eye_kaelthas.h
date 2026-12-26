@@ -1,5 +1,8 @@
 #pragma once
 
+#include <vector>
+
+class Creature;
 class Player;
 class PlayerbotAI;
 class Unit;
@@ -10,4 +13,23 @@ namespace ai::the_eye_kaelthas
     void Observe(Player* bot, WorldPacket const& packet);
     void Forget(PlayerbotAI* owner);
     bool Priority(Player* bot, Unit* target);
+    Creature* Prince(Player* bot);
+    Player* MainTank(Player* bot);
+    bool AllowsAdvisor(Player* bot, Unit* target);
+    bool TankTargets(Player* bot, std::vector<Unit*>& targets);
+    bool UseEquipped(PlayerbotAI* ai, unsigned entry, Unit* target);
+    bool TickAdvisorsAndWeapons(PlayerbotAI* ai);
+    void RestoreAfterTransition(Player* bot);
+}
+
+namespace ai::encountercombat { struct FlightState; }
+namespace ai::the_eye_kaelthas
+{
+    bool TickLate(PlayerbotAI* ai);
+    bool LateTanks(Player* bot, std::vector<Unit*>& targets);
+    Unit* LateDamage(Player* bot);
+    bool AllowsLateDamage(Player* bot, Unit* target);
+    bool Barrier(Unit const* target);
+    bool GravityFlight(Player const* bot);
+    bool TickGravity(PlayerbotAI* ai, encountercombat::FlightState& state, bool& moving);
 }

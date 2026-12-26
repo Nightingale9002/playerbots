@@ -41,7 +41,7 @@ Creature* RecoveryBoss(Player* bot) {
         if (!tanksplit::HeldByPeer(bot, boss)) return nullptr;
         // Before the opening pack is dead, keep normal rescue and pickup decisions.
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-            if (Player* member = ref->getSource(); member && member->IsInWorld() && member->IsInMap(bot))
+            if (Player* member = ref->getSource(); member && !member->IsGameMaster() && member->IsInWorld() && member->IsInMap(bot))
                 for (Unit* enemy : member->getAttackers())
                     if (enemy && enemy != boss && enemy->IsAlive() && bot->CanAttack(enemy)) return nullptr;
         return boss;
@@ -163,7 +163,7 @@ bool KitePoint(Player* bot, Unit* vortex, EaglePoint& out) {
             for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             {
                 Player* peer = ref->getSource();
-                if (!peer || peer == bot || !peer->IsInWorld() || !peer->IsAlive() || !peer->IsInMap(bot)
+                if (!peer || peer->IsGameMaster() || peer == bot || !peer->IsInWorld() || !peer->IsAlive() || !peer->IsInMap(bot)
                     || !partypos::ReachedPoint2d(peer, bot->GetPositionX(), bot->GetPositionY(), 5.0f)
                     || !passed(peer) || !ChasingVortex(peer)) continue;
                 advance = true;
@@ -279,7 +279,7 @@ std::vector<Player*> ParalysisTargets(Player* bot) {
         std::vector<Player*> result;
         if (!bot || !bot->GetGroup()) return result;
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-            if (Player* member = ref->getSource(); member && member->IsAlive() && member->IsInWorld()
+            if (Player* member = ref->getSource(); member && !member->IsGameMaster() && member->IsAlive() && member->IsInWorld()
                 && member->IsInMap(bot) && member->HasAura(Paralysis)) result.push_back(member);
         return result;
     }
@@ -444,7 +444,7 @@ Player* ProtectionTarget(Player* bot) {
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->getSource();
-            if (!member || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot)
+            if (!member || member->IsGameMaster() || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot)
                 || (!member->HasAura(ClawRage) && !member->HasAura(LynxRush))
                 || member->HasAura(25771) || member->IsImmuneToDamage(SPELL_SCHOOL_MASK_NORMAL)) continue;
             if (!selected || (member->HasAura(ClawRage) && !selected->HasAura(ClawRage))
@@ -482,7 +482,7 @@ namespace ai::encountercombat
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
         {
             Player* priest = ref->getSource();
-            if (!priest || !priest->IsAlive() || !priest->IsInWorld() || !priest->IsInMap(bot)
+            if (!priest || priest->IsGameMaster() || !priest->IsAlive() || !priest->IsInWorld() || !priest->IsInMap(bot)
                 || priest->getClass() != CLASS_PRIEST || !priest->GetPlayerbotAI()) continue;
             if (lastCast(priest) >= wave) return nullptr;
             SpellEntry const* spell = sServerFacade.LookupSpellInfo(zuljin::MassDispel);
@@ -499,7 +499,7 @@ namespace ai::encountercombat
     {
         if (!bot->GetGroup()) return false;
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-            if (Player* member = ref->getSource(); member && member->IsAlive() && member->IsInMap(bot))
+            if (Player* member = ref->getSource(); member && !member->IsGameMaster() && member->IsAlive() && member->IsInMap(bot))
                 if (Spell* cast = member->GetCurrentSpell(CURRENT_GENERIC_SPELL);
                     cast && cast->m_spellInfo->Id == zuljin::MassDispel) return true;
         return false;

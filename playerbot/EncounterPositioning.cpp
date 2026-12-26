@@ -2,6 +2,7 @@
 #include "playerbot/encounters/nightbane/nightbane.h"
 #include "playerbot/encounters/morogrim/morogrim.h"
 #include "playerbot/encounters/vashj/vashj.h"
+#include "playerbot/encounters/alar/alar.h"
 #include "playerbot/encounters/karathress/karathress.h"
 #include "AI/ScriptDevAI/include/sc_instance.h"
 #include "AI/ScriptDevAI/scripts/eastern_kingdoms/zulaman/zulaman.h"
@@ -315,11 +316,16 @@ namespace ai
                 for (Creature* mob : held)
                     for (Creature* other : idle)
                     {
-                        float const dx = center.x + mob->GetPositionX() - target->GetPositionX() - other->GetPositionX();
-                        float const dy = center.y + mob->GetPositionY() - target->GetPositionY() - other->GetPositionY();
-                        float const dz = center.z + mob->GetPositionZ() - target->GetPositionZ() - other->GetPositionZ();
+                        // A translated splash center is not the tank's position.
+                        // Match area admission: test LOS only inside the footprint.
+                        float const x = center.x + mob->GetPositionX() - target->GetPositionX();
+                        float const y = center.y + mob->GetPositionY() - target->GetPositionY();
+                        float const z = center.z + mob->GetPositionZ() - target->GetPositionZ();
+                        float const dx = x - other->GetPositionX(), dy = y - other->GetPositionY();
+                        float const dz = z - other->GetPositionZ();
                         float const minimum = clearance + margin + mob->GetCombatReach() + other->GetCombatReach();
-                        if (dx*dx + dy*dy + dz*dz < minimum*minimum) return false;
+                        if (dx*dx + dy*dy + dz*dz < minimum*minimum
+                            && other->IsWithinLOS(x, y, z + bot->GetCollisionHeight(), true)) return false;
                     }
                 // A common translation checks every mob currently held by this
                 // tank; a second tank's independently held pack is not moved.
@@ -366,6 +372,8 @@ namespace ai
             {
                 Movement::PointsArray path;
                 float cost = 0.0f;
+                // PositionSafe owns idle detection at the projected tank position
+                // for both cached and new seats. Route also checks the approach.
                 // CC needs a complete destination before taking its first step.
                 // A door prefix is useful for ordinary approach, not for this pull.
                 return ai::spread::Route(bot, seat, path, cost, tolerance)
@@ -404,14 +412,6 @@ namespace ai
                     ai::spread::Point seat{center.x + reach * std::cos(angle),
                         center.y + reach * std::sin(angle), center.z};
                     if (!inHall(seat)) continue;
-                    // Retreat from idle groups. A legal splash center alone
-                    // does not authorize walking past a new pack to reach it.
-                    if (!idle.empty() && std::any_of(idle.begin(), idle.end(), [&](Creature* other)
-                        {
-                            float const reach = other->GetAttackDistance(bot) + other->GetCombatReach() + bot->GetCombatReach();
-                            float const dx = seat.x - other->GetPositionX(), dy = seat.y - other->GetPositionY();
-                            return dx * dx + dy * dy < reach * reach;
-                        })) continue;
                     bot->UpdateGroundPositionZ(seat.x, seat.y, seat.z);
                     candidates.push_back({center, seat, ai::spread::Distance(ai::spread::At(bot), seat)});
                 }
@@ -2211,6 +2211,7 @@ namespace ai
 
             inline bool MechanicActive(Player* bot)
             {
+                if (bot && bot->GetMapId() == 550 && alar::OwnsPost(bot)) return true;
                 if (vashj::OwnsPost(bot) || karathress::OwnsPost(bot)) return true;
                 if (nightbane::Active(bot)) return true;
                 // Morogrim owns only the assigned posts. Melee DPS must be

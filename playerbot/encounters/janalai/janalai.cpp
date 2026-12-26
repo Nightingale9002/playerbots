@@ -199,7 +199,7 @@ Tanks AssignTanks(Player* bot) {
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->getSource();
-            if (!member || !member->IsInWorld() || !member->IsAlive() || !member->IsInMap(bot)
+            if (!member || member->IsGameMaster() || !member->IsInWorld() || !member->IsAlive() || !member->IsInMap(bot)
                 || !PlayerbotAI::IsTank(member))
                 continue;
             available.push_back(member);
@@ -262,7 +262,7 @@ static std::vector<Player*> FormationMembers(Player* bot)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->getSource();
-        if (member && member->IsInWorld() && member->IsAlive() && member->IsInMap(bot))
+        if (member && !member->IsGameMaster() && member->IsInWorld() && member->IsAlive() && member->IsInMap(bot))
             members.push_back(member);
     }
     std::sort(members.begin(), members.end(), [group](Player* lhs, Player* rhs)
@@ -660,9 +660,25 @@ bool TryAreaSlow(PlayerbotAI* ai, std::vector<Creature*> const& hatchlings) {
                 for (Creature* add : hatchlings)
                     if (RearLeak(add) && UnslowedHatchling(add)) leaks.push_back(add);
                 if (leaks.size() < MinSlowTargets) return false;
+                // The shared gate exempts the pickup circle. A hatchling can
+                // still be running to the collector inside that circle.
+                Player* collector = encountercombat::waves::Collector(bot);
+                SpellEntry const* blizzard = sSpellTemplate.LookupEntry<SpellEntry>(10);
+                if (!blizzard) return false;
+                float radius = GetSpellRadius(sSpellRadiusStore.LookupEntry(blizzard->EffectRadiusIndex[EFFECT_INDEX_0]));
+                bot->ApplySpellMod(blizzard->Id, SPELLMOD_RADIUS, radius, false);
                 for (Creature* add : leaks)
+                {
+                    if (collector && std::any_of(hatchlings.begin(), hatchlings.end(), [&](Creature* other)
+                    {
+                        if (other->GetVictim() != collector || !other->IsMoving()
+                            || collector->CanReachWithMeleeAttack(other)) return false;
+                        float const reach = radius + other->GetCombatReach();
+                        return other->GetDistance(add, true, DIST_CALC_NONE) <= reach * reach;
+                    })) continue;
                     if (encountercombat::TryBlizzardSlow(ai, leaks, add->GetPositionX(),
                         add->GetPositionY(), add->GetPositionZ(), true)) return true;
+                }
                 return false;
             }
             case CLASS_HUNTER:
@@ -694,7 +710,7 @@ void Begin(Player* bot, State& state) {
         state.active = true;
         Center(bot, state.x, state.y, state.z);
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-            if (Player* member = ref->getSource(); member && member->IsInMap(bot))
+            if (Player* member = ref->getSource(); member && !member->IsGameMaster() && member->IsInMap(bot))
                 state.margin = std::max(state.margin, 1.0f + member->GetObjectBoundingRadius());
         state.bombRadius = Radius(42630) + state.margin;
         state.wallRadius = Radius(43114) + state.margin;

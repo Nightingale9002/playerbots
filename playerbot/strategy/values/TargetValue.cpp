@@ -762,8 +762,8 @@ namespace ai { namespace interrupts {
             Spell* mending = ai::magtheridon::DarkMendingCast(enemy);
             bool const darkMending = mending != nullptr;
             bool const heal = darkMending || PossibleAttackTargetsValue::IsHealerCaster(enemy);
-            bool const shieldedBlindeye = enemy->GetMapId() == 565 && enemy->GetEntry() == 18836 && enemy->HasAura(33147);
-            bool const due = !shieldedBlindeye && encountertactics::InterruptWindowOpen(enemy) && (prediction || Due(enemy))
+            bool const due = !ai::encountercombat::InterruptShielded(enemy)
+                && encountertactics::InterruptWindowOpen(enemy) && (prediction || Due(enemy))
                 && (prediction || encountertactics::InterruptAllowed(enemy))
                 && !partycontrol::Pending(bot, bot, enemy, partycontrol::StopsCast);
             if (!due) continue;

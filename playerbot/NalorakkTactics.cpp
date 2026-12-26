@@ -97,7 +97,7 @@ namespace ai::nalorakk
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->getSource();
-            if (member && member->IsInWorld() && member->IsAlive() && member->IsInMap(bot)
+            if (member && !member->IsGameMaster() && member->IsInWorld() && member->IsAlive() && member->IsInMap(bot)
                 && PlayerbotAI::IsTank(member)) tanks.push_back(member);
         }
         std::sort(tanks.begin(), tanks.end(), [group](Player* a, Player* b)

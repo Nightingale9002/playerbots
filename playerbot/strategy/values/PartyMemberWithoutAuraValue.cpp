@@ -1,6 +1,7 @@
 
 #include "playerbot/playerbot.h"
 #include "PartyMemberWithoutAuraValue.h"
+#include "playerbot/strategy/druid/WildBuff.h"
 
 #include "playerbot/ServerFacade.h"
 using namespace ai;
@@ -21,6 +22,8 @@ public:
             return false;
 
         if (!sServerFacade.IsAlive(unit)) return false;
+        if (!auras.empty() && wildbuff::IsWild(auras.front()))
+            return wildbuff::Needs(ai, unit, auras.front(), &wildOffer);
 
         for (std::vector<std::string>::iterator i = auras.begin(); i != auras.end(); ++i)
         {
@@ -43,6 +46,7 @@ public:
     }
 
 private:
+    wildbuff::Offer wildOffer;
     std::vector<std::string> auras;
 };
 

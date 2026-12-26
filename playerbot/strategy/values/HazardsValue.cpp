@@ -35,6 +35,8 @@
 #include "Grids/GridNotifiersImpl.h"
 #include "Grids/CellImpl.h"
 #include <array>
+#include <algorithm>
+#include <cmath>
 #include <map>
 #include <set>
 #include <cstdlib>
@@ -723,6 +725,11 @@ namespace hazard
 
     bool SafeFromStoredHazards(Player* bot, float x, float y, bool applyEncounterPolicy)
     {
+        return !bot || SafeFromStoredHazardsAt(bot, x, y, bot->GetPositionZ(), applyEncounterPolicy);
+    }
+
+    bool SafeFromStoredHazardsAt(Player* bot, float x, float y, float z, bool applyEncounterPolicy)
+    {
         if (!bot)
             return true;
         PlayerbotAI* ai = bot->GetPlayerbotAI();
@@ -745,7 +752,7 @@ namespace hazard
                 continue;
             if (soaking && entry.info.kind==HazardKind::GroundAoe && entry.info.spell==30129)
                 continue;
-            if (HazardBlocks(bot, entry.info, x, y, bot->GetPositionZ()))
+            if (HazardBlocks(bot, entry.info, x, y, z))
                 return false;
         }
         return true;
@@ -828,6 +835,8 @@ namespace ai::botmove
             if(!hazard::Dodges(bot,zone) || (zone.expiresAt && now>time_t(zone.expiresAt)))continue;
             // These predicates also depend on live facing, cover or projected
             // vortex motion, beyond the stored center/radius snapshot.
+            // Idle detection also changes with stealth, facing and door state.
+            if (zone.kind == hazard::HazardKind::IdleMobCircle) return false;
             if(zone.kind==hazard::HazardKind::FrontCone || zone.kind==hazard::HazardKind::CastAoe
                 || (zone.kind==hazard::HazardKind::SelfAuraAoe && zone.spell==43120))return false;
             if(index==hazards.size())return false;
@@ -844,16 +853,48 @@ namespace ai::botmove
             if(hazard::Dodges(bot,zone) && (!zone.expiresAt || now<=time_t(zone.expiresAt)))hazards.push_back(zone);
         spline=bot->movespline->GetId();map=bot->GetMapId();instance=bot->GetInstanceId();
     }
+
+    thread_local IdleSight* IdleSight::active = nullptr;
+    thread_local bool IdleSight::screening = false;
+
+    IdleObserver::IdleObserver(Player* player, Unit* source, Point const& origin, float range)
+        : bot(player), mob(source), center(origin), radius(range)
+    {
+        if (mob && mob->IsCreature() && mob->AI())
+            radius = std::min(radius, mob->GetAttackDistance(bot));
+        else
+            mob = nullptr; // Coordinate-only obstacles keep their geometric check.
+    }
+
+    IdleObserver::IdleObserver(Player* player, hazard::Hazard const& zone)
+        : IdleObserver(player, hazard::SourceUnit(player, zone), Point(zone.x, zone.y, zone.z), hazard::Reach(zone))
+    {
+    }
+
+    bool IdleObserver::Detects(Point const& point) const
+    {
+        if (radius <= 0.f || (point - center).squaredLength() > radius * radius) return false;
+        if (!mob) return true;
+        float const facing = mob->GetOrientation();
+        bool const checkLos = !IdleSight::screening;
+        auto* plan = IdleSight::active;
+        if (plan && plan->bot == bot && checkLos)
+            for (auto const& s : plan->samples)
+                if (s.mob == mob && s.center == center && s.point == point && s.facing == facing)
+                    return s.detected;
+        bool const detected = mob->AI()->CanDetectOrAttackAt(bot,
+            ::Position(center.x, center.y, center.z, facing),
+            ::Position(point.x, point.y, point.z, bot->GetOrientation()), checkLos);
+        if (plan && plan->bot == bot && checkLos)
+            plan->samples.push_back({mob, center, point, facing, detected});
+        return detected;
+    }
+
     bool RouteHazardBlocks(Player* bot,hazard::Hazard const& zone,float x,float y,float z)
     {
         if(!hazard::HazardBlocks(bot,zone,x,y,z))return false;
-        // Only routes supply the true floor height. Match pullback::Clear
-        // for idle aggro without changing XY-only positioning queries.
         if (zone.kind == hazard::HazardKind::IdleMobCircle)
-        {
-            float const r = hazard::Reach(zone);
-            return (Point(x, y, z) - Point(zone.x, zone.y, zone.z)).squaredLength() < r * r;
-        }
+            return IdleObserver(bot, zone).Detects(Point(x, y, z));
         if(zone.kind==hazard::HazardKind::CastAoe)
             for(auto const& rule:castavoid::Rules(bot->GetMapId()))
                 if(rule.spell==zone.spell && rule.cover)
@@ -880,6 +921,7 @@ namespace ai::botmove
         }
         Movement::PointsArray LocalHazardWaypoints(Player* bot,std::vector<hazard::Hazard> const& hazards)
         {
+            IdleSight::Screen screen;
             if(nightbane::MainTank(bot))
             {
                 auto nodes=nightbane::NavigationPoints(bot);
@@ -907,6 +949,7 @@ namespace ai::botmove
         }
         Movement::PointsArray HazardWaypoints(Player* bot,std::vector<hazard::Hazard> const& hazards)
         {
+            IdleSight::Screen screen;
             if(nightbane::MainTank(bot)) return LocalHazardWaypoints(bot,hazards);
             Movement::PointsArray nodes;
             for(auto const& zone:hazards)
@@ -938,17 +981,109 @@ namespace ai::botmove
             && (zone.spell != 30129 || !nightbane::MayCrossCharredEarth(bot));
     }
 
-    static bool ClearsGroundObstacle(hazard::Hazard const& zone, Movement::PointsArray const& path)
+    // Check continuous runs inside the actual attack radius, not individual
+    // navmesh vertices. A hidden closest point says nothing about the approach
+    // around a corner. Interior probes must lie on the polyline, not its chord.
+    bool ClearsIdleObserver(IdleObserver const& observer, Movement::PointsArray const& path,
+        Point* blocked, bool allowInitialExit)
     {
+        float const r2 = observer.radius * observer.radius;
+        if (observer.radius <= 0.f || path.size() < 2) return true;
+        float first = -1.f, last = 0.f, nearest = 0.f, best = 0.f;
+        auto at = [&](float index)
+        {
+            size_t const i = std::min(size_t(index), path.size() - 2);
+            return path[i] + (path[i + 1] - path[i]) * (index - float(i));
+        };
+        auto exposed = [&](Point const& p)
+        {
+            if (!observer.Detects(p)) return false;
+            if (blocked) *blocked = p;
+            return true;
+        };
+        auto clear = [&]()
+        {
+            if (first < 0.f) return true;
+            if (exposed(at(nearest))) return false;
+            if (first == last) return true;
+
+            // Use distance along the actual polyline: vertices can bunch up
+            // on either side of a turn. Never interpolate across a corner.
+            Point const entry = at(first), exit = at(last);
+            float span = 0.f;
+            for (float i = first; i < last; )
+            {
+                float const next = std::min(last, std::floor(i) + 1.f);
+                span += (at(next) - at(i)).length();
+                i = next;
+            }
+            // A straight, level crossing with disjoint body heights normally
+            // needs just the interior closest ray. Never extend an endpoint
+            // shadow to the rest of a leg, or a single ray around a corner.
+            if (observer.mob && nearest > first && nearest < last
+                && std::fabs(entry.z - exit.z) < 0.01f && span - (exit - entry).length() < 0.01f
+                && (std::max(entry.z, exit.z) + observer.bot->GetCollisionHeight() < observer.center.z
+                    || std::min(entry.z, exit.z) > observer.center.z + observer.mob->GetCollisionHeight()))
+                return true;
+
+            float remaining = 0.5f * span;
+            for (float i = first; i < last; )
+            {
+                float const next = std::min(last, std::floor(i) + 1.f);
+                Point const a = at(i), delta = at(next) - a;
+                float const length = delta.length();
+                if (length > 0.f && remaining <= length)
+                    return !exposed(a + delta * (remaining / length));
+                remaining -= length;
+                i = next;
+            }
+            return true;
+        };
+        bool exiting = (path.front() - observer.center).squaredLength() <= r2
+            && observer.Detects(path.front());
+        for (size_t i = 0; i + 1 < path.size(); ++i)
+        {
+            Point const from = path[i] - observer.center, delta = path[i + 1] - path[i];
+            float const length2 = delta.squaredLength();
+            if (length2 <= 1e-8f) continue;
+            float const heading = from.dot(delta);
+            if (exiting && (allowInitialExit || heading >= 0.f) && from.squaredLength() <= r2) continue;
+            exiting = false;
+            float const t = std::clamp(-heading / length2, 0.f, 1.f);
+            float const d2 = (from + delta * t).squaredLength();
+            if (d2 > r2) continue;
+            float const projection = -heading / length2;
+            auto half = [&]() { return std::sqrt(std::max(0.f, projection * projection
+                + (r2 - from.squaredLength()) / length2)); };
+            if (first < 0.f)
+            {
+                first = from.squaredLength() <= r2 ? float(i) : float(i) + std::clamp(projection - half(), 0.f, t);
+                best = r2;
+            }
+            if (d2 <= best) { best = d2; nearest = float(i) + t; }
+            last = float(i + 1);
+            if ((path[i + 1] - observer.center).squaredLength() > r2)
+            {
+                last = float(i) + std::clamp(projection + half(), t, 1.f);
+                if (!clear()) return false;
+                first = -1.f;
+            }
+        }
+        return clear();
+    }
+
+    static bool ClearsGroundObstacle(Player* bot, hazard::Hazard const& zone, Movement::PointsArray const& path)
+    {
+        if (zone.kind == hazard::HazardKind::IdleMobCircle)
+            return ClearsIdleObserver(IdleObserver(bot, zone), path);
         float const radius = hazard::Reach(zone);
         float const squared = radius * radius;
-        bool const spherical = zone.kind == hazard::HazardKind::IdleMobCircle;
-        Point const center(zone.x, zone.y, zone.z);
+        Point const center(zone.x, zone.y, 0.f);
         for (size_t i = 1; i < path.size(); ++i)
         {
             Point from = path[i - 1] - center;
             Point delta = path[i] - path[i - 1];
-            if (!spherical) from.z = delta.z = 0.f;
+            from.z = delta.z = 0.f;
             float const length = delta.squaredLength();
             if (length <= 1e-8f) continue;
             float const heading = from.dot(delta);
@@ -964,6 +1099,7 @@ namespace ai::botmove
 
     bool HazardRouteSafe(Player* bot,std::vector<hazard::Hazard> const& hazards,Movement::PointsArray const& path)
     {
+        IdleSight sight(bot);
         if(path.empty())return false;
         // Keep native exit paths when a hazard appeared under the actor. The
         // obstacle-aware search can also choose a new route if this exit fails.
@@ -972,7 +1108,7 @@ namespace ai::botmove
             if (!OutsideHazards(bot, hazards, path.back())) return false;
             // Leaving an existing hazard never licenses crossing another pack.
             for (auto const& zone : hazards)
-                if (zone.kind == hazard::HazardKind::IdleMobCircle && !ClearsGroundObstacle(zone, path))
+                if (zone.kind == hazard::HazardKind::IdleMobCircle && !ClearsGroundObstacle(bot, zone, path))
                     return false;
             return true;
         }
@@ -986,7 +1122,7 @@ namespace ai::botmove
             if (IsGroundObstacle(bot, zone))
             {
                 if (hazard::Dodges(bot, zone) && (!zone.expiresAt || now <= time_t(zone.expiresAt))
-                    && !ClearsGroundObstacle(zone, path)) return false;
+                    && !ClearsGroundObstacle(bot, zone, path)) return false;
                 continue;
             }
             // Every Nightbane route may cross Charred Earth. The final
@@ -1017,6 +1153,7 @@ namespace ai::botmove
     }
     bool HazardPathSafe(Player* bot,std::vector<hazard::Hazard> const& hazards,Movement::PointsArray const& path,bool allowExit)
     {
+        IdleSight sight(bot);
         (void)allowExit;
         if (path.empty() || !nightbane::RouteAllowed(bot,path)) return false;
         return OutsideHazards(bot,hazards,path.back()) && HazardRouteSafe(bot,hazards,path);
@@ -1033,11 +1170,17 @@ namespace ai::botmove
     }
 
     static bool FindGroundRouteImpl(Player* bot, std::vector<hazard::Hazard> const& hazards,
-        Point const& start, Point const& end, Movement::PointsArray& path, bool* complete, bool* needsWaypointDetour)
+        Point const& start, Point const& end, Movement::PointsArray& path, bool* complete, bool* needsWaypointDetour,
+        Movement::PointsArray const* original = nullptr)
     {
+        IdleSight sight(bot);
         path.clear();
         if (complete) *complete = false;
         if (needsWaypointDetour) *needsWaypointDetour = false;
+        // Detour still handles ordinary XY circles. Defer idle circles until
+        // there is an actual route with terrain heights. Never cast rays from
+        // Detour's grid or grant clearance based on the request chord.
+        std::vector<hazard::Hazard const*> idle;
         std::vector<PathFinder::Obstacle> obstacles;
         bool needsOtherChecks = false;
         auto const now = time(nullptr);
@@ -1049,26 +1192,55 @@ namespace ai::botmove
                 needsOtherChecks |= HazardChecksRoute(zone);
                 continue;
             }
-            float const radius = hazard::Reach(zone);
-            obstacles.push_back({Point(zone.x, zone.y, zone.z), radius + 0.05f,
-                zone.kind == hazard::HazardKind::IdleMobCircle});
+            if (zone.kind == hazard::HazardKind::IdleMobCircle)
+                idle.push_back(&zone);
+            else
+                obstacles.push_back({Point(zone.x, zone.y, zone.z), hazard::Reach(zone) + 0.05f});
         }
         if (!OutsideHazards(bot, hazards, end)) return false;
 
-        PathFinder finder(bot, true);
-        if (!finder.CalculateAvoiding(start, end, obstacles) || !finder.IsPathExecutable()
-            || (!complete && !finder.IsPathComplete())) return false;
-        auto const& route = finder.getPath();
-        if ((!complete && (route.back() - end).length() > 1.f) || !nightbane::RouteAllowed(bot, route)
-            || !OutsideHazards(bot, hazards, route.back())) return false;
-        if (needsOtherChecks && !HazardRouteSafe(bot, hazards, route))
+        auto addBlockers = [&](Movement::PointsArray const& route)
         {
-            if (needsWaypointDetour) *needsWaypointDetour = true;
-            return false;
+            bool blocked = false;
+            for (auto const* zone : idle)
+            {
+                if (ClearsGroundObstacle(bot, *zone, route)) continue;
+                blocked = true;
+                Point const center(zone->x, zone->y, zone->z);
+                float const radius = hazard::Reach(*zone) + 0.05f;
+                if (std::none_of(obstacles.begin(), obstacles.end(), [&](PathFinder::Obstacle const& existing)
+                    { return existing.center == center && existing.radius >= radius; }))
+                    obstacles.push_back({center, radius});
+            }
+            return blocked;
+        };
+        if (original) addBlockers(*original);
+        for (unsigned attempt = 0; attempt != 2; ++attempt)
+        {
+            PathFinder finder(bot, true);
+            if (!finder.CalculateAvoiding(start, end, obstacles) || !finder.IsPathExecutable()
+                || (!complete && !finder.IsPathComplete())) return false;
+            auto const& route = finder.getPath();
+            if (route.empty() || (!complete && (route.back() - end).length() > 1.f)
+                || !nightbane::RouteAllowed(bot, route) || !OutsideHazards(bot, hazards, route.back())) return false;
+            // A detour can expose a different pack. Recheck its actual points
+            // and allow at most one additional bounded native search.
+            size_t const previousCount = obstacles.size();
+            if (addBlockers(route))
+            {
+                if (obstacles.size() == previousCount) return false;
+                continue;
+            }
+            if (needsOtherChecks && !HazardRouteSafe(bot, hazards, route))
+            {
+                if (needsWaypointDetour) *needsWaypointDetour = true;
+                return false;
+            }
+            if (complete) *complete = finder.IsPathComplete();
+            path = route;
+            return true;
         }
-        if (complete) *complete = finder.IsPathComplete();
-        path = route;
-        return true;
+        return false;
     }
 
     bool FindGroundRoute(Player* bot, std::vector<hazard::Hazard> const& hazards,
@@ -1079,6 +1251,7 @@ namespace ai::botmove
 
     bool RouteAroundHazards(Player* bot,std::vector<hazard::Hazard> const& hazards,Movement::PointsArray& path,bool escape,HazardRouteQuery const& query)
     {
+        IdleSight sight(bot);
         if(path.size()<2)return false;
         if(!nightbane::RouteAllowed(bot,path) || !OutsideHazards(bot,hazards,path.back()))return false;
         // Only damaging/aggro hazards constrain intermediate native legs. LOS,
@@ -1092,7 +1265,7 @@ namespace ai::botmove
             Point const start = path.front(), end = path.back();
             Movement::PointsArray alternate;
             bool needsWaypointDetour;
-            if (FindGroundRouteImpl(bot, hazards, start, end, alternate, nullptr, &needsWaypointDetour))
+            if (FindGroundRouteImpl(bot, hazards, start, end, alternate, nullptr, &needsWaypointDetour, &path))
             {
                 path.swap(alternate);
                 return true;
@@ -1116,6 +1289,7 @@ namespace ai::botmove
             costs[0]=0.0f;
             for(size_t step=0;step<nodes.size();++step)
             {
+                IdleSight::Screen screen;
                 size_t pick=nodes.size();
                 for(size_t i=0;i<nodes.size();++i)if(!used[i] && (pick==nodes.size() || costs[i]<costs[pick]))pick=i;
                 if(pick==nodes.size() || costs[pick]==std::numeric_limits<float>::max() || pick==1)break;
@@ -1152,6 +1326,7 @@ namespace ai::botmove
     static HazardEscape EscapeFromHazardsImpl(Player* bot,std::vector<hazard::Hazard> const& hazards,
         HazardPathAdmission const& admits,HazardEscapeSearch const& search,HazardEscapeBudget* budget)
     {
+        IdleSight sight(bot);
         if(!bot)return HazardEscape::NotNeeded;
         auto& cached=combatmovement::StateOf(bot).escapeHazards;
         auto& motion=*bot->GetMotionMaster();
@@ -1301,11 +1476,10 @@ namespace ai::botmove
             if (zone.kind != hazard::HazardKind::IdleMobCircle || !hazard::Dodges(bot, zone)) continue;
             float const radius = hazard::Reach(zone);
             bool const blocked = RouteHazardBlocks(bot, zone, path.back().x, path.back().y, path.back().z)
-                || !ClearsGroundObstacle(zone, path);
+                || !ClearsGroundObstacle(bot, zone, path);
             uint32& stamp = last[blocked];
             if (stamp && WorldTimer::getMSTimeDiff(stamp, now) < 2000) continue;
-            // The nearest XY point can be on another floor. For an actual
-            // collision report a point inside the sphere on the offending leg.
+            // Geometry only: a visible probe can differ from this nearest point.
             for (size_t i = 1; i < path.size(); ++i)
             {
                 Point const delta = path[i] - path[i - 1];
@@ -1347,6 +1521,7 @@ namespace ai::botmove
                 args.flags.cyclic=false;args.flags.enter_cycle=false;
             }
         }
+        IdleSight sight(bot);
         auto const hazards=CollectRouteHazards(bot, &args.path);
         AuditIdleRoute(bot, hazards, args.path);
         if(HazardPathSafe(bot,hazards,args.path))return true;

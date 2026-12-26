@@ -2,6 +2,20 @@
 #include "Entities/Player.h"
 #include "Server/Opcodes.h"
 #include "Server/WorldPacket.h"
+#include "playerbot/PlayerbotAI.h"
+#include "playerbot/BotMovement.h"
+#include "playerbot/BotHazardPath.h"
+#include "AI/ScriptDevAI/include/sc_grid_searchers.h"
+#include "AI/ScriptDevAI/include/sc_instance.h"
+#include "Entities/Item.h"
+#include "Groups/Group.h"
+#include "Loot/LootMgr.h"
+#include "Server/WorldSession.h"
+#include "Spells/Spell.h"
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <map>
 #include <mutex>
 #include <unordered_map>
 
@@ -67,15 +81,770 @@ namespace ai::the_eye_kaelthas
             Forget(owner);
     }
 
+    namespace early
+    {
+        constexpr uint32 Thaladred = 20064, Sanguinar = 20060, Capernian = 20062, Telonicus = 20063;
+
+        Creature* Actor(Player* bot, uint32 entry)
+        {
+            if (!bot || !bot->IsInWorld() || bot->GetMapId() != 550) return nullptr;
+            auto* instance = dynamic_cast<ScriptedInstance*>(bot->GetInstanceData());
+            Creature* c = instance ? instance->GetSingleCreatureFromStorage(entry, true) : nullptr;
+            return c && c->IsAlive() && c->IsInMap(bot) && c->IsInCombat()
+                && !c->GetCombatManager().IsInEvadeMode() ? c : nullptr;
+        }
+
+        Creature* Advisor(Player* bot, uint32 entry)
+        {
+            Creature* c = Actor(bot, entry);
+            // P1 fake death keeps IsAlive(). Resurrection removes the aura before the actor wakes.
+            return c && !c->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PLAYER | UNIT_FLAG_UNINTERACTIBLE)
+                && !c->HasAura(29266) ? c : nullptr;
+        }
+
+        bool InWeapons(Player* bot)
+        {
+            std::lock_guard<std::mutex> lock(guard);
+            auto it = phases.find(bot->GetPlayerbotAI());
+            return it != phases.end() && it->second.instance == bot->GetInstanceId()
+                && it->second.player == bot->GetGUIDLow();
+        }
+
+        enum class Job { Main, OtherTank, FireTank, Melee, Ranged };
+        struct Team
+        {
+            Player* main = nullptr;
+            Player* second = nullptr;
+            Player* fire = nullptr;
+        };
+
+        Team Roster(Player* bot)
+        {
+            Team team;
+            if (!bot || !bot->GetGroup()) return team;
+            auto const mainGuid = bot->GetGroup()->GetMainTankGuid();
+            auto earlier = [](Player* a, Player* b) { return !b || a->GetGUIDLow() < b->GetGUIDLow(); };
+            for (auto* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* p = ref->getSource();
+                if (!p || !p->IsAlive() || !p->IsInMap(bot) || !p->IsInWorld()) continue;
+                if (p->GetObjectGuid() == mainGuid || PlayerbotAI::IsTank(p))
+                {
+                    if (p->GetObjectGuid() == mainGuid || ((!team.main || team.main->GetObjectGuid() != mainGuid)
+                        && earlier(p, team.main)))
+                    {
+                        team.second = team.main;
+                        team.main = p;
+                    }
+                    else if (earlier(p, team.second)) team.second = p;
+                }
+                else if (p->getClass() == CLASS_WARLOCK && p->GetPlayerbotAI() && !p->isRealPlayer()
+                    && earlier(p, team.fire)) team.fire = p;
+            }
+            return team;
+        }
+
+        // First phase exposes only one actor. After resurrection the tanks split
+        // the two conventional threat tables, while ranged burn down the gazer.
+        uint32 Focus(Job job, bool gaze, bool fear, bool fire, bool bomb)
+        {
+            if (job == Job::Main) return fear ? Sanguinar : bomb ? Telonicus : 0;
+            if (job == Job::OtherTank) return bomb ? Telonicus : 0;
+            if (job == Job::FireTank && fire) return Capernian;
+            if (job == Job::Melee) return bomb ? Telonicus : fear ? Sanguinar : gaze ? Thaladred : 0;
+            return gaze ? Thaladred : bomb ? Telonicus : fear ? Sanguinar : fire ? Capernian : 0;
+        }
+
+        struct Advisors
+        {
+            Creature *gaze, *fear, *fire, *bomb;
+            explicit Advisors(Player* bot) : gaze(Advisor(bot, Thaladred)), fear(Advisor(bot, Sanguinar)),
+                fire(Advisor(bot, Capernian)), bomb(Advisor(bot, Telonicus)) {}
+            bool Active() const { return gaze || fear || fire || bomb; }
+            Creature* Assigned(Player* bot) const
+            {
+                Team const t = Roster(bot);
+                auto* ai = bot->GetPlayerbotAI();
+                bool const melee = ai && ai->IsMelee(bot);
+                Job job = bot == t.main ? Job::Main : bot == t.second ? Job::OtherTank :
+                    bot == t.fire ? Job::FireTank : melee ? Job::Melee : Job::Ranged;
+                if (job == Job::OtherTank && !fear && (!bomb || bomb->GetVictim() != bot)) return nullptr;
+                if (job == Job::Main && !fear && t.second && bomb && bomb->GetVictim() == t.second)
+                    return nullptr;
+                switch (Focus(job, gaze && gaze->GetVictim() != bot, fear, fire, bomb))
+                {
+                    case Thaladred: return gaze;
+                    case Sanguinar: return fear;
+                    case Capernian: return fire;
+                    case Telonicus: return bomb;
+                    default: return nullptr;
+                }
+            }
+        };
+
+        bool Evade(Player* bot, Creature* source, float radius)
+        {
+            hazard::Hazard area;
+            area.kind = hazard::HazardKind::ScriptPoint;
+            area.source = source->GetObjectGuid();
+            area.x = source->GetPositionX();
+            area.y = source->GetPositionY();
+            area.z = source->GetPositionZ();
+            area.radius = radius + bot->GetObjectBoundingRadius();
+            if (!hazard::HazardBlocks(bot, area, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()))
+                return false;
+            auto hazards = botmove::RouteHazards(bot);
+            hazards.push_back(area);
+            botmove::HazardEscapeSearch search;
+            search.owner = MovementOwner::BossMechanic;
+            return botmove::EscapeFromHazards(bot, hazards, {}, search) == botmove::HazardEscape::Moving;
+        }
+    }
+
+    Creature* Prince(Player* bot) { return early::Actor(bot, 19622); }
+    Player* MainTank(Player* bot) { return early::Roster(bot).main; }
+
+    bool AllowsAdvisor(Player* bot, Unit* target)
+    {
+        if (!bot || !target || bot->GetMapId() != 550 || target->GetTypeId() != TYPEID_UNIT) return true;
+        if (target->GetEntry() == early::Thaladred && target->GetVictim() == bot) return false;
+        if (target->GetEntry() != early::Capernian) return true;
+        return !bot->GetPlayerbotAI() || !bot->GetPlayerbotAI()->IsMelee(bot);
+    }
+
+    bool TankTargets(Player* bot, std::vector<Unit*>& targets)
+    {
+        if (!bot || bot->GetMapId() != 550 || !bot->IsInCombat() || !PlayerbotAI::IsTank(bot)) return false;
+        Creature* prince = Prince(bot);
+        if (!prince || bot->CanAttack(prince)) return false;
+        early::Advisors const actors(bot);
+        if (!actors.Active()) return false;
+        if (Creature* assigned = actors.Assigned(bot))
+            if (assigned == actors.fear || assigned == actors.bomb) targets.push_back(assigned);
+        return true;
+    }
+
     bool Priority(Player* bot, Unit* target)
     {
-        if (!target || target->GetEntry() != 21270 || !bot || !bot->IsInWorld()
-            || bot->GetMapId() != 550 || target->GetMap() != bot->GetMap()
-            || !bot->IsInCombat() || !target->IsAlive() || !target->IsInCombat())
+        if (!target || !bot || !bot->IsInWorld() || bot->GetMapId() != 550 || !target->IsInMap(bot)
+            || !bot->IsInCombat() || !target->IsAlive() || !target->IsInCombat()) return false;
+        switch (target->GetEntry())
+        {
+            case 21270: return early::InWeapons(bot);
+            case early::Thaladred:
+            case early::Sanguinar:
+            case early::Capernian:
+            case early::Telonicus:
+            {
+                Creature* prince = Prince(bot);
+                return prince && !bot->CanAttack(prince) && early::Advisors(bot).Assigned(bot) == target;
+            }
+            default: return false;
+        }
+    }
+
+    // Only a real equipped, usable item may provide a weapon ability. Spell
+    // indices are the original item slots (the staff's use is not slot zero).
+    bool UseEquipped(PlayerbotAI* ai, unsigned entry, Unit* target)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || target != bot || !bot->IsAlive() || bot->GetMapId() != 550
+            || !bot->GetSession() || bot->IsNonMeleeSpellCasted(false) || !Prince(bot)) return false;
+        Item* item = bot->GetItemByEntry(entry);
+        if (!item || !item->IsEquipped() || bot->CanUseItem(item) != EQUIP_ERR_OK) return false;
+        auto const* proto = item->GetProto();
+        for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
+        {
+            auto const& spell = proto->Spells[i];
+            if (!spell.SpellId || spell.SpellTrigger != ITEM_SPELLTRIGGER_ON_USE) continue;
+            if (!bot->IsSpellReady(spell.SpellId, proto) || bot->HasAura(spell.SpellId)) return false;
+            SpellCastTargets targets;
+            targets.setUnitTarget(target);
+            WorldPacket packet(CMSG_USE_ITEM, 24);
+            packet << item->GetBagSlot() << item->GetSlot() << i << uint8(0) << item->GetObjectGuid();
+            targets.write(packet);
+            bot->GetSession()->HandleUseItemOpcode(packet);
+            return entry == 30318 ? bot->HasItemCount(30320, 1) : bot->HasAura(spell.SpellId);
+        }
+        return false;
+    }
+
+    namespace early
+    {
+        struct Weapon
+        {
+            uint32 source, item;
+        };
+        constexpr Weapon weapons[] = {
+            {21273, 30314},
+            {21274, 30313},
+            {21270, 30317},
+            {21271, 30312},
+            {21269, 30316},
+            {21268, 30318},
+            {21272, 30311}
+        };
+
+        uint8 WantedSlot(unsigned item, unsigned cls, bool tank, bool healer, bool melee, bool dual)
+        {
+            if (tank)
+            {
+                if (cls != CLASS_WARRIOR && cls != CLASS_PALADIN) return NULL_SLOT;
+                if (item == 30314) return EQUIPMENT_SLOT_OFFHAND;
+                return item == 30311 ? EQUIPMENT_SLOT_MAINHAND : uint8(NULL_SLOT);
+            }
+            if (healer) return item == 30317 ? EQUIPMENT_SLOT_MAINHAND : uint8(NULL_SLOT);
+            if (cls == CLASS_HUNTER) return item == 30318 ? EQUIPMENT_SLOT_RANGED : uint8(NULL_SLOT);
+            if (!melee || cls == CLASS_DRUID) return item == 30313 ? EQUIPMENT_SLOT_MAINHAND : uint8(NULL_SLOT);
+            if (dual && (cls == CLASS_ROGUE || cls == CLASS_WARRIOR || cls == CLASS_SHAMAN))
+            {
+                if (item == 30312) return EQUIPMENT_SLOT_MAINHAND;
+                if (item == 30311) return EQUIPMENT_SLOT_OFFHAND;
+                return NULL_SLOT;
+            }
+            return item == 30316 ? EQUIPMENT_SLOT_MAINHAND : uint8(NULL_SLOT);
+        }
+
+        Item* Hand(Player* bot, uint8 slot) { return bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot); }
+
+        struct Loadout
+        {
+            std::array<ObjectGuid, 3> before{}, temporary{};
+            uint32 ammo = 0;
+        };
+        std::mutex gearMutex;
+        std::map<ObjectGuid, Loadout> gear;
+        std::atomic<bool> pending{false};
+
+        bool Equip(Player* bot, Item* item, uint8 slot)
+        {
+            if (!item || item->IsEquipped() || !Hand(bot, slot)) return false;
+            uint16 dest = 0;
+            if (bot->CanEquipItem(slot, dest, item, true) != EQUIP_ERR_OK) return false;
+            Loadout old;
+            for (uint8 i = 0; i < 3; ++i)
+                if (Item* held = Hand(bot, EQUIPMENT_SLOT_MAINHAND + i)) old.before[i] = held->GetObjectGuid();
+            old.ammo = bot->GetUInt32Value(PLAYER_AMMO_ID);
+            ObjectGuid const id = item->GetObjectGuid();
+            bot->SwapItem(item->GetPos(), dest);
+            if (!Hand(bot, slot) || Hand(bot, slot)->GetObjectGuid() != id) return false;
+            std::lock_guard<std::mutex> lock(gearMutex);
+            auto& record = gear.emplace(bot->GetObjectGuid(), old).first->second;
+            record.temporary[slot - EQUIPMENT_SLOT_MAINHAND] = id;
+            pending.store(true);
+            return true;
+        }
+
+        bool Restore(Player* bot)
+        {
+            if (!pending.load() || !bot->IsAlive() || bot->IsInCombat() || bot->IsNonMeleeSpellCasted(false))
+                return false;
+            Loadout old;
+            {
+                std::lock_guard<std::mutex> lock(gearMutex);
+                auto it = gear.find(bot->GetObjectGuid());
+                if (it == gear.end()) return false;
+                old = it->second;
+            }
+            // A two-handed swap can also stow an offhand. Restore only our
+            // replacements or empty slots, never overwrite a later manual equip.
+            for (uint8 i = 0; i < 3; ++i)
+            {
+                if (!old.before[i]) continue;
+                uint8 const slot = EQUIPMENT_SLOT_MAINHAND + i;
+                Item* held = Hand(bot, slot);
+                if (held && held->GetObjectGuid() != old.temporary[i]) continue;
+                if (!held && !old.temporary[i] && !(i == 1 && old.temporary[0])) continue;
+                Item* original = bot->GetItemByGuid(old.before[i]);
+                if (!original || original->IsEquipped()) continue;
+                uint16 dest = 0;
+                if (bot->CanEquipItem(slot, dest, original, held != nullptr) != EQUIP_ERR_OK) return false;
+                bot->SwapItem(original->GetPos(), dest);
+                return Hand(bot, slot) == original;
+            }
+            if (old.temporary[2] && bot->GetUInt32Value(PLAYER_AMMO_ID) == 30319)
+            {
+                if (old.ammo && bot->HasItemCount(old.ammo, 1)) bot->SetAmmo(old.ammo);
+                else bot->RemoveAmmo();
+            }
+            std::lock_guard<std::mutex> lock(gearMutex);
+            gear.erase(bot->GetObjectGuid());
+            pending.store(!gear.empty());
             return false;
-        std::lock_guard<std::mutex> lock(guard);
-        auto it = phases.find(bot->GetPlayerbotAI());
-        return it != phases.end() && it->second.instance == bot->GetInstanceId()
-            && it->second.player == bot->GetGUIDLow();
+        }
+
+        bool LootSlot(Player* bot, ObjectGuid guid, uint32 item)
+        {
+            Loot* loot = sLootMgr.GetLoot(bot, guid);
+            if (!loot || !loot->CanLoot(bot)) return false;
+            LootItemList items;
+            loot->GetLootItemsListFor(bot, items);
+            for (auto* row : items)
+            {
+                if (row->itemId != item || row->isBlocked || row->lootSlot > 255) continue;
+                auto const kind = row->GetSlotTypeForSharedLoot(bot, loot);
+                if (kind != LOOT_SLOT_NORMAL && kind != LOOT_SLOT_OWNER) continue;
+                ItemPosCountVec dest;
+                if (bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, item, row->count) != EQUIP_ERR_OK) continue;
+                uint8 const index = uint8(row->lootSlot);
+                if (guid.IsCreature())
+                {
+                    WorldPacket open(CMSG_LOOT, 8);
+                    open << guid;
+                    bot->GetSession()->HandleLootOpcode(open);
+                }
+                if (bot->GetLootGuid() != guid) return false;
+                WorldPacket store(CMSG_AUTOSTORE_LOOT_ITEM, 1);
+                store << index;
+                bot->GetSession()->HandleAutostoreLootItemOpcode(store);
+                return bot->HasItemCount(item, 1);
+            }
+            return false;
+        }
+
+        void Release(Player* bot, ObjectGuid guid)
+        {
+            if (bot->GetLootGuid() != guid) return;
+            WorldPacket close(CMSG_LOOT_RELEASE, 8);
+            close << guid;
+            bot->GetSession()->HandleLootReleaseOpcode(close);
+        }
+
+        bool Arrows(PlayerbotAI* ai, Player* bot)
+        {
+            if (bot->GetUInt32Value(PLAYER_AMMO_ID) == 30319 && bot->HasItemCount(30319, 1)) return false;
+            if (bot->HasItemCount(30319, 1))
+            {
+                if (bot->CanUseAmmo(30319) != EQUIP_ERR_OK) return false;
+                bot->SetAmmo(30319);
+                return bot->GetUInt32Value(PLAYER_AMMO_ID) == 30319;
+            }
+            if (Item* bundle = bot->GetItemByEntry(30320))
+            {
+                ObjectGuid const guid = bundle->GetObjectGuid();
+                WorldPacket open(CMSG_OPEN_ITEM, 2);
+                open << bundle->GetBagSlot() << bundle->GetSlot();
+                bot->GetSession()->HandleOpenItemOpcode(open);
+                bool const got = LootSlot(bot, guid, 30319);
+                Release(bot, guid);
+                return got;
+            }
+            return UseEquipped(ai, 30318, bot);
+        }
+
+        bool EquipWeapons(PlayerbotAI* ai, Player* bot)
+        {
+            if (bot->GetLootGuid() || !bot->GetSession() || bot->IsNonMeleeSpellCasted(false)
+                || bot->IsStunned() || !bot->IsStandState()) return false;
+            bool const tank = PlayerbotAI::IsTank(bot);
+            bool const heal = PlayerbotAI::IsHeal(bot);
+            bool const melee = ai->IsMelee(bot);
+            bool const dual = bot->CanDualWield();
+            std::vector<uint32> missing;
+            for (Weapon const& w : weapons)
+            {
+                uint8 const slot = WantedSlot(w.item, bot->getClass(), tank, heal, melee, dual);
+                if (slot == NULL_SLOT || !Hand(bot, slot)) continue;
+                if (Item* item = bot->GetItemByEntry(w.item))
+                {
+                    if (item->IsEquipped())
+                    {
+                        if (w.item == 30318 && Arrows(ai, bot)) return true;
+
+                    }
+                    else if (Equip(bot, item, slot)) return true;
+                    continue;
+                }
+                auto const* proto = sItemStorage.LookupEntry<ItemPrototype>(w.item);
+                ItemPosCountVec dest;
+                if (proto && bot->CanUseItem(proto) == EQUIP_ERR_OK
+                    && bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, w.item, 1) == EQUIP_ERR_OK)
+                    missing.push_back(w.source);
+            }
+            if (missing.empty()) return false;
+
+            // Only P2 corpses, in this room, with an actual personal loot right.
+            CreatureList bodies;
+            GetCreatureListWithEntryInGrid(bodies, bot, missing, 80.f);
+            Creature* best = nullptr;
+            uint32 wanted = 0;
+            for (Creature* corpse : bodies)
+            {
+                if (corpse->IsAlive() || !corpse->m_loot || !corpse->m_loot->CanLoot(bot)) continue;
+                LootItemList items;
+                corpse->m_loot->GetLootItemsListFor(bot, items);
+                for (Weapon const& w : weapons)
+                {
+                    if (corpse->GetEntry() != w.source) continue;
+                    for (LootItem const* item : items)
+                        if (item->itemId == w.item && !item->isBlocked
+                            && (!best || bot->GetDistance(corpse) < bot->GetDistance(best)))
+                        {
+                            best = corpse;
+                            wanted = w.item;
+                        }
+                }
+            }
+            if (!best) return false;
+            if (bot->GetDistance(best, true, DIST_CALC_NONE) > 4.f * 4.f)
+            {
+                // Do not drag a tanked weapon away or interrupt ongoing healing.
+                if ((tank || heal) && !bot->getAttackers().empty()) return false;
+                MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
+                return botmove::MoveTo(bot, best, 2.f);
+            }
+            auto const guid = best->GetObjectGuid();
+            bool const got = LootSlot(bot, guid, wanted);
+            Release(bot, guid);
+            return got;
+        }
+    }
+
+    bool TickAdvisorsAndWeapons(PlayerbotAI* ai)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || !bot->IsInWorld() || bot->isRealPlayer() || !bot->IsAlive()) return false;
+        if (!bot->IsInCombat()) return early::Restore(bot);
+        if (bot->GetMapId() != 550 || !bot->GetGroup()) return false;
+        Creature* prince = Prince(bot);
+        if (!prince) return false;
+        if (Item* staff = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND))
+            if (staff->GetEntry() == 30313 && UseEquipped(ai, 30313, bot)) return true;
+        if (bot->CanAttack(prince)) return false;
+        early::Advisors const actors(bot);
+        if (!actors.Active())
+            return early::InWeapons(bot) && early::EquipWeapons(ai, bot);
+        if (actors.gaze && actors.gaze->GetVictim() == bot && early::Evade(bot, actors.gaze, 15.f)) return true;
+        if (!actors.fire) return false;
+        // 36970 hits within 10 yd. Keep the ranged tank out of the burst.
+        if (early::Evade(bot, actors.fire, 10.f)) return true;
+        if (bot != early::Roster(bot).fire || bot->IsNonMeleeSpellCasted(false)) return false;
+        if (!bot->IsWithinDistInMap(actors.fire, 28.f))
+        {
+            MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
+            return botmove::MoveTo(bot, actors.fire, 24.f);
+        }
+        return ai->CastSpell("searing pain", actors.fire);
+    }
+}
+
+namespace ai::the_eye_kaelthas
+{
+    void RestoreAfterTransition(Player* bot)
+    {
+        if (!bot || !bot->IsInWorld() || bot->isRealPlayer() || bot->IsBeingTeleported()
+            || bot->IsInCombat() || !bot->IsAlive()) return;
+        // Restore makes at most one swap per call. Last pass handles ammo and
+        // releases the record after main hand, off hand and ranged are back.
+        for (unsigned slot = 0; slot < 4 && early::Restore(bot); ++slot) {}
+    }
+}
+
+#include "playerbot/EncounterCombat.h"
+#include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/strategy/DpsFsm.h"
+#include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
+#include "Movement/MoveSpline.h"
+#include <cmath>
+
+namespace ai::the_eye_kaelthas
+{
+    bool Barrier(Unit const* target)
+    {
+        return target && target->GetMapId() == 550 && target->GetEntry() == 19622 && target->HasAura(36815);
+    }
+
+    bool GravityFlight(Player const* bot)
+    {
+        return bot && bot->GetMapId() == 550 && bot->IsAlive() && bot->HasAura(39432);
+    }
+
+    namespace late
+    {
+        constexpr uint32 Bird = 21362, Egg = 21364, Vapor = 21002;
+
+        bool Member(Player* bot, Player* p)
+        {
+            return p && p->IsInWorld() && p->IsAlive() && p->IsInMap(bot)
+                && !p->IsGameMaster() && !p->IsBeingTeleported();
+        }
+
+        Creature* Active(Player* bot)
+        {
+            if (!bot || !bot->IsAlive() || !bot->IsInCombat() || !bot->GetGroup()
+                || bot->HasCharmer() || bot->IsBeingTeleported()) return nullptr;
+            Creature* boss = Prince(bot);
+            // The opening, weapon and advisor stages leave the prince
+            // unselectable at full health. Retain eggs across the 50% ascent.
+            return boss && (boss->GetHealthPercent() < 50.f
+                || !boss->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_UNINTERACTIBLE)) ? boss : nullptr;
+        }
+
+        bool Exposed(Player* bot, Creature* boss)
+        {
+            return !boss->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_UNINTERACTIBLE | UNIT_FLAG_IMMUNE_TO_PLAYER)
+                && bot->CanAttack(boss);
+        }
+
+        Spell* Pyro(Creature* boss)
+        {
+            Spell* s = boss->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            return s && s->m_spellInfo->Id == 36819 && s->getState() == SPELL_STATE_CASTING
+                && s->GetCastedTime() ? s : nullptr;
+        }
+
+        bool Armed(Player* p)
+        {
+            if (!p->GetPlayerbotAI() || !p->IsInCombat() || p->isRealPlayer() || p->HasCharmer() || !p->CanReactInCombat()
+                || PlayerbotAI::IsTank(p) || PlayerbotAI::IsHeal(p)) return false;
+            Item* weapon = p->GetWeaponForAttack(BASE_ATTACK, true, true);
+            return weapon && weapon->GetEntry() == 30312;
+        }
+
+        // One real wielder per charm. 30312 procs 36478 on a weapon hit,
+        // dispel type 8 removes 36797. Never cast the proc or target 36798 alone.
+        Player* Rescue(Player* bot, Creature* boss)
+        {
+            if (!Armed(bot)) return nullptr;
+            std::vector<Player*> victims, armed;
+            for (GroupReference* r = bot->GetGroup()->GetFirstMember(); r; r = r->next())
+            {
+                Player* p = r->getSource();
+                if (!Member(bot, p)) continue;
+                if (p->HasAura(36797) && p->HasCharmer(boss->GetObjectGuid()))
+                    victims.push_back(p);
+                else if (Armed(p)) armed.push_back(p);
+            }
+            std::sort(victims.begin(), victims.end(), [](Player* a, Player* b) {
+                return a->GetGUIDLow() < b->GetGUIDLow();
+            });
+            for (Player* victim : victims)
+            {
+                Player* pick = nullptr;
+                for (Player* p : armed)
+                {
+                    if (!p->CanAttack(victim) || !p->IsWithinDistInMap(victim, 45.f)
+                        || !p->IsWithinLOSInMap(victim, true)) continue;
+                    // Leave a margin for a critical hit from both weapons.
+                    float const margin = 2.f * (p->GetFloatValue(UNIT_FIELD_MAXDAMAGE)
+                        + p->GetFloatValue(UNIT_FIELD_MAXOFFHANDDAMAGE));
+                    if (victim->GetHealth() <= margin) continue;
+                    auto distance = [victim](Player* who) { return who->GetDistance(victim, true, DIST_CALC_NONE); };
+                    if (!pick || distance(p) < distance(pick)
+                        || (distance(p) == distance(pick) && p->GetGUIDLow() < pick->GetGUIDLow()))
+                        pick = p;
+                }
+                if (pick == bot) return victim;
+                if (pick) armed.erase(std::find(armed.begin(), armed.end(), pick));
+            }
+            return nullptr;
+        }
+
+        bool FreeAlly(PlayerbotAI* ai, Player* bot, Player* ally)
+        {
+            Unit* previous = bot->GetVictim();
+            if (previous && previous->IsPlayer() && bot->IsInGroup(previous, false, true)
+                && previous != ally) bot->AttackStop();
+            if (!ally) return false;
+            auto& motion = *bot->GetMotionMaster();
+            MotionMaster::MovementScope scope(motion, MovementOwner::BossMechanic);
+            if (!bot->CanReachWithMeleeAttack(ally))
+                return ai->CanMove() && botmove::MoveTo(bot, ally, 2.f);
+            if (!botmove::Hold(bot, MovementOwner::BossMechanic)) return false;
+            botmove::Face(bot, ally);
+            // Do not put this player in the ordinary rotation, pet or focus.
+            if (Spell* queued = bot->GetCurrentSpell(CURRENT_MELEE_SPELL))
+            {
+                if (!queued->CanBeInterrupted()) return false;
+                bot->InterruptSpell(CURRENT_MELEE_SPELL);
+            }
+            return (bot->GetVictim() == ally && bot->hasUnitState(UNIT_STAT_MELEE_ATTACKING))
+                || bot->Attack(ally, true);
+        }
+
+        // The phoenix remains alive while feigning death. Its passive egg
+        // belongs to it, not directly to the prince, and need not be in combat.
+        std::vector<Creature*> Summons(Player* bot, Creature* boss, bool includeEggs)
+        {
+            CreatureList nearBoss;
+            GetCreatureListWithEntryInGrid(nearBoss, boss, {Bird, Egg}, 90.f);
+            std::vector<Creature*> result;
+            for (Creature* c : nearBoss)
+            {
+                if (!c->IsAlive() || c->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_UNINTERACTIBLE)) continue;
+                if (c->GetEntry() == Egg)
+                {
+                    if (!includeEggs) continue;
+                    Creature* owner = bot->GetMap()->GetCreature(c->GetSpawnerGuid());
+                    if (!owner || owner->GetEntry() != Bird || owner->GetSpawnerGuid() != boss->GetObjectGuid()) continue;
+                }
+                else if (!c->IsInCombat() || c->GetSpawnerGuid() != boss->GetObjectGuid()) continue;
+                if (bot->CanAttack(c) && PossibleAttackTargetsValue::AllowsDamageTarget(c, bot)) result.push_back(c);
+            }
+            std::sort(result.begin(), result.end(), [](Creature* a, Creature* b) {
+                if (a->GetEntry() != b->GetEntry()) return a->GetEntry() == Egg;
+                return a->GetGUIDLow() < b->GetGUIDLow();
+            });
+            return result;
+        }
+
+        Creature* Pickup(Player* bot, Creature* boss, Player* main)
+        {
+            if (bot == main || !main || !PlayerbotAI::IsTank(bot)) return nullptr;
+            unsigned rank = 0;
+            for (GroupReference* r = bot->GetGroup()->GetFirstMember(); r; r = r->next())
+            {
+                Player* p = r->getSource();
+                if (Member(bot, p) && p != main && p->GetGUIDLow() < bot->GetGUIDLow()
+                    && !p->HasCharmer() && PlayerbotAI::IsTank(p)) ++rank;
+            }
+            auto birds = Summons(bot, boss, false);
+            return rank < birds.size() ? birds[rank] : nullptr;
+        }
+    }
+
+    bool AllowsLateDamage(Player* bot, Unit* target)
+    {
+        if (!bot || !target || target->GetMapId() != 550) return true;
+        if (target->IsPlayer()) return !target->HasAura(36797);
+        if (target->GetEntry() != late::Bird) return true;
+        return PlayerbotAI::IsTank(bot) || !bot->GetPlayerbotAI() || !bot->GetPlayerbotAI()->IsMelee(bot);
+    }
+
+    bool LateTanks(Player* bot, std::vector<Unit*>& targets)
+    {
+        Creature* boss = late::Active(bot);
+        if (!boss || !PlayerbotAI::IsTank(bot) || GravityFlight(bot)) return false;
+        Player* main = MainTank(bot);
+        if (main == bot && late::Exposed(bot, boss) && PossibleAttackTargetsValue::AllowsDamageTarget(boss, bot))
+            targets.push_back(boss);
+        else if (Creature* bird = late::Pickup(bot, boss, main)) targets.push_back(bird);
+        else return false;
+        return true;
+    }
+
+    Unit* LateDamage(Player* bot)
+    {
+        Creature* boss = late::Active(bot);
+        if (!boss) return nullptr;
+        if (late::Exposed(bot, boss) && (Barrier(boss) || late::Pyro(boss))
+            && PossibleAttackTargetsValue::AllowsDamageTarget(boss, bot)) return boss;
+        auto adds = late::Summons(bot, boss, true);
+        return adds.empty() ? nullptr : adds.front();
+    }
+
+    bool TickLate(PlayerbotAI* ai)
+    {
+        Player* bot = ai->GetBot();
+        Creature* boss = late::Active(bot);
+        if (!boss || GravityFlight(bot) || !bot->CanReactInCombat()) return false;
+        if (Spell* pyro = late::Pyro(boss))
+        {
+            // 36481 lasts four seconds. The gravity barrier alone is not a pyro.
+            if (boss->GetVictim() == bot && pyro->GetCastedTime() <= 3000
+                && !bot->HasAura(36481) && UseEquipped(ai, 30314, bot)) return true;
+            if (!Barrier(boss))
+            {
+                std::vector<Unit*> casts{boss};
+                if (dpsfsm::TickInterrupt(ai, &casts)) return true;
+            }
+        }
+        if (late::FreeAlly(ai, bot, late::Rescue(bot, boss))) return true;
+        if (PlayerbotAI::IsTank(bot) && ai->CanMove())
+        {
+            if (Creature* bird = late::Pickup(bot, boss, MainTank(bot)))
+                if (bird->GetVictim() == bot && bot->CanReachWithMeleeAttack(bird))
+                    return early::Evade(bot, boss, 14.f);
+        }
+        return false;
+    }
+
+    namespace late
+    {
+        struct Post { float x, y; };
+
+        // 35873 can chain ten yards. Leave a centre post for the main tank
+        // and spread the other 24 across two rings within ranged reach.
+        Post AirPost(float cx, float cy, unsigned rank)
+        {
+            if (!rank) return {cx, cy};
+            bool const inner = rank <= 8;
+            float const angle = inner ? (rank - 1 + 0.5f) * 0.7853981634f : (rank - 9) * 0.3926990817f;
+            float const radius = inner ? 14.f : 27.5f;
+            return {cx + radius * std::cos(angle), cy + radius * std::sin(angle)};
+        }
+
+        unsigned Slot(Player* bot)
+        {
+            Player* main = MainTank(bot);
+            if (bot == main) return 0;
+            unsigned index = main ? 1 : 0;
+            for (GroupReference* r = bot->GetGroup()->GetFirstMember(); r; r = r->next())
+                if (Player* p = r->getSource(); Member(bot, p) && p != main && p->GetGUIDLow() < bot->GetGUIDLow())
+                    ++index;
+            return index;
+        }
+
+        // 35859 has an 8-yard radius, 35861..4 spawn five yards up. Climb
+        // above that layer before travelling across it. Refresh from the
+        // actual moving vapor positions, never from a predicted boss timer.
+        float CloudTop(Creature* boss)
+        {
+            float top = boss->GetPositionZ() + 8.f;
+            CreatureList clouds;
+            GetCreatureListWithEntryInGrid(clouds, boss, Vapor, 45.f);
+            for (Creature* cloud : clouds)
+                if (cloud->IsAlive() && cloud->GetSpawnerGuid() == boss->GetObjectGuid())
+                    top = std::max(top, cloud->GetPositionZ() + 10.f);
+            return top;
+        }
+    }
+
+    bool TickGravity(PlayerbotAI* ai, encountercombat::FlightState& state, bool& moving)
+    {
+        Player* bot = ai->GetBot();
+        if (!GravityFlight(bot)) return false;
+        state.active = true;
+        moving = true;
+        Creature* boss = Prince(bot);
+        if (!boss || !bot->GetGroup() || !ai->CanMove() || bot->IsBeingTeleported()
+            || !botmove::Reserve(bot, MovementOwner::Mechanic)) return true;
+        MotionMaster& motion = *bot->GetMotionMaster();
+        MotionMaster::MovementScope owner(motion, MovementOwner::Mechanic);
+        // TickFlight's common inactive branch releases only flags we added
+        // and lets native fall/knockback handling resume after 39432 expires.
+        if (!bot->IsFlying())
+        {
+            uint32 const flags = MOVEFLAG_FLYING | MOVEFLAG_LEVITATING;
+            state.addedFlags |= flags & ~uint32(bot->m_movementInfo.GetMovementFlags());
+            bot->m_movementInfo.AddMovementFlag(MovementFlags(flags));
+            WorldPacket packet(SMSG_SPLINE_MOVE_SET_FLYING, 9);
+            packet << bot->GetPackGUID();
+            bot->SendMessageToSet(packet, true);
+        }
+        float const x = bot->GetPositionX(), y = bot->GetPositionY(), z = bot->GetPositionZ();
+        float const ceiling = late::CloudTop(boss);
+        // This is hazard clearance, independent of horizontal post arrival.
+        bool const climb = !bot->IsAboveGround(5.f) || z < ceiling - 1.f;
+        late::Post const post = late::AirPost(boss->GetPositionX(), boss->GetPositionY(), late::Slot(bot));
+        if (!climb && partypos::ReachedPoint2d(bot, post.x, post.y, 0.25f))
+        {
+            botmove::Hold(bot, MovementOwner::Mechanic);
+            moving = false;
+            return true;
+        }
+        if (motion.OwnsBotMovement(MovementOwner::Mechanic) && motion.GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE
+            && !bot->movespline->Finalized()
+            && bot->movespline->FinalDestination().z >= ceiling - 1.f) return true;
+        float const dx = climb ? x : post.x, dy = climb ? y : post.y;
+        float const ground = bot->GetMap()->GetHeight(dx, dy, ceiling);
+        if (ground <= INVALID_HEIGHT) { moving = climb; return true; }
+        float const dz = std::max(ground + 6.f, ceiling);
+        if (!bot->GetMap()->IsInLineOfSight(x, y, z + 0.5f, dx, dy, dz + 0.5f, true))
+        { moving = climb; return true; }
+        bot->InterruptNonMeleeSpells(false);
+        botmove::MovePointTo(bot, Position(dx, dy, dz, bot->GetOrientation()),
+            FORCED_MOVEMENT_FLIGHT, false, bot->GetSpeed(MOVE_FLIGHT), 550);
+        return true;
     }
 }

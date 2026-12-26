@@ -1,6 +1,10 @@
 #include "playerbot/encounters/void_reaver/void_reaver.h"
 #include "playerbot/playerbot.h"
 #include "playerbot/strategy/values/HazardsValue.h"
+#include "playerbot/EncounterCombat.h"
+#include "Combat/HostileRefManager.h"
+#include "Combat/ThreatManager.h"
+#include "Groups/Group.h"
 #include "Server/WorldPacket.h"
 #include "Spells/Spell.h"
 #include <algorithm>
@@ -30,6 +34,92 @@ namespace ai::void_reaver
         {
             airborne.remove_if([now](Orb const& orb) { return now - orb.launch >= orb.flight; });
         }
+    }
+
+    bool IsReaver(Unit const* target)
+    {
+        return target && target->GetEntry() == Reaver && target->GetTypeId() == TYPEID_UNIT
+            && target->GetMapId() == Eye;
+    }
+
+    namespace
+    {
+        Unit* EngagedReaver(Unit* member)
+        {
+            if (!member || !member->IsInWorld() || member->GetMapId() != Eye
+                || !member->IsAlive() || !member->IsInCombat()) return nullptr;
+            for (HostileReference* ref = member->getHostileRefManager().getFirst(); ref; ref = ref->next())
+            {
+                Unit* enemy = ref->getSource()->getOwner();
+                if (IsReaver(enemy) && enemy->IsInWorld() && enemy->IsInMap(member)
+                    && enemy->IsAlive() && enemy->IsInCombat()) return enemy;
+            }
+            return nullptr;
+        }
+
+        // Knock Away (25778) removes 25% of the holder's threat. Until a
+        // second tank connects, budget against one knockback, never a zero slot.
+        float Budget(float holder, float other)
+        {
+            return other > 0.0f ? std::min(holder, other) : holder * 0.75f;
+        }
+    }
+
+    Unit* SharedBoss(Player* bot)
+    {
+        if (!bot || bot->GetMapId() != Eye || !bot->IsInCombat() || !bot->GetGroup()) return nullptr;
+        if (Unit* boss = EngagedReaver(bot)) return boss;
+
+        // An assisting tank may not yet have a hostile reference of its own.
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (!member || !member->IsInWorld() || !member->IsAlive() || !member->IsInMap(bot)) continue;
+            Unit* enemy = member->GetVictim();
+            if (IsReaver(enemy) && enemy->IsAlive() && enemy->IsInCombat() && enemy->GetVictim())
+                return enemy;
+        }
+        return nullptr;
+    }
+
+    bool TankCeiling(Player* bot, Unit* target, float& threat)
+    {
+        if (!IsReaver(target) || !bot || !bot->GetGroup() || !bot->IsInMap(target)
+            || !target->IsInCombat() || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot)) return false;
+
+        auto* holder = dynamic_cast<Player*>(target->GetVictim());
+        if (!holder || holder->GetGroup() != bot->GetGroup() || !holder->IsAlive()
+            || !PlayerbotAI::IsTank(holder)) return false;
+
+        float other = 0.0f;
+        auto& manager = target->getThreatManager();
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* tank = ref->getSource();
+            if (!tank || tank == holder || !tank->IsInWorld() || !tank->IsAlive()
+                || !tank->IsInMap(target) || !tank->IsInCombat() || !PlayerbotAI::IsTank(tank)) continue;
+            other = std::max(other, manager.getThreat(tank));
+        }
+        threat = Budget(manager.getThreat(holder), other);
+        return true;
+    }
+
+    bool Pounding(Unit* patient, unsigned withinMs)
+    {
+        if (!patient || patient->GetTypeId() != TYPEID_PLAYER) return false;
+        Unit* boss = EngagedReaver(patient);
+        if (!boss) return false;
+        auto* aura = boss->GetAura(34162, EFFECT_INDEX_0);
+        if (!aura || !encountercombat::PeriodicTickDue(aura->GetPeriodicTimer(),
+            aura->GetAuraDuration(), withinMs)) return false;
+
+        auto const* pulse = sSpellTemplate.LookupEntry<SpellEntry>(34164);
+        if (!pulse) return false;
+        float const radius = GetSpellRadius(sSpellRadiusStore.LookupEntry(pulse->EffectRadiusIndex[EFFECT_INDEX_0]));
+        // SpellNotifierCreatureAndPlayer measures the squared distance to
+        // the NPC's center, with no extra combat reach for player victims.
+        return radius > 0.0f && patient->GetDistance(boss->GetPositionX(), boss->GetPositionY(),
+            boss->GetPositionZ(), DIST_CALC_NONE) <= radius * radius;
     }
 
     void Forget(PlayerbotAI* owner)

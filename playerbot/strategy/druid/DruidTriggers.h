@@ -1,4 +1,5 @@
 #pragma once
+#include "playerbot/strategy/druid/WildBuff.h"
 #include "playerbot/strategy/triggers/GenericTriggers.h"
 
 namespace ai 
@@ -7,20 +8,25 @@ namespace ai
     {
     public:
         MarkOfTheWildOnPartyTrigger(PlayerbotAI* ai) : BuffOnPartyTrigger(ai, "mark of the wild", 4) {}
-        virtual bool IsActive() override { return BuffOnPartyTrigger::IsActive() && !ai->HasAura("gift of the wild", GetTarget()); }
+        virtual bool IsActive() override { return wildbuff::Needs(ai, GetTarget(), "mark of the wild"); }
     };
 
     class MarkOfTheWildTrigger : public BuffTrigger 
     {
     public:
         MarkOfTheWildTrigger(PlayerbotAI* ai) : BuffTrigger(ai, "mark of the wild", 4) {}
-        virtual bool IsActive() override { return BuffTrigger::IsActive() && !ai->HasAura("gift of the wild", GetTarget()); }
+        virtual bool IsActive() override { return wildbuff::Needs(ai, GetTarget(), "mark of the wild"); }
     };
 
     class GiftOfTheWildOnPartyTrigger : public GreaterBuffOnPartyTrigger
     {
     public:
         GiftOfTheWildOnPartyTrigger(PlayerbotAI* ai) : GreaterBuffOnPartyTrigger(ai, "gift of the wild", "mark of the wild", 4) {}
+        bool IsActive() override
+        {
+            Unit* target = GetTarget();
+            return target && bot->IsInGroup(target) && wildbuff::Needs(ai, target, "gift of the wild");
+        }
     };
 
     class ThornsOnPartyTrigger : public BuffOnTankTrigger

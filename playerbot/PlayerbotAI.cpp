@@ -3,6 +3,8 @@
 #include "playerbot/encounters/karathress/karathress.h"
 #include "playerbot/encounters/the_eye_kaelthas/the_eye_kaelthas.h"
 #include "playerbot/encounters/void_reaver/void_reaver.h"
+#include "playerbot/encounters/alar/alar.h"
+#include "playerbot/EncounterCombat.h"
 #include "playerbot/WeaponEnchantPolicy.h"
 #include "playerbot/SharedDamagePositioning.h"
 #include "playerbot/encounters/leotheras/leotheras.h"
@@ -1849,6 +1851,7 @@ void PlayerbotAI::OnCombatEnded()
     ai::void_reaver::Forget(this);
     if (partyInCombat || !IsStateActive(BotState::BOT_STATE_NON_COMBAT))
     {
+        ai::the_eye_kaelthas::RestoreAfterTransition(bot);
         // Finished combat must release the pull target/multiplier and chase
         // generators before the lower-priority default follow can run again.
         if (PullStrategy* pull = PullStrategy::Get(this))
@@ -2153,6 +2156,7 @@ void PlayerbotAI::OnResurrected()
 {
     if (IsStateActive(BotState::BOT_STATE_DEAD) && sServerFacade.IsAlive(bot))
     {
+        ai::the_eye_kaelthas::RestoreAfterTransition(bot);
         // Stop following on resurrected
         if ((HasStrategy("follow", BotState::BOT_STATE_COMBAT) || HasStrategy("wander", BotState::BOT_STATE_COMBAT)) &&
             !(HasStrategy("follow", BotState::BOT_STATE_NON_COMBAT) || HasStrategy("wander", BotState::BOT_STATE_NON_COMBAT)))
@@ -3043,6 +3047,12 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
         ai->ResetAIInternalUpdateDelay();
         return;
     }
+    if (bot->GetMapId() == 550 && (ai::alar::Tick(ai) || ai::the_eye_kaelthas::TickLate(ai)
+        || ai::the_eye_kaelthas::TickAdvisorsAndWeapons(ai)))
+    {
+        ai->ResetAIInternalUpdateDelay();
+        return;
+    }
     if (ai::vashj::Tick(ai) || ai::karathress::Tick(ai) || ai::morogrim::Tick(ai)) { ai->ResetAIInternalUpdateDelay(); return; }
     if (ai::hydross::Tick(ai)) { ai->ResetAIInternalUpdateDelay(); return; }
     if(ai::magtheridon::Tick(ai)){ai->ResetAIInternalUpdateDelay();return;}
@@ -3347,6 +3357,7 @@ void PlayerbotAI::HandleTeleportAck()
         }
 
         bot->GetSession()->HandleMoveWorldportAckOpcode();
+        ai::the_eye_kaelthas::RestoreAfterTransition(bot);
         SetAIInternalUpdateDelay(urand(2000, 5000));
     }
 
@@ -7444,7 +7455,7 @@ bool PlayerbotAI::CastSpellBody(uint32 spellId, Unit* target, Item* itemTarget, 
 
     MotionMaster &mm = *bot->GetMotionMaster();
 
-    if (bot->IsTaxiFlying() || (bot->IsFlying() && !ai::kaelthas::GravityFlight(bot)))
+    if (bot->IsTaxiFlying() || (bot->IsFlying() && !ai::encountercombat::GravityFlight(bot)))
         return reject("ai-in-flight");
 
 	//bot->clearUnitState(UNIT_STAT_CHASE);

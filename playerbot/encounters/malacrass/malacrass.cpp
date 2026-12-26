@@ -8,6 +8,10 @@
 
 namespace ai::malacrass {
 
+static bool EncounterMember(Player* member, Player* bot) {
+        return delrissa::Member(member, bot) && !member->IsGameMaster();
+    }
+
 int WindowCost(int expiry, int next, int castMs) {
         for (int start = next; start <= expiry + castMs + 1000; start += 40000)
             if (expiry >= start - castMs - 1000 && expiry <= start + 10500) return 1;
@@ -60,12 +64,12 @@ Creature* ActiveBoss(Player* bot) {
         Creature* boss = instance ? instance->GetSingleCreatureFromStorage(Boss, true) : nullptr;
         if (!boss || !boss->IsInWorld() || !boss->IsAlive()) return nullptr;
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-            if (Player* member = ref->getSource(); delrissa::Member(member, bot)
+            if (Player* member = ref->getSource(); EncounterMember(member, bot)
                 && PlayerbotAI::IsTank(member) && member->IsWithinDistInMap(boss, 80.0f))
             {
                 if (!boss->IsInCombat()) return !member->IsInCombat() ? boss : nullptr;
                 for (GroupReference* r = bot->GetGroup()->GetFirstMember(); r; r = r->next())
-                    if (Player* ally = r->getSource(); delrissa::Member(ally, bot)
+                    if (Player* ally = r->getSource(); EncounterMember(ally, bot)
                         && (boss->GetVictim() == ally || boss->getThreatManager().getThreat(ally) > 0)) return boss;
             }
         return nullptr;
@@ -223,7 +227,7 @@ Plan Current(Player* bot) {
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->getSource();
-            if (!delrissa::Member(member, bot) || !member->GetPlayerbotAI() || member->isRealPlayer() || PlayerbotAI::IsTank(member)
+            if (!EncounterMember(member, bot) || !member->GetPlayerbotAI() || member->isRealPlayer() || PlayerbotAI::IsTank(member)
                 || !member->IsWithinDistInMap(boss, 80.0f)) continue;
             for (auto const* name : names)
                 if (uint32 id = delrissa::Known(member, name)) slots.push_back({member, id, name, 100});
@@ -241,7 +245,7 @@ Plan Current(Player* bot) {
                         // bot's. Ability or assignment alone is not execution.
                         if (executions[t])
                             if (Player* owner = bot->GetMap()->GetPlayer(executions[t].owner);
-                                delrissa::Member(owner, bot)
+                                EncounterMember(owner, bot)
                                 && (executions[t].owner != slots[s].owner->GetObjectGuid()
                                     || sSpellMgr.GetFirstSpellInChain(executions[t].spell)
                                         != sSpellMgr.GetFirstSpellInChain(slots[s].spell))) continue;
@@ -356,7 +360,7 @@ bool SeparatedControl(Player* bot, Unit* target) {
 static bool HoldsBossWithBackup(Player* bot, Unit* boss) {
         if (!boss || boss->GetVictim() != bot) return false;
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-            if (Player* peer = ref->getSource(); peer != bot && delrissa::Member(peer, bot)
+            if (Player* peer = ref->getSource(); peer != bot && EncounterMember(peer, bot)
                 && PlayerbotAI::IsTank(peer) && peer->IsWithinDistInMap(boss, 80.0f))
                 return true;
         return false;
@@ -384,11 +388,11 @@ bool AllowsDamage(Player* bot, Unit* target) { return !Reserved(bot, target); }
 bool BuffsReady(Player* bot) {
         bool mage = false;
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-            if (Player* member = ref->getSource(); delrissa::Member(member, bot)
+            if (Player* member = ref->getSource(); EncounterMember(member, bot)
                 && !member->isRealPlayer() && delrissa::Known(member, "dampen magic")) mage = true;
         if (!mage) return true;
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-            if (Player* member = ref->getSource(); delrissa::Member(member, bot)
+            if (Player* member = ref->getSource(); EncounterMember(member, bot)
                 && !AuraRemaining(member, 604)) return false;
         return true;
     }

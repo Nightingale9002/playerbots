@@ -1,6 +1,7 @@
 
 #include "playerbot/playerbot.h"
 #include "GenericActions.h"
+#include "playerbot/strategy/druid/WildBuff.h"
 #include "ReachTargetActions.h"
 #include "UseItemAction.h"
 #include "playerbot/PartyPositionCoordinator.h"
@@ -66,7 +67,9 @@ bool CastSpellAction::Execute(Event& event)
                 ai->CastSpell("auto shot", GetTarget());
         }
 
-        executed = ai->CastSpell(spellName, GetTarget(), nullptr, false, &spellDuration);
+        Unit* target = GetTarget();
+        if (wildbuff::IsWild(spellName) && !wildbuff::Needs(ai, target, spellName)) return false;
+        executed = ai->CastSpell(spellName, target, nullptr, false, &spellDuration);
     }
 
     if (executed)
@@ -360,7 +363,9 @@ bool CastPetSpellAction::isPossible()
 
 bool CastAuraSpellAction::isUseful()
 {
-    return CastSpellAction::isUseful() && !ai->HasAura(GetSpellName(), GetTarget(), false, isOwner);
+    if (!CastSpellAction::isUseful()) return false;
+    if (wildbuff::IsWild(GetSpellName())) return wildbuff::Needs(ai, GetTarget(), GetSpellName());
+    return !ai->HasAura(GetSpellName(), GetTarget(), false, isOwner);
 }
 
 bool CastMeleeAoeSpellAction::isUseful()

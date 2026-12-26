@@ -1,5 +1,10 @@
 #include "playerbot/encounters/vashj/vashj.h"
 #include "playerbot/encounters/karathress/karathress.h"
+#include "playerbot/encounters/solarian/solarian.h"
+#include "playerbot/encounters/void_reaver/void_reaver.h"
+#include "playerbot/encounters/alar/alar.h"
+#include "playerbot/encounters/the_eye_kaelthas/the_eye_kaelthas.h"
+#include "Movement/MoveSpline.h"
 #include "playerbot/EncounterCombat.h"
 #include "playerbot/encounters/zuljin/zuljin.h"
 #include "playerbot/AiFactory.h"
@@ -135,6 +140,7 @@ namespace ai::encountercombat
 
     Pickup PickupFor(Player* member, Creature* enemy)
     {
+        if (enemy && enemy->GetMapId() == 550 && solarian::IsWave(enemy)) return Pickup::Proceed;
         if (malacrass::Reserved(member, enemy)) return Pickup::Proceed;
         // Hatchers follow their egg route, not tank threat. Hatchlings have
         // their own per-target pickup gate; neither should freeze the raid.
@@ -174,7 +180,7 @@ namespace ai::encountercombat
 
     bool UsesPeriodicTriage(Player* bot)
     {
-        return bot->GetMapId() == 548;
+        return bot->GetMapId() == 548 || bot->GetMapId() == 550;
     }
 
     bool FireResistanceTankTarget(Unit const* target)
@@ -283,12 +289,14 @@ namespace ai::encountercombat
 
     bool NeedsPeriodicHealing(Unit* patient)
     {
-        return leotheras::BleedingPlayer(patient);
+        return leotheras::BleedingPlayer(patient)
+            || (patient && patient->GetMapId() == 550 && void_reaver::Pounding(patient, 1000));
     }
 
     bool PeriodicDamageDue(Unit* patient, unsigned withinMs)
     {
-        return leotheras::BleedDue(patient, withinMs);
+        return leotheras::BleedDue(patient, withinMs)
+            || (patient && patient->GetMapId() == 550 && void_reaver::Pounding(patient, withinMs));
     }
 
     bool Isolated(Player* bot)
@@ -349,6 +357,25 @@ namespace ai::encountercombat
     DamagePlan DamageTargets(PlayerbotAI* ai, bool melee, std::function<Unit*()> const& priority)
     {
         Player* bot = ai->GetBot();
+        if (bot && bot->GetMapId() == 550)
+        {
+            if (Unit* late = the_eye_kaelthas::LateDamage(bot))
+            {
+                Unit* marked = priority();
+                if (marked && PossibleAttackTargetsValue::IsPlayerSkullMarked(marked, bot)
+                    && PossibleAttackTargetsValue::AllowsDamageTarget(marked, bot))
+                    return {marked, FocusMode::Single};
+                return {late, FocusMode::Single};
+            }
+            if (Unit* agent = solarian::DamageFocus(bot))
+            {
+                // Preserve a player's skull and existing priority-five targets.
+                if (Unit* marked = priority())
+                    if (PossibleAttackTargetsValue::AllowsDamageTarget(marked, bot))
+                        return {marked, FocusMode::Single};
+                return {agent, FocusMode::AreaFirst};
+            }
+        }
         if (Unit* helper = malacrass::HelperFocus(bot))
         {
             // Preserve player skull and priority-five summons (Fire Nova Totem).
@@ -384,6 +411,21 @@ namespace ai::encountercombat
 
     TankAssignment TankTargets(Player* bot, Unit* current, std::vector<Unit*>& targets)
     {
+        if (bot && bot->GetMapId() == 550)
+        {
+            Unit* handoff = nullptr;
+            if (alar::TankTargets(bot, targets, handoff)
+                || the_eye_kaelthas::LateTanks(bot, targets)
+                || the_eye_kaelthas::TankTargets(bot, targets)
+                || solarian::TankTargets(bot, targets))
+                return {true, targets.empty() || (targets.front() == current && bot->GetVictim() == current)
+                    ? nullptr : targets.front(), handoff};
+            if (Unit* boss = void_reaver::SharedBoss(bot))
+            {
+                targets.assign(1, boss);
+                return {true, current != boss || bot->GetVictim() != boss ? boss : nullptr};
+            }
+        }
         if (malacrass::TankTargets(bot, targets) || vashj::TankTargets(bot, targets) || karathress::TankTargets(bot, targets)
             || leotheras::TankTargets(bot, targets))
             return {true, targets.empty() || (targets.front() == current && (!leotheras::IsBoss(current)
@@ -437,7 +479,7 @@ namespace ai::encountercombat
 
     bool MaintainTremor(Player* bot)
     {
-        return vashj::Shielded(bot);
+        return vashj::Shielded(bot) || (bot && bot->GetMapId() == 550 && solarian::VoidPhase(bot));
     }
 
     Player* FrostTotemAnchor(Player* bot)
@@ -553,9 +595,27 @@ namespace ai::encountercombat
         return target->GetEntry() == morogrim::Lurker && bot->IsWithinDistInMap(target, 10.f);
     }
 
-    bool MovingForCast(Player const* bot) { return kaelthas::MovingForCast(bot); }
+    bool InterruptShielded(Unit const* target)
+    {
+        return target && ((target->GetMapId() == 565 && target->GetEntry() == 18836 && target->HasAura(33147))
+            || the_eye_kaelthas::Barrier(target));
+    }
+
+    bool GravityFlight(Player const* bot)
+    {
+        return kaelthas::GravityFlight(bot) || the_eye_kaelthas::GravityFlight(bot);
+    }
+
+    bool MovingForCast(Player const* bot)
+    {
+        if (the_eye_kaelthas::GravityFlight(bot))
+            return bot->IsMovingIgnoreFlying() || !bot->movespline->Finalized();
+        return kaelthas::MovingForCast(bot);
+    }
     bool TickFlight(PlayerbotAI* ai, FlightState& state, bool& moving)
     {
+        if (the_eye_kaelthas::GravityFlight(ai->GetBot()))
+            return the_eye_kaelthas::TickGravity(ai, state, moving);
         return kaelthas::TickGravity(ai, state, moving);
     }
 
@@ -611,6 +671,7 @@ namespace ai::encountercombat
     bool RankedTankCeiling(Unit* target, Player* bot)
     {
         if (!target || target->GetTypeId() != TYPEID_UNIT) return false;
+        if (target->GetMapId() == 550 && void_reaver::IsReaver(target)) return true;
         if (target->GetMapId()==565 && target->GetEntry()==19044)
             return bot && target->CanReachWithMeleeAttack(bot);
         if (!curator::IsBoss(target))
@@ -632,6 +693,7 @@ namespace ai::encountercombat
 
     bool BypassesThreatControl(Player* bot, Unit* target)
     {
+        if (target && target->GetMapId() == 550 && solarian::IsWave(target)) return true;
         if (waves::ReleasedHatcher(bot, target)) return true;
         if (leotheras::Whirling(target) || leotheras::PersonalTarget(bot,target)) return true;
         if (akilzon::GauntletBurstTarget(bot, target) || nightbane::IgnoresThreat(bot, target)
@@ -785,6 +847,8 @@ namespace ai::targetadmission
 
     bool EncounterSpell::AllowsHostileEffect(bool damage, bool taunt) const
     {
+        if ((taunt || (damage && direct)) && bot && bot->GetMapId() == 550
+            && !alar::AllowsTarget(bot, target)) return false;
         // Assignment governs intentional attacks and taunts. Native tank splash
         // may clip another assigned guard, and redirected shots feed the pickup tank.
         if (direct && (damage || taunt) && vashj::HoldBoss(bot,target)) return false;
@@ -802,6 +866,9 @@ namespace ai::targetadmission
 
     bool EncounterSpell::AllowsPickup(bool damage, bool taunt) const
     {
+        // Per-effect targets include collateral hits. The dagger dispel is not damage.
+        if (damage && target && target->IsPlayer() && target->GetMapId() == 550
+            && !the_eye_kaelthas::AllowsLateDamage(bot, target)) return false;
         // Clear native phoenixes and eggs before pushing the gravity phase.
         // This also applies to tank/pet damage and collateral on the boss.
         if (damage && (!kaelthas::AllowsTarget(bot, target) || !nightbane::AllowsTarget(bot, target))) return false;
