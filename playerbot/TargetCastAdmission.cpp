@@ -9,6 +9,7 @@
 #include "playerbot/CombatControl.h"
 #include "Spells/SpellMgr.h"
 #include "playerbot/strategy/DpsFsm.h"
+#include "playerbot/strategy/DpsFsmPolicy.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/PullbackSafety.h"
@@ -496,9 +497,19 @@ namespace ai { namespace targetadmission {
             && dpsfsm::WaitingForPreparation(bot->GetPlayerbotAI(), target)) return false;
         if (damage && direct && !AttackAction::IsDamageArea(spell)
             && encounter.DamageHeld()) return false;
-        // Elite damage must recheck current threat when each hit is emitted,
-        // before the interrupt/control shortcuts and ordinary AOE allowance.
-        if (AttackAction::IsDamageArea(spell) && AttackAction::IsEliteThreatTarget(target)
+        // A planted seed explodes passively. CheckBotTargets accepts or rejects
+        // the entire cast: a new engaged add may actually be hit as collateral.
+        // Never treat it as a valid primary or waive the protection checks above.
+        if (damage && !direct && primary && spell->Id == dpsfsm::policy::kSeedExplosionSpell
+            && primary->GetTypeId() == TYPEID_UNIT && primary->GetEntry() == target->GetEntry()
+            && primary->IsInMap(bot) && static_cast<Creature*>(primary)->IsTemporarySummon()
+            && encountercombat::waves::PackThreat(bot, target).Holds()
+            && (encountercombat::waves::IsHatchling(primary) || encountercombat::IsPackSeedTarget(bot, primary))
+            && partypos::EngagedByParty(bot, target)) return true;
+        // A normal-rank hatchling has the same first-pass budget as an elite fish.
+        if (AttackAction::IsDamageArea(spell)
+            && (AttackAction::IsEliteThreatTarget(target)
+                || encountercombat::waves::PackThreat(bot, target).control)
             && AttackAction::WaitingForTankThreat(bot->GetPlayerbotAI(), bot, target, spell)) return false;
         // Utility admitted despite damage ignore still passes its own
         // effect, encounter and protected-control checks above.

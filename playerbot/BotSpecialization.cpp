@@ -1549,6 +1549,14 @@ bool RepairPremadeTalents(Player* bot, std::string& error)
     if (!bot || !bot->GetPlayerbotAI() || !bot->IsInWorld() || bot->GetLevel() < 10 || bot->IsInCombat())
         return false;
 
+    bool const mage = bot->getClass() == CLASS_MAGE;
+    // ResetStrategies also runs inside explicit specialization transactions.
+    // Their selectors have not been published yet, and the new tree may be custom.
+    if (mage && (!UsesFixedBotGear(bot) || bot->GetPlayerbotAI()->IsRealPlayer()
+        || RandomItemMgr::CurrentSpecOverride().first == bot
+        || sRandomPlayerbotMgr.GetValue(bot, "specQuarantine")))
+        return false;
+
     BotSpecialization const* spec = GearSpecialization(bot);
     if (!spec)
         return false;
@@ -1579,8 +1587,36 @@ bool RepairPremadeTalents(Player* bot, std::string& error)
 
     TalentSpec desired = *selected;
     desired.CropTalents(bot);
-    if (SameTalents(bot, desired))
-        return false;                       // 已经是这套 premade，什么都不用做
+    bool const current = SameTalents(bot, desired);
+    std::string replacement;
+    if (mage)
+    {
+        // Pre-2026-12-26 TBC defaults in arcane/fire/frost order. Only parse
+        // these trusted links, never arbitrary saved player data.
+        static constexpr char const* previous[] = {
+            "2500052300030150330125--053500031003001",
+            "230001-505002302320330053125-203302001",
+            "230005--0535323310033010251551"
+        };
+        uint32 const number = sRandomPlayerbotMgr.GetValue(bot, "specNo");
+        uint32 const weight = sRandomItemMgr.GetExplicitSpecId(bot);
+        std::string const saved = sRandomPlayerbotMgr.GetData(bot->GetGUIDLow(), "specLink");
+        if (spec->talentTab >= 3 || path->id != spec->talentTab
+            || (weight && weight != sRandomItemMgr.GetSpecId(CLASS_MAGE, spec->gearName))
+            || (number && number != uint32(path->id + 1)) || (!number && !saved.empty()))
+            return false;
+        if (current && (saved.empty() || saved == desired.GetTalentLink())) return false;
+
+        char const* prior = previous[spec->talentTab];
+        TalentSpec legacy(&sPlayerbotAIConfig.classSpecs[CLASS_MAGE].baseSpec, prior);
+        legacy.CropTalents(bot);
+        if (!saved.empty() && saved != prior && saved != legacy.GetTalentLink()) return false;
+        if (!current && !SameTalents(bot, legacy)) return false;
+        replacement = desired.GetTalentLink();
+        if (current && saved != replacement)
+            sRandomPlayerbotMgr.SetValue(bot, "specLink", 1, replacement);
+    }
+    if (current) return false;
 
     SetExactTalents(bot, desired);
     if (!SameTalents(bot, desired))
@@ -1590,6 +1626,7 @@ bool RepairPremadeTalents(Player* bot, std::string& error)
     bot->GetPlayerbotAI()->UpdateTalentSpec();
     ai::dpsfsm::InvalidateSpecialization(bot->GetGUIDLow());
     bot->SaveToDB();
+    if (mage) sRandomPlayerbotMgr.SetValue(bot, "specLink", 1, replacement);
     sLog.outError("[BOTSPEC] %s(guid=%u) 天赋重刷为 premade：%s %s",
         bot->GetName(), bot->GetGUIDLow(), path->name.c_str(), desired.formatSpec(spec->classId).c_str());
     return true;

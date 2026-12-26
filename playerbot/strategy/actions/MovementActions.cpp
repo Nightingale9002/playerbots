@@ -72,6 +72,23 @@ namespace ai::eleaudit
 
 namespace
 {
+    // Ordinary ground requests may be rejected or reuse a live spline.
+    // Keep reactions, forced movement, channels and auto-repeat on their original path.
+    Spell const* PendingGroundMoveCast(Player* bot, bool reaction)
+    {
+        Spell const* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        if (!cast || reaction || cast->getState() != SPELL_STATE_CASTING || cast->GetCastTime() <= 0
+            || !cast->CanBeInterrupted() || !(cast->m_spellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT)
+            || bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL) || bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL)
+            || bot->GetTransport() || bot->IsFlying() || bot->IsFreeFlying() || bot->IsInWater()
+            || bot->HasMovementFlag(MOVEFLAG_SWIMMING) || sServerFacade.IsUnderwater(bot)
+            || bot->IsLevitating() || bot->IsHovering() || bot->movespline->IsFalling())
+            return nullptr;
+        auto const owner = bot->GetMotionMaster()->RequestedBotMovementOwner();
+        return owner == MovementOwner::Ordinary || owner == MovementOwner::Follow || owner == MovementOwner::Combat
+            ? cast : nullptr;
+    }
+
     // [2026-10-27 站长口径] **水中寻路**：副本/团本里允许 bot 在水里也走 mmap 路径。
     //   以前一进水就把 generatePath 关掉（退化直线游）：撞池壁/台阶/落差停住、也上不了岸；
     //   而 creature 的 MoveSpline 一直走寻路，所以怪能在水里正常游。这里把 bot 对齐到同一套规则。
@@ -1542,13 +1559,14 @@ bool MovementAction::MoveTo2(const WorldPosition& endPos, bool idle, bool react,
         WaitForReach(waitDist);
     }
 
+    auto const* pendingCast = bot == mover ? PendingGroundMoveCast(bot, react || IsReaction()) : nullptr;
     if (bot == mover)
     {
         bot->HandleEmoteState(0);
         if (!bot->IsStandState())
             bot->SetStandState(UNIT_STAND_STATE_STAND);
 
-        if (bot->IsNonMeleeSpellCasted(true, false, true))
+        if (!pendingCast && bot->IsNonMeleeSpellCasted(true, false, true))
         {
             if (auditMove)
             {
@@ -1566,6 +1584,8 @@ bool MovementAction::MoveTo2(const WorldPosition& endPos, bool idle, bool react,
         {
             time_t now = time(0);
             lastMove.nextTeleport = now + (time_t)MoveDelay(startPos.distance(teleportPosition));
+            if (pendingCast && bot->GetCurrentSpell(CURRENT_GENERIC_SPELL) == pendingCast)
+                ai->InterruptSpell(false);
             return bot->TeleportTo(teleportPosition.getMapId(),
                 teleportPosition.getX(),
                 teleportPosition.getY(),
@@ -1661,8 +1681,23 @@ bool MovementAction::MoveTo2(const WorldPosition& endPos, bool idle, bool react,
     */
     // END DEBUG
 
+    uint32 const priorSpline = bot->movespline->GetId();
     if (!DispatchMovement(movePath, generatePath))
         return false;
+
+    // MovePoint and MovePath launch synchronously. Dispatch itself can also
+    // succeed when MotionMaster continued the old route or refused a point.
+    if (pendingCast && bot->GetCurrentSpell(CURRENT_GENERIC_SPELL) == pendingCast
+        && bot->movespline->GetId() != priorSpline && !bot->movespline->Finalized())
+    {
+        auto const end = bot->movespline->FinalDestination();
+        float const tolerance = sPlayerbotAIConfig.targetPosRecalcDistance;
+        if (!partypos::ReachedPoint2d(bot, end.x, end.y, tolerance))
+        {
+            if (auditMove) eleaudit::Point(bot, "move-path", end.x, end.y, end.z, tolerance, "launched");
+            ai->InterruptSpell(false);
+        }
+    }
 
     if (!idle)
         ClearIdleState();
@@ -1990,7 +2025,9 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
     if (!bot->IsStandState())
         bot->SetStandState(UNIT_STAND_STATE_STAND);
 
-    if (bot->IsNonMeleeSpellCasted(true))
+    bool const canTryFollowJump = !bot->GetMap()->IsRaid() && ai->HasStrategy("follow jump", BotState::BOT_STATE_NON_COMBAT);
+    auto const* pendingFollow = canTryFollowJump ? nullptr : PendingGroundMoveCast(bot, IsReaction());
+    if (!pendingFollow && bot->IsNonMeleeSpellCasted(true))
     {
         bot->CastStop();
         ai->InterruptSpell();
@@ -2085,8 +2122,7 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
 #endif
 
     // Skip random shortcut sampling per raid follower. Explicit jumps and drops above still work.
-    if (!bot->GetMap()->IsRaid() && ai->HasStrategy("follow jump", BotState::BOT_STATE_NON_COMBAT)
-        && ai->AllowActivity())
+    if (canTryFollowJump && ai->AllowActivity())
     {
         WorldPosition botPos(bot);
         if (!botPos.isInWater())
@@ -2107,13 +2143,24 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
         if (partypos::ReachedPoint2d(bot, x, y, 0.5f)) return false;
         return MoveTo(bot->GetMapId(), x, y, z, false, IsReaction());
     }
-    if (bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE)
+    if (mm.GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE)
     {
-        Unit* currentTarget = sServerFacade.GetChaseTarget(bot);
-        if (currentTarget && currentTarget->GetObjectGuid() == target->GetObjectGuid() && sServerFacade.GetChaseAngle(bot) == angle && sServerFacade.GetChaseOffset(bot) == distance)
+        auto const* follow = static_cast<FollowMovementGenerator const*>(mm.GetCurrent());
+        Unit* currentTarget = follow->GetCurrentTarget();
+        if (currentTarget && currentTarget->GetObjectGuid() == target->GetObjectGuid()
+            && follow->GetAngle() == angle && follow->GetOffset() == distance)
             return false;
     }
 
+    // The checked combat path above delegates to MoveTo2. Native follow starts
+    // on a later update and cannot advance through a movement-interruptible cast.
+    if (pendingFollow && bot->GetCurrentSpell(CURRENT_GENERIC_SPELL) == pendingFollow)
+    {
+        if (!mm.CanChangeMovement() || bot->hasUnitState(UNIT_STAT_LOST_CONTROL))
+            return false;
+        bot->CastStop();
+        ai->InterruptSpell();
+    }
     mm.MoveFollow(target, distance, angle, true, sPlayerbotAIConfig.boostFollow);
     return true;
 }

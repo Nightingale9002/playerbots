@@ -1,6 +1,7 @@
 #include "playerbot/playerbot.h"
 #include "WaitForAttackAction.h"
 #include "AttackAction.h"
+#include "playerbot/EncounterCombat.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/strategy/generic/CombatStrategy.h"
 
@@ -20,7 +21,10 @@ bool ai::threatwait::Active(PlayerbotAI* ai)
         || WaitForAttackStrategy::ShouldWait(ai)
         || (ai->HasStrategy("wait for attack", BotState::BOT_STATE_COMBAT)
             && AttackAction::ShouldControlThreat(ai, bot, target)
-            && ai->GetAiObjectContext()->GetValue<bool>("will overaggro", "current target")->Get());
+            && ai->GetAiObjectContext()->GetValue<bool>("will overaggro", "current target")->Get()
+            // Explicit pull waits above still apply. A cached ceiling must not
+            // stop cleanup of an individual add already picked up by its tank.
+            && encountercombat::waves::PackThreat(bot, target).action != encountercombat::ThreatAction::Allow);
 }
 
 void ai::threatwait::Hold(PlayerbotAI* ai)

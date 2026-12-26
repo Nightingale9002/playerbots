@@ -123,6 +123,26 @@ namespace ai
 	{
     public:
         CastThornsOnPartyAction(PlayerbotAI* ai) : BuffOnPartyAction(ai, "thorns") {}
+        bool Execute(Event& event) override
+        {
+            // A queued action can outlive its tank candidate.
+            return GetTarget() && BuffOnPartyAction::Execute(event);
+        }
+
+    protected:
+        std::string GetTargetName() override { return "party tank without aura"; }
+        std::string GetTargetQualifier() override { return GetSpellName(); }
+
+        Unit* GetTarget() override
+        {
+            Unit* target = BuffOnPartyAction::GetTarget();
+            if (!target || !target->IsPlayer() || !target->IsAlive()) return nullptr;
+            Player* tank = static_cast<Player*>(target);
+            if (tank->IsGameMaster() || !ai->IsTank(tank) || ai->IsRanged(tank)
+                || ai->HasAura(GetSpellName(), tank) || ai->HasAura("fire shield", tank))
+                return nullptr;
+            return tank;
+        }
     };
 
 	class CastOmenOfClarityAction : public CastBuffSpellAction 

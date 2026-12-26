@@ -8,6 +8,7 @@ class Player;
 class PlayerbotAI;
 class Unit;
 namespace ai::encountergroup { struct ReadyMember; }
+namespace ai::encountercombat { struct ThreatDecision; }
 namespace ai::morogrim
 {
     constexpr unsigned Map = 548, Boss = 21213, Lurker = 21920;
@@ -54,8 +55,7 @@ namespace ai::morogrim
     bool HealDuty(Player* bot, Player*& tank, bool& pressure, bool& dedicated);
 uint32 WaveStart(Player* bot);
 bool Engaged(Player* bot);
-// [2026-12-25 站长口径] 本波鱼人已聚到坦位（聚怪完成，可预铺种子）。
-bool PackGathered(Player* bot);
+    encountercombat::ThreatDecision PackThreat(Player* bot, Unit* target);
 bool Tick(PlayerbotAI* ai);
     Creature* DamageFocus(Player* bot, bool& areaReady);
     bool TankTargets(Player* bot, std::vector<Unit*>& targets);

@@ -701,35 +701,35 @@ AiPlayerbot.PremadeSpecName.8.0 = pve dps arcane
 # 40/0/21: 3/3 Permafrost + 3/3 Improved Blizzard; retain Improved Frostbolt.
 AiPlayerbot.PremadeSpecLink.8.0.70 = 2500052300030150330125--053000331303000
 AiPlayerbot.PremadeSpecName.8.1 = pve dps fire
-AiPlayerbot.PremadeSpecLink.8.1.70 = 230001-505002302320330053125-203302001
+AiPlayerbot.PremadeSpecLink.8.1.70 = 21-505002302320330053125-2030023013
 AiPlayerbot.PremadeSpecName.8.2 = pve dps frost
 # 10/0/51: trade 3/3 Frostbite for 3/3 Improved Blizzard; keep 3/3 Permafrost.
 AiPlayerbot.PremadeSpecLink.8.2.70 = 230005--0535023313033010251551
 
 AiPlayerbot.PremadeSpecName.8.3 = pvp dps arcane
 AiPlayerbot.PremadeSpecProb.8.3 = 37
-AiPlayerbot.PremadeSpecLink.8.3.70 = 2300550012202130330124--050532001000501
+AiPlayerbot.PremadeSpecLink.8.3.70 = 2300550012202130330124--050302301300401
 AiPlayerbot.PremadeSpecName.8.4 = pvp dps arcane
 AiPlayerbot.PremadeSpecProb.8.4 = 37
-AiPlayerbot.PremadeSpecLink.8.4.70 = 230055001220212233012--050532101200501
+AiPlayerbot.PremadeSpecLink.8.4.70 = 230055001220212233012--050502301300501
 AiPlayerbot.PremadeSpecName.8.6 = pvp dps arcane (missiles)
 AiPlayerbot.PremadeSpecProb.8.6 = 37
-AiPlayerbot.PremadeSpecLink.8.6.70 = 23504503102001503331251--0500023011
+AiPlayerbot.PremadeSpecLink.8.6.70 = 23502503102001503331251--0500023013
 AiPlayerbot.PremadeSpecName.8.7 = pvp dps fire
 AiPlayerbot.PremadeSpecProb.8.7 = 37
-AiPlayerbot.PremadeSpecLink.8.7.70 = -5552000122200312521201-0505220010005
+AiPlayerbot.PremadeSpecLink.8.7.70 = -5552000122200312521201-0503023013003
 AiPlayerbot.PremadeSpecName.8.8 = pvp dps fire
 AiPlayerbot.PremadeSpecProb.8.8 = 37
-AiPlayerbot.PremadeSpecLink.8.8.70 = 23004500102-0552320123210312531201
+AiPlayerbot.PremadeSpecLink.8.8.70 = 21-0552320123210312531201-0500023013
 AiPlayerbot.PremadeSpecName.8.9 = pvp dps frost
 AiPlayerbot.PremadeSpecProb.8.9 = 37
-AiPlayerbot.PremadeSpecLink.8.9.70 = 23004500102--0505322313205010241401
+AiPlayerbot.PremadeSpecLink.8.9.70 = 23004500102--0505223313205010241401
 AiPlayerbot.PremadeSpecName.8.10 = pvp dps (frostfire)
 AiPlayerbot.PremadeSpecProb.8.10 = 37
-AiPlayerbot.PremadeSpecLink.8.10.70 = -05520201222003123-0505321013205010201
+AiPlayerbot.PremadeSpecLink.8.10.70 = -05520201222003123-0505123013205010201
 AiPlayerbot.PremadeSpecName.8.11 = pvp dps arcane (pom + pyro)
 AiPlayerbot.PremadeSpecProb.8.11 = 37
-AiPlayerbot.PremadeSpecLink.8.11.70 = 2330450010200140322125-055222010300001
+AiPlayerbot.PremadeSpecLink.8.11.70 = 2330450010200140322121-05500001-0500023013
 
 # Warlock
 AiPlayerbot.PremadeSpecName.9.0 = pve dps destro

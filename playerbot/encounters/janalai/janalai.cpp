@@ -227,7 +227,7 @@ bool LooseHatchling(Player* bot, Unit* target) {
         if (!target || target->GetEntry() != NPC_HATCHLING || !ActiveInstance(bot)) return false;
         auto const tanks = AssignTanks(bot);
         Player* collector = tanks.adds ? tanks.adds : tanks.main;
-        return collector && target->GetVictim() && target->GetVictim() != collector;
+        return encountercombat::waves::LooseFor(collector, target);
     }
 
 bool CollectorAwaitingHatchlings(Player* bot) {
@@ -418,15 +418,83 @@ bool AllowsTarget(Player* bot, Unit* target) {
         return true;
     }
 
+// The collector history is per instance, outside bombgrid::Begin's wave reset.
+// Like the creature list, add GUIDs are only updated on this instance's map thread.
+struct Holder
+{
+    bombgrid::State state;
+    std::mutex mutex;
+    encountercombat::waves::Pickups collected;
+    uint32 rosterTick = 0, clearHealth = 0;
+    ObjectGuid collector;
+    uint32 touched = 0;
+};
+
+static std::shared_ptr<Holder> InstanceState(Player* bot)
+{
+    static std::mutex statesMutex;
+    static std::map<uint32, std::shared_ptr<Holder>> states;
+    static uint32 cleanupAt = 0;
+    std::lock_guard<std::mutex> registry(statesMutex);
+    uint32 const now = WorldTimer::getMSTime();
+    if (!cleanupAt || WorldTimer::getMSTimeDiff(cleanupAt, now) >= 30000)
+    {
+        cleanupAt = now ? now : 1;
+        for (auto it = states.begin(); it != states.end(); )
+            if (WorldTimer::getMSTimeDiff(it->second->touched, now) > 120000) it = states.erase(it);
+            else ++it;
+    }
+    auto& found = states[bot->GetInstanceId()];
+    if (!found) found = std::make_shared<Holder>();
+    found->touched = now;
+    return found;
+}
+
+encountercombat::ThreatDecision PackThreat(Player* bot, Unit* target)
+{
+    using namespace encountercombat;
+    auto history = InstanceState(bot);
+    // Resolve a hit between two arena observations without scanning the raid.
+    Unit* victim = target->GetVictim();
+    Player* collector = victim && victim->IsPlayer() && victim->GetObjectGuid() == history->collector
+        ? static_cast<Player*>(victim) : nullptr;
+    waves::ObservePickup(history->collected, target, collector, history->clearHealth);
+    auto const it = history->collected.find(target->GetObjectGuid());
+    if (it == history->collected.end()) return {ThreatAction::Hold, true};
+    return {it->second.clear ? ThreatAction::Allow : ThreatAction::Default, true};
+}
+
 std::vector<Creature*> Hatchlings(Player* bot) {
         std::vector<Creature*> adds;
         float x, y, z;
         if (!Center(bot, x, y, z)) return adds;
+        std::shared_ptr<Holder> history;
+        Player* collector = nullptr;
         for (Creature* add : ArenaCreatures(bot))
         {
-            if (add && add->GetEntry() == NPC_HATCHLING && add->IsAlive() && add->IsInCombat()
-                && bot->CanAttack(add) && add->GetDistance(x, y, z, DIST_CALC_NONE) < 60.0f * 60.0f)
-                adds.push_back(add);
+            if (!add || add->GetEntry() != NPC_HATCHLING) continue;
+            if (!history)
+            {
+                history = InstanceState(bot);
+                uint32 const tick = WorldTimer::tickTime();
+                if (history->rosterTick != tick || !history->collector)
+                {
+                    history->rosterTick = tick;
+                    collector = bot->GetGroup() ? encountercombat::waves::Collector(bot) : nullptr;
+                    history->collector = collector ? collector->GetObjectGuid() : ObjectGuid();
+                    history->clearHealth = encountercombat::waves::ClearHealth(bot);
+                }
+                else collector = bot->GetMap()->GetPlayer(history->collector);
+            }
+            ObjectGuid const guid = add->GetObjectGuid();
+            if (!add->IsAlive() || !add->IsInCombat() || add->GetCombatManager().IsInEvadeMode())
+            {
+                history->collected.erase(guid);
+                continue;
+            }
+            if (!bot->CanAttack(add) || add->GetDistance(x, y, z, DIST_CALC_NONE) >= 60.0f * 60.0f) continue;
+            encountercombat::waves::ObservePickup(history->collected, add, collector, history->clearHealth);
+            adds.push_back(add);
         }
         return adds;
     }
@@ -618,16 +686,44 @@ static bool RearLeak(Creature* add) {
             || (player->GetPlayerbotAI() && player->GetPlayerbotAI()->IsRanged(player)));
     }
 
+bool HoldConsecration(Player* bot) {
+        if (!encountercombat::waves::WisdomCollector(bot)) return false;
+        auto const adds = Hatchlings(bot);
+        if (adds.empty()) return true;
+
+        // A passing hatchling is not a pack. After a scatter, refresh on
+        // the group already here even if more are still running in.
+        constexpr float radius = 8.0f;
+        if (AtPickupPoint(bot, bot, radius)) return false;
+        unsigned heldNearby = 0;
+        for (Creature* add : adds)
+        {
+            if (add->GetDistance(bot, true, DIST_CALC_NONE) > radius * radius) continue;
+            if (HeldBy(bot, add))
+            {
+                if (++heldNearby >= 2) return false;
+            }
+            else if (RearLeak(add) && add->CanReachWithMeleeAttack(add->GetVictim())
+                && bot->IsWithinLOSInMap(add, true)) return false;
+        }
+        return true;
+    }
+
 bool RescueNova(Player* bot, Unit* target) {
         if (!bot || bot->getClass() != CLASS_MAGE || !ActiveInstance(bot)
             || (target && target->GetEntry() != NPC_HATCHLING)) return false;
         Player* tank = AssignTanks(bot).adds;
         if (!tank || !tank->IsAlive()) return false;
+        float const radius = encountercombat::RescueNovaRadius(bot);
+        if (radius <= 0.0f) return false;
         unsigned count = 0;
         bool emergency = false;
         for (Creature* add : Hatchlings(bot))
         {
-            if (!bot->IsWithinDistInMap(add, 10.f) || !bot->IsWithinLOSInMap(add, true)) continue;
+            // PUSH_SRC_CENTER adds only the uncontrolled target's reach.
+            float const reach = radius + (add->IsControlledByPlayer() ? 0.0f : add->GetCombatReach());
+            if (!bot->IsInMap(add) || bot->GetDistance(add, true, DIST_CALC_NONE) > reach * reach
+                || !bot->IsWithinLOSInMap(add, true)) continue;
             if (!RearLeak(add))
             {
                 if (!tank->CanReachWithMeleeAttack(add)) return false;
@@ -655,31 +751,7 @@ bool TryAreaSlow(PlayerbotAI* ai, std::vector<Creature*> const& hatchlings) {
                 if (hatchlings.empty()) return false;
                 if (bot->HasSpell(122) && bot->IsSpellReady(122) && !bot->HasGCD(nullptr)
                     && RescueNova(bot, nullptr) && ai->CastSpell(122u, bot)) return true;
-                if (!encountercombat::HasImprovedBlizzard(bot)) return false;
-                std::vector<Creature*> leaks;
-                for (Creature* add : hatchlings)
-                    if (RearLeak(add) && UnslowedHatchling(add)) leaks.push_back(add);
-                if (leaks.size() < MinSlowTargets) return false;
-                // The shared gate exempts the pickup circle. A hatchling can
-                // still be running to the collector inside that circle.
-                Player* collector = encountercombat::waves::Collector(bot);
-                SpellEntry const* blizzard = sSpellTemplate.LookupEntry<SpellEntry>(10);
-                if (!blizzard) return false;
-                float radius = GetSpellRadius(sSpellRadiusStore.LookupEntry(blizzard->EffectRadiusIndex[EFFECT_INDEX_0]));
-                bot->ApplySpellMod(blizzard->Id, SPELLMOD_RADIUS, radius, false);
-                for (Creature* add : leaks)
-                {
-                    if (collector && std::any_of(hatchlings.begin(), hatchlings.end(), [&](Creature* other)
-                    {
-                        if (other->GetVictim() != collector || !other->IsMoving()
-                            || collector->CanReachWithMeleeAttack(other)) return false;
-                        float const reach = radius + other->GetCombatReach();
-                        return other->GetDistance(add, true, DIST_CALC_NONE) <= reach * reach;
-                    })) continue;
-                    if (encountercombat::TryBlizzardSlow(ai, leaks, add->GetPositionX(),
-                        add->GetPositionY(), add->GetPositionZ(), true)) return true;
-                }
-                return false;
+                return encountercombat::TryPackSlow(ai, hatchlings, InstanceState(bot)->collected);
             }
             case CLASS_HUNTER:
                 return TryFrostTrap(ai, bot, hatchlings);
@@ -810,39 +882,7 @@ bool Tick(PlayerbotAI* ai, bool* safeToCast) {
         Creature* boss = instance->GetSingleCreatureFromStorage(NPC_JANALAI, true);
         if (!boss) return false;
         bool const throwing = boss->HasAura(42621);
-        struct Holder
-        {
-            State state;
-            std::mutex mutex;
-        };
-        static std::mutex statesMutex;
-        static std::map<uint32, std::shared_ptr<Holder>> states;
-        static uint32 cleanupAt = 0;
-        std::shared_ptr<Holder> holder;
-        {
-            std::lock_guard<std::mutex> registry(statesMutex);
-            uint32 const now = WorldTimer::getMSTime();
-            // Cleanup is periodic; per-instance state means other encounters
-            // never wait on this registry except for the brief lookup.
-            if (!cleanupAt || WorldTimer::getMSTimeDiff(cleanupAt, now) >= 30000)
-            {
-                cleanupAt = now ? now : 1;
-                for (auto it = states.begin(); it != states.end(); )
-                {
-                    bool stale = false;
-                    {
-                        std::lock_guard<std::mutex> guard(it->second->mutex);
-                        stale = it->second->state.touched
-                            && WorldTimer::getMSTimeDiff(it->second->state.touched, now) > 120000;
-                    }
-                    if (stale) it = states.erase(it);
-                    else ++it;
-                }
-            }
-            auto& found = states[bot->GetInstanceId()];
-            if (!found) found = std::make_shared<Holder>();
-            holder = found;
-        }
+        auto holder = InstanceState(bot);
         std::unique_lock<std::mutex> lock(holder->mutex);
         State& state = holder->state;
         // The whole group observes the same wave. An individual missing a goal
@@ -996,10 +1036,10 @@ namespace ai::encountercombat::waves
         return target;
     }
 
-    unsigned AddPriority(Player* bot, Unit* add, bool packCaster, bool packWork)
+    unsigned AddPriority(Player* collector, Unit* add, bool packCaster, bool packWork)
     {
         bool const hatcher = janalai::IsHatcher(add);
-        bool const loose = !hatcher && janalai::LooseHatchling(bot, add);
+        bool const loose = !hatcher && LooseFor(collector, add);
         bool const slow = !hatcher && !loose && !packCaster && janalai::UnslowedHatchling(add);
         return Priority(hatcher, packWork, loose, slow);
     }
@@ -1015,14 +1055,16 @@ namespace ai::encountercombat::waves
     {
         Player* bot = ai->GetBot();
         auto const adds = Hatchlings(bot);
+        Player* const collector = Collector(bot);
         Creature* best = nullptr;
         unsigned bestCount = 1;
         for (Creature* center : adds)
         {
-            if (occupied(bot, center)
-                || !AtPickup(bot, center)
-                || !PossibleAttackTargetsValue::AllowsDamageTarget(center, bot)
-                || !DamageReady(bot, center)) continue;
+            if (occupied(bot, center)) continue;
+            // A collected survivor remains eligible after switching to a non-tank.
+            if (!PossibleAttackTargetsValue::AllowsDamageTarget(center, bot)) continue;
+            auto const pack = PackThreat(bot, center);
+            if (pack.Holds() || (!pack.control && !AtPickup(bot, center) && !HeldNearby(collector, center))) continue;
             unsigned count = 0;
             for (Creature* add : adds)
                 if (!targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(add))
@@ -1118,9 +1160,29 @@ namespace ai::encountercombat::waves
         return janalai::LooseHatchling(bot, target);
     }
 
+    bool LooseFor(Player* collector, Unit* target)
+    {
+        return collector && target && IsHatchling(target) && target->GetVictim() && target->GetVictim() != collector;
+    }
+
+    static constexpr float PickupRadius = 8.0f;
+
+    bool HeldNearby(Player* collector, Unit* target)
+    {
+        return collector && target && target->GetTypeId() == TYPEID_UNIT && IsHatchling(target)
+            && target->GetDistance(collector, true, DIST_CALC_NONE) <= PickupRadius * PickupRadius
+            && janalai::HeldBy(collector, static_cast<Creature*>(target));
+    }
+
+    bool Incoming(Player* collector, Unit* target)
+    {
+        return collector && target && target->GetVictim() == collector && target->IsMoving()
+            && !collector->CanReachWithMeleeAttack(target);
+    }
+
     bool AtPickup(Player* bot, Unit const* target)
     {
-        return janalai::AtPickupPoint(bot, target, 8.0f);
+        return janalai::AtPickupPoint(bot, target, PickupRadius);
     }
 
     bool PickupPoint(Player* bot, float& x, float& y, float& z)
@@ -1135,11 +1197,7 @@ namespace ai::encountercombat::waves
 
     bool DamageReady(Player* bot, Unit* target)
     {
-        // [2026-12-25 站长口径] 通用仇恨与 AOE 范围放行；不再要求集怪坦
-        // 先持有每一只幼龙的仇恨。
-        (void)bot;
-        (void)target;
-        return true;
+        return !PackThreat(bot, target).Holds();
     }
 
     std::vector<Creature*> Hatchlings(Player* bot)

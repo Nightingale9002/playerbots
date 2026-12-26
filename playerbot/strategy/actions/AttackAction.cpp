@@ -958,6 +958,8 @@ bool AttackAction::CanFinishWithinTankThreat(PlayerbotAI* ai, Player* bot, Unit*
         || !target->IsInWorld() || !target->IsAlive() || !target->IsInMap(bot)
         || target->GetTypeId() != TYPEID_UNIT || !bot->CanAttack(target)
         || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot)) return false;
+    if (auto const pack = encountercombat::waves::PackThreat(bot, target); pack.Applies())
+        return !pack.Holds();
     bool const damageArea=IsDamageArea(damageSpell);
     // Elite AOE safety never derives from another DPS's expected share of HP.
     if (IsEliteThreatTarget(target) && damageArea) return false;
@@ -1088,6 +1090,8 @@ namespace
     bool VictimThreatWouldOverdraw(PlayerbotAI* ai, Player* bot, Unit* unit,
         SpellEntry const* spell, unsigned seedExplosions)
     {
+        if (auto const pack = encountercombat::waves::PackThreat(bot, unit); pack.Applies())
+            return pack.Holds();
         float const selfThreat = unit->getThreatManager().getThreat(bot);
         float const tankThreat = ThreatValue::GetTankThreat(ai, unit, 0);
         if (!(selfThreat > 0.0f) && !(tankThreat > 0.0f)) return false; // 没人接的怪不算 OT
@@ -1124,7 +1128,10 @@ namespace
         // Arcane Explosion already enumerates victims around the caster in
         // FsmAreaCanAffect. Do not center another blast on every victim.
         if (spell->Id==dpsfsm::policy::kSeedLearnedSpell || spell->Id==dpsfsm::policy::kSeedExplosionSpell
-            || sSpellMgr.GetFirstSpellInChain(spell->Id)==1449)
+            || sSpellMgr.GetFirstSpellInChain(spell->Id)==1449
+            // The caller already enumerates the real ground/chain footprint.
+            // A hit on the edge of a wave is not another cast center.
+            || encountercombat::waves::Collected(bot, primary))
             return VictimThreatWouldOverdraw(ai,bot,primary,spell,seedExplosions);
         float radius = AreaFootprintRadius(spell);
         if (!(radius > 0.0f) || !std::isfinite(radius)) return true;
@@ -1154,6 +1161,15 @@ namespace
     }
 }
 
+bool AttackAction::CollectorHasLead(Player* collector, Unit* target)
+{
+    if (!collector || !collector->IsAlive() || target->GetVictim() != collector
+        || !target->IsInCombat() || target->GetCombatManager().IsInEvadeMode()
+        || target->HasAuraType(SPELL_AURA_MOD_TAUNT)) return false;
+    float const threat = target->getThreatManager().getThreat(collector);
+    return threat > 0.f && threat >= OpeningThreatLead(target);
+}
+
 double AttackAction::ThreatMultiplier(Player* /*bot*/)
 {
     return dpsfsm::policy::TankThreatMultiplier();
@@ -1174,7 +1190,9 @@ bool AttackAction::WaitingForCastThreat(Player* bot, Unit* target, SpellEntry co
     if (!bot || !target || !spell || !bot->CanAttack(target)) return false;
     if (misdirection::RedirectedShot(bot,target,spell)) return false;
     if (encountercombat::waves::ReleasedHatcher(bot, target)) return false;
-    if (!IsUtilityBlizzard(spell) && !encountercombat::waves::DamageReady(bot, target)) return true;
+    if (!IsUtilityBlizzard(spell))
+        if (auto const pack = encountercombat::waves::PackThreat(bot, target); pack.Applies())
+            return pack.Holds();
     PlayerbotAI* ai = bot->GetPlayerbotAI();
     if (!ai) return false;
     bool const immune = target->GetTypeId() == TYPEID_UNIT && ai::combatcontrol::IsImmuneToTaunt(target);
@@ -1218,12 +1236,9 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
     //   只有它自己的低伤害承担风险，不因为目标是精英就挡住减速覆盖。
     if (IsUtilityBlizzard(damageSpell)) return false;
     if (misdirection::RedirectedShot(bot,target,damageSpell)) return false;
-    if (target && bot && !encountercombat::waves::DamageReady(bot, target)) return true;
-    // [2026-12-25 站长口径] 踏潮者聚怪完成后，术士可以不等坦克仇恨先预铺腐蚀之种。
-    if (damageSpell && target && bot && sSpellMgr.GetFirstSpellInChain(damageSpell->Id) == 27243
-        && encountercombat::IsPackSeedTarget(bot, target) && encountercombat::PackGatheredForSeed(bot))
-        return false;
     if (damageSpell && damageSpell->Id==122 && target && encountercombat::RescueNova(bot,target)) return false;
+    if (auto const pack = encountercombat::waves::PackThreat(bot, target); pack.Applies())
+        return pack.Holds();
     if (!target || !ShouldControlThreat(ai, bot, target, eliteArea))
         return false;
 
@@ -1242,8 +1257,9 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
     uint32 const openingLead = burning ? 0u : OpeningThreatLead(target);
     double const ceiling = ThreatCeiling(bot, tankThreat);
     bool const hold = tankThreat <= 0.0f || tankThreat < openingLead || selfThreat >= ceiling
-        || (!eliteArea && encountercombat::waves::IsHatchling(target) && IsDamageArea(damageSpell)
-            && encountercombat::waves::Active(bot) && VictimThreatWouldOverdraw(ai, bot, target, damageSpell, seedExplosions))
+        || (!eliteArea && damageSpell && ((encountercombat::waves::IsHatchling(target) && encountercombat::waves::Active(bot))
+                || encountercombat::waves::Collected(bot, target))
+            && IsDamageArea(damageSpell) && VictimThreatWouldOverdraw(ai, bot, target, damageSpell, seedExplosions))
         || (eliteArea && AreaThreatWouldOverdraw(ai, bot, target, damageSpell, seedExplosions));
 
     auto& state = ai::combatmovement::StateOf(bot);

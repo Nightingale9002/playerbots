@@ -4,14 +4,17 @@
 #include "playerbot/EncounterCombat.h"
 #include "playerbot/BotMovement.h"
 #include "Entities/DynamicObject.h"
+#include "Spells/SpellMgr.h"
 #include "playerbot/EncounterReadyPlan.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "AI/ScriptDevAI/include/sc_grid_searchers.h"
 #include "playerbot/HealingStrategy.h"
+#include "playerbot/BossHealPriority.h"
 #include "playerbot/strategy/AiObjectContext.h"
 #include <algorithm>
 #include <map>
+#include <set>
 
 namespace ai::morogrim
 {
@@ -31,9 +34,12 @@ namespace ai::morogrim
         constexpr Point InterceptTrap{416,-716,-7.44f};
         constexpr unsigned Middle = 2;
         constexpr unsigned Globule = 21913;
-        bool Tomb(Unit* u)
+        bool Tomb(Unit* u, bool requirePriority = false)
         {
-            return u->HasAura(37850) || u->HasAura(38023) || u->HasAura(38024) || u->HasAura(38025);
+            for (uint32 aura : {37850u, 38023u, 38024u, 38025u})
+                if (u->HasAura(aura) && (!requirePriority || bosshealpriority::Rules().count(aura)))
+                    return true;
+            return false;
         }
 
         bool At(Player* p, Point const& point)
@@ -69,16 +75,21 @@ namespace ai::morogrim
         unsigned dedicated[2]{};
         std::map<unsigned, uint32> lastGrave;
         std::vector<unsigned> hunters, refused;
-        unsigned main = 0, tank[2]{}, hunter[3]{}, blizzard[3]{};
+        unsigned main = 0, tank[2]{}, hunter[3]{};
         bool firstField = false;
+        bool graveTrap = false;
         uint32 checked = 0;
         std::map<ObjectGuid, unsigned> side, incoming;
+        encountercombat::waves::Pickups collected;
+        unsigned clearHealth = 0;
         uint32 lastSpawn=0, waveStart=0;
         std::vector<ObjectGuid> globules;
         bool returning[2]{}, trap[3]{}, shouted[2]{};
         bool paladin[2]{};
         bool packHeld = true;
         uint32 retreat = 0;
+        uint32 collectorGrave[2]{};
+        bool singleRetreat = false, singleUsed = false;
         int Lane(Player* bot) const
         {
             return tank[0] == bot->GetGUIDLow() ? 0 : tank[1] == bot->GetGUIDLow() ? 1 : -1;
@@ -249,48 +260,33 @@ namespace ai::morogrim
 
         bool CoverSlow(PlayerbotAI* ai, State& s)
         {
-            Player* bot = ai->GetBot();
-            if (s.incoming.empty() || !encountercombat::HasImprovedBlizzard(bot)) return false;
-            for (unsigned lane : {Middle, 0u, 1u})
-            {
-                if (lane == Middle ? !s.firstField : s.returning[lane]) continue;
-                if (lane != Middle && (s.trap[lane] || s.hunter[lane])) continue;
-                if (s.blizzard[lane])
-                {
-                    Player* mage = bot->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER, s.blizzard[lane]));
-                    Spell* cast = mage ? mage->GetCurrentSpell(CURRENT_CHANNELED_SPELL) : nullptr;
-                    if (cast && sSpellMgr.GetFirstSpellInChain(cast->m_spellInfo->Id) == 10)
-                    {
-                        if (mage == bot) return true;
-                        continue;
-                    }
-                    s.blizzard[lane] = 0;
-                }
-                if (bot->IsMoving() || bot->HasGCD(nullptr) || ai->SkillIssuedThisTick()
-                    || bot->IsNonMeleeSpellCasted(false, false, true)) continue;
-                std::vector<Creature*> fish;
-                for (auto const& pair : s.incoming)
-                    if (lane == Middle || pair.second == lane)
-                        if (Creature* add = bot->GetMap()->GetCreature(pair.first); add && add->IsAlive())
-                            fish.push_back(add);
-                auto const& post = lane == Middle ? Pack : Posts[lane];
-                if (fish.size() >= 2 && encountercombat::TryBlizzardSlow(ai, fish, post.x, post.y, post.z, true))
-                {
-                    s.blizzard[lane] = bot->GetGUIDLow();
-                    return true;
-                }
-            }
-            return false;
+            if (s.side.size() < 2) return false;
+            std::vector<Creature*> fish;
+            for (auto const& pair : s.side)
+                if (Creature* add = ai->GetBot()->GetMap()->GetCreature(pair.first); add && add->IsAlive())
+                    fish.push_back(add);
+            return encountercombat::TryPackSlow(ai, fish, s.collected);
         }
 
-        void Observe(Creature* boss, State& s)
+        void Observe(Player* member, Creature* boss, State& s)
         {
             uint32 const now = WorldTimer::getMSTime();
             if (s.checked && WorldTimer::getMSTimeDiff(s.checked,now) < 200) return;
             s.checked = now;
             RefreshHealers(boss,s);
-            if (s.retreat && (Available(boss,s,0) || Available(boss,s,1)
-                || WorldTimer::getMSTimeDiff(s.retreat,now)>=8000)) s.retreat=0;
+            // The explosion removes the grave before the collector lands.
+            unsigned trapped = 0;
+            for (unsigned lane=0;lane<2;++lane)
+            {
+                Player* tank=boss->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,s.tank[lane]));
+                if (tank && tank->IsAlive() && Tomb(tank))
+                {
+                    ++trapped;
+                    s.collectorGrave[lane]=now;
+                }
+                else if (s.collectorGrave[lane] && (Available(boss,s,lane)
+                    || WorldTimer::getMSTimeDiff(s.collectorGrave[lane],now)>=2500)) s.collectorGrave[lane]=0;
+            }
             CreatureList nearby;
             GetCreatureListWithEntryInGrid(nearby,boss,{Lurker,Globule},85.0f);
             s.globules.clear();
@@ -305,16 +301,18 @@ namespace ai::morogrim
                     if (!s.lastSpawn || WorldTimer::getMSTimeDiff(s.lastSpawn,now)>10000)
                     {
                         s.waveStart=now;
+                        s.singleUsed=false;
                         s.incoming.clear();
                         s.refused.clear();
                         s.firstField = false;
-                        s.hunter[Middle] = s.blizzard[Middle] = 0;
+                        s.graveTrap = false;
+                        s.hunter[Middle] = 0;
                         s.trap[Middle] = false;
                         s.center=Pack;
                         for (unsigned lane=0;lane<2;++lane)
                         {
                             s.returning[lane]=s.trap[lane]=s.shouted[lane]=false;
-                            s.hunter[lane]=s.blizzard[lane]=0;
+                            s.hunter[lane]=0;
                         }
                     }
                     s.lastSpawn=now;
@@ -324,7 +322,13 @@ namespace ai::morogrim
             for (auto it = s.side.begin(); it != s.side.end();)
             {
                 Creature* add = boss->GetMap()->GetCreature(it->first);
-                if (!add || !add->IsAlive()) {s.incoming.erase(it->first); it=s.side.erase(it);}
+                if (!add || !add->IsAlive() || !add->IsInCombat() || add->GetCombatManager().IsInEvadeMode())
+                {
+                    s.collected.erase(it->first);
+                    if (add && add->IsAlive()) { ++it; continue; }
+                    s.incoming.erase(it->first);
+                    it=s.side.erase(it);
+                }
                 else ++it;
             }
             // Both collectors carry their existing mobs to the same loose add.
@@ -333,6 +337,7 @@ namespace ai::morogrim
             unsigned best=0;
             unsigned seen[2]{}, held[2]{};
             s.packHeld=true;
+            if (!s.side.empty()) s.clearHealth=encountercombat::waves::ClearHealth(member);
             for (auto const& pair:s.side)
             {
                 Creature* add=boss->GetMap()->GetCreature(pair.first);
@@ -340,6 +345,8 @@ namespace ai::morogrim
                 Unit* victim=add->GetVictim();
                 bool const tanked=victim && victim->IsPlayer() &&
                     (victim->GetGUIDLow()==s.tank[0] || victim->GetGUIDLow()==s.tank[1]);
+                encountercombat::waves::ObservePickup(s.collected, add,
+                    tanked ? static_cast<Player*>(victim) : nullptr, s.clearHealth);
                 // A healer walking to Rear can intercept both lanes before
                 // Consecration. Keep the raid position until every add is held.
                 if (!tanked || !add->IsWithinDistInMap(victim,12.f)) s.packHeld=false;
@@ -358,6 +365,13 @@ namespace ai::morogrim
                 if (!loose || score>best) { loose=add; best=score; }
             }
             s.loose=loose ? loose->GetObjectGuid() : ObjectGuid();
+            if (s.retreat)
+            {
+                bool const recovered=s.singleRetreat ? (s.packHeld || (Available(boss,s,0) && Available(boss,s,1)))
+                    : (Available(boss,s,0) || Available(boss,s,1));
+                if (recovered || WorldTimer::getMSTimeDiff(s.retreat,now)>=(s.singleRetreat ? 2500u : 8000u))
+                    s.retreat=0;
+            }
             if (loose && loose->GetDistance2d(Pack.x,Pack.y,DIST_CALC_NONE)>PackRadiusSq)
                 s.center={loose->GetPositionX(),loose->GetPositionY(),loose->GetPositionZ()};
             else if (loose || (s.firstField && !s.side.empty())) s.center=Pack;
@@ -369,9 +383,14 @@ namespace ai::morogrim
                 else if (!seen[i]) s.returning[i]=false;
             }
             RallyInConsecration(boss,s);
+            // Two graves can prevent the opening field entirely. Reserve the
+            // third hunter after both lanes are known, through the knockback.
+            if (trapped == 2 && seen[0] && seen[1] && !s.returning[0] && !s.returning[1])
+                s.graveTrap = true;
+            if (s.incoming.empty() || (s.returning[0] && s.returning[1])) s.graveTrap = false;
             bool const needed[3] = {seen[0] && !s.returning[0] && !s.trap[0],
                                     seen[1] && !s.returning[1] && !s.trap[1],
-                                    s.firstField && !s.incoming.empty() && !s.trap[Middle]};
+                                    (s.firstField || s.graveTrap) && !s.incoming.empty() && !s.trap[Middle]};
             RefreshTraps(boss, s, needed);
         }
     }
@@ -404,11 +423,22 @@ namespace ai::morogrim
         return s && Active(bot,*s);
     }
 
-    bool PackGathered(Player* bot)
+    encountercombat::ThreatDecision PackThreat(Player* bot, Unit* target)
     {
-        if (!bot || bot->GetMapId()!=Map) return false;
         auto s=encountergroup::TideState(bot);
-        return s && Active(bot,*s) && s->packHeld && !s->side.empty();
+        if (!s || target->GetSpawnerGuid()!=s->boss || !Active(bot,*s)) return {};
+        ObjectGuid const guid=target->GetObjectGuid();
+        Unit* victim=target->GetVictim();
+        // Admission may see a new pickup between the 200 ms observations.
+        if (s->side.count(guid))
+        {
+            Player* player = victim && victim->IsPlayer() ? static_cast<Player*>(victim) : nullptr;
+            encountercombat::waves::ObservePickup(s->collected, target,
+                player && s->Lane(player)>=0 ? player : nullptr, s->clearHealth);
+        }
+        auto const it = s->collected.find(guid);
+        if (it == s->collected.end()) return {encountercombat::ThreatAction::Hold, true};
+        return {it->second.clear ? encountercombat::ThreatAction::Allow : encountercombat::ThreatAction::Default, true};
     }
 
     bool ManagesSummon(Player* bot, Creature* enemy)
@@ -522,26 +552,50 @@ namespace ai::morogrim
         auto s=encountergroup::TideState(bot);
         Creature* boss=s ? Active(bot,*s) : nullptr;
         if (!boss) return nullptr;
+        // This only offers an add target. Each spell still needs its own safe
+        // footprint; a lone survivor can be finished with a direct attack.
         areaReady=false;
-        if (s->retreat) return boss; // Don't immediately break the rescue root.
-        // Let the shared AoE admission check each spell's actual footprint.
-        PackCount counts;
-        for (auto const& pair:s->side)
+        for (auto const& entry:s->collected)
+            if (Creature* add=bot->GetMap()->GetCreature(entry.first); add && add->IsAlive()
+                && add->IsInCombat() && !add->GetCombatManager().IsInEvadeMode()
+                && !(s->retreat && add->HasAuraType(SPELL_AURA_MOD_ROOT)))
+            {
+                areaReady=true;
+                break;
+            }
+        return boss;
+    }
+
+    // A single grave only warrants a root when multiple fish from the
+    // unattended lane are reaching the same healer. Never strand a pickup.
+    static bool SingleGraveLeak(Player* bot, State const& s, Player* guard, unsigned missing)
+    {
+        if (!At(guard,Pack) || guard->IsMoving()) return false;
+        float const radius=encountercombat::RescueNovaRadius(bot);
+        if (radius<=0.f) return false;
+        std::map<unsigned,unsigned> pressure;
+        bool rescue=false;
+        for (auto const& pair:s.side)
         {
             Creature* add=bot->GetMap()->GetCreature(pair.first);
             if (!add || !add->IsAlive()) continue;
-            Unit* tank=add->GetVictim();
-            if (!tank || !tank->IsPlayer()) continue;
-            int const lane=s->Lane(static_cast<Player*>(tank));
-            if (lane < 0) continue;
-            // A loose straggler can move the rescue destination. The original
-            // pack stays eligible even when its tank is in a watery grave.
-            bool const middle=add->GetDistance2d(Pack.x,Pack.y,DIST_CALC_NONE)<=PackRadiusSq;
-            bool const nearTank=add->GetDistance2d(tank->GetPositionX(),tank->GetPositionY(),DIST_CALC_NONE)<=PackRadiusSq;
-            if ((!middle && !nearTank) || AttackAction::WaitingForTankThreat(bot->GetPlayerbotAI(),bot,add)) continue;
-            if (counts.Add(lane,middle,nearTank)) { areaReady=true; break; }
+            float const reach=radius+add->GetCombatReach();
+            if (bot->GetDistance(add,true,DIST_CALC_NONE)>reach*reach) continue;
+            Unit* victim=add->GetVictim();
+            if (!victim || !victim->IsAlive() || !victim->IsPlayer()) continue;
+            Player* player=static_cast<Player*>(victim);
+            if (s.Lane(player)>=0 || player->GetGUIDLow()==s.main)
+            {
+                if (player!=guard || !add->CanReachWithMeleeAttack(guard)) return false;
+                continue;
+            }
+            if (pair.second!=missing || !s.incoming.count(pair.first) || !PlayerbotAI::IsHeal(player)
+                || player->IsImmuneToDamage(SPELL_SCHOOL_MASK_NORMAL) || !add->IsWithinDistInMap(player,10.f)
+                || add->HasAuraType(SPELL_AURA_MOD_ROOT) || add->hasUnitState(UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL)
+                || !bot->IsWithinLOSInMap(add,true)) continue;
+            if (++pressure[player->GetGUIDLow()]>=2) rescue=true;
         }
-        return boss;
+        return rescue;
     }
 
     bool RescueNova(Player* bot, Unit* target)
@@ -549,10 +603,21 @@ namespace ai::morogrim
         if (!bot || bot->GetMapId()!=Map || bot->getClass()!=CLASS_MAGE) return false;
         auto s=encountergroup::TideState(bot);
         if (!s || !Active(bot,*s) || s->side.empty()) return false;
-        for (unsigned id : s->tank)
+        Player* tanks[2]{};
+        for (unsigned i=0;i<2;++i)
         {
-            Player* tank=bot->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,id));
-            if (!tank || !tank->IsAlive() || !Tomb(tank)) return false;
+            tanks[i]=bot->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,s->tank[i]));
+            if (!tanks[i] || !tanks[i]->IsAlive()) return false;
+        }
+        if (!Tomb(tanks[0]) || !Tomb(tanks[1]))
+        {
+            if (s->singleUsed || s->retreat || (!s->collectorGrave[0] && !s->collectorGrave[1])) return false;
+            unsigned const missing=s->collectorGrave[0] ? 0u : 1u;
+            if (Available(bot,*s,missing) || !Available(bot,*s,1-missing)) return false;
+            // The cast gate below validates the complete ring. A per-target
+            // threat query must never grant an exception to an unrelated mob.
+            if (target) return s->side.count(target->GetObjectGuid())!=0;
+            return SingleGraveLeak(bot,*s,tanks[1-missing],missing);
         }
         // Native target admission runs separately for each victim.
         if (target) return s->side.count(target->GetObjectGuid())!=0;
@@ -597,15 +662,22 @@ namespace ai::morogrim
                 }
             }
         }
-        Observe(boss,*s);
+        Observe(bot,boss,*s);
         if (id!=s->main && s->Lane(bot)<0 && !s->side.empty())
         {
-            // One rank-one root per double grave. Leave the collectors and MT in place.
+            // Leave the collectors and MT in place. Check the whole footprint
+            // before cancelling the mage's current spell.
             if (!s->retreat && bot->getClass()==CLASS_MAGE && bot->HasSpell(122)
-                && bot->IsSpellReady(122) && !bot->HasGCD(nullptr) && RescueNova(bot))
+                && bot->IsSpellReady(122) && !bot->HasGCD(nullptr) && RescueNova(bot)
+                && dpsfsm::CanStartDamageArea(bot,sSpellTemplate.LookupEntry<SpellEntry>(122),bot))
             {
                 bot->InterruptNonMeleeSpells(false);
-                if (ai->CastSpell(122u,bot)) s->retreat=WorldTimer::getMSTime();
+                if (ai->CastSpell(122u,bot))
+                {
+                    s->singleRetreat=Available(bot,*s,0) || Available(bot,*s,1);
+                    if (s->singleRetreat) s->singleUsed=true;
+                    s->retreat=WorldTimer::getMSTime();
+                }
             }
             if (s->retreat && (PlayerbotAI::IsHeal(bot) || ai->IsRanged(bot)))
             {
@@ -794,4 +866,13 @@ namespace ai::morogrim
         // In particular, do not reserve BossMechanic movement at Rear.
         return false;
     }
+}
+
+bool ai::healing::UseMarkedHealRange(Player* bot, Unit* patient)
+{
+    // The third grave is within direct heal range from the raid posts,
+    // but outside the usual working distance for several healers.
+    return bot && bot->GetMapId() == morogrim::Map && patient && patient->IsPlayer()
+        && patient->IsAlive() && patient->GetHealth() < patient->GetMaxHealth()
+        && bot->IsInMap(patient) && morogrim::Tomb(patient, true) && morogrim::Engaged(bot);
 }

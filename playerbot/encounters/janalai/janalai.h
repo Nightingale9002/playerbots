@@ -32,6 +32,7 @@
 #include <mutex>
 #include <set>
 
+namespace ai::encountercombat { struct ThreatDecision; }
 namespace ai::janalai {
 
     constexpr uint32 HatcherRight = 23818;
@@ -86,6 +87,7 @@ enum class WarlockPhase { None, Boss, Hatcher, Hatchlings };
     Tanks AssignTanks(Player* bot);
     bool LooseHatchling(Player* bot, Unit* target);
     bool CollectorAwaitingHatchlings(Player* bot);
+    bool HoldConsecration(Player* bot);
     bool CollectorBossTarget(Player* bot, Unit* target);
     WarlockPhase WarlockWork(Player* bot);
     bool CollectorRecovering(Player* bot);
@@ -93,6 +95,7 @@ enum class WarlockPhase { None, Boss, Hatcher, Hatchlings };
     bool AllowsTarget(Player* bot, Unit* target);
     std::vector<Creature*> Hatchlings(Player* bot);
     bool HeldBy(Player* tank, Creature* add);
+    encountercombat::ThreatDecision PackThreat(Player* bot, Unit* target);
     bool CollectingHatchlings(Player* bot);
     bool HoldAgainstHatchlings(Player* bot);
     bool DamageTargetCollected(Player* bot, Unit* target);

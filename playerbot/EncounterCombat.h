@@ -4,7 +4,9 @@
 #include <functional>
 #include <vector>
 #include <set>
+#include <map>
 
+class ObjectGuid;
 class DynamicObject;
 class Creature;
 namespace ai::encounterposition { struct Result; }
@@ -27,6 +29,18 @@ namespace ai::encountercombat
 
     unsigned CountUnslowed(std::vector<Creature*> const& adds, float x, float y, float z, float radius);
     bool HasImprovedBlizzard(Player* bot);
+    bool ManagesPackSlow(Player* bot);
+    Player* PackSlowMage(Player* member, Unit* center = nullptr);
+    bool IncomingToTank(Unit* add);
+    namespace waves
+    {
+        struct CollectedAdd { unsigned tank; bool clear = false; };
+        using Pickups = std::map<ObjectGuid, CollectedAdd>;
+        unsigned ClearHealth(Player* member);
+        void ObservePickup(Pickups& history, Unit* add, Player* collector, unsigned health);
+    }
+    bool TryPackSlow(PlayerbotAI* ai, std::vector<Creature*> const& adds,
+        waves::Pickups const& collected);
     bool TryBlizzardSlow(PlayerbotAI* ai, std::vector<Creature*> const& adds, float x, float y, float z, bool rankOne = false);
 
     // Default alone falls through to ordinary targeting and threat rules.
@@ -197,6 +211,7 @@ namespace ai::encountercombat
 
     bool CollectorWave(Player* bot);
     Player* SpawnRescueTarget(Player* bot);
+    float RescueNovaRadius(Player* bot);
     bool RescueNova(Player* bot, Unit* target = nullptr);
     Creature* LooseTarget(Player* bot);
     bool CollectingPack(Player* bot);
@@ -210,8 +225,6 @@ namespace ai::encountercombat
     bool HoldCollectorCharge(Player* bot, Unit* target);
     uint64 FlameWave(Player* bot);
     bool IsPackSeedTarget(Player* bot, Unit* target);
-    // 踏潮者：鱼人已拉到坦位（聚怪完成）后，术士可以不等仇恨预铺种子。
-    bool PackGatheredForSeed(Player* bot);
     bool InPackExplosionRange(Player* bot, Unit* target);
 
     struct FlightState
@@ -392,7 +405,7 @@ namespace ai::encountercombat
         Arena Current(Player* bot);
         bool AoeReady(Player* bot, Entries& (*entriesFor)(Player*));
         Unit* ControlTarget(PlayerbotAI* ai, bool melee);
-        unsigned AddPriority(Player* bot, Unit* add, bool packCaster, bool packWork);
+        unsigned AddPriority(Player* collector, Unit* add, bool packCaster, bool packWork);
         constexpr unsigned Priority(bool hatcher, bool packWork, bool loose, bool slowNeeded)
         {
             if (hatcher) return packWork ? 4u : 0u;
@@ -422,9 +435,16 @@ namespace ai::encountercombat
         Creature* AssistHatcher(Player* bot);
         bool WisdomCollector(Player* bot);
         bool Loose(Player* bot, Unit* target);
+        bool LooseFor(Player* collector, Unit* target);
+        bool HeldNearby(Player* collector, Unit* target);
+        bool Incoming(Player* collector, Unit* target);
         bool AtPickup(Player* bot, Unit const* target);
         bool PickupPoint(Player* bot, float& x, float& y, float& z);
         bool AllowsTarget(Player* bot, Unit* target);
+        // Hold until pickup. Default keeps ordinary first-pass threat.
+        // Only the cleanup phase can spend beyond the collector's lead.
+        bool Collected(Player* bot, Unit* target);
+        ThreatDecision PackThreat(Player* bot, Unit* target);
         bool DamageReady(Player* bot, Unit* target);
         std::vector<Creature*> Hatchlings(Player* bot);
         std::vector<Creature*> ArenaCreatures(Player* bot);

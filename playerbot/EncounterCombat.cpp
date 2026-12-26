@@ -6,6 +6,9 @@
 #include "playerbot/encounters/the_eye_kaelthas/the_eye_kaelthas.h"
 #include "Movement/MoveSpline.h"
 #include "playerbot/EncounterCombat.h"
+#include "playerbot/CombatControl.h"
+#include "playerbot/strategy/actions/AttackAction.h"
+#include "Combat/ThreatManager.h"
 #include "playerbot/encounters/zuljin/zuljin.h"
 #include "playerbot/AiFactory.h"
 #include "playerbot/strategy/paladin/PaladinAuraPolicy.h"
@@ -138,6 +141,117 @@ namespace ai::encountercombat
         return true;
     }
 
+    bool ManagesPackSlow(Player* bot)
+    {
+        return bot && bot->getClass() == CLASS_MAGE && (waves::Active(bot) || morogrim::Engaged(bot));
+    }
+
+    bool IncomingToTank(Unit* add)
+    {
+        Unit* victim = add->GetVictim();
+        return victim && victim->IsPlayer() && PlayerbotAI::IsTank(static_cast<Player*>(victim))
+            && waves::Incoming(static_cast<Player*>(victim), add);
+    }
+
+    Player* PackSlowMage(Player* member, Unit* center)
+    {
+        Group* group = member ? member->GetGroup() : nullptr;
+        if (!group || (!waves::Active(member) && !morogrim::Engaged(member))) return nullptr;
+        SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(10);
+        if (!spell) return nullptr;
+        Player* chosen = nullptr;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* mage = ref->getSource();
+            if (!mage || mage->getClass() != CLASS_MAGE || !mage->IsInWorld() || !mage->IsInMap(member)
+                || !mage->IsAlive() || mage->IsGameMaster() || mage->isRealPlayer() || !mage->GetPlayerbotAI()
+                || !mage->HasSpell(10) || !HasImprovedBlizzard(mage)) continue;
+            // Keep a live channel. Do not rotate the assignment on its GCD.
+            Spell* cast = mage->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+            if (cast && cast->m_spellInfo && sSpellMgr.GetFirstSpellInChain(cast->m_spellInfo->Id) == 10)
+                return mage;
+            if (mage->IsFalling() || mage->HasAura(45438)
+                || mage->hasUnitState(UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL)) continue;
+            // Roster estimates must not gain a damage mage during a normal GCD.
+            if (center && (mage->GetPlayerbotAI()->SkillIssuedThisTick() || mage->IsMoving()
+                || mage->HasGCD(nullptr) || !mage->IsSpellReady(*spell)
+                || mage->IsNonMeleeSpellCasted(false, false, true))) continue;
+            uint32 cost = Spell::CalculatePowerCost(spell, mage);
+            if (SpellEntry const* nova = sSpellTemplate.LookupEntry<SpellEntry>(122); nova && mage->HasSpell(122))
+                cost += Spell::CalculatePowerCost(nova, mage);
+            if (mage->GetPower(POWER_MANA) < cost || (chosen && chosen->GetGUIDLow() < mage->GetGUIDLow()))
+                continue;
+            if (center && !mage->GetPlayerbotAI()->CanCastSpell(spell->Id, center->GetPositionX(),
+                center->GetPositionY(), center->GetPositionZ(), 0)) continue;
+            chosen = mage;
+        }
+        return chosen;
+    }
+
+    bool TryPackSlow(PlayerbotAI* ai, std::vector<Creature*> const& adds,
+        waves::Pickups const& collected)
+    {
+        Player* bot = ai->GetBot();
+        if (adds.size() < 2 || !HasImprovedBlizzard(bot) || !bot->HasSpell(10)) return false;
+        if (Spell* cast = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
+            return cast->m_spellInfo && cast->m_spellInfo->Id == 10;
+        if (ai->SkillIssuedThisTick() || bot->IsMoving() || bot->HasGCD(nullptr)
+            || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+
+        SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(10);
+        if (!spell) return false;
+        std::vector<Creature*> incoming, eligible, leaks;
+        for (Creature* add : adds)
+        {
+            if (IncomingToTank(add)) { incoming.push_back(add); continue; }
+            Unit* victim = add->GetVictim();
+            if (!victim || !victim->IsPlayer() || !victim->IsAlive()
+                || add->GetMaxNegativeAuraModifier(SPELL_AURA_MOD_DECREASE_SPEED) != 0
+                || add->hasUnitState(UNIT_STAT_ROOT)
+                || targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(add))) continue;
+            Player* player = static_cast<Player*>(victim);
+            bool const tank = PlayerbotAI::IsTank(player);
+            bool const rear = !tank && (PlayerbotAI::IsHeal(player)
+                || (player->GetPlayerbotAI() && player->GetPlayerbotAI()->IsRanged(player)));
+            // A fresh leak needs rescue even before the damage gate admits it.
+            // Do not slow distant spawn targets before they reach the pickup.
+            if (rear && add->IsWithinDistInMap(player, 10.f)) leaks.push_back(add);
+            else if (!collected.count(add->GetObjectGuid())) continue;
+            eligible.push_back(add);
+        }
+        if (eligible.size() < 2) return false;
+        float radius = GetSpellRadius(sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[EFFECT_INDEX_0]));
+        bot->ApplySpellMod(spell->Id, SPELLMOD_RADIUS, radius, false);
+        if (radius <= 0.f) return false;
+
+        Creature* best = nullptr;
+        unsigned bestLeaks = 0, bestCount = 0;
+        for (Creature* center : eligible)
+        {
+            float const x = center->GetPositionX(), y = center->GetPositionY(), z = center->GetPositionZ();
+            if (std::any_of(incoming.begin(), incoming.end(), [&](Creature* other)
+            {
+                float const reach = radius + other->GetCombatReach();
+                return other->GetDistance(center, true, DIST_CALC_NONE) <= reach * reach;
+            })) continue;
+            unsigned const count = CountUnslowed(eligible, x, y, z, radius);
+            if (count < 2) continue;
+            unsigned const danger = CountUnslowed(leaks, x, y, z, radius);
+            if (best && (danger < bestLeaks || (danger == bestLeaks && (count < bestCount
+                || (count == bestCount && !(center->GetObjectGuid() < best->GetObjectGuid())))))) continue;
+            if (!ai->CanCastSpell(spell->Id, x, y, z, 0)
+                || !dpsfsm::CanStartDamageArea(bot, spell, x, y, z)) continue;
+            best = center;
+            bestLeaks = danger;
+            bestCount = count;
+        }
+        if (!best) return false;
+        if (PackSlowMage(bot, best) != bot) return false;
+        return TryBlizzardSlow(ai, eligible, best->GetPositionX(), best->GetPositionY(), best->GetPositionZ(), true);
+    }
+
+
+
     Pickup PickupFor(Player* member, Creature* enemy)
     {
         if (enemy && enemy->GetMapId() == 550 && solarian::IsWave(enemy)) return Pickup::Proceed;
@@ -256,7 +370,7 @@ namespace ai::encountercombat
 
     bool HoldConsecration(Player* bot)
     {
-        return waves::AwaitingAdds(bot) || malacrass::HoldConsecration(bot)
+        return janalai::HoldConsecration(bot) || malacrass::HoldConsecration(bot)
             || hydross::HoldConsecration(bot) || morogrim::HoldConsecration(bot) || leotheras::HoldConsecration(bot);
     }
 
@@ -522,6 +636,17 @@ namespace ai::encountercombat
         return hydross::SpawnRescueTarget(bot);
     }
 
+    float RescueNovaRadius(Player* bot)
+    {
+        SpellEntry const* nova = sSpellTemplate.LookupEntry<SpellEntry>(122);
+        if (!nova) return 0.0f;
+        float radius = 0.0f;
+        for (int i = 0; i < MAX_EFFECT_INDEX; ++i)
+            radius = std::max(radius, GetSpellRadius(sSpellRadiusStore.LookupEntry(nova->EffectRadiusIndex[i])));
+        bot->ApplySpellMod(nova->Id, SPELLMOD_RADIUS, radius, false);
+        return radius;
+    }
+
     bool RescueNova(Player* bot, Unit* target)
     {
         return morogrim::RescueNova(bot, target) || janalai::RescueNova(bot, target);
@@ -585,9 +710,77 @@ namespace ai::encountercombat
             && morogrim::ManagesSummon(bot, static_cast<Creature*>(target));
     }
 
-    bool PackGatheredForSeed(Player* bot)
+    unsigned waves::ClearHealth(Player* member)
     {
-        return morogrim::PackGathered(bot);
+        Group* group = member ? member->GetGroup() : nullptr;
+        if (!group) return 0;
+        Player* const slow = PackSlowMage(member);
+        unsigned health = 0;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* player = ref->getSource();
+            if (!player || player == slow || !player->IsInWorld() || !player->IsAlive()
+                || !player->IsInMap(member) || player->IsGameMaster() || player->IsBeingTeleported()
+                || (player->getClass() != CLASS_WARLOCK && player->getClass() != CLASS_MAGE)
+                || PlayerbotAI::IsTank(player) || PlayerbotAI::IsHeal(player)) continue;
+            PlayerbotAI* ai = player->GetPlayerbotAI();
+            if (!player->isRealPlayer() && (!ai || !ai->HasStrategy("aoe", BotState::BOT_STATE_COMBAT))) continue;
+            if (player->getClass() == CLASS_WARLOCK && player->HasSpell(27243)) health += 5000;
+            if (player->getClass() == CLASS_MAGE && (player->HasSpell(27086)
+                || player->HasSpell(10216) || player->HasSpell(27082))) health += 1200;
+        }
+        return health;
+    }
+
+    void waves::ObservePickup(Pickups& history, Unit* add, Player* collector, unsigned health)
+    {
+        auto const guid = add->GetObjectGuid();
+        auto it = history.find(guid);
+        if (it == history.end())
+        {
+            if (!AttackAction::CollectorHasLead(collector, add)) return;
+            it = history.emplace(guid, CollectedAdd{collector->GetGUIDLow()}).first;
+        }
+        CollectedAdd& pickup = it->second;
+        if (pickup.clear) return;
+        if (add->GetHealth() <= health) { pickup.clear = true; return; }
+        Unit* victim = add->GetVictim();
+        if (!victim || !victim->IsPlayer() || !victim->IsAlive()
+            || add->HasAuraType(SPELL_AURA_MOD_TAUNT) || add->hasUnitState(UNIT_STAT_ROOT)) return;
+        Player* player = static_cast<Player*>(victim);
+        if (PlayerbotAI::IsTank(player))
+        {
+            if (player == collector && AttackAction::CollectorHasLead(collector, add))
+                pickup.tank = player->GetGUIDLow();
+            return;
+        }
+        // A random initial victim, forced fixate or a rooted melee retarget
+        // is not evidence that a damage dealer took the collector's lead.
+        auto& threat = add->getThreatManager();
+        auto* current = threat.getCurrentVictim();
+        Player* tank = add->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER, pickup.tank));
+        if (tank && tank->GetGroup() && player->GetGroup() == tank->GetGroup()
+            && current && current->getTarget() == player && current->GetTauntState() == STATE_NONE
+            && threat.getThreat(player) > threat.getThreat(tank)) pickup.clear = true;
+    }
+
+    bool waves::Collected(Player* bot, Unit* target)
+    {
+        auto const decision = PackThreat(bot, target);
+        return decision.control && !decision.Holds();
+    }
+
+    ThreatDecision waves::PackThreat(Player* bot, Unit* target)
+    {
+        if (!bot || !target || target->GetTypeId() != TYPEID_UNIT) return {};
+        bool const fish = target->GetEntry() == morogrim::Lurker && bot->GetMapId() == morogrim::Map;
+        bool const bird = IsHatchling(target) && bot->GetMapId() == 568;
+        if ((!fish && !bird) || !target->IsAlive() || !target->IsInWorld() || !target->IsInMap(bot)
+            || !target->IsInCombat() || target->GetCombatManager().IsInEvadeMode()
+            || PlayerbotAI::IsTank(bot) || combatcontrol::IsImmuneToTaunt(target)) return {};
+        if (fish) return morogrim::PackThreat(bot, target);
+        if (!Active(bot) || !static_cast<Creature*>(target)->IsTemporarySummon()) return {};
+        return janalai::PackThreat(bot, target);
     }
 
     bool InPackExplosionRange(Player* bot, Unit* target)

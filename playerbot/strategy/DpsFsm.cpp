@@ -2981,6 +2981,8 @@ namespace
             }
             return false;
         };
+        Player* const collector = damage && needsBlizzardSlow && encountercombat::waves::Active(bot)
+            ? encountercombat::waves::Collector(bot) : nullptr;
         auto const groupTargets = encountertactics::GroupDamageTargets(bot);
         for (Unit* enemy : units)
             if (enemy && enemy->IsAlive() && enemy->IsInMap(bot) && bot->CanAttack(enemy)
@@ -2996,9 +2998,15 @@ namespace
                     memory->controlledChains.emplace(spell->Id, jumpTarget->GetObjectGuid());
                     return reject(4, enemy);
                 }
-                if (damage && needsBlizzardSlow && encountercombat::waves::IsHatchling(enemy)
-                    && !encountercombat::waves::Loose(bot, enemy) && !encountercombat::waves::AtPickup(bot, enemy))
-                    return reject(6, enemy);
+                if (damage && needsBlizzardSlow && encountercombat::IncomingToTank(enemy)
+                    && (encountercombat::IsPackSeedTarget(bot, enemy) || encountercombat::waves::IsHatchling(enemy))) return reject(6, enemy);
+                if (damage && needsBlizzardSlow && encountercombat::waves::IsHatchling(enemy))
+                {
+                    bool const loose = encountercombat::waves::LooseFor(collector, enemy);
+                    if (encountercombat::waves::Incoming(collector, enemy)) return reject(6, enemy);
+                    if (!loose && !encountercombat::waves::HeldNearby(collector, enemy)
+                        && !encountercombat::waves::AtPickup(bot, enemy)) return reject(6, enemy);
+                }
                 if (damage && !defensive && !utilitySlow && encountercombat::waves::IsHatchling(enemy))
                 {
                     if (!waveChecked && !encountercombat::waves::AoeReady(bot, WaveEntries)) return reject(7, enemy);
@@ -3006,6 +3014,10 @@ namespace
                     if (!encountercombat::waves::DamageReady(bot, enemy)) return reject(6, enemy);
                 }
                 if (!damage) return true;
+                // A new arrival invalidates this footprint, never a different
+                // center on the same wave. Do not vote it away by majority.
+                if (!scenario && !defensive && !utilitySlow
+                    && encountercombat::waves::PackThreat(bot, enemy).Holds()) return reject(3, enemy);
                 if ((consecration && !targetadmission::AllowsConsecrationHit(bot, enemy))
                     || PossibleAttackTargetsValue::ProtectBreakableCC(enemy, bot)
                     || (!scenario && enemy != jumpTarget && !partypos::EngagedByParty(bot, enemy)
@@ -3033,7 +3045,8 @@ namespace
                     bool const held = !elite && !ai::encountercombat::gauntlet::ProtectedAoe(bot, enemy)
                         && AttackAction::WaitingForTankThreat(ai, bot, enemy, spell);
                     // Explicit mechanic ceilings retain their own hard limit.
-                    if (held && (encountercombat::waves::IsHatchling(enemy) || AttackAction::UsesRankedTankCeiling(enemy, bot)
+                    if (held && (encountercombat::waves::IsHatchling(enemy) || encountercombat::waves::Collected(bot, enemy)
+                        || AttackAction::UsesRankedTankCeiling(enemy, bot)
                         || creaturecombat::GetThreatRule(enemy->GetMapId(), enemy->GetEntry()).Enabled())) return reject(3, enemy);
                     ++threatTargets;
                     if (!held) ++threatPassed;
@@ -3084,10 +3097,40 @@ namespace
         return GetSpellCastTime(spell, bot, &probe) == 0;
     }
 
-    SpellCastResult FsmCast(Player* bot, char const* reason, Unit* target, uint32 id, uint32 flags)
+    struct AssignedControlAudit
+    {
+        char const* stage = "already-casting";
+        int probe = -1;
+        int result = -1;
+
+        void WriteLog(Player* bot, Unit* target, uint32 spell) const
+        {
+            using Key = std::tuple<uint32, uint64, uint32, std::string>;
+            static thread_local std::map<Key, uint32> last;
+            uint32 const now = WorldTimer::getMSTime();
+            Key const key(bot->GetGUIDLow(), target->GetObjectGuid().GetRawValue(), spell, stage);
+            auto it = last.find(key);
+            if (it != last.end() && WorldTimer::getMSTimeDiff(it->second, now) < 2000) return;
+            if (last.size() >= 256)
+            {
+                for (auto old = last.begin(); old != last.end(); )
+                {
+                    if (WorldTimer::getMSTimeDiff(old->second, now) >= 2000) old = last.erase(old);
+                    else ++old;
+                }
+                if (last.size() >= 256) return;
+            }
+            last[key] = now;
+            sLog.outError("[ASSIGNED-CC-FAIL] ms=%u inst=%u owner=%u target=%u entry=%u spell=%u stage=%s probe=%d result=%d",
+                now, bot->GetInstanceId(), bot->GetGUIDLow(), target->GetGUIDLow(), target->GetEntry(), spell, stage, probe, result);
+        }
+    };
+
+    SpellCastResult FsmCast(Player* bot, char const* reason, Unit* target, uint32 id, uint32 flags, AssignedControlAudit* audit = nullptr)
     {
         auto traceResult = [&](SpellCastResult value, char const* stage)
         {
+            if (audit) { audit->stage = stage; audit->result = int(value); }
             if (value != SPELL_CAST_OK && id == 27173 && bot->GetMapId() == 548 && std::getenv("PB_TACTIC_TRACE"))
             {
                 static thread_local uint32 last = 0;
@@ -3144,6 +3187,10 @@ namespace
 
     bool MageAreaSafe(PlayerbotAI* /*ai*/, Player* bot, uint32 id, float x, float y, float z, bool reserveDamage = true)
     {
+        // Dedicated rank-one coverage goes through CanStartDamageArea.
+        // Keep generic rotation starts out, without vetoing channel rechecks.
+        if (reserveDamage && id && bot && bot->getClass() == CLASS_MAGE
+            && sSpellMgr.GetFirstSpellInChain(id) == 10 && encountercombat::ManagesPackSlow(bot)) return false;
         // One admission path owns target/CC checks and primary-target threat.
         // Collateral threat must not reserve an entire maximum-damage channel.
         return FsmAreaCanAffect(bot, sServerFacade.LookupSpellInfo(id), x, y, z, reserveDamage);
@@ -3176,14 +3223,19 @@ namespace
     }
 
     bool CastChecked(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* name, Unit* target,
-        Unit* selfTarget = nullptr, bool retryNextDecision = false, uint32 knownSpell = 0)
+        Unit* selfTarget = nullptr, bool retryNextDecision = false, uint32 knownSpell = 0, AssignedControlAudit* audit = nullptr)
     {
-        if (!ai || ai->SkillIssuedThisTick()) return false;
+        auto rejected = [&](char const* stage)
+        {
+            if (audit) audit->stage = stage;
+            return false;
+        };
+        if (!ai || ai->SkillIssuedThisTick()) return rejected("skill-issued");
         // A rejection belongs to this center, not every target of this spell.
         retryNextDecision = retryNextDecision || s.aoeLayer;
-        if (EncounterBurstHeld(m, s, name)) return false;
+        if (EncounterBurstHeld(m, s, name)) return rejected("burst-held");
         uint32 const id = knownSpell ? knownSpell : SpellId(ai, s.bot, m, name);
-        if (knownSpell && !s.bot->HasSpell(knownSpell)) return false;
+        if (knownSpell && !s.bot->HasSpell(knownSpell)) return rejected("unknown");
         if (dpsfsm::IsForbiddenRankOneHeal(id)) return false;
         Unit* tgt = selfTarget ? selfTarget : (target ? target : s.target);
         // A hostile totem rejects negative auras. Never spend a GCD retrying
@@ -3198,6 +3250,7 @@ namespace
             return false;
         auto swipeFailure = [&](char const* stage, uint32 result = 0)
         {
+            if (audit && audit->result < 0) audit->stage = stage;
             if (id == 26997 && !s.bot->HasGCD(nullptr) && std::getenv("PB_TACTIC_TRACE"))
                 sLog.outError("[BEAR-SWIPE] bot=%u target=%u rage=%u stage=%s result=%u",
                     s.bot->GetGUIDLow(), tgt ? tgt->GetGUIDLow() : 0, s.bot->GetPower(POWER_RAGE), stage, result);
@@ -3221,7 +3274,9 @@ namespace
 
         if (id == 33206 && !ai::nalorakk::AllowsPainSuppression(s.bot, tgt)) return false;
         SpellEntry const* info = sServerFacade.LookupSpellInfo(id);
-        if (!info || s.bot->HasGCD(info) || !TankMovingSpellAllowed(s.bot, info)) return false;
+        if (!info) return rejected("missing-info");
+        if (s.bot->HasGCD(info)) return rejected("gcd");
+        if (!TankMovingSpellAllowed(s.bot, info)) return rejected("tank-moving");
         bool threatRejected;
         if (!ai::bossburst::CheckCast(s.bot, info, nullptr, tgt, 0, threatRejected))
         {
@@ -3259,6 +3314,7 @@ namespace
             //     ② TARGET_FRIENDLY(110)：切割 6774 这类"效果正面但 IsPositiveSpell=false"的法术，
             //        对着自己放又被判"负法术 + 友方目标" ⇒ 盗贼切割整场 0 次。
             //   本质都是"这一手应该以自己为目标"，改用核心 Unit::CastSpell(self) 放（和奉献 CastSelfCentered 同一条路）。
+            if (audit && res != SPELL_FAILED_DONT_REPORT) audit->probe = int(res);
             bool const selfFix = (res == SPELL_FAILED_TARGET_FRIENDLY)
                 || (res == SPELL_FAILED_TARGET_ENEMY && tgt != s.bot);
             if (selfFix)
@@ -3273,6 +3329,7 @@ namespace
                     PlayerbotAI::RecordSpellCast(s.bot->GetObjectGuid(), id);
                     return true;
                 }
+                if (audit) { audit->stage = "self-retry"; audit->result = int(res2); }
                 res = res2;
             }
             swipeFailure("probe", uint32(res));
@@ -3297,6 +3354,7 @@ namespace
             m->failUntil[id] = now + (waitingResource ? 1 : 2);
             return false;
         }
+        if (audit && res != SPELL_FAILED_DONT_REPORT) audit->probe = int(res);
         // [2026-10-31 根因修复] `PlayerbotAI::CastSpellBody()` 对 bot 恒有：
         //     if (!IsInFront(...)) { SetFacingTo(...); if (!HasRealPlayerMaster()) failWithDelay = true; }
         //     if (failWithDelay) return false;      // ← 只转向、不施法
@@ -3315,14 +3373,15 @@ namespace
                 // “起手成功”并记账，读条随即被击退打断，casts 虚高而零伤害。
                 if (s.bot->hasUnitState(UNIT_STAT_PROPELLED) || s.bot->GetMotionMaster()->IsBotKnockback()
                     || s.bot->IsFalling() || ai->IsJumping())
-                    return false;
+                    return rejected("airborne");
                 s.bot->GetMotionMaster()->Clear(false);
                 s.bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
                 ai->StopMoving();
                 if (!s.bot->IsStandState()) s.bot->SetStandState(UNIT_STAND_STATE_STAND);
-                if (encountercombat::MovingForCast(s.bot) || ai->IsJumping() || s.bot->IsFalling()
+                if (encountercombat::MovingForCast(s.bot)) return rejected("still-moving");
+                if (ai->IsJumping() || s.bot->IsFalling()
                     || s.bot->hasUnitState(UNIT_STAT_PROPELLED) || s.bot->GetMotionMaster()->IsBotKnockback())
-                    return false;
+                    return rejected("post-stop");
                 // Earlier facing probes intentionally ignore moving bots. A
                 // route control must face after stopping, before native start.
                 if (ai::partycontrol::IsLongControl(castEntry))
@@ -3335,7 +3394,7 @@ namespace
                 && !s.bot->hasUnitState(UNIT_STAT_PROPELLED) && !s.bot->GetMotionMaster()->IsBotKnockback()
                 && !s.bot->IsFalling() && !ai->IsJumping() && !ai::dpsfsm::KeepTankFacing(s.bot, tgt))
                 sServerFacade.SetFacingTo(s.bot, tgt, true);
-            SpellCastResult const r2 = FsmCast(s.bot, __func__, tgt, id, uint32(TRIGGERED_NONE));
+            SpellCastResult const r2 = FsmCast(s.bot, __func__, tgt, id, uint32(TRIGGERED_NONE), audit);
             if (r2 != SPELL_CAST_OK)
             {
                 swipeFailure("cast", uint32(r2));
@@ -9385,8 +9444,21 @@ namespace ai
     // a strict current-plus-cast threat margin.
     static bool SeedOccupied(Player* bot, Unit* enemy)
     {
-        // Different warlocks can keep independent seeds on the same host.
-        return enemy->GetSpellAuraHolder(dpsfsm::policy::kSeedLearnedSpell,bot->GetObjectGuid())!=nullptr;
+        constexpr uint32 seed = dpsfsm::policy::kSeedLearnedSpell;
+        if (enemy->GetSpellAuraHolder(seed, bot->GetObjectGuid())) return true;
+        // The next cast can start before our projectile applies its aura.
+        // Each warlock owns only its own seed, including during travel.
+        for (auto const& queued : bot->m_events.GetEvents())
+        {
+            auto* event = dynamic_cast<SpellEvent*>(queued.second);
+            Spell* cast = event ? event->GetSpell() : nullptr;
+            if (!cast || cast->getState() != SPELL_STATE_TRAVELING || cast->GetCaster() != bot
+                || cast->m_spellInfo->Id != seed) continue;
+            for (auto const& hit : cast->GetTargetList())
+                if (hit.targetGUID == enemy->GetObjectGuid() && !hit.processed
+                    && hit.missCondition == SPELL_MISS_NONE && hit.effectHitMask) return true;
+        }
+        return false;
     }
 
     static bool SeedHealthOrder(Unit* a, Unit* b)
@@ -9496,14 +9568,22 @@ namespace ai
         auto const groupTargets = encountertactics::GroupDamageTargets(s.bot);
         for (Unit* victim : blast)
         {
-            if (!encountercombat::waves::DamageReady(s.bot, victim)
-                || !encountertactics::AllowsGroupDamage(s.bot, victim, groupTargets)
+            if (!encountertactics::AllowsGroupDamage(s.bot, victim, groupTargets)
                 || !PossibleAttackTargetsValue::AllowsTarget(victim, s.bot)
                 || PossibleAttackTargetsValue::ProtectBreakableCC(victim, s.bot)
                 || (!dpsfsm::SkipEngine(s.bot->GetGUIDLow()) && !partypos::EngagedByParty(s.bot, victim)))
             {
                 m->controlledChains.emplace(learnedSeedId, primary->GetObjectGuid());
                 return false;
+            }
+            // Only cleanup waives the projection. First-pass adds still pay
+            // for the seed and the explosions that can reach this victim.
+            auto const pack = encountercombat::waves::PackThreat(s.bot, victim);
+            if (pack.Applies())
+            {
+                if (pack.Holds()) return false;
+                ++passed;
+                continue;
             }
             bool const elite = AttackAction::IsEliteThreatTarget(victim);
             bool const hatchling = encountercombat::waves::IsHatchling(victim);
@@ -9542,8 +9622,6 @@ namespace ai
         Player* bot = ai->GetBot();
         if (bot->getClass() != CLASS_WARLOCK || !encountercombat::waves::Active(bot)
             || !encountercombat::waves::AoeReady(bot, WaveEntries)) return nullptr;
-        Player* collector = encountercombat::waves::Collector(bot);
-        if (!collector) return nullptr;
         uint32 const seedId = SpellId(ai, bot, m, "seed of corruption", false);
         SpellEntry const* explosion = sServerFacade.LookupSpellInfo(dpsfsm::policy::kSeedExplosionSpell);
         if (!seedId || !explosion) return nullptr;
@@ -15555,12 +15633,16 @@ namespace ai
     static bool HealInWorkingRange(Player* bot, Unit* patient, HealPullContext const& pull,
         float defaultRange, float* actualRange = nullptr)
     {
-        bool const assigned = HealPullPatient(pull, patient);
-        float const range = assigned ? tankpullhealer::Range(bot, patient) : defaultRange;
+        if (!HealPullPatient(pull, patient))
+        {
+            if (actualRange) *actualRange = defaultRange;
+            if (bot->IsWithinDistInMap(patient, defaultRange)) return true;
+            if (!healing::UseMarkedHealRange(bot, patient)) return false;
+        }
+        float const range = tankpullhealer::Range(bot, patient);
         if (actualRange) *actualRange = range;
-        return assigned ? tankpullhealer::WithinRange(patient,
-            bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), range)
-            : bot->IsWithinDistInMap(patient, range);
+        return tankpullhealer::WithinRange(patient,
+            bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), range);
     }
 
     static Creature* HealActiveBoss(PlayerbotAI* ai)
@@ -22544,7 +22626,11 @@ namespace ai
         {
             if (m->spec == Spec::Unknown) m->spec = DetectSpec(ai);
             ShapeshiftForm const want = DrWantedForm(ai, m);
-            if (want != FORM_NONE && !DrInRoleForm(want, bot->GetShapeshiftForm()))
+            // After leaving Tree for a pending prep action, let TickPrepCore
+            // finish the caster-form buff before it restores Tree. Otherwise
+            // the shift spends the freshly recovered mana and restarts drinking.
+            if (want != FORM_NONE && !(want == FORM_TREE && m->prepPendingLast)
+                && !DrInRoleForm(want, bot->GetShapeshiftForm()))
             {
                 Snapshot snapshot;
                 BuildSnapshot(ai, m, snapshot);
@@ -23828,8 +23914,15 @@ namespace ai
             Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
             if (cast && cast->m_spellInfo->Id != task.spell && cast->m_targets.getUnitTarget()
                 && !bot->IsFriend(cast->m_targets.getUnitTarget())) bot->InterruptNonMeleeSpells(false);
-            if (bot->IsNonMeleeSpellCasted(false, false, true)) return false;
-            if (CastChecked(ai, m, s, task.name, target, nullptr, true, task.spell))
+            AssignedControlAudit failure;
+            bool const trace = std::getenv("BOT_KARA_AUDIT") && ai::partycontrol::IsLongControl(spell);
+            if (bot->IsNonMeleeSpellCasted(false, false, true))
+            {
+                if (trace) failure.WriteLog(bot, target, task.spell);
+                return false;
+            }
+            failure.stage = "precheck";
+            if (CastChecked(ai, m, s, task.name, target, nullptr, true, task.spell, trace ? &failure : nullptr))
             {
                 if (malacrassTasks || std::getenv("BOT_KARA_AUDIT"))
                     sLog.outError("[%s-CAST] tick=%u inst=%u owner=%u target=%u spell=%u accepted=1",
@@ -23837,6 +23930,7 @@ namespace ai
                         bot->GetInstanceId(), bot->GetGUIDLow(), target->GetEntry(), task.spell);
                 return true;
             }
+            if (trace) failure.WriteLog(bot, target, task.spell);
             if (bot->IsSpellReady(task.spell) && ReachWizardOfOzSpell(ai, target, task.name))
             {
                 m->holdThisTick = true;
@@ -24415,6 +24509,7 @@ namespace ai
         bool const dragonhawks = arena.active;
         bool const packCaster = dragonhawks && encountercombat::waves::IsPackCaster(bot);
         bool const packWork = packCaster && !encountercombat::waves::Hatchlings(bot).empty();
+        Player* const collector = dragonhawks ? encountercombat::waves::Collector(bot) : nullptr;
         bool const melee = IsMeleeSpec(m->spec);
         auto inspect = [&](Unit* add)
         {
@@ -24444,7 +24539,9 @@ namespace ai
         {
             if (dragonhawks && encountercombat::waves::IsHatchling(add))
             {
-                if (packCaster && !encountercombat::waves::Loose(bot, add)
+                bool const loose = encountercombat::waves::LooseFor(collector, add);
+                if (packCaster && !loose && !encountercombat::waves::Collected(bot, add)
+                    && !encountercombat::waves::HeldNearby(collector, add)
                     && !encountercombat::waves::AtPickup(bot, add)) return false;
             }
             // Melee must select the released hatcher before its ordinary
@@ -24481,7 +24578,7 @@ namespace ai
                 auto rank = [&](Unit* add, float distance)
                 {
                     unsigned const hatchPriority = dragonhawks
-                        ? encountercombat::waves::AddPriority(bot, add, packCaster, packWork) : 0u;
+                        ? encountercombat::waves::AddPriority(collector, add, packCaster, packWork) : 0u;
                     bool const hatch = dragonhawks && encountercombat::waves::IsHatchling(add);
                     float const margin = hatch ? ThreatValue::GetTankThreat(ai, add)
                         - add->getThreatManager().getThreat(bot) : 0.f;
@@ -24537,7 +24634,7 @@ namespace ai
         return ApplyEncounterFocus(ai,m,pick,boss,melee);
     }
 
-    static bool TryAreaRotation(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* center)
+    static bool TryAreaRotation(PlayerbotAI* ai, BotMem* m, Snapshot& s, Unit* center, Player* collector)
     {
         if (!center || s.casting || s.gcd) return false;
         bool const dragonhawks = encountercombat::waves::Active(s.bot);
@@ -24545,10 +24642,18 @@ namespace ai
         {
             Unit* aim = center;
             float x = center->GetPositionX(), y = center->GetPositionY(), z = center->GetPositionZ();
-            if (dragonhawks && encountercombat::waves::IsPackCaster(s.bot) && encountercombat::waves::IsHatchling(center))
+            if (dragonhawks && encountercombat::waves::IsPackCaster(s.bot) && encountercombat::waves::IsHatchling(center)
+                && !encountercombat::waves::Collected(s.bot, center))
             {
-                if (!encountercombat::waves::PickupPoint(s.bot, x, y, z)) return false;
-                aim = nullptr; // Fixed collection point; monsters there are collateral.
+                if (encountercombat::waves::HeldNearby(collector, center)
+                    && (!encountercombat::waves::AtPickup(s.bot, collector) || !encountercombat::waves::AtPickup(s.bot, center)))
+                {
+                    x = collector->GetPositionX();
+                    y = collector->GetPositionY();
+                    z = collector->GetPositionZ();
+                }
+                else if (!encountercombat::waves::PickupPoint(s.bot, x, y, z)) return false;
+                aim = nullptr;
             }
             if (s.moving) return false;
             if (TryCastAt(ai, m, s, spell, x, y, z, aim)) return true;
@@ -24642,7 +24747,7 @@ namespace ai
         return TryJanalaiHatcherControl(ai, m);
     }
 
-    static bool TryEncounterAddAoe(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    static bool TryEncounterAddAoe(PlayerbotAI* ai, BotMem* m, Snapshot& s, Player* collector)
     {
         if (!s.bot->IsInCombat()) return false;
         auto const tryCleave = [&](Unit* center)
@@ -24652,13 +24757,12 @@ namespace ai
             if (s.bot->getClass() == CLASS_ROGUE)
                 return !AttackAction::WaitingForTankThreat(ai, s.bot, center)
                     && s.bot->CanReachWithMeleeAttack(center) && TryCastSelf(ai, m, s, "blade flurry");
-            return TryAreaRotation(ai, m, s, center);
+            return TryAreaRotation(ai, m, s, center, collector);
         };
         bool const dragonhawks = encountercombat::waves::Active(s.bot);
         // Stay stacked and use the actual fish as the seed host.
         if (s.bot->getClass()==CLASS_WARLOCK && encountercombat::IsPackSeedTarget(s.bot, s.target)
-            && (!AttackAction::WaitingForTankThreat(ai,s.bot,s.target)
-                || encountercombat::PackGatheredForSeed(s.bot)))
+            && !AttackAction::WaitingForTankThreat(ai,s.bot,s.target))
             return tryCleave(s.target);
         if (dragonhawks)
         {
@@ -24669,9 +24773,8 @@ namespace ai
             // A seed host is selected independently of the current single
             // focus, with its own target, native cast and full blast checks.
             if (s.bot->getClass() == CLASS_WARLOCK && !s.moving && TryJanalaiSeed(ai, m, s)) return true;
-            if (!s.target || !encountercombat::waves::IsHatchling(s.target)) return false;
-            Player* collector = encountercombat::waves::Collector(s.bot);
-            if (!collector || !encountercombat::waves::DamageReady(s.bot, s.target)) return false;
+            if (!collector || !s.target || !encountercombat::waves::IsHatchling(s.target)) return false;
+            if (!encountercombat::waves::DamageReady(s.bot, s.target)) return false;
             return tryCleave(s.target);
         }
         return false;
@@ -24826,7 +24929,7 @@ namespace ai
             best->GetPositionZ(), best);
     }
 
-    static bool TryThreatAllowedAoe(PlayerbotAI* ai, BotMem* m)
+    static bool TryThreatAllowedAoe(PlayerbotAI* ai, BotMem* m, Unit** cleanup = nullptr)
     {
         m->aoeLayerChecked = true;
         Player* bot = ai->GetBot();
@@ -24852,8 +24955,55 @@ namespace ai
                 || std::any_of(candidates.begin(), candidates.end(), [&](Unit* target)
                     { return AttackAction::WaitingForTankThreat(ai, bot, target); })) return false;
         }
-        int const pack = groupTargets.front().IsEmpty() ? AoEPack(m) : 2;
+        // Keep the existing probe budget for these two waves, but spend it
+        // only on picked-up adds. Remember a reachable single-target fallback
+        // in the same pass, even if every blast would hit a fresh arrival.
+        if (cleanup)
+        {
+            bool const melee = IsMeleeSpec(m->spec);
+            float const range = melee ? 0.0f : partypos::RangedRotationRange(bot, 30.0f);
+            std::tuple<bool, bool, int64> best{};
+            size_t kept = 0, clear = 0;
+            for (Unit* add : candidates)
+            {
+                if (!add || !encountercombat::waves::Collected(bot, add)
+                    || !bot->CanAttack(add) || !PossibleAttackTargetsValue::AllowsDamageTarget(add, bot)
+                    || PossibleAttackTargetsValue::ProtectBreakableCC(add, bot)) continue;
+                auto const threat = encountercombat::waves::PackThreat(bot, add);
+                if (threat.Holds() || AttackAction::WaitingForTankThreat(ai, bot, add)) continue;
+                bool const clearing = threat.action == encountercombat::ThreatAction::Allow;
+                candidates[kept++] = add;
+                if (clearing) std::swap(candidates[clear++], candidates[kept - 1]);
+                float const minimum = bot->getClass() == CLASS_HUNTER
+                    ? partypos::HunterMinimumShotCenterRange(bot, add) : 0.0f;
+                if ((melee ? !bot->CanReachWithMeleeAttack(add)
+                           : bot->GetDistance(add, true, DIST_CALC_COMBAT_REACH) > range)
+                    || (minimum > 0.0f && bot->GetDistance(add, true, DIST_CALC_NONE) < minimum * minimum)
+                    || !bot->IsWithinLOSInMap(add, true)) continue;
+                // The live aura stores the remaining proc threshold. Never
+                // treat a queued or traveling Seed as a landed explosion.
+                Aura* seed = add->GetAura(policy::kSeedLearnedSpell, EFFECT_INDEX_1);
+                if (seed && (seed->GetAmount() <= 0 || add->GetHealth() <= uint32(seed->GetAmount()))) continue;
+                auto const rank = std::make_tuple(clearing, seed != nullptr,
+                    seed ? int64(add->GetHealth()) : -int64(add->GetHealth()));
+                if (!*cleanup || rank > best)
+                {
+                    *cleanup = add;
+                    best = rank;
+                }
+            }
+            candidates.resize(kept);
+        }
+        int const pack = !cleanup && groupTargets.front().IsEmpty() ? AoEPack(m) : 2;
         bool const seedSpec = bot->getClass() == CLASS_WARLOCK;
+        if (cleanup && seedSpec && encountercombat::waves::Active(bot))
+        {
+            // Jan'alai's seed selector already searches all eligible hosts.
+            Snapshot s;
+            BuildSnapshot(ai, m, s);
+            s.aoeLayer = true;
+            return TryEncounterAddAoe(ai, m, s, encountercombat::waves::Collector(bot));
+        }
         if (seedSpec)
         {
             candidates.erase(std::remove_if(candidates.begin(),candidates.end(),[&](Unit* enemy)
@@ -24868,7 +25018,7 @@ namespace ai
         {
             if (int(areas.size()) >= probeMax) break;
             if (!target || !target->IsAlive() || !target->IsInMap(bot)
-                || !PossibleAttackTargetsValue::AllowsDamageTarget(target, bot)) continue;
+                || (!cleanup && !PossibleAttackTargetsValue::AllowsDamageTarget(target, bot))) continue;
             Snapshot s;
             BuildSnapshot(ai, m, s, target);
             s.aoeLayer = true;
@@ -24889,7 +25039,7 @@ namespace ai
             return false;
         }
 
-        if (!seedSpec)
+        if (!seedSpec && !cleanup)
         {
             // 通用 AoE 要求：按"这一发能打到几只"排序（同分再按血量/guid 稳定）。
             std::stable_sort(areas.begin(), areas.end(), [](Snapshot const& a, Snapshot const& b)
@@ -24901,9 +25051,10 @@ namespace ai
                 return a.target->GetObjectGuid() < b.target->GetObjectGuid();
             });
         }
+        Player* const collector = encountercombat::waves::Active(bot) ? encountercombat::waves::Collector(bot) : nullptr;
         for (Snapshot& s : areas)
         {
-            if (TryEncounterAddAoe(ai, m, s)) return true;
+            if (TryEncounterAddAoe(ai, m, s, collector)) return true;
             if (encountercombat::waves::Active(bot)) continue;
             Unit* focus = bot->GetVictim();
             if (encountercombat::BurnFocus(bot)
@@ -24914,7 +25065,7 @@ namespace ai
             if (TryRotationAoe(ai, m, s)) return true;
         }
         // 法师 AoE 兜底：1 级暴风雪铺减速覆盖（不算伤害阈值、不需要仇恨）。
-        if (TryUtilitySlow(ai, m, candidates)) return true;
+        if (!cleanup && TryUtilitySlow(ai, m, candidates)) return true;
         return false;
     }
 
@@ -25409,20 +25560,27 @@ namespace ai
         Player* tank = pull.puller ? (pull.escort ? pull.puller : pull.holder) : nullptr;
         // The ranged holder can be on the opposite side after Whirlwind.
         // Keep only its assigned healers in range; raid healers stay with the group.
-        if (!tank)
-            if (Player* demon = encountercombat::SpecialHealingAnchor(bot))
-                if (HealDutyFor(bot, m, healing::For(bot)).tank == demon)
-                    tank = demon;
+        Player* const special = tank ? nullptr : encountercombat::SpecialHealingAnchor(bot);
+        if (special && HealDutyFor(bot, m, healing::For(bot)).tank == special)
+            tank = special;
         if (!tank)
             tank = encountercombat::RotationHealingAnchor(bot);
         if (!tank)
+        {
+            // This tick's emergency check already collected the healer's duty.
+            // Keep the first valid tank as fallback if that assignment is gone.
+            uint32 const assigned = !pull.puller && !special && bot->IsInCombat() && m->healDutyRole == 1
+                ? m->healDutyTank : 0;
             for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             {
                 Player* member = ref->getSource();
-                if (member && member != bot && member->IsAlive() && member->IsInWorld()
-                    && member->IsInMap(bot) && PlayerbotAI::IsTank(member))
-                { tank = member; break; }
+                if (!member || member == bot || !member->IsAlive() || !member->IsInWorld()
+                    || !member->IsInMap(bot) || !PlayerbotAI::IsTank(member)) continue;
+                if (!tank) tank = member;
+                if (!assigned) break;
+                if (member->GetGUIDLow() == assigned) { tank = member; break; }
             }
+        }
         if (!tank) return false;
         float const range = pull.puller ? std::max(0.0f, tankpullhealer::Range(bot, tank) - 0.75f)
             : partypos::UsableCombatRange(bot, tank, partypos::ROLE_HEALER);
@@ -27164,6 +27322,7 @@ namespace ai
     static bool UpgradeBlizzardChannel(PlayerbotAI* ai, BotMem* m, Player* bot, Spell* ch)
     {
         if (bot->getClass() != CLASS_MAGE || ch->m_spellInfo->Id != 10
+            || encountercombat::ManagesPackSlow(bot)
             || !(ch->m_targets.m_targetMask & TARGET_FLAG_DEST_LOCATION)
             || ai->SkillIssuedThisTick()) return false;
         uint32 const id = SpellId(ai, bot, m, "blizzard", false);
@@ -27455,8 +27614,17 @@ namespace ai
         if (plan.mode == encountercombat::FocusMode::Hold) return DamageLayerResult::NoTarget;
         if (plan.target)
         {
-            if (plan.mode == encountercombat::FocusMode::AreaFirst && TryThreatAllowedAoe(ai, m))
-                return DamageLayerResult::Acted;
+            if (plan.mode == encountercombat::FocusMode::AreaFirst)
+            {
+                Unit* cleanup = nullptr;
+                if (TryThreatAllowedAoe(ai, m, encountercombat::UsesCollectedPack(bot) ? &cleanup : nullptr))
+                    return DamageLayerResult::Acted;
+                if (cleanup && SelectSingleDamageLayer(ai, m, true, cleanup))
+                {
+                    m->encounterFocus = cleanup->GetObjectGuid();
+                    return DamageLayerResult::Single;
+                }
+            }
             // Spec rotations re-evaluate pack size after the damage layer selected a target.
             m->encounterSingle = plan.mode == encountercombat::FocusMode::Single;
             m->encounterFocus = plan.target->GetObjectGuid();
@@ -27496,10 +27664,13 @@ namespace ai
             // scan the pack for an add-AOE layer that always declines them.
             if (encountercombat::waves::Active(bot))
             {
-                Snapshot s;
-                BuildSnapshot(ai, m, s);
-                s.aoeLayer = true;
-                if (TryEncounterAddAoe(ai, m, s)) return DamageLayerResult::Acted;
+                Unit* cleanup = nullptr;
+                if (TryThreatAllowedAoe(ai, m, &cleanup)) return DamageLayerResult::Acted;
+                if (cleanup && SelectSingleDamageLayer(ai, m, true, cleanup))
+                {
+                    m->encounterFocus = cleanup->GetObjectGuid();
+                    return DamageLayerResult::Single;
+                }
             }
             Unit* const focus = bot->GetVictim();
             if (focus && focus->IsAlive()

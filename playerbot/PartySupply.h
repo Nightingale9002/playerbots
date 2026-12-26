@@ -15,6 +15,7 @@
 #include "Entities/Bag.h"
 #include "Entities/GameObject.h"
 #include "Groups/Group.h"
+#include "MotionGenerators/MotionMaster.h"
 #include "Globals/ObjectMgr.h"
 #include "Spells/Spell.h"
 #include <mutex>
@@ -142,6 +143,20 @@ namespace ai { namespace partysupply
 
     inline bool HasHealthstone(Player* bot);
 
+    inline bool UsableSoulwell(Player* bot, GameObject* well)
+    {
+        if (!well || !well->IsInWorld() || !well->IsSpawned()
+            || well->GetLootState() == GO_JUST_DEACTIVATED || well->HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_LOCKED)
+            || (well->GetEntry() != 181621 && well->GetEntry() != 183510 && well->GetEntry() != 183511)
+            || !bot->IsWithinDistInMap(well, 40.0f)) return false;
+        // AddUse precedes the next GO update, which resets the counter on depletion.
+        GameObjectInfo const* info = well->GetGOInfo();
+        int32 const charges = info->GetCharges();
+        if (charges > 0 && well->GetUseCount() >= uint32(charges)) return false;
+        Unit* owner = well->GetOwner();
+        return !info->spellcaster.partyOnly || (owner && owner->IsPlayer() && bot->IsInGroup(owner));
+    }
+
     inline bool TrySoulwell(PlayerbotAI* ai)
     {
         static std::mutex ritualStartMutex;
@@ -164,9 +179,7 @@ namespace ai { namespace partysupply
             // Do not spend another ritual while the current well still has charges.
             if (member->getClass() == CLASS_WARLOCK)
                 for (uint32 spell : {29886u, 34147u, 34148u})
-                    if (GameObject* well = member->GetGameObject(spell); well && well->IsInWorld() &&
-                        well->IsSpawned() && !well->HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_LOCKED)
-                        && bot->IsWithinDistInMap(well, 40.0f)) return false;
+                    if (UsableSoulwell(bot, member->GetGameObject(spell))) return false;
             ++participants;
             if (member->getClass() == CLASS_WARLOCK && member != bot && Ready(member, SoulwellSpell)
                 && (member->HasItemCount(6265, 1) || (member->GetPlayerbotAI() && !member->isRealPlayer()
@@ -441,6 +454,17 @@ namespace ai { namespace partysupply
         if (bot->getClass() == CLASS_MAGE && bot->HasSpell(TableSpell)) missing(17020, 2);
     }
 
+    inline bool CanTakeHealthstone(Player* bot, GameObject* well)
+    {
+        if (!UsableSoulwell(bot, well)) return false;
+        SpellEntry const* create = sSpellTemplate.LookupEntry<SpellEntry>(well->GetGOInfo()->spellcaster.spellId);
+        uint32 const itemId = create ? create->EffectItemType[0] : 0;
+        ItemPrototype const* proto = sObjectMgr.GetItemPrototype(itemId);
+        ItemPosCountVec dest;
+        return proto && bot->CanUseItem(proto) == EQUIP_ERR_OK
+            && bot->CanStoreNewItem(INVENTORY_SLOT_BAG_0, NULL_SLOT, dest, itemId, 1) == EQUIP_ERR_OK;
+    }
+
     inline bool TakeHealthstone(PlayerbotAI* ai)
     {
         Player* bot = ai->GetBot();
@@ -454,19 +478,19 @@ namespace ai { namespace partysupply
             for (uint32 spell : {29886u, 34147u, 34148u})
             {
                 GameObject* well = owner->GetGameObject(spell);
-                if (!well || !well->IsInWorld() || !well->IsSpawned()
-                    || well->HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_LOCKED)
-                    || (well->GetEntry() != 181621 && well->GetEntry() != 183510 && well->GetEntry() != 183511)
-                    || !bot->IsWithinDistInMap(well, 40.0f)) continue;
-                SpellEntry const* create = sSpellTemplate.LookupEntry<SpellEntry>(well->GetGOInfo()->spellcaster.spellId);
-                uint32 const itemId = create ? create->EffectItemType[0] : 0;
-                ItemPrototype const* proto = sObjectMgr.GetItemPrototype(itemId);
-                ItemPosCountVec dest;
-                if (!proto || bot->CanUseItem(proto) != EQUIP_ERR_OK
-                    || bot->CanStoreNewItem(INVENTORY_SLOT_BAG_0, NULL_SLOT, dest, itemId, 1) != EQUIP_ERR_OK) continue;
+                if (!CanTakeHealthstone(bot, well)) continue;
                 if (!bot->IsWithinDistInMap(well, well->GetInteractionDistance()))
                 {
                     ApproachRitualAction approach(ai);
+                    // A stationary follow generator still owns movement. Replace
+                    // that follow only, keeping stronger movement reservations.
+                    auto& motion = *bot->GetMotionMaster();
+                    if (motion.GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE
+                        && motion.OwnsBotMovement(MovementOwner::Follow))
+                    {
+                        MotionMaster::MovementScope scope(motion, MovementOwner::Follow, true);
+                        return approach.Approach(well);
+                    }
                     return approach.Approach(well);
                 }
                 ai->StopMoving();
@@ -507,16 +531,7 @@ namespace ai { namespace partysupply
             for (uint32 spell : {29886u, 34147u, 34148u})
             {
                 GameObject* well = owner->GetGameObject(spell);
-                if (!well || !well->IsInWorld() || !well->IsSpawned()
-                    || well->HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_LOCKED)
-                    || (well->GetEntry() != 181621 && well->GetEntry() != 183510 && well->GetEntry() != 183511)
-                    || !bot->IsWithinDistInMap(well, 40.0f)) continue;
-                SpellEntry const* create = sSpellTemplate.LookupEntry<SpellEntry>(well->GetGOInfo()->spellcaster.spellId);
-                uint32 const itemId = create ? create->EffectItemType[0] : 0;
-                ItemPrototype const* proto = sObjectMgr.GetItemPrototype(itemId);
-                ItemPosCountVec dest;
-                if (proto && bot->CanUseItem(proto) == EQUIP_ERR_OK
-                    && bot->CanStoreNewItem(INVENTORY_SLOT_BAG_0, NULL_SLOT, dest, itemId, 1) == EQUIP_ERR_OK) return true;
+                if (CanTakeHealthstone(bot, well)) return true;
             }
         }
         return false;

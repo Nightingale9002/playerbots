@@ -29,6 +29,7 @@ namespace ai
         // 参数名故意与成员同名，函数体一行不用改。
         static bool ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* target = nullptr, bool strictEliteArea = false);
         static bool IsEliteThreatTarget(Unit const* target);
+        static bool CollectorHasLead(Player* collector, Unit* target);
         static bool RedirectingThreatToTank(Player* bot);
         static double ThreatMultiplier(Player* bot);
         static double ThreatCeiling(Player* bot, double tankThreat);

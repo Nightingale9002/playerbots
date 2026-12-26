@@ -2,6 +2,7 @@
 #include <functional>
 
 class Player;
+class Unit;
 namespace ai::dpsfsm { enum class TickResult; }
 
 namespace ai::healing
@@ -36,6 +37,7 @@ namespace ai::healing
         }
     };
     RaidHealthPolicy RaidHealth(Player* bot);
+    bool UseMarkedHealRange(Player* bot, Unit* patient);
     Strategy For(Player* bot);
     using Execute = std::function<dpsfsm::TickResult(Strategy const&)>;
     bool Dispatch(Player* bot, Execute const& execute, dpsfsm::TickResult& result);
