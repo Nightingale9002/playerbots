@@ -1842,8 +1842,48 @@ namespace ai
                 return true;
             }
 
+            inline bool ZuljinLynxSlot(Player* bot, Creature* boss, partypos::Slot& out)
+            {
+                // An eagle kiter may still have a clear shot from beyond every healer.
+                // Yield to casts and danger avoidance, and release as soon as covered.
+                uint8 const role = partypos::RoleOf(bot, boss);
+                if ((role != partypos::ROLE_RANGED && role != partypos::ROLE_MID)
+                    || bot->IsNonMeleeSpellCasted(false, false, true)
+                    || !partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY())) return false;
+
+                std::vector<std::pair<Player*, float>> healers;
+                for (Player* member : ZulAmanMembers(bot))
+                {
+                    if (member->IsGameMaster() || partypos::RoleOf(member, boss) != partypos::ROLE_HEALER) continue;
+                    float const range = std::min(ai::dpsfsm::HealingTargetRange(member),
+                        partypos::UsableCombatRange(member, bot, partypos::ROLE_HEALER, false));
+                    if (member->IsWithinDistInMap(bot, range) && member->IsWithinLOSInMap(bot, true)) return false;
+                    healers.emplace_back(member, range);
+                }
+                if (healers.empty()) return false;
+
+                float const maximum = partypos::UsableCombatCenterRange(bot, boss, role);
+                float const minimum = bot->getClass() == CLASS_HUNTER
+                    ? partypos::HunterMinimumShotCenterRange(bot, boss) : 0.0f;
+                ai::spread::Point slot;
+                auto usable = [&](ai::spread::Point const& point)
+                {
+                    float const distance = ai::spread::Distance(point, ai::spread::At(boss));
+                    if (distance < minimum || distance > maximum || zuljin::AtFireGateCenter(point.x, point.y)
+                        || !partypos::SlotHasLosTo(boss, bot->GetMap(), point.x, point.y, point.z)) return false;
+                    for (auto const& [healer, range] : healers)
+                        if (ai::spread::Distance(point, ai::spread::At(healer)) < range
+                            && partypos::SlotHasLosTo(healer, bot->GetMap(), point.x, point.y, point.z)) return true;
+                    return false;
+                };
+                // Stay on the ranged ring even when the nearest approach is blocked.
+                return RadialPoint(bot, boss, 16.0f, false, slot, false, usable, 0.5f)
+                    && ZulAmanGround(bot, boss, slot.x, slot.y, slot.z, out);
+            }
+
             inline bool ZuljinEagleSlot(Player* bot, Creature* boss, partypos::Slot& out)
             {
+                if (boss->HasAura(zuljin::LynxForm)) return ZuljinLynxSlot(bot, boss, out);
                 // Map updates may run on different workers. A phase has one
                 // shared assignment, rather than a plan per worker thread.
                 static std::mutex mutex;
