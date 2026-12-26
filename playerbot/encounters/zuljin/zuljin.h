@@ -67,7 +67,10 @@ namespace ai::zuljin {
     Unit* ChasingVortex(Player* bot);
     struct EaglePoint { float x, y, z; };
     bool KitePoint(Player* bot, Unit* vortex, EaglePoint& out);
+    EaglePoint const* BridgeReturnBend(Player* bot, float seatX, float seatY);
     bool WallRole(Player* bot);
+    void ObserveWindHit(Player* bot, WorldPacket const& packet);
+    bool RecentWindHit(Player* bot);
     void VortexHazards(Player* bot, std::list<HazardPosition>& hazards);
     bool HoldEagleLanding(Player* bot, float x, float y);
     // Both wings and the fire gate. Keep the bridge approach clear.

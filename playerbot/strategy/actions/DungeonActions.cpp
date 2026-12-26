@@ -18,6 +18,7 @@
 #include "playerbot/EncounterStateStore.h"
 #include "playerbot/BotMovementPrimitives.h"
 #include "playerbot/encounters/malacrass/malacrass.h"
+#include "playerbot/encounters/zuljin/zuljin.h"
 #include "playerbot/encounters/nightbane/nightbane.h"
 #include "AI/BaseAI/CreatureAI.h"
 #include "AI/ScriptDevAI/include/sc_instance.h"
@@ -281,6 +282,23 @@ bool MoveAwayFromHazard::Execute(Event& event)
             std::vector<hazard::Hazard> obstacles;
             for (auto const& value : hazards)
                 if (value.first.getMapId() == bot->GetMapId()) obstacles.push_back(value.info);
+            // There may be less than half a second between landing and the
+            // next pulse. Give the fresh hit a bounded local probe on this
+            // update, without waiting for the normal formation cadence.
+            if (Group* group = bot->GetGroup(); group && zuljin::RecentWindHit(bot))
+            {
+                auto budget = encounterstate::SharedStore<botmove::HazardEscapeBudget>().Get(
+                    {reinterpret_cast<std::uintptr_t>(bot->GetMap()), bot->GetInstanceId(), group->GetId()},
+                    WorldTimer::tickTime());
+                auto const escape = botmove::EscapeFromHazards(bot, obstacles, *budget, {}, {true, 1});
+                if (sPlayerbotAIConfig.simMode && PlayerbotAI::PullAdmissionTraceEnabled())
+                    sLog.outString("[ZULJIN-WIND-ESCAPE] ms=%u inst=%u guid=%u distance=%.2f result=%s",
+                        WorldTimer::getMSTime(), bot->GetInstanceId(), bot->GetGUIDLow(), closestHazardDistance,
+                        escape == botmove::HazardEscape::Moving ? "moving" :
+                        escape == botmove::HazardEscape::Deferred ? "deferred" :
+                        escape == botmove::HazardEscape::Blocked ? "blocked" : "clear");
+                return escape == botmove::HazardEscape::Moving || escape == botmove::HazardEscape::Deferred;
+            }
             auto const escape = botmove::EscapeFromHazards(bot, obstacles, {}, {true, 4});
             return escape == botmove::HazardEscape::Moving || escape == botmove::HazardEscape::Deferred;
         }

@@ -1983,14 +1983,13 @@ namespace ai
                                 }
                             }
                         }
-                        else if (wallRole)
+                        else if (wallRole && !healer)
                         {
-                            // Wall stops replace the free-flight clearance check here only.
-                            // Keep stationary healers near enough to cover the inner ring.
-                            float const range = healer ? 24.0f : maximum;
+                            // Damage dealers can brace against a wall. HoT healers use the
+                            // inner candidates below to cover both flanks with room to land.
                             for (auto const& wall : zuljin::WallSeats)
                             {
-                                if (std::hypot(wall.x - boss->GetPositionX(), wall.y - boss->GetPositionY()) > range)
+                                if (std::hypot(wall.x - boss->GetPositionX(), wall.y - boss->GetPositionY()) > maximum)
                                     continue;
                                 if (std::any_of(plan.slots.begin(), plan.slots.end(), [&](auto const& other)
                                     { return std::hypot(wall.x - other.second.x, wall.y - other.second.y) < spread; }))
@@ -2059,6 +2058,8 @@ namespace ai
                     && partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY()))
                     return ZulAmanGround(bot, boss, bot->GetPositionX(), bot->GetPositionY(),
                         bot->GetPositionZ(), out);
+                if (auto const* bend = zuljin::BridgeReturnBend(bot, out.x, out.y))
+                    return ZulAmanGround(bot, boss, bend->x, bend->y, bend->z, out);
                 // A short sidestep can end in a usable firing position. Avoid
                 // crossing back through the vortex just to regain the exact seat.
                 float const range = std::hypot(out.x - boss->GetPositionX(), out.y - boss->GetPositionY());
@@ -3041,6 +3042,10 @@ namespace ai
         // identity, so their cleanup cannot release an encounter's route.
         MovementOwner MechanicMovementOwner(Player* bot)
         {
+            // Eagle seats and kite legs can be preempted by a local escape.
+            // A live Escape spline must also finish before a return can start.
+            if (bot && bot->GetMapId() == mechanics::ZulAmanMapId && zuljin::Eagle(bot))
+                return MovementOwner::Mechanic;
             // Road gathering is ordinary tank duty. Rescue may preempt it;
             // defensive movement and real Boss mechanics keep their stronger owners.
             if (bot && PlayerbotAI::IsTank(bot) && akilzon::GauntletPositionActive(bot))

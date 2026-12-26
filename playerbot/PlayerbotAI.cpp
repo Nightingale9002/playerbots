@@ -1,6 +1,7 @@
 #include "playerbot/encounters/vashj/vashj.h"
 #include "playerbot/BotCombatRank.h"
 #include "playerbot/encounters/karathress/karathress.h"
+#include "playerbot/encounters/zuljin/zuljin.h"
 #include "playerbot/encounters/the_eye_kaelthas/the_eye_kaelthas.h"
 #include "playerbot/encounters/void_reaver/void_reaver.h"
 #include "playerbot/encounters/alar/alar.h"
@@ -3125,7 +3126,11 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
     if (bot->IsInWorld() && bot->IsAlive() && bot->IsInCombat() && bot->GetMapId() == 568)
     {
         auto const zulaman = ai::encounterposition::mechanics::FindZulAmanFight(bot);
-        if (zulaman.boss && zulaman.boss->GetEntry() == NPC_JANALAI)
+        // Check live winds before a seat or kite leg can spend the next
+        // update returning to a covered point after a knockback.
+        bool const bombs = zulaman.boss && zulaman.boss->GetEntry() == NPC_JANALAI;
+        if (bombs || (zulaman.boss && zulaman.boss->GetEntry() == NPC_ZULJIN
+            && ai::encountercombat::CastPenalty(bot)))
         {
             ai::encounterposition::mechanics::EnsureProviders();
             survivalChecked = true;
@@ -3134,6 +3139,9 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
                 ai->ResetAIInternalUpdateDelay();
                 return;
             }
+        }
+        if (bombs)
+        {
             // The collector stays in melee for mana until the first hatcher.
             // Everyone else can take their opening posts before rescoring adds.
             if (!PlayerbotAI::IsTank(bot) && zulaman.instance && !zulaman.instance->GetJanalaiHatcherWaves()
@@ -4004,6 +4012,8 @@ void PlayerbotAI::HandleBotOutgoingPacket(const WorldPacket& packet)
 {
     bottrace::Packet(bot, packet);
     ai::the_eye_kaelthas::Observe(bot, packet);
+    if (packet.GetOpcode() == SMSG_SPELLNONMELEEDAMAGELOG)
+        ai::zuljin::ObserveWindHit(bot, packet);
     if (packet.GetOpcode() == SMSG_SPELL_GO)
     {
         ai::karathress::ObserveLaunch(bot, packet);

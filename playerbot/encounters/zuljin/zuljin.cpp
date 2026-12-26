@@ -215,7 +215,7 @@ Unit* ChasingVortex(Player* bot) {
 // Clockwise from the fire gate. The bridge route leaves room for a second
 // circuit around the platform when a vortex cuts across the left entrance.
 static constexpr EaglePoint bridge[] = {
-    {120,692,46}, {128.4f,689.79f,46}, {132,683.17f,48}, {132,675.45f,50},
+    {120,692,46}, {128.4f,689.79f,46}, {132,683.17f,48}, {127,675.45f,52},
     {130.8f,667.72f,52}, {127.2f,662.21f,52}, {120,660,52}, {112.8f,662.21f,52},
     {109.2f,667.72f,52}, {108,675.45f,50}, {108,683.17f,48}, {111.6f,689.79f,46}
 };
@@ -224,6 +224,17 @@ static constexpr EaglePoint platform[] = {
     {133.16f,704.75f,45}, {127.6f,700.17f,45}, {120,698.5f,45}, {112.4f,700.17f,45},
     {106.84f,704.75f,45}, {104.8f,711,45}, {106.84f,717.25f,45}, {112.4f,721.83f,45}
 };
+
+// A knockback behind the upper east corner can leave only a partial path
+// to the east waiting spot. Rejoin the existing bridge leg before returning.
+EaglePoint const* BridgeReturnBend(Player* bot, float seatX, float seatY)
+{
+    auto const& east = EagleEntries[0];
+    if (seatX != east.x || seatY != east.y) return nullptr;
+    auto const& bend = bridge[3];
+    return bot->GetPositionX() > bend.x && bot->GetPositionY() < bridge[4].y
+        && partypos::SafeFromHazards(bot, bend.x, bend.y) ? &bend : nullptr;
+}
 
 bool KitePoint(Player* bot, Unit* vortex, EaglePoint& out) {
         struct Leg { size_t next = 0; bool entering = false, lower = false; uint32 last = 0; };
@@ -345,6 +356,45 @@ static Unit* TakeOwnVortex(Player* bot, Creature* boss, std::vector<Creature*> c
     return own;
 }
 
+// A hit can change the victim immediately, and it need not knock us back.
+// Use the same damage packet a player sees, including hits from passing winds.
+struct WindHit { uint32 at = 0; };
+
+void ObserveWindHit(Player* bot, WorldPacket const& packet)
+{
+    if (!bot || bot->GetMapId() != 568 || !bot->IsInCombat()
+        || packet.size() < 10 || (packet.read<uint8>(0) & 0x80)) return;
+    WorldPacket data(packet);
+    data.rpos(0);
+    ObjectGuid target, source;
+    data >> target.ReadAsPacked();
+    if (target != bot->GetObjectGuid()) return;
+    data >> source.ReadAsPacked();
+    if (!source.IsCreature() || source.GetEntry() != Vortex) return;
+    uint32 spell;
+    data >> spell;
+    if (spell != VortexDamage) return;
+    uint32 const now = WorldTimer::getMSTime();
+    auto hit = encounterstate::SharedStore<WindHit>().Get(
+        {reinterpret_cast<std::uintptr_t>(bot->GetMap()), bot->GetInstanceId(), bot->GetGUIDLow()}, now);
+    hit->at = now;
+}
+
+bool RecentWindHit(Player* bot)
+{
+    uint32 const now = WorldTimer::getMSTime();
+    auto hit = encounterstate::SharedStore<WindHit>().Find(
+        {reinterpret_cast<std::uintptr_t>(bot->GetMap()), bot->GetInstanceId(), bot->GetGUIDLow()}, now);
+    // Cover the next one-second pulse including the landing update.
+    return hit && uint32(now - hit->at) <= 1500;
+}
+
+static float VortexClearance(Player* bot, bool recent)
+{
+    float const reach = VortexRadius() + bot->GetObjectBoundingRadius() + hazard::HAZARD_MARGIN;
+    return recent ? std::max(6.0f, reach) : reach;
+}
+
 void VortexHazards(Player* bot, std::list<HazardPosition>& hazards)
 {
     Creature* boss = ActiveBoss(bot);
@@ -357,8 +407,9 @@ void VortexHazards(Player* bot, std::list<HazardPosition>& hazards)
     });
     auto const winds = Vortexes(bot);
     if (winds.empty()) return;
-    float const radius = VortexRadius() + bot->GetObjectBoundingRadius();
-    Unit* take = TakeOwnVortex(bot, boss, winds, radius + hazard::HAZARD_MARGIN);
+    bool const recent = RecentWindHit(bot);
+    float const reach = VortexClearance(bot, recent);
+    Unit* take = recent ? nullptr : TakeOwnVortex(bot, boss, winds, reach);
     for (Creature* wind : winds)
     {
         if (wind == take) continue;
@@ -370,7 +421,7 @@ void VortexHazards(Player* bot, std::list<HazardPosition>& hazards)
         zone.info.x = wind->GetPositionX();
         zone.info.y = wind->GetPositionY();
         zone.info.z = wind->GetPositionZ();
-        zone.second = zone.info.radius = radius;
+        zone.second = zone.info.radius = reach - hazard::HAZARD_MARGIN;
         hazards.push_back(zone);
     }
 }
@@ -416,7 +467,7 @@ bool HoldEagleLanding(Player* bot, float x, float y)
 {
     ai::spread::Point origin;
     if (!RecentPush(bot, &origin) || ChasingVortex(bot)) return false;
-    float const reach = VortexRadius() + bot->GetObjectBoundingRadius() + hazard::HAZARD_MARGIN;
+    float const reach = VortexClearance(bot, RecentWindHit(bot));
     if (std::hypot(x - origin.x, y - origin.y) > reach) return false;
     unsigned nearCount = 0;
     for (Creature* wind : Vortexes(bot))
@@ -433,7 +484,7 @@ bool EagleReturnSafe(Player* bot, Movement::PointsArray const& path) {
     float length = 0;
     for (size_t i = 1; i < path.size(); ++i) length += (path[i] - path[i-1]).length();
     uint32 const horizon = uint32(length / speed * 1000) + 1000 + bot->GetMap()->GetCurrentUpdateDiff();
-    float const radius = VortexRadius() + bot->GetObjectBoundingRadius() + 1.0f;
+    float const radius = VortexClearance(bot, RecentWindHit(bot));
     auto const& end = path.back();
     if (HoldEagleLanding(bot, end.x, end.y)) return false;
     if (!bot->movespline->Finalized() && Duty(bot) == EagleDuty::Runner && !ChasingVortex(bot))
@@ -450,8 +501,7 @@ bool EagleReturnSafe(Player* bot, Movement::PointsArray const& path) {
     for (Creature* vortex : Vortexes(bot))
     {
         if (VortexPathNear(vortex, end.x, end.y, radius, horizon)) return false;
-        // Never take the single-hit exemption while returning. Check the
-        // actual navmesh legs and the already visible moving hazard.
+        // Validate the actual navmesh legs, including a wind that changed target.
         for (size_t i = 1; i < path.size(); ++i)
         {
             auto const& a = path[i - 1];
