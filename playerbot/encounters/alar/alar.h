@@ -7,6 +7,7 @@ class Unit;
 
 namespace ai::alar
 {
+    Player* OpeningTank(Player* bot, Unit* target);
     bool Tick(PlayerbotAI* ai);
     bool OwnsPost(Player* bot);
     bool TankTargets(Player* bot, std::vector<Unit*>& targets, Unit*& handoff);

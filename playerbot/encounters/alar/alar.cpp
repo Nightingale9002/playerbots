@@ -43,6 +43,9 @@ namespace ai::alar
                 auto const* ramp = Ascent[side];
                 if (dist(ramp[0]) > 18.f && dist(ramp[1]) > 18.f && dist(ramp[2]) > 18.f)
                     return ramp[0];
+                // On the lower floor a shortcut to the second bend passes
+                // underneath the ramp. Keep the first bend as the path goal.
+                if (bot->GetPositionZ() <= 0.f) return ramp[1];
                 auto const* nearPost = std::min_element(ramp, ramp + 3,
                     [&](Point a, Point b) { return dist(a) < dist(b); });
                 return nearPost == ramp + 2 ? Gallery[side ? 9 : 0] : nearPost[1];
@@ -185,6 +188,15 @@ namespace ai::alar
             }
             return moving;
         }
+    }
+
+    Player* OpeningTank(Player* bot, Unit* target)
+    {
+        if (!target || target->GetEntry() != Alar || !target->IsCreature() || target->GetMapId() != Eye
+            || target->IsInCombat() || !bot || !bot->GetGroup() || !bot->IsInMap(target)) return nullptr;
+        // The ranged opener can be the tank already assigned to the next perch.
+        // The first pickup and hunter redirect belong to the first platform.
+        return Assign(bot, static_cast<Creature*>(target), Scene{Stage::Platform}).lead;
     }
 
     bool OwnsPost(Player* bot)
