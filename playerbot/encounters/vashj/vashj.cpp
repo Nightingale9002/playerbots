@@ -68,6 +68,8 @@ namespace ai::vashj
         std::vector<ObjectGuid> nearby;
         ObjectGuid corpse, tainted, strider;
         unsigned collector=0, kiter=0, redirect=0;
+        Point kitePost{};
+        bool circling=false;
         std::map<ObjectGuid,unsigned> pickups;
         std::map<ObjectGuid,uint32> handoffLogAt;
         uint32 scan=0, itemAt=0;
@@ -150,6 +152,7 @@ namespace ai::vashj
             {
                 strider=nextStrider;
                 redirect=0;
+                circling=false;
                 if (Creature* walker=Get(bot,strider))
                 {
                     float best=1000.f;
@@ -179,6 +182,11 @@ namespace ai::vashj
                 // Leave the other three corners covered during the trip.
                 Player* hunter=nullptr;
                 Player* helper=nullptr;
+                // Moving a shaman off the platform costs the short damage
+                // window replacing totems. Keep it available for Frost Shock.
+                auto helperRank=[mob](Player* p) {
+                    return std::make_pair(p->getClass()==CLASS_SHAMAN,mob->GetDistance(p));
+                };
                 for (unsigned id:ranged)
                 {
                     Player* p=Member(bot,id);
@@ -188,7 +196,7 @@ namespace ai::vashj
                         if (!hunter || mob->GetDistance(p)<mob->GetDistance(hunter)) hunter=p;
                     }
                     else if (std::find(guards.begin(),guards.end(),id)==guards.end()
-                        && (!helper || mob->GetDistance(p)<mob->GetDistance(helper))) helper=p;
+                        && (!helper || helperRank(p)<helperRank(helper))) helper=p;
                 }
                 if (hunter) taintedTeam.push_back(hunter->GetGUIDLow());
                 if (helper) taintedTeam.push_back(helper->GetGUIDLow());
@@ -800,17 +808,23 @@ namespace ai::vashj
                 if (bot->getClass()==CLASS_WARLOCK && !bot->isRealPlayer())
                     for (uint32 blessing:{1038u,25895u})
                         if (bot->HasAura(blessing)) bot->RemoveAurasDueToSpell(blessing);
-                // Build threat before circling. Keep the original retreat (even
-                // during a stun) when pursued, and avoid the close fear zone.
+                // A running strider can hit at 14.5 yd centre to centre.
+                // Keep each leg stable so MoveToPoint can continue the same
+                // route, including its hazard checks, without restarting it.
                 bool const pursued=walker->GetVictim()==bot;
-                if (d<24.f && (pursued || d<11.f))
+                if (d<16.f || (pursued && d<28.f))
                 {
-                    float a=std::atan2(bot->GetPositionY()-Y,bot->GetPositionX()-X);
-                    float b=std::atan2(walker->GetPositionY()-Y,walker->GetPositionX()-X);
-                    Point p=Ring(a+(std::sin(a-b)>=0.f ? .52f : -.52f),43.f);
+                    if (!s->circling || partypos::ReachedPoint2d(bot,s->kitePost.x,s->kitePost.y,3.f))
+                    {
+                        float a=std::atan2(bot->GetPositionY()-Y,bot->GetPositionX()-X);
+                        float b=std::atan2(walker->GetPositionY()-Y,walker->GetPositionX()-X);
+                        s->kitePost=Ring(a+(std::sin(a-b)>=0.f ? .52f : -.52f),43.f);
+                        s->circling=true;
+                    }
                     if (bot->IsNonMeleeSpellCasted(false)) bot->InterruptNonMeleeSpells(false);
-                    return Move(bot,p);
+                    return Move(bot,s->kitePost);
                 }
+                s->circling=false;
                 if (bot->IsNonMeleeSpellCasted(false)) return false;
                 if (d>30.f && walker->GetDistance2d(X,Y)>50.f)
                 {
