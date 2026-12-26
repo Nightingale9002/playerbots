@@ -19,6 +19,7 @@
 
 #include "playerbot/encounters/curator/curator.h"
 #include "playerbot/encounters/kaelthas/kaelthas.h"
+#include "playerbot/encounters/malacrass/malacrass.h"
 #include "playerbot/encounters/maulgar/maulgar.h"
 #include "playerbot/encounters/prince/prince.h"
 #include "playerbot/encounters/vexallus/vexallus.h"
@@ -130,6 +131,7 @@ namespace ai::bossburst
         // This gate also runs before cast-time startup, unlike resolved-target admission.
         if (!targetadmission::AllowsDirectSpell(bot, caster, spell, target,
             uint8((1u << MAX_EFFECT_INDEX) - 1))) return reject("policy-vexallus-spell");
+        bool assignedHelperControl = false;
         if (target && !IsPositiveSpell(spell, bot, target))
         {
             bool const assigned = targetadmission::AssignedControl(bot, caster, spell, target);
@@ -156,6 +158,13 @@ namespace ai::bossburst
                     return reject("policy-control-target");
                 if (!targetadmission::AllowsLongControl(bot, caster, spell, target, true, assigned))
                     return reject("policy-control-reservation");
+                // Assigned helpers are protected from tank damage. Their controller
+                // must be able to start pure CC before the tank builds a damage lead.
+                assignedHelperControl = assigned && malacrass::IsActor(target);
+                if (assignedHelperControl)
+                    for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+                        if (IsSpellEffectDamage(*spell, SpellEffectIndex(i)) || spell->EffectTriggerSpell[i])
+                            assignedHelperControl = false;
             }
             else if (utility)
             {
@@ -168,7 +177,7 @@ namespace ai::bossburst
         }
         if (!spelladmission::CanAffect(bot, spell, target)
             && !targetadmission::CanPrecastBanish(bot, caster, spell, target)) return reject("policy-cannot-affect-target");
-        if (AttackAction::WaitingForCastThreat(bot, target, spell))
+        if (!assignedHelperControl && AttackAction::WaitingForCastThreat(bot, target, spell))
         {
             threatRejected = true;
             return reject("policy-crit-threat");
