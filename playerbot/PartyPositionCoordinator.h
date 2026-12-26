@@ -921,19 +921,18 @@ namespace partypos
             return deny("no_group");
 
         // 优先级 2：机制槽位（Murmur 两状态等）。命中即返回，通用阵型不再参与。
-        if (MechanicActiveFn active = MechanicActiveProvider())
+        MechanicActiveFn const active = MechanicActiveProvider();
+        bool const mechanicActive = active && active(bot);
+        if (mechanicActive)
         {
-            if (active(bot))
+            if (MechanicSlotFn slot = MechanicSlotProvider())
             {
-                if (MechanicSlotFn slot = MechanicSlotProvider())
+                Slot mechanic;
+                if (slot(bot, mechanic))
                 {
-                    Slot mechanic;
-                    if (slot(bot, mechanic))
-                    {
-                        if (reason) *reason = "mechanic";
-                        out = mechanic;
-                        return true;
-                    }
+                    if (reason) *reason = "mechanic";
+                    out = mechanic;
+                    return true;
                 }
             }
         }
@@ -978,6 +977,12 @@ namespace partypos
         if (it->second.computedAt &&
             WorldTimer::getMSTimeDiff(it->second.computedAt, WorldTimer::getMSTime()) > 3000)
             return deny("stale");
+
+        // Some encounters own a post without publishing a new waypoint on
+        // every tick. Never promote the fallback role formation to a mechanic:
+        // it would interrupt a cast and immediately fight the assigned post.
+        // Explicit seats, escape routes and live line-of-sight orders still win.
+        if (mechanicActive && it->second.mode == MODE_ROLE_BANDS) return deny("mechanic_post");
 
         bool const combatLos = it->second.mode == MODE_LOS_ALL || it->second.mode == MODE_LOS_BACKLINE
             || it->second.mode == MODE_LOS_BREAK;
