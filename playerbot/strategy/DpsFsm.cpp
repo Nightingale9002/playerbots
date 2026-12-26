@@ -17305,18 +17305,24 @@ namespace ai
             && encountergroup::FullHealthPatient(s.bot) == patient
             && patient->GetHealth() < patient->GetMaxHealth()) return false;
         Unit* const target = cur->m_targets.getUnitTarget();
-        if (std::any_of(patients.begin(), patients.end(), [target](HealTgt const& patient)
-            { return patient.u == target && patient.maintainBossTank && patient.hp < patient.maxHp; }))
+        auto const assigned = std::find_if(patients.begin(), patients.end(), [target](HealTgt const& patient)
+            { return patient.u == target && patient.maintainBossTank; });
+        // Keep explicit pressure assignments at full health. A routine boss
+        // assignment alone must not spend a large heal on a scratch.
+        if (assigned != patients.end() && assigned->hp < assigned->maxHp
+            && (s.healing.maintainTankHot || assigned->rescuePriority
+                || assigned->hpPct < std::max(HealTankTargetPct(m, 1, s.healing), TP(m, "heal_cap", 90.0))))
             return false;
         auto const estimate = ai::healcast::Estimate(s.bot, cur);
         ai::dpsfsm::policy::DirectHealCancelInput in;
         // A group heal is one decision only after summing all native recipients.
         in.singleTargetDirect = estimate.supported;
         in.remainingMs = cur->GetCastedTime();
-        // A currently full pressure tank can take either hand's swing
-        // before this heal lands. Keep the already staggered cast in flight.
-        if (s.healing.maintainTankHot && s.healing.tank && target == s.healing.tank)
-            in.imminentDamage = TankMeleeDue(s.healing.tank, in.remainingMs);
+        // Either hand can land before the heal, including on an ordinary
+        // assigned tank. Keep the existing pre-cast when a swing is due.
+        if (target && target->IsPlayer() && (assigned != patients.end()
+            || (s.healing.maintainTankHot && target == s.healing.tank)))
+            in.imminentDamage = TankMeleeDue(static_cast<Player*>(target), in.remainingMs);
         in.expectedHeal = estimate.raw;
         in.currentDeficit = estimate.effective;
         if (!ai::dpsfsm::policy::ShouldCancelDirectHeal(in)) return false;
