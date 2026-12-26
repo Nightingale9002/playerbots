@@ -279,15 +279,26 @@ namespace ai::vashj
         Creature* PlatformWater(Player* bot,State const& s,bool melee)
         {
             Creature* pick=nullptr;
-            float best=PlatformRadius;
+            float best=0.f;
             float const range=melee ? 8.f : (bot->getClass()==CLASS_HUNTER ? 35.f : 30.f);
+            auto const lane=s.angle.find(bot->GetGUIDLow());
+            auto const post=std::find(s.guards.begin(),s.guards.end(),bot->GetGUIDLow());
             for (auto guid:s.nearby)
             {
                 auto* c=s.Get(bot,guid);
                 if (!c || !c->IsAlive() || c->GetEntry()!=Enchanted) continue;
                 float r=c->GetDistance2d(X,Y);
-                if (r>best || !bot->IsWithinDistInMap(c,range) || !bot->IsWithinLOSInMap(c)) continue;
-                best=r;
+                if (r>PlatformRadius || !bot->IsWithinDistInMap(c,range) || !bot->IsWithinLOSInMap(c)) continue;
+                // Same-wave elements arrive almost abreast. Spread fire by
+                // assigned angle instead of sending all ranged onto one lane.
+                float score=r;
+                if (!melee && lane!=s.angle.end())
+                {
+                    float a=post==s.guards.end() ? lane->second : GuardAngle(s,post-s.guards.begin());
+                    score-=4.f*std::cos(a-std::atan2(c->GetPositionY()-Y,c->GetPositionX()-X));
+                }
+                if (pick && score>=best) continue;
+                best=score;
                 pick=c;
             }
             return pick;
@@ -812,6 +823,12 @@ namespace ai::vashj
                 // Keep each leg stable so MoveToPoint can continue the same
                 // route, including its hazard checks, without restarting it.
                 bool const pursued=walker->GetVictim()==bot;
+                // A cast started at the outside of the kite is still safe
+                // inside the departure threshold. Break it at close range.
+                if (pursued && d>=19.f && bot->IsNonMeleeSpellCasted(false))
+                    if (auto* spell=bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+                        spell && spell->m_spellInfo->Id==ai->GetAiObjectContext()->GetValue<uint32>("spell id","searing pain")->Get())
+                        return true;
                 if (d<16.f || (pursued && d<28.f))
                 {
                     if (!s->circling || partypos::ReachedPoint2d(bot,s->kitePost.x,s->kitePost.y,3.f))
@@ -834,8 +851,9 @@ namespace ai::vashj
                 if (d<=30.f && bot->getClass()==CLASS_WARLOCK && walker->IsInCombat()
                     && bot->CanAttack(walker) && bot->IsWithinLOSInMap(walker))
                 {
-                    if (!pursued && bot->IsMoving())
+                    if (bot->IsMoving())
                         botmove::StopOwned(bot,MovementOwner::BossMechanic);
+                    if (bot->IsMoving()) return true;
                     if (bot->HasGCD(nullptr)) return false;
                     // UpdateFaceTarget runs during the cast. Keep its anchors
                     // on the strider instead of turning back to the old elite.
