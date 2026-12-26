@@ -1846,13 +1846,41 @@ namespace ai
 
             inline bool ZuljinLynxSlot(Player* bot, Creature* boss, partypos::Slot& out)
             {
-                // An eagle kiter may still have a clear shot from beyond every healer.
                 // Yield to casts and danger avoidance, and release as soon as covered.
                 uint8 const role = partypos::RoleOf(bot, boss);
-                if ((role != partypos::ROLE_RANGED && role != partypos::ROLE_MID)
+                if ((role != partypos::ROLE_RANGED && role != partypos::ROLE_MID && role != partypos::ROLE_HEALER)
                     || bot->IsNonMeleeSpellCasted(false, false, true)
                     || !partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY())) return false;
 
+                if (role == partypos::ROLE_HEALER)
+                {
+                    // Bring a stranded bridge healer back toward the platform, never chase the lynx's victim.
+                    auto const& entry = zuljin::EagleEntries[2];
+                    auto& motion = *bot->GetMotionMaster();
+                    if (bot->GetPositionY() >= entry.y || bot->GetPositionX() < zuljin::EagleEntries[1].x
+                        || bot->GetPositionX() > zuljin::EagleEntries[0].x
+                        || motion.OwnsBotMovement(MovementOwner::Escape)
+                        || motion.OwnsBotMovement(MovementOwner::MeleeEscape)
+                        || motion.OwnsBotMovement(MovementOwner::CastAvoidance)) return false;
+
+                    partypos::Slot home;
+                    if (!ZulAmanGround(bot, boss, entry.x, 705.0f, boss->GetPositionZ(), home)
+                        || !partypos::SafeFromHazards(bot, home.x, home.y)) return false;
+                    float const range = std::min(ai::dpsfsm::HealingTargetRange(bot),
+                        partypos::UsableCombatRange(bot, boss, role, false));
+                    for (Player* member : ZulAmanMembers(bot))
+                    {
+                        if (member == bot || member->IsGameMaster() || member->GetPositionY() < entry.y) continue;
+                        if (bot->IsWithinDistInMap(member, range) && bot->IsWithinLOSInMap(member, true)) continue;
+                        if (ai::spread::Distance({home.x, home.y, home.z}, ai::spread::At(member)) >= range
+                            || !partypos::SlotHasLosTo(member, bot->GetMap(), home.x, home.y, home.z)) continue;
+                        out = home;
+                        return true;
+                    }
+                    return false;
+                }
+
+                // An eagle kiter may still have a clear shot from beyond every healer.
                 std::vector<std::pair<Player*, float>> healers;
                 for (Player* member : ZulAmanMembers(bot))
                 {
