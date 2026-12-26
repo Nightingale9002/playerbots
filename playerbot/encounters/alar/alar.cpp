@@ -27,8 +27,8 @@ namespace ai::alar
 
         constexpr Point Ramp[] = {{299,38,-2.63f}, {299,-38,-2.63f}};
         constexpr Point Ascent[][3] = {
-            {Ramp[0], {289,53,4.35f}, {307,65,12.11f}},
-            {Ramp[1], {289,-53,4.01f}, {307,-65,11.91f}}
+            {Ramp[0], {285,47,1.46f}, {307,65,12.11f}},
+            {Ramp[1], {285,-47,0.92f}, {307,-65,11.91f}}
         };
 
         Point const& PlatformPost(Player* bot, unsigned platform)
@@ -283,7 +283,9 @@ namespace ai::alar
             return false;
         }
         if (bot->GetVictim() && bot->GetVictim()->GetEntry() == Ember) return false;
-        Move(bot, PlayerbotAI::IsHeal(bot) ? Support[scene.platform] : Floor[scene.platform], false);
+        // Creature melee reach ignores vertical separation. The drop points
+        // are directly under the perches, so keep the raid at the inner posts.
+        Move(bot, Support[scene.platform], false);
         return false;
     }
 

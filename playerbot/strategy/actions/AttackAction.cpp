@@ -429,6 +429,8 @@ bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* targe
     // Off-tank threat is owned by encounter duties. An assigned pull owner
     // or another tank holding the target does not create an off-tank duty.
     if (ai->IsTank(bot)) return false;
+    // An assigned pickup tank can coexist with a threat-free damage window.
+    if (!strictEliteArea && encountercombat::BurnWithoutThreatCap(bot, target)) return false;
     if (encountergroup::HasAssignedOwner(bot, target))
         return !encountergroup::IsOwner(bot, target);
     if ((!target || !target->IsIgnoringMisdirection()) && RedirectingThreatToTank(bot)) return false;
@@ -438,7 +440,6 @@ bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* targe
     if (target && (target->GetTypeId() != TYPEID_UNIT ||
         (!strictEliteArea && MaNGOS::XP::IsTrivialLevelDifference(bot->GetLevel(), target->GetLevelForTarget(bot)))
         || (map->IsContinent() && !static_cast<Creature const*>(target)->IsElite()))) return false;
-    if (!strictEliteArea && encountercombat::BurnWithoutThreatCap(bot, target)) return false;
     if (!strictEliteArea && targetpolicy::IgnoresThreat(PossibleAttackTargetsValue::IgnoreModeOf(target))) return false;
     // [2026-12-11 站长口径] 治疗不再豁免：同样走 100% 停手 / 90% 继续。
     return HasThreatTank(ai, bot);
