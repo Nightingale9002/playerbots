@@ -46,6 +46,7 @@ namespace ai::morogrim
     struct State;
     std::shared_ptr<State> Bind(Creature* boss, unsigned mainTank, std::vector<encountergroup::ReadyMember> const& roster);
     bool ManagesSummon(Player* bot, Creature* enemy);
+    bool NeedsPackSlow(Player* bot);
     Player* Owner(Player* bot, Unit* target);
     Creature* RecoveryBoss(Player* bot);
     Creature* LooseTarget(Player* bot);

@@ -126,6 +126,16 @@ namespace tanksplit
         return group && other->GetGroup() == group;
     }
 
+    // Use the actual holder, including a tank that took over a loose add.
+    inline bool SecuredByParty(Player* member, Unit* mob)
+    {
+        Unit* victim = mob->GetVictim();
+        Player* tank = victim && victim->IsPlayer() ? static_cast<Player*>(victim) : nullptr;
+        return UsableTank(tank) && SameParty(member, tank)
+            && !mob->HasAuraType(SPELL_AURA_MOD_TAUNT)
+            && HasSecuredMob(*mob, *tank, ThreatLead(*mob, *tank));
+    }
+
     // 这只怪现在**被另一名活着的队友坦拉着** ⇒ 返回那名坦克；否则 nullptr。
     // 只看 victim（"正在拉"），不看威胁表：威胁最高但怪在打别人时那是"丢仇恨"，
     // 谁接都算救场（原逻辑也允许），不该被分流判据挡掉。

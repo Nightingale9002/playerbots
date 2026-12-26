@@ -43,6 +43,22 @@ bool HoldForThreatReset(Player* bot, Unit* target) {
             && !PlayerbotAI::IsTank(bot);
     }
 
+bool ReserveDirectDamage(Unit* target, unsigned lifetimeMs) {
+        if (!target || target->GetEntry() != Boss || target->GetMapId() != 568
+            || !target->IsInCombat() || !target->IsAlive() || !lifetimeMs) return false;
+        // A pending DoT tick can take the first melee hit even if casting
+        // stopped during the spirit channel. Estimate health loss in percentage
+        // points per second for the three phases that lead to a tank pickup.
+        float const health = target->GetHealthPercent();
+        float const seconds = float(lifetimeMs) / 1000.0f;
+        if (target->HasAura(EagleForm))
+            return health >= 40.0f && health - 40.0f <= 0.08f * seconds;
+        if (target->HasAura(LynxForm))
+            return health >= 20.0f && health - 20.0f <= 0.20f * seconds;
+        return health >= 80.0f && !target->HasAura(BearForm) && !target->HasAura(DragonhawkForm)
+            && health - 80.0f <= 0.30f * seconds;
+    }
+
 bool AllowsPetSpell(Player* owner, uint32 spellId) {
         // All six Lightning Breath ranks learned by PlayerbotFactory.
         return (spellId != 24844 && (spellId < 25008 || spellId > 25012)) || !Eagle(owner);
@@ -529,6 +545,13 @@ bool AllowsEagleSpell(Player* bot, SpellEntry const* spell) {
                 if (bot->HasSpell(next)) return false;
             if (!PureHot(spell))
             {
+                // The native cast gate runs again at completion. A finished
+                // heal needs no second full cast window in front of the wind.
+                Spell const* active = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+                if (active && active->m_spellInfo == spell && active->IsExecutedCurrently()
+                    && active->getState() == SPELL_STATE_CASTING && active->GetCastTime() > 0
+                    && active->GetCastedTime() == 0 && !IsChanneledSpell(spell))
+                    return true;
                 Spell probe(bot, spell, false);
                 uint32 const castMs = IsChanneledSpell(spell) ? std::max(0, GetSpellDuration(spell))
                     : GetSpellCastTime(spell, bot, &probe);
@@ -570,6 +593,12 @@ std::vector<SpellEntry const*> EagleDamageSpells(Player* bot, Unit* target, bool
                 if (bot->HasSpell(next)) { skip = true; break; }
             if (skip) continue;
             if (missingOnly && !IsChanneledSpell(spell) && PeriodicOffense(spell))
+            {
+                if (!PlayerbotAI::IsTank(bot))
+                {
+                    int32 const duration = GetSpellDuration(spell);
+                    if (duration > 0 && ReserveDirectDamage(target, uint32(duration) + GetSpellCastTime(spell, bot))) continue;
+                }
                 for (auto const& item : target->GetSpellAuraHolderMap())
                 {
                     SpellAuraHolder* existing = item.second;
@@ -582,6 +611,7 @@ std::vector<SpellEntry const*> EagleDamageSpells(Player* bot, Unit* target, bool
                             && !sSpellStacker.IsSpellStackableWithSpell(spell, existing->GetSpellProto(), target)))
                     { skip = true; break; }
                 }
+            }
             if (!skip) result.push_back(spell);
         }
         return result;

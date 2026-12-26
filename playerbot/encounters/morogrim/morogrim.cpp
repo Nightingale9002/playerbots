@@ -2,6 +2,8 @@
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/EncounterSpread.h"
 #include "playerbot/EncounterCombat.h"
+#include "playerbot/strategy/TankSplit.h"
+#include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "playerbot/BotMovement.h"
 #include "Entities/DynamicObject.h"
 #include "Spells/SpellMgr.h"
@@ -86,7 +88,7 @@ namespace ai::morogrim
         std::vector<ObjectGuid> globules;
         bool returning[2]{}, trap[3]{}, shouted[2]{};
         bool paladin[2]{};
-        bool packHeld = true;
+        bool packHeld = true, needsSlow = false;
         uint32 retreat = 0;
         uint32 collectorGrave[2]{};
         bool singleRetreat = false, singleUsed = false;
@@ -260,7 +262,7 @@ namespace ai::morogrim
 
         bool CoverSlow(PlayerbotAI* ai, State& s)
         {
-            if (s.side.size() < 2) return false;
+            if (s.side.empty()) return false;
             std::vector<Creature*> fish;
             for (auto const& pair : s.side)
                 if (Creature* add = ai->GetBot()->GetMap()->GetCreature(pair.first); add && add->IsAlive())
@@ -337,6 +339,13 @@ namespace ai::morogrim
             unsigned best=0;
             unsigned seen[2]{}, held[2]{};
             s.packHeld=true;
+            s.needsSlow=std::any_of(s.side.begin(),s.side.end(),[&](auto const& pair)
+            {
+                Creature* add=boss->GetMap()->GetCreature(pair.first);
+                return add && add->IsAlive() && add->IsInCombat() && !add->GetCombatManager().IsInEvadeMode()
+                    && !targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(add))
+                    && !tanksplit::SecuredByParty(member,add);
+            });
             if (!s.side.empty()) s.clearHealth=encountercombat::waves::ClearHealth(member);
             for (auto const& pair:s.side)
             {
@@ -414,6 +423,12 @@ namespace ai::morogrim
     {
         auto s=encountergroup::TideState(bot);
         return s ? s->waveStart : 0;
+    }
+
+    bool NeedsPackSlow(Player* bot)
+    {
+        auto s=encountergroup::TideState(bot);
+        return s && s->needsSlow;
     }
 
     bool Engaged(Player* bot)

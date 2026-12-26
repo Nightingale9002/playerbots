@@ -38,6 +38,7 @@ namespace ai::zuljin {
     Creature* ActiveBoss(Player* bot);
     bool Eagle(Player* bot);
     bool HoldForThreatReset(Player* bot, Unit* target);
+    bool ReserveDirectDamage(Unit* target, unsigned lifetimeMs);
     bool AllowsPetSpell(Player* owner, uint32 spellId);
     bool RecallPet(Player* bot, Unit* target);
     Creature* RecoveryBoss(Player* bot);

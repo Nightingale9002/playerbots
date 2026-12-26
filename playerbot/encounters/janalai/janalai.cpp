@@ -1,5 +1,7 @@
 #include "playerbot/SpellTargetAdmission.h"
 #include "playerbot/EncounterCombat.h"
+#include "playerbot/strategy/TankSplit.h"
+#include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 // Migrated from playerbot/Janalai*.h (file-architecture move only; bombgrid static state is now single-instance).
 #include "playerbot/encounters/janalai/janalai.h"
 
@@ -437,6 +439,7 @@ struct Holder
     std::mutex mutex;
     encountercombat::waves::Pickups collected;
     uint32 rosterTick = 0, clearHealth = 0;
+    bool needsSlow = false;
     ObjectGuid collector;
     uint32 touched = 0;
 };
@@ -493,38 +496,45 @@ encountercombat::ThreatDecision PackThreat(Player* bot, Unit* target)
     return {it->second.clear ? ThreatAction::Allow : ThreatAction::Default, true};
 }
 
+bool NeedsPackSlow(Player* bot) {
+        return InstanceState(bot)->needsSlow;
+    }
+
 std::vector<Creature*> Hatchlings(Player* bot) {
         std::vector<Creature*> adds;
         float x, y, z;
         if (!Center(bot, x, y, z)) return adds;
-        std::shared_ptr<Holder> history;
-        Player* collector = nullptr;
+        auto history = InstanceState(bot);
+        bool needsSlow = false;
         for (Creature* add : ArenaCreatures(bot))
         {
             if (!add || add->GetEntry() != NPC_HATCHLING) continue;
-            if (!history)
-            {
-                history = InstanceState(bot);
-                uint32 const tick = WorldTimer::tickTime();
-                if (history->rosterTick != tick || !history->collector)
-                {
-                    history->rosterTick = tick;
-                    collector = bot->GetGroup() ? encountercombat::waves::Collector(bot) : nullptr;
-                    history->collector = collector ? collector->GetObjectGuid() : ObjectGuid();
-                    history->clearHealth = encountercombat::waves::ClearHealth(bot);
-                }
-                else collector = bot->GetMap()->GetPlayer(history->collector);
-            }
-            ObjectGuid const guid = add->GetObjectGuid();
             if (!add->IsAlive() || !add->IsInCombat() || add->GetCombatManager().IsInEvadeMode())
             {
-                history->collected.erase(guid);
+                history->collected.erase(add->GetObjectGuid());
                 continue;
             }
             if (!bot->CanAttack(add) || add->GetDistance(x, y, z, DIST_CALC_NONE) >= 60.0f * 60.0f) continue;
-            encountercombat::waves::ObservePickup(history->collected, add, collector, history->clearHealth);
+            if (!needsSlow && !targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(add)))
+                needsSlow = !tanksplit::SecuredByParty(bot, add);
             adds.push_back(add);
         }
+        // Decide the slow duty before estimating this wave's damage roster.
+        bool const changed = history->needsSlow != needsSlow;
+        history->needsSlow = needsSlow;
+        if (adds.empty()) return adds;
+        Player* collector = nullptr;
+        uint32 const tick = WorldTimer::tickTime();
+        if (changed || history->rosterTick != tick || !history->collector)
+        {
+            history->rosterTick = tick;
+            collector = bot->GetGroup() ? encountercombat::waves::Collector(bot) : nullptr;
+            history->collector = collector ? collector->GetObjectGuid() : ObjectGuid();
+            history->clearHealth = encountercombat::waves::ClearHealth(bot);
+        }
+        else collector = bot->GetMap()->GetPlayer(history->collector);
+        for (Creature* add : adds)
+            encountercombat::waves::ObservePickup(history->collected, add, collector, history->clearHealth);
         return adds;
     }
 

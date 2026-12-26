@@ -130,8 +130,14 @@ namespace ai::encountercombat
         if (radius <= 0.0f)
             return false;
 
-        unsigned const count = CountUnslowed(adds, x, y, z, radius);
-        if (count < 2
+        // A single loose add warrants a slow. Only the assigned kiter support
+        // refreshes through an existing chill to keep continuous coverage.
+        unsigned count = CountUnslowed(adds, x, y, z, radius);
+        if (!count && rankOne && adds.size() == 1 && vashj::AssignedBlizzardSlow(bot, adds.front())
+            && !targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(adds.front()))
+            && adds.front()->GetDistance(x, y, z, DIST_CALC_NONE) <= radius * radius)
+            count = 1;
+        if (!count
             || !dpsfsm::CanStartDamageArea(bot, spell, x, y, z)
             || !ai->CastSpell(spellId, x, y, z))
             return false;
@@ -154,10 +160,17 @@ namespace ai::encountercombat
             && waves::Incoming(static_cast<Player*>(victim), add);
     }
 
+    // Reuse the current wave observation for both casts and the damage roster.
+    static bool PackNeedsSlow(Player* member)
+    {
+        if (waves::Active(member)) return janalai::NeedsPackSlow(member);
+        return morogrim::Engaged(member) && morogrim::NeedsPackSlow(member);
+    }
+
     Player* PackSlowMage(Player* member, Unit* center)
     {
         Group* group = member ? member->GetGroup() : nullptr;
-        if (!group || (!waves::Active(member) && !morogrim::Engaged(member))) return nullptr;
+        if (!group || !PackNeedsSlow(member)) return nullptr;
         SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(10);
         if (!spell) return nullptr;
         Player* chosen = nullptr;
@@ -193,7 +206,8 @@ namespace ai::encountercombat
         waves::Pickups const& collected)
     {
         Player* bot = ai->GetBot();
-        if (adds.size() < 2 || !HasImprovedBlizzard(bot) || !bot->HasSpell(10)) return false;
+        if (adds.empty() || !HasImprovedBlizzard(bot) || !bot->HasSpell(10)) return false;
+        if (!PackNeedsSlow(bot)) return false;
         if (Spell* cast = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
             return cast->m_spellInfo && cast->m_spellInfo->Id == 10;
         if (ai->SkillIssuedThisTick() || bot->IsMoving() || bot->HasGCD(nullptr)
@@ -220,7 +234,7 @@ namespace ai::encountercombat
             else if (!collected.count(add->GetObjectGuid())) continue;
             eligible.push_back(add);
         }
-        if (eligible.size() < 2) return false;
+        if (eligible.empty()) return false;
         float radius = GetSpellRadius(sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[EFFECT_INDEX_0]));
         bot->ApplySpellMod(spell->Id, SPELLMOD_RADIUS, radius, false);
         if (radius <= 0.f) return false;
@@ -236,7 +250,7 @@ namespace ai::encountercombat
                 return other->GetDistance(center, true, DIST_CALC_NONE) <= reach * reach;
             })) continue;
             unsigned const count = CountUnslowed(eligible, x, y, z, radius);
-            if (count < 2) continue;
+            if (!count) continue;
             unsigned const danger = CountUnslowed(leaks, x, y, z, radius);
             if (best && (danger < bestLeaks || (danger == bestLeaks && (count < bestCount
                 || (count == bestCount && !(center->GetObjectGuid() < best->GetObjectGuid())))))) continue;
@@ -351,7 +365,8 @@ namespace ai::encountercombat
 
     bool PreferDirectDamage(Unit* target, unsigned lifetimeMs)
     {
-        return leotheras::ReserveDirectDamage(target, lifetimeMs);
+        return leotheras::ReserveDirectDamage(target, lifetimeMs)
+            || zuljin::ReserveDirectDamage(target, lifetimeMs);
     }
 
     bool QuickKillAdd(Unit* target)
@@ -914,6 +929,7 @@ namespace ai::encountercombat
 
     bool BurnWithoutThreatCap(Player* bot, Unit* target)
     {
+        if (target && target->GetMapId() == 550 && alar::FreeRangedDamage(bot, target)) return true;
         return curator::IsBoss(target) && curator::BurnPhase(bot, target);
     }
 
@@ -994,6 +1010,12 @@ namespace ai::targetadmission
         if (direct && caster == bot && target->GetTypeId() == TYPEID_UNIT
             && SpellHasPeriodicDamage(spell) && encountercombat::QuickKillAdd(target)
             && !PlayerbotAI::IsTank(bot)) return false;
+        // A DoT applied before the stand-down can still own the first hit
+        // after a shape change. Channels stop with the caster and have no tail.
+        if (direct && caster == bot && target->GetEntry() == zuljin::Boss
+            && !PlayerbotAI::IsTank(bot) && !IsChanneledSpell(spell) && SpellHasPeriodicDamage(spell)
+            && zuljin::ReserveDirectDamage(target, uint32(std::max<int32>(0, GetSpellDuration(spell)))
+                + GetSpellCastTime(spell, bot))) return false;
         if (caster==bot && target->IsPlayer() && (spell->Id==1022 || spell->Id==5599 || spell->Id==10278)
             && !paladinaura::AllowsProtection(static_cast<Player*>(target))) return false;
         bool const preload=caster==bot && bot->getClass()==CLASS_WARLOCK && leotheras::IsBoss(target)

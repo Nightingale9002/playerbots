@@ -2944,6 +2944,10 @@ namespace
         SpellEntry const* blizzardSlow = nullptr;
         if (needsBlizzardSlow)
         {
+            // The same admission runs at launch and while channeling. Once
+            // the tank owns the wave, release only the utility channel.
+            if (spell->Id == 10 && encountercombat::ManagesPackSlow(bot)
+                && !encountercombat::PackSlowMage(bot)) return false;
             // Use the same Improved Blizzard effects as the core hit script.
             uint32 const slowId = bot->HasOverrideScript(989) ? 12486
                 : bot->HasOverrideScript(988) ? 12485
@@ -3057,7 +3061,8 @@ namespace
                 if (partypos::EngagedByParty(bot, enemy) || scenario)
                 {
                     ++actualHits;
-                    if (!targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(enemy))) ++hits;
+                    if (targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(enemy))) continue;
+                    ++hits;
                     if (blizzardSlow && !blizzardCanSlow && spelladmission::CanAffect(bot, blizzardSlow, enemy))
                         for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
                             if (blizzardSlow->EffectApplyAuraName[effect] == SPELL_AURA_MOD_DECREASE_SPEED
@@ -3079,9 +3084,9 @@ namespace
         // start a fight. The complete CC/target scan and primary threat gate still apply.
         bool const chainOpening = openingTargetFound
             && ai::targetadmission::IsReservedOpening(bot, bot, spell, jumpTarget);
-        // A hostile chain (Swipe, Multi-Shot, Chain Lightning) only needs
-        // one target. Keep the collateral scan and explicit pack requirements.
-        if (minTargets == 2 && (jumpTarget || (bot->getClass() == CLASS_HUNTER
+        // A hostile chain or Improved Blizzard can serve a single target.
+        // Keep the collateral scan and explicit pack requirements.
+        if (minTargets == 2 && (needsBlizzardSlow || jumpTarget || (bot->getClass() == CLASS_HUNTER
             && sSpellMgr.GetFirstSpellInChain(spell->Id) == 2643)
             || (bot->getClass() == CLASS_WARRIOR && spell->Id == 1680)))
             minTargets = 1;
@@ -3189,10 +3194,11 @@ namespace
 
     bool MageAreaSafe(PlayerbotAI* /*ai*/, Player* bot, uint32 id, float x, float y, float z, bool reserveDamage = true)
     {
-        // Dedicated rank-one coverage goes through CanStartDamageArea.
-        // Keep generic rotation starts out, without vetoing channel rechecks.
+        // The encounter owns rank one. Damage ranks return to the normal
+        // rotation when the pack no longer needs its dedicated mage.
         if (reserveDamage && id && bot && bot->getClass() == CLASS_MAGE
-            && sSpellMgr.GetFirstSpellInChain(id) == 10 && encountercombat::ManagesPackSlow(bot)) return false;
+            && sSpellMgr.GetFirstSpellInChain(id) == 10 && encountercombat::ManagesPackSlow(bot)
+            && (id == 10 || encountercombat::PackSlowMage(bot))) return false;
         // One admission path owns target/CC checks and primary-target threat.
         // Collateral threat must not reserve an entire maximum-damage channel.
         return FsmAreaCanAffect(bot, sServerFacade.LookupSpellInfo(id), x, y, z, reserveDamage);
@@ -7088,7 +7094,7 @@ namespace ai
             return false;
         // [2026-12-11 站长口径] 夜之魇空中阶段刷骷髅那一段不再铺暴风雪（改魔爆术），
         //   所以这里也不再把"空中骷髅波"当成减速职责。
-        if (encountercombat::airphase::Airborne(s.bot)) return false;
+        if (encountercombat::airphase::Airborne(s.bot) || encountercombat::ManagesPackSlow(s.bot)) return false;
         // Explicit slowing duty may cover the tank's pack; other automatic
         // downranking remains limited to a mage that is actually being chased.
         return TP(m, "slow_role", -1.0) >= 1.0 || s.target->GetVictim() == s.bot;
@@ -23275,7 +23281,7 @@ namespace ai
         return bot ? float(TP(Mem(bot->GetGUIDLow()), "heal_range", 35.0)) : 0.0f;
     }
 
-    bool HasPendingEmergencyHeal(PlayerbotAI* ai)
+    static bool PendingHeal(PlayerbotAI* ai, bool includePriorityGoals)
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
         if (!bot || !bot->IsAlive() || !bot->IsInWorld() || !PlayerbotAI::IsHeal(bot)
@@ -23290,9 +23296,15 @@ namespace ai
         encountertactics::Rule rule;
         float const floor = encountertactics::Enemy(bot,&rule) ? rule.healFloor : 0.0f;
         for (HealTgt const& patient : list)
-            if (patient.hpPct < std::max(patient.priorityHealGoal,patient.emergencyHp)) return true;
+            if (patient.hpPct < patient.emergencyHp
+                || (includePriorityGoals && patient.hpPct < patient.priorityHealGoal)) return true;
         return HealLowestCurrent(list, currentPct)
             && currentPct < std::max(TP(m, "emergency_hp", 35.0),double(floor));
+    }
+
+    bool HasPendingEmergencyHeal(PlayerbotAI* ai)
+    {
+        return PendingHeal(ai, true);
     }
 
     bool OwnsMaintenance(PlayerbotAI* ai)
@@ -23318,10 +23330,10 @@ namespace ai
         if (name == "bear form" || name == "dire bear form" || name == "cat form"
             || name == "moonkin form" || name == "tree of life")
             return true;
-        // Native caster-form prerequisites must not strip a fighting tank.
-        // Out-of-combat resurrection remains available; FSM recovery and
-        // encounter support run insideFsm and can intentionally leave form.
-        return bot->IsInCombat() && TankKindOf(ai, m) == TankKind::Bear
+        // A native prerequisite can undo the ready-check shift during its GCD.
+        // FSM recovery, buffs and resurrection may still leave form deliberately.
+        bool const readyBear = ai->IsRaidReadyPreparing() && TankIsBearForm(bot) && PlayerbotAI::IsTank(bot);
+        return (readyBear || (bot->IsInCombat() && TankKindOf(ai, m) == TankKind::Bear))
             && (name == "caster form" || name == "balance caster form"
                 || name == "restoration caster form" || name == "balance or restoration caster form");
     }
@@ -24412,8 +24424,10 @@ namespace ai
         if (plan.active)
         {
             if (TryMalacrassDefense(ai, m)) return true;
-            if (HasPendingEmergencyHeal(ai)) return false;
-            if (TryAssignedControls(ai, m, controls, true)) return true;
+            // A tank top-up must not starve a missed Shackle. Keep the patient
+            // emergency thresholds and the encounter's minimum health floor.
+            if (PendingHeal(ai, false)) return false;
+            return TryAssignedControls(ai, m, controls, true);
         }
         return !HasPendingEmergencyHeal(ai) && TryDelrissaControls(ai, m);
     }

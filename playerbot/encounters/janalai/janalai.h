@@ -62,6 +62,7 @@ enum class WarlockPhase { None, Boss, Hatcher, Hatchlings };
 
     bool IsHatcher(Unit const* unit);
     instance_zulaman* ActiveInstance(Player* bot);
+    bool NeedsPackSlow(Player* bot);
     bool Center(Player* bot, float& x, float& y, float& z);
     bool OnPlatform(Player* bot);
     bool PositionActive(Player* bot, Creature* boss);
