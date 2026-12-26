@@ -14,6 +14,16 @@ namespace ai { namespace dpsfsm { namespace detail {
         bool resurrection = false;
     };
 
+    // The trigger keys stay the same. The learned mage spell (475) was
+    // called Remove Lesser Curse until Wrath, unlike the druid spell (2782).
+#ifdef MANGOSBOT_TWO
+    inline constexpr char MageDecurse[] = "remove curse";
+    inline constexpr char MageDecurseParty[] = "remove curse on party";
+#else
+    inline constexpr char MageDecurse[] = "remove lesser curse";
+    inline constexpr char MageDecurseParty[] = "remove lesser curse on party";
+#endif
+
     // FSM capability parameters, independent of mounted Strategy registrations.
     // Triggers/Actions retain public target selection, readiness and native emission.
     // Healing roles keep defensive dispels after their emergency-healing decision.
@@ -23,8 +33,8 @@ namespace ai { namespace dpsfsm { namespace detail {
         {CLASS_DRUID, "remove curse", "remove curse", ACTION_DISPEL},
         {CLASS_DRUID, "party member remove curse", "remove curse on party", ACTION_DISPEL},
         {CLASS_DRUID, "rebirth", "rebirth", ACTION_DISPEL - 1, true},
-        {CLASS_MAGE, "remove curse", "remove curse", ACTION_DISPEL},
-        {CLASS_MAGE, "remove curse on party", "remove curse on party", ACTION_DISPEL},
+        {CLASS_MAGE, "remove curse", MageDecurse, ACTION_DISPEL},
+        {CLASS_MAGE, "remove curse on party", MageDecurseParty, ACTION_DISPEL},
         {CLASS_PALADIN, "cleanse cure disease", "cleanse disease", ACTION_DISPEL},
         {CLASS_PALADIN, "cleanse party member cure disease", "cleanse disease on party", ACTION_DISPEL},
         {CLASS_PALADIN, "cleanse cure poison", "cleanse poison", ACTION_DISPEL},

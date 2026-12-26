@@ -5,6 +5,7 @@
 #include "playerbot/BossOpening.h"
 #include <cctype>
 #include "playerbot/strategy/FsmPullActions.h"
+#include "playerbot/strategy/FsmSupportRules.h"
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/strategy/actions/ReachTargetActions.h"
@@ -15108,6 +15109,7 @@ namespace ai
         bool maintainBossTank = false;
         float emergencyHp = 35.0f;
         bool rescuePriority = false;
+        bool healthFirst = false;
     };
 
     static double HealTankTargetPct(BotMem* m, int role, healing::Strategy const& strategy,
@@ -15119,6 +15121,10 @@ namespace ai
 
     static unsigned HealTriagePriority(HealTgt const& patient)
     {
+        // Energy Storm has no boss swings. Keep tank identity for cooldowns,
+        // but compare injured players by health within the same urgency band.
+        if (patient.healthFirst)
+            return patient.rescuePriority ? 3 : patient.u->IsPlayer() ? 1 : 0;
         // Only this healer's assigned boss tank wins a simultaneous tank
         // emergency. Other healers remain free to rescue the second tank.
         // A wounded player with Whirlwind bleed outranks routine
@@ -15696,6 +15702,7 @@ namespace ai
         float const range = ai::dpsfsm::HealingTargetRange(bot);
         HealPullContext const pull = HealPullAssignment(bot);
         if (!s.healing.active) s.healing = healing::For(bot);
+        bool const storm = encountercombat::CastPenalty(bot);
         float const raidPriorityBelow = healing::RaidHealth(bot).priorityBelow;
         Player* const strategyTank=s.healing.tank;
         Player* const fullHealthPatient=s.healing.focus;
@@ -15809,8 +15816,9 @@ namespace ai
             h.maxHp = u->GetMaxHealth() ? u->GetMaxHealth() : 1;
             h.hpPct = 100.0f * float(h.hp) / float(h.maxHp);
             h.emergencyHp = float(TP(m, "emergency_hp", 35.0));
+            h.healthFirst = storm && !s.healing.fixedDuty;
             // Don't spend a storm emergency heal (and its Zap) on a pet.
-            if (!u->IsPlayer() && h.hpPct < h.emergencyHp && encountercombat::CastPenalty(bot)) continue;
+            if (!u->IsPlayer() && h.hpPct < h.emergencyHp && storm) continue;
             if (u->GetTypeId()==TYPEID_PLAYER)
             {
                 h.emergencyHp=50.0f;
@@ -16914,12 +16922,15 @@ namespace ai
         if (!PlayerbotAI::IsHeal(s.bot)) return;
         HealDuty const duty = HealDutyFor(s.bot, m, s.healing);
         if (duty.role == 3) return;
+        // HealCollectTargets sets this once for the whole list. Retain the
+        // other patients for HoTs if a storm cast window closes.
+        bool const healthFirst = !patients.empty() && patients.front().healthFirst;
         // [2026-12-09 站长口径] 看t 只盯自己坦克会漏掉"正在被怪打的另一个坦克"：
         //   判据用**怪物目标**（`getAttackers()`）而不是 owner 名单：正在被怪盯的坦克、
         //   或血量进救援线的坦克，对所有治疗者可见。
         // [2026-12-10 站长口径] 但坦克够血时必须回退到全团，不能原地挂机
         //   （`tankDutyIdle` 由调用方在坦克不需要治疗时置真）。
-        if (duty.role == 1 && !tankDutyIdle && !s.healing.raidHealing)
+        if (!healthFirst && duty.role == 1 && !tankDutyIdle && !s.healing.raidHealing)
             patients.erase(std::remove_if(patients.begin(), patients.end(), [&](HealTgt const& h)
                 {
                     if (encountercombat::NeedsPeriodicHealing(h.u)) return false;
@@ -16932,6 +16943,7 @@ namespace ai
         if (ai && ai->HasAura("nature's swiftness", s.bot))
             patients.erase(std::remove_if(patients.begin(), patients.end(),
                 [](HealTgt const& h) { return !h.tank; }), patients.end());
+        if (healthFirst) return;
         bool const raidWithTankDuty = s.healing.fixedDuty && s.healing.raidHealing && duty.role == 1;
         double const targetPct = HealTankPriorityPct(ai, m, s, duty.role);
         for (HealTgt& h : patients)
@@ -17586,6 +17598,8 @@ namespace ai
             return TickResult::Acted;
         std::stable_sort(patients.begin(), patients.end(), [](HealTgt const& a, HealTgt const& b)
         {
+            if (a.healthFirst && b.healthFirst)
+                return a.u->IsPlayer() != b.u->IsPlayer() ? a.u->IsPlayer() : a.hpPct < b.hpPct;
             bool const ap = a.hpPct < a.priorityHealGoal, bp = b.hpPct < b.priorityHealGoal;
             return ap != bp ? ap : a.hpPct < b.hpPct;
         });
@@ -17817,6 +17831,11 @@ namespace ai
         HealLogHps(m, s, now);
         if (cfg->hotModel)
             HealLogHot(ai, m, s, cfg, list, now);
+        // Don't let the assigned tank's routine HoT use the GCD ahead of a
+        // critically injured teammate. In-progress casts retain normal checks.
+        if (role != 3 && !s.casting && !list.empty() && list.front().healthFirst
+            && std::any_of(list.begin(), list.end(), [](HealTgt const& h) { return h.rescuePriority; }))
+            return HealZuljinEagle(ai, m, s, cfg, std::move(list));
         // A tank rescue precedes maintenance HoTs, Swiftmend and ordinary fast heals.
         if (!s.casting && role != 3)
         {
@@ -24407,7 +24426,7 @@ namespace ai
                 rules = {{DISPEL_CURSE, "remove curse"}, {DISPEL_POISON, "abolish poison"}, {DISPEL_POISON, "cure poison"}};
                 break;
             case CLASS_MAGE:
-                rules = {{DISPEL_CURSE, "remove curse"}};
+                rules = {{DISPEL_CURSE, ai::dpsfsm::detail::MageDecurse}};
                 break;
             case CLASS_SHAMAN:
                 rules = {{DISPEL_POISON, "cure poison"}, {DISPEL_DISEASE, "cure disease"}};
