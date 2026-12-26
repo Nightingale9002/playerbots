@@ -28,6 +28,8 @@ namespace playerbot
     bool HasExplicitBotSpecialization(Player* bot);
     std::string BotSpecializationHelp();
     bool ApplyBotSpecialization(Player* bot, BotSpecialization const& spec, std::string& error);
+    // Only for a leader's explicit recruitment or respecialization request.
+    bool ApplyRequestedBotSpecialization(Player* bot, BotSpecialization const& spec, std::string& error);
     bool ApplyBotSpecializationTalents(Player* bot, BotSpecialization const& spec, std::string const& link, std::string& error);
     // Called after default/DB strategy restoration. Does nothing for unprofiled bots.
     void EnforceBotSpecializationStrategies(Player* bot);

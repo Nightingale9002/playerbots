@@ -54,6 +54,14 @@ struct Pending
 RecruitmentState state;
 std::map<uint32, Pending> pending;
 std::map<uint32, uint32> recruitedGroups;
+struct DeferredProfile
+{
+    uint32 groupId, leader;
+    WorldSession* session;
+    BotSpecialization const* spec; // static profile table
+    uint32 originalWeight;
+};
+std::map<uint32, DeferredProfile> deferredProfiles;
 bool TemporaryRecruit(Player* bot)
 {
     return bot && bot->GetSession() && bot->GetPlayerbotAI() && !bot->isRealPlayer()
@@ -795,7 +803,7 @@ int FinishBotRecruitment(Player* bot)
     //   · 不要求机器人就绪（战斗/飞行/传送/待邀请都不再拦截）；
     //   · 不要求账号在随机机器人账号表；
     //   · 缺 AI 就现场初始化；
-    //   · 专精每次邀请都重新初始化，职业不符就按机器人本职业入队（只提示，不失败）。
+    //   · 同职业候选无法完成专精事务时沿用本次请求自动换人。
     if (!bot->GetSession()) return fail("登录会话已断开", true);
     if (!master) return fail("团长状态已变化", true);
     if (!spec) return fail("请求的专精已失效，请重新发令。");
@@ -807,15 +815,14 @@ int FinishBotRecruitment(Player* bot)
     // thread, so the in-memory cache is authoritative even before the async DB write lands.
     if (sRandomPlayerbotMgr.GetValue(bot, "specQuarantine")) return fail("候选已在隔离池，需管理员恢复后才能招募。", true);
     if (simscenario::IsBotReserved(bot->GetGUIDLow())) return fail("候选已被仿真场景占用。", true);
-    // [2026-12-10 站长口径] 招募允许指定专精：先清掉该 bot 的 specWeight 锁再应用专精，
-    //   否则会因为"专精已锁定"逐个候选失败并重试 4 次。
-    // [2026-12-11 站长口径] 专精每次邀请都重新初始化；职业不符不再让招募失败，
-    //   按机器人本职业入队并提示一次（保证"每次都能招募"）。
-    sRandomPlayerbotMgr.SetValue(bot, "specWeight", 0);
-    // [2026-12-11 站长口径] 专精每次邀请都初始化一次；职业不符或初始化不通过都**不提示、不失败**，
-    //   直接按机器人现有状态入队（招募必须一次成功，且不要再刷屏）。
-    if (bot->getClass() == spec->classId && !ApplyBotSpecialization(bot, *spec, error))
-        sRandomPlayerbotMgr.SetValue(bot, "specQuarantine", 0);
+    // 入队和专精事务分开。死亡等临时状态不能清掉原专精锁。
+    deferredProfiles.erase(bot->GetGUIDLow());
+    bool const compatible = bot->getClass() == spec->classId;
+    bool const defer = compatible && (IsFixedGearUpdateTemporarilyBlocked(bot) || bot->InBattleGround() || bot->InArena());
+    bool const applied = compatible && !defer && ApplyRequestedBotSpecialization(bot, *spec, error);
+    // A failed transaction (e.g. conflicting saved demon) must not fill the requested role.
+    if (compatible && !defer && !applied)
+        return fail(error, true);
     master = CurrentMaster(task);
     if (!master) return fail("准备期间队伍或玩家状态发生变化。");
     if (!bot->GetPlayerbotAI()->GetSecurity()->CheckLevelFor(PlayerbotSecurityLevel::PLAYERBOT_SECURITY_INVITE, false, master)) return fail("该机器人未通过正常队伍邀请条件。");
@@ -838,8 +845,16 @@ int FinishBotRecruitment(Player* bot)
     bot->GetPlayerbotAI()->DoSpecificAction("reset raids", Event("recruitment", "", master), true);
     // The atomic profile already verified equipment; do not rerandomize it here.
     TrackRecruitedBot(bot, offeredId);
+    if (defer)
+    {
+        deferredProfiles.emplace(bot->GetGUIDLow(), DeferredProfile{offeredId, master->GetGUIDLow(),
+            bot->GetSession(), spec, sRandomItemMgr.GetExplicitSpecId(bot)});
+        sLog.outString("[BOTSPEC] deferred guid=%u group=%u spec=%s", bot->GetGUIDLow(), offeredId, spec->key);
+    }
     state.Release(request); pending.erase(request->master);
-    Tell(master, std::string("招募成功：") + bot->GetName() + "（" + spec->name + "）已入队。机器人位于原上线位置，可按正常召唤规则召唤。");
+    char const* status = applied ? "已入队。" : defer ? "已入队，待就绪后应用专精。" : "已按原专精入队。";
+    Tell(master, std::string("招募成功：") + bot->GetName() + "（" + (applied || defer ? spec->name : "原专精")
+        + "）" + status + "机器人位于原上线位置，可按正常召唤规则召唤。");
     if (task.fillSize) Tell(master, ContinueFill(master));
     else if (task.presetSize) Tell(master, ContinuePreset(master, task.presetSize));
     return 1;
@@ -860,8 +875,8 @@ std::string RespecializeGroupBot(Player* master, std::string const& argument)
     for (auto const& slot : group->GetMemberSlots())
     { Player* member = sObjectMgr.GetPlayer(slot.guid); if (!ReadyForRespecialization(member)) return "请等待全队存活、脱战，且不在飞行或传送中后切天赋。"; }
     std::string error;
-    sRandomPlayerbotMgr.SetValue(bot, "specWeight", 0);
-    if (!ApplyBotSpecialization(bot, *spec, error)) return "切换失败：" + error;
+    if (!ApplyRequestedBotSpecialization(bot, *spec, error)) return "切换失败：" + error;
+    deferredProfiles.erase(bot->GetGUIDLow());
     return std::string(bot->GetName()) + "已完整切换为" + spec->name + "（天赋、装备和策略已校验）。";
 }
 
@@ -902,6 +917,33 @@ void UpdateBotRecruitment()
             RetryRecruitment(guid, "机器人登录未完成");
     }
 
+    // Only pending recruits on the world thread. Never apply a previous group's request.
+    for (auto it = deferredProfiles.begin(); it != deferredProfiles.end();)
+    {
+        DeferredProfile const job = it->second;
+        Player* bot = sObjectMgr.GetPlayer(Guid(it->first), false);
+        Player* master = sObjectMgr.GetPlayer(Guid(job.leader), false);
+        Group* group = bot ? bot->GetGroup() : nullptr;
+        if (!sPlayerbotAIConfig.enabled || !HasActiveSession(bot) || bot->GetSession() != job.session ||
+            !HasActiveSession(master) || !group || group != master->GetGroup() || group->GetId() != job.groupId ||
+            !group->IsLeader(master->GetObjectGuid()) || sRandomItemMgr.GetExplicitSpecId(bot) != job.originalWeight)
+        {
+            it = deferredProfiles.erase(it);
+            continue;
+        }
+        if (!ReadyForRespecialization(bot) || bot->IsNonMeleeSpellCasted(false) || !ReadyForRespecialization(master))
+        {
+            ++it;
+            continue;
+        }
+        it = deferredProfiles.erase(it);
+        std::string error;
+        if (ApplyRequestedBotSpecialization(bot, *job.spec, error))
+            sLog.outString("[BOTSPEC] applied guid=%u group=%u spec=%s", bot->GetGUIDLow(), job.groupId, job.spec->key);
+        else
+            Tell(master, std::string(bot->GetName()) + "招募专精应用失败：" + error);
+    }
+
     // This runs on the world thread, before the random bot holder traverses its sessions.
     for (auto it = recruitedGroups.begin(); it != recruitedGroups.end();)
     {
@@ -935,6 +977,9 @@ void UpdateBotRecruitment()
 }
 void CancelBotRecruitmentForMaster(unsigned int masterGuid, Player* /*master*/)
 {
+    for (auto it = deferredProfiles.begin(); it != deferredProfiles.end();)
+        if (it->second.leader == masterGuid) it = deferredProfiles.erase(it);
+        else ++it;
     Drop(masterGuid, "");
 
 }
