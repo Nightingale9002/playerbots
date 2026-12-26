@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <map>
 
 namespace ai::vashj
@@ -29,6 +30,7 @@ namespace ai::vashj
     {
         constexpr unsigned Enchanted=21958, Tainted=22009, Elite=22055, Strider=22056;
         constexpr unsigned StaticCharge=38280, Barrier=38112, Core=31088, Spores=22207;
+        constexpr unsigned ForkedLightning=38145;
         constexpr float X=29.83f, Y=-923.27f, Z=42.9f;
         constexpr float PlatformRadius=27.f;
         constexpr float Tau=6.2831853f;
@@ -69,7 +71,10 @@ namespace ai::vashj
         std::map<unsigned,float> angle;
         std::vector<ObjectGuid> nearby;
         ObjectGuid corpse, tainted;
-        unsigned collector=0, standby=0, slowMage=0;
+        unsigned collector=0, standby=0, slowMage=0, waterGuard=0;
+        unsigned lightningTarget=0;
+        bool raidDodges=false;
+        std::map<unsigned,Point> lightningPosts;
         struct Kite
         {
             ObjectGuid strider;
@@ -277,6 +282,7 @@ namespace ai::vashj
                     continue;
                 }
                 s->ranged.push_back(id);
+                if (!s->waterGuard && r.member.classId==CLASS_SHAMAN) s->waterGuard=id;
                 if (r.member.classId==CLASS_HUNTER && s->guards.size()<4) s->guards.push_back(id);
                 else if (r.member.classId==CLASS_MAGE || r.member.classId==CLASS_PRIEST) substitutes.push_back(id);
             }
@@ -305,6 +311,110 @@ namespace ai::vashj
         {
             if (!s.kites.empty() && s.Kiting(id)) return false;
             return std::find(s.taintedTeam.begin(),s.taintedTeam.end(),id)!=s.taintedTeam.end();
+        }
+
+        // Keep the raid just south of the boss and the elite stack north.
+        // Do not aim from the exact centre: even a small step flips the cone.
+        Point RaidPost(State const& s,unsigned id)
+        {
+            return Ring(Tau*.5f,id==s.waterGuard ? 3.f : 6.f);
+        }
+
+        bool HasFieldDuty(Player* p,State const& s)
+        {
+            unsigned const id=p->GetGUIDLow();
+            if (PlayerbotAI::IsTank(p) || p->isRealPlayer() || id==s.looter || id==s.relay
+                || p->GetItemByEntry(Core) || p->HasAura(StaticCharge)
+                || std::find(s.guards.begin(),s.guards.end(),id)!=s.guards.end()
+                || (!s.kites.empty() && (s.Kiting(id) || id==s.slowMage))) return true;
+            if (Chosen(s,id))
+                if (Creature* mob=s.Get(p,s.tainted);mob && mob->IsAlive()) return true;
+            return false;
+        }
+
+        bool LightningPost(Player* bot,Creature* boss,State& s,Point& post)
+        {
+            // This is a normal visible cast, not the tracked channel used by
+            // TrackedConeChannel. Reuse its cone geometry and exit candidates.
+            Spell* cast=boss->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            if (!cast || cast->m_spellInfo->Id!=ForkedLightning)
+            {
+                if (s.lightningTarget)
+                {
+                    s.lightningTarget=0;
+                    s.lightningPosts.clear();
+                }
+                return false;
+            }
+            Player* marked=Member(bot,cast->m_targets.getUnitTargetGuid().GetCounter());
+            if (!marked || !boss->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)) return false;
+            encounterstrategy::Rule rule;
+            rule.damageSpell=ForkedLightning;
+            rule.radiusEffect=1;
+            float const cone=partypos::TrackedConeAngle(rule);
+            float const radius=partypos::TrackedConeRadius(boss,rule);
+            if (s.lightningTarget!=marked->GetGUIDLow())
+            {
+                s.lightningTarget=marked->GetGUIDLow();
+                s.lightningPosts.clear();
+                s.raidDodges=HasFieldDuty(marked,s) || !marked->GetPlayerbotAI() || !marked->GetPlayerbotAI()->CanMove();
+                if (!s.raidDodges)
+                {
+                    // The bolt follows its target through the cast. Turn it
+                    // away from the raid once, without sweeping back mid-cast.
+                    std::pair<unsigned,float> best{~0u,0.f};
+                    for (float a:{Tau*.25f,-Tau*.25f})
+                    {
+                        Point const side=Ring(a,6.f);
+                        unsigned hits=0;
+                        for (GroupReference* ref=bot->GetGroup()->GetFirstMember();ref;ref=ref->next())
+                        {
+                            Player* other=ref->getSource();
+                            if (!other || other==marked || !other->IsAlive() || !other->IsInWorld()
+                                || other->IsGameMaster() || !bot->IsInMap(other)) continue;
+                            if (quagmirran::AngleDifference(boss->GetAngle(other),a)<=cone*.5f+.08f) ++hits;
+                        }
+                        auto score=std::make_pair(hits,marked->GetDistance2d(side.x,side.y));
+                        if (score<best) {best=score;s.lightningPosts[s.lightningTarget]=side;}
+                    }
+                }
+                sLog.outString("[VASHJ] lightning=%s move=%s",marked->GetName(),s.raidDodges?"raid":"target");
+            }
+            // A core handoff or a new pickup can start during the two-second cast.
+            if (!s.raidDodges && HasFieldDuty(marked,s))
+            {
+                s.raidDodges=true;
+                s.lightningPosts.clear();
+            }
+            unsigned const id=bot->GetGUIDLow();
+            auto it=s.lightningPosts.find(id);
+            if (!s.raidDodges)
+            {
+                if (it==s.lightningPosts.end()) return false;
+                post=it->second;
+                return true;
+            }
+            if (bot==marked || HasFieldDuty(bot,s)) return false;
+            float const x=boss->GetPositionX(),y=boss->GetPositionY();
+            float const facing=boss->GetOrientation(),bearing=boss->GetAngle(marked);
+            auto unsafe=[&](float px,float py) {
+                return quagmirran::Unsafe(px-x,py-y,0.f,radius,bot->GetCombatReach(),facing,bearing,cone,false);
+            };
+            if (it!=s.lightningPosts.end() && !unsafe(it->second.x,it->second.y))
+            {
+                post=it->second;
+                return true;
+            }
+            if (!unsafe(bot->GetPositionX(),bot->GetPositionY())) return false;
+            for (auto const& exit:quagmirran::SprayExits(bot->GetPositionX()-x,bot->GetPositionY()-y,
+                facing,bearing,cone,radius,false,false,0.f,14.f))
+            {
+                post={x+exit.x,y+exit.y,Z};
+                if (!partypos::TerrainOK(bot->GetMap(),bot->GetPositionZ()+2.f,post.x,post.y,post.z)) continue;
+                s.lightningPosts[id]=post;
+                return true;
+            }
+            return false;
         }
 
         bool CanRedirectHere(Player* bot,Creature* walker)
@@ -452,7 +562,11 @@ namespace ai::vashj
                 if (CanRedirectHere(bot,walker)) return walker;
         auto const post=std::find(s->guards.begin(),s->guards.end(),bot->GetGUIDLow());
         bool const guard=post!=s->guards.end();
-        if (!melee && !guard && walker) return walker;
+        // One elemental shaman covers the far side of the steps when the
+        // other ranged follow a strider. Never give it an out-of-range chase.
+        bool const central=bot->GetGUIDLow()==s->waterGuard;
+        if (!melee && !guard && walker && (!central
+            || (bot->IsWithinDistInMap(walker,29.f) && bot->IsWithinLOSInMap(walker)))) return walker;
         float best=10000.f;
         Creature* pick=nullptr;
         for (auto guid:s->nearby)
@@ -461,6 +575,7 @@ namespace ai::vashj
             if (!c || !c->IsAlive()) continue;
             float d=bot->GetDistance(c);
             float score=d;
+            if (central && (d>29.f || !bot->IsWithinLOSInMap(c))) continue;
             if (c->GetEntry()==Elite && melee) score-=450.f;
             else if (c->GetEntry()==Enchanted && !melee && d<(bot->getClass()==CLASS_HUNTER ? 35.f : 30.f))
             {
@@ -715,7 +830,9 @@ namespace ai::vashj
         {
             Player* bot=ai->GetBot();
             bool const assigned=AssignedBlizzardSlow(bot,walker);
-            bool const safe=assigned && walker->GetVictim()!=bot && bot->GetDistance(walker)>=13.f;
+            // Use the same 11 yd panic boundary as ranged movement below.
+            // Dropping the channel at 13 left the mage casting damage in place.
+            bool const safe=assigned && walker->GetVictim()!=bot && bot->GetDistance(walker)>=11.f;
             // A different slow must not prevent the first tick or a refresh.
             // Keep a live channel while the strider is within its 8 yd radius.
             if (Spell* channel=bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
@@ -806,20 +923,32 @@ namespace ai::vashj
                     if (auto* c=s->Get(bot,guid);c && c->GetEntry()==Spores && c->GetDistance2d(p.x,p.y)<8.f) return false;
             return Move(bot,p);
         }
+        Point dodge{};
+        if (LightningPost(bot,boss,*s,dodge))
+        {
+            if (partypos::ReachedPoint2d(bot,dodge.x,dodge.y,.6f)) return false;
+            if (bot->IsNonMeleeSpellCasted(false)) bot->InterruptNonMeleeSpells(false);
+            Move(bot,dodge,.6f);
+            return true;
+        }
         if (tank)
         {
             Player* pal=Member(bot,s->collector);
-            bool returnToCenter=false;
+            Point const stack=Ring(0.f,5.f);
+            bool waiting=false, holding=false;
             for (auto guid:s->nearby)
             {
                 auto* c=s->Get(bot,guid);
                 if (!c || c->GetEntry()!=Elite || !c->IsAlive()) continue;
                 Player* assigned=Member(bot,s->pickups[guid]);
+                // Panic can carry the collector and every held elite into
+                // the kite lane. Regroup even after the pickup has changed.
+                if (bot==pal && c->GetVictim()==pal) holding=true;
                 if (!assigned || assigned==pal) continue;
                 // A distant pickup must not preempt another bear's handoff.
                 if (bot==pal && c->GetVictim()!=bot && c->GetDistance2d(X,Y)>24.f && !bot->CanReachWithMeleeAttack(c)
                     && (!bot->GetVictim() || !bot->CanReachWithMeleeAttack(bot->GetVictim())))
-                    returnToCenter=true;
+                    waiting=true;
                 if (assigned==bot)
                 {
                     if (c->GetVictim()!=bot && c->GetVictim()!=pal)
@@ -830,7 +959,7 @@ namespace ai::vashj
                                     && ai->CastSpell(spell,c)) return true;
                         if (!bot->CanReachWithMeleeAttack(c)) return Approach(bot,c,2.f);
                     }
-                    else if (pal && bot->GetDistance(pal)>4.f) return Approach(bot,pal,2.f);
+                    else if (pal && c->GetVictim()==bot) holding=true;
                 }
                 if (bot==pal && c->GetVictim()==assigned && bot->IsWithinDistInMap(c,18.f))
                 {
@@ -862,9 +991,9 @@ namespace ai::vashj
                     }
                 }
             }
-            if (returnToCenter)
+            if ((waiting && !holding) || (holding && !partypos::ReachedPoint2d(bot,stack.x,stack.y,4.f)))
             {
-                Move(bot,Ring(0.f,5.f),3.f);
+                if (Move(bot,stack,4.f)) dpsfsm::TickTankMovingInstants(ai,true);
                 return true;
             }
         }
@@ -970,12 +1099,31 @@ namespace ai::vashj
                     botmove::Reserve(bot,MovementOwner::BossMechanic);
                     char const* reason=nullptr;
                     uint32 const now=WorldTimer::getMSTime();
-                    if (!encounterposition::MoveToPoint(bot,duty->post,{},nullptr,1.6f,false,&reason)
-                        && WorldTimer::getMSTimeDiff(duty->logAt,now)>1500)
+                    // This is a running leg, not a precision stop. Keep native
+                    // path and hazard admission on both the full and short leg.
+                    Point goal=duty->post;
+                    auto advance=[&]() {
+                        return encounterposition::MoveToPoint(bot,goal,{},nullptr,1.6f,false,&reason,spread::RouteEnd::Advance);
+                    };
+                    if (advance()) return true;
+                    if (reason && !std::strcmp(reason,"planning-deferred")) return true;
+                    if (reason && !std::strcmp(reason,"hazard-route"))
+                    {
+                        float const a=std::atan2(bot->GetPositionY()-Y,bot->GetPositionX()-X);
+                        float const b=std::atan2(duty->post.y-Y,duty->post.x-X);
+                        Point const shorter=Ring(a+.5f*std::atan2(std::sin(b-a),std::cos(b-a)),37.f);
+                        if (!partypos::ReachedPoint2d(bot,shorter.x,shorter.y,3.f))
+                        {
+                            goal=shorter;
+                            if (advance()) { duty->post=goal; return true; }
+                        }
+                    }
+                    if (WorldTimer::getMSTimeDiff(duty->logAt,now)>1500)
                     {
                         duty->logAt=now;
-                        sLog.outString("[VASHJ] kite-move=%s strider=%u dist=%.1f reason=%s",
-                            bot->GetName(),walker->GetGUIDLow(),d,reason ? reason : "move");
+                        sLog.outString("[VASHJ] kite-move=%s strider=%u dist=%.1f reason=%s from=%.1f,%.1f goal=%.1f,%.1f",
+                            bot->GetName(),walker->GetGUIDLow(),d,reason ? reason : "move",
+                            bot->GetPositionX(),bot->GetPositionY(),goal.x,goal.y);
                     }
                     return true;
                 }
@@ -1043,7 +1191,8 @@ namespace ai::vashj
                 }
             }
         if (it==s->angle.end()) return false;
-        if (healer) return Move(bot,Ring(it->second,15.f),3.f);
+        Point const raid=RaidPost(*s,id);
+        if (healer) return Move(bot,raid,1.f);
         if (guard!=s->guards.end())
         {
             Point p=Ring(GuardAngle(*s,guard-s->guards.begin()),32.f);
@@ -1059,6 +1208,9 @@ namespace ai::vashj
                 Point p{bot->GetPositionX()+14.f*std::cos(a),bot->GetPositionY()+14.f*std::sin(a),Z};
                 if (partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z) && Move(bot,p)) return true;
             }
+            float const fromRaid=target->GetDistance2d(raid.x,raid.y);
+            if (id!=s->slowMage && !s->Kiting(id) && target->GetVictim()!=bot
+                && fromRaid>14.f && (id==s->waterGuard || fromRaid<=29.f)) return Move(bot,raid,1.f);
             if (d>30.f)
             {
                 float a=std::atan2(target->GetPositionY()-Y,target->GetPositionX()-X);
@@ -1076,9 +1228,11 @@ namespace ai::vashj
         }
         if (target)
         {
+            if (target->GetEntry()==Elite && target->GetDistance2d(raid.x,raid.y)<=28.f)
+                return Move(bot,raid,1.f);
             if (bot->IsWithinDistInMap(target,29.f) && bot->IsWithinLOSInMap(target)) return false;
             return Approach(bot,target,24.f);
         }
-        return Move(bot,Ring(it->second,18.f),3.f);
+        return Move(bot,raid,1.f);
     }
 }
