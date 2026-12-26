@@ -31,6 +31,15 @@ using namespace ai;
 
 namespace
 {
+    bool EscapePointBlocked(Player* bot, hazard::Hazard const& zone, float x, float y, float z)
+    {
+        // Idle circles only shortlist observers. Match route admission at the
+        // candidate's actual height, including reaction, hostility and LOS.
+        if (zone.kind == hazard::HazardKind::IdleMobCircle)
+            return botmove::RouteHazardBlocks(bot, zone, x, y, z);
+        return hazard::HazardBlocks(bot, zone, x, y, z);
+    }
+
     uint32 PendingExplosionRemaining(Player* bot, HazardPosition const& hazard)
     {
         return bot && hazard.first.getMapId() == bot->GetMapId()
@@ -83,7 +92,7 @@ namespace
         {
             if (hazard.first.getMapId() != bot->GetMapId() || !hazard::Dodges(bot, hazard.info)) continue;
             uint32 const remaining = PendingExplosionRemaining(bot, hazard);
-            if (hazard::HazardBlocks(bot, hazard.info, end.x, end.y, end.z))
+            if (EscapePointBlocked(bot, hazard.info, end.x, end.y, end.z))
                 return reject("endpoint-hazard", &hazard, remaining);
             // The route must leave current hazards without crossing another;
             // the live warning clock additionally limits its travel time.
@@ -134,7 +143,7 @@ namespace
     bool HazardCoversPoint(Player* bot, HazardPosition const& zone, WorldPosition const& point)
     {
         return zone.first.getMapId() == point.getMapId()
-            && hazard::HazardBlocks(bot, zone.info, point.getX(), point.getY(), point.getZ());
+            && EscapePointBlocked(bot, zone.info, point.getX(), point.getY(), point.getZ());
     }
 
 }
@@ -197,7 +206,8 @@ bool MoveAwayFromHazard::AvoidPatrol(uint32& lastScan)
         G3D::Vector3 const offset = feet - G3D::Vector3(zone.x, zone.y, zone.z);
         if (offset.squaredLength() > zone.radius * zone.radius) continue;
         Creature* mob = bot->GetMap()->GetCreature(zone.source);
-        if (!mob || mob->movespline->Finalized()) continue;
+        if (!mob || mob->movespline->Finalized()
+            || !botmove::RouteHazardBlocks(bot, zone, feet.x, feet.y, feet.z)) continue;
         incoming = true;
         // Local candidates reach at most one second of running distance.
         if (std::hypot(offset.x, offset.y) + bot->GetSpeed(MOVE_RUN) <= zone.radius) local = false;
@@ -240,6 +250,7 @@ bool MoveAwayFromHazard::Execute(Event& event)
 
     if (closestHazard)
     {
+        botmove::IdleSight sight(bot);
         // Keep the actual damaging effect as the escape origin. Idle packs
         // constrain candidate endpoints and the full route, including retries.
         std::vector<hazard::Hazard> idle;
@@ -349,7 +360,7 @@ bool MoveAwayFromHazard::Execute(Event& event)
                         now, bot->GetGUIDLow(), index++, value.info.source.GetRawValue(), value.info.source.GetCounter(),
                         value.info.spell, uint32(value.info.kind), value.first.getMapId(),
                         value.first.getX(), value.first.getY(), value.first.getZ(), value.second, hazard::Reach(value.info),
-                        uint32(hazard::HazardBlocks(bot, value.info, origin.getX(), origin.getY(), origin.getZ())),
+                        uint32(EscapePointBlocked(bot, value.info, origin.getX(), origin.getY(), origin.getZ())),
                         PendingExplosionRemaining(bot, value));
             };
             LastMovement& lastMove = AI_VALUE(LastMovement&, "last movement");
