@@ -1,5 +1,6 @@
 #include "playerbot/encounters/alar/alar.h"
 #include "playerbot/BotMovement.h"
+#include "playerbot/MovementPlanningTick.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "AI/ScriptDevAI/include/sc_grid_searchers.h"
@@ -18,6 +19,22 @@ namespace ai::alar
         // Upper lip and lower fire team. The inner posts are inside the ring
         // of 24 quill impacts (radius 92 around 333.218,-0.5324, splash 35).
         constexpr Point Lip[] = {{335,63,18}, {390,34,20}, {390,-34,20}, {333,-64,18}};
+        // Upper gallery bends outwards between the perches. Give the shared
+        // planner a nearby post on the same walkable ledge, not a chord
+        // through the lower room. Each adjacent navmesh leg is under 37 yd.
+        constexpr Point Gallery[] = {Lip[0], {364,78,19}, {389,66,20},
+            Lip[1], {420,15,20}, {420,-16,20}, Lip[2], {389,-67,20}, {364,-79,19}, Lip[3]};
+
+        Point PlatformPost(Player* bot, unsigned platform)
+        {
+            if (bot->GetPositionZ() < 14.f) return Lip[platform]; // climbing after quills
+            auto dist = [bot](Point p) { return bot->GetDistance2d(p.x, p.y); };
+            auto const* nearest = std::min_element(Gallery, Gallery + 10,
+                [&](Point a, Point b) { return dist(a) < dist(b); });
+            auto const* goal = Gallery + 3 * platform;
+            if (nearest == goal) return *goal;
+            return nearest < goal ? nearest[1] : nearest[-1];
+        }
         constexpr Point Floor[] = {{334,48,-2.63f}, {376,24,-2.63f}, {376,-24,-2.63f}, {334,-48,-2.63f}};
         constexpr Point Ramp[] = {{299,38,-2.63f}, {299,-38,-2.63f}};
         constexpr Point Pickup{329,3,-2.63f}, Outside{313,-1,-2.63f};
@@ -132,7 +149,22 @@ namespace ai::alar
                         return p.getZ() < bot->GetPositionZ() - 2.f && partypos::SafeFromHazards(bot, p.getX(), p.getY());
                     })) return true;
             }
-            return botmove::MoveTo(bot, goal.x, goal.y, goal.z, {false, 1.5f});
+            char const* failure = nullptr;
+            bool const moving = encounterposition::MoveToPoint(bot, goal, {}, nullptr, 1.5f, false,
+                &failure, spread::RouteEnd::Advance);
+            if (!moving && failure && PlayerbotAI::IsTank(bot) && movementplanning::Frame::Allowed())
+            {
+                static thread_local uint32 lastReport = 0;
+                uint32 const now = WorldTimer::getMSTime();
+                if (!lastReport || WorldTimer::getMSTimeDiff(lastReport, now) >= 5000)
+                {
+                    lastReport = now;
+                    sLog.outError("[ALAR-ROUTE] inst=%u guid=%u from=%.1f,%.1f,%.1f to=%.1f,%.1f,%.1f failure=%s",
+                        bot->GetInstanceId(), bot->GetGUIDLow(), bot->GetPositionX(), bot->GetPositionY(),
+                        bot->GetPositionZ(), goal.x, goal.y, goal.z, failure);
+                }
+            }
+            return moving;
         }
     }
 
@@ -184,11 +216,16 @@ namespace ai::alar
             return Move(bot, goal, true);
         }
         if (d.lead == bot || d.next == bot)
-            return Move(bot, Lip[(scene.platform + (d.next == bot ? 1 : 0)) % 4], false);
+        {
+            if (d.lead == bot && scene.landed && bot->CanReachWithMeleeAttack(boss))
+                return false; // hand off immediately; do not fight the melee adjuster
+            return Move(bot, PlatformPost(bot, (scene.platform + (d.next == bot ? 1 : 0)) % 4), false);
+        }
 
-        // Stay below the upper ring. Free the collector and melee to pursue
-        // live Embers on the floor, and allow normal casts during repositioning.
+        // Stay below the upper ring. Give the collector the normal pickup
+        // movement even before it has a victim; never reserve its floor post.
         if (bot->GetPositionZ() > 3.f) return Move(bot, Floor[scene.platform], true);
+        if (bot == d.collector) return false;
         if (bot->GetVictim() && bot->GetVictim()->GetEntry() == Ember) return false;
         Move(bot, Floor[scene.platform], false);
         return false;
@@ -202,8 +239,21 @@ namespace ai::alar
         Scene const scene = Observe(boss);
         if (target == boss && !Ready(scene)) return false;
         if (!PlayerbotAI::IsTank(bot))
+        {
+            // 34133 detonates on death. Only ranged attacks after pickup,
+            // from outside the blast; never chase an unclaimed Ember.
+            if (target->GetEntry() == Ember)
+            {
+                Unit* holder = target->GetVictim();
+                if (!holder || !holder->IsPlayer() || !PlayerbotAI::IsTank(static_cast<Player*>(holder)))
+                    return false;
+                float const distance = bot->GetDistance(target);
+                return distance > 15.f && distance <= 40.f && bot->GetPlayerbotAI()
+                    && !bot->GetPlayerbotAI()->IsMelee(bot);
+            }
             return target != boss || scene.stage != Stage::Platform || !bot->GetPlayerbotAI()
                 || !bot->GetPlayerbotAI()->IsMelee(bot) || PlayerbotAI::IsHeal(bot);
+        }
         Duty const d = Assign(bot, boss, scene);
         return bot == (target == boss ? d.lead : d.collector);
     }
