@@ -99,6 +99,11 @@ namespace ai::vashj
             return std::any_of(kites.begin(),kites.end(),[id](Kite const& k) { return k.kiter==id; });
         }
 
+        bool KiteHealer(unsigned id) const
+        {
+            return phase==2 && !kites.empty() && kites.front().kiter && healers.size()>2 && healers[2]==id;
+        }
+
         // Keep assisting the oldest live strider. Only the assigned kiter
         // and its redirecting hunter split off to pick up a later one.
         Kite* Assignment(unsigned id)
@@ -354,6 +359,8 @@ namespace ai::vashj
         // Do not aim from the exact centre: even a small step flips the cone.
         Point RaidPost(State const& s,unsigned id)
         {
+            // Keep the whole 37 yd ring in healing range, even opposite the raid.
+            if (s.KiteHealer(id)) return Ring(Tau*.5f,2.f);
             return Ring(Tau*.5f,id==s.waterGuard ? 3.f : 6.f);
         }
 
@@ -361,7 +368,7 @@ namespace ai::vashj
         {
             unsigned const id=p->GetGUIDLow();
             if (PlayerbotAI::IsTank(p) || p->isRealPlayer() || id==s.looter || id==s.relay
-                || p->GetItemByEntry(Core) || p->HasAura(StaticCharge)
+                || p->GetItemByEntry(Core) || p->HasAura(StaticCharge) || s.KiteHealer(id)
                 || std::find(s.guards.begin(),s.guards.end(),id)!=s.guards.end()
                 || (!s.kites.empty() && (s.Kiting(id) || id==s.slowMage))) return true;
             if (Chosen(s,id))
@@ -564,6 +571,14 @@ namespace ai::vashj
         if (!s) return false;
         auto it=std::find(s->healers.begin(),s->healers.end(),bot->GetGUIDLow());
         if (it==s->healers.end()) return false;
+        // Preserve both tank assignments. The first raid healer follows
+        // the live handoff and can help the raid while the kiter is full.
+        if (s->KiteHealer(*it))
+        {
+            tank=Member(bot,s->kites.front().kiter);
+            dedicated=tank && tank->GetHealth()<tank->GetMaxHealth();
+            return true;
+        }
         bool const main=it-s->healers.begin()<2;
         tank=main ? Member(bot,s->phase==2 ? s->collector : s->main) : nullptr;
         dedicated=main && it==s->healers.begin();
@@ -1282,6 +1297,14 @@ namespace ai::vashj
                 if (ai->CanCastSpell(25464,walker,EFFECT_MASK_ALL) && ai->CastSpell(25464,walker)) return true;
             }
         }
+        // Hold the current firing position through the cast. Repeated short
+        // corrections otherwise interrupt the same spell on every attempt.
+        // Higher-priority escapes and the actual kiter keep their movement.
+        bool const holdShot=walker && target==walker && bot->getClass()==CLASS_WARLOCK
+            && !s->Kiting(id) && walker->GetVictim()!=bot && walker->IsAlive()
+            && bot->GetDistance(walker)>=14.f && bot->IsWithinDistInMap(walker,30.f)
+            && bot->IsWithinLOSInMap(walker,true);
+        if (holdShot) botmove::Hold(bot,MovementOwner::Mechanic);
         if (bot->IsNonMeleeSpellCasted(false)) return false;
         uint32 const now=WorldTimer::getMSTime();
         if ((!s->stunAt || WorldTimer::getMSTimeDiff(s->stunAt,now)>800) && !bot->HasGCD(nullptr))
@@ -1315,7 +1338,7 @@ namespace ai::vashj
                     return true;
                 }
             }
-        if (it==s->angle.end()) return false;
+        if (holdShot || it==s->angle.end()) return false;
         Point const raid=RaidPost(*s,id);
         if (healer) return Move(bot,raid,1.f);
         if (guard!=s->guards.end())
