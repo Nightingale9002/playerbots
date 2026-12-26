@@ -3173,7 +3173,8 @@ namespace
         // [2026-12-11 站长口径] 准入拒绝**不许再伪装成"免疫"**：真免疫才算 IMMUNE，
         //   面积/足迹准入没过一律 NOT_READY（与上面 target-admission 同口径）。否则日志里
         //   "放不出 result=36" 会把"我们自己挡的"与"目标真免疫"混成一团（奉献 34 次就是这样被掩盖的）。
-        if (!selfHarmfulArea && !ai::spelladmission::CanAffect(bot, spell, target))
+        if (!selfHarmfulArea && !ai::spelladmission::CanAffect(bot, spell, target)
+            && !ai::targetadmission::CanPrecastBanish(bot, bot, spell, target))
             return traceResult(SPELL_FAILED_IMMUNE, "effect-or-area-admission");
         if (!dpsfsm::CanStartDamageArea(bot, spell, target))
             return traceResult(SPELL_FAILED_NOT_READY, "effect-or-area-admission");
@@ -5420,7 +5421,8 @@ namespace
                 if (UseTrinket(ai, m, s)) break;
                 if (CastFirst(ai, m, s, { "bestial wrath" })) break;
                 if (CastFirst(ai, m, s, { "kill command" })) break;
-                if (canInstant && AuraStacks(ai, s.bot, m, "hunter's mark", s.target) == 0
+                if (canInstant && !ai::encountercombat::QuickKillAdd(s.target)
+                    && AuraStacks(ai, s.bot, m, "hunter's mark", s.target) == 0
                     && CastFirst(ai, m, s, { "hunter's mark" })) break;
                 if (!bossTarget && canInstant && AuraStacks(ai, s.bot, m, "serpent sting", s.target) == 0
                     && CastFirst(ai, m, s, { "serpent sting" })) break;
@@ -22130,7 +22132,7 @@ namespace ai
                     prepLog(aspect, "notlearned");
                 }
                 // 猎人印记：要有目标才补（准备窗口里通常没有目标；有就打一发）
-                if (s.target && s.target->IsAlive())
+                if (s.target && s.target->IsAlive() && !ai::encountercombat::QuickKillAdd(s.target))
                 {
                     if (TargetAuraRemain(ai, bot, m, "hunter's mark", s.target) > 0)
                         prepLog("hunter's mark", "aura");
@@ -23119,9 +23121,13 @@ namespace ai
         PullStrategy* pull = PullStrategy::Get(ai);
         if (!pull || !pull->IsPullPendingToStart() || pull->GetTarget() != target
             || pull->IsPlayerPullback() || !pull->IsBossOpening(target)) return;
+        // The bot starting the pull can be a different tank from the one
+        // receiving the boss. Rotating duties are resolved after engagement.
+        Player* const assigned = encountercombat::UsesTankRotation(target) ? nullptr
+            : encountercombat::AssignedBossTank(bot, target);
         std::lock_guard<std::mutex> lock(pickupMutex);
         pickups[bot->GetGroup()->GetId()] = {bot->GetMapId(), bot->GetInstanceId(),
-            bot->GetObjectGuid(), target->GetObjectGuid(), ObjectGuid()};
+            assigned ? assigned->GetObjectGuid() : bot->GetObjectGuid(), target->GetObjectGuid(), ObjectGuid()};
         anyPickup = true;
     }
 
@@ -27809,6 +27815,8 @@ namespace ai
         switch (s.bot->getClass())
         {
             case CLASS_HUNTER:
+                // A successful instant skips TickHunterFsm on this target.
+                HunterEnsureAutoShot(ai, m, s);
                 return TryCast(ai,m,s,"arcane shot",nullptr)
                     || (!s.moving && TryCast(ai,m,s,"steady shot",nullptr));
             case CLASS_MAGE:
