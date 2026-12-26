@@ -158,19 +158,22 @@ namespace ai::meleeescape
             if (bounds.tank && bounds.Distance(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()) <= bounds.radius)
             { Release(bot, state); return false; }
         }
+        bool const preventive = healer && !pursuer;
         auto holdEscape = [&]()
         {
-            // An unsafe position owns the cast gate while we retry a route or
-            // a rejected launch. Never start another heal just to cancel it on
-            // the next update. Higher-priority mechanics still own movement.
+            // An attacker chasing us owns the cast gate even while retrying.
+            // Clearing a tanked enemy is preventive. Keep healing until an
+            // actual escape starts, including frames with no route or budget.
+            if (preventive && (!motion.OwnsBotMovement(MovementOwner::MeleeEscape)
+                || bot->movespline->Finalized())) return false;
             if (bot->IsNonMeleeSpellCasted(false, false, true))
                 bot->InterruptNonMeleeSpells(false);
             state.map = bot->GetMapId(); state.instance = bot->GetInstanceId();
             motion.ReserveBotMovement(MovementOwner::MeleeEscape);
             return true;
         };
-        holdEscape();
-        if (!ai::movementplanning::Frame::Allowed()) return true;
+        bool const holding = holdEscape();
+        if (!ai::movementplanning::Frame::Allowed()) return holding;
         // Actual pursuit must bring the mob back to a receiving tank rather
         // than repeatedly moving the melee-clearance circle farther outward.
         if (pursuer)
@@ -227,10 +230,9 @@ namespace ai::meleeescape
                 std::vector<G3D::Vector3> path;
                 for (auto const& point : checked) path.emplace_back(point.x,point.y,point.z);
                 if (!RouteClear(bot, threats, path)) continue;
-                holdEscape();
                 motion.MovePath(path, FORCED_MOVEMENT_RUN, false, false);
                 if (!motion.OwnsBotMovement(MovementOwner::MeleeEscape) || bot->movespline->Finalized()) return holdEscape();
-                state.map=bot->GetMapId(); state.instance=bot->GetInstanceId();
+                holdEscape();
                 state.spline=bot->movespline->GetId(); state.path=std::move(path);
                 uint32 const now=WorldTimer::getMSTime();
                 if (!state.lastIssuedLog || WorldTimer::getMSTimeDiff(state.lastIssuedLog,now)>=1000)
