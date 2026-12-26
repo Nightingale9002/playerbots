@@ -353,8 +353,19 @@ static bool PickupSlot(Player* bot, Creature* boss, partypos::Slot& out)
     return false;
 }
 
+static bool HoldingBombPoint(Player* bot);
+
 bool PositionSlot(Player* bot, Creature* boss, partypos::Slot& out)
 {
+    // Grid and formation both use BossMechanic. Keep a reached slot rather
+    // than declining it: SlotFor would otherwise fall through to formation.
+    if (HoldingBombPoint(bot))
+    {
+        out.guid = bot->GetGUIDLow();
+        out.role = partypos::RoleOf(bot, boss);
+        out.x = bot->GetPositionX(); out.y = bot->GetPositionY(); out.z = bot->GetPositionZ();
+        return true;
+    }
     if (!janalai::OnPlatform(bot))
     {
         float sx, sy, sz;
@@ -448,6 +459,24 @@ static std::shared_ptr<Holder> InstanceState(Player* bot)
     if (!found) found = std::make_shared<Holder>();
     found->touched = now;
     return found;
+}
+
+static bool HoldingBombPoint(Player* bot)
+{
+    auto holder = InstanceState(bot);
+    std::lock_guard<std::mutex> lock(holder->mutex);
+    auto const& state = holder->state;
+    if (!state.active) return false;
+    auto const it = state.members.find(bot->GetObjectGuid());
+    if (it == state.members.end() || !it->second.controlled) return false;
+    // A newer escape route is not a stationary grid assignment.
+    if (it->second.spline != bot->movespline->GetId() && !bot->movespline->Finalized()) return false;
+    // Before the first marker Tick holds the teleport landing position.
+    if (!state.warning) return true;
+    size_t const goal = it->second.goal;
+    if (goal >= state.points.size()) return false;
+    auto const& point = state.points[goal];
+    return point.safe && partypos::ReachedPoint2d(bot, point.x, point.y, 0.5f);
 }
 
 encountercombat::ThreatDecision PackThreat(Player* bot, Unit* target)
