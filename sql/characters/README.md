@@ -2,7 +2,7 @@
 
 马拉卡斯爆炸陷阱见 [20261226_malacrass_explosive_trap.sql](20261226_malacrass_explosive_trap.sql)。角色库须先有支持 `source_type` 的地面危险表。仅补祖阿曼现存陷阱物件的全员避让规则，保留既有配置。触发后的持续伤害附着于角色，不留地面危险圈。
 
-风暴要塞：[20261226_the_eye_hazards_targets.sql](20261226_the_eye_hazards_targets.sql)。角色库须有支持 source_type 的地面危险表、光环危险表，以及含 ignore_mode 的目标规则表。按本服非 PRENERF_2_0_3 脚本补奥的火区、星术师炸弹与祭司、凯尔萨斯烈焰风暴与凤凰蛋，仅新增缺失行，不设跨阶段武器优先级。
+风暴要塞：[20261226_the_eye_hazards_targets.sql](20261226_the_eye_hazards_targets.sql)。角色库须有支持 source_type 的地面危险表、光环危险表，以及含 ignore_mode 的目标规则表。按本服非 PRENERF_2_0_3 脚本补奥的火区与余烬死亡爆炸（非坦克避让 15 码）、星术师炸弹与祭司、凯尔萨斯烈焰风暴与凤凰蛋，仅新增缺失行，不设跨阶段武器优先级。
 
 瓦斯琪：[20261223_vashj_targets.sql](20261223_vashj_targets.sql)。角色库需要 ignore_mode 的 Add 位。分区清理两种元素，长脚由远程风筝，孢子蝠和毒区不作为集火目标。只新增缺失标记，首领和精英沿用默认规则。
 

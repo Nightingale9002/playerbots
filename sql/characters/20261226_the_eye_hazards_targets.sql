@@ -1,10 +1,12 @@
 -- Characters. Requires ground_hazard with source_type, aura_hazard and
 -- priority_target with ignore_mode. Preserve existing keys.
+-- Ember death (ACID 1955101): 34133 hits 15 yd. Let the assigned tank hold it.
 -- Al'ar: 35380 pulses 35383. Kael: 36730 expires into 36731 (6 yd hit,
 -- 10 yd persistent area). Clear the full footprint before the marker expires.
 INSERT IGNORE INTO ai_playerbot_ground_hazard
     (map, entry, source_type, spell, radius, required_aura, scan_range, warning, avoid, dodge_roles, enabled, note)
 VALUES
+    (550, 19551, 0, 34133, 15, 0, 40, 0, 1, 14, 1, 'Alar Ember Blast on death - non-tanks'),
     (550, 20602, 0, 35383, 0, 35380, 40, 0, 1, 0, 1, 'Alar Flame Patch'),
     (550, 21369, 0, 36731, 10, 36730, 40, 1, 1, 0, 1, 'Kael Flame Strike before detonation');
 
