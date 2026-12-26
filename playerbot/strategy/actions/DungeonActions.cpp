@@ -17,6 +17,7 @@
 #include "playerbot/CombatMovementState.h"
 #include "playerbot/EncounterStateStore.h"
 #include "playerbot/BotMovementPrimitives.h"
+#include "playerbot/encounters/malacrass/malacrass.h"
 #include "playerbot/encounters/nightbane/nightbane.h"
 #include "AI/BaseAI/CreatureAI.h"
 #include "AI/ScriptDevAI/include/sc_instance.h"
@@ -405,17 +406,22 @@ bool MoveAwayFromHazard::Execute(Event& event)
                 float const initialAngle = closestHazard->first.getAngleTo(origin);
                 float const distance = hazard::Reach(closestHazard->info) + escapeThreshold;
                 bool const nativeGround = UsesNativeGroundEscape(bot, closestHazard->info, wallBoss);
+                bool const hall = nativeGround && malacrass::HallActive(bot);
                 // Group escapes use the short shared budget window so they can
                 // make progress between ordinary movement planning frames.
-                if (nativeGround ? !TakeGroundEscapeProbe(bot) : !movementplanning::Frame::Allowed()) return true;
+                if (!hall && (nativeGround ? !TakeGroundEscapeProbe(bot) : !movementplanning::Frame::Allowed())) return true;
                 uint32 const first = nativeGround ? nextDirection % escapeDirections : 0;
                 bool probed = false;
                 for (uint32 offset = 0; offset < escapeDirections && !probed; ++offset)
                 {
                     if (traceEscape) ++candidates;
                     uint32 const i = (first + offset) % escapeDirections;
-                    float const angle = initialAngle + float(i) * float(2 * M_PI / escapeDirections);
+                    // In the hall, try the shortest turns first. The cursor still
+                    // indexes all 24 directions in order: 0, +1, -1, ..., +12.
+                    float const direction = hall ? float((i + 1) / 2) * (i % 2 ? 1.0f : -1.0f) : float(i);
+                    float const angle = initialAngle + direction * float(2 * M_PI / escapeDirections);
                     WorldPosition point = closestHazard->first + WorldPosition(0, distance * cos(angle), distance * sin(angle), 0.0f);
+                    if (hall && !malacrass::InHall(point.getX(), point.getY())) continue;
                     float ground;
                     bool const onFloor = partypos::TerrainOK(bot->GetMap(), origin.getZ(), point.getX(), point.getY(), ground);
                     if (onFloor) point.setZ(ground);
@@ -429,6 +435,7 @@ bool MoveAwayFromHazard::Execute(Event& event)
                         bool calculated, complete;
                         if (nativeGround)
                         {
+                            if (hall && !TakeGroundEscapeProbe(bot)) return true;
                             probed = true;
                             nextDirection = (i + 1) % escapeDirections;
                             calculated = botmove::FindGroundRoute(bot, obstacles, origin.getVector3(), point.getVector3(), path);
