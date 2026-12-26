@@ -70,6 +70,7 @@ namespace ai::vashj
         unsigned collector=0, kiter=0, redirect=0;
         Point kitePost{};
         bool circling=false;
+        uint32 kiteLogAt=0;
         std::map<ObjectGuid,unsigned> pickups;
         std::map<ObjectGuid,uint32> handoffLogAt;
         uint32 scan=0, itemAt=0;
@@ -822,10 +823,14 @@ namespace ai::vashj
                 // A running strider can hit at 14.5 yd centre to centre.
                 // Keep each leg stable so MoveToPoint can continue the same
                 // route, including its hazard checks, without restarting it.
-                bool const pursued=walker->GetVictim()==bot;
-                // A cast started at the outside of the kite is still safe
-                // inside the departure threshold. Break it at close range.
-                if (pursued && d>=19.f && bot->IsNonMeleeSpellCasted(false))
+                // The threat switch can precede the change of chase target.
+                // Leave on a real lead, never on an incoming misdirection alone.
+                Unit* victim=walker->GetVictim();
+                bool const pursued=victim==bot || (victim && walker->getThreatManager().getThreat(bot)
+                    > walker->getThreatManager().getThreat(victim));
+                // At full speed the strider closes 10.5 yd in one Searing Pain.
+                float const castFloor=walker->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED) ? 21.f : 25.f;
+                if (pursued && d>=castFloor && bot->IsNonMeleeSpellCasted(false))
                     if (auto* spell=bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
                         spell && spell->m_spellInfo->Id==ai->GetAiObjectContext()->GetValue<uint32>("spell id","searing pain")->Get())
                         return true;
@@ -839,7 +844,20 @@ namespace ai::vashj
                         s->circling=true;
                     }
                     if (bot->IsNonMeleeSpellCasted(false)) bot->InterruptNonMeleeSpells(false);
-                    return Move(bot,s->kitePost);
+                    // A deferred route is still a movement tick. Falling through
+                    // here restarts a stationary rotation while being chased.
+                    MotionMaster::MovementScope scope(*bot->GetMotionMaster(),MovementOwner::BossMechanic);
+                    botmove::Reserve(bot,MovementOwner::BossMechanic);
+                    char const* reason=nullptr;
+                    uint32 const now=WorldTimer::getMSTime();
+                    if (!encounterposition::MoveToPoint(bot,s->kitePost,{},nullptr,1.6f,false,&reason)
+                        && WorldTimer::getMSTimeDiff(s->kiteLogAt,now)>1500)
+                    {
+                        s->kiteLogAt=now;
+                        sLog.outString("[VASHJ] kite-move=%s strider=%u dist=%.1f reason=%s",
+                            bot->GetName(),walker->GetGUIDLow(),d,reason ? reason : "move");
+                    }
+                    return true;
                 }
                 s->circling=false;
                 if (bot->IsNonMeleeSpellCasted(false)) return false;
