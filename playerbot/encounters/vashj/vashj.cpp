@@ -4,6 +4,7 @@
 #include "playerbot/EncounterSpread.h"
 #include "playerbot/BotMovement.h"
 #include "playerbot/EncounterReadyPlan.h"
+#include "playerbot/strategy/AiObjectContext.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "AI/ScriptDevAI/include/sc_grid_searchers.h"
 #include "AI/ScriptDevAI/include/sc_instance.h"
@@ -27,6 +28,7 @@ namespace ai::vashj
         constexpr unsigned Enchanted=21958, Tainted=22009, Elite=22055, Strider=22056;
         constexpr unsigned StaticCharge=38280, Barrier=38112, Core=31088, Spores=22207;
         constexpr float X=29.83f, Y=-923.27f, Z=42.9f;
+        constexpr float PlatformRadius=27.f;
         constexpr float Tau=6.2831853f;
         using Point = spread::Point;
 
@@ -269,7 +271,7 @@ namespace ai::vashj
         Creature* PlatformWater(Player* bot,State const& s,bool melee)
         {
             Creature* pick=nullptr;
-            float best=27.f;
+            float best=PlatformRadius;
             float const range=melee ? 8.f : (bot->getClass()==CLASS_HUNTER ? 35.f : 30.f);
             for (auto guid:s.nearby)
             {
@@ -354,9 +356,11 @@ namespace ai::vashj
         if (s->phase!=2) return s->Get(bot,s->boss);
         if (bot->GetGUIDLow()==s->kiter)
             if (auto* c=s->Get(bot,s->strider);c && c->IsAlive()) return c;
-        if (auto* water=PlatformWater(bot,*s,melee)) return water;
+        // A live tainted assignment lasts through the trip down the stairs.
+        // Everyone else in range clears platform water before ordinary adds.
         if (Chosen(*s,bot->GetGUIDLow()))
             if (auto* mob=s->Get(bot,s->tainted);mob && mob->IsAlive()) return mob;
+        if (auto* water=PlatformWater(bot,*s,melee)) return water;
         // Keep live charges on the strider ahead of the next outer wave.
         // A platform leak or the assigned tainted elemental still comes first.
         if (s->redirect==bot->GetGUIDLow() && bot->HasAura(34477))
@@ -736,12 +740,23 @@ namespace ai::vashj
         }
         auto guard=std::find(s->guards.begin(),s->guards.end(),id);
         Unit* target=(!tank && !healer) ? Focus(bot,ai->IsMelee(bot)) : nullptr;
-        // Leave the actual elemental attack, including instant damage and
-        // facing, to the common single-target rotation.
-        if (target && target->GetEntry()==Enchanted) return false;
         Creature* walker=s->Get(bot,s->strider);
         Player* kite=walker && walker->IsAlive() ? Member(bot,s->kiter) : nullptr;
         Creature* tainted=Chosen(*s,id) ? s->Get(bot,s->tainted) : nullptr;
+        bool const water=target && target->GetEntry()==Enchanted;
+        if (water && target->GetDistance2d(X,Y)<=PlatformRadius) return false;
+        // All four hunters normally have a corner. Slow from the post before
+        // returning to the outer wave; never leave the post to seek a shot.
+        if (bot->getClass()==CLASS_HUNTER && (!tainted || !tainted->IsAlive()) && walker && walker->IsAlive()
+            && walker->IsInCombat() && !walker->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED)
+            && !walker->HasAuraType(SPELL_AURA_MOD_STUN) && !bot->HasAura(34477)
+            && bot->IsSpellReady(5116) && !bot->HasGCD(nullptr) && !bot->IsNonMeleeSpellCasted(false,false,true)
+            && bot->IsWithinDistInMap(walker,35.f) && bot->IsWithinLOSInMap(walker,true))
+        {
+            botmove::Face(bot,walker);
+            if (ai->CanCastSpell(5116,walker,EFFECT_MASK_ALL) && ai->CastSpell(5116,walker)) return true;
+        }
+        if (water) return false;
         // Never arm at approach range or pull a runner off a live core target.
         if (kite && kite!=bot && kite->getClass()==CLASS_WARLOCK && bot->getClass()==CLASS_HUNTER
             && (!tainted || !tainted->IsAlive()) && CanRedirectHere(bot,walker)
@@ -802,11 +817,17 @@ namespace ai::vashj
                     float a=std::atan2(walker->GetPositionY()-Y,walker->GetPositionX()-X);
                     return Move(bot,Ring(a+.43f,30.f),2.f);
                 }
-                if (d<=30.f && bot->getClass()==CLASS_WARLOCK && bot->IsWithinLOSInMap(walker))
+                if (d<=30.f && bot->getClass()==CLASS_WARLOCK && walker->IsInCombat()
+                    && bot->CanAttack(walker) && bot->IsWithinLOSInMap(walker))
                 {
                     if (!pursued && bot->IsMoving())
                         botmove::StopOwned(bot,MovementOwner::BossMechanic);
                     if (bot->HasGCD(nullptr)) return false;
+                    // UpdateFaceTarget runs during the cast. Keep its anchors
+                    // on the strider instead of turning back to the old elite.
+                    if (bot->GetVictim()!=walker && !bot->Attack(walker,false)) return false;
+                    ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Set(walker->GetObjectGuid());
+                    bot->SetSelectionGuid(walker->GetObjectGuid());
                     botmove::Face(bot,walker);
                     if (ai->CastSpell("searing pain",walker)) return true;
                 }
@@ -880,12 +901,6 @@ namespace ai::vashj
                 Point p=Ring(a,std::min(24.f,std::max(12.f,r-23.f)));
                 if (partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)) return Move(bot,p,3.f);
                 return false;
-            }
-            if (bot->getClass()==CLASS_HUNTER && !target->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED)
-                && bot->IsSpellReady(5116) && !bot->HasGCD(nullptr))
-            {
-                botmove::Face(bot,target);
-                if (ai->CanCastSpell(5116,target,EFFECT_MASK_ALL) && ai->CastSpell(5116,target)) return true;
             }
             return false;
         }
