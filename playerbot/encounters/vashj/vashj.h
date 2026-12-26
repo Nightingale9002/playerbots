@@ -16,6 +16,7 @@ namespace ai::vashj
     bool HealDuty(Player* bot, Player*& tank, bool& dedicated);
     bool TankTargets(Player* bot, std::vector<Unit*>& out);
     bool HoldBoss(Player* bot, Unit* enemy);
+    bool IsElemental(Unit const* target);
     Unit* Focus(Player* bot, bool melee);
     Player* Kiter(Player* bot);
     bool Shielded(Player* bot);
