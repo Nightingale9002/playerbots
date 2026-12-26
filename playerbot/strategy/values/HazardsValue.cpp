@@ -13,6 +13,7 @@
 #include "playerbot/encounters/vexallus/vexallus.h"
 #include "playerbot/encounters/magtheridon/magtheridon.h"
 #include "playerbot/encounters/void_reaver/void_reaver.h"
+#include "playerbot/encounters/malacrass/malacrass.h"
 #include "playerbot/SharedDamagePolicy.h"
 #include "playerbot/encounters/zuljin/zuljin.h"
 #include "MotionGenerators/TargetedMovementGenerator.h"
@@ -208,6 +209,7 @@ std::list<HazardPosition> HazardsValue::Get()
     // A short flight can start and finish inside the base cache interval.
     auto result = CalculatedValue<std::list<HazardPosition>>::Get();
     ai::void_reaver::AppendHazards(bot, result);
+    ai::malacrass::AppendHazards(bot, result);
     return result;
 }
 

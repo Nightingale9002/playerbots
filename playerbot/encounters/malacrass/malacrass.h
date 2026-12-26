@@ -5,6 +5,9 @@
 #include "AI/ScriptDevAI/include/sc_instance.h"
 #include "AI/ScriptDevAI/scripts/eastern_kingdoms/zulaman/zulaman.h"
 #include <cmath>
+#include <list>
+
+namespace ai { struct HazardPosition; }
 
 namespace ai::malacrass {
 
@@ -19,6 +22,7 @@ struct Plan
         ObjectGuid boss, focus;
         std::vector<ObjectGuid> actors, uncontrolled;
         std::vector<delrissa::Task> controls;
+        delrissa::Task pendingSheep{};
         uint32 nextBolts = 0, boltsEnd = 0, lastBoltsEnd = 0;
     };
 
@@ -48,6 +52,8 @@ struct Plan
     uint32 RenewBefore(Player* bot, delrissa::Task const& task, uint32 castMs);
     bool PreparationReady(Player* bot);
     bool OpeningControlOwner(Player* bot, Unit* target);
+    void NativeSpellLaunched(Unit* caster, SpellEntry const* spell, Unit* target);
+    void AppendHazards(Player* bot, std::list<HazardPosition>& hazards);
 
 } // ai::malacrass
 

@@ -1,7 +1,9 @@
 #include "playerbot/strategy/DpsFsm.h"
 // Migrated from playerbot/MalacrassTactics.h (file-architecture move only).
 #include "playerbot/encounters/malacrass/malacrass.h"
-#include <set>
+#include "playerbot/EncounterStateStore.h"
+#include "playerbot/strategy/values/HazardsValue.h"
+#include <map>
 #include "Grids/CellImpl.h"
 #include "Grids/GridNotifiers.h"
 #include "Grids/GridNotifiersImpl.h"
@@ -10,6 +12,59 @@ namespace ai::malacrass {
 
 static bool EncounterMember(Player* member, Player* bot) {
         return delrissa::Member(member, bot) && !member->IsGameMaster();
+    }
+
+    namespace
+    {
+        constexpr uint32 ExplosiveTrap = 43444, TrapDamage = 43446;
+        struct HunterSiphon { ObjectGuid boss, hunter; };
+
+        encounterstate::Key TrapKey(Unit* unit)
+        {
+            return {reinterpret_cast<std::uintptr_t>(unit->GetMap()), unit->GetInstanceId(), Boss};
+        }
+
+        float TrapRadius(uint32 id)
+        {
+            SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(id);
+            return spell ? GetSpellRadius(sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[0])) : 0.0f;
+        }
+    }
+
+    void NativeSpellLaunched(Unit* caster, SpellEntry const* spell, Unit* target)
+    {
+        if (!spell || (spell->Id != Siphon && spell->Id != ExplosiveTrap)
+            || !caster || caster->GetEntry() != Boss || caster->GetMapId() != MapId) return;
+        auto pending = encounterstate::SharedStore<HunterSiphon>().Get(TrapKey(caster), WorldTimer::getMSTime());
+        *pending = {};
+        if (spell->Id == Siphon && target && target->GetTypeId() == TYPEID_PLAYER && target->getClass() == CLASS_HUNTER)
+            *pending = {caster->GetObjectGuid(), target->GetObjectGuid()};
+    }
+
+    void AppendHazards(Player* bot, std::list<HazardPosition>& hazards)
+    {
+        if (!bot || !bot->IsInWorld() || bot->GetMapId() != MapId || !bot->IsInCombat()) return;
+        auto pending = encounterstate::SharedStore<HunterSiphon>().Find(TrapKey(bot), WorldTimer::getMSTime());
+        if (!pending || pending->hunter.IsEmpty() || PlayerbotAI::IsTank(bot)) return;
+        Creature* boss = bot->GetMap()->GetCreature(pending->boss);
+        if (!boss || !boss->IsAlive() || !boss->IsInCombat() || !boss->HasChannelObject(pending->hunter)) return;
+        Player* hunter = bot->GetMap()->GetPlayer(pending->hunter);
+        if (!hunter || !hunter->GetSpellAuraHolder(Siphon, pending->boss)) return;
+
+        // Random circumference around the caster, then an immediate blast.
+        // Once launched only the actual trap GO remains dangerous, not its DoT.
+        float const offset = TrapRadius(ExplosiveTrap), blast = TrapRadius(TrapDamage);
+        if (offset <= 0.0f || blast <= 0.0f) return;
+        HazardPosition zone;
+        zone.first = WorldPosition(boss);
+        zone.info.kind = hazard::HazardKind::GroundAoe;
+        zone.info.source = pending->boss;
+        zone.info.spell = ExplosiveTrap;
+        zone.info.x = boss->GetPositionX();
+        zone.info.y = boss->GetPositionY();
+        zone.info.z = boss->GetPositionZ();
+        zone.second = zone.info.radius = offset + blast + bot->GetObjectBoundingRadius();
+        hazards.push_back(zone);
     }
 
 int WindowCost(int expiry, int next, int castMs) {
@@ -48,6 +103,23 @@ uint32 BanishRank(int next, int castMs, bool shortKnown, bool longKnown) {
 int GroupOf(uint32 entry) {
         return entry >= 24240 && entry <= 24247 ? int((entry - 24240) / 2) : -1;
     }
+
+// Same order for scarce controls and for killing helpers with no controller.
+static int HelperPriority(uint32 entry)
+{
+    switch (entry)
+    {
+        case NPC_ALYSON:     return 8; // dispels other controls, heals and silences
+        case NPC_DARKHEART:  return 7; // fear
+        case NPC_RADAAN:     return 6; // area attacks
+        case NPC_FENSTALKER: return 5; // infection
+        case NPC_SLITHER:    return 4;
+        case NPC_GAZAKROTH:  return 3;
+        case NPC_THURG:      return 2;
+        case NPC_KORAGG:     return 1;
+        default:             return 0;
+    }
+}
 
 bool IsActor(Unit* unit) {
         if (!unit || unit->GetMapId() != MapId || unit->GetTypeId() != TYPEID_UNIT) return false;
@@ -124,7 +196,8 @@ struct ControlAttempt
 {
     ObjectGuid target, owner;
     uint32 since = 0;
-    std::set<ObjectGuid> failed;
+    static constexpr uint32 Window = 8000;
+    std::map<ObjectGuid, uint32> failed;
 
     void Observe(ObjectGuid helper, bool engaged, bool executing, uint32 now)
     {
@@ -133,9 +206,9 @@ struct ControlAttempt
             *this = {};
             target = helper;
         }
-        else if (since && WorldTimer::getMSTimeDiff(since, now) >= 8000)
+        else if (since && WorldTimer::getMSTimeDiff(since, now) >= Window)
         {
-            failed.insert(owner);
+            failed[owner] = now;
             since = 0;
         }
     }
@@ -147,6 +220,18 @@ struct ControlAttempt
         owner = caster;
     }
 };
+
+// Never call CastChecked from inside the plan lock. An unreachable caster can
+// approach on first assignment, but must be in position to earn a retry.
+static bool InControlPosition(delrissa::Slot const& slot, Creature* helper)
+{
+    float range = 0.f;
+    return !slot.owner->hasUnitState(UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL)
+        && !slot.owner->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_SILENCED)
+        && slot.owner->GetPlayerbotAI()->GetSpellRange(slot.name, &range, nullptr, helper)
+        && slot.owner->GetDistance(helper, true, DIST_CALC_NONE) <= range * range
+        && slot.owner->IsWithinLOSInMap(helper, true);
+}
 
 Plan Current(Player* bot) {
         Creature* boss = ActiveBoss(bot);
@@ -238,8 +323,7 @@ Plan Current(Player* bot) {
         for (unsigned t = 0; t < helpers.size(); ++t)
             if (helpers[t] && !PossibleAttackTargetsValue::IsPlayerSkullMarked(helpers[t], bot))
                 for (unsigned s = 0; s < slots.size(); ++s)
-                    if (!state.attempts[t].failed.count(slots[s].owner->GetObjectGuid())
-                        && ControlEligible(slots[s], helpers[t]))
+                    if (ControlEligible(slots[s], helpers[t]))
                     {
                         // A real player's cast/aura owns its target just like a
                         // bot's. Ability or assignment alone is not execution.
@@ -251,10 +335,21 @@ Plan Current(Player* bot) {
                                         != sSpellMgr.GetFirstSpellInChain(slots[s].spell))) continue;
                         // Prefer the opening assignment, while allowing another
                         // compatible control (e.g. Polymorph on a beast) to fill in.
-                        int quality = std::string(slots[s].name) == names[t] ? 200 : 100;
+                        auto const& failed = state.attempts[t].failed;
+                        auto const retry = failed.find(slots[s].owner->GetObjectGuid());
+                        bool const alyson = helpers[t]->GetEntry() == NPC_ALYSON;
+                        bool const ready = (alyson || retry != failed.end()) && !executions[t]
+                            && InControlPosition(slots[s], helpers[t]);
+                        if (retry != failed.end() && (!ready ||
+                            WorldTimer::getMSTimeDiff(retry->second, now) < ControlAttempt::Window)) continue;
+                        // MatchControls maximizes count first. One priority bit
+                        // outweighs all lower bits and all four tie breakers.
+                        int quality = 128 << HelperPriority(helpers[t]->GetEntry());
+                        if (alyson && ready) quality += 16;
+                        if (std::string(slots[s].name) == names[t]) quality += 2;
                         for (auto const& previous : state.plan.controls)
                             if (previous.owner == slots[s].owner->GetObjectGuid()
-                                && previous.target == helpers[t]->GetObjectGuid()) quality += 1000;
+                                && previous.target == helpers[t]->GetObjectGuid()) quality += 4;
                         edges[t].push_back({s, quality});
                     }
         auto const assignment = delrissa::MatchControls(edges, unsigned(slots.size()));
@@ -270,12 +365,23 @@ Plan Current(Player* bot) {
                     id = BanishRank(until, spell ? int(GetSpellCastTime(spell, slot.owner)) : 1500,
                         slot.owner->HasSpell(710), slot.owner->HasSpell(18647));
                 }
-                if (id) plan.controls.push_back({slot.owner->GetObjectGuid(), helpers[t]->GetObjectGuid(), id, slot.name});
+                if (!id) continue;
+                delrissa::Task task{slot.owner->GetObjectGuid(), helpers[t]->GetObjectGuid(), id, slot.name};
+                // Two mages: protect the second sheep but release its cast only
+                // once Alyson's control starts or her first owner times out.
+                // Existing renewals and other controls work in parallel.
+                if (!executions[t] && !executions[0] && state.attempts[0].failed.empty()
+                    && !plan.controls.empty()
+                    && plan.controls.front().target.GetEntry() == NPC_ALYSON
+                    && sSpellMgr.GetFirstSpellInChain(id) == 118)
+                    plan.pendingSheep = task;
+                else plan.controls.push_back(task);
             }
         for (unsigned t = 0; t < helpers.size(); ++t)
         {
             ObjectGuid caster;
-            if (boss->IsInCombat() && !executions[t] && assignment[t] >= 0)
+            if (boss->IsInCombat() && !executions[t] && assignment[t] >= 0
+                && helpers[t]->GetObjectGuid() != plan.pendingSheep.target)
                 caster = slots[assignment[t]].owner->GetObjectGuid();
             state.attempts[t].Assign(caster, now);
         }
@@ -285,16 +391,14 @@ Plan Current(Player* bot) {
         for (unsigned t = 0; t < helpers.size(); ++t)
         {
             Creature* helper = helpers[t];
-            if (!helper || executions[t] || std::any_of(plan.controls.begin(), plan.controls.end(),
+            if (!helper || executions[t] || helper->GetObjectGuid() == plan.pendingSheep.target
+                || std::any_of(plan.controls.begin(), plan.controls.end(),
                 [&](auto const& task) { return task.target == helper->GetObjectGuid(); })) continue;
             plan.uncontrolled.push_back(helper->GetObjectGuid());
             // A dead banisher's remaining aura still makes the add invulnerable.
             if (!targetpolicy::Allows(PossibleAttackTargetsValue::IgnoreModeOf(helper), false)
                 || PossibleAttackTargetsValue::IsImmuneToDamage(helper, bot)) continue;
-            if (!uncontrolled || helper->GetObjectGuid() == state.plan.focus
-                || (uncontrolled->GetObjectGuid() != state.plan.focus
-                    && std::make_pair(helper->GetHealth(), helper->GetGUIDLow())
-                        < std::make_pair(uncontrolled->GetHealth(), uncontrolled->GetGUIDLow())))
+            if (!uncontrolled || HelperPriority(helper->GetEntry()) > HelperPriority(uncontrolled->GetEntry()))
                 uncontrolled = helper;
         }
         if (uncontrolled) plan.focus = uncontrolled->GetObjectGuid();
@@ -318,7 +422,8 @@ Plan Current(Player* bot) {
 
 static bool Protected(Player* bot, Unit* target, Plan const& plan) {
         return plan.active && target->GetSpawnerGuid() == plan.boss
-            && (std::any_of(plan.controls.begin(), plan.controls.end(), [&](auto const& task)
+            && (plan.pendingSheep.target == target->GetObjectGuid()
+                || std::any_of(plan.controls.begin(), plan.controls.end(), [&](auto const& task)
                 { return task.target == target->GetObjectGuid(); }) || partycontrol::ObserveLongControl(bot, target));
     }
 
@@ -430,6 +535,7 @@ bool OpeningControlOwner(Player* bot, Unit* target) {
         if (!bot || !target || target->GetMapId() != MapId || target->GetEntry() != Boss) return false;
         Plan const plan = Current(bot);
         if (!plan.active || plan.boss != target->GetObjectGuid()) return false;
+        if (plan.pendingSheep.owner == bot->GetObjectGuid()) return true;
         for (auto const& task : plan.controls)
             if (task.owner == bot->GetObjectGuid()) return true;
         return false;

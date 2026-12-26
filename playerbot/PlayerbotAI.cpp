@@ -259,6 +259,7 @@ PlayerbotAI::PlayerbotAI(Player* bot) :
         Spell::BotSpellLaunchObserverProvider() = [](Unit* caster,SpellEntry const* spell,Unit* target) {
             ai::maulgaropening::NativeSpellLaunched(caster,spell,target);
             ai::gruul::NativeSpellLaunched(caster,spell,target);
+            ai::malacrass::NativeSpellLaunched(caster,spell,target);
         };
         Unit::BotAttackGateProvider() = [](Unit* caster, Unit* target) {
             Player* bot = ai::targetadmission::Controller(caster);
