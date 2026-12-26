@@ -14870,8 +14870,11 @@ namespace ai
                         if (druid == end - 1) return {1, specialTank};
                         if (druid != end && druid >= healers.begin() + 2 * holders.size()) --extra;
                     }
-                    // Keep boss owners fixed. Spare healers cover pressured off-tanks before idle ones.
+                    // Keep both boss healers. When an add dies, an automatic
+                    // off-tank healer must regain raid spells and mana handoffs.
                     for (bool pressured : {true, false})
+                    {
+                        if (!pressured && healers[i].role != 1) break;
                         for (Player* tank : tanks)
                         {
                             if (std::find(holders.begin(), holders.end(), tank) != holders.end()
@@ -14879,6 +14882,7 @@ namespace ai
                             if (!extra) return {1, tank};
                             --extra;
                         }
+                    }
                     return healers[i].role == 1 ? HealDuty{1, holders[i % holders.size()]} : HealDuty{2, nullptr};
                 }
                 return duty;
