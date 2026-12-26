@@ -162,6 +162,13 @@ namespace ai::alar
             return Ready(scene) && (scene.stage != Stage::Platform || bot->CanReachWithMeleeAttack(boss));
         }
 
+        Point const& NearestFloor(Player* bot)
+        {
+            auto distance = [bot](Point p) { return bot->GetDistance2d(p.x, p.y); };
+            return *std::min_element(Floor, Floor + 4,
+                [&](Point a, Point b) { return distance(a) < distance(b); });
+        }
+
         bool Move(Player* bot, Point goal, bool descend, float tolerance = 1.5f)
         {
             if (!partypos::SafeFromHazards(bot, goal.x, goal.y)) return false;
@@ -177,9 +184,7 @@ namespace ai::alar
             // JumpAction owns collision, trajectory, landing and fall handling.
             if (descend && bot->GetPositionZ() > 3.f)
             {
-                auto distance = [bot](Point p) { return bot->GetDistance2d(p.x, p.y); };
-                Point const& low = *std::min_element(Floor, Floor + 4,
-                    [&](Point a, Point b) { return distance(a) < distance(b); });
+                Point const& low = NearestFloor(bot);
                 if (botmove::JumpTo(bot, low.x, low.y, low.z, false,
                     [bot](WorldPosition const& p, std::vector<WorldPosition> const&)
                     {
@@ -239,6 +244,13 @@ namespace ai::alar
             return false;
         if (scene.stage == Stage::Ground)
         {
+            // Ember Blast can strand the collector and ranged players on the
+            // upper gallery. Let the knockback finish before rejoining the floor.
+            if (bot->GetPositionZ() > 3.f)
+            {
+                if (ai->IsJumping() || bot->IsFalling() || bot->hasUnitState(UNIT_STAT_PROPELLED)) return true;
+                return Move(bot, NearestFloor(bot), true);
+            }
             // The off tank must be close enough for a melee taunt when Melt
             // lands. Leave charge recovery and fire avoidance to normal combat.
             if (tank && bot != d.lead && bot != d.collector && !bot->CanReachWithMeleeAttack(boss)
