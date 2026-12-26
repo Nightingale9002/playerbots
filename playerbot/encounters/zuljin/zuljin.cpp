@@ -148,50 +148,64 @@ bool CastFits(float distance, float radius, float speed, uint32 castMs, uint32 m
         return speed > 0 && distance > radius + speed * (float(castMs) + float(marginMs)) / 1000.0f;
     }
 
-// Use the active combat role for hybrids. A wall caster holds the wings,
-// melee hold at weapon range. Stacked fixates pull a wall caster onto the lower circuit.
-enum class EagleDuty { Melee, Wall, Mobile };
+// Judge the role by repeatable actions. A large emergency heal can justify a
+// Zap but is not a safe filler. Check learned chains, not whether a DoT is
+// already up, a cast is on cooldown, or a runner happens to be moving.
+enum class EagleDuty { Melee, Wall, Runner };
 
 static EagleDuty Duty(Player* bot) {
         PlayerbotAI* ai = bot ? bot->GetPlayerbotAI() : nullptr;
         if (!ai || PlayerbotAI::IsTank(bot)) return EagleDuty::Melee;
         if (PlayerbotAI::IsHeal(bot))
-            return bot->getClass() == CLASS_DRUID || bot->getClass() == CLASS_PRIEST
-                ? EagleDuty::Mobile : EagleDuty::Wall;
-        switch (bot->getClass())
         {
-            case CLASS_HUNTER: // Auto Shot / Steady Shot
-            case CLASS_MAGE:   // Arcane Missiles / wand
-                return EagleDuty::Wall;
-            case CLASS_WARLOCK: // damage curses / Corruption
-            case CLASS_PRIEST:  // Shadow Word: Pain
-                return EagleDuty::Mobile;
-            case CLASS_SHAMAN:  // Enhancement swings; Elemental has no safe direct filler.
-            case CLASS_DRUID:   // Feral swings; Balance can maintain Insect Swarm.
-                return ai->IsMelee(bot) ? EagleDuty::Melee : EagleDuty::Mobile;
-            default: // warriors, rogues and Retribution
-                return EagleDuty::Melee;
+            // Renew, Rejuvenation and Lifebloom are supported by HealZuljinEagle.
+            auto knows = [bot](uint32 id)
+            {
+                for (; id; id = sSpellMgr.GetNextSpellInChain(id))
+                    if (bot->HasSpell(id)) return true;
+                return false;
+            };
+            bool const hot = (bot->getClass() == CLASS_PRIEST && knows(139))
+                || (bot->getClass() == CLASS_DRUID && (knows(774) || knows(33763)));
+            return hot ? EagleDuty::Wall : EagleDuty::Runner;
         }
+        if (bot->getClass() == CLASS_HUNTER) return EagleDuty::Wall;
+        if (ai->IsMelee(bot)) return EagleDuty::Melee;
+        if (bot->HasSpell(5019))
+            if (Item* weapon = bot->GetWeaponForAttack(RANGED_ATTACK, true, true))
+                if (weapon->GetProto()->SubClass == ITEM_SUBCLASS_WEAPON_WAND) return EagleDuty::Wall;
+
+        // Use the DPS selector's learned candidates, including triggered
+        // channels. Scan once on approach and once for the actual form.
+        Creature* boss = ActiveBoss(bot);
+        if (!boss) return EagleDuty::Runner;
+        struct Filler { ObjectGuid boss; uint32 wave = 0; bool safe = false; };
+        auto const* form = boss->GetSpellAuraHolder(EagleForm);
+        uint32 const wave = form ? form->GetAuraApplyTime() : 0;
+        auto filler = encounterstate::SharedStore<Filler>().Get(
+            {reinterpret_cast<std::uintptr_t>(bot->GetMap()), bot->GetInstanceId(), bot->GetGUIDLow()},
+            WorldTimer::tickTime());
+        if (filler->boss != boss->GetObjectGuid() || filler->wave != wave)
+        {
+            auto const spells = EagleDamageSpells(bot, boss, false);
+            filler->safe = std::any_of(spells.begin(), spells.end(), PeriodicOffense);
+            filler->boss = boss->GetObjectGuid();
+            filler->wave = wave;
+        }
+        return filler->safe ? EagleDuty::Wall : EagleDuty::Runner;
     }
 
 bool EagleSpread(Player* bot) { return Duty(bot) != EagleDuty::Melee; }
 bool WallRole(Player* bot) { return Duty(bot) == EagleDuty::Wall; }
 
 Unit* ChasingVortex(Player* bot) {
-        if (!bot) return nullptr;
-        EagleDuty const duty = Duty(bot);
-        if (duty == EagleDuty::Melee) return nullptr;
+        if (Duty(bot) != EagleDuty::Runner) return nullptr;
         Unit* first = nullptr;
-        unsigned count = 0;
         for (Unit* enemy : bot->getAttackers())
             if (enemy && enemy->GetEntry() == Vortex && enemy->IsAlive() && enemy->GetVictim() == bot
-                && enemy->HasAura(VortexAura))
-            {
-                if (duty == EagleDuty::Mobile) return enemy;
-                if (!first || enemy->GetObjectGuid() < first->GetObjectGuid()) first = enemy;
-                ++count;
-            }
-        if (count < 2) return nullptr;
+                && enemy->HasAura(VortexAura) && (!first || enemy->GetObjectGuid() < first->GetObjectGuid()))
+                first = enemy;
+        if (!first) return nullptr;
         // The slot can interrupt a cast. Finish a safe large heal already in flight.
         if (Spell const* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL))
             if (EagleBigHeal(cast->m_spellInfo) && CastWindow(bot, cast->GetCastedTime())) return nullptr;
@@ -212,20 +226,20 @@ static constexpr EaglePoint platform[] = {
 };
 
 bool KitePoint(Player* bot, Unit* vortex, EaglePoint& out) {
-        struct Leg { ObjectGuid chase; size_t next = 0; bool entering = false, lower = false; uint32 last = 0; };
+        struct Leg { size_t next = 0; bool entering = false, lower = false; uint32 last = 0; };
         uint32 const now = WorldTimer::tickTime();
         auto state = encounterstate::SharedStore<Leg>().Get(
             {reinterpret_cast<std::uintptr_t>(bot->GetMap()), bot->GetInstanceId(), bot->GetGUIDLow()}, now);
-        bool const wall = WallRole(bot);
-        bool const newChase = (wall ? !state->lower : state->chase != vortex->GetObjectGuid())
-            || uint32(now - state->last) > 2000;
+        // Losing just one of several pursuers must not reset the next leg.
+        bool const newChase = !state->last || uint32(now - state->last) > 2000;
         state->last = now;
         if (newChase)
         {
-            // Sample the actual wind once, without relying on its previous victim.
-            auto const& left = WallSeats[0];
-            state->lower = wall || (partypos::ReachedPoint2d(bot, EagleEntry.x, EagleEntry.y, 6.0f)
-                && std::hypot(vortex->GetPositionX() - left.x, vortex->GetPositionY() - left.y) <= 6.0f);
+            // Keep the platform circuit for runners already down there or
+            // when a wind is approaching from the bridge side of their entry.
+            state->lower = bot->GetPositionY() >= platform[6].y
+                || (vortex->GetPositionY() < bot->GetPositionY()
+                    && bot->GetPositionY() >= bridge[0].y);
         }
         auto const& circuit = state->lower ? platform : bridge;
         auto distance = [bot](EaglePoint const& p)
@@ -234,8 +248,8 @@ bool KitePoint(Player* bot, Unit* vortex, EaglePoint& out) {
         bool const reset = newChase || distance(circuit[state->next]) > (state->entering ? 25.0f : 12.0f);
         if (reset)
         {
-            state->chase = vortex->GetObjectGuid();
-            state->entering = partypos::ReachedPoint2d(bot, EagleEntry.x, EagleEntry.y, 6.0f);
+            state->entering = std::any_of(std::begin(EagleEntries), std::end(EagleEntries),
+                [bot](WallSeat const& p) { return partypos::ReachedPoint2d(bot, p.x, p.y, 6.0f); });
             state->next = std::min_element(std::begin(circuit), std::end(circuit),
                 [&](auto const& a, auto const& b) { return distance(a) < distance(b); }) - std::begin(circuit);
         }
@@ -271,8 +285,8 @@ bool KitePoint(Player* bot, Unit* vortex, EaglePoint& out) {
             if (!partypos::SafeFromHazards(bot, p.x, p.y)) continue;
             // Try the next clockwise point if the approach cuts through a wind.
             // The movement layer checks the actual navmesh legs again.
-            if (wall && !EagleReturnSafe(bot, {{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()},
-                                              {p.x, p.y, p.z}})) continue;
+            if (!EagleReturnSafe(bot, {{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()},
+                                       {p.x, p.y, p.z}})) continue;
             if (i >= 2 && (distance(p) > 24.0f || !partypos::SafeFromHazards(bot,
                 (bot->GetPositionX() + p.x) * 0.5f, (bot->GetPositionY() + p.y) * 0.5f))) continue;
             state->next = index;
@@ -309,19 +323,13 @@ static bool RecentPush(Player* bot, ai::spread::Point* origin = nullptr)
     return true;
 }
 
-// One stationary player can take one fixate. A vortex crossing the same
+// A healthy melee attacker can take one fixate. A vortex crossing the same
 // position counts even if it is already chasing a different player.
 static Unit* TakeOwnVortex(Player* bot, Creature* boss, std::vector<Creature*> const& winds, float reach)
 {
     if (RecentPush(bot) || bot->GetHealthPercent() < 50.0f || !bot->movespline->Finalized()) return nullptr;
     EagleDuty const duty = Duty(bot);
-    if (duty == EagleDuty::Mobile) return nullptr;
-    if (duty == EagleDuty::Wall)
-    {
-        if (std::none_of(std::begin(WallSeats), std::end(WallSeats), [bot](WallSeat const& seat)
-            { return partypos::ReachedPoint2d(bot, seat.x, seat.y, 3.0f); })) return nullptr;
-    }
-    else if (!bot->CanReachWithMeleeAttack(boss)) return nullptr;
+    if (duty != EagleDuty::Melee || !bot->CanReachWithMeleeAttack(boss)) return nullptr;
 
     Unit* own = nullptr;
     for (Creature* wind : winds)
@@ -428,21 +436,20 @@ bool EagleReturnSafe(Player* bot, Movement::PointsArray const& path) {
     float const radius = VortexRadius() + bot->GetObjectBoundingRadius() + 1.0f;
     auto const& end = path.back();
     if (HoldEagleLanding(bot, end.x, end.y)) return false;
-    bool const kiting = ChasingVortex(bot) != nullptr;
-    bool const wall = WallRole(bot);
-    if (wall && !kiting && !bot->movespline->Finalized())
+    if (!bot->movespline->Finalized() && Duty(bot) == EagleDuty::Runner && !ChasingVortex(bot))
     {
         // Losing one fixate must not reverse a safe escape halfway through the leg.
         auto const& goal = bot->movespline->FinalDestination();
+        auto isGoal = [&](EaglePoint const& p)
+        { return partypos::Dist2d(goal.x, goal.y, p.x, p.y) <= 1.5f; };
         if (partypos::Dist2d(end.x, end.y, goal.x, goal.y) > 1.5f
-            && std::any_of(std::begin(platform), std::end(platform), [&](EaglePoint const& p)
-                { return partypos::Dist2d(goal.x, goal.y, p.x, p.y) <= 1.5f; })
+            && (std::any_of(std::begin(platform), std::end(platform), isGoal)
+                || std::any_of(std::begin(bridge), std::end(bridge), isGoal))
             && partypos::SafeFromHazards(bot, goal.x, goal.y)) return false;
     }
     for (Creature* vortex : Vortexes(bot))
     {
         if (VortexPathNear(vortex, end.x, end.y, radius, horizon)) return false;
-        if (kiting && !wall) continue;
         // Never take the single-hit exemption while returning. Check the
         // actual navmesh legs and the already visible moving hazard.
         for (size_t i = 1; i < path.size(); ++i)
@@ -562,8 +569,7 @@ bool PeriodicOffense(SpellEntry const* spell) {
         return false;
     }
 
-bool AllowsEagleSpell(Player* bot, SpellEntry const* spell) {
-        if (!spell || !Eagle(bot)) return true;
+static bool EagleSpellAdmitted(Player* bot, SpellEntry const* spell) {
         if (HealingSpell(spell))
         {
             // One large heal amortizes Energy Storm's Zap; fast direct heals do not.
@@ -605,6 +611,10 @@ bool AllowsEagleSpell(Player* bot, SpellEntry const* spell) {
         return true;
     }
 
+bool AllowsEagleSpell(Player* bot, SpellEntry const* spell) {
+        return !spell || !Eagle(bot) || EagleSpellAdmitted(bot, spell);
+    }
+
 std::vector<SpellEntry const*> EagleDamageSpells(Player* bot, Unit* target, bool missingOnly) {
         std::vector<SpellEntry const*> result;
         if (!bot || !target) return result;
@@ -613,7 +623,7 @@ std::vector<SpellEntry const*> EagleDamageSpells(Player* bot, Unit* target, bool
             if (learned.second.state == PLAYERSPELL_REMOVED || learned.second.disabled) continue;
             SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(learned.first);
             if (!spell || IsPassiveSpell(spell) || IsPositiveSpell(spell, bot, target)
-                || !AllowsEagleSpell(bot, spell) || (!PeriodicOffense(spell)
+                || !EagleSpellAdmitted(bot, spell) || (!PeriodicOffense(spell)
                     && spell->DmgClass != SPELL_DAMAGE_CLASS_RANGED && spell->DmgClass != SPELL_DAMAGE_CLASS_MELEE)) continue;
             if (spell->Dispel == DISPEL_CURSE
                 && !raiddebuff::AllowsAutomaticCurse(bot, target, spell->SpellName[0])) continue;

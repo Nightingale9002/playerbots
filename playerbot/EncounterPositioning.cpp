@@ -1883,6 +1883,16 @@ namespace ai
                     && ZulAmanGround(bot, boss, slot.x, slot.y, slot.z, out);
             }
 
+            // Both the short transition and the form itself use the same
+            // order so the phase change does not swap the waiting runners.
+            inline std::vector<Player*> ZuljinEagleMembers(Player* bot)
+            {
+                auto members = ZulAmanMembers(bot);
+                std::stable_sort(members.begin(), members.end(), [](Player* a, Player* b)
+                { return PlayerbotAI::IsHeal(a) < PlayerbotAI::IsHeal(b); });
+                return members;
+            }
+
             inline bool ZuljinEagleSlot(Player* bot, Creature* boss, partypos::Slot& out)
             {
                 if (boss->HasAura(zuljin::LynxForm)) return ZuljinLynxSlot(bot, boss, out);
@@ -1893,13 +1903,20 @@ namespace ai
                 std::lock_guard<std::mutex> lock(mutex);
                 auto const key = std::make_pair(bot->GetInstanceId(), bot->GetGroup()->GetId());
                 SpellAuraHolder* form = boss->GetSpellAuraHolder(zuljin::EagleForm);
-                constexpr float joinX = zuljin::EagleEntry.x, joinY = zuljin::EagleEntry.y;
+                size_t runner = 0;
                 if (!form)
                 {
                     plans.erase(key);
-                    return ZuljinApproachingEagle(boss) && zuljin::EagleSpread(bot) && !zuljin::WallRole(bot)
-                        && partypos::SafeFromHazards(bot, joinX, joinY)
-                        && ZulAmanGround(bot, boss, joinX, joinY, boss->GetPositionZ(), out);
+                    if (!ZuljinApproachingEagle(boss) || !zuljin::EagleSpread(bot) || zuljin::WallRole(bot)) return false;
+                    for (Player* member : ZuljinEagleMembers(bot))
+                    {
+                        if (member == bot) break;
+                        if (zuljin::EagleSpread(member) && !zuljin::WallRole(member)) ++runner;
+                    }
+                    if (runner >= std::size(zuljin::EagleEntries)) return false;
+                    auto const& join = zuljin::EagleEntries[runner];
+                    return partypos::SafeFromHazards(bot, join.x, join.y)
+                        && ZulAmanGround(bot, boss, join.x, join.y, boss->GetPositionZ(), out);
                 }
                 if (Unit* vortex = zuljin::ChasingVortex(bot))
                 {
@@ -1939,19 +1956,17 @@ namespace ai
                 {
                     plan = {};
                     plan.boss = boss->GetObjectGuid(); plan.wave = wave;
-                    auto members = ZulAmanMembers(bot);
-                    // Place damage dealers first, then keep all healers inside
-                    // their formation instead of maximizing healer separation.
-                    std::stable_sort(members.begin(), members.end(), [](Player* a, Player* b)
-                    { return PlayerbotAI::IsHeal(a) < PlayerbotAI::IsHeal(b); });
-                    for (Player* member : members)
+                    for (Player* member : ZuljinEagleMembers(bot))
                     {
                         bool const healer = PlayerbotAI::IsHeal(member);
                         if (!zuljin::EagleSpread(member)) continue;
                         float const maximum = healer ? 12.0f : ZuljinEagleRange(member, boss);
                         float const spread = 2.0f * zuljin::VortexRadius() + 1.0f;
-                        if (!zuljin::WallRole(member))
+                        bool const wallRole = zuljin::WallRole(member);
+                        if (!wallRole && runner < std::size(zuljin::EagleEntries))
                         {
+                            auto const& entry = zuljin::EagleEntries[runner++];
+                            float const joinX = entry.x, joinY = entry.y;
                             // Stage off the incoming bridge leg. A new fixate takes
                             // priority above, so late runners never backtrack here.
                             partypos::Slot join;
@@ -1968,7 +1983,7 @@ namespace ai
                                 }
                             }
                         }
-                        else
+                        else if (wallRole)
                         {
                             // Wall stops replace the free-flight clearance check here only.
                             // Keep stationary healers near enough to cover the inner ring.
@@ -2032,7 +2047,7 @@ namespace ai
                             plan.slots[member->GetGUIDLow()] = candidate.slot; break;
                         }
                     }
-                    sLog.outError("[ZULJIN-EAGLE-LAYOUT] inst=%u group=%u mode=shared-entry assigned=%u",
+                    sLog.outError("[ZULJIN-EAGLE-LAYOUT] inst=%u group=%u mode=split-entry assigned=%u",
                         bot->GetInstanceId(), bot->GetGroup()->GetId(), uint32(plan.slots.size()));
                 }
                 auto const seat = plan.slots.find(bot->GetGUIDLow());
@@ -2047,7 +2062,7 @@ namespace ai
                 // A short sidestep can end in a usable firing position. Avoid
                 // crossing back through the vortex just to regain the exact seat.
                 float const range = std::hypot(out.x - boss->GetPositionX(), out.y - boss->GetPositionY());
-                float const drift = zuljin::WallRole(bot) ? 3.0f : 0.8f;
+                constexpr float drift = 3.0f;
                 if (partypos::ReachedPoint2d(bot, out.x, out.y, drift)
                     && !zuljin::AtFireGateCenter(bot->GetPositionX(), bot->GetPositionY())
                     && bot->GetDistance(boss) <= range && bot->IsWithinLOSInMap(boss, true)
