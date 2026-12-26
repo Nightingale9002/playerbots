@@ -276,6 +276,48 @@ static bool InControlPosition(delrissa::Slot const& slot, Creature* helper)
         && slot.owner->IsWithinLOSInMap(helper, true);
 }
 
+static bool VolleyEdge(Plan const& plan, uint32 now)
+{
+    int const until = plan.nextBolts ? int32(plan.nextBolts - now) : 999999;
+    return (!plan.bolts && until >= 0 && until <= 6000)
+        || (plan.lastBoltsEnd && WorldTimer::getMSTimeDiff(plan.lastBoltsEnd, now) <= 6000);
+}
+
+// Only bridge a real Banish gap. Never reclassify a helper the raid cannot
+// banish, or turn a planned opening cast into an order to hit the helper.
+static void CoverBanish(Player* bot, Creature* boss, Creature* helper, Plan& plan)
+{
+    plan.releasedBanish = helper->GetObjectGuid();
+    if (partycontrol::HasLongControl(helper) || partycontrol::PendingLongControl(bot, nullptr, helper)) return;
+    Player* main = plan.bossTank.IsEmpty() ? nullptr : bot->GetMap()->GetPlayer(plan.bossTank);
+    bool const tankable = EncounterMember(main, bot) && !main->HasCharmer()
+        && targetpolicy::Allows(PossibleAttackTargetsValue::IgnoreModeOf(helper), true);
+    Player* cover = nullptr;
+    delrissa::Task stun{};
+    for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* peer = ref->getSource();
+        if (!EncounterMember(peer, bot) || peer->HasCharmer() || peer->isRealPlayer() || !peer->GetPlayerbotAI()
+            || peer == main || peer == boss->GetVictim() || peer->hasUnitState(UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL)
+            || !peer->IsWithinDistInMap(boss, 80.f)) continue;
+        if (tankable && PlayerbotAI::IsTank(peer) && peer->CanAttack(helper))
+        {
+            if (!cover || peer == helper->GetVictim()
+                || (cover != helper->GetVictim() && peer->GetGUIDLow() < cover->GetGUIDLow())) cover = peer;
+        }
+        if (peer->getClass() != CLASS_PALADIN || helper->IsCrowdControlled() || !stun.owner.IsEmpty()) continue;
+        char const* name = "hammer of justice";
+        if (uint32 const id = delrissa::Known(peer, name))
+        {
+            delrissa::Slot const slot{peer, id, name, 0};
+            if (ControlEligible(slot, helper) && InControlPosition(slot, helper))
+                stun = {peer->GetObjectGuid(), plan.releasedBanish, id, name};
+        }
+    }
+    if (cover) plan.coverTank = cover->GetObjectGuid();
+    else if (!stun.owner.IsEmpty()) plan.controls.push_back(stun);
+}
+
 Plan Current(Player* bot) {
         Creature* boss = ActiveBoss(bot);
         if (!bot || !bot->GetGroup() || bot->GetMapId() != MapId) return {};
@@ -283,6 +325,7 @@ Plan Current(Player* bot) {
         {
             uint32 at = 0, started = 0, logged = 0;
             bool siphon = false;
+            ObjectGuid banished;
             Plan plan;
             std::array<ControlAttempt, 4> attempts{};
         };
@@ -303,6 +346,11 @@ Plan Current(Player* bot) {
         plan.actors.push_back(plan.boss);
         plan.nextBolts = state.plan.nextBolts;
         plan.lastBoltsEnd = state.plan.lastBoltsEnd;
+        // A channel can hide the victim. Retain the last tank for this fight
+        // so the off-tank still covers a Banish gap while the boss channels.
+        plan.bossTank = state.plan.bossTank;
+        if (Unit* victim = boss->GetVictim(); victim && victim->IsPlayer()
+            && PlayerbotAI::IsTank(static_cast<Player*>(victim))) plan.bossTank = victim->GetObjectGuid();
         if (boss->IsInCombat() && !state.started)
         { state.started = now ? now : 1; plan.nextBolts = now + 30000; }
         Spell* channel = boss->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
@@ -342,23 +390,34 @@ Plan Current(Player* bot) {
         if (small) plan.focus = small->GetObjectGuid();
         for (Creature* helper : helpers) if (helper) plan.actors.push_back(helper->GetObjectGuid());
 
+        Creature* const demon = helpers[GroupOf(NPC_FENSTALKER)];
+        if (demon && AuraRemaining(demon, 710)) state.banished = demon->GetObjectGuid();
+        else if (!demon || state.banished != demon->GetObjectGuid() || !(plan.bolts || VolleyEdge(plan, now)))
+            state.banished.Clear();
+        bool const gap = demon && state.banished == demon->GetObjectGuid() && !partycontrol::HasBanish(demon)
+            && !PossibleAttackTargetsValue::IsPlayerSkullMarked(demon, bot);
         std::array<partycontrol::ControlExecution, 4> executions{};
         for (unsigned t = 0; t < helpers.size(); ++t)
         {
             if (helpers[t]) executions[t] = partycontrol::ObserveLongControl(bot, helpers[t]);
             state.attempts[t].Observe(helpers[t] ? helpers[t]->GetObjectGuid() : ObjectGuid(),
-                boss->IsInCombat(), bool(executions[t]), now);
+                boss->IsInCombat(), bool(executions[t]) || (gap && helpers[t] == demon), now);
         }
 
         static char const* names[] = {"polymorph", "hibernate", "banish", "shackle undead"};
         std::vector<delrissa::Slot> slots;
+        bool canRebanish = false;
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->getSource();
             if (!EncounterMember(member, bot) || !member->GetPlayerbotAI() || member->isRealPlayer() || PlayerbotAI::IsTank(member)
                 || !member->IsWithinDistInMap(boss, 80.0f)) continue;
             for (auto const* name : names)
-                if (uint32 id = delrissa::Known(member, name)) slots.push_back({member, id, name, 100});
+                if (uint32 id = delrissa::Known(member, name))
+                {
+                    if (gap && sSpellMgr.GetFirstSpellInChain(id) == 710) canRebanish = true;
+                    if (!member->HasCharmer()) slots.push_back({member, id, name, 100});
+                }
         }
         std::sort(slots.begin(), slots.end(), [](auto const& a, auto const& b)
         { return std::make_pair(a.owner->GetGUIDLow(), a.spell) < std::make_pair(b.owner->GetGUIDLow(), b.spell); });
@@ -428,13 +487,15 @@ Plan Current(Player* bot) {
                 caster = slots[assignment[t]].owner->GetObjectGuid();
             state.attempts[t].Assign(caster, now);
         }
+        if (canRebanish) CoverBanish(bot, boss, demon, plan);
         // A missing class, death, immunity or a lost assignment leaves a kill
         // target. Never race a controller's first cast with a damage order.
         Creature* uncontrolled = nullptr;
         for (unsigned t = 0; t < helpers.size(); ++t)
         {
             Creature* helper = helpers[t];
-            if (!helper || executions[t] || helper->GetObjectGuid() == plan.pendingSheep.target
+            if (!helper || executions[t] || helper->GetObjectGuid() == plan.releasedBanish
+                || helper->GetObjectGuid() == plan.pendingSheep.target
                 || std::any_of(plan.controls.begin(), plan.controls.end(),
                 [&](auto const& task) { return task.target == helper->GetObjectGuid(); })) continue;
             plan.uncontrolled.push_back(helper->GetObjectGuid());
@@ -451,9 +512,10 @@ Plan Current(Player* bot) {
         {
             unsigned controlled = 0;
             for (Creature* helper : helpers) if (helper && partycontrol::HasLongControl(helper)) ++controlled;
-            sLog.outError("[MALACRASS] tick=%u inst=%u group=%u boss=%u focus=%u assigned=%u controlled=%u bolts=%u next=%u",
+            sLog.outError("[MALACRASS] tick=%u inst=%u group=%u boss=%u focus=%u assigned=%u controlled=%u bolts=%u next=%u released=%u cover=%u",
                 now, bot->GetInstanceId(), bot->GetGroup()->GetId(), boss->GetGUIDLow(),
-                plan.focus.GetCounter(), unsigned(plan.controls.size()), controlled, uint32(plan.bolts), plan.nextBolts);
+                plan.focus.GetCounter(), unsigned(plan.controls.size()), controlled, uint32(plan.bolts), plan.nextBolts,
+                plan.releasedBanish.GetCounter(), plan.coverTank.GetCounter());
             for (auto const& task : plan.controls)
                 sLog.outError("[MALACRASS-CONTROL] tick=%u inst=%u owner=%u target=%u entry=%u spell=%u remaining=%d",
                     now, bot->GetInstanceId(), task.owner.GetCounter(), task.target.GetCounter(), task.target.GetEntry(),
@@ -465,14 +527,21 @@ Plan Current(Player* bot) {
 
 static bool Protected(Player* bot, Unit* target, Plan const& plan) {
         return plan.active && target->GetSpawnerGuid() == plan.boss
-            && (plan.pendingSheep.target == target->GetObjectGuid()
+            && (plan.releasedBanish == target->GetObjectGuid() || plan.pendingSheep.target == target->GetObjectGuid()
                 || std::any_of(plan.controls.begin(), plan.controls.end(), [&](auto const& task)
                 { return task.target == target->GetObjectGuid(); }) || partycontrol::ObserveLongControl(bot, target));
     }
 
+static bool Covering(Player* bot, Unit* target, Plan const& plan)
+{
+    return target && plan.coverTank == bot->GetObjectGuid() && plan.releasedBanish == target->GetObjectGuid()
+        && !partycontrol::HasLongControl(target) && !partycontrol::PendingLongControl(bot, nullptr, target);
+}
+
 bool Reserved(Player* bot, Unit* target) {
         if (!target || GroupOf(target->GetEntry()) < 0 || !IsActor(target)) return false;
-        return Protected(bot, target, Current(bot));
+        Plan const plan = Current(bot);
+        return !Covering(bot, target, plan) && Protected(bot, target, plan);
     }
 
 static bool HasProtectedHelper(Player* bot) {
@@ -504,20 +573,34 @@ bool SeparatedControl(Player* bot, Unit* target) {
                 || AuraRemaining(target, 710) || AuraRemaining(target, 9484)) && Reserved(bot, target);
     }
 
-static bool HoldsBossWithBackup(Player* bot, Unit* boss) {
-        if (!boss || boss->GetVictim() != bot) return false;
+static bool HoldsBossWithBackup(Player* bot, Unit* boss, Plan const& plan) {
+        if (!boss || (boss->GetVictim() != bot && plan.bossTank != bot->GetObjectGuid())) return false;
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             if (Player* peer = ref->getSource(); peer != bot && EncounterMember(peer, bot)
-                && PlayerbotAI::IsTank(peer) && peer->IsWithinDistInMap(boss, 80.0f))
+                && !peer->HasCharmer() && PlayerbotAI::IsTank(peer) && peer->IsWithinDistInMap(boss, 80.0f))
                 return true;
         return false;
     }
 
+static Unit* TankFocus(Player* bot, Unit* boss, Plan const& plan)
+{
+    if (HoldsBossWithBackup(bot, boss, plan)) return boss;
+    if (plan.coverTank == bot->GetObjectGuid())
+        if (Unit* add = bot->GetMap()->GetUnit(plan.releasedBanish); add && add->IsAlive() && Covering(bot, add, plan))
+            return add;
+    Unit* focus = bot->GetMap()->GetUnit(plan.focus);
+    if (focus && focus->IsAlive() && targetpolicy::Allows(PossibleAttackTargetsValue::IgnoreModeOf(focus), true)
+        && !Protected(bot, focus, plan)) return focus;
+    return boss;
+}
+
 bool TankTargets(Player* bot, std::vector<Unit*>& targets) {
         if (!bot || bot->GetMapId() != MapId) return false;
         Creature* boss = ActiveBoss(bot);
-        if (!HoldsBossWithBackup(bot, boss)) return false;
-        targets.push_back(boss);
+        if (!boss || !boss->IsInCombat()) return false;
+        Plan const plan = Current(bot);
+        if (!plan.active || boss->GetObjectGuid() != plan.boss) return false;
+        targets.push_back(TankFocus(bot, boss, plan));
         return true;
     }
 
@@ -560,10 +643,7 @@ uint32 RenewBefore(Player* bot, delrissa::Task const& task, uint32 castMs) {
         Unit* target = bot->GetMap()->GetUnit(task.target);
         if (!target) return castMs + 500;
         AuraRemaining(target, task.spell, &maximum);
-        int const until = plan.nextBolts ? int32(plan.nextBolts - now) : 999999;
-        bool const before = !plan.bolts && until >= 0 && until <= 6000;
-        bool const after = plan.lastBoltsEnd && WorldTimer::getMSTimeDiff(plan.lastBoltsEnd, now) <= 6000;
-        return before || after ? uint32(std::max(int(castMs + 500), maximum - 6000)) : castMs + 500;
+        return VolleyEdge(plan, now) ? uint32(std::max(int(castMs + 500), maximum - 6000)) : castMs + 500;
     }
 
 bool PreparationReady(Player* bot) {
@@ -599,8 +679,7 @@ namespace ai::malacrass
         if (PlayerbotAI::IsTank(bot))
         {
             Unit* boss = bot->GetMap()->GetUnit(plan.boss);
-            if (HoldsBossWithBackup(bot, boss) || !target
-                || !targetpolicy::Allows(PossibleAttackTargetsValue::IgnoreModeOf(target), true)) target = boss;
+            target = TankFocus(bot, boss, plan);
         }
         Unit* ordered = bot->GetVictim();
         if (!PlayerbotAI::IsTank(bot) && ordered && PossibleAttackTargetsValue::IsOrderedFocus(ordered, bot)

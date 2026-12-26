@@ -21,7 +21,7 @@ namespace ai::malacrass {
 struct Plan
     {
         bool active = false, bolts = false;
-        ObjectGuid boss, focus;
+        ObjectGuid boss, focus, bossTank, releasedBanish, coverTank;
         std::vector<ObjectGuid> actors, uncontrolled;
         std::vector<delrissa::Task> controls;
         delrissa::Task pendingSheep{};
