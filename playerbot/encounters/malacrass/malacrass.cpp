@@ -432,26 +432,25 @@ bool Reserved(Player* bot, Unit* target) {
         return Protected(bot, target, Current(bot));
     }
 
-bool SingleTargetOpening(Player* bot, Unit* target) {
-        if (!IsActor(target)) return false;
+static bool HasProtectedHelper(Player* bot) {
         Plan const plan = Current(bot);
         if (!plan.active) return false;
         if (!plan.controls.empty()) return true;
         for (ObjectGuid const& guid : plan.actors)
             if (guid != plan.boss)
-                if (Creature* helper = bot->GetMap()->GetCreature(guid); helper && Protected(bot, helper, plan))
+                if (Creature* helper = bot->GetMap()->GetCreature(guid); helper && helper->IsAlive() && Protected(bot, helper, plan))
                     return true;
         return false;
     }
 
+bool SingleTargetOpening(Player* bot, Unit* target) {
+        return IsActor(target) && HasProtectedHelper(bot);
+    }
+
 bool HoldConsecration(Player* bot) {
-        if (!bot || bot->GetMapId() != MapId || bot->getClass() != CLASS_PALADIN) return false;
-        Plan const plan = Current(bot);
-        for (ObjectGuid const& guid : plan.actors)
-            if (guid != plan.boss)
-                if (Creature* helper = bot->GetMap()->GetCreature(guid); helper && helper->IsAlive()
-                    && bot->IsWithinDistInMap(helper, 10.0f) && Protected(bot, helper, plan)) return true;
-        return false;
+        // A helper can enter the eight-second field after this cast or between
+        // renewals. Keep the same reservations as the single-target pull.
+        return bot && bot->GetMapId() == MapId && bot->getClass() == CLASS_PALADIN && HasProtectedHelper(bot);
     }
 
 bool SeparatedControl(Player* bot, Unit* target) {
