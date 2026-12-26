@@ -633,6 +633,8 @@ namespace ai::encountercombat
 
     Player* AssignedBossTank(Player* bot, Unit* target, Player** scheduled)
     {
+        if (target && target->GetMapId() == 550)
+            return alar::OpeningTank(bot, target);
         return hydross::AssignedBossTank(bot, target, scheduled);
     }
 
@@ -966,6 +968,7 @@ namespace ai::targetadmission
     {
         if (!leotheras::AllowsTarget(bot, caster, target)) return false;
         if (vashj::HoldBoss(bot,target) || !karathress::AllowsDamage(bot,target)) return false;
+        if (zuljin::HoldForThreatReset(bot, target)) return false;
         if (!hydross::AllowsAttack(bot, target)) return false;
         if (!AllowsMaulgarTarget(bot, caster, target)) return false;
         if(bot && !maulgaropening::AllowsAttack(bot,caster,target))return false;
@@ -1065,6 +1068,7 @@ namespace ai::targetadmission
         // Assignment governs intentional attacks and taunts. Native tank splash
         // may clip another assigned guard, and redirected shots feed the pickup tank.
         if (direct && (damage || taunt) && vashj::HoldBoss(bot,target)) return false;
+        if (direct && damage && zuljin::HoldForThreatReset(bot, target)) return false;
         if (taunt && bot->GetMapId()==565 && encountergroup::Active(bot)
             && encountergroup::HasAssignedOwner(bot,target) && !encountergroup::IsOwner(bot,target)) return false;
         if (taunt && (karathress::CanAssist(bot,target) || leotheras::AssistBoss(bot,target))) return false;

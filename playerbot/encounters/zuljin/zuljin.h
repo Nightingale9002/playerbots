@@ -27,7 +27,7 @@ namespace ai::zuljin {
     constexpr uint32 Boss = 23863;
 
 
-    constexpr uint32 BearForm = 42594, EagleForm = 42606, LynxForm = 42607;
+    constexpr uint32 BearForm = 42594, EagleForm = 42606, LynxForm = 42607, DragonhawkForm = 42608;
 
 
     constexpr uint32 Paralysis = 43095, ClawRage = 42583, LynxRush = 43153;
@@ -37,6 +37,7 @@ namespace ai::zuljin {
 
     Creature* ActiveBoss(Player* bot);
     bool Eagle(Player* bot);
+    bool HoldForThreatReset(Player* bot, Unit* target);
     bool AllowsPetSpell(Player* owner, uint32 spellId);
     bool RecallPet(Player* bot, Unit* target);
     Creature* RecoveryBoss(Player* bot);

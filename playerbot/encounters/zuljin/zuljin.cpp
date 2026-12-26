@@ -31,6 +31,18 @@ bool Eagle(Player* bot) {
         return boss && boss->HasAura(EagleForm);
     }
 
+bool HoldForThreatReset(Player* bot, Unit* target) {
+        if (!bot || !target || target->GetEntry() != Boss || target->GetMapId() != 568
+            || !target->IsInCombat() || !target->IsAlive()) return false;
+        // Shapes drop before the spirit channel. The opening troll has no shape
+        // either, and the transition into Eagle needs no tank pickup.
+        float const health = target->GetHealthPercent();
+        if (health >= 80.0f || (health <= 60.0f && health >= 40.0f)) return false;
+        return !target->HasAura(BearForm) && !target->HasAura(EagleForm)
+            && !target->HasAura(LynxForm) && !target->HasAura(DragonhawkForm)
+            && !PlayerbotAI::IsTank(bot);
+    }
+
 bool AllowsPetSpell(Player* owner, uint32 spellId) {
         // All six Lightning Breath ranks learned by PlayerbotFactory.
         return (spellId != 24844 && (spellId < 25008 || spellId > 25012)) || !Eagle(owner);
