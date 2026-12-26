@@ -31,6 +31,7 @@ namespace ai::vashj
         constexpr unsigned Enchanted=21958, Tainted=22009, Elite=22055, Strider=22056;
         constexpr unsigned StaticCharge=38280, Barrier=38112, Core=31088, Spores=22207;
         constexpr unsigned ForkedLightning=38145;
+        constexpr unsigned Panic=38258;
         constexpr float X=29.83f, Y=-923.27f, Z=42.9f;
         constexpr float PlatformRadius=27.f;
         constexpr float Tau=6.2831853f;
@@ -213,30 +214,34 @@ namespace ai::vashj
                 // target, a stun with no victim or a pending hunter redirect.
                 Creature* walker=Get(bot,k.strider);
                 if (!walker || !walker->IsAlive()) continue;
-                if (Player* current=Member(bot,k.kiter))
+                Player* current=Member(bot,k.kiter);
+                Unit* victim=walker->GetVictim();
+                if (current && victim==current) k.acquired=true;
+                if (k.acquired && victim && victim!=current && victim->IsPlayer()
+                    && victim->getClass()==CLASS_WARLOCK)
                 {
-                    Unit* victim=walker->GetVictim();
-                    if (victim==current) k.acquired=true;
-                    if (!k.acquired || !victim || victim==current || !victim->IsPlayer()
-                        || victim->getClass()!=CLASS_WARLOCK) continue;
+                    // A kill can switch targets before or just after the next
+                    // group scan. Keep the confirmed pickup through that gap.
                     unsigned const other=victim->GetGUIDLow();
                     Player* nextKiter=Member(bot,other);
-                    if (!nextKiter || !nextKiter->GetPlayerbotAI() || nextKiter->isRealPlayer()
-                        || Kiting(other) || other==looter || other==relay || nextKiter->GetItemByEntry(Core)
-                        || walker->getThreatManager().getThreat(nextKiter)<=walker->getThreatManager().getThreat(current))
+                    auto* add=Get(bot,tainted);
+                    if (nextKiter && nextKiter->GetPlayerbotAI() && !nextKiter->isRealPlayer()
+                        && !Kiting(other) && other!=looter && other!=relay && !nextKiter->GetItemByEntry(Core)
+                        && (!current || walker->getThreatManager().getThreat(nextKiter)>walker->getThreatManager().getThreat(current))
+                        && !(add && add->IsAlive()
+                            && std::find(taintedTeam.begin(),taintedTeam.end(),other)!=taintedTeam.end()))
+                    {
+                        k.kiter=other;
+                        k.redirect=0;
+                        k.circling=false;
+                        sLog.outString("[VASHJ] strider=%u kite=%s overtook=%s",walker->GetGUIDLow(),
+                            nextKiter->GetName(),current ? current->GetName() : "fallen");
                         continue;
-                    if (auto* add=Get(bot,tainted);add && add->IsAlive()
-                        && std::find(taintedTeam.begin(),taintedTeam.end(),other)!=taintedTeam.end()) continue;
-                    k.kiter=other;
-                    k.redirect=0;
-                    k.circling=false;
-                    sLog.outString("[VASHJ] strider=%u kite=%s overtook=%s",walker->GetGUIDLow(),
-                        nextKiter->GetName(),current->GetName());
-                    continue;
+                    }
                 }
+                if (current) continue;
                 k.redirect=0;
                 k.circling=false;
-                k.acquired=false;
                 {
                     float best=1000.f;
                     k.kiter=0;
@@ -480,9 +485,22 @@ namespace ai::vashj
                 // Same-wave elements arrive almost abreast. Spread fire by
                 // assigned angle instead of sending all ranged onto one lane.
                 float score=r;
-                // The central shaman has no sector: clean up the nearest
-                // leak, including the side opposite its initial raid slot.
-                if (!melee && bot->GetGUIDLow()!=s.waterGuard && lane!=s.angle.end())
+                // On the same wave, send the central shaman to the lane
+                // without a shooter. A closer wave still takes priority.
+                if (!melee && bot->GetGUIDLow()==s.waterGuard)
+                {
+                    for (unsigned id:s.ranged)
+                    {
+                        Player* other=Member(bot,id);
+                        if (!other || other==bot || other->GetVictim()!=c) continue;
+                        if (other->IsWithinDistInMap(c,other->getClass()==CLASS_HUNTER ? 35.f : 30.f))
+                        {
+                            score+=4.f;
+                            break;
+                        }
+                    }
+                }
+                else if (!melee && lane!=s.angle.end())
                 {
                     float a=post==s.guards.end() ? lane->second : GuardAngle(s,post-s.guards.begin());
                     score-=4.f*std::cos(a-std::atan2(c->GetPositionY()-Y,c->GetPositionX()-X));
@@ -782,6 +800,15 @@ namespace ai::vashj
                     return true;
                 }
                 Player* receiver=Member(bot,s.relay);
+                // A runner caught in the strider's Panic cannot take the
+                // core. Release the post so another melee can run it now.
+                if (receiver && receiver->HasAura(Panic))
+                {
+                    sLog.outString("[VASHJ] relay-panic=%s",receiver->GetName());
+                    receiver=nullptr;
+                    s.relay=0;
+                    s.relayOption=0;
+                }
                 if (!receiver)
                 {
                     // Rank recipients by distance to the nominal landing point.
@@ -798,7 +825,8 @@ namespace ai::vashj
                         for (unsigned candidate:*team)
                         {
                             Player* other=Member(bot,candidate);
-                            if (!other || other==bot || s.Kiting(candidate) || candidate==s.slowMage || !CanReceiveCore(other)) continue;
+                            if (!other || other==bot || other->HasAura(Panic) || s.Kiting(candidate)
+                                || candidate==s.slowMage || !CanReceiveCore(other)) continue;
                             float score=other->GetDistance2d(p.x,p.y);
                             if (std::find(s.guards.begin(),s.guards.end(),candidate)!=s.guards.end()) score+=30.f;
                             if (score<best) { best=score; receiver=other; }
@@ -1168,7 +1196,8 @@ namespace ai::vashj
                     if (auto* spell=bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
                         spell && spell->m_spellInfo->Id==ai->GetAiObjectContext()->GetValue<uint32>("spell id","searing pain")->Get())
                         return true;
-                if (d<16.f || (pursued && d<28.f))
+                bool const stunnedLead=duty->acquired && !victim && walker->HasAuraType(SPELL_AURA_MOD_STUN);
+                if (d<16.f || ((pursued || stunnedLead) && d<28.f))
                 {
                     if (!duty->circling || partypos::ReachedPoint2d(bot,duty->post.x,duty->post.y,3.f))
                     {
@@ -1176,7 +1205,14 @@ namespace ai::vashj
                         float b=std::atan2(walker->GetPositionY()-Y,walker->GetPositionX()-X);
                         // The raised eastern landing cuts across the 43 yd
                         // ring. Stay on the continuous floor inside its lip.
-                        duty->post=Ring(a+(std::sin(a-b)>=0.f ? .52f : -.52f),37.f);
+                        float const turn=std::sin(a-b)>=0.f ? 1.f : -1.f;
+                        // On a pickup from the middle, a step relative to the
+                        // caster can aim across the raid. Leave on the near
+                        // flank of the strider, then resume normal ring legs.
+                        float next=a+turn*.52f;
+                        if (bot->GetDistance2d(X,Y)<PlatformRadius && std::cos(next-b)<std::cos(.94f))
+                            next=b+turn*.94f;
+                        duty->post=Ring(next,37.f);
                         duty->circling=true;
                     }
                     if (bot->IsNonMeleeSpellCasted(false)) bot->InterruptNonMeleeSpells(false);
