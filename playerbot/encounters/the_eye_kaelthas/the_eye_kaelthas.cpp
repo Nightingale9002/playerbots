@@ -366,9 +366,11 @@ namespace ai::the_eye_kaelthas
 
         // The seven weapons initially attack the closest enemy. Stage spare
         // tanks during Telonicus, before the regular pickup scan can see them.
-        bool StageWeaponTanks(Player* bot, Creature* engineer)
+        bool StageAtEngineer(Player* bot, Creature* engineer)
         {
-            if (!PlayerbotAI::IsTank(bot) || !bot->getAttackers().empty()) return false;
+            bool const tank = PlayerbotAI::IsTank(bot);
+            if (!bot->getAttackers().empty()) return false;
+            if (!tank && (PlayerbotAI::IsHeal(bot) || !bot->GetPlayerbotAI()->IsMelee(bot))) return false;
             Unit* victim = engineer->GetVictim();
             if (!victim || victim == bot || !victim->IsPlayer()) return false;
             Player* holder = static_cast<Player*>(victim);
@@ -378,6 +380,16 @@ namespace ai::the_eye_kaelthas
             // In P3 a dead advisor is no longer feigning death.
             Creature* fire = Stored(bot, Capernian);
             if (!fire || !fire->IsAlive() || !fire->HasAura(29266)) return false;
+            // Bomb (37036) hits within five yards of the tank. A normal
+            // rear attack can still be inside that circle on this small target.
+            if (!tank)
+            {
+                if (bot->GetDistance(holder, true, DIST_CALC_NONE) >= 6.5f * 6.5f) return false;
+                spread::Point const center{engineer->GetPositionX(),engineer->GetPositionY(),engineer->GetPositionZ()};
+                auto const rear = spread::InnerRingPoint(center, 4.1f,
+                    engineer->GetAngle(holder), 1, 2);
+                return TakePost(bot, rear, 0.5f);
+            }
             Team const team = Roster(bot);
             Player* south = team.main == holder ? team.second : team.main;
             if (!south) return false;
@@ -419,6 +431,8 @@ namespace ai::the_eye_kaelthas
                 if (bot!=owner && next->GetEntry()==Sanguinar && !bot->IsWithinDistInMap(next,32.f))
                     return TakePost(bot,{center.x-24.f,center.y,center.z},1.f);
                 if (bot!=owner) return Evade(bot,next,14.f);
+                if (next->GetEntry()==Telonicus)
+                    return TakePost(bot,{center.x-4.1f,center.y,center.z},0.5f);
                 return TakePost(bot,{center.x-2.5f,center.y,center.z},1.f);
             }
             auto lane = [&](Player* p)
@@ -810,7 +824,7 @@ namespace ai::the_eye_kaelthas
             if (early::Evade(bot, actors.gaze, fixated ? 23.f : 18.f)) return true;
         }
         if (actors.bomb && !actors.gaze && !actors.fear && !actors.fire
-            && early::StageWeaponTanks(bot,actors.bomb)) return true;
+            && early::StageAtEngineer(bot,actors.bomb)) return true;
         // Close long approaches during Sanguinar while the next advisor is idle.
         if (actors.fear && !actors.gaze && !actors.bomb && bot->getClass()==CLASS_WARLOCK)
         {
