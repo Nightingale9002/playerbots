@@ -338,9 +338,8 @@ namespace ai::vashj
                 if (Player* runner=Member(bot,looter))
                     sLog.outString("[VASHJ] runner=%s tainted=%u",runner->GetName(),uint32(found.GetCounter()));
             }
-            if (found==tainted && Available(Member(bot,taintedHunter))) return;
-            tainted=found;
-            taintedHunter=0;
+            Player* current=found==tainted ? Member(bot,taintedHunter) : nullptr;
+            if (Available(current)) return;
             Creature* mob=Get(bot,found);
             if (!mob) return;
             // Send the sector owner, or the nearest free hunter if absent.
@@ -353,6 +352,12 @@ namespace ai::vashj
                     if (Player* p=Member(bot,id);Available(p) && (!hunter || mob->GetDistance(p)<mob->GetDistance(hunter)))
                         hunter=p;
             }
+            // A brief panic on the stair must not send a distant guard
+            // across the room. Hand off only to a hunter who can shoot now.
+            if (current && current->HasAura(Panic) && (!hunter
+                || !hunter->IsWithinDistInMap(mob,35.f) || !hunter->IsWithinLOSInMap(mob))) return;
+            tainted=found;
+            taintedHunter=0;
             if (hunter)
             {
                 taintedHunter=hunter->GetGUIDLow();
@@ -499,7 +504,9 @@ namespace ai::vashj
                 if (s.healers[i+3]==id && s.guards[i])
                 {
                     float const a=Tau*GuardDegrees[i]/360.f;
-                    Point const home=Ring(a,13.5f);
+                    // Leave the chase its full 14 yd corridor even while
+                    // casting. FieldPost still follows hunters down the stairs.
+                    Point const home=Ring(a,11.f);
                     for (auto const& k:s.kites)
                         if (auto* c=s.Get(bot,k.strider); c && c->IsAlive()
                             && c->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)
@@ -626,14 +633,12 @@ namespace ai::vashj
         Point GuardPost(Player* bot,State const& s,size_t slot,bool& sidestep)
         {
             // Stand between the incoming paths to avoid the hunter dead zone.
-            // The east ledge blocks the outer post, so step wider on a smaller ring.
+            // Keep both dodge posts outside the chase, including the north turn.
             float const a=Tau*GuardDegrees[slot]/360.f;
-            float const radius=slot==0 ? 42.f : GuardRadius;
             float const step=slot==0 ? .5f : .44f;
-            // Clear the close north lane without moving either dodge post.
-            Point const home=slot==0 ? Ring(3.f*Tau/360.f,41.f) : Ring(a,radius);
-            Point const left=Ring(a-step,radius);
-            Point const right=Ring(a+step,radius);
+            Point const home=slot==0 ? Ring(3.f*Tau/360.f,41.f) : Ring(a,GuardRadius);
+            Point const left=Ring(a-step,GuardRadius);
+            Point const right=Ring(a+step,GuardRadius);
             float leftRoom=24.f*24.f,rightRoom=24.f*24.f;
             sidestep=false;
             for (auto const& duty:s.kites)
