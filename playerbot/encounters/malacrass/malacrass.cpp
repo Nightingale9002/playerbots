@@ -215,7 +215,7 @@ Creature* ActiveBoss(Player* bot) {
                 // casters assigned to a helper that stayed near the spawn.
                 float const lane = std::clamp(bx, 110.0f, 124.0f);
                 for (float y : {968.0f, 960.0f, 941.0f, 933.0f})
-                    for (float x : {lane, 117.0f, 110.0f, 124.0f})
+                    for (float x : {lane, 117.0f, 110.0f, 124.0f, HallLeft + 1.0f, HallRight - 1.0f})
                     {
                         float z;
                         if (!clear(x, y, 16.0f)
