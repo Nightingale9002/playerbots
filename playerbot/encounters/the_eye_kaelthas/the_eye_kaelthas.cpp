@@ -12,6 +12,10 @@
 #include "Loot/LootMgr.h"
 #include "Server/WorldSession.h"
 #include "Spells/Spell.h"
+#include "playerbot/MovementPlanningTick.h"
+#include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/PullbackSafety.h"
+#include <cmath>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -151,7 +155,7 @@ namespace ai::the_eye_kaelthas
             if (job == Job::Main) return fear ? Sanguinar : bomb ? Telonicus : 0;
             if (job == Job::OtherTank) return bomb ? Telonicus : 0;
             if (job == Job::FireTank && fire) return Capernian;
-            if (job == Job::Melee) return bomb ? Telonicus : fear ? Sanguinar : gaze ? Thaladred : 0;
+            if (job == Job::Melee) return bomb ? Telonicus : fear ? Sanguinar : 0;
             return gaze ? Thaladred : bomb ? Telonicus : fear ? Sanguinar : fire ? Capernian : 0;
         }
 
@@ -182,6 +186,81 @@ namespace ai::the_eye_kaelthas
             }
         };
 
+        // Gaze can change to any player. Stay on the near side of the raid,
+        // steering the chase along short chords rather than across the stack.
+        using XY = pullback::Point;
+        struct Turn { XY end; float score; };
+
+        std::vector<Turn> Turns(XY raid, XY boss, XY runner, std::vector<XY> const& members)
+        {
+            auto distance = [](XY a, XY b) { return std::hypot(a.x-b.x, a.y-b.y); };
+            float const reach = distance(raid, boss);
+            float const gap = distance(runner, boss);
+            float const side = (boss.x-raid.x)*(runner.y-raid.y) - (boss.y-raid.y)*(runner.x-raid.x);
+            std::vector<Turn> turns;
+            for (unsigned i = 0; i < 16; ++i)
+            {
+                float const angle = float(i) * 0.392699082f;
+                XY const end{raid.x + 24.f*std::cos(angle), raid.y + 24.f*std::sin(angle), 0.f};
+                // If he is already inside either margin, allow only paths
+                // that open the gap. Never cut back through his melee range.
+                float const lead = distance(end, boss);
+                if (lead < 21.f || pullback::SegmentDistance(raid, boss, end) < std::min(reach, 16.f) - 0.1f
+                    || pullback::SegmentDistance(boss, runner, end) < std::min(gap, 14.f) - 0.1f) continue;
+                float const turn = (boss.x-raid.x)*(end.y-raid.y) - (boss.y-raid.y)*(end.x-raid.x);
+                float score = distance(runner,end) + std::abs(lead-26.f)*0.65f;
+                if (std::abs(side) > 4.f*reach && side*turn < 0.f) score += 30.f;
+                for (XY const& member : members)
+                    if (pullback::SegmentDistance(member, boss, end) < 12.f) score += 8.f;
+                turns.push_back({end,score});
+            }
+            std::sort(turns.begin(),turns.end(),[](Turn const& a,Turn const& b){return a.score < b.score;});
+            return turns;
+        }
+
+        bool Kite(Player* bot, Creature* gaze)
+        {
+            auto point = [](Unit* u) { return XY{u->GetPositionX(),u->GetPositionY(),0.f}; };
+            XY raid{};
+            std::vector<XY> members;
+            for (auto* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* p = ref->getSource();
+                if (!p || p == bot || p->IsGameMaster() || !p->IsAlive() || !p->IsInMap(bot)) continue;
+                members.push_back(point(p));
+                raid.x += p->GetPositionX();
+                raid.y += p->GetPositionY();
+            }
+            if (members.empty()) return false;
+            // A stable grid keeps native navigation on the same spline while
+            // individual casters adjust their positions.
+            raid.x = 2.f * std::round(raid.x / (2.f * members.size()));
+            raid.y = 2.f * std::round(raid.y / (2.f * members.size()));
+            XY const boss = point(gaze), start = point(bot);
+            float const margin = std::min(14.f,std::hypot(boss.x-start.x,boss.y-start.y)) - 0.1f;
+            auto safe = [&](Movement::PointsArray const& path)
+            {
+                for (size_t i = 1; i < path.size(); ++i)
+                    if (pullback::SegmentDistance(boss,{path[i-1].x,path[i-1].y,0.f},
+                        {path[i].x,path[i].y,0.f}) < margin) return false;
+                return true;
+            };
+            MotionMaster::MovementScope scope(*bot->GetMotionMaster(),MovementOwner::BossMechanic);
+            for (auto const& turn : Turns(raid,boss,start,members))
+            {
+                ai::spread::Point goal{turn.end.x,turn.end.y,bot->GetPositionZ()};
+                if (!partypos::TerrainOK(bot->GetMap(),goal.z+2.f,goal.x,goal.y,goal.z)
+                    || !partypos::SafeFromHazards(bot,goal.x,goal.y)) continue;
+                if (partypos::ReachedPoint2d(bot,goal.x,goal.y,1.f))
+                    return botmove::Hold(bot,MovementOwner::BossMechanic);
+                if (!botmove::Reserve(bot,MovementOwner::BossMechanic)) break;
+                if (bot->IsNonMeleeSpellCasted(false,false,true)) bot->InterruptNonMeleeSpells(false);
+                if (encounterposition::MoveToPoint(bot,goal,safe,nullptr,0.7f)) return true;
+                if (!movementplanning::Frame::Allowed()) break;
+            }
+            return false;
+        }
+
         bool Evade(Player* bot, Creature* source, float radius)
         {
             hazard::Hazard area;
@@ -207,7 +286,9 @@ namespace ai::the_eye_kaelthas
     bool AllowsAdvisor(Player* bot, Unit* target)
     {
         if (!bot || !target || bot->GetMapId() != 550 || target->GetTypeId() != TYPEID_UNIT) return true;
-        if (target->GetEntry() == early::Thaladred && target->GetVictim() == bot) return false;
+        if (target->GetEntry() == early::Thaladred)
+            return target->GetVictim() != bot && (!bot->GetPlayerbotAI()
+                || (!PlayerbotAI::IsTank(bot) && !bot->GetPlayerbotAI()->IsMelee(bot)));
         if (target->GetEntry() != early::Capernian) return true;
         return !bot->GetPlayerbotAI() || !bot->GetPlayerbotAI()->IsMelee(bot);
     }
@@ -514,7 +595,14 @@ namespace ai::the_eye_kaelthas
         early::Advisors const actors(bot);
         if (!actors.Active())
             return early::InWeapons(bot) && early::EquipWeapons(ai, bot);
-        if (actors.gaze && actors.gaze->GetVictim() == bot && early::Evade(bot, actors.gaze, 15.f)) return true;
+        if (actors.gaze)
+        {
+            bool const fixated = actors.gaze->GetVictim() == bot;
+            if (bot->GetVictim() == actors.gaze && !AllowsAdvisor(bot, actors.gaze)) bot->AttackStop();
+            if (fixated && early::Kite(bot, actors.gaze)) return true;
+            // Even the next gaze target must already be outside melee reach.
+            if (early::Evade(bot, actors.gaze, fixated ? 23.f : 15.f)) return true;
+        }
         if (!actors.fire) return false;
         // 36970 hits within 10 yd. Keep the ranged tank out of the burst.
         if (early::Evade(bot, actors.fire, 10.f)) return true;
