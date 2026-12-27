@@ -884,7 +884,13 @@ namespace ai::the_eye_kaelthas
                 // Do not drag a tanked weapon away or interrupt ongoing healing.
                 if (nearbyOnly || ((tank || heal) && !bot->getAttackers().empty())) return false;
                 MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
-                return botmove::MoveTo(bot, best, 2.f);
+                // A weapon killed at its summon point can remain suspended.
+                // Approach on the floor, then check actual 3D loot range as usual.
+                float x, y, z = best->GetPositionZ();
+                best->GetNearPoint2d(x, y, 2.f, best->GetAngle(bot));
+                if (!bot->GetMap()->GetHeightInRange(x, y, z)
+                    || best->GetDistance(x, y, z, DIST_CALC_NONE) > 4.f * 4.f) return false;
+                return botmove::MoveTo(bot, x, y, z);
             }
             auto const guid = best->GetObjectGuid();
             bool const got = LootSlot(bot, guid, wanted);
@@ -949,6 +955,17 @@ namespace ai::the_eye_kaelthas
         if (early::CurrentWave(bot) == Wave::Advisors
             && (!actors.fire || bot->getClass() != CLASS_WARLOCK || bot != early::Roster(bot).fire)
             && early::EquipWeapons(ai, bot, true)) return true;
+        // The staff does not block Bellowing Roar. Use a shadow priest
+        // on the returning Sanguinar's tank without displacing a heal.
+        constexpr uint32 fearWard = 6346;
+        if (actors.fear && bot->getClass() == CLASS_PRIEST && !PlayerbotAI::IsHeal(bot)
+            && early::CurrentWave(bot) == Wave::Advisors && bot->HasSpell(fearWard)
+            && bot->IsSpellReady(fearWard) && !bot->IsNonMeleeSpellCasted(false, false, true))
+        {
+            Player* tank = early::Roster(bot).main;
+            if (tank && !tank->HasAura(fearWard) && !tank->HasAura(44863)
+                && ai->CanCastSpell(fearWard, tank, 0) && ai->CastSpell(fearWard, tank)) return true;
+        }
         if (!actors.fire) return false;
         // P1 only. Once Telonicus has activated these lanes no longer apply.
         if (early::Waiting(early::Stored(bot,early::Telonicus))
