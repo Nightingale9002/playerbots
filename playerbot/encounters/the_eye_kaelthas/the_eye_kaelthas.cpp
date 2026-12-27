@@ -1007,6 +1007,17 @@ namespace ai::the_eye_kaelthas
             if (wave == Wave::Idle) return early::PrepareAdvisor(bot,early::Next(bot));
             if (wave == Wave::Advisors)
                 return early::EquipWeapons(ai, bot, true);
+            // The bow can keep shooting outside Swipe range. Close only on
+            // a mutual target, after the initial melee weapons are assigned.
+            Unit* victim = bot->GetVictim();
+            if (wave == Wave::Weapons && victim && victim->GetEntry() == 21268
+                && victim->GetVictim() == bot && PlayerbotAI::IsTank(bot)
+                && !bot->CanReachWithMeleeAttack(victim) && !early::ActiveWeapon(bot, 21270)
+                && ai->CanMove())
+            {
+                MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
+                if (botmove::MoveTo(bot, victim, 2.f)) return true;
+            }
             if (early::EquipWeapons(ai, bot)) return true;
 
             // Shield Bash picks a nearby caster even when a tank holds the
