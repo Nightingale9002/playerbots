@@ -27541,9 +27541,9 @@ namespace ai
         if (!caster || !info || !CanStartDamageArea(bot, info, decision.target)) return false;
         if (caster->IsNonMeleeSpellCasted(false, false, true))
         {
-            if (!decision.healing || !interrupts::CanYieldDamageCast(caster)) return false;
+            if (!decision.urgent || !interrupts::CanYieldDamageCast(caster)) return false;
             // Select already passed native readiness. Only ordinary damage may
-            // yield to this assigned heal interrupt; healing/mechanics retain ownership.
+            // yield to this assigned urgent interrupt; healing/mechanics retain ownership.
             for (CurrentSpellTypes type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
                 if (Spell* current = caster->GetCurrentSpell(type))
                     if (current->getState() != SPELL_STATE_FINISHED && current->getState() != SPELL_STATE_TRAVELING)

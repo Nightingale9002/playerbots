@@ -230,6 +230,7 @@ namespace ai { namespace spread {
     {
         uint32 mapId, entry, spell;
         uint32 remainingMs; // zero = any time during the initial cast
+        bool urgent = false; // May interrupt a damage rotation and use the reserved interrupt.
     };
 
     inline InterruptTimingRule const* InterruptTimingRules(size_t& count)
@@ -238,6 +239,7 @@ namespace ai { namespace spread {
             {532u, 16524u, 29953u, 1000u}, // fireball: final second
             {532u, 16524u, 29954u, 1000u}, // frostbolt: final second
             {532u, 16524u, 29955u, 0u},    // arcane missiles: initial cast only
+            {568u, 24239u, 43428u, 0u, true}, // Malacrass: stolen Frostbolt
         };
         count = sizeof(rules) / sizeof(rules[0]);
         return rules;

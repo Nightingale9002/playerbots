@@ -527,17 +527,30 @@ namespace ai { namespace interrupts {
         return pet && pet->HasSpell(id) ? static_cast<Unit*>(pet) : nullptr;
     }
 
+    static bool UrgentDamageCast(Unit* target)
+    {
+        Spell* cast = target ? target->GetCurrentSpell(CURRENT_GENERIC_SPELL) : nullptr;
+        if (!cast || cast->getState() != SPELL_STATE_CASTING || !cast->m_spellInfo) return false;
+        size_t count = 0;
+        auto const* rules = ai::spread::InterruptTimingRules(count);
+        for (size_t i = 0; i < count; ++i)
+            if (rules[i].urgent && rules[i].spell == cast->m_spellInfo->Id
+                && rules[i].entry == target->GetEntry() && rules[i].mapId == target->GetMapId())
+                return true;
+        return false;
+    }
+
     static bool Due(Unit* target, uint32 lead = 0)
     {
         if (!target) return false;
         uint64 const window = uint64(std::max(uint32(500), sPlayerbotAIConfig.reactDelay)) + lead;
-        bool const healing = PossibleAttackTargetsValue::IsHealerCaster(target);
+        bool const urgent = PossibleAttackTargetsValue::IsHealerCaster(target) || UrgentDamageCast(target);
         for (CurrentSpellTypes type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
             if (Spell* cast = target->GetCurrentSpell(type))
             {
                 if (cast->getState() == SPELL_STATE_CHANNELING) return true;
                 if (cast->getState() == SPELL_STATE_CASTING && cast->GetCastedTime() > 0
-                    && (healing || cast->GetCastedTime() <= window)) return true;
+                    && (urgent || cast->GetCastedTime() <= window)) return true;
             }
         return false;
     }
@@ -550,7 +563,7 @@ namespace ai { namespace interrupts {
         if (!id || !info || !caster || !caster->IsAlive() || !caster->IsInWorld() || !caster->IsInMap(target)
             || !caster->IsSpellReady(id)
             || (caster->IsNonMeleeSpellCasted(false, false, true)
-                && (!(prediction || PossibleAttackTargetsValue::IsHealerCaster(target)) || !CanYieldDamageCast(caster)))
+                && (!(prediction || PossibleAttackTargetsValue::IsHealerCaster(target) || UrgentDamageCast(target)) || !CanYieldDamageCast(caster)))
             || bot->IsMounted() || !caster->IsWithinLOSInMap(target, true)) return false;
         uint8 const mask = StopMask(caster, target, info, execute);
         if (!mask || GetSpellCastTime(info, caster) != 0) return false;
@@ -768,6 +781,8 @@ namespace ai { namespace interrupts {
                 && !partycontrol::Pending(bot, bot, enemy, partycontrol::StopsCast);
             if (!due) continue;
             Task task{enemy, std::vector<Decision>(actors.size()), std::vector<uint32>(actors.size())};
+            // Keep the actual healer memory and heal ordering independent of damage casts.
+            bool const urgentDamage = UrgentDamageCast(enemy);
             task.healing = heal;
             task.darkMending = darkMending;
             if (mending)
@@ -781,12 +796,13 @@ namespace ai { namespace interrupts {
                 Skill const& skill = skills[i];
                 // A normal spell sharing the reserved category can still stop
                 // a heal, but may not spend that category on ordinary damage.
-                if ((i == reserve && !task.darkMending) || (!heal && usesReserve(skill))
-                    || task.choices[skill.actor].spell) continue;
+                if (task.choices[skill.actor].spell) continue;
+                if (!urgentDamage && ((i == reserve && !task.darkMending) || (!heal && usesReserve(skill))))
+                    continue;
                 if (isDarkMendingWarden(skill.actor) && !task.mendingFocus) continue;
                 if (ready(skill, enemy, true))
                 {
-                    task.choices[skill.actor] = {enemy, skill.info->Id, skill.name, heal};
+                    task.choices[skill.actor] = {enemy, skill.info->Id, skill.name, heal || urgentDamage};
                     task.cooldowns[skill.actor] = skill.Duration();
                 }
             }

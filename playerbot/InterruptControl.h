@@ -20,7 +20,7 @@ namespace ai { namespace interrupts {
         Unit* target = nullptr;
         uint32 spell = 0;
         char const* name = nullptr;
-        bool healing = false;
+        bool urgent = false;
     };
 
     std::vector<char const*> SpellNames(Player* bot);
