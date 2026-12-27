@@ -323,6 +323,9 @@ namespace ai::vashj
                 if (!corpse) looter=0;
                 return;
             }
+            // CoreDuty runs before the live target. A previous corpse must
+            // not send this wave's runner back to the opposite stair.
+            if (found!=tainted) corpse.Clear();
             // Commit one melee as soon as the tainted elemental is visible.
             // Leave the remaining melee on the elite stack and inner relay.
             if (found!=tainted || !Member(bot,looter))
@@ -1021,7 +1024,13 @@ namespace ai::vashj
                 if (bot->getClass()==CLASS_ROGUE && target->IsAlive() && !bot->IsWithinDistInMap(target,PlatformRadius))
                     if (PlayerbotAI* ai=bot->GetPlayerbotAI(); ai && !ai->SkillIssuedThisTick()
                         && ai->CanCastSpell("sprint",bot,EFFECT_MASK_ALL)) ai->CastSpell("sprint",bot);
-                Approach(bot,target,1.5f);
+                // Long stair crossings can exceed one complete path. Use
+                // the same partial progress as the guards, then close on
+                // the unit itself once we are on its side of the platform.
+                if (!bot->IsWithinDistInMap(target,PlatformRadius))
+                    Advance(bot,{target->GetPositionX(),target->GetPositionY(),target->GetPositionZ()});
+                else
+                    Approach(bot,target,1.5f);
             }
             else if (bot->IsMoving()) botmove::StopOwned(bot,MovementOwner::BossMechanic);
             return true;
@@ -1068,6 +1077,11 @@ namespace ai::vashj
                         unsigned(goal->HasFlag(GAMEOBJECT_FLAGS,GO_FLAG_NO_INTERACT)));
                     return true;
                 }
+                // While the lane is blocked the hunter can still fire from
+                // the rooted position, even before a relay is assigned.
+                auto waitForRelay=[&] {
+                    return bot->getClass()!=CLASS_HUNTER || !WaterInReach(bot,s,false);
+                };
                 Player* receiver=Member(bot,s.relay);
                 // A runner caught in the strider's Panic cannot take the
                 // core. Release the post so another melee can run it now.
@@ -1109,15 +1123,10 @@ namespace ai::vashj
                         }
                     }
                     unsigned option=s.relayOption;
-                    if (!receiver || !RelayPoint(bot,receiver,Station(goal),p,option))
+                    if (!receiver || !RelayPoint(bot,receiver,Station(goal),p,option) || !ClearRelay(receiver,s,p))
                     {
                         s.itemAt=now;
-                        return true;
-                    }
-                    if (!ClearRelay(receiver,s,p))
-                    {
-                        s.itemAt=now;
-                        return true;
+                        return waitForRelay();
                     }
                     s.relayOption=option;
                     s.relayPost=p;
@@ -1146,10 +1155,7 @@ namespace ai::vashj
                             bot->GetDistance(receiver),unsigned(bot->IsWithinLOSInMap(receiver)));
                         s.relayAt=now;
                     }
-                    // The core roots the hunter but does not silence shots.
-                    // While the next leg is blocked, keep covering this stair
-                    // from here. A ready receiver still gets the core first.
-                    return bot->getClass()!=CLASS_HUNTER || !WaterInReach(bot,s,false);
+                    return waitForRelay();
                 }
                 SpellCastTargets targets;
                 targets.setUnitTarget(receiver);
