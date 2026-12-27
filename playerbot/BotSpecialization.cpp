@@ -582,7 +582,10 @@ private:
                 ((proto->Flags & ITEM_FLAG_UNIQUE_EQUIPPABLE) && !unique.insert(entry).second))
             { error = "固定装备数据非法，物品=" + std::to_string(entry); return false; }
             int32 const suffix = ResistanceSuffix(entry, resistanceTab, phase);
-            newGear[slot].reset(Item::CreateItem(entry, 1, bot, uint32(suffix)));
+            // Random properties queue owner updates immediately. Keep candidates
+            // ownerless until EquipItem assigns the slot and owner in VisualizeItem;
+            // retained, borrowed and rejected candidates can be destroyed unsaved.
+            newGear[slot].reset(Item::CreateItem(entry, 1, nullptr, uint32(suffix)));
             if (!newGear[slot]) { error = "固定装备创建失败"; return false; }
             if (suffix && !MatchesResistanceSuffix(newGear[slot].get(), resistanceTab, phase))
             { error = "抗性装词缀生成失败"; return false; }
@@ -801,7 +804,7 @@ private:
                 error = "指定专精缺少合法装备，部位=" + std::to_string(slot) + "，原装备未动";
                 return false;
             }
-            Item* item = Item::CreateItem(best,1,bot);
+            Item* item = Item::CreateItem(best, 1, nullptr);
             if (!item) { error = "新装备创建失败，原装备未动"; return false; }
             newGear[slot].reset(item);
             if (item->GetProto()->Flags & ITEM_FLAG_UNIQUE_EQUIPPABLE) unique.insert(best);
