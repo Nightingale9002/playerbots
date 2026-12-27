@@ -647,7 +647,8 @@ namespace ai::vashj
             // Keep both dodge posts outside the chase, including the north turn.
             float const a=Tau*GuardDegrees[slot]/360.f;
             float const step=slot==0 ? .5f : .44f;
-            Point const home=slot==0 ? Ring(3.f*Tau/360.f,41.f) : Ring(a,GuardRadius);
+            // See past the north obstruction before the strider forces a sidestep.
+            Point const home=slot==0 ? Ring(7.f*Tau/360.f,39.5f) : Ring(a,GuardRadius);
             Point const left=Ring(a-step,GuardRadius);
             Point const right=Ring(a+step,GuardRadius);
             float leftRoom=24.f*24.f,rightRoom=24.f*24.f;
