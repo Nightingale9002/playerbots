@@ -77,6 +77,14 @@ namespace ai
                 && ai::spread::Distance(endpoint, goal) > ai::spread::Distance(tank, goal);
         }
 
+        static ChaseMovementGenerator const* FollowingTank(Unit* boss, Player* bot)
+        {
+            MovementGenerator const* movement = boss->GetMotionMaster()->GetCurrent();
+            ChaseMovementGenerator const* chase = movement && movement->GetMovementGeneratorType() == CHASE_MOTION_TYPE
+                ? static_cast<ChaseMovementGenerator const*>(movement) : nullptr;
+            return chase && chase->GetCurrentTarget() == bot ? chase : nullptr;
+        }
+
         // Both ordinary seating and a mechanic's return use the same boss-first
         // admission. Never infer boss arrival from the tank reaching its seat.
         bool DriveBossToPoint(PlayerbotAI* ai, Player* bot, Unit* boss,
@@ -89,10 +97,8 @@ namespace ai
             if (!ai || !bot || !boss) return false;
             MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), owner);
             bool const aggro = boss->GetVictim() == bot;
-            MovementGenerator const* movement = boss->GetMotionMaster()->GetCurrent();
-            ChaseMovementGenerator const* chase = movement && movement->GetMovementGeneratorType() == CHASE_MOTION_TYPE
-                ? static_cast<ChaseMovementGenerator const*>(movement) : nullptr;
-            bool const follows = chase && chase->GetCurrentTarget() == bot;
+            auto const* chase = FollowingTank(boss, bot);
+            bool const follows = chase != nullptr;
             bool const bossMoving = boss->IsMoving() && !boss->movespline->Finalized();
             BossPullGoal const goal = BossPullDestination(At(boss), At(bot), profile.center, seat,
                 profile.bossTolerance, profile.geometry.arrivalTolerance,
@@ -431,6 +437,19 @@ namespace ai
                 return ai::spread::Route(bot, seat, path, cost, tolerance)
                     && ai::pullback::PositionSafe(bot, seat.x, seat.y, seat.z);
             };
+            // A legal seat can still require an illegal lead step beyond a pillar.
+            // Use the driver's current chase geometry before committing either plan.
+            auto const* chase = malacrassActor ? FollowingTank(target, bot) : nullptr;
+            auto canLead = [&](ai::spread::Point const& center, ai::spread::Point const& seat)
+            {
+                if (!chase) return true;
+                auto const goal = ai::spread::BossPullDestination(here, ai::spread::At(bot), center, seat,
+                    tolerance, FixedBossPoint{}.arrivalTolerance, chase->GetTargetDistance(*target, false),
+                    chase->GetTargetDistance(*target, true), target->GetVictim() == bot,
+                    target->IsMoving() && !target->movespline->Finalized(),
+                    target->IsNonMeleeSpellCasted(false, false, true));
+                return goal.phase == ai::spread::BossPullPhase::Wait || inHall(goal.point, seatRadius);
+            };
             bool const separated = inHall(here, hallRadius)
                 && (!malacrassActor || malacrass::InHall(bot->GetPositionX(), bot->GetPositionY()))
                 && clear(target, here, 0.0f);
@@ -446,6 +465,7 @@ namespace ai
             if (previous != pulls.end() && previous->second.target == target->GetObjectGuid()
                 && inHall(previous->second.center, hallRadius) && inHall(previous->second.seat, seatRadius)
                 && clear(target, previous->second.center, tolerance)
+                && canLead(previous->second.center, previous->second.seat)
                 && reachable(previous->second.seat))
             {
                 out = {target, previous->second.center, previous->second.seat, tolerance};
@@ -503,7 +523,7 @@ namespace ai
                 [](Candidate const& a, Candidate const& b) { return a.cost < b.cost; });
             for (Candidate const& candidate : candidates)
             {
-                if (!reachable(candidate.seat)) continue;
+                if (!canLead(candidate.center, candidate.seat) || !reachable(candidate.seat)) continue;
                 Pull const pull{target->GetObjectGuid(), candidate.center, candidate.seat};
                 pulls[bot->GetObjectGuid()] = pull;
                 out = {target, pull.center, pull.seat, tolerance};
