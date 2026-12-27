@@ -327,6 +327,7 @@ namespace
         uint32 lastOwnDiag = 0;              // [2026-11-03] combat ownership diagnostic throttle
         // [2026-10-31 站长口径] [DPSFSM-MELEE] 诊断的节流（战士/盗贼共用一个字段：一只 bot 只会是其中一种）
         uint32 lastMeleeLog = 0;
+        uint32 lastFinisherLog[2] = {};
         // [2026-11-23 站长口径] 打断/控制/引导三个切片的节流（毫秒，WorldTimer）
         uint32 kickAt = 0;          // 上次成功打断
         uint32 ccCastAt = 0;        // 上次成功交控制
@@ -2872,6 +2873,8 @@ namespace
     {
         return enemy && enemy->GetTypeId() == TYPEID_UNIT && enemy->IsAlive()
             && enemy->IsInMap(bot) && partycontrol::executiondetail::NeedsRescue(bot, enemy)
+            // A fixating hazard can chase into melee range without ever swinging.
+            && (!enemy->AI() || enemy->AI()->IsMeleeEnabled())
             && enemy->CanReachWithMeleeAttack(enemy->GetVictim());
     }
 
@@ -3449,6 +3452,25 @@ namespace
 
     bool TryCast(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* name, Unit* target)
     {
+        if (m->spec == Spec::Combat && s.combo == 5 && s.target && name
+            && s.bot->GetMapId() == encounterposition::mechanics::ZulAmanMapId
+            && sPlayerbotAIConfig.simMode && PlayerbotAI::PullAdmissionTraceEnabled()
+            && (!std::strcmp(name, "rupture") || !std::strcmp(name, "eviscerate")))
+        {
+            uint32 const now = WorldTimer::getMSTime();
+            uint32& last = m->lastFinisherLog[name[0] == 'r' ? 0 : 1];
+            if (!last || WorldTimer::getMSTimeDiff(last, now) >= 3000)
+            {
+                last = now;
+                AssignedControlAudit audit;
+                bool const cast = CastChecked(ai, m, s, name, target, nullptr, false, 0, &audit);
+                auto const skill = m->ids.find(name);
+                sLog.outError("[ROGUE-FINISH] bot=%u target=%u comboTarget=%u energy=%d name=%s id=%u cast=%u stage=%s probe=%d result=%d",
+                    s.bot->GetGUIDLow(), (target ? target : s.target)->GetGUIDLow(), s.bot->GetComboTargetGuid().GetCounter(),
+                    s.energy, name, skill == m->ids.end() ? 0u : skill->second, uint32(cast), audit.stage, audit.probe, audit.result);
+                return cast;
+            }
+        }
         return CastChecked(ai, m, s, name, target);
     }
 
