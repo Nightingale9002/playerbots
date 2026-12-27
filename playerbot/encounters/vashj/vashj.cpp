@@ -391,7 +391,40 @@ namespace ai::vashj
         // Do not aim from the exact centre: even a small step flips the cone.
         constexpr float GuardDegrees[Sectors]={0.f,90.f,192.f,271.f};
 
-        Point RaidPost(State const& s,unsigned id)
+        using LanePoint = pullback::Point;
+
+        LanePoint XY(Unit const* unit)
+        {
+            return {unit->GetPositionX(),unit->GetPositionY(),0.f};
+        }
+
+        // Share the near-flank turn with players yielding to the strider.
+        float NextTurn(Unit* runner,Creature* walker)
+        {
+            float const a=std::atan2(runner->GetPositionY()-Y,runner->GetPositionX()-X);
+            float const b=std::atan2(walker->GetPositionY()-Y,walker->GetPositionX()-X);
+            float const turn=std::sin(a-b)>=0.f ? 1.f : -1.f;
+            float const next=a+turn*.52f;
+            // A pickup from the middle must not cut back across the raid.
+            if (runner->GetDistance2d(X,Y)<PlatformRadius && std::cos(next-b)<std::cos(.94f))
+                return b+turn*.94f;
+            return next;
+        }
+
+        // Only a visible strider actually chasing its assigned player can
+        // reserve a turn. The caster alone is never an avoidance source.
+        float ChaseRoom(Creature* c,State::Kite const& k,LanePoint const& p)
+        {
+            Unit* victim=c->GetVictim();
+            if (!victim || !victim->IsPlayer() || !k.kiter || victim->GetGUIDLow()!=k.kiter)
+                return 1000.f;
+            Point const next=k.circling && !partypos::ReachedPoint2d(victim,k.post.x,k.post.y,3.f)
+                ? k.post : Ring(NextTurn(victim,c),KiteRadius);
+            return std::min(pullback::SegmentDistance(p,XY(c),XY(victim)),
+                pullback::SegmentDistance(p,XY(c),{next.x,next.y,0.f}));
+        }
+
+        Point RaidPost(Player* bot,State const& s,unsigned id)
         {
             // Cover the whole inner ring, even opposite the raid.
             if (s.KiteHealer(id)) return Ring(Tau*.5f,2.f);
@@ -400,7 +433,16 @@ namespace ai::vashj
             // next four can cover their matching guard even on a sidestep.
             for (size_t i=0;i<Sectors && i+3<s.healers.size();++i)
                 if (s.healers[i+3]==id && s.guards[i])
-                    return Ring(Tau*GuardDegrees[i]/360.f,13.5f);
+                {
+                    float const a=Tau*GuardDegrees[i]/360.f;
+                    Point const home=Ring(a,13.5f);
+                    for (auto const& k:s.kites)
+                        if (auto* c=s.Get(bot,k.strider); c && c->IsAlive()
+                            && c->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)
+                            && ChaseRoom(c,k,{home.x,home.y,0.f})<14.f)
+                            return Ring(a,9.f);
+                    return home;
+                }
             return Ring(Tau*.5f,s.Inner(id) ? 3.f : 6.f);
         }
 
@@ -525,12 +567,18 @@ namespace ai::vashj
             for (auto const& duty:s.kites)
             {
                 Creature* c=s.Get(bot,duty.strider);
-                if (!c || !c->IsAlive() || c->GetDistance2d(X,Y,DIST_CALC_NONE)<=KiteRadius*KiteRadius
-                    || c->GetDistance2d(home.x,home.y,DIST_CALC_NONE)>=24.f*24.f
-                    || !c->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)) continue;
+                if (!c || !c->IsAlive() || !c->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)) continue;
+                if (ChaseRoom(c,duty,{home.x,home.y,0.f})>=14.f
+                    && (c->GetDistance2d(X,Y,DIST_CALC_NONE)<=KiteRadius*KiteRadius
+                        || c->GetDistance2d(home.x,home.y,DIST_CALC_NONE)>=24.f*24.f)) continue;
                 sidestep=true;
-                leftRoom=std::min(leftRoom,c->GetDistance2d(left.x,left.y,DIST_CALC_NONE));
-                rightRoom=std::min(rightRoom,c->GetDistance2d(right.x,right.y,DIST_CALC_NONE));
+                auto clearance=[&](Point const& p)
+                {
+                    float const lane=ChaseRoom(c,duty,{p.x,p.y,0.f});
+                    return std::min(lane*lane,c->GetDistance2d(p.x,p.y,DIST_CALC_NONE));
+                };
+                leftRoom=std::min(leftRoom,clearance(left));
+                rightRoom=std::min(rightRoom,clearance(right));
             }
             if (!sidestep) return home;
             if (leftRoom==rightRoom)
@@ -1007,13 +1055,6 @@ namespace ai::vashj
 
         // Use only the visible pursuit. A nearby ally already inside the
         // corridor is safe to leave behind, never to run back across.
-        using LanePoint = pullback::Point;
-
-        LanePoint XY(Unit const* unit)
-        {
-            return {unit->GetPositionX(),unit->GetPositionY(),0.f};
-        }
-
         bool ClearLane(Player* bot,LanePoint const& start,Point const& post)
         {
             LanePoint const end{post.x,post.y,0.f};
@@ -1060,6 +1101,7 @@ namespace ai::vashj
         bool GiveWay(Player* bot,State& s,Creature* trapped=nullptr)
         {
             Creature* danger=trapped;
+            State::Kite const* lane=nullptr;
             float nearest=trapped ? trapped->GetDistance2d(bot->GetPositionX(),bot->GetPositionY(),DIST_CALC_NONE)
                                   : 24.f*24.f;
             for (auto const& k:s.kites)
@@ -1068,17 +1110,35 @@ namespace ai::vashj
                 if (!c || !c->IsAlive() || k.kiter==bot->GetGUIDLow()
                     || !c->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)) continue;
                 float const d=c->GetDistance2d(bot->GetPositionX(),bot->GetPositionY(),DIST_CALC_NONE);
-                if (d>=nearest) continue;
+                if (danger && d>=nearest) continue;
                 Unit* victim=c->GetVictim();
-                if (d>=15.f*15.f && (!victim || (victim!=bot
-                    && pullback::SegmentDistance(XY(bot),XY(c),XY(victim))>=12.f))) continue;
+                bool const immediate=d<24.f*24.f && (d<15.f*15.f || (victim && (victim==bot
+                    || pullback::SegmentDistance(XY(bot),XY(c),XY(victim))<12.f)));
+                if (!immediate && ChaseRoom(c,k,XY(bot))>=14.f) continue;
                 danger=c;
+                lane=&k;
                 nearest=d;
             }
             if (!danger) return false;
             Unit* victim=danger->GetVictim();
             Point goal{};
             bool found=!trapped && victim==bot && ClearKitePost(bot,danger,danger->GetAngle(bot),goal);
+            if (lane && !trapped && victim!=bot && nearest>=15.f*15.f)
+            {
+                // Clear the turn before resuming a shot or heal. Keep guards
+                // outside the chase and their healers on the inside.
+                auto const post=std::find(s.guards.begin(),s.guards.end(),bot->GetGUIDLow());
+                if (post!=s.guards.end())
+                    goal=GuardPost(bot,s,post-s.guards.begin(),found);
+                else if (PlayerbotAI::IsHeal(bot))
+                {
+                    goal=RaidPost(bot,s,bot->GetGUIDLow());
+                    found=true;
+                }
+                if (found && (partypos::ReachedPoint2d(bot,goal.x,goal.y,1.6f)
+                    || ChaseRoom(danger,*lane,{goal.x,goal.y,0.f})<14.f
+                    || danger->GetDistance2d(goal.x,goal.y,DIST_CALC_NONE)<15.f*15.f)) found=false;
+            }
             if (!found)
             {
                 float const away=danger->GetAngle(bot);
@@ -1097,6 +1157,7 @@ namespace ai::vashj
                             Unit* target=c->GetVictim();
                             LanePoint const to=target && target!=bot ? XY(target) : XY(c);
                             room=std::min(room,pullback::SegmentDistance(end,XY(c),to));
+                            if (target!=bot) room=std::min(room,ChaseRoom(c,k,end));
                         }
                     if (room<=best || ((trapped || victim==bot) && !ClearLane(bot,danger,p))
                         || !partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)) continue;
@@ -1426,21 +1487,14 @@ namespace ai::vashj
                     if (!duty->circling || partypos::ReachedPoint2d(bot,duty->post.x,duty->post.y,3.f)
                         || !ClearLane(bot,walker,duty->post))
                     {
-                        float a=std::atan2(bot->GetPositionY()-Y,bot->GetPositionX()-X);
-                        float b=std::atan2(walker->GetPositionY()-Y,walker->GetPositionX()-X);
-                        // The raised eastern landing cuts across the 43 yd
-                        // ring. Stay on the continuous floor inside its lip.
-                        float const turn=std::sin(a-b)>=0.f ? 1.f : -1.f;
-                        // On a pickup from the middle, a step relative to the
-                        // caster can aim across the raid. Leave on the near
-                        // flank of the strider, then resume normal ring legs.
-                        float next=a+turn*.52f;
-                        if (bot->GetDistance2d(X,Y)<PlatformRadius && std::cos(next-b)<std::cos(.94f))
-                            next=b+turn*.94f;
+                        float const next=NextTurn(bot,walker);
                         if (!ClearKitePost(bot,walker,next,duty->post))
                         {
                             duty->circling=false;
-                            return GiveWay(bot,*s,walker);
+                            // Never fall through to a stationary cast while boxed in.
+                            if (bot->IsNonMeleeSpellCasted(false)) bot->InterruptNonMeleeSpells(false);
+                            GiveWay(bot,*s,walker);
+                            return true;
                         }
                         duty->circling=true;
                     }
@@ -1573,7 +1627,7 @@ namespace ai::vashj
                 }
             }
         if (holdShot || it==s->angle.end()) return false;
-        Point const raid=RaidPost(*s,id);
+        Point const raid=RaidPost(bot,*s,id);
         if (healer) return Move(bot,raid,1.f);
         if (guard!=s->guards.end()) return false;
         if (target && target->GetEntry()==Strider)
