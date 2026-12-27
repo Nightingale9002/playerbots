@@ -917,6 +917,23 @@ namespace ai::vashj
             return strider || WorldTimer::getMSTimeDiff(s.finalWait,now)<6000;
         }
 
+        bool ClearRelay(Player* receiver,State const& s,Point const& post)
+        {
+            // The landing can be safe on the stairs while the run from the
+            // centre crosses Panic. Recheck the remaining leg as it moves.
+            LanePoint const start=XY(receiver),end{post.x,post.y,0.f};
+            for (auto const& k:s.kites)
+            {
+                Creature* c=s.Get(receiver,k.strider);
+                if (!c || !c->IsAlive() || !c->IsVisibleForOrDetect(receiver,receiver->GetCamera().GetBody(),true)) continue;
+                if (pullback::SegmentDistance(XY(c),start,end)<18.f) return false;
+                for (float t:{.25f,.5f,.75f,1.f})
+                    if (ChaseRoom(c,k,{start.x+t*(end.x-start.x),start.y+t*(end.y-start.y),0.f})<16.f)
+                        return false;
+            }
+            return true;
+        }
+
         bool CoreDuty(Player* bot,State& s)
         {
             unsigned const id=bot->GetGUIDLow();
@@ -998,16 +1015,11 @@ namespace ai::vashj
                         s.itemAt=now;
                         return true;
                     }
-                    // A runner sent onto a passing strider gets feared before
-                    // the handoff. Retry this same landing after it passes.
-                    for (auto const& duty:s.kites)
-                        if (auto* c=s.Get(bot,duty.strider); c && c->IsAlive()
-                            && c->GetDistance2d(p.x,p.y,DIST_CALC_NONE)<16.f*16.f
-                            && c->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true))
-                        {
-                            s.itemAt=now;
-                            return true;
-                        }
+                    if (!ClearRelay(receiver,s,p))
+                    {
+                        s.itemAt=now;
+                        return true;
+                    }
                     s.relayOption=option;
                     s.relayPost=p;
                     s.relay=receiver->GetGUIDLow();
@@ -1055,6 +1067,11 @@ namespace ai::vashj
                 else
                 {
                     if (partypos::ReachedPoint2d(bot,s.relayPost.x,s.relayPost.y,1.f)) return true;
+                    if (!ClearRelay(bot,s,s.relayPost))
+                    {
+                        if (bot->IsMoving()) botmove::StopOwned(bot,MovementOwner::BossMechanic);
+                        return true;
+                    }
                     MotionMaster::MovementScope scope(*bot->GetMotionMaster(),MovementOwner::BossMechanic);
                     botmove::Reserve(bot,MovementOwner::BossMechanic);
                     char const* reason=nullptr;
