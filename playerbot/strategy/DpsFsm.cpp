@@ -14754,11 +14754,27 @@ namespace ai
     {
         int role = 0; // Existing roles: auto, tank, raid, dispel.
         Player* tank = nullptr;
+        bool sharedRaid = false;
     };
 
     static HealDuty HealAssignedDutyFor(Player* bot, BotMem* m, healing::Strategy const& strategy)
     {
         HealDuty duty{int(TP(m, "heal_role", 0.0) + 0.5), nullptr};
+        // Use instance capacity, not roster size (observers may be grouped).
+        // Ten-player raids have no automatic tank slots. In 25-player raids
+        // only an encounter's explicit grouping or tank mechanic reserves them.
+        if (!duty.role && bot->GetGroup() && bot->GetMap() && bot->GetMap()->IsRaid()
+            && PlayerbotAI::IsHeal(bot))
+        {
+            uint32 const capacity = bot->GetMap()->GetMaxPlayers();
+            if (capacity == 10) return {0, nullptr, true};
+            if (capacity == 25 && !strategy.active && !encountergroup::Active(bot))
+            {
+                if (Player* tank = encountercombat::AssignedTankPatient(bot)) return {1, tank};
+                if (!encountercombat::SpecialHealingAnchor(bot) && !encountercombat::RotationHealingAnchor(bot))
+                    return {0, nullptr, true};
+            }
+        }
         if(Player* tank=encountercombat::AssignedTankPatient(bot))return {1,tank};
         if (strategy.raidHealing && duty.role != 3) return {2, nullptr};
         // Group triage already identifies both conventional and ranged owners.
@@ -14888,68 +14904,6 @@ namespace ai
                 return duty;
             }
         }
-        // [2026-12-09 站长口径] 10 人团：**至少 1 个看t + 1 个看团**，第三名及以后交给自动调整。
-        //   看t 的蓝量交接仍走下方既有的 recover_mana 逻辑（primary 蓝低时换人，原 owner 转看团）。
-        //   显式 heal_role（1/2/3）和"多人显式看t"保持原有分配，不被这条规则重排。
-        bool const tenManRaid = bot->GetGroup()->IsRaidGroup() && bot->GetGroup()->GetMembersCount() <= 10;
-        if (tenManRaid && !tanks.empty() && duty.role == 0
-            && std::none_of(healers.begin(), healers.end(),
-                [](Healer const& h) { return h.role == 1; }))
-        {
-            std::vector<Healer> tankPool;
-            for (Healer const& h : healers)
-                if (h.role != 2) tankPool.push_back(h);   // 显式看团的不抢看t
-            if (!tankPool.empty())
-            {
-                std::sort(tanks.begin(), tanks.end(), [&](Player* a, Player* b)
-                {
-                    bool const al = bot->GetGroup()->IsLeader(a->GetObjectGuid());
-                    bool const bl = bot->GetGroup()->IsLeader(b->GetObjectGuid());
-                    return al != bl ? al : a->GetGUIDLow() < b->GetGUIDLow();
-                });
-                std::sort(tankPool.begin(), tankPool.end(), [](Healer const& a, Healer const& b)
-                {
-                    // 看t 优先：奶骑 > 戒律牧 > 其它；同档按 guid 稳定。
-                    int const ar = a.tankRank;
-                    int const br = b.tankRank;
-                    return ar != br ? ar < br : a.player->GetGUIDLow() < b.player->GetGUIDLow();
-                });
-                Player* const tankHealer = tankPool.front().player;
-                Player* raidHealer = nullptr;
-                for (Healer const& h : healers)
-                    if (h.role == 2) { raidHealer = h.player; break; }   // 显式看团优先
-                if (!raidHealer)
-                {
-                    int bestRank = 100;
-                    for (Healer const& h : healers)
-                    {
-                        if (h.player == tankHealer) continue;
-                        if (!raidHealer || h.raidRank < bestRank
-                            || (h.raidRank == bestRank
-                                && h.player->GetGUIDLow() < raidHealer->GetGUIDLow()))
-                        { raidHealer = h.player; bestRank = h.raidRank; }
-                    }
-                }
-                if (bot == tankHealer)
-                {
-                    // [2026-12-09 站长口径] 看t 跟随"怪物当前目标"：被最多怪盯着的坦克优先
-                    //   （`getAttackers()`），其次看血量（<80%），再按 leader/guid 稳定。
-                    //   反例：owner 名单里的 Zangos 满血 Idle，实际扛 18 只小怪的 Ceevea 没人管。
-                    std::vector<Player*> orderedTanks = tanks;
-                    std::stable_sort(orderedTanks.begin(), orderedTanks.end(), [](Player* a, Player* b)
-                    {
-                        size_t const aa = a->getAttackers().size(), ba = b->getAttackers().size();
-                        if (aa != ba) return aa > ba;
-                        bool const ap = a->GetHealthPercent() < 80.0f;
-                        bool const bp = b->GetHealthPercent() < 80.0f;
-                        return ap != bp ? ap : false;
-                    });
-                    return {1, orderedTanks.front()};
-                }
-                if (bot == raidHealer) return {2, nullptr};
-                return duty;   // 第三名及以后：auto，由执行器按血量/蓝量决定跟t还是看团
-            }
-        }
         Player* raid = nullptr;
         int rank = 100;
         bool const explicitRaid = std::any_of(healers.begin(), healers.end(),
@@ -14983,7 +14937,7 @@ namespace ai
     {
         if (strategy.fixedDuty) return {strategy.tank ? 1 : 2, strategy.tank};
         HealDuty const duty = HealAssignedDutyFor(bot, m, strategy);
-        if (!PlayerbotAI::IsHeal(bot) || !bot->GetGroup()) return duty;
+        if (duty.sharedRaid || !PlayerbotAI::IsHeal(bot) || !bot->GetGroup()) return duty;
         std::map<uint32, std::pair<Player*, HealDuty>> assignments;
         std::set<uint32> primary;
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
@@ -15122,6 +15076,7 @@ namespace ai
         float emergencyHp = 35.0f;
         bool rescuePriority = false;
         bool healthFirst = false;
+        bool sharedRaid = false;
     };
 
     static double HealTankTargetPct(BotMem* m, int role, healing::Strategy const& strategy,
@@ -15741,6 +15696,8 @@ namespace ai
                 tankGuid = tj->second;
         }
 
+        // The scenario roster and encounter-specific priorities still apply.
+        bool const sharedRaid = duty.sharedRaid && bot->IsInCombat() && !storm && ids.empty() && !tankGuid;
         std::vector<Unit*> units;
         auto addPartyPet = [&](Player* owner)
         {
@@ -15829,6 +15786,7 @@ namespace ai
             h.hpPct = 100.0f * float(h.hp) / float(h.maxHp);
             h.emergencyHp = float(TP(m, "emergency_hp", 35.0));
             h.healthFirst = storm && !s.healing.fixedDuty;
+            h.sharedRaid = sharedRaid;
             // Don't spend a storm emergency heal (and its Zap) on a pet.
             if (!u->IsPlayer() && h.hpPct < h.emergencyHp && storm) continue;
             if (u->GetTypeId()==TYPEID_PLAYER)
@@ -16953,10 +16911,13 @@ namespace ai
         //   或血量进救援线的坦克，对所有治疗者可见。
         // [2026-12-10 站长口径] 但坦克够血时必须回退到全团，不能原地挂机
         //   （`tankDutyIdle` 由调用方在坦克不需要治疗时置真）。
+        bool const sharedRaid = !patients.empty() && patients.front().sharedRaid;
         if (!healthFirst && duty.role == 1 && !tankDutyIdle && !s.healing.raidHealing)
             patients.erase(std::remove_if(patients.begin(), patients.end(), [&](HealTgt const& h)
                 {
-                    if (encountercombat::NeedsPeriodicHealing(h.u)) return false;
+                    // Retain emergencies for triage. A critical tank still
+                    // wins, but routine upkeep cannot hide a dying player.
+                    if (h.rescuePriority || encountercombat::NeedsPeriodicHealing(h.u)) return false;
                     if (!duty.tank) return !h.tank;
                     if (h.u == duty.tank) return false;
                     return !(h.tank && (h.hpPct < 50.0f || (h.u && !h.u->getAttackers().empty())));
@@ -16976,9 +16937,17 @@ namespace ai
                 h.emergencyHp = 50.0f;
                 h.rescuePriority = h.hpPct < h.emergencyHp;
             }
+            // An idle off-tank competes by actual health like any other player.
             h.priorityTank = h.tank && h.hpPct < (h.maintainBossTank ? 100.0 : targetPct)
+                && (!sharedRaid || !h.u->getAttackers().empty())
                 && (!s.healing.raidHealing || (raidWithTankDuty && h.u == duty.tank));
         }
+        // A shielded paladin can still be healed, but should not spend
+        // the only emergency cast while another exposed player is dying.
+        if (sharedRaid && std::any_of(patients.begin(), patients.end(), [](HealTgt const& h)
+            { return h.rescuePriority && !h.u->HasAura(642) && !h.u->HasAura(1020); }))
+            patients.erase(std::remove_if(patients.begin(), patients.end(), [](HealTgt const& h)
+                { return h.rescuePriority && (h.u->HasAura(642) || h.u->HasAura(1020)); }), patients.end());
         // Only eligible, reachable patients remain. Keep player ordering and
         // dedicated assignments intact when an add pack is beating on a tank.
         if (std::any_of(patients.begin(), patients.end(), [&](HealTgt const& h)
@@ -17032,8 +17001,9 @@ namespace ai
         bool const lowMana = s.power < lowManaPct;
         bool const noHealthThreshold = HealWithoutHealthThreshold(ai, bot);
         double const tankPct = HealTankTargetPct(m, HealDutyFor(s.bot, m, s.healing).role, s.healing, noHealthThreshold);
+        bool const sharedRaid = !list.empty() && list.front().sharedRaid;
         double const raidPct = s.healing.healthGoal > 0.0f ? s.healing.healthGoal
-            : noHealthThreshold ? 100.0 : TP(m, "heal_target", 80.0);
+            : noHealthThreshold ? 100.0 : sharedRaid ? TP(m, "heal_cap", 90.0) : TP(m, "heal_target", 80.0);
         int const role = HealDutyFor(bot, m, s.healing).role;
         // [2026-12-10 站长口径] 坦克够血时专职刷T按团刷口径跑 HoT/群疗分支，不挂机。
         int const effectiveRole = role == 1 && !HealTankNeedsCare(ai, m, s,
@@ -17705,9 +17675,9 @@ namespace ai
         return cast;
     }
 
-    // The list is already filtered for assignment, reachability and emergency tier.
-    // Spread fast heals across simultaneous Whirlwind victims. An in-flight heal
-    // affects selection only; never count it as health or exclude the patient.
+    // Assignment and range have already been checked. Never defer emergencies.
+    // Use only live direct heals due within one GCD. Recheck their coverage
+    // on the next decision without counting them as health already gained.
     static void BalanceRaidHealing(Snapshot& s, std::vector<HealTgt>& list, uint32 now)
     {
         Player* bot = s.bot;
@@ -17715,16 +17685,23 @@ namespace ai
         if (!group || !bot->IsInCombat() || s.casting || bot->HasGCD(nullptr)
             || !bot->GetMaxPower(POWER_MANA)) return;
         std::vector<healplan::Patient> needs;
+        std::vector<Unit*> tankDeficits;
         for (auto const& h : list)
         {
             if (!h.u || !h.u->IsPlayer()) continue;
-            if (h.tank || h.priorityTank || h.maintainBossTank || h.rescuePriority
+            if (h.priorityTank || h.maintainBossTank || h.rescuePriority
                 || h.hpPct<50.f || h.priorityHealGoal>0.f || encountercombat::NeedsPeriodicHealing(h.u)) continue;
+            if (h.tank)
+            {
+                // A real incoming heal may cover a tank. A peer's offer alone cannot.
+                if (h.sharedRaid && h.hp < h.maxHp) tankDeficits.push_back(h.u);
+                continue;
+            }
             needs.push_back({h.u->GetGUIDLow(),bot->GetDistance(h.u),h.hpPct});
         }
-        if (needs.empty()) return;
+        if (tankDeficits.empty() && needs.empty()) return;
         encounterstate::Key key{reinterpret_cast<std::uintptr_t>(bot->GetMap()),bot->GetInstanceId(),group->GetId()};
-        if (std::none_of(needs.begin(),needs.end(),[](auto const& n){return n.hpPct<100.f;}))
+        if (tankDeficits.empty() && std::none_of(needs.begin(),needs.end(),[](auto const& n){return n.hpPct<100.f;}))
         {
             auto plan=encounterstate::SharedStore<healplan::Plan>().Get(key,now);
             plan->offers[bot->GetGUIDLow()]={now,float(bot->GetPowerPercent()),std::move(needs),0};
@@ -17745,7 +17722,8 @@ namespace ai
             {
                 Unit* target=cast->m_targets.getUnitTarget();
                 if (target && target->IsPlayer() && target->GetHealth()<target->GetMaxHealth()
-                    && std::any_of(needs.begin(),needs.end(),[&](auto const& n){return n.guid==target->GetGUIDLow();})
+                    && (std::any_of(needs.begin(),needs.end(),[&](auto const& n){return n.guid==target->GetGUIDLow();})
+                        || std::find(tankDeficits.begin(), tankDeficits.end(), target) != tankDeficits.end())
                     && HealTheory(p,target,cast->m_spellInfo->Id,true)>=int32(target->GetMaxHealth()-target->GetHealth()))
                     deferred.push_back(target->GetGUIDLow());
             }
@@ -17858,11 +17836,14 @@ namespace ai
             return HealZuljinEagle(ai, m, s, cfg, std::move(list));
         }
         std::vector<HealTgt> const dispelPatients = list;
-        // [2026-12-10 站长口径] 坦克不需要治疗时，专职刷T按团刷口径继续加别人（不挂机）。
+        // Resolve real coverage before triage narrows the raid to a single
+        // tank. Otherwise a second healer has no alternative left to select.
+        bool const sharedRaid = !list.empty() && list.front().sharedRaid;
+        if (sharedRaid && !opening) BalanceRaidHealing(s, list, now);
         bool const tankDutyIdle = role == 1 && !HealTankNeedsCare(ai, m, s, duty, list);
         HealPrioritizeTanks(ai, m, s, cfg, list, tankDutyIdle);
-        if (duty.role == 1 && tankDutyIdle) role = 2;
-        if (role!=1 && role!=3 && !opening) BalanceRaidHealing(s,list,now);
+        if (tankDutyIdle) role = 2;
+        if (!sharedRaid && role!=1 && role!=3 && !opening) BalanceRaidHealing(s,list,now);
         HealFlushPending(ai, m, s, now);
         HealLogHps(m, s, now);
         if (cfg->hotModel)
@@ -18007,9 +17988,9 @@ namespace ai
         double const tankPct = fullRaidHealing ? HealTankPriorityPct(ai, m, s, duty.role)
             : HealTankTargetPct(m, duty.role, s.healing, noHealthThreshold);
         double const raidPct = s.healing.healthGoal > 0.0f ? s.healing.healthGoal
-            : noHealthThreshold ? 100.0 : TP(m, "heal_target", 80.0);
+            : noHealthThreshold ? 100.0 : sharedRaid ? TP(m, "heal_cap", 90.0) : TP(m, "heal_target", 80.0);
         double const goalPct = s.healing.healthGoal > 0.0f ? s.healing.healthGoal
-            : noHealthThreshold ? 100.0 : TP(m, "heal_cap", 90.0);
+            : noHealthThreshold || sharedRaid ? 100.0 : TP(m, "heal_cap", 90.0);
 
         if (list.empty())
         {
@@ -18142,7 +18123,7 @@ namespace ai
         {
             for (HealTgt const& h : list)
             {
-                if (!h.tank || (role != 1 && h.hpPct >= tankPct))
+                if (!h.tank || (sharedRaid && !h.priorityTank) || (role != 1 && h.hpPct >= tankPct))
                     continue;
                 // [2026-11-01 站长口径] 大地之盾（奶萨）：给主坦挂上，没了就补（9 层，挂上就不管）
                 //   判据 = **固定 id 直接读**（HealEarthShieldLeft），不靠法术链；
@@ -18229,7 +18210,7 @@ namespace ai
                 [](HealTgt const& a, HealTgt const& b) { return a.hpPct < b.hpPct; });
             for (HealTgt const& h : sorted)
             {
-                if (h.tank && !fullRaidHealing)
+                if (h.tank && !fullRaidHealing && !sharedRaid)
                     continue;                      // 主坦已经在上面的 Tank 状态处理过
                 if (HealOneTarget(ai, m, s, cfg, h, raidPct, goalPct, lowMana, State::Raid))
                     return TickResult::Acted;
