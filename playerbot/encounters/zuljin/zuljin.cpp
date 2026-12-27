@@ -728,18 +728,20 @@ std::vector<SpellEntry const*> EagleDamageSpells(Player* bot, Unit* target, bool
 Player* ProtectionTarget(Player* bot) {
         Creature* boss = ActiveBoss(bot);
         if (!boss || !boss->HasAura(LynxForm)) return nullptr;
-        Player* selected = nullptr;
+        Player* bleeding = nullptr;
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->getSource();
-            if (!member || member->IsGameMaster() || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot)
-                || (!member->HasAura(ClawRage) && !member->HasAura(LynxRush))
-                || member->HasAura(25771) || member->IsImmuneToDamage(SPELL_SCHOOL_MASK_NORMAL)) continue;
-            if (!selected || (member->HasAura(ClawRage) && !selected->HasAura(ClawRage))
-                || (member->HasAura(ClawRage) == selected->HasAura(ClawRage)
-                    && member->GetHealthPercent() < selected->GetHealthPercent())) selected = member;
+            if (!member || member->IsGameMaster() || !member->IsAlive() || !member->IsInWorld()
+                || !member->IsInMap(bot) || member->HasAura(25771)) continue;
+            // Only the current strike train needs immediate immunity. The
+            // longer mark is not a second reason to spend another cooldown.
+            if (ClawPulse(member)) return member;
+            if (member->GetHealthPercent() >= 35.0f || !RushBleed(member)) continue;
+            if (!bleeding || member->GetHealthPercent() < bleeding->GetHealthPercent())
+                bleeding = member;
         }
-        return selected;
+        return bleeding;
     }
 
 } // ai::zuljin
