@@ -1081,6 +1081,8 @@ namespace ai::vashj
                 if (Player* main=Member(bot,s->main); main && main->GetHealthPercent()<90.f
                     && bot->IsWithinDistInMap(main,36.f) && bot->IsWithinLOSInMap(main)) return false;
             Point p=Ring(it->second,healer ? 15.f : 24.f);
+            // The ranged ring crosses the raised platform edge.
+            if (!healer && !partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)) return false;
             if (s->phase==3)
                 for (auto guid:s->nearby)
                     if (auto* c=s->Get(bot,guid);c && c->GetEntry()==Spores && c->GetDistance2d(p.x,p.y)<8.f) return false;
