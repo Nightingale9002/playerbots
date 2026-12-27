@@ -327,7 +327,6 @@ namespace
         uint32 lastOwnDiag = 0;              // [2026-11-03] combat ownership diagnostic throttle
         // [2026-10-31 站长口径] [DPSFSM-MELEE] 诊断的节流（战士/盗贼共用一个字段：一只 bot 只会是其中一种）
         uint32 lastMeleeLog = 0;
-        uint32 lastFinisherLog[2] = {};
         // [2026-11-23 站长口径] 打断/控制/引导三个切片的节流（毫秒，WorldTimer）
         uint32 kickAt = 0;          // 上次成功打断
         uint32 ccCastAt = 0;        // 上次成功交控制
@@ -3452,25 +3451,6 @@ namespace
 
     bool TryCast(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* name, Unit* target)
     {
-        if (m->spec == Spec::Combat && s.combo == 5 && s.target && name
-            && s.bot->GetMapId() == encounterposition::mechanics::ZulAmanMapId
-            && sPlayerbotAIConfig.simMode && PlayerbotAI::PullAdmissionTraceEnabled()
-            && (!std::strcmp(name, "rupture") || !std::strcmp(name, "eviscerate")))
-        {
-            uint32 const now = WorldTimer::getMSTime();
-            uint32& last = m->lastFinisherLog[name[0] == 'r' ? 0 : 1];
-            if (!last || WorldTimer::getMSTimeDiff(last, now) >= 3000)
-            {
-                last = now;
-                AssignedControlAudit audit;
-                bool const cast = CastChecked(ai, m, s, name, target, nullptr, false, 0, &audit);
-                auto const skill = m->ids.find(name);
-                sLog.outError("[ROGUE-FINISH] bot=%u target=%u comboTarget=%u energy=%d name=%s id=%u cast=%u stage=%s probe=%d result=%d",
-                    s.bot->GetGUIDLow(), (target ? target : s.target)->GetGUIDLow(), s.bot->GetComboTargetGuid().GetCounter(),
-                    s.energy, name, skill == m->ids.end() ? 0u : skill->second, uint32(cast), audit.stage, audit.probe, audit.result);
-                return cast;
-            }
-        }
         return CastChecked(ai, m, s, name, target);
     }
 
@@ -22138,25 +22118,28 @@ namespace ai
             // ---------------- 盗贼：主手毒药/磨刀石 → 潜行（非战斗系）----------------
             case CLASS_ROGUE:
             {
-                Item* const mh = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND);
-                if (!mh)
+                // Use the same item ranks, Windfury reservation and weapon slots as RoguePoisonsRaidStrategy.
+                if (!inCombat)
                 {
-                    prepLog("poison", "noitem");
-                }
-                else if (mh->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT) != 0)
-                {
-                    prepLog("poison", "aura");
-                }
-                else if (Item* const poison = ai->FindPoison())
-                {
-                    // 对**主手槽**抹毒（与 RogueActions 的 ApplyPoisonAction 同一条路径）
-                    ai->ImbueItem(poison, uint8(EQUIPMENT_SLOT_MAINHAND));
-                    prepLog("poison", nullptr);
-                    return TickResult::Acted;
-                }
-                else
-                {
-                    prepLog("poison", "noitem");
+                    auto coat = [&](uint8 slot, char const* action)
+                    {
+                        Item* weapon = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+                        if (!weapon || weapon->GetProto()->Class != ITEM_CLASS_WEAPON
+                            || weapon->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT) || blocked(action)) return false;
+                        if (!ai->DoSpecificAction(action, Event(), true))
+                        {
+                            m->prepFailAt[action] = now;
+                            return false;
+                        }
+                        m->prepFailAt.erase(action);
+                        prepLog(action, nullptr);
+                        m->castThisTick = true;
+                        return true;
+                    };
+                    bool const raid = bot->GetGroup() && bot->GetGroup()->IsRaidGroup();
+                    if (coat(EQUIPMENT_SLOT_MAINHAND, "apply instant poison main hand")
+                        || coat(EQUIPMENT_SLOT_OFFHAND, raid ? "apply deadly poison off hand" : "apply instant poison off hand"))
+                        return TickResult::Acted;
                 }
                 if (!inCombat && m->spec != Spec::Combat)
                 {
