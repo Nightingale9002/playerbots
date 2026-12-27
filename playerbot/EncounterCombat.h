@@ -87,6 +87,7 @@ namespace ai::encountercombat
 
     bool PreloadDot(Player* bot, Unit* boss, unsigned firstRank);
     bool PreferDirectDamage(Unit* target, unsigned lifetimeMs);
+    bool QuickKillPack(Unit* target);
     bool QuickKillAdd(Unit* target);
     bool UsesTimedDoom(Unit const* target);
     bool DoomWindow(Unit* target, unsigned spell);

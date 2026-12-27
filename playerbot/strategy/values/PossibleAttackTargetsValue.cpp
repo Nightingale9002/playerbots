@@ -757,9 +757,15 @@ targetpolicy::IgnoreMode PossibleAttackTargetsValue::IgnoreModeOf(Unit* target)
         return targetpolicy::IgnoreMode::None;
 
     LoadPriorityTargets();
+    bool const trapSnake = malacrass::TrapSnake(target);
     {
         std::scoped_lock lock(priorityMutex);
         auto const found = ignoreByEntry.find(target->GetEntry());
+        if (trapSnake)
+        {
+            unsigned const flags = found == ignoreByEntry.end() ? 0u : unsigned(found->second);
+            return targetpolicy::IgnoreMode(flags | unsigned(targetpolicy::IgnoreMode::Threat));
+        }
         if (found != ignoreByEntry.end()) return found->second;
     }
 

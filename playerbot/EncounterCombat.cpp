@@ -369,11 +369,16 @@ namespace ai::encountercombat
             || zuljin::ReserveDirectDamage(target, lifetimeMs);
     }
 
+    bool QuickKillPack(Unit* target)
+    {
+        return malacrass::TrapSnake(target);
+    }
+
     bool QuickKillAdd(Unit* target)
     {
         if (!target || target->GetTypeId() != TYPEID_UNIT || !target->IsAlive()) return false;
         Creature* add = static_cast<Creature*>(target);
-        if (add->IsTotem()) return true;
+        if (add->IsTotem() || QuickKillPack(add)) return true;
         // Vashj elementals have 6,986 HP. Curator flares were observed at 13,273.
         // Use maximum health so a wounded elite never changes its rotation.
         if (add->GetMaxHealth() > 14000 || add->GetEntry() == morogrim::Lurker

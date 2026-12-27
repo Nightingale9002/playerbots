@@ -233,6 +233,15 @@ bool ControlEligible(delrissa::Slot const& slot, Creature* target) {
         return false;
     }
 
+bool TrapSnake(Unit* target)
+{
+    if (!target || target->GetTypeId() != TYPEID_UNIT || target->GetEntry() != Snake
+        || target->GetMapId() != MapId || !target->IsAlive() || !target->IsInCombat()
+        || target->IsPlayerControlled()) return false;
+    ObjectGuid const source = static_cast<Creature*>(target)->GetSpawnerGuid();
+    return source.IsGameObject() && source.GetEntry() == SnakeTrap;
+}
+
 bool IsSmallAdd(Creature* creature, Creature* boss) {
         if (!creature || !creature->IsInWorld() || !creature->IsAlive() || !creature->IsInCombat()
             || creature == boss || IsActor(creature) || !creature->IsWithinDistInMap(boss, 65.0f)) return false;
@@ -240,7 +249,7 @@ bool IsSmallAdd(Creature* creature, Creature* boss) {
         // The one-use trap is deleted after summoning. Its entry remains in the
         // native spawner GUID; wild snakes have no Unit owner to follow instead.
         return source == boss->GetObjectGuid() || creature->GetOwnerGuid() == boss->GetObjectGuid()
-            || (creature->GetEntry() == Snake && source.IsGameObject() && source.GetEntry() == SnakeTrap);
+            || TrapSnake(creature);
     }
 
 // An announced assignment protects the opening cast, not an indefinite wait

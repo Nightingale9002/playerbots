@@ -28073,6 +28073,13 @@ namespace ai
                 return TryCast(ai,m,s,"arcane shot",nullptr)
                     || (!s.moving && TryCast(ai,m,s,"steady shot",nullptr));
             case CLASS_MAGE:
+                if (encountercombat::QuickKillPack(s.target))
+                {
+                    // Check the full footprint, including nearby crowd control.
+                    if (s.dist <= 10.0f && CastSelfCentered(ai,m,s,"arcane explosion")) return true;
+                    if (!s.moving && TryCastAt(ai,m,s,"blizzard",s.target->GetPositionX(),
+                        s.target->GetPositionY(),s.target->GetPositionZ(),s.target)) return true;
+                }
                 return CastFirst(ai,m,s,{"fire blast","ice lance"})
                     || (!s.moving && CastFirst(ai,m,s,{"scorch","arcane blast","frostbolt"}));
             case CLASS_WARLOCK:
