@@ -1221,11 +1221,11 @@ namespace ai::vashj
 
         bool ClearLane(Player* bot,Creature* walker,Point const& post)
         {
-            // The strider and its runner start from different positions. A
-            // clear chase to the far side can send the runner through mid.
+            // Keep the runner on the ring. The strider cuts a shorter chord:
+            // check it against the actual raid, even when it clips the inside.
             LanePoint const start=XY(walker);
-            return OutsideRaid(start,post) && (walker->GetVictim()!=bot
-                || OutsideRaid(XY(bot),post)) && ClearLane(bot,start,post);
+            LanePoint const runner=walker->GetVictim()==bot ? XY(bot) : start;
+            return OutsideRaid(runner,post) && ClearLane(bot,start,post);
         }
 
         // Keep the original direction when the chase is clear. Try a shorter
@@ -1313,7 +1313,10 @@ namespace ai::vashj
                             room=std::min(room,pullback::SegmentDistance(end,XY(c),to));
                             if (target!=bot) room=std::min(room,ChaseRoom(c,k,end));
                         }
-                    if (room<=best || ((trapped || victim==bot) && !ClearLane(bot,danger,p))
+                    // Do not chain escape steps down a stair while leading
+                    // the strider. Other players can still yield to the outside.
+                    if (room<=best || ((trapped || victim==bot)
+                        && (std::hypot(p.x-X,p.y-Y)>36.f || !ClearLane(bot,danger,p)))
                         || !partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)) continue;
                     goal=p;
                     best=room;
