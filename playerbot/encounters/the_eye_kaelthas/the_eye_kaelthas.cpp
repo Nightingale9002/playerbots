@@ -5,6 +5,7 @@
 #include "Server/WorldPacket.h"
 #include "playerbot/PlayerbotAI.h"
 #include "playerbot/BotMovement.h"
+#include "playerbot/SpreadGeometry.h"
 #include "playerbot/BotHazardPath.h"
 #include "AI/ScriptDevAI/include/sc_grid_searchers.h"
 #include "AI/ScriptDevAI/include/sc_instance.h"
@@ -90,11 +91,16 @@ namespace ai::the_eye_kaelthas
     {
         constexpr uint32 Thaladred = 20064, Sanguinar = 20060, Capernian = 20062, Telonicus = 20063;
 
-        Creature* Actor(Player* bot, uint32 entry)
+        Creature* Stored(Player* bot, uint32 entry)
         {
             if (!bot || !bot->IsInWorld() || bot->GetMapId() != 550) return nullptr;
             auto* instance = dynamic_cast<ScriptedInstance*>(bot->GetInstanceData());
-            Creature* c = instance ? instance->GetSingleCreatureFromStorage(entry, true) : nullptr;
+            return instance ? instance->GetSingleCreatureFromStorage(entry, true) : nullptr;
+        }
+
+        Creature* Actor(Player* bot, uint32 entry)
+        {
+            Creature* c = Stored(bot,entry);
             return c && c->IsAlive() && c->IsInMap(bot) && c->IsInCombat()
                 && !c->GetCombatManager().IsInEvadeMode() ? c : nullptr;
         }
@@ -311,6 +317,82 @@ namespace ai::the_eye_kaelthas
             botmove::HazardEscapeSearch search;
             search.owner = MovementOwner::BossMechanic;
             return botmove::EscapeFromHazards(bot, hazards, {}, search) == botmove::HazardEscape::Moving;
+        }
+
+        // All three introductions end in AttackClosestEnemy. The previous
+        // fake death and the next advisor's immunity delimit the handoff.
+        bool Waiting(Creature* c)
+        {
+            return c && c->IsAlive() && !c->IsInCombat() && c->HasFlag(UNIT_FIELD_FLAGS,UNIT_FLAG_IMMUNE_TO_PLAYER);
+        }
+
+        Creature* Next(Player* bot)
+        {
+            for (uint32 entry : {Thaladred,Sanguinar,Capernian,Telonicus})
+            {
+                Creature* c = Stored(bot,entry);
+                if (!c || !c->HasAura(29266))
+                    return entry != Thaladred && Waiting(c) ? c : nullptr;
+            }
+            return nullptr;
+        }
+
+        bool TakePost(Player* bot, spread::Point post, float tolerance)
+        {
+            if (partypos::ReachedPoint2d(bot,post.x,post.y,tolerance)) return false;
+            if (!partypos::TerrainOK(bot->GetMap(),post.z+2.f,post.x,post.y,post.z)
+                || !partypos::SafeFromHazards(bot,post.x,post.y)) return false;
+            MotionMaster::MovementScope scope(*bot->GetMotionMaster(),MovementOwner::BossMechanic);
+            return botmove::MoveTo(bot,post.x,post.y,post.z,{false,tolerance});
+        }
+
+        enum class Lane { Fire, Cast, Heal, Wait };
+
+        // Only the warlock should be close at activation. 37018 spreads
+        // within 8 yd and triggers a second, 5 yd area on every carrier.
+        spread::Point FirePost(spread::Point center, Lane lane, unsigned rank)
+        {
+            // The console and the drop south of the platform block lines
+            // across that edge. Use the open arc and leave the front to the tank.
+            if (lane==Lane::Fire) return {center.x-16.f,center.y,center.z};
+            if (lane==Lane::Cast)
+                return spread::InnerRingPoint(center,26.5f,0.f,rank<9 ? 9-rank : rank+1,18);
+            if (lane==Lane::Heal)
+                return spread::InnerRingPoint(center,38.f,0.f,rank<5 ? 18-2*rank : rank==5 ? 7 : 8+2*rank,36);
+            unsigned const slot=rank%2 ? (rank+1)/2 : (30-rank/2)%30;
+            return spread::InnerRingPoint(center,51.f,spread::Pi,slot,30);
+        }
+
+        bool PrepareAdvisor(Player* bot, Creature* next)
+        {
+            if (!next) return false;
+            Team const team = Roster(bot);
+            spread::Point const center{next->GetPositionX(),next->GetPositionY(),next->GetPositionZ()};
+            if (next->GetEntry()!=Capernian)
+            {
+                Player* owner = next->GetEntry()==Telonicus && team.second ? team.second : team.main;
+                if (bot!=owner) return Evade(bot,next,14.f);
+                return TakePost(bot,{center.x-2.5f,center.y,center.z},1.f);
+            }
+            auto lane = [&](Player* p)
+            {
+                if (p==team.fire) return Lane::Fire;
+                if (PlayerbotAI::IsHeal(p)) return Lane::Heal;
+                if (PlayerbotAI::IsTank(p) || p->GetPlayerbotAI()->IsMelee(p)) return Lane::Wait;
+                return Lane::Cast;
+            };
+            Lane const role = lane(bot);
+            unsigned rank=0;
+            for (auto* ref=bot->GetGroup()->GetFirstMember(); ref; ref=ref->next())
+            {
+                auto* p=ref->getSource();
+                if (p && p->GetGUIDLow()<bot->GetGUIDLow() && p->IsInWorld() && p->IsInMap(bot)
+                    && p->GetPlayerbotAI() && !p->isRealPlayer() && lane(p)==role) ++rank;
+            }
+            // Leave positions stable when another member dies. An interrupted
+            // healer can finish a cast instead of chasing a sub-yard correction.
+            if (role==Lane::Heal && bot->IsNonMeleeSpellCasted(false)) return false;
+            return TakePost(bot,FirePost(center,role,rank),0.6f);
         }
     }
 
@@ -636,7 +718,8 @@ namespace ai::the_eye_kaelthas
         if (bot->CanAttack(prince)) return false;
         early::Advisors const actors(bot);
         if (!actors.Active())
-            return early::InWeapons(bot) && early::EquipWeapons(ai, bot);
+            return early::InWeapons(bot) ? early::EquipWeapons(ai, bot)
+                : early::PrepareAdvisor(bot,early::Next(bot));
         if (actors.gaze)
         {
             bool const fixated = actors.gaze->GetVictim() == bot;
@@ -645,7 +728,17 @@ namespace ai::the_eye_kaelthas
             // Even the next gaze target must already be outside melee reach.
             if (early::Evade(bot, actors.gaze, fixated ? 23.f : 18.f)) return true;
         }
+        // Close long approaches during Sanguinar while the next advisor is idle.
+        if (actors.fear && !actors.gaze && !actors.bomb && bot->getClass()==CLASS_WARLOCK)
+        {
+            Creature* fire = early::Stored(bot,early::Capernian);
+            if (early::Waiting(fire) && !bot->IsWithinDistInMap(fire,34.f) && early::Roster(bot).fire==bot)
+                return early::PrepareAdvisor(bot,fire);
+        }
         if (!actors.fire) return false;
+        // P1 only. Once Telonicus has activated these lanes no longer apply.
+        if (early::Waiting(early::Stored(bot,early::Telonicus))
+            && early::PrepareAdvisor(bot,actors.fire)) return true;
         // 36970 hits within 10 yd. Keep the ranged tank out of the burst.
         if (early::Evade(bot, actors.fire, 10.f)) return true;
         if (bot != early::Roster(bot).fire || bot->IsNonMeleeSpellCasted(false)) return false;
