@@ -348,7 +348,10 @@ namespace ai
                         float const z = center.z + mob->GetPositionZ() - target->GetPositionZ();
                         float const dx = x - cc->GetPositionX(), dy = y - cc->GetPositionY();
                         float const dz = z - cc->GetPositionZ();
-                        float const minimum = clearance + margin + mob->GetCombatReach() + cc->GetCombatReach();
+                        // With Malacrass's reserved helpers the pack stays single-target.
+                        // Use center spacing here. Spell admission still checks the full hitboxes.
+                        float const minimum = clearance + margin + (malacrass::IsActor(mob) && malacrass::IsActor(cc)
+                            ? 0.0f : mob->GetCombatReach() + cc->GetCombatReach());
                         if (std::hypot(dx, dy) < minimum
                             || std::sqrt(dx * dx + dy * dy + dz * dz) > maximumSeparation - margin) return false;
                     }
@@ -388,7 +391,10 @@ namespace ai
             auto inHall = [&](ai::spread::Point const& point, float radius)
             {
                 if (malacrassActor && !malacrass::InHall(point.x, point.y)) return false;
-                return !malacrassBoss || std::hypot(point.x - hall.x, point.y - hall.y) <= radius;
+                // Once CC lands the whole central rectangle is available. The
+                // smaller approach circle can exclude every separated seat.
+                return !malacrassBoss || !controlled.empty()
+                    || std::hypot(point.x - hall.x, point.y - hall.y) <= radius;
             };
             auto reachable = [&](ai::spread::Point const& seat)
             {
@@ -433,6 +439,16 @@ namespace ai
                 bot->UpdateGroundPositionZ(seat.x, seat.y, seat.z);
                 candidates.push_back({center, seat, ai::spread::Distance(ai::spread::At(bot), seat)});
             };
+            if (malacrassActor && !controlled.empty())
+            {
+                // Sample both ends of the rectangle with room for the tank.
+                // The same held-pack, idle, reach and route checks apply.
+                for (float x : {108.f, 117.f, 126.f})
+                {
+                    consider({x, malacrass::HallEntrance - reach - tolerance, here.z}, float(M_PI) * 0.5f);
+                    consider({x, malacrass::HallFront + reach + tolerance, here.z}, -float(M_PI) * 0.5f);
+                }
+            }
             if (malacrassBoss && !controlled.empty())
             {
                 // The safe side of the hall can lie beyond the last ring around the boss.

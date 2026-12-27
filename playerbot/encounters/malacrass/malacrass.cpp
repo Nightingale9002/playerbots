@@ -3,6 +3,7 @@
 #include "playerbot/encounters/malacrass/malacrass.h"
 #include "playerbot/EncounterStateStore.h"
 #include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/EncounterSpread.h"
 #include "playerbot/strategy/values/HazardsValue.h"
 #include <map>
 #include "Grids/CellImpl.h"
@@ -170,10 +171,76 @@ Creature* ActiveBoss(Player* bot) {
     {
         if (!HallActive(bot) || !boss || !boss->IsInCombat()) return false;
         float const bx = bot->GetPositionX(), by = bot->GetPositionY();
-        // Guide the approach and forced re-entry only. Inside the hall a
-        // healer keeps the position reached by ordinary combat or escape.
-        if (InHall(bx, by)) return false;
         uint8 const role = partypos::RoleOf(bot, boss);
+        bool const inside = InHall(bx, by);
+        if (role == partypos::ROLE_RANGED || role == partypos::ROLE_MID || role == partypos::ROLE_HEALER)
+        {
+            // Opening only. A mind-controlled hunter's trap explodes around the
+            // triggering player. Allow room for the sheep to wander after CC.
+            Plan const plan = Current(bot);
+            if (!plan.lastBoltsEnd && !plan.bolts && !plan.controls.empty())
+            {
+                std::vector<Unit*> controlled;
+                Unit* renewal = nullptr;
+                char const* renewalSpell = nullptr;
+                for (auto const& task : plan.controls)
+                {
+                    Unit* add = bot->GetMap()->GetUnit(task.target);
+                    if (!add || !add->IsAlive() || !add->IsInWorld()) continue;
+                    if (task.owner == bot->GetObjectGuid())
+                    {
+                        if (!AuraRemaining(add, task.spell)) return false;
+                        renewal = add;
+                        renewalSpell = task.name;
+                    }
+                    controlled.push_back(add);
+                }
+                auto clear = [&](float x, float y, float radius)
+                {
+                    return std::none_of(controlled.begin(), controlled.end(), [&](Unit* add)
+                    {
+                        return std::hypot(x - add->GetPositionX(), y - add->GetPositionY()) < radius;
+                    });
+                };
+                if (inside && clear(bx, by, 14.0f)) return false;
+                float range = 0.0f;
+                if (renewal && !bot->GetPlayerbotAI()->GetSpellRange(renewalSpell, &range, nullptr, renewal))
+                    return false;
+                Unit* anchor = role == partypos::ROLE_HEALER ? boss->GetVictim() : bot->GetMap()->GetUnit(plan.focus);
+                if (!anchor || !anchor->IsAlive()) anchor = boss;
+                float const maximum = partypos::UsableCombatCenterRange(bot, anchor, role);
+                float const minimum = bot->getClass() == CLASS_HUNTER
+                    ? partypos::HunterMinimumShotCenterRange(bot, anchor) : 0.0f;
+                // Try the entrance side first, then the opposite side for
+                // casters assigned to a helper that stayed near the spawn.
+                float const lane = std::clamp(bx, 110.0f, 124.0f);
+                for (float y : {968.0f, 960.0f, 941.0f, 933.0f})
+                    for (float x : {lane, 117.0f, 110.0f, 124.0f})
+                    {
+                        float z;
+                        if (!clear(x, y, 16.0f)
+                            || !partypos::TerrainOK(bot->GetMap(), bot->GetPositionZ(), x, y, z)
+                            || !partypos::SafeFromHazards(bot, x, y)) continue;
+                        float const eye = z + bot->GetCollisionHeight();
+                        if (renewal && (renewal->GetDistance(x, y, z, DIST_CALC_NONE) > range * range
+                            || !renewal->IsWithinLOS(x, y, eye, true))) continue;
+                        float const distanceSq = anchor->GetDistance(x, y, z, DIST_CALC_NONE);
+                        if (distanceSq > maximum * maximum || distanceSq < minimum * minimum
+                            || !anchor->IsWithinLOS(x, y, eye, true)) continue;
+                        Movement::PointsArray path;
+                        float cost = 0;
+                        if (!spread::Route(bot, {x, y, z}, path, cost, 0.5f)) continue;
+                        out.guid = bot->GetGUIDLow();
+                        out.role = role;
+                        out.x = x;
+                        out.y = y;
+                        out.z = z;
+                        return true;
+                    }
+                return false;
+            }
+        }
+        if (inside) return false;
 
         float x = std::clamp(bx, 110.0f, 124.0f);
         float y = std::clamp(by, 934.0f, 959.0f);
