@@ -1,5 +1,6 @@
 #include "playerbot/encounters/solarian/solarian.h"
 #include "playerbot/playerbot.h"
+#include "Spells/SpellAuras.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/strategy/TankSplit.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
@@ -99,6 +100,18 @@ namespace ai::solarian
             if (!best || bot->GetDistanceOrder(add, best)) best = add;
         }
         return best;
+    }
+
+    Aura* MissilePulse(Unit* patient)
+    {
+        if (!patient || !patient->IsPlayer() || patient->GetMapId() != Eye
+            || !patient->IsAlive() || !patient->IsInCombat()) return nullptr;
+        // Only effect 2 triggers the one-second missiles. Wrath is a separate aura.
+        Aura* pulse = patient->GetAura(33031, EFFECT_INDEX_2);
+        if (!pulse || pulse->GetAuraDuration() <= 0 || !pulse->GetCasterGuid().IsCreature()
+            || pulse->GetCasterGuid().GetEntry() != Boss
+            || patient->IsImmuneToDamage(SPELL_SCHOOL_MASK_ARCANE)) return nullptr;
+        return pulse;
     }
 
     bool FreeDamage(Player* bot, Unit* target)

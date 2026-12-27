@@ -446,6 +446,12 @@ namespace ai::encountercombat
 
     bool NeedsDirectPrecast(Unit* patient, bool* opening)
     {
+        if (patient && patient->GetMapId() == 550)
+        {
+            // The short missile channel needs the fast direct heal on every pulse.
+            if (opening) *opening = false;
+            return solarian::MissilePulse(patient) != nullptr;
+        }
         Aura* pulse = zuljin::ClawPulse(patient);
         if (opening)
             *opening = pulse && pulse->GetAuraDuration() > 0
@@ -458,7 +464,8 @@ namespace ai::encountercombat
         if (patient && patient->GetMapId() == 568)
             return NeedsDirectPrecast(patient) || zuljin::RushBleed(patient);
         return leotheras::BleedingPlayer(patient)
-            || (patient && patient->GetMapId() == 550 && void_reaver::Pounding(patient, 1000));
+            || (patient && patient->GetMapId() == 550
+                && (solarian::MissilePulse(patient) || void_reaver::Pounding(patient, 1000)));
     }
 
     bool PeriodicDamageDue(Unit* patient, unsigned withinMs)
@@ -470,6 +477,9 @@ namespace ai::encountercombat
                     return true;
             return false;
         }
+        if (patient && patient->GetMapId() == 550)
+            if (Aura* pulse = solarian::MissilePulse(patient))
+                return PeriodicTickDue(pulse->GetPeriodicTimer(), pulse->GetAuraDuration(), withinMs);
         return leotheras::BleedDue(patient, withinMs)
             || (patient && patient->GetMapId() == 550 && void_reaver::Pounding(patient, withinMs));
     }
