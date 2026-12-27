@@ -2,6 +2,7 @@
 #include "OffensiveDispelActions.h"
 #include "Spells/SpellAuras.h"
 #include "playerbot/DecisionWeights.h"
+#include "playerbot/PartyControl.h"
 #include "playerbot/TargetCastAdmission.h"
 #include "playerbot/ServerFacade.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
@@ -91,7 +92,9 @@ Unit* ai::FindDispelEnemy(PlayerbotAI* ai, std::string& spellName, bool requireC
     for (std::list<ObjectGuid>::const_iterator i = targets.begin(); i != targets.end(); ++i)
     {
         Unit* unit = ai->GetUnit(*i);
-        if (!unit || !targetadmission::AllowsDispelTarget(bot, dispel, unit, EFFECT_MASK_ALL))
+        // Charmed allies have a dedicated rescue budget, not an enemy buff rotation.
+        if (!unit || partycontrol::CharmedMember(bot, unit)
+            || !targetadmission::AllowsDispelTarget(bot, dispel, unit, EFFECT_MASK_ALL))
             continue;
         unsigned const buffCount = CountDispellableBuffs(unit, dispelType, mageSteal);
         if (!buffCount)

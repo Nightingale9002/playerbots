@@ -16,6 +16,7 @@
 #include "playerbot/BossHealingThreat.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/PartyControl.h"
+#include "playerbot/DispelPolicy.h"
 #include "playerbot/InterruptControl.h"
 #include "playerbot/ChainCrowdControl.h"
 
@@ -197,6 +198,41 @@ namespace ai { namespace targetadmission {
             && !pull->GetManualPullFailure()
             && (pull->IsPullPendingToStart() || pull->HasPullStarted())
             && ai->GetAiObjectContext()->GetValue<uint32>("spell id", pull->GetSpellName())->Get() == spell->Id;
+    }
+    // Check the live charm both at selection and at cast admission. Never
+    // turn a teammate into a legal damage target for the normal rotation.
+    bool CharmDispelTarget(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target)
+    {
+        if (!spell || !caster || !partycontrol::CharmedMember(bot, target)
+            || !target->IsAlive() || encountercombat::IsControlledTarget(bot, target)) return false;
+        bool magic = false, hit = false;
+        for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+        {
+            if (!spell->Effect[i]) continue;
+            if (spell->Effect[i] == SPELL_EFFECT_SCHOOL_DAMAGE)
+            {
+                uint32 const root = sSpellMgr.GetFirstSpellInChain(spell->Id);
+                if (root != 3044 && root != 23922) return false;
+                hit = true;
+                continue;
+            }
+            if (spell->Effect[i] != SPELL_EFFECT_DISPEL)
+                return false;
+            magic |= spell->EffectMiscValue[i] == DISPEL_MAGIC;
+        }
+        if (!magic || (spell->EffectImplicitTargetA[0] == TARGET_UNIT_FRIEND && !caster->CanAssistSpell(target, spell))
+            || (spell->EffectImplicitTargetA[0] == TARGET_UNIT_ENEMY && !caster->CanAttackSpell(target, spell)))
+            return false;
+        if (hit && (target->GetHealthPercent() <= 50.0f || target->HasBreakableByDamageCrowdControlAura()
+            || partycontrol::PendingLongControl(bot, caster, target))) return false;
+        for (auto const& row : target->GetSpellAuraHolderMap())
+        {
+            SpellAuraHolder const* aura = row.second;
+            if (!aura || aura->IsDeleted() || aura->GetSpellProto()->Dispel != DISPEL_MAGIC) continue;
+            if (aura->IsCharm() && !dispelpolicy::IgnoredAura(aura)
+                && aura->IsDispellableByMask(GetDispellMask(DISPEL_MAGIC), caster, spell)) return true;
+        }
+        return false;
     }
     bool AllowsUtility(Player* bot, SpellEntry const* spell, Unit* target, uint8 mask)
     {
@@ -453,7 +489,10 @@ namespace ai { namespace targetadmission {
         // as collateral instead of letting it veto an otherwise legal area cast.
         if (target->GetTypeId() == TYPEID_UNIT && target->GetCombatManager().IsInEvadeMode()) return !direct;
         // CheckBotTargets admits the entire cast. It never removes a secondary hit.
-        if (damage && PossibleAttackTargetsValue::ProtectBreakableCC(target, bot)) return false;
+        if (damage && PossibleAttackTargetsValue::ProtectBreakableCC(target, bot)
+            && !(direct && caster == bot && (mask & (1u << EFFECT_INDEX_0))
+                && spell->Effect[0] == SPELL_EFFECT_DISPEL
+                && CharmDispelTarget(bot, caster, spell, target))) return false;
         if (damage && !direct && (bot->getClass() == CLASS_HUNTER || AttackAction::IsDamageArea(spell))
             && !partypos::EngagedByParty(bot, target)) return false;
         bool const assignedControl = AssignedControl(bot, caster, spell, target);

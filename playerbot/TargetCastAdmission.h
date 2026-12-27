@@ -49,6 +49,7 @@ namespace ai { namespace targetadmission {
     bool AllowsDirectSpell(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target, std::uint8_t mask);
     bool AllowsUtility(Player* bot, SpellEntry const* spell, Unit* target, std::uint8_t mask);
     bool AllowsPriorityControl(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target, std::uint8_t mask);
+    bool CharmDispelTarget(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target);
     bool AllowsDispelTarget(Player* bot, SpellEntry const* spell, Unit* target, std::uint8_t mask);
     bool AllowsAoePrimary(Player*, SpellEntry const*, Unit*);
     bool IsEmergencyFear(SpellEntry const* spell);

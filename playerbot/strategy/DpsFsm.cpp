@@ -24417,102 +24417,120 @@ namespace ai
 
     // Check the actual charm before each attempt. A previous dispel can
     // remove a buff instead, so do not reserve the target or wait for a timer.
+    static uint32 DevourMagicRank(Pet* pet)
+    {
+        uint32 id = 0;
+        if (pet && pet->IsAlive())
+            for (uint32 rank = 19505; rank; rank = sSpellMgr.GetNextSpellInChain(rank))
+                if (pet->HasSpell(rank)) id = rank;
+        return id;
+    }
+
     static bool TryDispelCharmedMember(PlayerbotAI* ai, BotMem* m)
     {
         Player* bot = ai->GetBot();
         Group* group = bot->GetGroup();
-        if (!group || !bot->IsInCombat() || !bot->GetMap()->IsDungeon() || bot->HasCharmer()) return false;
+        if (!group || !bot->IsInCombat() || bot->HasCharmer()) return false;
+        // Only resolve learned ranks while the group actually has a charmed
+        // member. No assigned dispeller or spec restriction.
+        GroupReference* first = group->GetFirstMember();
+        while (first && (!first->getSource() || !first->getSource()->HasCharmer())) first = first->next();
+        if (!first) return false;
+        struct Rescue { uint32 firstRank; char const* name; };
+        static constexpr Rescue skills[] = {
+            {527, "dispel magic"}, {370, "purge"}, {4987, "cleanse"},
+            {14285, "arcane shot"}, {23922, "shield slam"}
+        };
+        // 14285 is the first Arcane Shot rank with a dispel. Limit the hit
+        // by taking the lowest learned dispelling rank, even if superseded.
+        uint32 id = 0;
         char const* name = nullptr;
-        Pet* pet = nullptr;
-        switch (bot->getClass())
+        for (auto const& skill : skills)
         {
-            case CLASS_PRIEST: name = "dispel magic"; break;
-            case CLASS_SHAMAN: name = "purge"; break;
-            case CLASS_PALADIN: name = "cleanse"; break;
-            case CLASS_WARLOCK:
-                pet = bot->GetPet();
-                if (!pet || !pet->IsAlive() || !pet->IsInMap(bot)) return false;
-                name = "devour magic";
-                break;
-            default: return false;
+            for (uint32 rank = skill.firstRank; rank; rank = sSpellMgr.GetNextSpellInChain(rank))
+                if (bot->HasActiveSpell(rank) || (skill.firstRank == 14285 && bot->HasSpell(rank)))
+                {
+                    id = rank;
+                    name = skill.name;
+                    if (skill.firstRank == 14285) break;
+                }
+            if (id) break;
+        }
+        Pet* pet = nullptr;
+        if (!id)
+        {
+            pet = bot->GetPet();
+            if (!pet || !pet->IsAlive() || !pet->IsInMap(bot)) return false;
+            id = DevourMagicRank(pet);
+            if (!id) return false;
         }
         Unit* caster = pet ? static_cast<Unit*>(pet) : bot;
         if (caster->IsNonMeleeSpellCasted(false, false, true)
             || (!pet && (bot->HasGCD(nullptr) || ai->SkillIssuedThisTick()))) return false;
-        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
+        if (!spell || !caster->IsSpellReady(id)) return false;
+        for (GroupReference* ref = first; ref; ref = ref->next())
         {
             Player* member = ref->getSource();
-            if (!member || !member->HasCharmer() || !member->IsAlive() || !member->IsInMap(bot)
-                || encountercombat::IsControlledTarget(bot, member)) continue;
-            uint32 id = 0;
-            if (pet)
-            {
-                if (auto* value = ai->GetAiObjectContext()->GetValue<uint32>("spell id", name))
-                    id = value->Get();
-            }
-            else id = SpellId(ai, bot, m, name, false);
-            SpellEntry const* spell = id ? sServerFacade.LookupSpellInfo(id) : nullptr;
-            if (!spell || !caster->IsSpellReady(id)) return false;
-            // Cleanse is friendly-only. Purge requires an enemy. Dispel
-            // Magic and Devour Magic can target either side.
-            if ((bot->getClass() == CLASS_PALADIN && !bot->CanAssistSpell(member, spell))
-                || (bot->getClass() == CLASS_SHAMAN && !bot->CanAttackSpell(member, spell))) continue;
-            bool eligible = false;
-            for (auto const& row : member->GetSpellAuraHolderMap())
-            {
-                SpellAuraHolder const* aura = row.second;
-                if (aura && !aura->IsDeleted() && aura->IsCharm() && !dispelpolicy::IgnoredAura(aura)
-                    && aura->IsDispellableByMask(GetDispellMask(DISPEL_MAGIC), caster, spell))
-                { eligible = true; break; }
-            }
-            if (!eligible || !caster->IsWithinLOSInMap(member, true)
+            if (!member || !member->HasCharmer() || !member->IsAlive() || !member->IsInMap(bot)) continue;
+            if (!targetadmission::CharmDispelTarget(bot, caster, spell, member)
+                || !caster->IsWithinLOSInMap(member, true)
                 || !targetadmission::AllowsDispelTarget(bot, spell, member, EFFECT_MASK_ALL)) continue;
             if (pet)
             {
-                if (pet->HasSpell(id) && pet->IsWithinDistInMap(member,
-                    GetSpellMaxRange(sSpellRangeStore.LookupEntry(spell->rangeIndex))))
-                    ai->CastPetSpell(id, member);
-                return false; // pet action does not consume the warlock's turn
+                if (!pet->IsWithinDistInMap(member,
+                    GetSpellMaxRange(sSpellRangeStore.LookupEntry(spell->rangeIndex)))) continue;
+                if (ai->CastPetSpell(id, member)) return false; // keep the owner's action
+                continue;
             }
-            if (PlayerbotAI::IsHeal(bot) && HasPendingEmergencyHeal(ai)) return false;
+            // Urgent patients take precedence. Routine top-ups and normal
+            // friendly dispels must not consume the rescue opportunity.
+            if (PlayerbotAI::IsHeal(bot) && PendingHeal(ai, false)) return false;
             Snapshot s;
             s.bot = bot;
             s.target = member;
-            if (!CastChecked(ai, m, s, name, member, nullptr, true, id)) continue;
+            AssignedControlAudit failure;
+            if (!CastChecked(ai, m, s, name, member, nullptr, true, id, &failure))
+            {
+                if (sPlayerbotAIConfig.simMode && std::getenv("BOT_KARA_AUDIT"))
+                    failure.WriteLog(bot, member, id);
+                continue;
+            }
             m->state = State::Dispel;
             return true;
         }
         return false;
     }
 
-    static bool TickPriorityControls(PlayerbotAI* ai, BotMem* m)
+    // Inspect active effects, not the other effects of a spell that may have
+    // been resisted. Aura lists are indexed by type, with no world scan.
+    static uint32 FriendlyControlMask(Player* member)
     {
-        if (m->priorityControlsChecked) return false;
-        m->priorityControlsChecked = true;
-        if (TryDispelCharmedMember(ai, m)) return true;
-        Player* bot = ai->GetBot();
-        std::vector<partycontrol::ControlTask> controls;
-        auto const plan = encountercombat::VolleyFor(bot, &controls);
-        if (plan.active)
-        {
-            if (TryMalacrassDefense(ai, m)) return true;
-            // A tank top-up must not starve a missed Shackle. Keep the patient
-            // emergency thresholds and the encounter's minimum health floor.
-            if (PendingHeal(ai, false)) return false;
-            return TryAssignedControls(ai, m, controls, true);
-        }
-        return !HasPendingEmergencyHeal(ai) && TryDelrissaControls(ai, m);
+        uint32 mask = 0;
+        for (AuraType type : {SPELL_AURA_MOD_STUN, SPELL_AURA_MOD_FEAR, SPELL_AURA_MOD_CONFUSE,
+            SPELL_AURA_TRANSFORM, SPELL_AURA_MOD_SILENCE, SPELL_AURA_MOD_PACIFY_SILENCE,
+            SPELL_AURA_MOD_PACIFY, SPELL_AURA_MOD_DISARM, SPELL_AURA_MOD_ROOT,
+            SPELL_AURA_MOD_DECREASE_SPEED, SPELL_AURA_SCHOOL_IMMUNITY})
+            for (Aura const* aura : member->GetAurasByType(type))
+            {
+                SpellAuraHolder const* holder = aura->GetHolder();
+                if (!holder || holder->IsDeleted() || holder->IsPositive()) continue;
+                auto const* spell = holder->GetSpellProto();
+                if (type == SPELL_AURA_SCHOOL_IMMUNITY && spell->Mechanic != MECHANIC_BANISH
+                    && spell->EffectMechanic[aura->GetEffIndex()] != MECHANIC_BANISH) continue;
+                if (spell->Dispel >= DISPEL_MAGIC && spell->Dispel <= DISPEL_POISON && !dispelpolicy::IgnoredAura(holder))
+                    mask |= GetDispellMask(DispelType(spell->Dispel));
+            }
+        return mask;
     }
 
-    // [2026-12-10 站长口径] **非治疗职业按本职业驱散能力给队友驱散**。
-    //   以前普通（友方）驱散只存在于治疗链路 `HealTryDispel()`；防护骑/暗牧/法师这类
-    //   "会驱散但不是治疗"的专精整场一次都不驱散（实测防骑 0 次）。
-    //   这里只放**本职业真的会的那几类**，并复用既有 `HasAuraToDispel()`（内含
-    //   `DispelPolicy` 忽略表 + 友方判定）与动作级准入，不新造驱散规则。
-    static bool TryPartyDispel(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    // Ordinary healer dispels stay in HealTryDispel. A controlled
+    // teammate gets the same spell choices before any ordinary rotation.
+    static bool TryPartyDispel(PlayerbotAI* ai, BotMem* m, Snapshot& s,
+        Player* controlled = nullptr, uint32 controlMask = 0)
     {
         Player* bot = s.bot;
-        if (!bot || !bot->IsInCombat() || PlayerbotAI::IsHeal(bot)) return false;
+        if (!bot || !bot->IsInCombat() || (!controlled && PlayerbotAI::IsHeal(bot))) return false;
         Group* group = bot->GetGroup();
         if (!group) return false;
         struct Rule { DispelType type; char const* spell; };
@@ -24539,22 +24557,96 @@ namespace ai
         }
         // 一次 GCD 只驱一个；节流只为压掉"同一 debuff 每 tick 重复判定"的开销。
         uint32 const now = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
-        if (m->partyDispelAt && WorldTimer::getMSTimeDiff(m->partyDispelAt, now) < 1500) return false;
+        if (!controlled && m->partyDispelAt && WorldTimer::getMSTimeDiff(m->partyDispelAt, now) < 1500) return false;
         for (Rule const& rule : rules)
         {
-            if (!SpellId(ai, bot, m, rule.spell, false)) continue;
-            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            if (controlled && !(controlMask & GetDispellMask(rule.type))) continue;
+            uint32 const id = SpellId(ai, bot, m, rule.spell, false);
+            if (!id) continue;
+            auto tryMember = [&](Player* member)
             {
-                Player* member = ref->getSource();
-                if (!member || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot)) continue;
-                if (!ai->HasAuraToDispel(member, uint32(rule.type))) continue;
-                if (!CastChecked(ai, m, s, rule.spell, member)) continue;
+                if (!member || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot)
+                    || member->HasCharmer() || !bot->IsFriend(member)) return false;
+                if (!controlled && !ai->HasAuraToDispel(member, uint32(rule.type))) return false;
+                if (!CastChecked(ai, m, s, rule.spell, member, nullptr, controlled != nullptr, id)) return false;
                 m->partyDispelAt = now;
                 m->state = State::Dispel;
                 return true;
+            };
+            if (controlled)
+            {
+                if (tryMember(controlled)) return true;
             }
+            else for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                if (tryMember(ref->getSource())) return true;
         }
         return false;
+    }
+
+    static bool TryFriendlyControlDispel(PlayerbotAI* ai, BotMem* m)
+    {
+        Player* bot = ai->GetBot();
+        Group* group = bot->GetGroup();
+        if (!group || !bot->IsInCombat() || bot->HasCharmer()) return false;
+        Pet* pet = nullptr;
+        switch (bot->getClass())
+        {
+            case CLASS_WARLOCK:
+                pet = bot->GetPet();
+                if (!pet || !pet->IsAlive() || !pet->IsInMap(bot) || pet->HasGCD(nullptr)) return false;
+                break;
+            case CLASS_PRIEST: case CLASS_PALADIN: case CLASS_MAGE:
+            case CLASS_SHAMAN: case CLASS_DRUID: break;
+            default: return false;
+        }
+        if (!pet && (bot->HasGCD(nullptr) || ai->SkillIssuedThisTick()
+            || bot->IsNonMeleeSpellCasted(false, false, true))) return false;
+        Snapshot s;
+        s.bot = bot;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (!member || !member->IsAlive() || !member->IsInMap(bot) || member->HasCharmer()) continue;
+            uint32 const mask = FriendlyControlMask(member);
+            if (!mask || !bot->IsFriend(member)) continue;
+            if (mask & GetDispellMask(DISPEL_MAGIC))
+                if (uint32 reserved = encountercombat::ReservedDispelAura(bot, LastGroupDispelAt))
+                    if (member->HasAura(reserved)) continue;
+            if (pet)
+            {
+                uint32 const id = DevourMagicRank(pet);
+                if (!id || !pet->IsSpellReady(id) || pet->IsNonMeleeSpellCasted(false, false, true)) return false;
+                auto const* spell = sServerFacade.LookupSpellInfo(id);
+                if ((mask & GetDispellMask(DISPEL_MAGIC)) && spell && pet->CanAssistSpell(member, spell)
+                    && dispelpolicy::AllowsCast(bot, spell, member) && pet->IsWithinLOSInMap(member, true)
+                    && pet->IsWithinDistInMap(member, GetSpellMaxRange(sSpellRangeStore.LookupEntry(spell->rangeIndex)))
+                    && ai->CastPetSpell(id, member)) return false;
+                continue;
+            }
+            if (PlayerbotAI::IsHeal(bot) && PendingHeal(ai, false)) return false;
+            s.target = member;
+            if (TryPartyDispel(ai, m, s, member, mask)) return true;
+        }
+        return false;
+    }
+
+    static bool TickPriorityControls(PlayerbotAI* ai, BotMem* m)
+    {
+        if (m->priorityControlsChecked) return false;
+        m->priorityControlsChecked = true;
+        if (TryDispelCharmedMember(ai, m) || TryFriendlyControlDispel(ai, m)) return true;
+        Player* bot = ai->GetBot();
+        std::vector<partycontrol::ControlTask> controls;
+        auto const plan = encountercombat::VolleyFor(bot, &controls);
+        if (plan.active)
+        {
+            if (TryMalacrassDefense(ai, m)) return true;
+            // A tank top-up must not starve a missed Shackle. Keep the patient
+            // emergency thresholds and the encounter's minimum health floor.
+            if (PendingHeal(ai, false)) return false;
+            return TryAssignedControls(ai, m, controls, true);
+        }
+        return !HasPendingEmergencyHeal(ai) && TryDelrissaControls(ai, m);
     }
 
     static bool TryBossMechanicDecision(PlayerbotAI* ai, BotMem* m)

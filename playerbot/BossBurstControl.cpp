@@ -143,9 +143,9 @@ namespace ai::bossburst
                 && hydross::CollectorRecoveryBoss(bot) == target
                 && !PossibleAttackTargetsValue::ProtectStar(target, bot)
                 && !PossibleAttackTargetsValue::ProtectBreakableCC(target, bot);
-            bool const utility = wisdom || (!targetpolicy::Allows(PossibleAttackTargetsValue::IgnoreModeOf(target),
-                PlayerbotAI::IsTank(bot))
-                && targetadmission::UtilityOverridesDamageIgnore(bot, caster, spell, target, EFFECT_MASK_ALL));
+            bool const utility = wisdom || targetadmission::CharmDispelTarget(bot, caster, spell, target)
+                || (!targetpolicy::Allows(PossibleAttackTargetsValue::IgnoreModeOf(target), PlayerbotAI::IsTank(bot))
+                    && targetadmission::UtilityOverridesDamageIgnore(bot, caster, spell, target, EFFECT_MASK_ALL));
             // Check the long-control slot at startup. The damage target gate
             // also protects casts in progress, including this spell's target.
             if (partycontrol::IsLongControl(spell))
