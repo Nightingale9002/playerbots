@@ -161,8 +161,6 @@ namespace ai::solarian
             || target->GetVisibility() != VISIBILITY_OFF;
     }
 
-    // Both summons start with 100000 threat on a random player. Waiting for
-    // normal tank lead before killing them stalls the entire split.
     bool IsWave(Unit const* target)
     {
         return target && target->GetMapId() == Eye
@@ -202,10 +200,11 @@ namespace ai::solarian
 
     Unit* DamageFocus(Player* bot)
     {
-        Creature* boss = Active(bot);
-        if (!boss) return nullptr;
+        // Reappearance does not despawn the agents. Keep the normal area
+        // rotation available through the overlap, including during invisibility.
+        if (!InFight(bot)) return nullptr;
         CreatureList agents;
-        GetCreatureListWithEntryInGrid(agents, bot, AllowsTarget(boss) ? Priest : Agent, RoomRadius);
+        GetCreatureListWithEntryInGrid(agents, bot, Agent, RoomRadius);
         Creature* best = nullptr;
         for (Creature* add : agents)
         {

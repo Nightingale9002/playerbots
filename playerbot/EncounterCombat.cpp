@@ -271,7 +271,6 @@ namespace ai::encountercombat
 
     Pickup PickupFor(Player* member, Creature* enemy)
     {
-        if (enemy && enemy->GetMapId() == 550 && solarian::IsWave(enemy)) return Pickup::Proceed;
         if (malacrass::Reserved(member, enemy)) return Pickup::Proceed;
         // Hatchers follow their egg route, not tank threat. Hatchlings have
         // their own per-target pickup gate; neither should freeze the raid.
@@ -554,10 +553,12 @@ namespace ai::encountercombat
             }
             if (Unit* agent = solarian::DamageFocus(bot))
             {
-                // Preserve a player's skull and existing priority-five targets.
+                // Keep the priest as the single-target fallback while agents remain.
+                // A player's skull or any unrelated priority still takes precedence.
                 if (Unit* marked = priority())
                     if (PossibleAttackTargetsValue::AllowsDamageTarget(marked, bot))
-                        return {marked, FocusMode::Single};
+                        return {marked, solarian::IsWave(marked) && !PossibleAttackTargetsValue::IsPlayerSkullMarked(marked, bot)
+                            ? FocusMode::AreaFirst : FocusMode::Single};
                 return {agent, FocusMode::AreaFirst};
             }
         }
@@ -959,7 +960,6 @@ namespace ai::encountercombat
 
     bool BypassesThreatControl(Player* bot, Unit* target)
     {
-        if (target && target->GetMapId() == 550 && solarian::IsWave(target)) return true;
         if (waves::ReleasedHatcher(bot, target)) return true;
         if (leotheras::Whirling(target) || leotheras::PersonalTarget(bot,target)) return true;
         if (akilzon::GauntletBurstTarget(bot, target) || nightbane::IgnoresThreat(bot, target)
