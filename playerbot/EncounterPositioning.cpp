@@ -503,30 +503,35 @@ namespace ai
             PathFinder probe(bot, true);
             if (probe.calculate(goal.x, goal.y, goal.z, false) && probe.IsPathExecutable()) return false;
 
-            // One direction per attempt: try the goal, then the compass
+            // Probe a bounded fan without moving. Try the goal, then the compass
             // headings nearest it, refining between headings on later passes.
             float const x = bot->GetPositionX(), y = bot->GetPositionY();
             float const bearing = std::atan2(goal.y - y, goal.x - x);
             constexpr float sector = M_PI_F / 4.0f;
             constexpr int offsets[] = {0, -1, 1, -2, 2, -3, 3, 4};
-            unsigned const attempt = search->index++ % 65;
-            float const angle = !attempt ? bearing : sector * (std::round(bearing / sector)
-                + offsets[(attempt - 1) % 8] + float((attempt - 1) / 8) / 8.0f);
-            return botmove::TryRecoveryJump(bot, x + 4.0f * std::cos(angle), y + 4.0f * std::sin(angle),
-                bot->GetPositionZ(), [&](Movement::PointsArray const& arc)
-                {
-                    auto jump = arc;
-                    auto& feet = jump.back();
-                    feet.z += 0.5f;
-                    bot->UpdateAllowedPositionZ(feet.x, feet.y, feet.z);
-                    if (partypos::ReachedPoint2d(bot, feet.x, feet.y, 0.5f)
-                        || !botmove::HazardPathSafe(bot, hazards, jump)
-                        || (pathAdmit && !pathAdmit(jump))) return false;
-                    Movement::PointsArray tail;
-                    return botmove::FindGroundRoute(bot, hazards, feet, {goal.x, goal.y, goal.z}, tail)
-                        && castavoid::RemainingPathSafe(bot, tail, nullptr)
-                        && (!pathAdmit || pathAdmit(tail));
-                });
+            auto canReturn = [&](Movement::PointsArray const& arc)
+            {
+                auto jump = arc;
+                auto& feet = jump.back();
+                feet.z += 0.5f;
+                bot->UpdateAllowedPositionZ(feet.x, feet.y, feet.z);
+                if (partypos::ReachedPoint2d(bot, feet.x, feet.y, 0.5f)
+                    || !botmove::HazardPathSafe(bot, hazards, jump)
+                    || (pathAdmit && !pathAdmit(jump))) return false;
+                Movement::PointsArray tail;
+                return botmove::FindGroundRoute(bot, hazards, feet, {goal.x, goal.y, goal.z}, tail)
+                    && castavoid::RemainingPathSafe(bot, tail, nullptr)
+                    && (!pathAdmit || pathAdmit(tail));
+            };
+            for (unsigned i = 0; i < 5; ++i)
+            {
+                unsigned const attempt = search->index++ % 65;
+                float const angle = !attempt ? bearing : sector * (std::round(bearing / sector)
+                    + offsets[(attempt - 1) % 8] + float((attempt - 1) / 8) / 8.0f);
+                if (botmove::TryRecoveryJump(bot, x + 4.0f * std::cos(angle), y + 4.0f * std::sin(angle),
+                    bot->GetPositionZ(), canReturn)) return true;
+            }
+            return false;
         }
 
         // 被击飞/卡墙导致无路径时的公共脱困：优先朝 boss 方向跳跃，落点必须
