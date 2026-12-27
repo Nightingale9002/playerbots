@@ -5003,7 +5003,9 @@ namespace
                 want, s.bot->GetCombinedCombatReach(s.target, true) * 0.95f, x, y, z, false, false, true))
                 return fail("no-safe-rear");
             if (partypos::ReachedPoint2d(s.bot, x, y, 0.5f)) return false;
-            return ai::botmove::MovePointTo(s.bot, x, y, z);
+            // The direct rear is hazardous. Route to the chosen flank with
+            // the same obstacles instead of issuing a plain point chase.
+            return ai::botmove::MoveTo(s.bot, x, y, z);
         }
         if (!ai::pullback::MoveAllowed(s.bot, bx, by, s.target->GetPositionZ()))
             return fail("pullback-blocked");
