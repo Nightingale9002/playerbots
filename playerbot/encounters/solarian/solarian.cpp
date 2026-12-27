@@ -1,6 +1,8 @@
 #include "playerbot/encounters/solarian/solarian.h"
 #include "playerbot/playerbot.h"
 #include "playerbot/BotMovement.h"
+#include "playerbot/BotSpecialization.h"
+#include "Entities/Item.h"
 #include "playerbot/PartySupply.h"
 #include "AI/ScriptDevAI/include/sc_instance.h"
 #include "AI/ScriptDevAI/scripts/outland/tempest_keep/the_eye/the_eye.h"
@@ -42,34 +44,62 @@ namespace ai::solarian
             Player* first = nullptr;
             Player* second = nullptr;
 
-            void Add(Player* p)
+            unsigned firstRank = 0, secondRank = 0;
+
+            void Add(Player* p, unsigned rank)
             {
-                if (!first || p->GetGUIDLow() < first->GetGUIDLow())
+                if (!first || rank < firstRank || (rank == firstRank && p->GetGUIDLow() < first->GetGUIDLow()))
                 {
                     second = first;
+                    secondRank = firstRank;
                     first = p;
+                    firstRank = rank;
                 }
-                else if (!second || p->GetGUIDLow() < second->GetGUIDLow()) second = p;
+                else if (!second || rank < secondRank || (rank == secondRank && p->GetGUIDLow() < second->GetGUIDLow()))
+                {
+                    second = p;
+                    secondRank = rank;
+                }
             }
         };
 
+        bool Equipped(Player* bot);
+
         Pair Posts(Player* bot, Pair* healers = nullptr)
         {
-            Pair mages;
+            bool const fighting = InFight(bot);
+            Pair receivers;
             for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             {
                 Player* p = ref->getSource();
                 if (!p || !p->GetPlayerbotAI() || p->IsGameMaster() || !p->IsInMap(bot)) continue;
-                if (p->getClass() == CLASS_MAGE) mages.Add(p);
-                else if (healers && p->getClass() == CLASS_PALADIN && PlayerbotAI::IsHeal(p))
-                    healers->Add(p);
+                if (p->isRealPlayer()) continue;
+                if (healers && PlayerbotAI::IsHeal(p))
+                    healers->Add(p, p->getClass() == CLASS_PALADIN ? 0u : 1u);
+                // In combat only the actual wearers can receive a handoff.
+                // A disconnect cannot promote a player in ordinary gear.
+                if (fighting)
+                {
+                    if (!Equipped(p)) continue;
+                }
+                else
+                {
+                    if (p->GetObjectGuid() == bot->GetGroup()->GetMainTankGuid() || PlayerbotAI::IsTank(p)
+                        || PlayerbotAI::IsHeal(p) || !playerbot::UsesFixedBotGear(p)
+                        || playerbot::FixedBotGearPhase(p) != 1) continue;
+                    auto const* spec = playerbot::GearSpecialization(p);
+                    if (!spec || spec->role != playerbot::Damage || spec->talentTab >= 3) continue;
+                }
+                unsigned const rank = p->getClass() == CLASS_MAGE ? 0 : p->getClass() == CLASS_WARLOCK ? 1
+                    : p->getClass() == CLASS_PALADIN ? 2 : p->GetPlayerbotAI()->IsMelee(p) ? 4 : 3;
+                receivers.Add(p, rank);
             }
-            return mages;
+            return receivers;
         }
 
         int Post(Player* bot)
         {
-            if (bot->getClass() != CLASS_MAGE) return 0;
+            if (!bot->GetPlayerbotAI() || bot->isRealPlayer() || (InFight(bot) && !Equipped(bot))) return 0;
             Pair const pair = Posts(bot);
             if (!pair.second) return 0;
             return bot == pair.first ? 1 : bot == pair.second ? 2 : 0;
@@ -82,6 +112,22 @@ namespace ai::solarian
             // The Eye does not store Solarian in the instance creature store.
             Creature* boss = GetClosestCreatureWithEntry(bot, Boss, RoomRadius + 25.f);
             return boss && partypos::EngagedByParty(bot, boss) ? boss : nullptr;
+        }
+
+        bool Equipped(Player* bot)
+        {
+            Item* badge = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_TRINKET1);
+            Item* cloak = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_BACK);
+            return badge && badge->GetEntry() == 31113 && cloak && cloak->GetEntry() == 30831;
+        }
+
+        bool Stack(Player* bot)
+        {
+            // Form the ranged stack before the first wave. Melee join when
+            // the boss vanishes, then resume melee as soon as she returns.
+            Creature* boss = Active(bot);
+            return boss && !boss->HasAura(Transform) && (!AllowsTarget(boss)
+                || (!PlayerbotAI::IsTank(bot) && !bot->GetPlayerbotAI()->IsMelee(bot)));
         }
 
         bool BringingAgent(Player* bot)
@@ -112,6 +158,21 @@ namespace ai::solarian
         }
     }
 
+    std::string ReadyBrief(Player* scope)
+    {
+        if (!InRoom(scope)) return {};
+        Pair healers;
+        Pair const posts = Posts(scope, &healers);
+        if (!posts.second || !healers.second) return "大星术师需要两名奥抗输出和两名专职治疗，请检查阵容。";
+        auto label = [](Player* p)
+        {
+            auto const* spec = playerbot::GearSpecialization(p);
+            return std::to_string(1 + p->GetSubGroup()) + "队" + (spec ? spec->name : "队员");
+        };
+        return "奥抗一号 " + label(posts.first) + " 由" + label(healers.first) + "主刷，二号 "
+            + label(posts.second) + " 由" + label(healers.second) + "主刷。";
+    }
+
     bool ArcaneGearFor(Player* bot)
     {
         return InRoom(bot) && Post(bot) && GetClosestCreatureWithEntry(bot, Boss, RoomRadius + 25.f);
@@ -119,7 +180,7 @@ namespace ai::solarian
 
     Player* SoakPatient(Player* bot)
     {
-        if (!InFight(bot) || bot->getClass() != CLASS_PALADIN || !PlayerbotAI::IsHeal(bot)) return nullptr;
+        if (!InFight(bot) || !PlayerbotAI::IsHeal(bot)) return nullptr;
         Pair healers;
         Pair const pair = Posts(bot, &healers);
         if (!pair.second) return nullptr;
@@ -130,7 +191,7 @@ namespace ai::solarian
 
     bool OwnsPost(Player* bot)
     {
-        return InFight(bot) && (Post(bot) || bot->HasAura(Wrath) || BringingAgent(bot));
+        return InFight(bot) && bot->GetPlayerbotAI() && (Post(bot) || bot->HasAura(Wrath) || BringingAgent(bot) || Stack(bot));
     }
 
     bool Tick(PlayerbotAI* ai)
@@ -140,9 +201,9 @@ namespace ai::solarian
             && partysupply::Available(bot) && !bot->IsMoving() && !bot->IsNonMeleeSpellCasted(false)
             && !bot->HasGCD(nullptr) && partysupply::ReadySoulstone(bot) && !partysupply::OpeningWindow(bot))
         {
-            Pair const mages = Posts(bot);
-            if (mages.second && GetClosestCreatureWithEntry(bot, Boss, RoomRadius + 25.f))
-                for (Player* p : {mages.first, mages.second})
+            Pair const receivers = Posts(bot);
+            if (receivers.second && GetClosestCreatureWithEntry(bot, Boss, RoomRadius + 25.f))
+                for (Player* p : {receivers.first, receivers.second})
                     if (p->IsAlive() && !partysupply::SoulstoneBound(p) && partysupply::TrySoulstone(ai, p))
                         return true;
         }
@@ -154,7 +215,7 @@ namespace ai::solarian
         bool const clear = !post && !carrier && bot->IsWithinDist2d(PostX, PostY, 8.f);
         // Agents chase random players. Bring their victims to the same side
         // of the room without dragging the Wrath pair or cutting off a heal.
-        bool const regroup = !post && !carrier && !clear && BringingAgent(bot);
+        bool const regroup = !post && !carrier && !clear && (BringingAgent(bot) || Stack(bot));
         if (!post && !carrier && !clear && !regroup) return false;
         if (!post && !regroup && !Posts(bot).second) return false;
         if (regroup && (bot->IsNonMeleeSpellCasted(false) || SoakPatient(bot))) return false;
@@ -164,7 +225,7 @@ namespace ai::solarian
         if (partypos::ReachedPoint2d(bot, x, y, regroup ? 4.f : 0.45f))
         {
             if (!regroup && bot->IsMoving()) botmove::Stop(bot);
-            return carrier;
+            return carrier || (post && ai->IsMelee(bot));
         }
         if (bot->IsNonMeleeSpellCasted(false)) bot->InterruptNonMeleeSpells(false);
         botmove::MoveTo(bot, x, y, 17.5f, {false, 0.45f});

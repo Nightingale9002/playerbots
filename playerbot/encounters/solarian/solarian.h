@@ -1,5 +1,6 @@
 #pragma once
 #include <vector>
+#include <string>
 
 class Aura;
 class Player;
@@ -8,6 +9,7 @@ class Unit;
 
 namespace ai::solarian
 {
+    std::string ReadyBrief(Player* scope);
     bool ArcaneGearFor(Player* bot);
     bool OwnsPost(Player* bot);
     bool Tick(PlayerbotAI* ai);

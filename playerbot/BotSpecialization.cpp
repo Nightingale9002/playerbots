@@ -297,7 +297,7 @@ static constexpr uint8 HydrossCollectorTab = 6;
 // Equipment tab 3 is class-specific. Do not apply fire enchants to
 // the normal bear set or to Krosh's mage tank.
 static constexpr uint8 LeotherasFireTab = 3;
-// Keep the original mage specialization for weapons and all unchanged slots.
+// Preserve the original specialization for weapons and all unchanged slots.
 static constexpr uint8 SolarianFirstTab = 7;
 static bool ArcaneSet(unsigned tab)
 {
@@ -306,7 +306,7 @@ static bool ArcaneSet(unsigned tab)
 
 static bool IsResistanceTab(unsigned classId, unsigned tab)
 {
-    if (classId == CLASS_MAGE) return ArcaneSet(tab);
+    if (ArcaneSet(tab)) return true;
     if (classId == CLASS_WARLOCK) return tab == LeotherasFireTab;
     return tab == HydrossFrostTab || tab == HydrossNatureTab || tab == HydrossCollectorTab;
 }
@@ -405,7 +405,7 @@ static bool HasResistanceEnchant(Item const* item, uint8 slot, uint8 tab, uint8 
 
 static uint8 FixedEquipmentTab(Player* bot, BotSpecialization const& spec)
 {
-    if (spec.classId == CLASS_MAGE && spec.talentTab < 3 && bot->IsInWorld()
+    if (spec.role == Damage && spec.talentTab < 3 && bot->IsInWorld()
         && bot->GetMapId() == 550 && FixedBotGearPhase(bot) == 1 && ai::solarian::ArcaneGearFor(bot))
         return uint8(SolarianFirstTab + spec.talentTab);
     if (spec.classId == CLASS_WARLOCK && FixedBotGearPhase(bot) == 1
@@ -1436,7 +1436,7 @@ std::optional<FixedGearLoadout> FindFixedGearLoadout(unsigned phase, unsigned cl
 {
     std::scoped_lock lock(fixedGearDbMutex);
     RefreshFixedGearFromDb();
-    bool const arcane = phase == 1 && classId == CLASS_MAGE && ArcaneSet(tab);
+    bool const arcane = phase == 1 && ArcaneSet(tab);
     bool const collector = classId == CLASS_PALADIN && tab == HydrossCollectorTab;
     bool const resistance = classId == CLASS_DRUID && (tab == HydrossFrostTab || tab == HydrossNatureTab);
     auto const found = fixedGearDb.loadouts.find(FixedGearCacheKey(phase, classId, arcane ? tab - SolarianFirstTab : collector ? 1 : resistance ? 3 : tab));
@@ -1799,7 +1799,7 @@ bool ResistanceGearReady(Player* bot)
         if ((item ? item->GetEntry() : 0) != uint32(loadout->items[slot])) return false;
         if (!MatchesResistanceSuffix(item, tab, phase) || !HasResistanceEnchant(item, slot, tab, phase)) return false;
     }
-    if (spec->classId == CLASS_MAGE && ArcaneSet(tab))
+    if (ArcaneSet(tab))
     {
         int32 const arcane = bot->GetResistance(SPELL_SCHOOL_ARCANE);
         if (PlayerbotAI::PullAdmissionTraceEnabled())
