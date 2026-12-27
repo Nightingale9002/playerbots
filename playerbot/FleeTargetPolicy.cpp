@@ -8,6 +8,9 @@ namespace ai::fleerules
     bool Ignored(Player* bot, Unit* enemy)
     {
         if (!enemy) return false;
+        // Banish can leave a stale victim. Stop returning to the tank as soon
+        // as the isolation lands, without ignoring a pending cast or other attackers.
+        if (enemy->hasUnitState(UNIT_STAT_ISOLATED)) return true;
         if (magtheridon::IgnoresFlee(enemy) || targetpolicy::IgnoresFlee(PossibleAttackTargetsValue::IgnoreModeOf(enemy))) return true;
         // Ordinary creatures never drive automatic flight. Low-level elites use
         // the core's player-relative trivial test, including native boss levels.
