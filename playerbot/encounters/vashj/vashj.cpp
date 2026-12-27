@@ -39,6 +39,15 @@ namespace ai::vashj
         constexpr float Tau=6.2831853f;
         using Point = spread::Point;
 
+        constexpr size_t Sectors=4;
+
+        size_t Sector(Unit const* mob)
+        {
+            float a=std::atan2(mob->GetPositionY()-Y,mob->GetPositionX()-X);
+            if (a<0.f) a+=Tau;
+            return size_t(a*Sectors/Tau)%Sectors;
+        }
+
         Point Ring(float angle, float radius)
         {
             return {X + radius*std::cos(angle),Y + radius*std::sin(angle),radius < 24.f ? Z : 41.5f};
@@ -81,7 +90,7 @@ namespace ai::vashj
         std::map<unsigned,float> angle;
         std::vector<ObjectGuid> nearby;
         ObjectGuid corpse, tainted;
-        unsigned collector=0, standby=0, slowMage=0, waterGuard=0;
+        unsigned collector=0, standby=0, slowMage=0, taintedHunter=0;
         unsigned lightningTarget=0;
         bool raidDodges=false;
         std::map<unsigned,Point> lightningPosts;
@@ -121,7 +130,21 @@ namespace ai::vashj
         Point relayPost{};
         unsigned relayOption=0;
         uint32 relayAt=0, stunAt=0;
-        std::vector<unsigned> taintedTeam, guards;
+        std::vector<unsigned> guards, inner;
+        bool waterAssigned=false;
+
+        bool Inner(unsigned id) const
+        {
+            return id!=slowMage && id!=looter && id!=relay && !Kiting(id)
+                && std::find(inner.begin(),inner.end(),id)!=inner.end();
+        }
+
+        bool Available(Player* player) const
+        {
+            if (!player || player->HasAura(Panic) || player->HasAura(StaticCharge)) return false;
+            unsigned const id=player->GetGUIDLow();
+            return id!=slowMage && id!=relay && id!=looter && !Kiting(id) && !player->GetItemByEntry(Core);
+        }
 
         Creature* Get(Player* bot,ObjectGuid guid) const
         {
@@ -201,9 +224,7 @@ namespace ai::vashj
                     Player* p=Member(bot,id);
                     if (!p || p->getClass()!=CLASS_MAGE || p->isRealPlayer() || !p->HasSpell(10)
                         || !encountercombat::HasImprovedBlizzard(p) || id==relay || id==looter
-                        || Kiting(id) || p->GetItemByEntry(Core)
-                        || std::find(guards.begin(),guards.end(),id)!=guards.end()
-                        || std::find(taintedTeam.begin(),taintedTeam.end(),id)!=taintedTeam.end()) continue;
+                        || Kiting(id) || p->GetItemByEntry(Core)) continue;
                     if (!mage || (p->HasSpell(12519) && !mage->HasSpell(12519))) mage=p;
                 }
                 slowMage=mage ? mage->GetGUIDLow() : 0;
@@ -231,12 +252,9 @@ namespace ai::vashj
                     // group scan. Keep the confirmed pickup through that gap.
                     unsigned const other=victim->GetGUIDLow();
                     Player* nextKiter=Member(bot,other);
-                    auto* add=Get(bot,tainted);
                     if (nextKiter && nextKiter->GetPlayerbotAI() && !nextKiter->isRealPlayer()
                         && !Kiting(other) && other!=looter && other!=relay && !nextKiter->GetItemByEntry(Core)
-                        && (!current || walker->getThreatManager().getThreat(nextKiter)>walker->getThreatManager().getThreat(current))
-                        && !(add && add->IsAlive()
-                            && std::find(taintedTeam.begin(),taintedTeam.end(),other)!=taintedTeam.end()))
+                        && (!current || walker->getThreatManager().getThreat(nextKiter)>walker->getThreatManager().getThreat(current)))
                     {
                         k.kiter=other;
                         k.redirect=0;
@@ -259,44 +277,51 @@ namespace ai::vashj
                             || Kiting(id) || id==slowMage || id==relay || id==looter || p->GetItemByEntry(Core)
                             || std::find(guards.begin(),guards.end(),id)!=guards.end()) continue;
                         float score=p->GetDistance(walker)+(p->getClass()==CLASS_WARLOCK ? 0.f : 500.f);
-                        if (auto* add=Get(bot,tainted);add && add->IsAlive()
-                            && std::find(taintedTeam.begin(),taintedTeam.end(),id)!=taintedTeam.end()) score+=400.f;
                         if (score<best) {best=score;k.kiter=id;}
                     }
                     if (Player* p=Member(bot,k.kiter))
                         sLog.outString("[VASHJ] strider=%u kite=%s",walker->GetGUIDLow(),p->GetName());
                 }
             }
-            if (found && found!=tainted)
+            if (phase!=2) return;
+            // Two elemental shamans and the free mage in the standard raid.
+            // Never take the active Blizzard, kite or core assignments.
+            if (!waterAssigned)
             {
-                tainted=found;
-                taintedTeam.clear();
-                Creature* mob=Get(bot,found);
-                if (!mob) return;
-                // Send the nearest hunter and one mobile ranged helper.
-                // Leave the other three corners covered during the trip.
-                Player* hunter=nullptr;
-                Player* helper=nullptr;
-                // Moving a shaman off the platform costs the short damage
-                // window replacing totems. Keep it available for Frost Shock.
-                auto helperRank=[mob](Player* p) {
-                    return std::make_pair(p->getClass()==CLASS_SHAMAN,mob->GetDistance(p));
-                };
+                waterAssigned=true;
                 for (unsigned id:ranged)
                 {
+                    if (inner.size()==3) break;
                     Player* p=Member(bot,id);
-                    if (!p || id==slowMage || id==relay || id==looter || Kiting(id) || p->GetItemByEntry(Core)) continue;
-                    if (p->getClass()==CLASS_HUNTER)
+                    if (p && (p->getClass()==CLASS_SHAMAN || p->getClass()==CLASS_MAGE)
+                        && Available(p))
                     {
-                        if (!hunter || mob->GetDistance(p)<mob->GetDistance(hunter)) hunter=p;
+                        inner.push_back(id);
+                        sLog.outString("[VASHJ] inner-water=%s",p->GetName());
                     }
-                    else if (std::find(guards.begin(),guards.end(),id)==guards.end()
-                        && (!helper || helperRank(p)<helperRank(helper))) helper=p;
                 }
-                if (hunter) taintedTeam.push_back(hunter->GetGUIDLow());
-                if (helper) taintedTeam.push_back(helper->GetGUIDLow());
-                sLog.outString("[VASHJ] tainted=%u at %.1f %.1f hunter=%s helper=%s",mob->GetGUIDLow(),
-                    mob->GetPositionX(),mob->GetPositionY(),hunter?hunter->GetName():"-",helper?helper->GetName():"-");
+            }
+            if (!found) { taintedHunter=0; return; }
+            if (found==tainted && Available(Member(bot,taintedHunter))) return;
+            tainted=found;
+            taintedHunter=0;
+            Creature* mob=Get(bot,found);
+            if (!mob) return;
+            // Send the sector owner, or the nearest free hunter if absent.
+            // Other ranged stay on the strider instead of running down the stairs.
+            Player* hunter=Member(bot,guards[Sector(mob)]);
+            if (!Available(hunter))
+            {
+                hunter=nullptr;
+                for (unsigned id:guards)
+                    if (Player* p=Member(bot,id);Available(p) && (!hunter || mob->GetDistance(p)<mob->GetDistance(hunter)))
+                        hunter=p;
+            }
+            if (hunter)
+            {
+                taintedHunter=hunter->GetGUIDLow();
+                sLog.outString("[VASHJ] tainted=%u at %.1f %.1f hunter=%s",mob->GetGUIDLow(),
+                    mob->GetPositionX(),mob->GetPositionY(),hunter->GetName());
             }
         }
     };
@@ -306,7 +331,6 @@ namespace ai::vashj
         auto s=std::make_shared<State>();
         s->main=main;
         s->boss=boss->GetObjectGuid();
-        std::vector<unsigned> substitutes;
         for (auto const& r:roster)
         {
             unsigned const id=r.member.guid;
@@ -326,13 +350,11 @@ namespace ai::vashj
                     continue;
                 }
                 s->ranged.push_back(id);
-                if (!s->waterGuard && r.member.classId==CLASS_SHAMAN) s->waterGuard=id;
-                if (r.member.classId==CLASS_HUNTER && s->guards.size()<4) s->guards.push_back(id);
-                else if (r.member.classId==CLASS_MAGE || r.member.classId==CLASS_PRIEST) substitutes.push_back(id);
+                if (r.member.classId==CLASS_HUNTER && s->guards.size()<Sectors) s->guards.push_back(id);
             }
         }
-        for (unsigned id:substitutes)
-            if (s->guards.size()<4) s->guards.push_back(id);
+        // Preserve the four fixed quadrants even when a hunter is missing.
+        s->guards.resize(Sectors,0);
         for (size_t i=0;i<s->healers.size();++i) s->angle[s->healers[i]]=Tau*i/s->healers.size();
         for (size_t i=0;i<s->ranged.size();++i)
             s->angle[s->ranged[i]]=Tau*(i+.5f)/s->ranged.size();
@@ -354,7 +376,7 @@ namespace ai::vashj
         bool Chosen(State const& s,unsigned id)
         {
             if (!s.kites.empty() && s.Kiting(id)) return false;
-            return std::find(s.taintedTeam.begin(),s.taintedTeam.end(),id)!=s.taintedTeam.end();
+            return id && id==s.taintedHunter;
         }
 
         // Keep the raid just south of the boss and the elite stack north.
@@ -363,7 +385,7 @@ namespace ai::vashj
         {
             // Cover the whole inner ring, even opposite the raid.
             if (s.KiteHealer(id)) return Ring(Tau*.5f,2.f);
-            return Ring(Tau*.5f,id==s.waterGuard ? 3.f : 6.f);
+            return Ring(Tau*.5f,s.Inner(id) ? 3.f : 6.f);
         }
 
         bool HasFieldDuty(Player* p,State const& s)
@@ -503,55 +525,40 @@ namespace ai::vashj
             return leftRoom>rightRoom ? left : right;
         }
 
-        // The raid helps as soon as a shot is possible, including the
-        // stairs. Melee only switch when they can already reach the add.
+        // Hunters own their quadrant. The inner team only covers the platform
+        // or an explicitly vacant post; it never chases down the stairs.
         Creature* WaterInReach(Player* bot,State const& s,bool melee)
         {
+            if (melee) return nullptr;
+            unsigned const id=bot->GetGUIDLow();
+            bool const inner=s.Inner(id);
+            auto const post=std::find(s.guards.begin(),s.guards.end(),id);
+            if ((!inner && post==s.guards.end()) || !s.Available(bot)) return nullptr;
+            float const range=inner && bot->getClass()==CLASS_MAGE
+                ? partypos::MaxSpellRange(bot->GetPlayerbotAI(),{"fire blast","ice lance"},30.f)
+                : partypos::RangedRotationRange(bot,inner ? 30.f : 35.f);
             Creature* pick=nullptr;
             std::pair<bool,float> best{};
-            bool const hunter=bot->getClass()==CLASS_HUNTER;
-            float const range=melee ? 0.f : bot->getClass()==CLASS_PRIEST
-                ? partypos::MaxSpellRange(bot->GetPlayerbotAI(),{"mind blast","shadow word: death"},30.f)
-                : partypos::RangedRotationRange(bot,hunter ? 35.f : 30.f);
-            auto const lane=s.angle.find(bot->GetGUIDLow());
-            auto const post=std::find(s.guards.begin(),s.guards.end(),bot->GetGUIDLow());
-            for (auto guid:s.nearby)
+            for (ObjectGuid guid:s.nearby)
             {
-                auto* c=s.Get(bot,guid);
+                Creature* c=s.Get(bot,guid);
                 if (!c || !c->IsAlive() || c->GetEntry()!=Enchanted) continue;
-                if (melee ? !bot->CanReachWithMeleeAttack(c) : !bot->IsWithinDistInMap(c,range)) continue;
-                if ((hunter && bot->IsWithinDistInMap(c,5.f)) || !bot->CanAttack(c) || !bot->IsWithinLOSInMap(c)) continue;
+                size_t const slot=Sector(c);
+                unsigned const owner=s.guards[slot];
+                if (!inner && owner!=id) continue;
                 float const r=c->GetDistance2d(X,Y);
-                // Same-wave elements arrive almost abreast. Spread fire by
-                // assigned angle instead of sending all ranged onto one lane.
+                if (inner && r>PlatformRadius && owner!=s.taintedHunter && s.Available(Member(bot,owner))) continue;
+                if (!bot->IsWithinDistInMap(c,range) || (!inner && bot->IsWithinDistInMap(c,5.f))
+                    || !bot->CanAttack(c) || !bot->IsWithinLOSInMap(c)) continue;
                 float score=r;
-                if (post!=s.guards.end() && r>PlatformRadius)
-                {
-                    float const a=GuardAngle(s,post-s.guards.begin());
-                    float const bearing=std::atan2(c->GetPositionY()-Y,c->GetPositionX()-X);
-                    score+=.4f*bot->GetDistance(c);
-                    if (std::cos(a-bearing)>=std::cos(Tau*.5f/s.guards.size())) score-=120.f;
-                }
-                else if (!melee && bot->GetGUIDLow()==s.waterGuard)
-                {
-                    // Have the shaman cover an unclaimed lane of this wave.
-                    for (unsigned id:s.ranged)
-                    {
-                        Player* other=Member(bot,id);
-                        if (!other || other==bot || other->GetVictim()!=c) continue;
-                        if (other->IsWithinDistInMap(c,other->getClass()==CLASS_HUNTER ? 35.f : 30.f))
+                // Split simultaneous leaks without displacing an older wave.
+                if (inner)
+                    for (unsigned other:s.inner)
+                        if (Player* p=Member(bot,other);other!=id && p && p->GetVictim()==c)
                         {
                             score+=4.f;
                             break;
                         }
-                    }
-                }
-                else if (!melee && lane!=s.angle.end())
-                {
-                    float a=post==s.guards.end() ? lane->second : GuardAngle(s,post-s.guards.begin());
-                    score-=4.f*std::cos(a-std::atan2(c->GetPositionY()-Y,c->GetPositionX()-X));
-                }
-                // An elemental on the platform always outranks an outer one.
                 auto const rank=std::make_pair(r>PlatformRadius,score);
                 if (pick && rank>=best) continue;
                 best=rank;
@@ -655,7 +662,7 @@ namespace ai::vashj
         Creature* walker=duty ? s->Get(bot,duty->strider) : nullptr;
         if (walker && !walker->IsAlive()) walker=nullptr;
         if (walker && (bot->GetGUIDLow()==duty->kiter || bot->GetGUIDLow()==s->slowMage)) return walker;
-        // Even a tainted clearer can finish a reachable leak on the way out.
+        // A guard can still finish a reachable platform leak in its sector.
         // Keep its assignment for the next tick and never chase a distant water.
         Creature* water=WaterInReach(bot,*s,melee);
         if (water && water->GetDistance2d(X,Y)<=PlatformRadius) return water;
@@ -667,11 +674,8 @@ namespace ai::vashj
                 if (CanRedirectHere(bot,walker)) return walker;
         auto const post=std::find(s->guards.begin(),s->guards.end(),bot->GetGUIDLow());
         bool const guard=post!=s->guards.end();
-        // One elemental shaman covers the far side of the steps when the
-        // other ranged follow a strider. Never give it an out-of-range chase.
-        bool const central=bot->GetGUIDLow()==s->waterGuard;
-        if (!melee && !guard && walker && (!central
-            || (bot->IsWithinDistInMap(walker,29.f) && bot->IsWithinLOSInMap(walker)))) return walker;
+        bool const central=s->Inner(bot->GetGUIDLow());
+        if (!melee && !guard && walker) return walker;
         float best=10000.f;
         Creature* pick=nullptr;
         for (auto guid:s->nearby)
@@ -1404,7 +1408,8 @@ namespace ai::vashj
             }
             float const fromRaid=target->GetDistance2d(raid.x,raid.y);
             if (id!=s->slowMage && !s->Kiting(id) && target->GetVictim()!=bot
-                && fromRaid>14.f && (id==s->waterGuard || fromRaid<=29.f)) return Move(bot,raid,1.f);
+                && fromRaid>14.f && (s->Inner(id) || fromRaid<=29.f)) return Move(bot,raid,1.f);
+            if (s->Inner(id)) return false;
             if (d>30.f)
             {
                 float a=std::atan2(target->GetPositionY()-Y,target->GetPositionX()-X);
