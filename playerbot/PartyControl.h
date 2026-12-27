@@ -19,6 +19,14 @@ namespace ai { namespace partycontrol {
     constexpr uint32 GreaterEarthElemental = 15352;
     constexpr uint32 AngeredEarth = 36213;
 
+    // The normal group lookup follows the charmer, which may be a hostile NPC.
+    // Use the player's actual raid membership for rescue and damage protection.
+    inline bool CharmedMember(Player const* bot, Unit const* target)
+    {
+        return bot && target && target != bot && target->IsPlayer() && target->HasCharmer()
+            && bot->IsInGroup(target, false, true);
+    }
+
     inline Unit* PartyAttackVictim(Player* bot, Unit* enemy)
     {
         if (!bot || !enemy || !enemy->IsAlive() || !enemy->IsInWorld() || !enemy->IsInMap(bot)

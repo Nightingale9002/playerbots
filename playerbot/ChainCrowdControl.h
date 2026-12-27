@@ -26,6 +26,9 @@ namespace ai { namespace chaincc {
         Unit* owner = caster->GetSpellModOwner();
         Player* player = owner && owner->GetTypeId() == TYPEID_PLAYER
             ? static_cast<Player*>(owner) : nullptr;
+        // Blade Flurry and Sweeping Strikes check this footprint again on
+        // each proc. An ally may be charmed after the buff was activated.
+        if (unit->IsPlayer() && PossibleAttackTargetsValue::ProtectBreakableCC(unit, player)) return true;
         if (player && PossibleAttackTargetsValue::HasBreakableCC(unit, player)) return true;
         return unit->HasAuraType(SPELL_AURA_MOD_ROOT);
     }

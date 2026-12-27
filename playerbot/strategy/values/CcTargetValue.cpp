@@ -161,8 +161,7 @@ bool CcTargetValue::HasCurrentControl()
         //   被魅惑/精神控制的队友是敌对状态（IsSafe=false），但他**不是怪**：
         //   正确做法是把他当**控制目标**（控住等魅惑结束），而不是当伤害目标。
         Player* bot = ai->GetBot();
-        bool const charmedTeammate = add->IsPlayer() && bot &&
-            bot->IsInGroup(static_cast<Player*>(add)) && add->HasCharmer();
+        bool const charmedTeammate = partycontrol::CharmedMember(bot, add);
 
         if (!ai->IsSafe(add) && !charmedTeammate)
             continue;

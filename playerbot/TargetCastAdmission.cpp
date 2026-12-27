@@ -201,6 +201,10 @@ namespace ai { namespace targetadmission {
     bool AllowsUtility(Player* bot, SpellEntry const* spell, Unit* target, uint8 mask)
     {
         if (bot->IsFriend(target)) return true;
+        // Judgement consumes the seal via a dummy effect. The subsequent
+        // hostile proc is not part of the original spell's damage mask.
+        if (spell->Id == 20271 && target->IsPlayer()
+            && PossibleAttackTargetsValue::ProtectBreakableCC(target, bot)) return false;
         auto const ignore = PossibleAttackTargetsValue::IgnoreModeOf(target);
         for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
             if (mask & (1 << i))
@@ -209,8 +213,8 @@ namespace ai { namespace targetadmission {
                     && partycontrol::IsLongControlEffect(spell, SpellEffectIndex(i))) return false;
                 // A charmed group member is temporarily hostile. Spellsteal
                 // strips the raid's buffs and cannot remove the hostile charm.
-                if (spell->Effect[i] == SPELL_EFFECT_STEAL_BENEFICIAL_BUFF && target->IsPlayer()
-                    && target->HasCharmer() && bot->IsInGroup(static_cast<Player*>(target))) return false;
+                if (spell->Effect[i] == SPELL_EFFECT_STEAL_BENEFICIAL_BUFF
+                    && partycontrol::CharmedMember(bot, target)) return false;
                 if (targetpolicy::IgnoresDecur(ignore)
                     && (spell->Effect[i] == SPELL_EFFECT_DISPEL
                         || spell->Effect[i] == SPELL_EFFECT_STEAL_BENEFICIAL_BUFF)) return false;

@@ -864,6 +864,9 @@ bool PossibleAttackTargetsValue::AllowsDamageTarget(Unit* target, Player* bot, b
 
 bool PossibleAttackTargetsValue::ProtectBreakableCC(Unit* target, Player* bot)
 {
+    // Protect the ally from the instant charm lands, even before the
+    // controller starts casting. Consuming Madness requires a kill instead.
+    if (partycontrol::CharmedMember(bot, target)) return !ai::leotheras::Madness(bot, target);
     if (!target || !bot || target->GetTypeId() != TYPEID_UNIT) return false;
     bool const executing = bool(partycontrol::ObserveLongControl(bot, target, /*allowRescue=*/true));
     if (HasIgnoreCCRti(target, bot) || delrissa::ReleasedFocus(bot, target)
@@ -928,7 +931,7 @@ bool PossibleAttackTargetsValue::IsControlEligible(Unit* target, Player* bot, bo
     // Damage ignore modes (including `all`) do not veto crowd control. The separate
     // `cc` bit is checked against each spell's actual effect by TargetCastAdmission.
     return IsCcMarked(target, bot) || PriorityRankOf(target) == 4 || PriorityRankOf(target) == 3
-        || (target->IsPlayer() && bot->IsInGroup(static_cast<Player*>(target)) && target->HasCharmer());
+        || partycontrol::CharmedMember(bot, target);
 }
 
 namespace
@@ -987,7 +990,7 @@ bool PossibleAttackTargetsValue::CanStartCrowdControl(Unit* target, Player* bot,
 {
     if (!IsControlEligible(target, bot)) return false;
     // Ordinary charms are protected. Consuming Madness is excluded by IsControlEligible.
-    if (target->IsPlayer() && bot->IsInGroup(static_cast<Player*>(target)) && target->HasCharmer()) return true;
+    if (partycontrol::CharmedMember(bot, target)) return true;
     if (MechanicControlActor(target)) return false;
     if (target->GetHealthPercent() < sPlayerbotAIConfig.mediumHealth
         || IsImmuneToDamage(target, bot) || !bot->GetGroup()
@@ -1004,7 +1007,7 @@ bool PossibleAttackTargetsValue::ShouldProtectCrowdControl(Unit* target, Player*
 {
     if (ai::leotheras::Madness(bot,target)) return false;
     if (!target || !bot) return false;
-    if (target->IsPlayer() && bot->IsInGroup(static_cast<Player*>(target)) && target->HasCharmer()) return true;
+    if (partycontrol::CharmedMember(bot, target)) return true;
     if (malacrass::IsActor(target)) return malacrass::Reserved(bot, target);
     PullStrategy* pull = PullStrategy::Get(bot->GetPlayerbotAI());
     if (pull && pull->IsManualPullTarget(target)) return false;
@@ -1653,7 +1656,7 @@ bool PossibleAttackTargetsValue::IsPossibleTarget(Unit* target, Player* player, 
         if (target->IsPlayer())
         {
             Player* targetPlayer = static_cast<Player*>(target);
-            if (targetPlayer != player && player->IsInGroup(targetPlayer) && !ai::leotheras::Madness(player,targetPlayer))
+            if (targetPlayer != player && player->IsInGroup(targetPlayer, false, true) && !ai::leotheras::Madness(player,targetPlayer))
                 return false;
         }
 
