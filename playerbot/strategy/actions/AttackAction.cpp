@@ -642,13 +642,23 @@ namespace
             threat = ThreatCalcHelper::CalcThreat(bot, target, std::max(0.0f, extra), false,
                 GetSpellSchoolMask(spell), nullptr, false);
         }
+        // Eviscerate and Rupture resolve all damage in effect 0. Their second
+        // effect carries no scripted damage. Keep unknown dummy spells fail-closed.
+        bool const finisher = firstTickOnly && bot && target && spell->Effect[1] == SPELL_EFFECT_DUMMY
+            && !spell->EffectTriggerSpell[1] && !spell->Effect[2] && spell->SpellFamilyName == SPELLFAMILY_ROGUE
+            && bot->GetComboPoints() && bot->GetComboTargetGuid() == target->GetObjectGuid();
+        bool const eviscerate = finisher && spell->Effect[0] == SPELL_EFFECT_SCHOOL_DAMAGE
+            && spell->IsFitToFamily(SPELLFAMILY_ROGUE, uint64(0x00020000));
+        bool const rupture = finisher && spell->Effect[0] == SPELL_EFFECT_APPLY_AURA
+            && spell->EffectApplyAuraName[0] == SPELL_AURA_PERIODIC_DAMAGE
+            && spell->IsFitToFamily(SPELLFAMILY_ROGUE, uint64(0x00100000));
         bool const steadyShot = spell->Id == 34120 && spell->Effect[0] == SPELL_EFFECT_SCHOOL_DAMAGE
             && spell->Effect[1] == SPELL_EFFECT_DUMMY && !spell->EffectTriggerSpell[1];
         for (uint32 e = 0; e < MAX_EFFECT_INDEX; ++e)
         {
             // Steady Shot's second effect is metadata. EffectSchoolDMG applies
             // the entire hit in effect 0, including the conditional daze bonus.
-            if (steadyShot && e == EFFECT_INDEX_1) continue;
+            if (e == EFFECT_INDEX_1 && (steadyShot || eviscerate || rupture)) continue;
             // Script effects may add damage outside SpellEntry.
             if (spell->Effect[e] == SPELL_EFFECT_DUMMY || spell->Effect[e] == SPELL_EFFECT_SCRIPT_EFFECT) return invalid;
             bool const periodic = spell->EffectApplyAuraName[e] == SPELL_AURA_PERIODIC_DAMAGE
@@ -685,6 +695,16 @@ namespace
                 if (weapon && !meleeOrRanged) return invalid;
                 int32 base = weapon ? MaxWeaponSpellDamage(bot, target, spell, attackType)
                     : bot->CalculateSpellEffectValue(target, spell, effect, nullptr, true, false);
+                // CalculateSpellEffectValue includes the DBC combo scaling. Add
+                // only the AP and set terms from EffectSchoolDMG and SpellAuras.
+                if (e == EFFECT_INDEX_0 && eviscerate)
+                {
+                    uint32 const combo = bot->GetComboPoints();
+                    base += int32(bot->GetTotalAttackPowerValue(BASE_ATTACK) * combo * 0.03f);
+                    if (bot->GetDummyAura(37169)) base += combo * 40;
+                }
+                if (e == EFFECT_INDEX_0 && rupture)
+                    base += int32(bot->GetTotalAttackPowerValue(BASE_ATTACK) * std::min<uint32>(bot->GetComboPoints(), 3) / 100);
                 if (steadyShot && e == EFFECT_INDEX_0)
                 {
                     uint32 const speed = bot->GetAttackTime(RANGED_ATTACK);
