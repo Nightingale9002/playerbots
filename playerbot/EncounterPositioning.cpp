@@ -389,23 +389,32 @@ namespace ai
                 hall.x += 18.f * std::cos(facing);
                 hall.y += 18.f * std::sin(facing);
             }
-            // Do not plan splash spacing through a floor effect that spans
-            // the whole hall. Keep same-side seats and normal CC admission.
+            // The boss center and the tank seat are different points. The
+            // carry step is derived from the center even when the seat is safe.
+            std::vector<hazard::Hazard> floors;
             float lowY = malacrass::HallFront, highY = malacrass::HallEntrance;
             if (malacrassActor && !controlled.empty())
-                for (auto const& zone : hazard::CurrentHazards(bot))
+            {
+                floors = hazard::CurrentHazards(bot);
+                floors.erase(std::remove_if(floors.begin(), floors.end(), [](auto const& zone)
                 {
-                    if (zone.kind != hazard::HazardKind::GroundAoe || zone.spell != 43429
-                        || !zone.source.IsDynamicObject()) continue;
+                    return zone.kind != hazard::HazardKind::GroundAoe || zone.spell != 43429
+                        || !zone.source.IsDynamicObject();
+                }), floors.end());
+                for (auto const& zone : floors)
+                {
                     float const reach = hazard::Reach(zone);
                     if (zone.x - reach > malacrass::HallLeft || zone.x + reach < malacrass::HallRight) continue;
                     if (bot->GetPositionY() < zone.y) highY = std::min(highY, zone.y);
                     else lowY = std::max(lowY, zone.y);
                 }
+            }
             auto inHall = [&](ai::spread::Point const& point, float radius)
             {
                 if (malacrassActor && (!malacrass::InHall(point.x, point.y)
                     || point.y < lowY || point.y > highY)) return false;
+                for (auto const& zone : floors)
+                    if (hazard::HazardBlocks(bot, zone, point.x, point.y, point.z)) return false;
                 // Once CC lands the whole central rectangle is available. The
                 // smaller approach circle can exclude every separated seat.
                 return !malacrassBoss || !controlled.empty()
