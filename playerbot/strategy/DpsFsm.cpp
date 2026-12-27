@@ -25401,7 +25401,8 @@ namespace ai
             best->GetPositionZ(), best);
     }
 
-    static bool TryThreatAllowedAoe(PlayerbotAI* ai, BotMem* m, Unit** cleanup = nullptr, Unit* packFocus = nullptr)
+    static bool TryThreatAllowedAoe(PlayerbotAI* ai, BotMem* m, Unit** cleanup = nullptr,
+        Unit* packFocus = nullptr, Unit* areaPartner = nullptr)
     {
         m->aoeLayerChecked = true;
         Player* bot = ai->GetBot();
@@ -25471,8 +25472,14 @@ namespace ai
             // Only probe the collected pair. Keep full spell footprint and threat checks.
             candidates.erase(std::remove_if(candidates.begin(), candidates.end(), [&](Unit* enemy)
             {
-                return !enemy || enemy->GetEntry()!=packFocus->GetEntry()
-                    || enemy->GetVictim()!=packFocus->GetVictim() || !packFocus->IsWithinDistInMap(enemy,8.f)
+                if (!enemy) return true;
+                if (areaPartner)
+                {
+                    if (enemy!=packFocus && enemy!=areaPartner) return true;
+                }
+                else if (enemy->GetEntry()!=packFocus->GetEntry() || enemy->GetVictim()!=packFocus->GetVictim())
+                    return true;
+                return !packFocus->IsWithinDistInMap(enemy,8.f)
                     || AttackAction::WaitingForTankThreat(ai, bot, enemy);
             }), candidates.end());
             if (candidates.size()<2) return false;
@@ -28255,7 +28262,7 @@ namespace ai
             {
                 Unit* cleanup = nullptr;
                 if (TryThreatAllowedAoe(ai, m, encountercombat::UsesCollectedPack(bot) ? &cleanup : nullptr,
-                        pair ? plan.target : nullptr))
+                        pair ? plan.target : nullptr, plan.areaPartner))
                     return DamageLayerResult::Acted;
                 if (cleanup && SelectSingleDamageLayer(ai, m, true, cleanup))
                 {

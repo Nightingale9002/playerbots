@@ -176,6 +176,8 @@ namespace ai::encountercombat
     {
         Unit* target = nullptr;
         FocusMode mode = FocusMode::Default;
+        // Optional exact second target for a mixed pair in this decision only.
+        Unit* areaPartner = nullptr;
     };
     constexpr FocusMode DamageMode(bool hasTarget, bool exclusive, bool areaReady)
     {

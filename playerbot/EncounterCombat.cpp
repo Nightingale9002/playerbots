@@ -588,7 +588,11 @@ namespace ai::encountercombat
         }
         bool ready = false;
         if (Unit* focus = vashj::Focus(bot,melee))
+        {
+            if (Unit* elite = vashj::NearbyElite(bot, focus))
+                return {focus, FocusMode::AreaPair, elite};
             return {focus, vashj::BurnElites(bot, focus) ? FocusMode::AreaPair : FocusMode::Single};
+        }
         if (vashj::Shielded(bot)) return {nullptr,FocusMode::Hold};
         if (Unit* focus = karathress::Focus(bot,melee))
             return {focus, FocusMode::Single};

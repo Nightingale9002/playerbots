@@ -20,6 +20,7 @@ namespace ai::vashj
     bool IsElemental(Unit const* target);
     bool AssignedBlizzardSlow(Player* bot, Unit const* enemy);
     bool BurnElites(Player* bot,Unit* target);
+    Unit* NearbyElite(Player* bot,Unit* strider);
     Unit* Focus(Player* bot, bool melee);
     Player* Kiter(Player* bot);
     bool Shielded(Player* bot);

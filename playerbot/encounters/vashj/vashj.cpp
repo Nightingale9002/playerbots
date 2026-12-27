@@ -483,15 +483,21 @@ namespace ai::vashj
                 pullback::SegmentDistance(p,XY(c),{next.x,next.y,0.f}));
         }
 
-        // The three tank/kite healers keep their assignments. The other
-        // healers escort their quadrant hunter until back above the stairs.
-        Player* FieldHunter(Player* bot,State const& s)
+        // Keep the three tank/kite healers. A quadrant healer also covers
+        // a stair runner beyond healing range when its hunter is on post.
+        Player* FieldPatient(Player* bot,State const& s)
         {
             if (s.phase!=2) return nullptr;
             for (size_t i=0;i<Sectors && i+3<s.healers.size();++i)
                 if (s.healers[i+3]==bot->GetGUIDLow())
-                    if (Player* p=Member(bot,s.guards[i]); p && (Chosen(s,p->GetGUIDLow())
-                        || p->GetDistance2d(X,Y)>52.f)) return p;
+                {
+                    Player* guard=Member(bot,s.guards[i]);
+                    if (guard && Chosen(s,guard->GetGUIDLow())) return guard;
+                    for (unsigned runner:s.melee)
+                        if (Player* p=Member(bot,runner); p && Sector(p)==i && p->GetDistance2d(X,Y)>GuardRadius)
+                            return p;
+                    if (guard && guard->GetDistance2d(X,Y)>52.f) return guard;
+                }
             return nullptr;
         }
 
@@ -503,7 +509,7 @@ namespace ai::vashj
             if (Chosen(s,hunter->GetGUIDLow()))
                 if (auto* mob=s.Get(bot,s.tainted);mob && mob->IsAlive()) aim=mob;
             float const a=std::atan2(aim->GetPositionY()-Y,aim->GetPositionX()-X);
-            post=Ring(a,58.f);
+            post=Ring(a,Chosen(s,hunter->GetGUIDLow()) ? 58.f : GuardRadius);
             if (!partypos::TerrainOK(bot->GetMap(),Z+2.f,post.x,post.y,post.z)) return false;
             for (auto const& k:s.kites)
             {
@@ -519,7 +525,7 @@ namespace ai::vashj
         Point RaidPost(Player* bot,State const& s,unsigned id)
         {
             Point field{};
-            if (Player* hunter=FieldHunter(bot,s); hunter && FieldPost(bot,s,hunter,field)) return field;
+            if (Player* hunter=FieldPatient(bot,s); hunter && FieldPost(bot,s,hunter,field)) return field;
             // Cover the whole inner ring, even opposite the raid.
             if (s.KiteHealer(id)) return Ring(Tau*.5f,2.f);
             // The four guard posts are out of healing range from centre.
@@ -554,7 +560,7 @@ namespace ai::vashj
         {
             unsigned const id=p->GetGUIDLow();
             if (PlayerbotAI::IsTank(p) || p->isRealPlayer() || id==s.looter || id==s.relay
-                || p->GetItemByEntry(Core) || p->HasAura(StaticCharge) || s.KiteHealer(id) || FieldHunter(p,s)
+                || p->GetItemByEntry(Core) || p->HasAura(StaticCharge) || s.KiteHealer(id) || FieldPatient(p,s)
                 || std::find(s.guards.begin(),s.guards.end(),id)!=s.guards.end()
                 || (!s.kites.empty() && (s.Kiting(id) || id==s.slowMage))) return true;
             if (Chosen(s,id))
@@ -682,7 +688,7 @@ namespace ai::vashj
             float const a=Tau*GuardDegrees[slot]/360.f;
             float const step=slot==0 ? .5f : .44f;
             // See past the north obstruction before the strider forces a sidestep.
-            Point const home=slot==0 ? Ring(7.f*Tau/360.f,39.5f) : Ring(a,GuardRadius);
+            Point const home=slot==0 ? Ring(7.f*Tau/360.f,39.5f) : Ring(a,58.f);
             Point const left=Ring(a-step,GuardRadius);
             Point const right=Ring(a+step,GuardRadius);
             float leftRoom=24.f*24.f,rightRoom=24.f*24.f;
@@ -854,7 +860,7 @@ namespace ai::vashj
             dedicated=tank && tank->GetHealth()<tank->GetMaxHealth();
             return true;
         }
-        if (Player* hunter=FieldHunter(bot,*s))
+        if (Player* hunter=FieldPatient(bot,*s))
         {
             tank=hunter;
             dedicated=hunter->GetHealth()<hunter->GetMaxHealth();
@@ -890,7 +896,10 @@ namespace ai::vashj
     {
         if (!target || target->GetEntry()!=Elite) return false;
         auto s=Active(bot);
-        if (!s || s->phase!=2 || !s->kites.empty()) return false;
+        if (!s || s->phase!=2) return false;
+        // While the strider approaches, idle warlocks can seed the stack.
+        // The shared area layer still admits each host and the full blast.
+        if (!s->kites.empty() && (bot->getClass()!=CLASS_WARLOCK || !s->Available(bot))) return false;
         Player* tank=Member(bot,s->collector);
         if (!tank || target->GetVictim()!=tank) return false;
         for (ObjectGuid guid:s->nearby)
@@ -900,11 +909,36 @@ namespace ai::vashj
         return false;
     }
 
+    Unit* NearbyElite(Player* bot,Unit* strider)
+    {
+        if (!strider || strider->GetEntry()!=Strider || !strider->IsAlive()) return nullptr;
+        auto s=Active(bot);
+        if (!s || s->phase!=2 || !s->Available(bot) || Chosen(*s,bot->GetGUIDLow())) return nullptr;
+        auto* duty=s->Assignment(bot->GetGUIDLow());
+        if (!duty || !duty->acquired || duty->strider!=strider->GetObjectGuid()
+            || !strider->GetVictim() || strider->GetVictim()!=Member(bot,duty->kiter)) return nullptr;
+        for (auto guid:s->nearby)
+            if (auto* elite=s->Get(bot,guid); elite && elite->GetEntry()==Elite && elite->IsAlive()
+                && elite->GetVictim() && strider->IsWithinDistInMap(elite,8.f)
+                && std::any_of(s->tanks.begin(),s->tanks.end(),[&](unsigned id) {
+                    return Member(bot,id)==elite->GetVictim();
+                })
+                && elite->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)) return elite;
+        return nullptr;
+    }
+
     Unit* Focus(Player* bot,bool melee)
     {
         auto s=Active(bot);
         if (!s) return nullptr;
-        if (s->phase!=2) return s->Get(bot,s->boss);
+        if (s->phase!=2)
+        {
+            // Water already moving when the fourth shield drops can still
+            // buff Vashj. Finish it with the same guards and interceptors.
+            if (s->phase==3)
+                if (auto* water=WaterInReach(bot,*s,melee)) return water;
+            return s->Get(bot,s->boss);
+        }
         auto* duty=s->Assignment(bot->GetGUIDLow());
         Creature* walker=duty ? s->Get(bot,duty->strider) : nullptr;
         if (walker && !walker->IsAlive()) walker=nullptr;
@@ -937,6 +971,21 @@ namespace ai::vashj
         // into the raid. Until the assigned kiter actually has the chase,
         // keep shooting a reachable elite. Water, slow and redirect stay live.
         bool const pickup=walker && duty->kiter && !duty->acquired;
+        if (walker && bot->getClass()==CLASS_WARLOCK && s->Available(bot)
+            && (pickup || (!bot->IsWithinDistInMap(walker,partypos::RangedRotationRange(bot,30.f))
+                && walker->GetDistance2d(X,Y)>KiteRadius)))
+        {
+            // Do not chase a seed host. The instant a shot on the acquired
+            // strider is available the normal focus wins again.
+            Player* tank=Member(bot,s->collector);
+            Creature* host=nullptr;
+            if (tank)
+                for (auto guid:s->nearby)
+                    if (auto* c=s->Get(bot,guid); c && c->GetEntry()==Elite && c->IsAlive()
+                        && c->GetVictim()==tank && bot->IsWithinDistInMap(c,30.f) && bot->IsWithinLOSInMap(c)
+                        && (!host || c->GetHealth()<host->GetHealth())) host=c;
+            if (host && BurnElites(bot,host)) return host;
+        }
         if (!melee && !guard && walker && !pickup) return walker;
         float best=10000.f;
         Creature* pick=nullptr;
@@ -1557,6 +1606,7 @@ namespace ai::vashj
                 }
             }
             if (it==s->angle.end() || bot->IsNonMeleeSpellCasted(false)) return false;
+            if (s->phase==3 && WaterInReach(bot,*s,ai->IsMelee(bot))) return false;
             if (healer)
                 if (Player* main=Member(bot,s->main); main && main->GetHealthPercent()<90.f
                     && bot->IsWithinDistInMap(main,36.f) && bot->IsWithinLOSInMap(main)) return false;
@@ -1767,7 +1817,16 @@ namespace ai::vashj
         }
         if (auto* mob=tainted;mob && mob->IsAlive())
         {
-            if (bot->IsWithinDistInMap(mob,bot->getClass()==CLASS_HUNTER ? 35.f : 28.f)
+            // The supporting shaman reaches the stair with only a few
+            // seconds left. Shock before spending the global on new totems.
+            if (id==s->taintedSupport && bot->IsWithinDistInMap(mob,20.f)
+                && !ai->SkillIssuedThisTick() && !bot->HasGCD(nullptr) && !bot->IsNonMeleeSpellCasted(false))
+            {
+                botmove::Face(bot,mob);
+                for (char const* shock:{"earth shock","frost shock"})
+                    if (ai->CanCastSpell(shock,mob,EFFECT_MASK_ALL) && ai->CastSpell(shock,mob)) return true;
+            }
+            if (bot->IsWithinDistInMap(mob,bot->getClass()==CLASS_HUNTER ? 35.f : 20.f)
                 && bot->IsWithinLOSInMap(mob)) return false;
             // The lower north stair blocks the direct route from the guard.
             // The upper landing already puts the tainted elemental in shot range.
