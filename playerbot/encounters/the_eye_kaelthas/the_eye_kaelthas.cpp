@@ -121,6 +121,19 @@ namespace ai::the_eye_kaelthas
                 && it->second.player == bot->GetGUIDLow();
         }
 
+        // SetInCombatWithZone links each weapon to the raid at activation.
+        Unit* ActiveWeapon(Player* bot, uint32 entry)
+        {
+            for (auto& ref : bot->getHostileRefManager())
+            {
+                Unit* enemy = ref.getSource() ? ref.getSource()->getOwner() : nullptr;
+                if (enemy && enemy->GetEntry() == entry && enemy->IsAlive()
+                    && enemy->IsInWorld() && enemy->IsInMap(bot) && enemy->IsInCombat())
+                    return enemy;
+            }
+            return nullptr;
+        }
+
         enum class Job { Main, OtherTank, FireTank, Melee, Ranged };
         struct Team
         {
@@ -478,10 +491,18 @@ namespace ai::the_eye_kaelthas
             && early::Waiting(early::Stored(healer,early::Telonicus)))
             return early::Roster(healer).fire;
 
-        Creature* engineer = early::Advisor(healer,early::Telonicus);
-        Creature* fire = engineer ? early::Stored(healer,early::Capernian) : nullptr;
-        if (!fire || !fire->IsAlive() || !fire->HasAura(29266)) return nullptr;
-        Unit* victim = engineer->GetVictim();
+        // During the weapon wave the blades can switch tanks several times.
+        // Follow their actual victim only while a friendly tank holds them.
+        Unit* source = nullptr;
+        if (early::InWeapons(healer))
+            source = early::ActiveWeapon(healer, 21271);
+        else
+        {
+            source = early::Advisor(healer,early::Telonicus);
+            Creature* fire = source ? early::Stored(healer,early::Capernian) : nullptr;
+            if (!fire || !fire->IsAlive() || !fire->HasAura(29266)) return nullptr;
+        }
+        Unit* victim = source ? source->GetVictim() : nullptr;
         if (!victim || !victim->IsPlayer()) return nullptr;
         Player* tank = static_cast<Player*>(victim);
         return tank->GetGroup()==healer->GetGroup() && tank->IsAlive() && !tank->HasCharmer()
@@ -522,14 +543,7 @@ namespace ai::the_eye_kaelthas
                 // Keep hunters on the healer until it drops. Then let them
                 // finish the bow outside the pack while casters keep cleaving.
                 if (bot->getClass() != CLASS_HUNTER || !early::InWeapons(bot)) return false;
-                for (auto& ref : bot->getHostileRefManager())
-                {
-                    Unit* enemy = ref.getSource() ? ref.getSource()->getOwner() : nullptr;
-                    if (enemy && enemy->GetEntry() == 21270 && enemy->IsAlive()
-                        && enemy->IsInWorld() && enemy->IsInMap(bot) && enemy->IsInCombat())
-                        return false;
-                }
-                return true;
+                return !early::ActiveWeapon(bot, 21270);
             }
             case early::Thaladred:
             case early::Sanguinar:
