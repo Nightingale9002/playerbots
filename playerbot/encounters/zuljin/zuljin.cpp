@@ -234,6 +234,16 @@ bool PreferBridgeInterior(Player* bot)
     return bot->GetMapId() == 568 && bot->GetPositionY() < bridge[4].y && Eagle(bot);
 }
 
+// Soft insets from the fire gate and the two wings. A wind can pin
+// players against those walls for its next pulse. Never veto an exit.
+float PlatformEdgePenalty(float x, float y)
+{
+    float const dx = std::fabs(x - platform[0].x);
+    float const middle = std::max({0.0f, dx - 17.0f, y - 724.0f, 695.0f - y});
+    float const wings = std::max({0.0f, dx - 30.0f, std::fabs(y - 706.0f) - 7.0f});
+    return std::min(middle, wings);
+}
+
 // A knockback behind the upper east corner can leave only a partial path
 // to the east waiting spot. Rejoin the existing bridge leg before returning.
 EaglePoint const* BridgeReturnBend(Player* bot, float seatX, float seatY)

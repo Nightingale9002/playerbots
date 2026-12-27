@@ -1444,6 +1444,11 @@ namespace ai::botmove
                 if(RouteHazardBlocks(bot,zone,start.x,start.y,start.z)
                     && (!current || std::hypot(start.x-zone.x,start.y-zone.y)
                         <std::hypot(start.x-current->x,start.y-current->y)))current=&zone;
+        bool const platformWind = search.localDirections && bot->GetMapId() == 568
+            && start.y >= ai::zuljin::EagleEntries[2].y && std::any_of(hazards.begin(), hazards.end(),
+                [](auto const& zone) { return zone.kind == hazard::HazardKind::SelfAuraAoe
+                    && zone.spell == ai::zuljin::VortexAura; });
+        float const stride = platformWind ? bot->GetSpeed(MOVE_RUN) * 0.5f : 0.0f;
         bool const bridge = search.localDirections && ai::zuljin::PreferBridgeInterior(bot);
         auto preferred=[&](Point const& point)
         {
@@ -1456,6 +1461,21 @@ namespace ai::botmove
             std::sort(nodes.begin(),nodes.end(),[&](Point const& a,Point const& b)
             {
                 if(preferred(a)!=preferred(b))return preferred(a);
+                if (stride > 0.0f)
+                {
+                    // Keep the half-second rings in order. Prefer knockback room
+                    // to a marginally shorter route on the same ring.
+                    auto ring = [&](Point const& p)
+                    {
+                        float const dx = p.x - start.x, dy = p.y - start.y;
+                        return std::lround((dx * dx + dy * dy) / (stride * stride));
+                    };
+                    auto const ra = ring(a), rb = ring(b);
+                    if (ra != rb) return ra < rb;
+                    float const pa = ai::zuljin::PlatformEdgePenalty(a.x, a.y);
+                    float const pb = ai::zuljin::PlatformEdgePenalty(b.x, b.y);
+                    if (pa != pb) return pa < pb;
+                }
                 return (a-start).squaredLength()<(b-start).squaredLength();
             });
         if(nodes.empty())return settled(HazardEscape::Blocked);
@@ -1486,6 +1506,8 @@ namespace ai::botmove
                 HazardRouteValidationScope validation(budget?bot:nullptr);
                 if(MoveAlongPath(bot,path,options))
                 {
+                    // A successful non-budget dodge ends this direction search.
+                    if (platformWind) cached.searchCursor = 0;
                     cached.Remember(bot,hazards);return settled(HazardEscape::Moving);
                 }
             }
