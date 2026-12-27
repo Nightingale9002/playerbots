@@ -1466,6 +1466,11 @@ namespace ai::botmove
             return !current || (point.x-current->x)*(search.towards->x-current->x)
                 +(point.y-current->y)*(search.towards->y-current->y)>=0.0f;
         };
+        auto ring = [&](Point const& p)
+        {
+            float const dx = p.x - start.x, dy = p.y - start.y;
+            return std::lround((dx * dx + dy * dy) / (stride * stride));
+        };
         bool const orderedSearch=nightbane::OrderEscapePoints(bot,nodes);
         if(!orderedSearch)
             std::sort(nodes.begin(),nodes.end(),[&](Point const& a,Point const& b)
@@ -1475,11 +1480,6 @@ namespace ai::botmove
                 {
                     // Keep the half-second rings in order. Prefer knockback room
                     // to a marginally shorter route on the same ring.
-                    auto ring = [&](Point const& p)
-                    {
-                        float const dx = p.x - start.x, dy = p.y - start.y;
-                        return std::lround((dx * dx + dy * dy) / (stride * stride));
-                    };
                     auto const ra = ring(a), rb = ring(b);
                     if (ra != rb) return ra < rb;
                     float const pa = ai::zuljin::PlatformEdgePenalty(a.x, a.y);
@@ -1490,6 +1490,34 @@ namespace ai::botmove
             });
         if(nodes.empty())return settled(HazardEscape::Blocked);
         size_t const first=(budget || search.maxQueries)?cached.searchCursor%nodes.size():0;
+        // The endpoint is clear, but two equal-length exits can spend very
+        // different amounts of time crossing the same projected vortex lanes.
+        // Refine only the first tier on the platform. Never rewind a retry.
+        if (!first && !orderedSearch && stride > 0.0f && nodes.size() > 1)
+        {
+            // Keep seats with full knockback room separate from the outer
+            // two-yard bands. Never trade an interior step for a wall step.
+            auto band = [](Point const& p) { return std::ceil(ai::zuljin::PlatformEdgePenalty(p.x, p.y) / 2.0f); };
+            auto const& lead = nodes.front();
+            auto best = nodes.begin();
+            unsigned least = std::numeric_limits<unsigned>::max();
+            for (auto it = nodes.begin(); it != nodes.end() && least; ++it)
+            {
+                if (preferred(*it) != preferred(lead) || ring(*it) != ring(lead) || band(*it) != band(lead)) break;
+                unsigned hits = 0;
+                for (auto const& zone : hazards)
+                {
+                    if (zone.kind != hazard::HazardKind::SelfAuraAoe || zone.spell != ai::zuljin::VortexAura) continue;
+                    for (unsigned i = 1; i < 4 && hits < least; ++i)
+                    {
+                        Point const p = start + (*it - start) * (0.25f * i);
+                        if (RouteHazardBlocks(bot, zone, p.x, p.y, p.z)) ++hits;
+                    }
+                }
+                if (hits < least) { best = it; least = hits; }
+            }
+            if (best != nodes.begin()) std::rotate(nodes.begin(), best, best + 1);
+        }
         bool const nativeObstacles = UsesGroundObstacles(bot, hazards);
         uint32 queries=0;
         for(size_t i=0;i<nodes.size() && (!search.maxQueries || queries<search.maxQueries);++i)
