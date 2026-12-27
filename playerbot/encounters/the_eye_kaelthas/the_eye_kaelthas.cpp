@@ -473,6 +473,10 @@ namespace ai::the_eye_kaelthas
                 return Lane::Cast;
             };
             Lane const role = lane(bot);
+            // The first fireball is chosen by AttackClosestEnemy. Clear
+            // the 16-yard warlock post before trying the distant spread.
+            bool const yieldOpening = role != Lane::Fire && Waiting(next);
+            if (yieldOpening && Evade(bot, next, 22.f)) return true;
             unsigned rank=0;
             for (auto* ref=bot->GetGroup()->GetFirstMember(); ref; ref=ref->next())
             {
@@ -483,7 +487,13 @@ namespace ai::the_eye_kaelthas
             // Leave positions stable when another member dies. An interrupted
             // healer can finish a cast instead of chasing a sub-yard correction.
             if (role==Lane::Heal && bot->IsNonMeleeSpellCasted(false)) return false;
-            return TakePost(bot,FirePost(center,role,rank),0.6f);
+            auto const post = FirePost(center,role,rank);
+            if (yieldOpening && bot->GetDistance2d(center.x,center.y) >= 22.f
+                && pullback::SegmentDistance({center.x,center.y,center.z},
+                    {bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()},
+                    {post.x,post.y,post.z}) < 22.f)
+                return botmove::Hold(bot, MovementOwner::BossMechanic);
+            return TakePost(bot,post,0.6f);
         }
     }
 
@@ -597,6 +607,12 @@ namespace ai::the_eye_kaelthas
         switch (target->GetEntry())
         {
             case 21270: return early::InWeapons(bot);
+            case 21274:
+                // Bring the staff down in time for the returning advisors.
+                // Hunters stay on the bow. Leave the melee pack to the tanks.
+                return (bot->getClass()==CLASS_MAGE || bot->getClass()==CLASS_WARLOCK
+                    || (bot->getClass()==CLASS_PRIEST && !PlayerbotAI::IsHeal(bot)))
+                    && early::InWeapons(bot) && !early::ActiveWeapon(bot, 21270);
             case 21268:
             {
                 // Keep hunters on the healer until it drops. Then let them
@@ -809,7 +825,7 @@ namespace ai::the_eye_kaelthas
             return UseEquipped(ai, 30318, bot);
         }
 
-        bool EquipWeapons(PlayerbotAI* ai, Player* bot)
+        bool EquipWeapons(PlayerbotAI* ai, Player* bot, bool nearbyOnly = false)
         {
             if (bot->GetLootGuid() || !bot->GetSession() || bot->IsNonMeleeSpellCasted(false)
                 || bot->IsStunned() || !bot->IsStandState()) return false;
@@ -842,7 +858,7 @@ namespace ai::the_eye_kaelthas
 
             // Only P2 corpses, in this room, with an actual personal loot right.
             CreatureList bodies;
-            GetCreatureListWithEntryInGrid(bodies, bot, missing, 80.f);
+            GetCreatureListWithEntryInGrid(bodies, bot, missing, nearbyOnly ? 4.f : 80.f);
             Creature* best = nullptr;
             uint32 wanted = 0;
             for (Creature* corpse : bodies)
@@ -866,7 +882,7 @@ namespace ai::the_eye_kaelthas
             if (bot->GetDistance(best, true, DIST_CALC_NONE) > 4.f * 4.f)
             {
                 // Do not drag a tanked weapon away or interrupt ongoing healing.
-                if ((tank || heal) && !bot->getAttackers().empty()) return false;
+                if (nearbyOnly || ((tank || heal) && !bot->getAttackers().empty())) return false;
                 MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
                 return botmove::MoveTo(bot, best, 2.f);
             }
@@ -897,7 +913,10 @@ namespace ai::the_eye_kaelthas
             if (summon && summon->m_spellInfo->Id == 36976 && !PlayerbotAI::IsTank(bot)
                 && (bot->GetDistance2d(776.f, -0.7f) < 6.f || bot->GetDistance2d(781.f, 5.f) < 6.f))
                 return early::TakePost(bot, {769.f, bot->GetPositionY(), 48.73f}, 0.6f);
-            if (!early::InWeapons(bot)) return early::PrepareAdvisor(bot,early::Next(bot));
+            Wave const wave = early::CurrentWave(bot);
+            if (wave == Wave::Idle) return early::PrepareAdvisor(bot,early::Next(bot));
+            if (wave == Wave::Advisors)
+                return early::EquipWeapons(ai, bot, true);
             if (early::EquipWeapons(ai, bot)) return true;
 
             // Shield Bash picks a nearby caster even when a tank holds the
@@ -925,6 +944,11 @@ namespace ai::the_eye_kaelthas
             if (early::Waiting(fire) && !bot->IsWithinDistInMap(fire,34.f) && early::Roster(bot).fire==bot)
                 return early::PrepareAdvisor(bot,fire);
         }
+        // Late kills retain their personal loot. Once the advisors rise,
+        // never pull a player away from their assigned target to fetch it.
+        if (early::CurrentWave(bot) == Wave::Advisors
+            && (!actors.fire || bot->getClass() != CLASS_WARLOCK || bot != early::Roster(bot).fire)
+            && early::EquipWeapons(ai, bot, true)) return true;
         if (!actors.fire) return false;
         // P1 only. Once Telonicus has activated these lanes no longer apply.
         if (early::Waiting(early::Stored(bot,early::Telonicus))
