@@ -24124,7 +24124,13 @@ namespace ai
                 return true;
             }
             if (trace) failure.WriteLog(bot, target, task.spell);
-            if (bot->IsSpellReady(task.spell) && ReachWizardOfOzSpell(ai, target, task.name))
+            // An assigned control target need not be our attack victim. Combat chase
+            // stops when they differ and must not start attacks to keep moving.
+            float maximum = 0.0f;
+            if (bot->IsSpellReady(task.spell) && ai->GetSpellRange(task.name, &maximum, nullptr, target)
+                && maximum > 0.0f && (bot->GetDistance(target, true, DIST_CALC_NONE) > maximum * maximum
+                    || !bot->IsWithinLOSInMap(target, true))
+                && MoveIntoAttackRange(ai, m, bot, target, 0.0f, maximum))
             {
                 m->holdThisTick = true;
                 return true;
@@ -28126,10 +28132,15 @@ namespace ai
         switch (s.bot->getClass())
         {
             case CLASS_HUNTER:
-                // A successful instant skips TickHunterFsm on this target.
-                HunterEnsureAutoShot(ai, m, s);
+            {
+                // Arming or switching Auto Shot changes its first-shot timer.
+                // Use the normal weave margin and keep the fallback FSM in sync.
+                bool const autoShot=HunterEnsureAutoShot(ai, m, s);
+                s.autoRemainMs = int(s.bot->GetAutoRepeatRemainingMs());
                 return TryCast(ai,m,s,"arcane shot",nullptr)
-                    || (!s.moving && TryCast(ai,m,s,"steady shot",nullptr));
+                    || (!s.moving && (!autoShot || s.autoRemainMs >= s.steadyCastMs + 50)
+                        && TryCast(ai,m,s,"steady shot",nullptr));
+            }
             case CLASS_MAGE:
                 if (encountercombat::QuickKillPack(s.target))
                 {
