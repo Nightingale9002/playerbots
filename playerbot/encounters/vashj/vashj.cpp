@@ -93,7 +93,7 @@ namespace ai::vashj
         std::map<unsigned,float> angle;
         std::vector<ObjectGuid> nearby;
         ObjectGuid corpse, tainted;
-        unsigned collector=0, standby=0, slowMage=0, taintedHunter=0;
+        unsigned collector=0, standby=0, slowMage=0, taintedHunter=0, taintedSupport=0;
         unsigned lightningTarget=0;
         bool raidDodges=false;
         std::map<unsigned,Point> lightningPosts;
@@ -319,7 +319,7 @@ namespace ai::vashj
             }
             if (!found)
             {
-                taintedHunter=0;
+                taintedHunter=taintedSupport=0;
                 if (!corpse) looter=0;
                 return;
             }
@@ -348,6 +348,19 @@ namespace ai::vashj
                         }
                 if (Player* runner=Member(bot,looter))
                     sLog.outString("[VASHJ] runner=%s tainted=%u",runner->GetName(),uint32(found.GetCounter()));
+            }
+            // A strider can cut the runner off from the stairs. Send one
+            // ranged shaman without taking a second hunter or interceptor.
+            if (found!=tainted || (taintedSupport && !Available(Member(bot,taintedSupport))))
+            {
+                taintedSupport=0;
+                for (unsigned id:ranged)
+                    if (Player* p=Member(bot,id); Available(p) && !p->isRealPlayer() && p->getClass()==CLASS_SHAMAN)
+                    {
+                        taintedSupport=id;
+                        sLog.outString("[VASHJ] tainted-support=%s target=%u",p->GetName(),uint32(found.GetCounter()));
+                        break;
+                    }
             }
             Player* current=found==tainted ? Member(bot,taintedHunter) : nullptr;
             if (Available(current)) return;
@@ -429,7 +442,7 @@ namespace ai::vashj
         bool Chosen(State const& s,unsigned id)
         {
             if (!s.kites.empty() && s.Kiting(id)) return false;
-            return id && id==s.taintedHunter;
+            return id && (id==s.taintedHunter || id==s.taintedSupport);
         }
 
         // Keep the raid just south of the boss and the elite stack north.
@@ -832,6 +845,20 @@ namespace ai::vashj
             if (auto* c=s->Get(bot,guid);c && c->IsAlive() && c->GetEntry()==Elite) out.push_back(c);
         if (out.empty()) out.push_back(s->Get(bot,s->boss));
         return true;
+    }
+
+    bool BurnElites(Player* bot,Unit* target)
+    {
+        if (!target || target->GetEntry()!=Elite) return false;
+        auto s=Active(bot);
+        if (!s || s->phase!=2 || !s->kites.empty()) return false;
+        Player* tank=Member(bot,s->collector);
+        if (!tank || target->GetVictim()!=tank) return false;
+        for (ObjectGuid guid:s->nearby)
+            if (auto* other=s->Get(bot,guid); other && other!=target && other->IsAlive()
+                && other->GetEntry()==Elite && other->GetVictim()==tank && target->IsWithinDistInMap(other,8.f))
+                return true;
+        return false;
     }
 
     Unit* Focus(Player* bot,bool melee)
@@ -1683,7 +1710,12 @@ namespace ai::vashj
             if (!partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)) return false;
             // Hunters need a firing line, not an exact stop on the stair.
             // Advance on the admitted path and recheck range and LOS each tick.
-            return bot->getClass()==CLASS_HUNTER ? Advance(bot,p) : Move(bot,p);
+            if (id==s->taintedSupport && !ClearRelay(bot,*s,p))
+            {
+                if (bot->IsMoving()) botmove::StopOwned(bot,MovementOwner::BossMechanic);
+                return true;
+            }
+            return Advance(bot,p);
         }
         if (walker && walker->IsAlive())
         {

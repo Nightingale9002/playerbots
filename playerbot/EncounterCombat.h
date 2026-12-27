@@ -171,7 +171,7 @@ namespace ai::encountercombat
     }
 
     // An exclusive phase with no target must suppress ordinary boss selection.
-    enum class FocusMode { Default, Hold, Single, AreaFirst };
+    enum class FocusMode { Default, Hold, Single, AreaFirst, AreaPair };
     struct DamagePlan
     {
         Unit* target = nullptr;
