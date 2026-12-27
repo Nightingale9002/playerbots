@@ -346,6 +346,31 @@ namespace ai::the_eye_kaelthas
             return botmove::MoveTo(bot,post.x,post.y,post.z,{false,tolerance});
         }
 
+        // The seven weapons initially attack the closest enemy. Stage spare
+        // tanks during Telonicus, before the regular pickup scan can see them.
+        bool StageWeaponTanks(Player* bot, Creature* engineer)
+        {
+            if (!PlayerbotAI::IsTank(bot) || !bot->getAttackers().empty()) return false;
+            Unit* victim = engineer->GetVictim();
+            if (!victim || victim == bot || !victim->IsPlayer()) return false;
+            Player* holder = static_cast<Player*>(victim);
+            if (!holder->IsAlive() || holder->GetGroup() != bot->GetGroup()
+                || !PlayerbotAI::IsTank(holder)) return false;
+
+            // In P3 a dead advisor is no longer feigning death.
+            Creature* fire = Stored(bot, Capernian);
+            if (!fire || !fire->IsAlive() || !fire->HasAura(29266)) return false;
+            Team const team = Roster(bot);
+            Player* south = team.main == holder ? team.second : team.main;
+            if (!south) return false;
+            // Bow and daggers to the south, axe and sword in the middle.
+            // The engineer's tank remains beside the mace and staff.
+            spread::Point const post = bot == south ? spread::Point{787.f,-13.f,48.73f}
+                                                     : spread::Point{778.86f,2.56f,48.73f};
+            // Hold this post until the weapons appear instead of chasing Telonicus.
+            return partypos::ReachedPoint2d(bot,post.x,post.y,0.7f) || TakePost(bot,post,0.7f);
+        }
+
         enum class Lane { Fire, Cast, Heal, Wait };
 
         // Only the warlock should be close at activation. 37018 spreads
@@ -728,6 +753,8 @@ namespace ai::the_eye_kaelthas
             // Even the next gaze target must already be outside melee reach.
             if (early::Evade(bot, actors.gaze, fixated ? 23.f : 18.f)) return true;
         }
+        if (actors.bomb && !actors.gaze && !actors.fear && !actors.fire
+            && early::StageWeaponTanks(bot,actors.bomb)) return true;
         // Close long approaches during Sanguinar while the next advisor is idle.
         if (actors.fear && !actors.gaze && !actors.bomb && bot->getClass()==CLASS_WARLOCK)
         {
