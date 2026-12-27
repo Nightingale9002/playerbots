@@ -708,6 +708,17 @@ namespace ai::encountercombat
     {
         if (target && target->GetMapId() == 550)
             return alar::OpeningTank(bot, target);
+        // TankFocus keeps the boss on its current tank and sends the other
+        // tank to the unreserved helper. The opener can be that other tank.
+        if (target && target->GetMapId() == malacrass::MapId && target->GetEntry() == malacrass::Boss
+            && target->IsInCombat() && bot && bot->GetGroup() && target->IsInMap(bot))
+        {
+            Unit* victim = target->GetVictim();
+            if (!victim || !victim->IsPlayer()) return nullptr;
+            Player* holder = static_cast<Player*>(victim);
+            return holder->GetGroup() == bot->GetGroup() && holder->IsAlive() && !holder->HasCharmer()
+                && PlayerbotAI::IsTank(holder) ? holder : nullptr;
+        }
         return hydross::AssignedBossTank(bot, target, scheduled);
     }
 

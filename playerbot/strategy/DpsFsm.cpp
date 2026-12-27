@@ -27380,6 +27380,11 @@ namespace ai
         bool const rotating = engaged && encountercombat::UsesTankRotation(boss);
         Player* scheduled = nullptr;
         Player* tank = rotating ? encountercombat::AssignedBossTank(bot, boss, &scheduled) : bot->GetMap()->GetPlayer(p.tank);
+        // A non-rotating encounter may hand the boss to another assigned
+        // tank on contact. Only the holder may act until it has real threat.
+        if (engaged && !rotating && boss->GetVictim() != tank)
+            if (Player* holder = encountercombat::AssignedBossTank(bot, boss))
+                tank = holder;
         ObjectGuid secured;
         if (tank && tank->IsAlive() && tank->GetGroup() == bot->GetGroup() && tank->GetPlayerbotAI()
             && boss && boss->IsAlive() && !boss->GetCombatManager().IsInEvadeMode())
@@ -27541,6 +27546,13 @@ namespace ai
         return PlayerbotAI::IsHealSpell(spell) && !IsChanneledSpell(spell) && GetSpellCastTime(spell, bot) > 0;
     }
 
+    static bool OpeningHelperControl(Player* bot, SpellEntry const* spell, Unit* target)
+    {
+        return target && target->IsInCombat() && partycontrol::IsLongControl(spell)
+            && IsNonDamagingControl(spell) && encountercombat::VolleyFor(bot).active
+            && targetadmission::AssignedControl(bot, bot, spell, target);
+    }
+
     bool AllowsPickupCast(Unit* caster, SpellEntry const* spell, Unit* target, bool resolving)
     {
         if (!caster || !spell) return true;
@@ -27548,6 +27560,7 @@ namespace ai
         if (!bot || bot->isRealPlayer()) return true;
         Player* tank = PendingPickup(bot);
         if (!tank && !WaitingForEncounterThreat(bot, target, spell)) return true;
+        if (caster == bot && OpeningHelperControl(bot, spell, target)) return true;
         if (spell->HasAttribute(SPELL_ATTR_EX_NO_THREAT)) return true;
         if (spell->Id == 34477 && target && target->IsPlayer()
             && (tank ? target == tank : PlayerbotAI::IsTank(static_cast<Player*>(target)))) return true;
@@ -27585,10 +27598,23 @@ namespace ai
         if (bot->GetCurrentSpell(CURRENT_MELEE_SPELL)) bot->InterruptSpell(CURRENT_MELEE_SPELL, false);
         if (Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL))
         {
-            if (PrecastHeal(bot, cast->m_spellInfo)) return true;
+            if (PrecastHeal(bot, cast->m_spellInfo) || OpeningHelperControl(bot, cast->m_spellInfo,
+                bot->GetMap()->GetUnit(cast->m_targets.getUnitTargetGuid()))) return true;
             bot->InterruptSpell(CURRENT_GENERIC_SPELL, false);
         }
         if (bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL)) bot->InterruptSpell(CURRENT_CHANNELED_SPELL, false);
+        // Run only the assigned helper controls, never the normal DPS
+        // rotation. TryAssignedControls also closes range without attacking.
+        std::vector<partycontrol::ControlTask> controls;
+        if (encountercombat::VolleyFor(bot, &controls).active)
+        {
+            controls.erase(std::remove_if(controls.begin(), controls.end(), [bot](auto const& task)
+            {
+                return task.owner != bot->GetObjectGuid() || !OpeningHelperControl(bot,
+                    sServerFacade.LookupSpellInfo(task.spell), bot->GetMap()->GetUnit(task.target));
+            }), controls.end());
+            if (!controls.empty() && TryAssignedControls(ai, Mem(bot->GetGUIDLow()), controls, true)) return true;
+        }
         if (bot->getClass() == CLASS_HUNTER)
             TryOpeningMisdirection(ai, Mem(bot->GetGUIDLow()), bot, tank);
         else if (encountercombat::CollectorWave(bot))

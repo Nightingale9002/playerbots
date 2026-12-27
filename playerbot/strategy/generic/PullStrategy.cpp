@@ -497,7 +497,11 @@ bool PullStrategy::WaitForOpeningControllers(Unit* primary)
     Player* tank = ai->GetBot();
     Group* group = tank->GetGroup();
     if (!group || !HasPendingManualPull() || !IsManualPullTarget(primary)
-        || tank->IsInCombat() || primary->IsInCombat() || IsBossOpening(primary)) return false;
+        || tank->IsInCombat() || primary->IsInCombat()) return false;
+    // This boss has explicit helper assignments before combat. Use the
+    // same bounded wait at firing range as a marked pack.
+    if (IsBossOpening(primary) && !(primary->GetMapId() == malacrass::MapId
+        && primary->GetEntry() == malacrass::Boss)) return false;
     uint32 const now = WorldTimer::getMSTime();
     // A stale mark or an unreachable controller must not lock a manual pull.
     if (controlWaitAt && WorldTimer::getMSTimeDiff(controlWaitAt, now) >= 2500) return false;
