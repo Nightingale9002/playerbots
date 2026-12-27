@@ -503,6 +503,20 @@ namespace ai::the_eye_kaelthas
         switch (target->GetEntry())
         {
             case 21270: return early::InWeapons(bot);
+            case 21268:
+            {
+                // Keep hunters on the healer until it drops. Then let them
+                // finish the bow outside the pack while casters keep cleaving.
+                if (bot->getClass() != CLASS_HUNTER || !early::InWeapons(bot)) return false;
+                for (auto& ref : bot->getHostileRefManager())
+                {
+                    Unit* enemy = ref.getSource() ? ref.getSource()->getOwner() : nullptr;
+                    if (enemy && enemy->GetEntry() == 21270 && enemy->IsAlive()
+                        && enemy->IsInWorld() && enemy->IsInMap(bot) && enemy->IsInCombat())
+                        return false;
+                }
+                return true;
+            }
             case early::Thaladred:
             case early::Sanguinar:
             case early::Capernian:
