@@ -440,7 +440,8 @@ void AnnounceFill(Player* master, std::vector<FillMember> const& members)
         for (auto const& member : members)
         {
             if (group->GetMemberGroup(member.guid) != subgroup) continue;
-            std::string const item = !member.player ? member.name + "（离线，职责待确认） " : member.name + "（" +
+            std::string const item = !member.player ? "（离线，职责待确认） " :
+                (member.human ? member.name : std::string()) + "（" +
                 (member.human ? "真人/" : "bot/") +
                 (member.role == Tank ? "坦克" : (member.role == Healer ? "治疗" : "输出")) + "）" +
                 (member.spec ? member.spec->name : "") + " ";

@@ -9,6 +9,7 @@
 #include "playerbot/encounters/magtheridon/magtheridon.h"
 #include "playerbot/EncounterPullCountdown.h"
 #include "playerbot/encounters/alar/alar.h"
+#include "playerbot/encounters/solarian/solarian.h"
 #include "playerbot/encounters/hydross/hydross.h"
 #include "playerbot/encounters/lurker/lurker.h"
 #include "playerbot/encounters/morogrim/morogrim.h"
@@ -161,10 +162,34 @@ namespace ai::encountergroup
                 speaker->GetObjectGuid(),speaker->GetName());
             scope->GetGroup()->BroadcastPacket(packet,true);
         }
+        void AnnounceBotDuties(Player* scope)
+        {
+            unsigned main = 0, tanks = 0, healing = 0, damage = 0;
+            Group* group = scope->GetGroup();
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* p = ref->getSource();
+                if (!Eligible(p) || Human(p) || p->IsGameMaster() || !p->IsInMap(scope)) continue;
+                if (group->GetMainTankGuid() == p->GetObjectGuid()) ++main;
+                else if (PlayerbotAI::IsTank(p)) ++tanks;
+                else if (PlayerbotAI::IsHeal(p)) ++healing;
+                else ++damage;
+            }
+            if (!main && !tanks && !healing && !damage) return;
+            std::string line = "机器人分工";
+            if (main) line += " 主坦接首领";
+            if (tanks) line += " " + std::to_string(tanks) + (!group->GetMainTankGuid().IsEmpty() ? "名副坦接怪" : "名坦克接怪");
+            if (healing) line += " " + std::to_string(healing) + "名治疗";
+            if (damage) line += " " + std::to_string(damage) + "名输出按指派集火";
+            RaidSay(scope,line);
+        }
         std::string MemberName(Player* scope,unsigned guid)
         {
             Player* p=scope->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,guid));
-            return p?std::string(p->GetName()):"离线队友";
+            if (!p) return "离线队友";
+            if (Human(p)) return p->GetName();
+            auto const* spec = playerbot::GearSpecialization(p);
+            return std::to_string(1 + p->GetSubGroup()) + "队" + (spec ? spec->name : "机器人");
         }
         std::string ActorName(Player* scope,std::map<uint32,ObjectGuid> const& actors,uint32 entry)
         {
@@ -525,6 +550,22 @@ namespace ai::encountergroup
                     if(!error.empty())RaidSay(requester,MemberName(requester,member->GetGUIDLow())+"换装未完成："+error);
                 }
         };
+        AnnounceBotDuties(requester);
+        if (requester->GetMapId() == 550)
+        {
+            Creature* selected = requester->GetMap()->GetCreature(requester->GetSelectionGuid());
+            if (selected && selected->GetEntry() == 18805 && selected->IsAlive())
+            {
+                refreshGear();
+                std::string const brief = solarian::ReadyBrief(requester);
+                if (!brief.empty())
+                {
+                    RaidSay(requester, brief);
+                    RaidSay(requester, "远程和治疗集中，首领消失时近战归队。中了星术师之怒去奥抗位交接，传出后立即归队。");
+                }
+                return;
+            }
+        }
         if(requester->GetMapId()==magtheridon::MapId)
         {
             refreshGear();
