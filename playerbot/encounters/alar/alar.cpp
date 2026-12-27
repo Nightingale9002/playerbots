@@ -208,6 +208,44 @@ namespace ai::alar
             }
             return moving;
         }
+
+        bool AfterDive(PlayerbotAI* ai, Creature* boss, bool pickup)
+        {
+            // 35181 is shared at the instant Al'ar teleports. The visual also
+            // has a cast time at the high centre, before its aura exists.
+            // Only react to the grounded, untargetable phoenix after impact.
+            if (boss->HasAura(Dive) || !boss->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_UNINTERACTIBLE)
+                || boss->GetPositionZ() > 3.f)
+                return false;
+            Player* bot = ai->GetBot();
+            if (ai->IsJumping() || bot->IsFalling() || bot->hasUnitState(UNIT_STAT_PROPELLED)
+                || bot->GetMotionMaster()->IsBotKnockback() || bot->GetPositionZ() > 3.f)
+                return false;
+
+            // 35369 hits within 15 yd. Approach its edge with the boss tanks
+            // only. Never drag a distant Ember pack back through the raid.
+            float const x = boss->GetPositionX(), y = boss->GetPositionY();
+            float const dx = bot->GetPositionX() - x, dy = bot->GetPositionY() - y;
+            float const range = std::hypot(dx, dy);
+            bool const escape = range < 16.5f;
+            if (!escape && (!pickup || range <= 18.f)) return false;
+            float const bearing = range > 0.1f ? std::atan2(dy, dx) : std::atan2(-0.77f - y, 333.59f - x);
+            MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
+            if (!botmove::Reserve(bot, MovementOwner::BossMechanic)) return false;
+            // Use exact routes: a partial route against the west wall may
+            // still end inside the blast. Try either side of an obstruction.
+            for (float offset : {0.f, 0.5f, -0.5f})
+            {
+                Point const goal{x + 17.5f * std::cos(bearing + offset),
+                    y + 17.5f * std::sin(bearing + offset), boss->GetPositionZ()};
+                if (!partypos::SafeFromHazards(bot, goal.x, goal.y)) continue;
+                if (escape && bot->IsNonMeleeSpellCasted(false, false, true))
+                    bot->InterruptNonMeleeSpells(false);
+                if (botmove::MoveTo(bot, goal.x, goal.y, goal.z, {false, 0.5f})) return true;
+                if (!movementplanning::Frame::Allowed()) break;
+            }
+            return false;
+        }
     }
 
     Player* OpeningTank(Player* bot, Unit* target)
@@ -240,8 +278,10 @@ namespace ai::alar
         if (bot->GetVictim() && bot->GetVictim()->GetEntry() == Ember
             && (d.collector != bot || scene.stage == Stage::Retreat))
             bot->AttackStop();
-        if (scene.stage == Stage::Diving || !partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY()))
+        if (!partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY()))
             return false;
+        if (scene.stage == Stage::Diving)
+            return AfterDive(ai, boss, tank && bot != d.collector && (bot == d.lead || bot == d.next));
         if (scene.stage == Stage::Ground)
         {
             // Ember Blast can strand the collector and ranged players on the
