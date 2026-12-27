@@ -1,13 +1,18 @@
 #include "playerbot/EncounterCombat.h"
+#include "AI/ScriptDevAI/include/sc_instance.h"
+#include <iterator>
+#include <string_view>
 #include "playerbot/strategy/DpsFsm.h"
 // Migrated from playerbot/DelrissaTactics.h + DelrissaControlPolicy.h (file-architecture move only).
 #include "playerbot/encounters/delrissa/delrissa.h"
 
 namespace ai::delrissa {
 
+// Each of the eight possible companions has a unique entry in the instance.
+static constexpr uint32 Priority[] = {Boss,24553,24557,24559,24558,24561,24555,24556,24554};
+
 int Rank(uint32 entry) {
-        static uint32 const order[] = {Boss,24553,24557,24559,24558,24561,24555,24556,24554};
-        for (unsigned i=0; i<9; ++i) if (order[i]==entry) return int(i);
+        for (unsigned i=0; i<std::size(Priority); ++i) if (Priority[i]==entry) return int(i);
         return -1;
     }
 
@@ -75,28 +80,30 @@ bool Eligible(Slot const& slot, Creature* actor) {
         return !actor->HasAuraType(SPELL_AURA_PERIODIC_DAMAGE);
     }
 
+// Break ties between otherwise interchangeable assignments. Keep renewable
+// control on Apoko and reserve Blind for the rogue closing on our back line.
+static int PairBias(uint32 entry, std::string_view spell)
+{
+    if (entry==24553 && (spell=="polymorph" || spell=="fear")) return 4;
+    if (entry==24557 && spell=="blind") return 2;
+    return 0;
+}
+
 Plan Build(Player* bot, Plan const& previous) {
         Plan plan;
-        std::vector<Creature*> actors;
-        auto& store=bot->GetMap()->GetObjectsStore();
-        Creature* boss=nullptr;
-        for(auto it=store.begin<Creature>();it!=store.end<Creature>();++it)
-        {
-            Creature* c=it->second;
-            if (!c || c->GetEntry()!=Boss || !c->IsInWorld() || !c->IsAlive()
-                || !c->IsInMap(bot) || !bot->IsWithinDistInMap(c,120.0f)) continue;
-            boss=c; break;
-        }
-        if (!boss) return plan;
+        auto* instance=dynamic_cast<ScriptedInstance*>(bot->GetInstanceData());
+        Creature* boss=instance ? instance->GetSingleCreatureFromStorage(Boss,true) : nullptr;
+        if (!boss || !boss->IsInWorld() || !boss->IsAlive() || !boss->IsInMap(bot)
+            || !bot->IsWithinDistInMap(boss,120.0f)) return plan;
         plan.boss=boss->GetObjectGuid();
-        actors.push_back(boss);
-        for(auto it=store.begin<Creature>();it!=store.end<Creature>();++it)
+        std::vector<Creature*> actors{boss};
+        for (uint32 entry : Priority)
         {
-            Creature* c=it->second;
-            if(c && c->IsInWorld() && c->IsAlive() && c->IsInMap(bot) && c->GetSpawnerGuid()==plan.boss
-                && Rank(c->GetEntry())>0) actors.push_back(c);
+            if (entry==Boss) continue;
+            Creature* c=instance->GetSingleCreatureFromStorage(entry,true);
+            if(c && c->IsInWorld() && c->IsAlive() && c->IsInMap(bot) && c->GetSpawnerGuid()==plan.boss)
+                actors.push_back(c);
         }
-        std::sort(actors.begin(),actors.end(),[](Creature* a,Creature* b){return Rank(a->GetEntry())<Rank(b->GetEntry());});
         for(Creature* c:actors)
         {
             plan.actors.push_back(c->GetObjectGuid());
@@ -163,12 +170,14 @@ Plan Build(Player* bot, Plan const& previous) {
             for(unsigned s=0;s<slots.size();++s)
                 if(Eligible(slots[s],targets[t]))
                 {
-                    int quality=slots[s].quality+int(9-Rank(targets[t]->GetEntry()));
+                    uint32 const entry=targets[t]->GetEntry();
+                    int quality=slots[s].quality+int(9-Rank(entry));
                     if(PossibleAttackTargetsValue::IsCcMarked(targets[t],bot)) quality+=100;
                     for(Task const& task:previous.controls)
                         if(task.owner==slots[s].owner->GetObjectGuid() && task.target==targets[t]->GetObjectGuid()
                             && task.spell==slots[s].spell) quality+=20;
-                    edges[t].push_back({s,quality});
+                    // The total pair bonus is at most six, below one original point.
+                    edges[t].push_back({s,quality*8+PairBias(entry,slots[s].name)});
                 }
         auto const assignment=MatchControls(edges,unsigned(slots.size()));
         for(unsigned t=0;t<targets.size();++t)
