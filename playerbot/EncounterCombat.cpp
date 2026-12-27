@@ -20,6 +20,8 @@
 #include "playerbot/strategy/AiObjectContext.h"
 #include "playerbot/TargetRulePolicy.h"
 #include "Spells/SpellMgr.h"
+#include "Spells/Spell.h"
+#include <cmath>
 #include "Server/DBCStores.h"
 #include "playerbot/playerbot.h"
 #include "playerbot/PlayerbotAI.h"
@@ -1022,6 +1024,85 @@ namespace ai::targetadmission
         return wizardofoz::AssignedFear(bot, caster, spell, target);
     }
 
+    // A targeted cast is not a reservation. Count only direct, earlier
+    // impacts from live casts and launched missiles, never a selected victim.
+    static uint32 PendingDirectHit(Player* member, Unit* target, Spell* cast, uint32 deadline)
+    {
+        if (!cast || cast->getState()!=SPELL_STATE_CASTING || cast->GetCaster()!=member
+            || cast->m_targets.getUnitTargetGuid()!=target->GetObjectGuid()) return 0;
+        SpellEntry const* info=cast->m_spellInfo;
+        if (!info || info->Effect[0]!=SPELL_EFFECT_SCHOOL_DAMAGE || IsChanneledSpell(info)
+            || !cast->GetCastedTime() || cast->GetCastedTime()>=deadline) return 0;
+        float const speed=cast->GetSpellSpeed();
+        float const distance=std::sqrt(member->GetDistance(target->GetPositionX(),target->GetPositionY(),
+            target->GetPositionZ(),DIST_CALC_NONE));
+        if (speed>0.f && cast->GetCastedTime()+1000.f*std::max(5.f,distance)/speed>=deadline) return 0;
+        if (!member->IsWithinLOSInMap(target)) return 0;
+
+        // Lower end of the noncritical direct roll. No crit, ticks, procs,
+        // daze bonus, RNG or charge consumption in this admission probe.
+        SpellSchoolMask const school=GetSpellSchoolMask(info);
+        if (target->IsImmuneToDamage(school) || target->IsImmuneToSpell(info,false,EFFECT_MASK_ALL,member)) return 0;
+        int32 const base=member->CalculateSpellEffectValue(target,info,EFFECT_INDEX_0,nullptr,true,false)
+            -std::max(0,int(info->EffectDieSides[0])-int(info->EffectBaseDice[0]));
+        uint32 amount=uint32(std::max(0,base));
+        if (info->DmgClass==SPELL_DAMAGE_CLASS_RANGED)
+        {
+            if (info->Id!=34120 || !member->GetAttackTime(RANGED_ATTACK)) return 0;
+            amount+=uint32(member->GetBaseWeaponDamage(RANGED_ATTACK,MINDAMAGE)*2800.f/member->GetAttackTime(RANGED_ATTACK));
+            amount=member->MeleeDamageBonusDone(target,amount,RANGED_ATTACK,school,info,EFFECT_INDEX_0,SPELL_DIRECT_DAMAGE,1,true,false);
+            amount=target->MeleeDamageBonusTaken(member,amount,RANGED_ATTACK,school,info,EFFECT_INDEX_0,SPELL_DIRECT_DAMAGE);
+            return uint32(Unit::CalcArmorReducedDamage(member,target,float(amount)));
+        }
+        if (info->DmgClass!=SPELL_DAMAGE_CLASS_MAGIC) return 0;
+        amount=member->SpellDamageBonusDone(target,school,info,EFFECT_INDEX_0,amount,SPELL_DIRECT_DAMAGE,1,false);
+        return target->SpellDamageBonusTaken(member,school,info,EFFECT_INDEX_0,amount,SPELL_DIRECT_DAMAGE,1,false);
+    }
+
+    static bool CoveredBeforeCast(Player* bot, Unit* target, SpellEntry const* info)
+    {
+        Group* group=bot->GetGroup();
+        if (!group || !target->IsAlive() || !target->IsInMap(bot) || info->Effect[0]!=SPELL_EFFECT_SCHOOL_DAMAGE
+            || IsChanneledSpell(info) || IsAutoRepeatRangedSpell(info) || AttackAction::IsDamageArea(info)) return false;
+        // Native hunter cast time includes a 500 ms ranged animation even on
+        // instant shots. Do not suppress an instant or interrupt a started cast.
+        auto const* times=sSpellCastTimesStore.LookupEntry(info->CastingTimeIndex);
+        if (!times || times->CastTime<=0 || bot->GetCurrentSpell(CURRENT_GENERIC_SPELL)) return false;
+        Spell probe(bot,info,false);
+        uint32 const deadline=GetSpellCastTime(info,bot,&probe,false);
+        if (!deadline) return false;
+        uint64 pending=0;
+        for (GroupReference* ref=group->GetFirstMember();ref;ref=ref->next())
+        {
+            Player* p=ref->getSource();
+            if (!p || p==bot || !p->IsAlive() || !p->IsInWorld() || !p->IsInMap(bot)
+                || !p->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)) continue;
+            pending+=PendingDirectHit(p,target,p->GetCurrentSpell(CURRENT_GENERIC_SPELL),deadline);
+            if (pending>=target->GetHealth()) return true;
+            uint64 const now=p->m_events.CalculateTime(0);
+            for (auto const& queued:p->m_events.GetEvents())
+            {
+                auto* event=dynamic_cast<SpellEvent*>(queued.second);
+                Spell* cast=event ? event->GetSpell() : nullptr;
+                if (!cast || cast->getState()!=SPELL_STATE_TRAVELING || cast->GetCaster()!=p
+                    || cast->m_targets.getUnitTargetGuid()!=target->GetObjectGuid()) continue;
+                for (auto const& hit:cast->GetTargetList())
+                {
+                    if (hit.targetGUID!=target->GetObjectGuid() || hit.processed || !hit.damage
+                        || hit.missCondition!=SPELL_MISS_NONE || !hit.effectHitMask) continue;
+                    uint64 const start=cast->GetDelayStart() ? cast->GetDelayStart() : now;
+                    if (start+hit.timeDelay<=now || start+hit.timeDelay>=now+deadline) continue;
+                    // Use the pre-crit launch amount, discounted for armor.
+                    pending+=(GetSpellSchoolMask(cast->m_spellInfo)&SPELL_SCHOOL_MASK_NORMAL)
+                        ? uint32(Unit::CalcArmorReducedDamage(p,target,float(hit.damage))) : hit.damage;
+                    if (pending>=target->GetHealth()) return true;
+                    break;
+                }
+            }
+        }
+        return false;
+    }
+
     bool EncounterSpell::AllowsStart() const
     {
         // Apply to the chosen target only. A mixed direct + periodic spell
@@ -1029,6 +1110,8 @@ namespace ai::targetadmission
         if (direct && caster == bot && target->GetTypeId() == TYPEID_UNIT
             && SpellHasPeriodicDamage(spell) && encountercombat::QuickKillAdd(target)
             && !PlayerbotAI::IsTank(bot)) return false;
+        if (direct && caster==bot && target->GetTypeId()==TYPEID_UNIT && vashj::IsElemental(target)
+            && (mask & (1u<<EFFECT_INDEX_0)) && CoveredBeforeCast(bot,target,spell)) return false;
         // A DoT applied before the stand-down can still own the first hit
         // after a shape change. Channels stop with the caster and have no tail.
         if (direct && caster == bot && target->GetEntry() == zuljin::Boss
