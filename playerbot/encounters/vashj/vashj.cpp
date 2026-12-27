@@ -1015,6 +1015,12 @@ namespace ai::vashj
             return true;
         }
 
+        bool SafeHealerReturn(Player* bot,State const& s,Point const& home)
+        {
+            return bot->GetDistance2d(X,Y)<=PlatformRadius || std::hypot(home.x-X,home.y-Y)>PlatformRadius
+                || ClearRelay(bot,s,home);
+        }
+
         bool RunToCore(Player* bot,State const& s,Unit* target)
         {
             if (ClearRelay(bot,s,{target->GetPositionX(),target->GetPositionY(),target->GetPositionZ()}))
@@ -1311,7 +1317,8 @@ namespace ai::vashj
                 else if (PlayerbotAI::IsHeal(bot))
                 {
                     goal=RaidPost(bot,s,bot->GetGUIDLow());
-                    found=true;
+                    // A safe home can be on the far side of the chase.
+                    found=SafeHealerReturn(bot,s,goal);
                 }
                 if (found && (partypos::ReachedPoint2d(bot,goal.x,goal.y,1.6f)
                     || ChaseRoom(danger,*lane,{goal.x,goal.y,0.f})<14.f
@@ -1521,6 +1528,9 @@ namespace ai::vashj
                 Unit* victim=c->GetVictim();
                 if (bot==pal && victim && victim!=bot)
                 {
+                    // Let the pickup tank bring it into the same 8 yd area
+                    // used to confirm the handoff. Rescue other victims now.
+                    if (victim==assigned && !bot->IsWithinDistInMap(c,8.f)) continue;
                     static char const* const trace=std::getenv("PB_TACTIC_TRACE");
                     bool const audit=sPlayerbotAIConfig.simMode && trace && *trace=='1';
                     bool const front=audit && bot->HasInArc(c);
@@ -1864,7 +1874,17 @@ namespace ai::vashj
             }
         if (holdShot || it==s->angle.end()) return false;
         Point const raid=RaidPost(bot,*s,id);
-        if (healer) return Move(bot,raid,1.f);
+        if (healer)
+        {
+            // Returning from the stairs can cross the strider between safe
+            // endpoints. Heal in place until the same corridor as a relay is clear.
+            if (!SafeHealerReturn(bot,*s,raid))
+            {
+                if (bot->IsMoving()) botmove::StopOwned(bot,MovementOwner::BossMechanic);
+                return false;
+            }
+            return Move(bot,raid,1.f);
+        }
         if (guard!=s->guards.end()) return false;
         if (target && target->GetEntry()==Strider)
         {
