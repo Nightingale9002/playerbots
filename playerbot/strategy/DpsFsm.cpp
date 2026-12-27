@@ -15141,7 +15141,8 @@ namespace ai
     //   复用 MeanBase 的骰均值及无消耗预览，再走 SpellHealingBonusDone（含治疗强度/天赋）。
     //   ⚠️ 这只是**理论值**：暴击、过疗、减益（降低受到治疗）都不在里面 ——
     //      `[DPSFSM-HEAL]` 的 eff 才是落地后的估算有效量。
-    static int32 HealTheory(Player* bot, Unit* tgt, uint32 spellId, bool directOnly = false)
+    static int32 HealTheory(Player* bot, Unit* tgt, uint32 spellId, bool directOnly = false,
+        bool includeReceivedBonus = false)
     {
         SpellEntry const* entry = spellId ? sServerFacade.LookupSpellInfo(spellId) : nullptr;
         if (!entry || !bot || !tgt)
@@ -15160,7 +15161,9 @@ namespace ai
                 int32 const base = ai::healcast::MeanBase(bot, &probe, SpellEffectIndex(i));
                 if (base <= 0)
                     continue;
-                total += int32(bot->SpellHealingBonusDone(tgt, entry, SpellEffectIndex(i), base, HEAL));
+                auto const effect = SpellEffectIndex(i);
+                uint32 const done = bot->SpellHealingBonusDone(tgt, entry, effect, base, HEAL);
+                total += int32(includeReceivedBonus ? tgt->SpellHealingBonusTaken(bot, entry, effect, done, HEAL) : done);
                 continue;
             }
             // HoT（神圣牧的恢复）：理论量 = 每跳 × 跳数（duration / amplitude）。
@@ -17682,7 +17685,9 @@ namespace ai
                         || encountercombat::NeedsDirectHeal(patient.hpPct, emergency)) continue;
                     uint32 const missing = patient.maxHp - patient.hp;
                     if (missing <= zap || covered(patient.u)) continue;
-                    int32 const amount = HealTheory(s.bot, patient.u, id, true);
+                    // Match healcast::Estimate at the late cancel check, including
+                    // the recipient's modifiers (e.g. Fel Armor).
+                    int32 const amount = HealTheory(s.bot, patient.u, id, true, true);
                     if (amount <= int32(zap) || missing < amount * fraction) continue;
                     if (HealCastNamed(ai, m, s, name, patient, State::Raid))
                         return TickResult::Acted;
@@ -25384,7 +25389,7 @@ namespace ai
             best->GetPositionZ(), best);
     }
 
-    static bool TryThreatAllowedAoe(PlayerbotAI* ai, BotMem* m, Unit** cleanup = nullptr)
+    static bool TryThreatAllowedAoe(PlayerbotAI* ai, BotMem* m, Unit** cleanup = nullptr, Unit* packFocus = nullptr)
     {
         m->aoeLayerChecked = true;
         Player* bot = ai->GetBot();
@@ -25449,7 +25454,18 @@ namespace ai
             }
             candidates.resize(kept);
         }
-        int const pack = !cleanup && groupTargets.front().IsEmpty() ? AoEPack(m) : 2;
+        if (packFocus)
+        {
+            // Only probe the collected pair. Keep full spell footprint and threat checks.
+            candidates.erase(std::remove_if(candidates.begin(), candidates.end(), [&](Unit* enemy)
+            {
+                return !enemy || enemy->GetEntry()!=packFocus->GetEntry()
+                    || enemy->GetVictim()!=packFocus->GetVictim() || !packFocus->IsWithinDistInMap(enemy,8.f)
+                    || AttackAction::WaitingForTankThreat(ai, bot, enemy);
+            }), candidates.end());
+            if (candidates.size()<2) return false;
+        }
+        int const pack = !packFocus && !cleanup && groupTargets.front().IsEmpty() ? AoEPack(m) : 2;
         bool const seedSpec = bot->getClass() == CLASS_WARLOCK;
         if (cleanup && seedSpec && encountercombat::waves::Active(bot))
         {
@@ -28222,10 +28238,12 @@ namespace ai
         if (plan.mode == encountercombat::FocusMode::Hold) return DamageLayerResult::NoTarget;
         if (plan.target)
         {
-            if (plan.mode == encountercombat::FocusMode::AreaFirst)
+            bool const pair = plan.mode == encountercombat::FocusMode::AreaPair;
+            if (pair || plan.mode == encountercombat::FocusMode::AreaFirst)
             {
                 Unit* cleanup = nullptr;
-                if (TryThreatAllowedAoe(ai, m, encountercombat::UsesCollectedPack(bot) ? &cleanup : nullptr))
+                if (TryThreatAllowedAoe(ai, m, encountercombat::UsesCollectedPack(bot) ? &cleanup : nullptr,
+                        pair ? plan.target : nullptr))
                     return DamageLayerResult::Acted;
                 if (cleanup && SelectSingleDamageLayer(ai, m, true, cleanup))
                 {
