@@ -960,7 +960,8 @@ namespace ai::encountercombat
 
     bool BurnWithoutThreatCap(Player* bot, Unit* target)
     {
-        if (target && target->GetMapId() == 550 && alar::FreeRangedDamage(bot, target)) return true;
+        if (target && target->GetMapId() == 550
+            && (alar::FreeRangedDamage(bot, target) || solarian::FreeDamage(bot, target))) return true;
         return curator::IsBoss(target) && curator::BurnPhase(bot, target);
     }
 

@@ -101,6 +101,15 @@ namespace ai::solarian
         return best;
     }
 
+    bool FreeDamage(Player* bot, Unit* target)
+    {
+        // Normal Arcane Missiles pick a random player. Restore the tank ceiling
+        // before the void transformation, even if casting delays the aura.
+        return target && target->GetEntry() == Boss && target->GetMapId() == Eye
+            && bot && bot->IsInCombat() && AllowsTarget(target) && target->GetHealthPercent() > 20.0f
+            && !target->HasAura(Transform) && partypos::EngagedByParty(bot, target);
+    }
+
     bool VoidPhase(Player* bot)
     {
         Creature* boss = Active(bot);
