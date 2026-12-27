@@ -172,6 +172,13 @@ bool BGJoinAction::gatherArenaTeam(ArenaType type)
         return false;
     }
 
+    // Never log in, regroup or disband players to form a bot-led rated party.
+    if (!bot->isRealPlayer())
+    {
+        Group* existing = bot->GetGroup();
+        return existing && existing->IsLeader(bot->GetObjectGuid()) && existing->GetMembersCount() == needMembers;
+    }
+
     std::vector<uint32> members;
 
     // search for arena team members and make them online

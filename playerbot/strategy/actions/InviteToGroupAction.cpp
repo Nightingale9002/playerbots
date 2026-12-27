@@ -9,10 +9,7 @@ namespace ai
 {
     bool InviteToGroupAction::Invite(Player* inviter, Player* player)
     {
-        if (!player)
-            return false;
-
-        if (inviter == player)
+        if (!inviter || !inviter->isRealPlayer() || !player || inviter == player)
             return false;
 
         if (!player->GetPlayerbotAI() && !ai->GetSecurity()->CheckLevelFor(PlayerbotSecurityLevel::PLAYERBOT_SECURITY_INVITE, true, player))
@@ -43,6 +40,7 @@ namespace ai
             return false;
 
         Player* master = event.getOwner();
+        if (!master || !master->isRealPlayer()) return false;
 
         Group* group = master->GetGroup();
 
@@ -201,7 +199,7 @@ namespace ai
         if (bot->InBattleGroundQueue())
             return false;
 
-        if (!ai->IsSafe(requester))
+        if (!ai->IsSafe(requester) || !requester->isRealPlayer())
             return false;
 
         if (requester->GetLevel() == DEFAULT_MAX_LEVEL && bot->GetLevel() != DEFAULT_MAX_LEVEL)
@@ -292,6 +290,7 @@ namespace ai
 
     bool InviteNearbyToGroupAction::Execute(Event& event)
     {
+        if (!bot->isRealPlayer()) return false;
         if (!bot->GetGroup())  //Select a random formation to copy.
         {
             std::vector<std::string> formations = { "melee","queue","chaos","circle","line","shield","arrow","near","far"};
@@ -388,7 +387,7 @@ namespace ai
 
     bool InviteNearbyToGroupAction::isUseful()
     {
-        if (!sPlayerbotAIConfig.randomBotGroupNearby)
+        if (!bot->isRealPlayer() || !sPlayerbotAIConfig.randomBotGroupNearby)
             return false;
 
         if (bot->InBattleGround())
@@ -436,6 +435,7 @@ namespace ai
 
     bool InviteGuildToGroupAction::Execute(Event& event)
     {
+        if (!bot->isRealPlayer()) return false;
         Guild* guild = sGuildMgr.GetGuildById(bot->GetGuildId());
 
         for (auto& member : getGuildMembers())

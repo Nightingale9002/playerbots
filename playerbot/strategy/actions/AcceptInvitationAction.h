@@ -2,7 +2,6 @@
 
 #include "playerbot/strategy/Action.h"
 #include "playerbot/BotSpecialization.h"
-#include "playerbot/SimScenario.h"
 
 namespace ai
 {
@@ -21,16 +20,7 @@ namespace ai
             if (!inviter)
                 return false;
 
-            bool humanPresent = inviter->isRealPlayer();
-            if (!humanPresent)
-                for (GroupReference* ref = grp->GetFirstMember(); ref; ref = ref->next())
-                    if (Player* member = ref->getSource())
-                        humanPresent |= member->isRealPlayer();
-            bool const fixedBotOnlyInvite = !humanPresent && playerbot::UsesFixedBotGear(bot)
-                && sRandomPlayerbotMgr.GetValue(bot, "always") == uint32(BotAlwaysOnline::ACTIVE)
-                && !simscenario::IsBotReserved(bot->GetGUIDLow());
-
-            if (fixedBotOnlyInvite || !ai->GetSecurity()->CheckLevelFor(PlayerbotSecurityLevel::PLAYERBOT_SECURITY_INVITE, false, inviter))
+            if (!inviter->isRealPlayer() || !ai->GetSecurity()->CheckLevelFor(PlayerbotSecurityLevel::PLAYERBOT_SECURITY_INVITE, false, inviter))
             {
                 WorldPacket data(SMSG_GROUP_DECLINE, 10);
                 data << bot->GetName();
