@@ -66,6 +66,8 @@ namespace ai::zuljin {
     bool EagleSpread(Player* bot);
     Unit* ChasingVortex(Player* bot);
     struct EaglePoint { float x, y, z; };
+    bool PreferBridgeInterior(Player* bot);
+    bool InsideBridgeTurn(float y);
     bool KitePoint(Player* bot, Unit* vortex, EaglePoint& out);
     EaglePoint const* BridgeReturnBend(Player* bot, float seatX, float seatY);
     bool WallRole(Player* bot);

@@ -225,6 +225,15 @@ static constexpr EaglePoint platform[] = {
     {106.84f,704.75f,45}, {104.8f,711,45}, {106.84f,717.25f,45}, {112.4f,721.83f,45}
 };
 
+// A short dodge past the last bridge turn can leave the next knockback
+// against scenery outside the walkable surface. Rank inward exits first.
+bool InsideBridgeTurn(float y) { return y >= bridge[6].y; }
+
+bool PreferBridgeInterior(Player* bot)
+{
+    return bot->GetMapId() == 568 && bot->GetPositionY() < bridge[4].y && Eagle(bot);
+}
+
 // A knockback behind the upper east corner can leave only a partial path
 // to the east waiting spot. Rejoin the existing bridge leg before returning.
 EaglePoint const* BridgeReturnBend(Player* bot, float seatX, float seatY)

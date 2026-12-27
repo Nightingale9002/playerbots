@@ -1440,8 +1440,10 @@ namespace ai::botmove
                 if(RouteHazardBlocks(bot,zone,start.x,start.y,start.z)
                     && (!current || std::hypot(start.x-zone.x,start.y-zone.y)
                         <std::hypot(start.x-current->x,start.y-current->y)))current=&zone;
+        bool const bridge = search.localDirections && ai::zuljin::PreferBridgeInterior(bot);
         auto preferred=[&](Point const& point)
         {
+            if (bridge && !ai::zuljin::InsideBridgeTurn(point.y)) return false;
             return !current || (point.x-current->x)*(search.towards->x-current->x)
                 +(point.y-current->y)*(search.towards->y-current->y)>=0.0f;
         };
