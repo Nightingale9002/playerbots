@@ -18,6 +18,7 @@
 #include "playerbot/MovementPlanningTick.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/PullbackSafety.h"
+#include "playerbot/strategy/TankSplit.h"
 #include <cmath>
 #include <algorithm>
 #include <array>
@@ -200,6 +201,25 @@ namespace ai::the_eye_kaelthas
                 }
             }
             return team;
+        }
+
+        // Preserve the engineer staging split when healing threat beats
+        // AttackClosestEnemy. The engineer's tank already covers the mace.
+        bool WeaponPickup(Player* bot, std::vector<Unit*>& targets)
+        {
+            if (!InWeapons(bot) || !ActiveWeapon(bot, 21270)) return false;
+            Team const team = Roster(bot);
+            if (!team.main || !team.second || bot == team.second) return false;
+            bool const south = bot == team.main;
+            for (uint32 entry : {south ? 21271u : 21269u, south ? 21273u : 21272u})
+            {
+                Unit* weapon = ActiveWeapon(bot, entry);
+                if (!weapon || !bot->CanAttack(weapon) || tanksplit::HeldByPeer(bot, weapon)
+                    || tanksplit::HasSecuredMob(*weapon, *bot, tanksplit::ThreatLead(*weapon, *bot)))
+                    continue;
+                targets.push_back(weapon);
+            }
+            return !targets.empty();
         }
 
         Player* ReturningFireTank(Player* bot)
@@ -658,7 +678,7 @@ namespace ai::the_eye_kaelthas
         Creature* prince = Prince(bot);
         if (!prince || bot->CanAttack(prince)) return false;
         early::Advisors const actors(bot);
-        if (!actors.Active()) return false;
+        if (!actors.Active()) return early::WeaponPickup(bot, targets);
         if (Creature* assigned = actors.Assigned(bot))
             if (assigned == actors.fear || assigned == actors.bomb) targets.push_back(assigned);
         return true;
