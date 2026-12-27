@@ -998,9 +998,9 @@ namespace ai::vashj
             return {unit->GetPositionX(),unit->GetPositionY(),0.f};
         }
 
-        bool ClearLane(Player* bot,Creature* walker,Point const& post)
+        bool ClearLane(Player* bot,LanePoint const& start,Point const& post)
         {
-            LanePoint const start=XY(walker), end{post.x,post.y,0.f};
+            LanePoint const end{post.x,post.y,0.f};
             for (GroupReference* ref=bot->GetGroup()->GetFirstMember();ref;ref=ref->next())
             {
                 Player* p=ref->getSource();
@@ -1012,6 +1012,11 @@ namespace ai::vashj
             return true;
         }
 
+        bool ClearLane(Player* bot,Creature* walker,Point const& post)
+        {
+            return ClearLane(bot,XY(walker),post);
+        }
+
         // Keep the original direction when the chase is clear. Try a shorter
         // arc, the other flank and an outside detour before entering a crowd.
         bool ClearKitePost(Player* bot,Creature* walker,float next,Point& post)
@@ -1020,7 +1025,7 @@ namespace ai::vashj
             float const a=std::atan2(self.y-Y,self.x-X);
             float const b=std::atan2(mob.y-Y,mob.x-X);
             float const clearance=std::min(15.f,std::hypot(mob.x-self.x,mob.y-self.y));
-            for (float radius:{KiteRadius,36.f})
+            for (float radius:{KiteRadius,28.f,36.f})
                 for (float angle:{next,a+.52f,a-.52f,b+.94f,b-.94f,a+.82f,a-.82f})
                 {
                     Point p=Ring(angle,radius);
@@ -1202,10 +1207,12 @@ namespace ai::vashj
             {
                 float const dx=p.x-boss->GetPositionX(), dy=p.y-boss->GetPositionY();
                 float const range=std::hypot(dx,dy);
-                if (range>30.f)
+                float const limit=bot->getClass()==CLASS_PRIEST
+                    ? partypos::MaxSpellRange(ai,{"mind flay"},24.f) : 30.f;
+                if (range>limit)
                 {
-                    p.x=boss->GetPositionX()+dx*30.f/range;
-                    p.y=boss->GetPositionY()+dy*30.f/range;
+                    p.x=boss->GetPositionX()+dx*limit/range;
+                    p.y=boss->GetPositionY()+dy*limit/range;
                 }
             }
             // The ranged ring crosses the raised platform edge.
@@ -1364,7 +1371,10 @@ namespace ai::vashj
         {
             if (bot->IsWithinDistInMap(mob,bot->getClass()==CLASS_HUNTER ? 35.f : 28.f)
                 && bot->IsWithinLOSInMap(mob)) return false;
-            Point p=Ring(std::atan2(mob->GetPositionY()-Y,mob->GetPositionX()-X),73.f);
+            // The lower north stair blocks the direct route from the guard.
+            // The upper landing already puts the tainted elemental in shot range.
+            float const radius=bot->getClass()==CLASS_HUNTER && Sector(mob)==0 ? 64.f : 73.f;
+            Point p=Ring(std::atan2(mob->GetPositionY()-Y,mob->GetPositionX()-X),radius);
             return partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z) && Move(bot,p);
         }
         if (walker && walker->IsAlive())
@@ -1458,11 +1468,20 @@ namespace ai::vashj
                     if (bot->IsMoving()) botmove::StopOwned(bot,MovementOwner::BossMechanic);
                     return true;
                 }
-                if (d>30.f && walker->GetDistance2d(X,Y)>50.f)
+                if (d>30.f && walker->GetDistance2d(X,Y)>40.f)
                 {
-                    float a=std::atan2(walker->GetPositionY()-Y,walker->GetPositionX()-X);
+                    // Pick up on a flank with room for the following turn.
+                    // A radial approach leaves too little lead after the first cast.
+                    float const a=std::atan2(walker->GetPositionY()-Y,walker->GetPositionX()-X);
+                    for (float turn:{1.f,-1.f})
+                    {
+                        Point const pickup=Ring(a+turn*.68f,28.f);
+                        Point const exit=Ring(a+turn*1.20f,KiteRadius);
+                        if (!ClearLane(bot,walker,pickup) || !ClearLane(bot,LanePoint{pickup.x,pickup.y,0.f},exit)) continue;
+                        return Move(bot,pickup,2.f);
+                    }
                     Point goal{};
-                    if (ClearKitePost(bot,walker,a+.43f,goal)) return Move(bot,goal,2.f);
+                    if (ClearKitePost(bot,walker,a+.68f,goal)) return Move(bot,goal,2.f);
                     return false;
                 }
                 if (d<=30.f && bot->getClass()==CLASS_WARLOCK && walker->IsInCombat()
@@ -1540,6 +1559,14 @@ namespace ai::vashj
             if (id!=s->slowMage && !s->Kiting(id) && target->GetVictim()!=bot
                 && fromRaid>14.f && (s->Inner(id) || fromRaid<=29.f)) return Move(bot,raid,1.f);
             if (s->Inner(id)) return false;
+            // Keep supporting damage inside the chase. Advancing to 24 yd
+            // blocked both turns and put the casters within fear range.
+            if (!s->Kiting(id) && id!=s->slowMage && target->GetVictim()!=bot)
+            {
+                if (d<=30.f && bot->GetDistance2d(X,Y)<=12.f) return false;
+                float const a=std::atan2(target->GetPositionY()-Y,target->GetPositionX()-X);
+                return Move(bot,Ring(a,11.f),1.f);
+            }
             if (d>30.f)
             {
                 float a=std::atan2(target->GetPositionY()-Y,target->GetPositionX()-X);
