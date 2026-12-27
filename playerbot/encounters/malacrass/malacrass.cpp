@@ -487,11 +487,22 @@ Plan Current(Player* bot) {
         for (Creature* helper : helpers) if (helper) plan.actors.push_back(helper->GetObjectGuid());
 
         Creature* const demon = helpers[GroupOf(NPC_FENSTALKER)];
-        if (demon && AuraRemaining(demon, 710)) state.banished = demon->GetObjectGuid();
-        else if (!demon || state.banished != demon->GetObjectGuid() || !(plan.bolts || VolleyEdge(plan, now)))
+        // A failed renewal can start before the volley window (e.g. Blind).
+        // Keep the actual Banish observation separate from when cover is due.
+        if (!demon || PossibleAttackTargetsValue::IsPlayerSkullMarked(demon, bot))
             state.banished.Clear();
-        bool const gap = demon && state.banished == demon->GetObjectGuid() && !partycontrol::HasBanish(demon)
-            && !PossibleAttackTargetsValue::IsPlayerSkullMarked(demon, bot);
+        else if (AuraRemaining(demon, 710)) state.banished = demon->GetObjectGuid();
+        else if (state.banished != demon->GetObjectGuid()) state.banished.Clear();
+        bool gap = false;
+        if (demon && state.banished == demon->GetObjectGuid() && !partycontrol::HasBanish(demon))
+        {
+            gap = plan.bolts || VolleyEdge(plan, now);
+            if (!gap)
+                for (auto const& task : state.plan.controls)
+                    if (task.target == state.banished && sSpellMgr.GetFirstSpellInChain(task.spell) == 710)
+                        if (Player* owner = bot->GetMap()->GetPlayer(task.owner))
+                            gap = owner->hasUnitState(UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL);
+        }
         std::array<partycontrol::ControlExecution, 4> executions{};
         for (unsigned t = 0; t < helpers.size(); ++t)
         {
