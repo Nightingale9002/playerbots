@@ -174,11 +174,13 @@ std::string StartRecruitment(Player* master, BotSpecialization const* spec, uint
     // exposes (that accessor is private); folding it into the same query keeps this one SQL and
     // still excludes bots that are in the current rotation pool.
     std::string const levelFilter = (presetSize || fillSize) ? " AND c.level=" + std::to_string(master->GetLevel()) : "";
-    auto result = CharacterDatabase.PQuery(
-        "SELECT c.guid,c.race,c.level FROM characters c WHERE c.class='%u'%s AND c.online=0 AND c.account IN (%s) "
+    // The numeric account list can exceed PQuery's fixed formatting buffer.
+    std::string const query =
+        "SELECT c.guid,c.race,c.level FROM characters c WHERE c.class='" + std::to_string(uint32(spec->classId)) +
+        "'" + levelFilter + " AND c.online=0 AND c.account IN (" + accounts.str() + ") "
         "AND NOT EXISTS (SELECT 1 FROM group_member gm WHERE gm.memberGuid=c.guid) "
-        "AND NOT EXISTS (SELECT 1 FROM ai_playerbot_random_bots a WHERE a.bot=c.guid AND a.owner=0 AND a.event='add')",
-        uint32(spec->classId), levelFilter.c_str(), accounts.str().c_str());
+        "AND NOT EXISTS (SELECT 1 FROM ai_playerbot_random_bots a WHERE a.bot=c.guid AND a.owner=0 AND a.event='add')";
+    auto result = CharacterDatabase.Query(query.c_str());
     if (result) do
     {
         Field* fields = result->Fetch(); uint32 guid = fields[0].GetUInt32();
