@@ -1009,9 +1009,14 @@ namespace ai::botmove
                     if (!partypos::TerrainOK(bot->GetMap(), point.z, point.x, point.y, point.z)) continue;
                     // Outside the deck, terrain queries can hit the ground below.
                     // Don't spend the only escape probe on that lower floor.
-                    if (eagle && bot->GetPositionY() >= ai::zuljin::EagleEntries[2].y
-                        && point.y >= ai::zuljin::EagleEntries[2].y
-                        && point.z < bot->GetPositionZ() - 1.0f) continue;
+                    if (eagle)
+                    {
+                        bool const onDeck = bot->GetPositionY() >= ai::zuljin::EagleEntries[2].y
+                            && point.y >= ai::zuljin::EagleEntries[2].y;
+                        // The bridge slopes down to the deck. Allow its descent,
+                        // but not a drop steeper than the horizontal probe length.
+                        if (point.z < bot->GetPositionZ() - (onDeck ? 1.0f : distance)) continue;
+                    }
                     if (OutsideHazards(bot, hazards, point)) nodes.push_back(point);
                 }
             return nodes;
@@ -1045,7 +1050,11 @@ namespace ai::botmove
 
     bool IsGroundObstacle(Player* bot, hazard::Hazard const& zone)
     {
-        return (zone.kind == hazard::HazardKind::GroundAoe || zone.kind == hazard::HazardKind::IdleMobCircle)
+        // Zul'jin's fire column is a passive, stationary summon. Include
+        // its circle in the path search, not just in the final route check.
+        bool const pillar = zone.kind == hazard::HazardKind::SelfAuraAoe
+            && zone.spell == ai::zuljin::PillarTrigger && bot && bot->GetMapId() == 568;
+        return (zone.kind == hazard::HazardKind::GroundAoe || zone.kind == hazard::HazardKind::IdleMobCircle || pillar)
             && zone.warning.clock == hazard::WarningClock::None && HazardChecksRoute(zone)
             && (zone.spell != 30129 || !nightbane::MayCrossCharredEarth(bot));
     }

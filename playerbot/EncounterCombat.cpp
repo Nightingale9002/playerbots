@@ -58,6 +58,7 @@
 
 bool ai::paladinaura::AllowsProtection(Player* target)
 {
+    if (zuljin::RoutineRush(target)) return false;
     // Only the marked player can kill their demon. Protection disarms
     // weapon attacks, including ranged attacks, for the duration.
     if (!encountercombat::Isolated(target)) return true;

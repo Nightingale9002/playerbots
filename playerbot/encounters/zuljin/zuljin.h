@@ -24,7 +24,7 @@ namespace ai { struct HazardPosition; }
 
 namespace ai::zuljin {
 
-    constexpr uint32 Boss = 23863, FlameBreath = 43215;
+    constexpr uint32 Boss = 23863, FlameBreath = 43215, PillarTrigger = 43218;
 
 
     constexpr uint32 BearForm = 42594, EagleForm = 42606, LynxForm = 42607, DragonhawkForm = 42608;
@@ -52,6 +52,16 @@ namespace ai::zuljin {
         auto* bleed = patient && patient->IsPlayer() && patient->GetMapId() == 568
             ? patient->GetAura(LynxRush, EFFECT_INDEX_2) : nullptr;
         return bleed && !patient->IsImmuneToDamage(SPELL_SCHOOL_MASK_NORMAL) ? bleed : nullptr;
+    }
+
+    // Lynx Rush temporarily swaps the victim on each charge. It does
+    // not warrant the immunity reserved for Claw Rage or critical bleeds.
+    inline bool RoutineRush(Player* patient)
+    {
+        if (!RushBleed(patient) || patient->GetHealthPercent() < 35.0f
+            || patient->HasAura(ClawRage, EFFECT_INDEX_1)) return false;
+        Creature* boss = ActiveBoss(patient);
+        return boss && boss->HasAura(43152);
     }
 
     bool Eagle(Player* bot);
