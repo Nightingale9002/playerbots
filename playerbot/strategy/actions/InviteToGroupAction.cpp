@@ -7,9 +7,14 @@
 
 namespace ai
 {
-    bool InviteToGroupAction::Invite(Player* inviter, Player* player)
+    bool InviteToGroupAction::Invite(Player* inviter, Player* player, Player* requester)
     {
-        if (!inviter || !inviter->isRealPlayer() || !player || inviter == player)
+        if (!inviter || !player || inviter == player)
+            return false;
+
+        // A human can ask a bot leader to invite that same human. Autonomous
+        // actions have no requester and cannot use this path to build groups.
+        if (!inviter->isRealPlayer() && (requester != player || !player->isRealPlayer()))
             return false;
 
         if (!player->GetPlayerbotAI() && !ai->GetSecurity()->CheckLevelFor(PlayerbotSecurityLevel::PLAYERBOT_SECURITY_INVITE, true, player))

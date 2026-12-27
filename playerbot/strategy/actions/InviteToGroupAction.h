@@ -19,15 +19,12 @@ namespace ai
                 target = sObjectMgr.GetPlayer(param.c_str());
             }
             
-            if (!target)
-            {
-                target = master;
-            }
+            if (param.empty()) target = master;
             
-            return Invite(bot, target);
+            return Invite(bot, target, master);
         }
 
-        virtual bool Invite(Player* inviter, Player* player);
+        virtual bool Invite(Player* inviter, Player* player, Player* requester = nullptr);
         virtual bool isUsefulWhenStunned() override { return true; }
     };
 
