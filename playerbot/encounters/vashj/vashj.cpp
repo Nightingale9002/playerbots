@@ -512,6 +512,7 @@ namespace ai::vashj
             if (s.Inner(id))
             {
                 auto const slot=std::find(s.inner.begin(),s.inner.end(),id);
+                if (slot==s.inner.begin()) return Ring(-Tau/12.f,12.f); // Off the elite tank's cleave line.
                 return Ring(Tau*float(slot-s.inner.begin())/float(s.inner.size()),8.f);
             }
             return Ring(Tau*.5f,6.f);
@@ -1207,13 +1208,19 @@ namespace ai::vashj
             return true;
         }
 
+        bool OutsideRaid(LanePoint const& start,Point const& post)
+        {
+            float const floor=std::min(26.f,std::hypot(start.x-X,start.y-Y));
+            return pullback::SegmentDistance({X,Y,0.f},start,{post.x,post.y,0.f})+.01f>=floor;
+        }
+
         bool ClearLane(Player* bot,Creature* walker,Point const& post)
         {
-            // A safe endpoint can still drag the strider across the inner raid.
+            // The strider and its runner start from different positions. A
+            // clear chase to the far side can send the runner through mid.
             LanePoint const start=XY(walker);
-            float const floor=std::min(26.f,std::hypot(start.x-X,start.y-Y));
-            return pullback::SegmentDistance({X,Y,0.f},start,{post.x,post.y,0.f})+.01f>=floor
-                && ClearLane(bot,start,post);
+            return OutsideRaid(start,post) && (walker->GetVictim()!=bot
+                || OutsideRaid(XY(bot),post)) && ClearLane(bot,start,post);
         }
 
         // Keep the original direction when the chase is clear. Try a shorter
@@ -1225,7 +1232,7 @@ namespace ai::vashj
             float const b=std::atan2(mob.y-Y,mob.x-X);
             float const clearance=std::min(15.f,std::hypot(mob.x-self.x,mob.y-self.y));
             for (float radius:{KiteRadius,28.f,36.f})
-                for (float angle:{next,a+.52f,a-.52f,b+.94f,b-.94f,a+.82f,a-.82f,b+.68f,b-.68f})
+                for (float angle:{next,a+.52f,a-.52f,a+.2f,a-.2f,b+.94f,b-.94f,a+.82f,a-.82f,b+.68f,b-.68f})
                 {
                     Point p=Ring(angle,radius);
                     if (partypos::ReachedPoint2d(bot,p.x,p.y,3.f)
@@ -1618,7 +1625,10 @@ namespace ai::vashj
             // The upper landing already puts the tainted elemental in shot range.
             float const radius=bot->getClass()==CLASS_HUNTER && Sector(mob)==0 ? 64.f : 73.f;
             Point p=Ring(std::atan2(mob->GetPositionY()-Y,mob->GetPositionX()-X),radius);
-            return partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z) && Move(bot,p);
+            if (!partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)) return false;
+            // Hunters need a firing line, not an exact stop on the stair.
+            // Advance on the admitted path and recheck range and LOS each tick.
+            return bot->getClass()==CLASS_HUNTER ? Advance(bot,p) : Move(bot,p);
         }
         if (walker && walker->IsAlive())
         {
