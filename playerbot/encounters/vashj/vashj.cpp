@@ -733,6 +733,39 @@ namespace ai::vashj
             return pick;
         }
 
+        // Keep a single spare on the innermost platform runner while an
+        // interceptor is carrying or receiving a core. Never chase a stair.
+        Creature* CoverRelay(Player* bot,State const& s)
+        {
+            unsigned const id=bot->GetGUIDLow();
+            if (s.phase!=2 || (!s.relay && !s.carrier) || !s.Available(bot) || s.Inner(id)
+                || bot->getClass()==CLASS_HUNTER || Chosen(s,id)) return nullptr;
+            if (std::none_of(s.inner.begin(),s.inner.end(),[&](unsigned slot) {
+                if (slot==s.relay) return true;
+                Player* p=slot==s.carrier ? Member(bot,slot) : nullptr;
+                return p && p->GetItemByEntry(Core);
+            })) return nullptr;
+            Creature* leak=nullptr;
+            float radius=PlatformRadius;
+            for (auto guid:s.nearby)
+                if (auto* c=s.Get(bot,guid); c && c->IsAlive() && c->GetEntry()==Enchanted)
+                {
+                    float const d=c->GetDistance2d(X,Y);
+                    if (d<=radius) { leak=c; radius=d; }
+                }
+            if (!leak) return nullptr;
+            Player* spare=nullptr;
+            for (unsigned candidate:s.ranged)
+            {
+                Player* p=Member(bot,candidate);
+                if (!s.Available(p) || s.Inner(candidate) || p->getClass()==CLASS_HUNTER || Chosen(s,candidate)
+                    || !p->IsWithinDistInMap(leak,30.f) || !p->CanAttack(leak) || !p->IsWithinLOSInMap(leak)) continue;
+                if (p->GetVictim()==leak) { spare=p; break; }
+                if (!spare || p->GetDistance(leak)<spare->GetDistance(leak)) spare=p;
+            }
+            return spare==bot ? leak : nullptr;
+        }
+
         // Hunters own their quadrant. Interceptors fire from their posts,
         // leaving a low runner to a guard who is still shooting it.
         Creature* WaterInReach(Player* bot,State const& s,bool melee)
@@ -909,20 +942,32 @@ namespace ai::vashj
         return false;
     }
 
-    Unit* NearbyElite(Player* bot,Unit* strider)
+    Unit* NearbyElite(Player* bot,Unit* focus)
     {
-        if (!strider || strider->GetEntry()!=Strider || !strider->IsAlive()) return nullptr;
+        if (!focus || !focus->IsAlive() || (focus->GetEntry()!=Strider && focus->GetEntry()!=Elite)) return nullptr;
         auto s=Active(bot);
         if (!s || s->phase!=2 || !s->Available(bot) || Chosen(*s,bot->GetGUIDLow())) return nullptr;
-        auto* duty=s->Assignment(bot->GetGUIDLow());
-        if (!duty || !duty->acquired || duty->strider!=strider->GetObjectGuid()
-            || !strider->GetVictim() || strider->GetVictim()!=Member(bot,duty->kiter)) return nullptr;
+        auto tanked=[&](Unit* enemy) {
+            return enemy->GetVictim() && std::any_of(s->tanks.begin(),s->tanks.end(),[&](unsigned id) {
+                return Member(bot,id)==enemy->GetVictim();
+            });
+        };
+        if (focus->GetEntry()==Strider)
+        {
+            auto* duty=s->Assignment(bot->GetGUIDLow());
+            if (!duty || !duty->acquired || duty->strider!=focus->GetObjectGuid()
+                || !focus->GetVictim() || focus->GetVictim()!=Member(bot,duty->kiter)) return nullptr;
+        }
+        else
+        {
+            // A bear may still hold a second elite beside the collector.
+            // Keep the ordinary same-tank pack when it is already available.
+            if ((!s->kites.empty() && bot->getClass()!=CLASS_WARLOCK)
+                || !tanked(focus) || BurnElites(bot,focus)) return nullptr;
+        }
         for (auto guid:s->nearby)
-            if (auto* elite=s->Get(bot,guid); elite && elite->GetEntry()==Elite && elite->IsAlive()
-                && elite->GetVictim() && strider->IsWithinDistInMap(elite,8.f)
-                && std::any_of(s->tanks.begin(),s->tanks.end(),[&](unsigned id) {
-                    return Member(bot,id)==elite->GetVictim();
-                })
+            if (auto* elite=s->Get(bot,guid); elite && elite!=focus && elite->GetEntry()==Elite && elite->IsAlive()
+                && tanked(elite) && focus->IsWithinDistInMap(elite,8.f)
                 && elite->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)) return elite;
         return nullptr;
     }
@@ -958,6 +1003,8 @@ namespace ai::vashj
         // Keep its assignment for the next tick and never chase a distant water.
         Creature* water=WaterInReach(bot,*s,melee);
         if (water && water->GetDistance2d(X,Y)<=PlatformRadius) return water;
+        if (!melee)
+            if (auto* cover=CoverRelay(bot,*s)) return cover;
         if (Chosen(*s,bot->GetGUIDLow()))
             if (auto* mob=s->Get(bot,s->tainted);mob && mob->IsAlive()) return mob;
         if (water) return water;
@@ -984,7 +1031,7 @@ namespace ai::vashj
                     if (auto* c=s->Get(bot,guid); c && c->GetEntry()==Elite && c->IsAlive()
                         && c->GetVictim()==tank && bot->IsWithinDistInMap(c,30.f) && bot->IsWithinLOSInMap(c)
                         && (!host || c->GetHealth()<host->GetHealth())) host=c;
-            if (host && BurnElites(bot,host)) return host;
+            if (host && (BurnElites(bot,host) || NearbyElite(bot,host))) return host;
         }
         if (!melee && !guard && walker && !pickup) return walker;
         float best=10000.f;
@@ -1761,16 +1808,20 @@ namespace ai::vashj
             else botmove::Hold(bot,MovementOwner::BossMechanic);
             return true;
         }
-        if (guard!=s->guards.end() && (urgentWater || !tainted || !tainted->IsAlive()))
+        // GiveWay has already handled actual danger. Do not run to a
+        // different post while a platform water is in shooting range.
+        if (urgentWater)
+        {
+            botmove::Hold(bot,MovementOwner::BossMechanic);
+            return false;
+        }
+        if (guard!=s->guards.end() && (!tainted || !tainted->IsAlive()))
         {
             bool sidestep;
             Point const corner=GuardPost(bot,*s,guard-s->guards.begin(),sidestep);
-            if ((sidestep || !urgentWater) && !partypos::ReachedPoint2d(bot,corner.x,corner.y,1.6f)
+            if (!partypos::ReachedPoint2d(bot,corner.x,corner.y,1.6f)
                 && Advance(bot,corner)) return true;
         }
-        // A platform leak takes precedence. Between outer shots a guard
-        // can slow the incoming strider before the first Blizzard tick.
-        if (urgentWater) return false;
         // All four hunters normally have a corner. Slow from the post before
         // returning to the outer wave; never leave the post to seek a shot.
         if (bot->getClass()==CLASS_HUNTER && (!tainted || !tainted->IsAlive()) && walker && walker->IsAlive()
