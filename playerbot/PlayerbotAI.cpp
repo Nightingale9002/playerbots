@@ -5,6 +5,7 @@
 #include "playerbot/encounters/the_eye_kaelthas/the_eye_kaelthas.h"
 #include "playerbot/encounters/void_reaver/void_reaver.h"
 #include "playerbot/encounters/alar/alar.h"
+#include "playerbot/encounters/solarian/solarian.h"
 #include "playerbot/EncounterCombat.h"
 #include "playerbot/WeaponEnchantPolicy.h"
 #include "playerbot/SharedDamagePositioning.h"
@@ -3049,6 +3050,12 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
         // A forced retreat owns movement but still allows instant protection.
         if (ai::leotheras::BleedingPlayer(bot) && !ai->SkillIssuedThisTick())
             dpsfsm::TickEmergencyRecovery(ai);
+        ai->ResetAIInternalUpdateDelay();
+        return;
+    }
+    if (bot->GetMapId() == 550 && ai::solarian::Tick(ai))
+    {
+        if (bot->IsInCombat() && !ai->SkillIssuedThisTick()) dpsfsm::TickEmergencyRecovery(ai);
         ai->ResetAIInternalUpdateDelay();
         return;
     }

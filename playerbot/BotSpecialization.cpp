@@ -1,5 +1,6 @@
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/encounters/hydross/hydross.h"
+#include "playerbot/encounters/solarian/solarian.h"
 #include "playerbot/encounters/leotheras/leotheras.h"
 #include "playerbot/playerbot.h"
 #include "BotSpecialization.h"
@@ -296,8 +297,16 @@ static constexpr uint8 HydrossCollectorTab = 6;
 // Equipment tab 3 is class-specific. Do not apply fire enchants to
 // the normal bear set or to Krosh's mage tank.
 static constexpr uint8 LeotherasFireTab = 3;
+// Keep the original mage specialization for weapons and all unchanged slots.
+static constexpr uint8 SolarianFirstTab = 7;
+static bool ArcaneSet(unsigned tab)
+{
+    return tab >= SolarianFirstTab && tab < SolarianFirstTab + 3u;
+}
+
 static bool IsResistanceTab(unsigned classId, unsigned tab)
 {
+    if (classId == CLASS_MAGE) return ArcaneSet(tab);
     if (classId == CLASS_WARLOCK) return tab == LeotherasFireTab;
     return tab == HydrossFrostTab || tab == HydrossNatureTab || tab == HydrossCollectorTab;
 }
@@ -310,6 +319,7 @@ struct ResistanceGearEnchant
 
 static ResistanceGearEnchant ResistanceEnchant(uint8 slot, uint8 tab, uint8 phase)
 {
+    if (ArcaneSet(tab)) return {}; // keep normal caster enchants
     if (tab == LeotherasFireTab)
     {
         switch (slot)
@@ -367,8 +377,10 @@ static ResistanceGearEnchant ResistanceEnchant(uint8 slot, uint8 tab, uint8 phas
 
 // Phase 1 Hydross uses the same leather, cape and band for both schools.
 // The property is part of the loadout identity, including on a tank swap.
-static int32 HydrossSuffix(uint32 entry, uint8 tab, uint8 phase)
+static int32 ResistanceSuffix(uint32 entry, uint8 tab, uint8 phase)
 {
+    if (phase == 1 && ArcaneSet(tab))
+        return entry == 24689 || entry == 24685 || entry == 24690 || entry == 25057 ? -31 : 0;
     if (phase != 1 || (tab != HydrossFrostTab && tab != HydrossNatureTab)) return 0;
     switch (entry)
     {
@@ -379,9 +391,9 @@ static int32 HydrossSuffix(uint32 entry, uint8 tab, uint8 phase)
     }
 }
 
-static bool MatchesHydrossSuffix(Item const* item, uint8 tab, uint8 phase)
+static bool MatchesResistanceSuffix(Item const* item, uint8 tab, uint8 phase)
 {
-    int32 const suffix = item ? HydrossSuffix(item->GetEntry(), tab, phase) : 0;
+    int32 const suffix = item ? ResistanceSuffix(item->GetEntry(), tab, phase) : 0;
     return !suffix || (item->GetItemRandomPropertyId() == suffix && item->GetItemSuffixFactor());
 }
 
@@ -393,6 +405,9 @@ static bool HasResistanceEnchant(Item const* item, uint8 slot, uint8 tab, uint8 
 
 static uint8 FixedEquipmentTab(Player* bot, BotSpecialization const& spec)
 {
+    if (spec.classId == CLASS_MAGE && spec.talentTab < 3 && bot->IsInWorld()
+        && bot->GetMapId() == 550 && FixedBotGearPhase(bot) == 1 && ai::solarian::ArcaneGearFor(bot))
+        return uint8(SolarianFirstTab + spec.talentTab);
     if (spec.classId == CLASS_WARLOCK && FixedBotGearPhase(bot) == 1
         && ai::leotheras::FireGearFor(bot)) return LeotherasFireTab;
     ai::encountergroup::Plan ready;
@@ -566,13 +581,13 @@ private:
             if (!proto || (proto->Flags & ITEM_FLAG_DEPRECATED) || proto->Duration || proto->RequiredLevel > bot->GetLevel() ||
                 ((proto->Flags & ITEM_FLAG_UNIQUE_EQUIPPABLE) && !unique.insert(entry).second))
             { error = "固定装备数据非法，物品=" + std::to_string(entry); return false; }
-            int32 const suffix = HydrossSuffix(entry, resistanceTab, phase);
+            int32 const suffix = ResistanceSuffix(entry, resistanceTab, phase);
             newGear[slot].reset(Item::CreateItem(entry, 1, bot, uint32(suffix)));
             if (!newGear[slot]) { error = "固定装备创建失败"; return false; }
-            if (suffix && !MatchesHydrossSuffix(newGear[slot].get(), resistanceTab, phase))
+            if (suffix && !MatchesResistanceSuffix(newGear[slot].get(), resistanceTab, phase))
             { error = "抗性装词缀生成失败"; return false; }
             if (Item* current = bot->GetItemByPos(INVENTORY_SLOT_BAG_0,slot))
-                if (current->GetEntry() == uint32(entry) && MatchesHydrossSuffix(current, resistanceTab, phase))
+                if (current->GetEntry() == uint32(entry) && MatchesResistanceSuffix(current, resistanceTab, phase))
                     retainedGear[slot] = current;
         }
         ItemPrototype const* main = newGear[EQUIPMENT_SLOT_MAINHAND]->GetProto();
@@ -1418,12 +1433,13 @@ std::optional<FixedGearLoadout> FindFixedGearLoadout(unsigned phase, unsigned cl
 {
     std::scoped_lock lock(fixedGearDbMutex);
     RefreshFixedGearFromDb();
+    bool const arcane = phase == 1 && classId == CLASS_MAGE && ArcaneSet(tab);
     bool const collector = classId == CLASS_PALADIN && tab == HydrossCollectorTab;
     bool const resistance = classId == CLASS_DRUID && (tab == HydrossFrostTab || tab == HydrossNatureTab);
-    auto const found = fixedGearDb.loadouts.find(FixedGearCacheKey(phase, classId, collector ? 1 : resistance ? 3 : tab));
+    auto const found = fixedGearDb.loadouts.find(FixedGearCacheKey(phase, classId, arcane ? tab - SolarianFirstTab : collector ? 1 : resistance ? 3 : tab));
     if (found == fixedGearDb.loadouts.end()) return std::nullopt;
     FixedGearLoadout loadout = found->second;
-    if (!resistance && !collector) return loadout;
+    if (!resistance && !collector && !arcane) return loadout;
 
     // Preserve the phase's tank set in the slots without resistance gear.
     // Every replacement is unsocketed, so the remaining fixed gem rows still apply.
@@ -1451,6 +1467,21 @@ std::optional<FixedGearLoadout> FindFixedGearLoadout(unsigned phase, unsigned cl
             std::fill(std::begin(loadout.gems[slot]), std::end(loadout.gems[slot]), 0);
         }
     };
+    if (arcane)
+    {
+        static constexpr SlotItem soak[] = {
+            {EQUIPMENT_SLOT_HEAD, 24689}, {EQUIPMENT_SLOT_NECK, 24098},
+            {EQUIPMENT_SLOT_SHOULDERS, 21864}, {EQUIPMENT_SLOT_CHEST, 21868},
+            {EQUIPMENT_SLOT_WAIST, 24685}, {EQUIPMENT_SLOT_LEGS, 24690},
+            {EQUIPMENT_SLOT_FEET, 21867}, {EQUIPMENT_SLOT_WRISTS, 21866},
+            {EQUIPMENT_SLOT_HANDS, 21863}, {EQUIPMENT_SLOT_FINGER1, 30825},
+            {EQUIPMENT_SLOT_FINGER2, 25057}, {EQUIPMENT_SLOT_TRINKET1, 31113},
+            {EQUIPMENT_SLOT_BACK, 30831}
+        };
+        apply(soak);
+        loadout.tab = tab;
+        return loadout;
+    }
     if (collector)
     {
         static constexpr SlotItem mixed[] = {
@@ -1763,7 +1794,15 @@ bool ResistanceGearReady(Player* bot)
         if (slot == EQUIPMENT_SLOT_BODY || slot == EQUIPMENT_SLOT_TABARD) continue;
         Item const* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
         if ((item ? item->GetEntry() : 0) != uint32(loadout->items[slot])) return false;
-        if (!MatchesHydrossSuffix(item, tab, phase) || !HasResistanceEnchant(item, slot, tab, phase)) return false;
+        if (!MatchesResistanceSuffix(item, tab, phase) || !HasResistanceEnchant(item, slot, tab, phase)) return false;
+    }
+    if (spec->classId == CLASS_MAGE && ArcaneSet(tab))
+    {
+        int32 const arcane = bot->GetResistance(SPELL_SCHOOL_ARCANE);
+        if (PlayerbotAI::PullAdmissionTraceEnabled())
+            sLog.outString("[SOLARIAN-SOAK] instance=%u guid=%u arcane=%d hp=%u",
+                bot->GetInstanceId(), bot->GetGUIDLow(), arcane, bot->GetMaxHealth());
+        return arcane >= 415;
     }
     return true;
 }
@@ -1800,7 +1839,7 @@ bool UpdateFixedBotGear(Player* bot, std::string& error)
         if (resistance)
         {
             Item const* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
-            if (!MatchesHydrossSuffix(item, tab, phase) || !HasResistanceEnchant(item, slot, tab, phase))
+            if (!MatchesResistanceSuffix(item, tab, phase) || !HasResistanceEnchant(item, slot, tab, phase))
                 matches = false;
         }
     }
