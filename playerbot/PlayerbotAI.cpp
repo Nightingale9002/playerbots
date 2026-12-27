@@ -6957,7 +6957,11 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, uint8 effectMask, b
         const bool neutralSpell = std::find(neutralSpells.begin(), neutralSpells.end(), spellid) != neutralSpells.end();
         if(!neutralSpell)
         {
-            const bool positiveSpell = IsPositiveSpell(spellInfo);
+            // A dual-target dispel defaults to friendly when queried without
+            // a target. A charmed raid member is currently hostile.
+            bool const positiveSpell = partycontrol::CharmedMember(bot, target)
+                && IsSpellHaveEffect(spellInfo, SPELL_EFFECT_DISPEL)
+                ? IsPositiveSpell(spellInfo, bot, target) : IsPositiveSpell(spellInfo);
             if (positiveSpell && sServerFacade.IsHostileTo(bot, target))
             {
                 if (checkResult)

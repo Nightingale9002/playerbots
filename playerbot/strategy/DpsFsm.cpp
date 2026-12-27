@@ -84,6 +84,7 @@
 #include "playerbot/strategy/values/CcTargetValue.h"
 #include "playerbot/strategy/values/LeastHpTargetValue.h"
 #include "playerbot/PartyControl.h"
+#include "playerbot/DispelPolicy.h"
 #include "playerbot/InterruptControl.h"
 #include "playerbot/TargetCastAdmission.h"
 #include "Grids/GridNotifiers.h"
@@ -3323,8 +3324,8 @@ namespace
             //        对着自己放又被判"负法术 + 友方目标" ⇒ 盗贼切割整场 0 次。
             //   本质都是"这一手应该以自己为目标"，改用核心 Unit::CastSpell(self) 放（和奉献 CastSelfCentered 同一条路）。
             if (audit && res != SPELL_FAILED_DONT_REPORT) audit->probe = int(res);
-            bool const selfFix = (res == SPELL_FAILED_TARGET_FRIENDLY)
-                || (res == SPELL_FAILED_TARGET_ENEMY && tgt != s.bot);
+            bool const selfFix = !partycontrol::CharmedMember(s.bot, tgt)
+                && (res == SPELL_FAILED_TARGET_FRIENDLY || (res == SPELL_FAILED_TARGET_ENEMY && tgt != s.bot));
             if (selfFix)
             {
                 SpellCastResult const res2 = FsmCast(s.bot, __func__, s.bot, id, uint32(TRIGGERED_NONE));
@@ -15762,7 +15763,9 @@ namespace ai
 
         for (Unit* u : units)
         {
-            if (!u->IsAlive())
+            // A hostile charmed player is handled from the group roster by
+            // the dispel/control pass. Do not spend a rescue on self instead.
+            if (!u->IsAlive() || (u->IsPlayer() && u->HasCharmer() && !bot->CanAssist(u)))
                 continue;
             // A fixed tank-only assignment also applies to emergency retargeting.
             if (s.healing.fixedDuty && !s.healing.raidHealing && duty.tank && u!=duty.tank)
@@ -24412,10 +24415,81 @@ namespace ai
         return false;
     }
 
+    // Check the actual charm before each attempt. A previous dispel can
+    // remove a buff instead, so do not reserve the target or wait for a timer.
+    static bool TryDispelCharmedMember(PlayerbotAI* ai, BotMem* m)
+    {
+        Player* bot = ai->GetBot();
+        Group* group = bot->GetGroup();
+        if (!group || !bot->IsInCombat() || !bot->GetMap()->IsDungeon() || bot->HasCharmer()) return false;
+        char const* name = nullptr;
+        Pet* pet = nullptr;
+        switch (bot->getClass())
+        {
+            case CLASS_PRIEST: name = "dispel magic"; break;
+            case CLASS_SHAMAN: name = "purge"; break;
+            case CLASS_PALADIN: name = "cleanse"; break;
+            case CLASS_WARLOCK:
+                pet = bot->GetPet();
+                if (!pet || !pet->IsAlive() || !pet->IsInMap(bot)) return false;
+                name = "devour magic";
+                break;
+            default: return false;
+        }
+        Unit* caster = pet ? static_cast<Unit*>(pet) : bot;
+        if (caster->IsNonMeleeSpellCasted(false, false, true)
+            || (!pet && (bot->HasGCD(nullptr) || ai->SkillIssuedThisTick()))) return false;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (!member || !member->HasCharmer() || !member->IsAlive() || !member->IsInMap(bot)
+                || encountercombat::IsControlledTarget(bot, member)) continue;
+            uint32 id = 0;
+            if (pet)
+            {
+                if (auto* value = ai->GetAiObjectContext()->GetValue<uint32>("spell id", name))
+                    id = value->Get();
+            }
+            else id = SpellId(ai, bot, m, name, false);
+            SpellEntry const* spell = id ? sServerFacade.LookupSpellInfo(id) : nullptr;
+            if (!spell || !caster->IsSpellReady(id)) return false;
+            // Cleanse is friendly-only. Purge requires an enemy. Dispel
+            // Magic and Devour Magic can target either side.
+            if ((bot->getClass() == CLASS_PALADIN && !bot->CanAssistSpell(member, spell))
+                || (bot->getClass() == CLASS_SHAMAN && !bot->CanAttackSpell(member, spell))) continue;
+            bool eligible = false;
+            for (auto const& row : member->GetSpellAuraHolderMap())
+            {
+                SpellAuraHolder const* aura = row.second;
+                if (aura && !aura->IsDeleted() && aura->IsCharm() && !dispelpolicy::IgnoredAura(aura)
+                    && aura->IsDispellableByMask(GetDispellMask(DISPEL_MAGIC), caster, spell))
+                { eligible = true; break; }
+            }
+            if (!eligible || !caster->IsWithinLOSInMap(member, true)
+                || !targetadmission::AllowsDispelTarget(bot, spell, member, EFFECT_MASK_ALL)) continue;
+            if (pet)
+            {
+                if (pet->HasSpell(id) && pet->IsWithinDistInMap(member,
+                    GetSpellMaxRange(sSpellRangeStore.LookupEntry(spell->rangeIndex))))
+                    ai->CastPetSpell(id, member);
+                return false; // pet action does not consume the warlock's turn
+            }
+            if (PlayerbotAI::IsHeal(bot) && HasPendingEmergencyHeal(ai)) return false;
+            Snapshot s;
+            s.bot = bot;
+            s.target = member;
+            if (!CastChecked(ai, m, s, name, member, nullptr, true, id)) continue;
+            m->state = State::Dispel;
+            return true;
+        }
+        return false;
+    }
+
     static bool TickPriorityControls(PlayerbotAI* ai, BotMem* m)
     {
         if (m->priorityControlsChecked) return false;
         m->priorityControlsChecked = true;
+        if (TryDispelCharmedMember(ai, m)) return true;
         Player* bot = ai->GetBot();
         std::vector<partycontrol::ControlTask> controls;
         auto const plan = encountercombat::VolleyFor(bot, &controls);
