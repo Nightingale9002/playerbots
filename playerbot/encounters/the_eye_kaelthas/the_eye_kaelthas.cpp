@@ -432,6 +432,26 @@ namespace ai::the_eye_kaelthas
         return prince && !bot->CanAttack(prince) ? early::Roster(bot).fire : nullptr;
     }
 
+    Player* AdvisorPatient(Player* healer)
+    {
+        if (!healer || healer->GetMapId()!=550 || !healer->GetGroup()) return nullptr;
+        Creature* prince = Prince(healer);
+        if (!prince || healer->CanAttack(prince)) return nullptr;
+        // P1 only. A fireball can still be in flight when the victim clears.
+        if (early::Advisor(healer,early::Capernian)
+            && early::Waiting(early::Stored(healer,early::Telonicus)))
+            return early::Roster(healer).fire;
+
+        Creature* engineer = early::Advisor(healer,early::Telonicus);
+        Creature* fire = engineer ? early::Stored(healer,early::Capernian) : nullptr;
+        if (!fire || !fire->IsAlive() || !fire->HasAura(29266)) return nullptr;
+        Unit* victim = engineer->GetVictim();
+        if (!victim || !victim->IsPlayer()) return nullptr;
+        Player* tank = static_cast<Player*>(victim);
+        return tank->GetGroup()==healer->GetGroup() && tank->IsAlive() && !tank->HasCharmer()
+            && PlayerbotAI::IsTank(tank) ? tank : nullptr;
+    }
+
     bool AllowsAdvisor(Player* bot, Unit* target)
     {
         if (!bot || !target || bot->GetMapId() != 550 || target->GetTypeId() != TYPEID_UNIT) return true;

@@ -1,3 +1,4 @@
+#include "playerbot/encounters/the_eye_kaelthas/the_eye_kaelthas.h"
 #include "playerbot/encounters/vashj/vashj.h"
 #include "playerbot/encounters/void_reaver/void_reaver.h"
 #include "playerbot/encounters/solarian/solarian.h"
@@ -22,6 +23,31 @@ ai::healing::RaidHealthPolicy ai::healing::RaidHealth(Player* bot)
     return {};
 }
 
+namespace
+{
+    Player* EyeTankPatient(Player* healer)
+    {
+        if (healer->getClass()!=CLASS_PALADIN || !healer->GetGroup() || !healer->IsInCombat()
+            || !PlayerbotAI::IsHeal(healer)) return nullptr;
+        Player* holder = ai::void_reaver::TankPatient(healer);
+        if (!holder) holder = ai::the_eye_kaelthas::AdvisorPatient(healer);
+        if (!holder) return nullptr;
+
+        // Reserve at most two Holy paladins. Leave other healers on raid triage.
+        unsigned earlier = 0;
+        for (GroupReference* ref = healer->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* p = ref->getSource();
+            if (!p || p->GetGUIDLow() >= healer->GetGUIDLow() || p->getClass() != CLASS_PALADIN
+                || !p->IsAlive() || !p->IsInWorld() || !p->IsInMap(healer) || p->IsGameMaster()
+                || p->IsBeingTeleported() || p->HasCharmer() || !p->GetPlayerbotAI()
+                || p->GetPlayerbotAI()->IsRealPlayer() || !PlayerbotAI::IsHeal(p)) continue;
+            if (++earlier == 2) return nullptr;
+        }
+        return holder;
+    }
+}
+
 ai::healing::Strategy ai::healing::For(Player* bot)
 {
     Player* patient=nullptr;
@@ -30,7 +56,7 @@ ai::healing::Strategy ai::healing::For(Player* bot)
     {
         if (Player* holder=solarian::SoakPatient(bot))
             return {true,holder,holder,false,100.f,true,true,true};
-        if (Player* holder=void_reaver::TankPatient(bot))
+        if (Player* holder=EyeTankPatient(bot))
             return {true,holder,holder,false,100.f,true,true,true};
     }
     if (bot && vashj::HealDuty(bot,patient,dedicated))

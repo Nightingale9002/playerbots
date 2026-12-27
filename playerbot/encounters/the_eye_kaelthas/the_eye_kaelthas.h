@@ -16,6 +16,7 @@ namespace ai::the_eye_kaelthas
     Creature* Prince(Player* bot);
     Player* MainTank(Player* bot);
     Player* CapernianTank(Player* bot, Unit* target);
+    Player* AdvisorPatient(Player* healer);
     bool AllowsAdvisor(Player* bot, Unit* target);
     bool TankTargets(Player* bot, std::vector<Unit*>& targets);
     bool UseEquipped(PlayerbotAI* ai, unsigned entry, Unit* target);
