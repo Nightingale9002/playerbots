@@ -419,6 +419,7 @@ void PullStrategy::ClearManualPull()
     }
     manualPullTarget.Clear();
     manualPullAt = 0;
+    controlWaitAt = 0;
     manualPullRequester.Clear();
     acceptedPlayerPull = false;
     manualPullSpline = 0;
@@ -487,6 +488,33 @@ bool PullStrategy::IsManualPullTarget(Unit* target) const
 bool PullStrategy::HasAcceptedPlayerPull() const
 {
     return acceptedPlayerPull && IsManualPullTarget(GetTarget());
+}
+
+// Called only at the actual firing point. Gating ReachPullAction would
+// strand both the tank and the controllers at the start of a long approach.
+bool PullStrategy::WaitForOpeningControllers(Unit* primary)
+{
+    Player* tank = ai->GetBot();
+    Group* group = tank->GetGroup();
+    if (!group || !HasPendingManualPull() || !IsManualPullTarget(primary)
+        || tank->IsInCombat() || primary->IsInCombat() || IsBossOpening(primary)) return false;
+    uint32 const now = WorldTimer::getMSTime();
+    // A stale mark or an unreachable controller must not lock a manual pull.
+    if (controlWaitAt && WorldTimer::getMSTimeDiff(controlWaitAt, now) >= 2500) return false;
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* member = ref->getSource();
+        if (!member || member == tank || !member->IsAlive() || !member->IsInWorld()
+            || member->isRealPlayer() || !member->IsInMap(tank) || member->HasCharmer()) continue;
+        Unit* mark = PossibleAttackTargetsValue::OpeningMark(member, primary);
+        if (!mark || (member->IsWithinDistInMap(mark, 30.0f) && member->IsWithinLOSInMap(mark, true)))
+            continue;
+        if (!controlWaitAt) controlWaitAt = now ? now : 1;
+        if (tank->IsMoving()) ai->StopMoving();
+        member->GetPlayerbotAI()->WakeForManualCommand();
+        return true;
+    }
+    return false;
 }
 
 char const* PullStrategy::GetManualPullFailure() const

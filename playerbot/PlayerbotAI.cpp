@@ -2562,6 +2562,7 @@ void PlayerbotAI::UpdatePlayerPullFollow(bool cancel)
                         || ai::combatmovement::StateOf(bot).manualPullbackUntil) cancel = true;
                 }
                 if (bot->IsInCombat() || IsTankCombatPickup(memberAI)
+                    || (closeFollow && pull->GetTarget()->IsInCombat())
                     || ai::encountergroup::HasPrepullPost(bot))
                     cancel = true;
                 break;

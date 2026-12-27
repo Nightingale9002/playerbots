@@ -84,6 +84,7 @@ namespace ai
             return HasPendingManualPull() && openingMode != OpeningMode::Automatic;
         }
         bool HasAcceptedPlayerPull() const;
+        bool WaitForOpeningControllers(Unit* primary);
         uint64 GetPlayerPullCommandId() const { return playerPullCommandId; }
         void RequestPlayerPullback();
         bool IsPlayerPullback() const { return playerPullback; }
@@ -137,6 +138,7 @@ namespace ai
         ObjectGuid manualPullRequester;
         bool acceptedPlayerPull = false;
         uint64 playerPullCommandId = 0;
+        uint32 controlWaitAt = 0;
         bool playerPullback = false;
         bool playerPullbackReturning = false;
         uint32 playerPullbackMap = 0, playerPullbackInstance = 0;

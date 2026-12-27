@@ -309,13 +309,14 @@ namespace
         auto const escort = tankpullhealer::Select(bot, holder);
         if (escort.healer) plan.healer = escort.healer->GetObjectGuid();
         plan.sharedHealer = escort.sharedHealer;
-        // Wake the other tanks for their normal opening formation, never issue
+        // Wake tanks and marked controllers for the opening formation, never issue
         // a second attack order or move a player directly from this command.
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
         {
             Player* peer = ref->getSource();
             if (peer && peer != bot && peer->IsInWorld() && peer->IsAlive() && peer->IsInMap(bot)
-                && !peer->isRealPlayer() && PlayerbotAI::IsTank(peer) && peer->GetPlayerbotAI())
+                && !peer->isRealPlayer() && peer->GetPlayerbotAI()
+                && (PlayerbotAI::IsTank(peer) || PossibleAttackTargetsValue::OpeningMark(peer, target)))
                 peer->GetPlayerbotAI()->WakeForManualCommand();
         }
         tanksplit::SetPullPlan(bot, plan);
@@ -623,6 +624,7 @@ bool PullRequestAction::Execute(Event& event)
         }
 
         strategy->RequestPull(target);
+        if (manualTank) SetPullEscort(ai, target, requester);
         response.keepManualTarget = true;
         // [2026-11-25 站长口径] 准备开怪 ⇒ 立刻停止吃喝（摘掉魔法点心光环并站起来）。
         ai::StopFoodDrink(bot);
@@ -797,6 +799,7 @@ bool PullAction::Execute(Event& event)
             ReachPullAction reach(ai);
             return reach.Execute(event);
         }
+        if (strategy->WaitForOpeningControllers(target)) return false;
         if (melee && !bot->GetMotionMaster()->CanChangeMovement())
             return false;
 
@@ -934,6 +937,7 @@ bool PullAction::Execute(Event& event)
                 : target->GetDistance(bot) <= strategy->GetRange();
             if (atPullRange)
             {
+                if (manual && strategy->WaitForOpeningControllers(target)) return false;
                 std::string const actionName = strategy->GetPullActionName();
                 // Faerie Fire (Feral) is instant even with a follow spline active.
                 // Keep the standstill prerequisite for pull spells with a cast time.

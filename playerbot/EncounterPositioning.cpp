@@ -292,6 +292,11 @@ namespace ai
                 // [2026-12-10 站长口径] 只有**真正挂在怪身上的长控**才触发"带怪离控"：
                 //   之前把"队友正在读 CC"也算受控（`ObserveLongControl` 的 executing 分支），
                 //   实测法师刚开始读变形术、还没生效，坦克就把整包怪拖走十几码。
+                // One sheep landing must not pull the other marked enemies
+                // out of an opening cast. Never wait for a bare icon.
+                if (ours && !malacrass::IsActor(c) && PossibleAttackTargetsValue::IsCcMarked(c, bot)
+                    && !ai::partycontrol::HasTankSeparationControl(c)
+                    && ai::partycontrol::PendingLongControl(bot, bot, c)) return release();
                 if (PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(c, bot))
                 {
                     if (ours) controlled.push_back(c);

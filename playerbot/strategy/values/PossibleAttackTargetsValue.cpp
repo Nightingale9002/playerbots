@@ -959,6 +959,10 @@ namespace
             int const previous = PossibleAttackTargetsValue::PriorityRankOf(best);
             bool const marked = PossibleAttackTargetsValue::IsSkullMarked(candidate, bot);
             if (marked != PossibleAttackTargetsValue::IsSkullMarked(best, bot)) return marked;
+            // Leave the opening control available even if its target happens
+            // to have higher DPS priority or a lower GUID than the kill pack.
+            bool const control = PossibleAttackTargetsValue::IsCcMarked(candidate, bot);
+            if (control != PossibleAttackTargetsValue::IsCcMarked(best, bot)) return !control;
             if (rank != previous) return rank > previous;
             if (candidate->GetHealthPercent() != best->GetHealthPercent())
                 return candidate->GetHealthPercent() < best->GetHealthPercent();
@@ -1026,6 +1030,13 @@ bool PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(Unit* target, Pl
 }
 namespace
 {
+    bool HasControlIcon(Group* group)
+    {
+        for (int index : {0, 2, 3, 4})
+            if (!group->GetTargetIcon(index).IsEmpty()) return true;
+        return false;
+    }
+
     std::vector<uint32> StarControlSpells(Player* player)
     {
         std::vector<uint32> roots;
@@ -1133,6 +1144,7 @@ Unit* PossibleAttackTargetsValue::OpeningMark(Player* bot, Unit* primary)
                         if (marked->IsAlive() && !StarControlled(marked)) return marked;
         return nullptr;
     }
+    if (!HasControlIcon(group)) return nullptr;
     // Follow this controller's actual assignment even if an earlier icon
     // belongs to another member or a different pack.
     Spell* cast = partycontrol::ActiveCast(bot);
@@ -1156,33 +1168,32 @@ bool PossibleAttackTargetsValue::MaintainStar(PlayerbotAI* ai, bool allowMovemen
 {
     Player* bot = ai->GetBot();
     Group* group = bot->GetGroup();
-    if (!group) return false;
+    if (!group || !HasControlIcon(group)) return false;
     // During a pull prefer the engaged mark this controller can actually
     // handle. A different school on the first icon must not hide the next.
     std::vector<uint32> spells = StarControlSpells(bot);
     if (spells.empty()) return false;
-    Unit* markedTarget = nullptr;
-    Unit* firstMarked = nullptr;
+    std::vector<Unit*> marks;
     for (int index : {0, 2, 3, 4})
     {
         Unit* candidate = ai->GetUnit(group->GetTargetIcon(index));
-        if (!candidate) continue;
-        if (!firstMarked) firstMarked = candidate;
-        if (!StarControlled(candidate) && partypos::EngagedByParty(bot, candidate)
-            && std::any_of(spells.begin(), spells.end(), [&](uint32 id) { return CanControlStarWith(bot, candidate, id); }))
-        {
-            markedTarget = candidate;
-            break;
-        }
+        // Never substitute a stale icon from a nearby unpulled pack. Let
+        // another controller take the next mark while a cast is in flight.
+        if (!candidate || StarControlled(candidate) || !partypos::EngagedByParty(bot, candidate)
+            || partycontrol::PendingLongControl(bot, bot, candidate)) continue;
+        if (std::any_of(spells.begin(), spells.end(), [&](uint32 id) { return CanControlStarWith(bot, candidate, id); }))
+            marks.push_back(candidate);
     }
-    if (!markedTarget) markedTarget = firstMarked;
-    if (!markedTarget) return false;
+    if (marks.empty()) return false;
+    Unit* markedTarget = marks.front();
     // Let this bot finish a control already selected on an earlier tick.
     if (Spell* current = partycontrol::ActiveCast(bot))
         if (std::find(spells.begin(), spells.end(), current->m_spellInfo->Id) != spells.end()
             && CanControlStarWith(bot, current->m_targets.getUnitTarget(), current->m_spellInfo->Id))
             return true;
-    Unit* target = CcTargetValue::SelectTarget(ai, spells, markedTarget);
+    // Restrict this pass to live group marks. The ordinary priority 4/3
+    // selector still runs afterwards when no marked action was possible.
+    Unit* target = CcTargetValue::SelectTarget(ai, spells, nullptr, &marks);
     if (!target || StarControlled(target))
     {
         TraceStarControl(ai, markedTarget, target, 0, SPELL_CAST_OK, target ? "already-controlled" : "selector-empty");
@@ -1196,6 +1207,7 @@ bool PossibleAttackTargetsValue::MaintainStar(PlayerbotAI* ai, bool allowMovemen
         if (!member || !member->IsInWorld() || !member->IsInMap(bot)) continue;
         if (Spell* spell = partycontrol::ActiveCast(member))
             if (spell->m_targets.getUnitTarget() == target
+                && (partycontrol::Effects(spell->m_spellInfo) || partycontrol::IsLongControl(spell->m_spellInfo))
                 && CanControlStarWith(member, target, spell->m_spellInfo->Id))
                 return member == bot;
     }
