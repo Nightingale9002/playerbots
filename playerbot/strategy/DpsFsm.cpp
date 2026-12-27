@@ -17616,6 +17616,21 @@ namespace ai
         return HealOneTarget(ai,m,s,cfg,*patient,rule.healFloor,TP(m,"heal_cap",90.0),false,State::Raid);
     }
 
+    static size_t IncomingHealTargets(Snapshot const& s, Unit const* (&incoming)[MAX_RAID_SIZE])
+    {
+        if (!s.bot->GetGroup()) return 0;
+        size_t count=0;
+        for (GroupReference* it=s.bot->GetGroup()->GetFirstMember(); it && count<MAX_RAID_SIZE; it=it->next())
+        {
+            Player* other=it->getSource();
+            if (!other || other==s.bot || !other->IsAlive() || !other->IsInMap(s.bot)) continue;
+            Spell* cast=other->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            if (cast && cast->m_spellInfo && PlayerbotAI::IsHealSpell(cast->m_spellInfo))
+                incoming[count++]=cast->m_targets.getUnitTarget();
+        }
+        return count;
+    }
+
     static ai::dpsfsm::TickResult HealZuljinEagle(PlayerbotAI* ai, BotMem* m, Snapshot& s,
         HealCfg const* cfg, std::vector<HealTgt> patients)
     {
@@ -17644,8 +17659,36 @@ namespace ai
             bool const ap = a.hpPct < a.priorityHealGoal, bp = b.hpPct < b.priorityHealGoal;
             return ap != bp ? ap : a.hpPct < b.hpPct;
         });
-        // Cover injured players before filling Lifebloom stacks. Direct heals
-        // remain an emergency exception, including for paladins and shamans.
+        // Use the same minimum useful fraction as the late overheal check.
+        // The storm's Zap is a real cost even when the caster has full mana.
+        float const fraction = ai::dpsfsm::policy::DirectHealCancelInput{}.minEffectiveFraction;
+        Unit const* incoming[MAX_RAID_SIZE];
+        size_t const count = IncomingHealTargets(s, incoming);
+        auto covered = [&](Unit const* unit)
+        {
+            return std::find(incoming, incoming + count, unit) != incoming + count;
+        };
+        uint8 const cls = s.bot->getClass();
+        if (!s.moving && (cls == CLASS_PALADIN || cls == CLASS_SHAMAN))
+        {
+            char const* name = encountercombat::EmergencyHeal(cls);
+            uint32 const id = name ? SpellId(ai, s.bot, m, name, false) : 0;
+            unsigned const zap = encountercombat::CastPenaltyDamage(s.bot);
+            if (id && zap && s.bot->GetHealth() > zap)
+            {
+                for (HealTgt const& patient : patients)
+                {
+                    if (!patient.u || !patient.u->IsPlayer() || patient.hp >= patient.maxHp
+                        || encountercombat::NeedsDirectHeal(patient.hpPct, emergency)) continue;
+                    uint32 const missing = patient.maxHp - patient.hp;
+                    if (missing <= zap || covered(patient.u)) continue;
+                    int32 const amount = HealTheory(s.bot, patient.u, id, true);
+                    if (amount <= int32(zap) || missing < amount * fraction) continue;
+                    if (HealCastNamed(ai, m, s, name, patient, State::Raid))
+                        return TickResult::Acted;
+                }
+            }
+        }
         for (char const* name : {"rejuvenation", "renew", "lifebloom"})
         {
             uint32 const id = SpellId(ai, s.bot, m, name, false);
@@ -17661,6 +17704,12 @@ namespace ai
                     { own = entry.second; break; }
                 if (own && own->GetAuraDuration() > 1500
                     && (std::string(name) != "lifebloom" || own->GetStackAmount() >= 3)) continue;
+                // Don't spend a full Renew on a scratch. Keep emergency and
+                // already endangered players eligible while moving.
+                if (cls == CLASS_PRIEST && !patient.rescuePriority
+                    && patient.hpPct >= patient.emergencyHp
+                    && (covered(patient.u)
+                        || patient.maxHp - patient.hp < HealTheory(s.bot, patient.u, id) * fraction)) continue;
                 if (HealCastNamed(ai, m, s, name, patient, State::Raid))
                 {
                     if (std::getenv("BOT_KARA_AUDIT"))
@@ -17801,15 +17850,7 @@ namespace ai
         char const* direct=cfg->hotModel ? cfg->hotFill : cfg==&kHealPaladinHoly ? cfg->filler : cfg->flashHeal;
         int const castMs=direct ? CastMsWithMod(ai,m,s,direct,0) : 0;
         Unit const* incoming[MAX_RAID_SIZE];
-        size_t count=0;
-        for (GroupReference* it=s.bot->GetGroup()->GetFirstMember(); it && count<MAX_RAID_SIZE; it=it->next())
-        {
-            Player* other=it->getSource();
-            if (!other || other==s.bot || !other->IsAlive() || !other->IsInMap(s.bot)) continue;
-            Spell* cast=other->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-            if (cast && cast->m_spellInfo && PlayerbotAI::IsHealSpell(cast->m_spellInfo))
-                incoming[count++]=cast->m_targets.getUnitTarget();
-        }
+        size_t const count = IncomingHealTargets(s, incoming);
         // Start one direct heal on a fixated player before the first hit,
         // even at full health. The other healers can still rescue teammates.
         if (castMs > 100)
@@ -28285,7 +28326,17 @@ namespace ai
                     if (!s.moving && TryCastAt(ai,m,s,"blizzard",s.target->GetPositionX(),
                         s.target->GetPositionY(),s.target->GetPositionZ(),s.target)) return true;
                 }
-                return CastFirst(ai,m,s,{"fire blast","ice lance"})
+                if (TryCast(ai,m,s,"fire blast",nullptr)) return true;
+                // A nonlethal Ice Lance costs the same GCD as Scorch.
+                // Keep ordinary spell admission, including pending direct hits.
+                if (m->spec==Spec::Fire && !s.moving && !s.target->isFrozen()
+                    && !static_cast<Creature*>(s.target)->IsTotem() && !encountercombat::QuickKillPack(s.target))
+                {
+                    uint32 const lance=SpellId(ai,s.bot,m,"ice lance",false);
+                    if (!lance || FillExpectedDamage(s,sServerFacade.LookupSpellInfo(lance))<s.target->GetHealth())
+                        return CastFirst(ai,m,s,{"scorch","ice lance","arcane blast","frostbolt"});
+                }
+                return TryCast(ai,m,s,"ice lance",nullptr)
                     || (!s.moving && CastFirst(ai,m,s,{"scorch","arcane blast","frostbolt"}));
             case CLASS_WARLOCK:
                 return TryCast(ai,m,s,"shadowburn",nullptr)
