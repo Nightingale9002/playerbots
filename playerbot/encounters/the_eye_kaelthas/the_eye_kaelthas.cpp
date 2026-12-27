@@ -310,10 +310,28 @@ namespace ai::the_eye_kaelthas
             area.y = source->GetPositionY();
             area.z = source->GetPositionZ();
             area.radius = radius + bot->GetObjectBoundingRadius();
-            if (!hazard::HazardBlocks(bot, area, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()))
-                return false;
+            // A bystander can become the next gaze target in melee range.
+            // Cover the visible approach as well as the current position.
+            hazard::Hazard ahead = area;
+            bool const approaching = source->GetEntry()==Thaladred && source->GetVictim()
+                && source->GetVictim()!=bot && !source->movespline->Finalized();
+            if (approaching)
+            {
+                auto const end = source->movespline->FinalDestination();
+                float const dx = end.x-area.x, dy = end.y-area.y;
+                float const scale = 10.f/std::max(10.f,std::hypot(dx,dy));
+                ahead.x += dx*scale;
+                ahead.y += dy*scale;
+                ahead.radius = 16.f + bot->GetObjectBoundingRadius();
+            }
+            auto blocks = [&](hazard::Hazard const& zone)
+            {
+                return hazard::HazardBlocks(bot,zone,bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
+            };
+            if (!blocks(area) && !(approaching && blocks(ahead))) return false;
             auto hazards = botmove::RouteHazards(bot);
             hazards.push_back(area);
+            if (approaching) hazards.push_back(ahead);
             botmove::HazardEscapeSearch search;
             search.owner = MovementOwner::BossMechanic;
             return botmove::EscapeFromHazards(bot, hazards, {}, search) == botmove::HazardEscape::Moving;
