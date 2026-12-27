@@ -1285,6 +1285,7 @@ namespace
 
         bool const groupBuff = strncmp(name, "greater blessing of ", 20) == 0
             || strcmp(name, "prayer of fortitude") == 0 || strcmp(name, "prayer of spirit") == 0
+            || strcmp(name, "prayer of shadow protection") == 0
             || strcmp(name, "gift of the wild") == 0
             || strcmp(name, "arcane brilliance") == 0;
         uint32 id = groupBuff ? ScanSpellbookByName(bot, name) : 0;
@@ -21949,7 +21950,8 @@ namespace ai
                 if (prepBuff("inner fire"))
                     return TickResult::Acted;
                 if (prepGroupBuff("power word: fortitude", "prayer of fortitude")
-                    || prepGroupBuff("divine spirit", "prayer of spirit"))
+                    || prepGroupBuff("divine spirit", "prayer of spirit")
+                    || prepGroupBuff("shadow protection", "prayer of shadow protection"))
                     return TickResult::Acted;
                 break;
             }
