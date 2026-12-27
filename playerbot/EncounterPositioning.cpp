@@ -1960,14 +1960,24 @@ namespace ai
 
                 // An eagle kiter may still have a clear shot from beyond every healer.
                 std::vector<std::pair<Player*, float>> healers;
+                // A low-mana healer can be in range but unable to cover successive rushes.
+                // Keep the original coverage rule when the entire healing team is low.
+                bool hasMana = false;
                 for (Player* member : ZulAmanMembers(bot))
                 {
                     if (member->IsGameMaster() || partypos::RoleOf(member, boss) != partypos::ROLE_HEALER) continue;
+                    if (member->GetPowerPercent(POWER_MANA) >= sPlayerbotAIConfig.lowMana)
+                    {
+                        if (!hasMana) healers.clear();
+                        hasMana = true;
+                    }
+                    else if (hasMana) continue;
                     float const range = std::min(ai::dpsfsm::HealingTargetRange(member),
                         partypos::UsableCombatRange(member, bot, partypos::ROLE_HEALER, false));
-                    if (member->IsWithinDistInMap(bot, range) && member->IsWithinLOSInMap(bot, true)) return false;
                     healers.emplace_back(member, range);
                 }
+                for (auto const& [healer, range] : healers)
+                    if (healer->IsWithinDistInMap(bot, range) && healer->IsWithinLOSInMap(bot, true)) return false;
                 if (healers.empty()) return false;
 
                 float const maximum = partypos::UsableCombatCenterRange(bot, boss, role);
