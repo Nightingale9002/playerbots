@@ -1201,7 +1201,9 @@ namespace ai::vashj
                     s.itemAt=now;
                     return true;
                 }
-                if (!clear || (!arrived && !goal->IsAtInteractDistance(receiver)))
+                // Entering the generator's interaction radius while still
+                // running is not a completed throw to the relay post.
+                if (!clear || !arrived || receiver->IsMoving())
                 {
                     if (WorldTimer::getMSTimeDiff(s.relayAt,now)>8000)
                     {
@@ -1230,7 +1232,11 @@ namespace ai::vashj
                 }
                 else
                 {
-                    if (partypos::ReachedPoint2d(bot,s.relayPost.x,s.relayPost.y,1.f)) return true;
+                    if (partypos::ReachedPoint2d(bot,s.relayPost.x,s.relayPost.y,1.f))
+                    {
+                        if (bot->IsMoving()) botmove::Hold(bot,MovementOwner::BossMechanic);
+                        return true;
+                    }
                     if (!ClearRelay(bot,s,s.relayPost))
                     {
                         if (bot->IsMoving()) botmove::StopOwned(bot,MovementOwner::BossMechanic);
@@ -1776,7 +1782,9 @@ namespace ai::vashj
                 Unit* victim=walker->GetVictim();
                 bool const pursued=victim==bot || (victim && walker->getThreatManager().getThreat(bot)
                     > walker->getThreatManager().getThreat(victim));
-                bool const slowed=walker->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED);
+                // A hunter's opening Concussive Shot can expire before the
+                // first Blizzard pulse. Reserve the shorter lead for a live chill.
+                bool const slowed=walker->HasAura(12486) || walker->HasAura(12485) || walker->HasAura(12484);
                 // Pick up from spell range, then reach the ring before stopping
                 // for another cast. A slowed strider can still cut the corner.
                 bool const leaveCenter=pursued && bot->GetDistance2d(X,Y)<PlatformRadius;
