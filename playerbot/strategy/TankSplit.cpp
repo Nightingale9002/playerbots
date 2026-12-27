@@ -87,9 +87,10 @@ namespace tanksplit
         // order. Otherwise the puller's old claim suppresses assigned tanks.
         if (ai::encountergroup::HasAssignedOwner(bot, mob))
         {
-            v.owner = ai::encountergroup::Owner(bot, mob);
+            bool assist = false;
+            v.owner = ai::encountergroup::Owner(bot, mob, &assist);
             v.take = v.owner == bot;
-            v.why = "encounter-group-assigned";
+            v.why = assist ? "taken-by-peer" : "encounter-group-assigned";
             return v;
         }
         // Magtheridon：指派坦克存活时由上方的 encounter-group 归属裁决（各坦只拉自己的

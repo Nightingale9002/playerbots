@@ -34,7 +34,8 @@ namespace ai::encountergroup
     Unit* Focus(Player* bot);
     bool AllowsTarget(Player* bot,Unit* target);
     bool HasAssignedOwner(Player* bot,Unit* target);
-    Player* Owner(Player* bot,Unit* target);
+    // Assist permits attacks only. Pickup and taunt still belong to the returned owner.
+    Player* Owner(Player* bot,Unit* target,bool* canAssist = nullptr);
     bool ReleasedTank(Player* bot,Unit* assistTarget = nullptr);
     bool IsOwner(Player* bot,Unit* target);
     bool AllowsHealing(Player* bot,Unit* target);

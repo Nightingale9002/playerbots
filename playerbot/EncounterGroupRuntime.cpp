@@ -444,7 +444,7 @@ namespace ai::encountergroup
         }
         // Called under the ready-state mutex. Single-Boss duties must also
         // reach tank admission when there is no configured encounter runtime.
-        Player* SingleReadyOwner(Player* bot,Unit* target)
+        Player* SingleReadyOwner(Player* bot,Unit* target,bool* canAssist = nullptr)
         {
             if(!Eligible(bot) || !target || !target->IsInMap(bot))return nullptr;
             auto it=readyStates.find(Scope(bot));
@@ -457,6 +457,18 @@ namespace ai::encountergroup
             auto const assigned=state.duties.plan.owners.find(target->GetEntry());
             if(actor==state.actors.end() || actor->second!=target->GetObjectGuid()
                 || assigned==state.duties.plan.owners.end())return nullptr;
+            // A single opening assignment does not reserve attacks after contact.
+            // Only use the locked roster here; live role queries may re-enter this mutex.
+            if (canAssist && state.started && state.actors.size() == 1 && state.posts.empty()
+                && !state.gruul && !state.tide && !state.lady && !state.council
+                && target->IsAlive() && target->IsInCombat() && target->GetVictim()
+                && bot->IsAlive() && bot->IsInCombat() && assigned->second != bot->GetGUIDLow())
+            {
+                auto const member = std::lower_bound(state.roster.begin(), state.roster.end(), bot->GetGUIDLow(),
+                    [](ReadyMember const& row, uint32 guid) { return row.member.guid < guid; });
+                *canAssist = member != state.roster.end() && member->member.guid == bot->GetGUIDLow()
+                    && member->member.tank;
+            }
             Player* owner=bot->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,assigned->second));
             return Eligible(owner) && owner->IsAlive() && owner->IsInMap(bot)
                 && owner->GetGroup()==bot->GetGroup()?owner:nullptr;
@@ -1220,8 +1232,9 @@ namespace ai::encountergroup
         return state && target && target->IsInMap(bot) && state->actors.count(target->GetEntry())
             && state->actors.at(target->GetEntry())==target->GetObjectGuid() && state->plan.owners.count(target->GetEntry());
     }
-    Player* Owner(Player* bot,Unit* target)
+    Player* Owner(Player* bot,Unit* target,bool* canAssist)
     {
+        if (canAssist) *canAssist = false;
         if(Player* assigned=leotheras::Holder(bot,target))return assigned;
         if(Player* assigned=leotheras::DemonTank(bot,target))return assigned;
         if(Player* assigned=karathress::Owner(bot,target))return assigned;
@@ -1238,7 +1251,7 @@ namespace ai::encountergroup
             if(tanks.count(bot->GetGUIDLow()))return bot;
             return bot->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,ready->duties.gruulTanks[0]));
         }
-        if(Player* assigned=SingleReadyOwner(bot,target))return assigned;
+        if(Player* assigned=SingleReadyOwner(bot,target,state ? nullptr : canAssist))return assigned;
         if(!state || !target || !target->IsInMap(bot))return nullptr;
         auto const found=state->actors.find(target->GetEntry());
         return found!=state->actors.end() && found->second==target->GetObjectGuid()?ResolveOwner(bot,*state,target->GetEntry()):nullptr;
