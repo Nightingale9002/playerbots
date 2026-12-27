@@ -1007,7 +1007,14 @@ namespace ai::vashj
         bool RunToCore(Player* bot,State const& s,Unit* target)
         {
             if (ClearRelay(bot,s,{target->GetPositionX(),target->GetPositionY(),target->GetPositionZ()}))
+            {
+                // A runner coming from the opposite stair can otherwise
+                // reach the tainted elemental only after it disappears.
+                if (bot->getClass()==CLASS_ROGUE && target->IsAlive() && !bot->IsWithinDistInMap(target,PlatformRadius))
+                    if (PlayerbotAI* ai=bot->GetPlayerbotAI(); ai && !ai->SkillIssuedThisTick()
+                        && ai->CanCastSpell("sprint",bot,EFFECT_MASK_ALL)) ai->CastSpell("sprint",bot);
                 Approach(bot,target,1.5f);
+            }
             else if (bot->IsMoving()) botmove::StopOwned(bot,MovementOwner::BossMechanic);
             return true;
         }
@@ -1581,7 +1588,9 @@ namespace ai::vashj
             if ((sidestep || !urgentWater) && !partypos::ReachedPoint2d(bot,corner.x,corner.y,1.6f)
                 && Advance(bot,corner)) return true;
         }
-        if (water) return false;
+        // A platform leak takes precedence. Between outer shots a guard
+        // can slow the incoming strider before the first Blizzard tick.
+        if (urgentWater) return false;
         // All four hunters normally have a corner. Slow from the post before
         // returning to the outer wave; never leave the post to seek a shot.
         if (bot->getClass()==CLASS_HUNTER && (!tainted || !tainted->IsAlive()) && walker && walker->IsAlive()
@@ -1593,6 +1602,7 @@ namespace ai::vashj
             botmove::Face(bot,walker);
             if (ai->CanCastSpell(5116,walker,EFFECT_MASK_ALL) && ai->CastSpell(5116,walker)) return true;
         }
+        if (water) return false;
         // Never arm at approach range or pull a runner off a live core target.
         if (kite && kite!=bot && kite->getClass()==CLASS_WARLOCK && bot->getClass()==CLASS_HUNTER
             && (!tainted || !tainted->IsAlive()) && CanRedirectHere(bot,walker)
@@ -1663,7 +1673,10 @@ namespace ai::vashj
                 bool const leaveCenter=pursued && bot->GetDistance2d(X,Y)<PlatformRadius;
                 bool const finishTurn=pursued && duty->circling
                     && !partypos::ReachedPoint2d(bot,duty->post.x,duty->post.y,1.6f);
-                if (!leaveCenter && !finishTurn && pursued && bot->IsNonMeleeSpellCasted(false))
+                // Once threat has switched, run until a slow is actually
+                // active. An incoming Blizzard does not buy a second cast.
+                bool const fullSpeed=pursued && !slowed && !walker->HasAuraType(SPELL_AURA_MOD_STUN);
+                if (!fullSpeed && !leaveCenter && !finishTurn && pursued && bot->IsNonMeleeSpellCasted(false))
                     if (auto* spell=bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
                         spell && spell->m_spellInfo->Id==ai->GetAiObjectContext()->GetValue<uint32>("spell id","searing pain")->Get()
                         && spell->m_targets.getUnitTargetGuid()==walker->GetObjectGuid())
@@ -1676,7 +1689,7 @@ namespace ai::vashj
                     }
                 bool const stunnedLead=duty->acquired && !victim && walker->HasAuraType(SPELL_AURA_MOD_STUN);
                 // A long lead on a smaller circle cuts the chase across the raid.
-                if (leaveCenter || finishTurn || d<16.f || ((pursued || stunnedLead) && d<(slowed ? 22.f : 28.f)))
+                if (fullSpeed || leaveCenter || finishTurn || d<16.f || ((pursued || stunnedLead) && d<(slowed ? 22.f : 28.f)))
                 {
                     if (!duty->circling || partypos::ReachedPoint2d(bot,duty->post.x,duty->post.y,1.6f)
                         || !ClearLane(bot,walker,duty->post))
