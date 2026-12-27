@@ -11093,6 +11093,15 @@ namespace ai
 
     // 状态转移只看 Snapshot + TP + 本 tick 已经点好的爆发窗口（不读世界、不打日志）：
     //   Idle → Recover(蓝见底) → Approach(够不着) → Aoe(群架) → Burst → Burn
+    State FireSingleTargetState(BotMem* m, Snapshot& s)
+    {
+        // ④ 爆发窗口（`TickFireFsm` 在调用本函数之前已经点好火）
+        if (time(nullptr) < m->burstUntil && ai::combatcooldowns::HasBurstCandidate(s.bot->GetPlayerbotAI(), s.target))
+            return State::Burst;
+
+        return State::Burn;
+    }
+
     State EvalFire(PlayerbotAI* ai, BotMem* m, Snapshot& s, ThreatLevel /*threat*/)
     {
         if (!s.target)
@@ -11111,15 +11120,10 @@ namespace ai
         if (AoeCount30(s, m) >= AoEPack(m))
             return State::Aoe;
 
-        // ④ 爆发窗口（`TickFireFsm` 在调用本函数之前已经点好火）
-        if (time(nullptr) < m->burstUntil && ai::combatcooldowns::HasBurstCandidate(s.bot->GetPlayerbotAI(), s.target))
-            return State::Burst;
-
-        return State::Burn;
+        return FireSingleTargetState(m, s);
     }
 
-    ai::dpsfsm::TickResult TickFireAoe(PlayerbotAI* ai, BotMem* m, Snapshot& s, ThreatLevel threat,
-        bool allowSingleTarget = true)
+    ai::dpsfsm::TickResult TickFireAoe(PlayerbotAI* ai, BotMem* m, Snapshot& s, ThreatLevel threat)
     {
         using ai::dpsfsm::TickResult;
 
@@ -11127,11 +11131,6 @@ namespace ai
             return TickResult::Decline;
 
         bool const inMelee = s.dist <= float(TP(m, "aoe_melee_range", 10.0));
-        bool const packFish = encountercombat::IsPackSeedTarget(s.bot, s.target);
-        bool const nightbaneAir = encountercombat::airphase::Airborne(s.bot);
-        if (packFish || nightbaneAir)
-            return CastWaveArea(ai, m, s, s.target)
-                ? TickResult::Acted : TickResult::Decline;
         if (inMelee)
         {
             // 近身收尾牌：冲击波 / 龙息（**学会了才放**：`SpellId` 取不到就自动跳过；
@@ -11174,10 +11173,7 @@ namespace ai
                 return TickResult::Acted;
         }
 
-        // 夜之魇空中骷髅段：不放火球兜底，保持只打烈焰风暴/魔爆。
-        if (nightbaneAir) return TickResult::Decline;
-        // 兜底：单体火球（群伤放不出时也别空着一个 GCD）
-        return FsmResult(allowSingleTarget && CastFirst(ai, m, s, { "fireball" }));
+        return TickResult::Decline;
     }
 
     // 平稳期动作表：**灼烧是轴，火球是体**（顺序 = 口径 ①②③④⑤⑥）。
@@ -11314,7 +11310,7 @@ namespace ai
                 FireBurstOpen(m, plan, round);
         }
 
-        State const st = EvalFire(ai, m, s, threat);
+        State st = EvalFire(ai, m, s, threat);
         m->state = st;
 
         TickResult result = TickResult::Decline;
@@ -11329,15 +11325,21 @@ namespace ai
                 break;
 
             case State::Aoe:
+                if (encountercombat::IsPackSeedTarget(s.bot, s.target) || encountercombat::airphase::Airborne(s.bot))
+                {
+                    result = FsmResult(CastWaveArea(ai, m, s, s.target));
+                    break;
+                }
                 result = TickFireAoe(ai, m, s, threat);
-                break;
-
+                if (result != TickResult::Decline)
+                    break;
+                // A nearby pack can include controlled units. Resume the full single-target rotation.
+                st = m->state = FireSingleTargetState(m, s);
+                [[fallthrough]];
             case State::Burst:
-                result = TickFireBurst(ai, m, s, threat);
-                break;
-
             case State::Burn:
-                result = TickFireBurn(ai, m, s, threat, stacks, scorchFull, plan);
+                result = st == State::Burst ? TickFireBurst(ai, m, s, threat)
+                                           : TickFireBurn(ai, m, s, threat, stacks, scorchFull, plan);
                 break;
 
             case State::Idle:
@@ -25011,6 +25013,26 @@ namespace ai
         }
         // Return to the boss when all eligible encounter adds are gone.
         if (!pick) pick = boss;
+        // The AoE layer can choose a different collected hatchling for cleanup.
+        // Re-score every tick, but let a legal single-target cast on that
+        // hatchling finish before switching to another of equal priority.
+        if (dragonhawks && m->spec == Spec::Elemental && encountercombat::waves::IsHatchling(pick))
+        {
+            Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            Unit* current = bot->GetVictim();
+            if (cast && cast->getState() == SPELL_STATE_CASTING && cast->m_spellInfo
+                && current && current != pick && cast->m_targets.getUnitTargetGuid() == current->GetObjectGuid()
+                && !AttackAction::IsDamageArea(cast->m_spellInfo) && !IsPositiveSpell(cast->m_spellInfo)
+                && encountercombat::waves::IsHatchling(current) && inspect(current).urgent && reachable(current)
+                && encountercombat::waves::Collected(bot, current) && bot->CanAttack(current)
+                && PossibleAttackTargetsValue::AllowsDamageTarget(current, bot)
+                && !PossibleAttackTargetsValue::ProtectBreakableCC(current, bot)
+                && !PossibleAttackTargetsValue::IsImmuneToDamage(current, bot)
+                && encountercombat::waves::AddPriority(collector, current, packCaster, packWork)
+                    == encountercombat::waves::AddPriority(collector, pick, packCaster, packWork)
+                && !AttackAction::WaitingForTankThreat(ai, bot, current, cast->m_spellInfo))
+                pick = current;
+        }
         // [2026-12-10 站长口径] **真人手动骷髅压过策略要求的集火**（含 boss 模块点名的 add）：
         //   原来只在"没有紧急 add"时才认骷髅 ⇒ 策略一点名 add，手动骷髅就失效。
         if (!rescoreAdds && !encountercombat::AllowAddRescore(boss))
@@ -25197,7 +25219,7 @@ namespace ai
                 if (encountercombat::airphase::Airborne(s.bot) || encountercombat::IsPackSeedTarget(s.bot, s.target))
                     return CastWaveArea(ai, m, s, s.target);
                 if (m->spec == Spec::Fire)
-                    return TickFireAoe(ai, m, s, EvalThreat(m, s), false) == TickResult::Acted;
+                    return TickFireAoe(ai, m, s, EvalThreat(m, s)) == TickResult::Acted;
                 if (melee && TryCast(ai, m, s, "arcane explosion", nullptr)) return true;
                 if (m->spec != Spec::Frost) return ground("blizzard");
                 if (melee && TryCast(ai, m, s, "cone of cold", nullptr)) return true;
