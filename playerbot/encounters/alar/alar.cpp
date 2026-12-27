@@ -355,6 +355,14 @@ namespace ai::alar
                         low = &foot;
                 return Move(bot, *low, true, 1.5f, low);
             }
+            // The southern post is only for Rebirth. Once grounded, regroup
+            // near the healers after each pickup or Dive Bomb escape. Leave
+            // movement free for a loose Ember and for ordinary fire avoidance.
+            if (bot == d.collector && bot->getClass() == CLASS_PALADIN
+                && (!carried || (carried->GetEntry() == Ember && carried->GetVictim() == bot))
+                && !ai->IsJumping() && !bot->IsFalling() && !bot->hasUnitState(UNIT_STAT_PROPELLED)
+                && !partypos::ReachedPoint2d(bot, EmberPost.x, EmberPost.y, 4.f))
+                Move(bot, EmberPost, false);
             // The off tank must be close enough for a melee taunt when Melt
             // lands. Leave charge recovery and fire avoidance to normal combat.
             if (tank && bot != d.lead && bot != d.collector && !bot->CanReachWithMeleeAttack(boss)
