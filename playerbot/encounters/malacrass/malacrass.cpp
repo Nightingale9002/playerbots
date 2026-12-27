@@ -431,7 +431,7 @@ Plan Current(Player* bot) {
                         // bot's. Ability or assignment alone is not execution.
                         if (executions[t])
                             if (Player* owner = bot->GetMap()->GetPlayer(executions[t].owner);
-                                EncounterMember(owner, bot)
+                                EncounterMember(owner, bot) && !owner->HasCharmer()
                                 && (executions[t].owner != slots[s].owner->GetObjectGuid()
                                     || sSpellMgr.GetFirstSpellInChain(executions[t].spell)
                                         != sSpellMgr.GetFirstSpellInChain(slots[s].spell))) continue;
