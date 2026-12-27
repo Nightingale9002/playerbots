@@ -986,7 +986,8 @@ namespace ai::botmove
             // Stacked Eagle winds can cover both short rings on the arena
             // side of a wall. Keep the same path-query budget and ordering.
             unsigned rings = 2;
-            if (bot->GetMapId() == 568 && ai::zuljin::Eagle(bot))
+            bool const eagle = bot->GetMapId() == 568 && ai::zuljin::Eagle(bot);
+            if (eagle)
             {
                 unsigned overlap = 0;
                 for (auto const& zone : hazards)
@@ -1005,8 +1006,13 @@ namespace ai::botmove
                     float const distance=speed*0.5f*float(step);
                     Point point(bot->GetPositionX()+distance*std::cos(angle),
                         bot->GetPositionY()+distance*std::sin(angle),bot->GetPositionZ());
-                    if(partypos::TerrainOK(bot->GetMap(),point.z,point.x,point.y,point.z)
-                        && OutsideHazards(bot,hazards,point))nodes.push_back(point);
+                    if (!partypos::TerrainOK(bot->GetMap(), point.z, point.x, point.y, point.z)) continue;
+                    // Outside the deck, terrain queries can hit the ground below.
+                    // Don't spend the only escape probe on that lower floor.
+                    if (eagle && bot->GetPositionY() >= ai::zuljin::EagleEntries[2].y
+                        && point.y >= ai::zuljin::EagleEntries[2].y
+                        && point.z < bot->GetPositionZ() - 1.0f) continue;
+                    if (OutsideHazards(bot, hazards, point)) nodes.push_back(point);
                 }
             return nodes;
         }
