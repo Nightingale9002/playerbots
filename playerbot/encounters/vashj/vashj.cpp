@@ -562,6 +562,25 @@ namespace ai::vashj
             return false;
         }
 
+        // Learned cleaves protect standing positions, but are intentionally
+        // absent from global path obstacles. Check short central firing moves
+        // against the live fronts without blocking a move out of a cleave.
+        bool CrossesElite(Player* bot,State const& s,Point const& p)
+        {
+            float const x=bot->GetPositionX(),y=bot->GetPositionY();
+            for (auto guid:s.nearby)
+            {
+                Creature* c=s.Get(bot,guid);
+                if (!c || c->GetEntry()!=Elite || !c->IsAlive() || !c->GetVictim()
+                    || !c->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)) continue;
+                if (partypos::MeleeFrontUnsafe(bot,c,p.x,p.y)) return true;
+                if (partypos::MeleeFrontUnsafe(bot,c,x,y)) continue;
+                for (float f:{.25f,.5f,.75f})
+                    if (partypos::MeleeFrontUnsafe(bot,c,x+(p.x-x)*f,y+(p.y-y)*f)) return true;
+            }
+            return false;
+        }
+
         bool LightningPost(Player* bot,Creature* boss,State& s,Point& post)
         {
             // This is a normal visible cast, not the tracked channel used by
@@ -596,7 +615,7 @@ namespace ai::vashj
                     for (float a:{Tau*.25f,-Tau*.25f})
                     {
                         Point const side=Ring(a,6.f);
-                        unsigned hits=0;
+                        unsigned hits=CrossesElite(marked,s,side) ? 26u : 0u;
                         for (GroupReference* ref=bot->GetGroup()->GetFirstMember();ref;ref=ref->next())
                         {
                             Player* other=ref->getSource();
@@ -641,6 +660,7 @@ namespace ai::vashj
             {
                 post={x+exit.x,y+exit.y,Z};
                 if (!partypos::TerrainOK(bot->GetMap(),bot->GetPositionZ()+2.f,post.x,post.y,post.z)) continue;
+                if (CrossesElite(bot,s,post)) continue;
                 s.lightningPosts[id]=post;
                 return true;
             }
@@ -1963,7 +1983,37 @@ namespace ai::vashj
                 }
             }
         if (holdShot || it==s->angle.end()) return false;
-        Point const raid=RaidPost(bot,*s,id);
+        Point raid=RaidPost(bot,*s,id);
+        if (!healer && !ai->IsMelee(bot) && guard==s->guards.end() && !s->Kiting(id)
+            && id!=s->slowMage && target && target->GetVictim()!=bot
+            && (target->GetEntry()==Strider || target->GetEntry()==Elite))
+        {
+            // Preserve the inner sentries' water coverage. Other casters can
+            // shoot from this side instead of crossing the collector to reset.
+            float const d=bot->GetDistance(target);
+            if (!s->Inner(id) && d<=29.f && (target->GetEntry()==Elite || d>=15.f)
+                && bot->GetDistance2d(X,Y)<=(target->GetEntry()==Elite ? 16.f : 12.f) && bot->IsWithinLOSInMap(target)
+                && !CrossesElite(bot,*s,{bot->GetPositionX(),bot->GetPositionY(),Z}))
+            {
+                botmove::Hold(bot,MovementOwner::BossMechanic);
+                return false;
+            }
+            if (target->GetEntry()==Strider && !s->Inner(id) && target->GetDistance2d(raid.x,raid.y)>29.f)
+                raid=Ring(std::atan2(target->GetPositionY()-Y,target->GetPositionX()-X),11.f);
+            if (CrossesElite(bot,*s,raid))
+            {
+                float const angle=std::atan2(raid.y-Y,raid.x-X);
+                for (float offset:{0.f,.52f,-.52f,1.05f,-1.05f,1.57f,-1.57f})
+                {
+                    if (s->Inner(id) && std::abs(offset)>1.05f) break;
+                    Point const side=Ring(angle+offset,12.f);
+                    float const range=target->GetDistance2d(side.x,side.y);
+                    if ((target->GetEntry()==Strider && range<15.f) || (!s->Inner(id) && range>29.f && range>=d)
+                        || !ClearRelay(bot,*s,side) || CrossesElite(bot,*s,side)) continue;
+                    return Move(bot,side,1.f);
+                }
+            }
+        }
         if (healer)
         {
             // Returning from the stairs can cross the strider between safe
