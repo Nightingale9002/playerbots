@@ -538,7 +538,10 @@ Plan Current(Player* bot) {
                         // bot's. Ability or assignment alone is not execution.
                         if (executions[t])
                             if (Player* owner = bot->GetMap()->GetPlayer(executions[t].owner);
-                                EncounterMember(owner, bot) && !owner->HasCharmer()
+                                // Mind control removes the caster from the available slots,
+                                // but their landed control still protects this helper.
+                                EncounterMember(owner, bot) && (!owner->HasCharmer()
+                                    || AuraRemaining(helpers[t], executions[t].spell) > 0)
                                 && (executions[t].owner != slots[s].owner->GetObjectGuid()
                                     || sSpellMgr.GetFirstSpellInChain(executions[t].spell)
                                         != sSpellMgr.GetFirstSpellInChain(slots[s].spell))) continue;

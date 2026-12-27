@@ -27043,12 +27043,26 @@ namespace ai
         BotMem* m = Mem(bot->GetGUIDLow());
         // [2026-12-10 站长口径] 躲避窗口里宠物一起躲，安全后由输出路径重新下令攻击。
         RecallPetWhileEscaping(bot);
-        if (bot->getClass() == CLASS_MAGE && encountercombat::OverloadBoss(bot)
-            && bot->GetSpellAuraHolder(45438, bot->GetObjectGuid()) && bot->GetSession())
+        if (bot->getClass() == CLASS_MAGE && bot->GetSession()
+            && bot->GetSpellAuraHolder(45438, bot->GetObjectGuid()))
         {
-            WorldPacket packet(CMSG_CANCEL_AURA, 4);
-            packet << uint32(45438);
-            bot->GetSession()->HandleCancelAuraOpcode(packet);
+            bool release = encountercombat::OverloadBoss(bot) != nullptr;
+            if (!release && bot->IsInCombat() && bot->GetHealth() == bot->GetMaxHealth())
+            {
+                // A recovered sheep owner can resume before the add wakes up.
+                // Keep immunity through the volley and while standing in danger.
+                std::vector<partycontrol::ControlTask> tasks;
+                auto const plan = encountercombat::VolleyFor(bot, &tasks);
+                release = plan.active && !plan.bolts && std::any_of(tasks.begin(), tasks.end(),
+                    [bot](auto const& task) { return task.owner == bot->GetObjectGuid(); })
+                    && partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY());
+            }
+            if (release)
+            {
+                WorldPacket packet(CMSG_CANCEL_AURA, 4);
+                packet << uint32(45438);
+                bot->GetSession()->HandleCancelAuraOpcode(packet);
+            }
         }
         if (TickRuleDebuffRecovery(ai, m, bot)) return true;
         if (ai::partysupply::TryEmergencyConsumable(ai)) return true;
