@@ -144,11 +144,12 @@ namespace ai::vashj
                 && std::find(inner.begin(),inner.end(),id)!=inner.end();
         }
 
-        bool Available(Player* player) const
+        bool Available(Player* player,bool guardShot=false) const
         {
             if (!player || player->HasAura(Panic) || player->HasAura(StaticCharge)) return false;
             unsigned const id=player->GetGUIDLow();
-            return id!=slowMage && id!=relay && id!=looter && !Kiting(id) && !player->GetItemByEntry(Core);
+            return id!=slowMage && id!=relay && id!=looter && !Kiting(id)
+                && ((guardShot && id==carrier) || !player->GetItemByEntry(Core));
         }
 
         Creature* Get(Player* bot,ObjectGuid guid) const
@@ -678,7 +679,7 @@ namespace ai::vashj
             unsigned const id=bot->GetGUIDLow();
             bool const inner=s.Inner(id);
             auto const post=std::find(s.guards.begin(),s.guards.end(),id);
-            if ((!inner && post==s.guards.end()) || !s.Available(bot)) return nullptr;
+            if ((!inner && post==s.guards.end()) || !s.Available(bot,post!=s.guards.end())) return nullptr;
             // A priest intercepts with direct damage, not the shorter Mind Flay.
             float const range=!inner ? partypos::RangedRotationRange(bot,35.f)
                 : bot->getClass()==CLASS_PRIEST
@@ -1145,7 +1146,10 @@ namespace ai::vashj
                             bot->GetDistance(receiver),unsigned(bot->IsWithinLOSInMap(receiver)));
                         s.relayAt=now;
                     }
-                    return true;
+                    // The core roots the hunter but does not silence shots.
+                    // While the next leg is blocked, keep covering this stair
+                    // from here. A ready receiver still gets the core first.
+                    return bot->getClass()!=CLASS_HUNTER || !WaterInReach(bot,s,false);
                 }
                 SpellCastTargets targets;
                 targets.setUnitTarget(receiver);
