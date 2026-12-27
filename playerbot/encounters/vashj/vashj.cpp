@@ -3,6 +3,7 @@
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/EncounterSpread.h"
 #include "playerbot/BotMovement.h"
+#include "playerbot/PullbackSafety.h"
 #include "playerbot/PartySupply.h"
 #include "playerbot/EncounterReadyPlan.h"
 #include "playerbot/EncounterCombat.h"
@@ -383,10 +384,18 @@ namespace ai::vashj
 
         // Keep the raid just south of the boss and the elite stack north.
         // Do not aim from the exact centre: even a small step flips the cone.
+        constexpr float GuardDegrees[Sectors]={0.f,90.f,192.f,271.f};
+
         Point RaidPost(State const& s,unsigned id)
         {
             // Cover the whole inner ring, even opposite the raid.
             if (s.KiteHealer(id)) return Ring(Tau*.5f,2.f);
+            // The four guard posts are out of healing range from centre.
+            // Keep the first three healers on tanks and kite coverage. The
+            // next four can cover their matching guard even on a sidestep.
+            for (size_t i=0;i<Sectors && i+3<s.healers.size();++i)
+                if (s.healers[i+3]==id && s.guards[i])
+                    return Ring(Tau*GuardDegrees[i]/360.f,13.5f);
             return Ring(Tau*.5f,s.Inner(id) ? 3.f : 6.f);
         }
 
@@ -499,8 +508,7 @@ namespace ai::vashj
         {
             // Stand between the incoming paths to avoid the hunter dead zone.
             // The east ledge blocks the outer post, so step wider on a smaller ring.
-            constexpr float degrees[Sectors]={0.f,90.f,192.f,271.f};
-            float const a=Tau*degrees[slot]/360.f;
+            float const a=Tau*GuardDegrees[slot]/360.f;
             float const radius=slot==0 ? 42.f : GuardRadius;
             float const step=slot==0 ? .5f : .44f;
             Point const home=Ring(a,radius);
@@ -660,7 +668,10 @@ namespace ai::vashj
         auto* duty=s->Assignment(bot->GetGUIDLow());
         Creature* walker=duty ? s->Get(bot,duty->strider) : nullptr;
         if (walker && !walker->IsAlive()) walker=nullptr;
-        if (walker && (bot->GetGUIDLow()==duty->kiter || bot->GetGUIDLow()==s->slowMage)) return walker;
+        // The normal rotation must not start another Arcane Blast between
+        // two Blizzard channels. Tick still moves this mage into cast range.
+        if (walker && bot->GetGUIDLow()==s->slowMage && AssignedBlizzardSlow(bot,walker)) return nullptr;
+        if (walker && bot->GetGUIDLow()==duty->kiter) return walker;
         // A guard can still finish a reachable platform leak in its sector.
         // Keep its assignment for the next tick and never chase a distant water.
         Creature* water=WaterInReach(bot,*s,melee);
@@ -978,6 +989,108 @@ namespace ai::vashj
             return true;
         }
 
+        // Use only the visible pursuit. A nearby ally already inside the
+        // corridor is safe to leave behind, never to run back across.
+        using LanePoint = pullback::Point;
+
+        LanePoint XY(Unit const* unit)
+        {
+            return {unit->GetPositionX(),unit->GetPositionY(),0.f};
+        }
+
+        bool ClearLane(Player* bot,Creature* walker,Point const& post)
+        {
+            LanePoint const start=XY(walker), end{post.x,post.y,0.f};
+            for (GroupReference* ref=bot->GetGroup()->GetFirstMember();ref;ref=ref->next())
+            {
+                Player* p=ref->getSource();
+                if (!p || p==bot || !p->IsAlive() || !p->IsInWorld() || p->IsGameMaster() || !bot->IsInMap(p)) continue;
+                float const room=pullback::SegmentDistance(XY(p),start,end);
+                if (room<14.f && (p->GetDistance2d(post.x,post.y,DIST_CALC_NONE)<14.f*14.f
+                    || (room+.25f)*(room+.25f)<p->GetDistance2d(start.x,start.y,DIST_CALC_NONE))) return false;
+            }
+            return true;
+        }
+
+        // Keep the original direction when the chase is clear. Try a shorter
+        // arc, the other flank and an outside detour before entering a crowd.
+        bool ClearKitePost(Player* bot,Creature* walker,float next,Point& post)
+        {
+            LanePoint const self=XY(bot), mob=XY(walker);
+            float const a=std::atan2(self.y-Y,self.x-X);
+            float const b=std::atan2(mob.y-Y,mob.x-X);
+            float const clearance=std::min(15.f,std::hypot(mob.x-self.x,mob.y-self.y));
+            for (float radius:{KiteRadius,36.f})
+                for (float angle:{next,a+.52f,a-.52f,b+.94f,b-.94f,a+.82f,a-.82f})
+                {
+                    Point p=Ring(angle,radius);
+                    if (partypos::ReachedPoint2d(bot,p.x,p.y,3.f)
+                        || walker->GetDistance2d(p.x,p.y,DIST_CALC_NONE)<20.f*20.f
+                        || pullback::SegmentDistance(mob,self,{p.x,p.y,0.f})+.01f<clearance
+                        || !ClearLane(bot,walker,p)) continue;
+                    post=p;
+                    return true;
+                }
+            return false;
+        }
+
+        // Defend every role, including the Blizzard caster, healers, melee,
+        // and runners. Rooted core carriers must pass the item first.
+        bool GiveWay(Player* bot,State& s,Creature* trapped=nullptr)
+        {
+            Creature* danger=trapped;
+            float nearest=trapped ? trapped->GetDistance2d(bot->GetPositionX(),bot->GetPositionY(),DIST_CALC_NONE)
+                                  : 24.f*24.f;
+            for (auto const& k:s.kites)
+            {
+                Creature* c=s.Get(bot,k.strider);
+                if (!c || !c->IsAlive() || k.kiter==bot->GetGUIDLow()
+                    || !c->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)) continue;
+                float const d=c->GetDistance2d(bot->GetPositionX(),bot->GetPositionY(),DIST_CALC_NONE);
+                if (d>=nearest) continue;
+                Unit* victim=c->GetVictim();
+                if (d>=15.f*15.f && (!victim || (victim!=bot
+                    && pullback::SegmentDistance(XY(bot),XY(c),XY(victim))>=12.f))) continue;
+                danger=c;
+                nearest=d;
+            }
+            if (!danger) return false;
+            Unit* victim=danger->GetVictim();
+            Point goal{};
+            bool found=!trapped && victim==bot && ClearKitePost(bot,danger,danger->GetAngle(bot),goal);
+            if (!found)
+            {
+                float const away=danger->GetAngle(bot);
+                // Prefer lateral clearance when standing between a strider and its victim.
+                float best=std::min(12.f,std::sqrt(nearest));
+                for (float turn:{0.f,.65f,-.65f,1.25f,-1.25f})
+                {
+                    Point p{bot->GetPositionX()+12.f*std::cos(away+turn),
+                        bot->GetPositionY()+12.f*std::sin(away+turn),Z};
+                    float room=24.f;
+                    for (auto const& k:s.kites)
+                        if (auto* c=s.Get(bot,k.strider); c && c->IsAlive()
+                            && c->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true))
+                        {
+                            LanePoint const end{p.x,p.y,0.f};
+                            Unit* target=c->GetVictim();
+                            LanePoint const to=target && target!=bot ? XY(target) : XY(c);
+                            room=std::min(room,pullback::SegmentDistance(end,XY(c),to));
+                        }
+                    if (room<=best || ((trapped || victim==bot) && !ClearLane(bot,danger,p))
+                        || !partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)) continue;
+                    goal=p;
+                    best=room;
+                    found=true;
+                }
+            }
+            if (!found) return false;
+            char const* reason=nullptr;
+            if (bot->IsNonMeleeSpellCasted(false)) bot->InterruptNonMeleeSpells(false);
+            return Advance(bot,goal,&reason) || (reason && !std::strcmp(reason,"planning-deferred"));
+        }
+
+
         bool SustainBlizzard(PlayerbotAI* ai,Creature* walker)
         {
             Player* bot=ai->GetBot();
@@ -1050,6 +1163,8 @@ namespace ai::vashj
                     bot->RemoveAurasDueToSpell(blessing);
                     sLog.outString("[VASHJ] cancel-salvation=%s spell=%u",bot->GetName(),blessing);
                 }
+        if (s->phase==2 && !s->kites.empty() && !bot->GetItemByEntry(Core)
+            && ai->CanMove() && !ai->IsJumping() && GiveWay(bot,*s)) return true;
         if (s->phase==2 && CoreDuty(bot,*s)) return true;
         if (!ai->CanMove() || ai->IsJumping()) return false;
         if (s->phase==3)
@@ -1081,6 +1196,18 @@ namespace ai::vashj
                 if (Player* main=Member(bot,s->main); main && main->GetHealthPercent()<90.f
                     && bot->IsWithinDistInMap(main,36.f) && bot->IsWithinLOSInMap(main)) return false;
             Point p=Ring(it->second,healer ? 15.f : 24.f);
+            // The pull can leave Vashj well off centre. Keep the assigned
+            // spread, clipping only unreachable P1 firing posts to cast range.
+            if (s->phase==1 && !healer)
+            {
+                float const dx=p.x-boss->GetPositionX(), dy=p.y-boss->GetPositionY();
+                float const range=std::hypot(dx,dy);
+                if (range>30.f)
+                {
+                    p.x=boss->GetPositionX()+dx*30.f/range;
+                    p.y=boss->GetPositionY()+dy*30.f/range;
+                }
+            }
             // The ranged ring crosses the raised platform edge.
             if (!healer && !partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)) return false;
             if (s->phase==3)
@@ -1177,6 +1304,7 @@ namespace ai::vashj
                 }
         Creature* walker=duty ? s->Get(bot,duty->strider) : nullptr;
         Player* kite=walker && walker->IsAlive() ? Member(bot,duty->kiter) : nullptr;
+        if (id==s->slowMage && walker && walker->IsAlive()) target=walker;
         if (id==s->slowMage && SustainBlizzard(ai,walker)) return true;
         Creature* tainted=Chosen(*s,id) ? s->Get(bot,s->tainted) : nullptr;
         bool const water=target && target->GetEntry()==Enchanted;
@@ -1269,7 +1397,8 @@ namespace ai::vashj
                 // A long lead on a smaller circle cuts the chase across the raid.
                 if (d<16.f || ((pursued || stunnedLead) && d<(slowed ? 22.f : 28.f)))
                 {
-                    if (!duty->circling || partypos::ReachedPoint2d(bot,duty->post.x,duty->post.y,3.f))
+                    if (!duty->circling || partypos::ReachedPoint2d(bot,duty->post.x,duty->post.y,3.f)
+                        || !ClearLane(bot,walker,duty->post))
                     {
                         float a=std::atan2(bot->GetPositionY()-Y,bot->GetPositionX()-X);
                         float b=std::atan2(walker->GetPositionY()-Y,walker->GetPositionX()-X);
@@ -1282,7 +1411,11 @@ namespace ai::vashj
                         float next=a+turn*.52f;
                         if (bot->GetDistance2d(X,Y)<PlatformRadius && std::cos(next-b)<std::cos(.94f))
                             next=b+turn*.94f;
-                        duty->post=Ring(next,KiteRadius);
+                        if (!ClearKitePost(bot,walker,next,duty->post))
+                        {
+                            duty->circling=false;
+                            return GiveWay(bot,*s,walker);
+                        }
                         duty->circling=true;
                     }
                     if (bot->IsNonMeleeSpellCasted(false)) bot->InterruptNonMeleeSpells(false);
@@ -1300,7 +1433,7 @@ namespace ai::vashj
                         float const a=std::atan2(bot->GetPositionY()-Y,bot->GetPositionX()-X);
                         float const b=std::atan2(duty->post.y-Y,duty->post.x-X);
                         Point const shorter=Ring(a+.5f*std::atan2(std::sin(b-a),std::cos(b-a)),KiteRadius);
-                        if (!partypos::ReachedPoint2d(bot,shorter.x,shorter.y,3.f))
+                        if (!partypos::ReachedPoint2d(bot,shorter.x,shorter.y,3.f) && ClearLane(bot,walker,shorter))
                         {
                             goal=shorter;
                             if (Advance(bot,goal,&reason)) { duty->post=goal; return true; }
@@ -1328,7 +1461,9 @@ namespace ai::vashj
                 if (d>30.f && walker->GetDistance2d(X,Y)>50.f)
                 {
                     float a=std::atan2(walker->GetPositionY()-Y,walker->GetPositionX()-X);
-                    return Move(bot,Ring(a+.43f,KiteRadius),2.f);
+                    Point goal{};
+                    if (ClearKitePost(bot,walker,a+.43f,goal)) return Move(bot,goal,2.f);
+                    return false;
                 }
                 if (d<=30.f && bot->getClass()==CLASS_WARLOCK && walker->IsInCombat()
                     && bot->CanAttack(walker) && bot->IsWithinLOSInMap(walker))
@@ -1401,12 +1536,6 @@ namespace ai::vashj
         if (target && target->GetEntry()==Strider)
         {
             float d=bot->GetDistance(target);
-            if (!s->Kiting(id) && (d<11.f || (target->GetVictim()==bot && d<24.f)) && !target->HasAuraType(SPELL_AURA_MOD_STUN))
-            {
-                float a=target->GetAngle(bot);
-                Point p{bot->GetPositionX()+14.f*std::cos(a),bot->GetPositionY()+14.f*std::sin(a),Z};
-                if (partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z) && Move(bot,p)) return true;
-            }
             float const fromRaid=target->GetDistance2d(raid.x,raid.y);
             if (id!=s->slowMage && !s->Kiting(id) && target->GetVictim()!=bot
                 && fromRaid>14.f && (s->Inner(id) || fromRaid<=29.f)) return Move(bot,raid,1.f);
