@@ -328,7 +328,9 @@ namespace ai::alar
         if (!boss) return false;
         Scene const scene = Observe(boss);
         bool const tank = PlayerbotAI::IsTank(bot);
-        Duty const d = tank ? Assign(bot, boss, scene) : Duty{};
+        bool const cover = scene.stage == Stage::Ground && !tank
+            && bot->getClass() == CLASS_PALADIN && PlayerbotAI::IsHeal(bot);
+        Duty const d = tank || cover ? Assign(bot, boss, scene) : Duty{};
         if (bot->GetVictim() == boss && (!Ready(scene) || (tank && (d.lead != bot || !CanEngage(bot, boss, scene)))))
             bot->AttackStop();
         Unit* const carried = bot->GetVictim();
@@ -354,6 +356,18 @@ namespace ai::alar
                         && partypos::SafeFromHazards(bot, foot.x, foot.y))
                         low = &foot;
                 return Move(bot, *low, true, 1.5f, low);
+            }
+            // After a dive, the two tanks can be on opposite sides of the
+            // raid. Regain range on both before the next heal without
+            // interrupting a cast or following either tank onto the gallery.
+            if (cover && d.lead && d.collector && d.collector->getClass() == CLASS_PALADIN
+                && (bot->GetDistance(d.collector) > 32.f || bot->GetDistance(d.lead) > 32.f)
+                && !bot->IsNonMeleeSpellCasted(false) && !ai->IsJumping() && !bot->IsFalling()
+                && !bot->hasUnitState(UNIT_STAT_PROPELLED))
+            {
+                Point const middle{(d.lead->GetPositionX() + d.collector->GetPositionX()) * 0.5f,
+                    (d.lead->GetPositionY() + d.collector->GetPositionY()) * 0.5f, EmberPost.z};
+                Move(bot, middle, false);
             }
             // The southern post is only for Rebirth. Once grounded, regroup
             // near the healers after each pickup or Dive Bomb escape. Leave
