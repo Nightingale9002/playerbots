@@ -84,6 +84,18 @@ namespace ai::solarian
             return boss && partypos::EngagedByParty(bot, boss) ? boss : nullptr;
         }
 
+        bool BringingAgent(Player* bot)
+        {
+            bool followed = false;
+            for (Unit* attacker : bot->getAttackers())
+            {
+                if (!attacker || !attacker->IsAlive() || attacker->GetVictim() != bot) continue;
+                if (attacker->GetEntry() == Boss && attacker->HasAura(Transform)) return false;
+                if (attacker->GetEntry() == Agent && !attacker->IsCrowdControlled()) followed = true;
+            }
+            return followed;
+        }
+
         bool HoldsBoss(Player* bot, Creature* boss)
         {
             if (encountergroup::HasAssignedOwner(bot, boss))
@@ -118,7 +130,7 @@ namespace ai::solarian
 
     bool OwnsPost(Player* bot)
     {
-        return InFight(bot) && (Post(bot) || bot->HasAura(Wrath));
+        return InFight(bot) && (Post(bot) || bot->HasAura(Wrath) || BringingAgent(bot));
     }
 
     bool Tick(PlayerbotAI* ai)
@@ -140,14 +152,18 @@ namespace ai::solarian
         // 33048 selects the closest other player. Stand off from the pair
         // even while delivering, then immediately clear their handoff lane.
         bool const clear = !post && !carrier && bot->IsWithinDist2d(PostX, PostY, 8.f);
-        if (!post && !carrier && !clear) return false;
-        if (!post && !Posts(bot).second) return false;
+        // Agents chase random players. Bring their victims to the same side
+        // of the room without dragging the Wrath pair or cutting off a heal.
+        bool const regroup = !post && !carrier && !clear && BringingAgent(bot);
+        if (!post && !carrier && !clear && !regroup) return false;
+        if (!post && !regroup && !Posts(bot).second) return false;
+        if (regroup && (bot->IsNonMeleeSpellCasted(false) || SoakPatient(bot))) return false;
         float const x = post ? PostX : carrier ? PostX - 3.f : 432.f;
         float const y = post ? PostY + (post == 1 ? -0.4f : 0.4f) : carrier ? PostY : -354.f;
         if (!partypos::SafeFromHazards(bot, x, y)) return false;
-        if (partypos::ReachedPoint2d(bot, x, y, 0.45f))
+        if (partypos::ReachedPoint2d(bot, x, y, regroup ? 4.f : 0.45f))
         {
-            if (bot->IsMoving()) botmove::Stop(bot);
+            if (!regroup && bot->IsMoving()) botmove::Stop(bot);
             return carrier;
         }
         if (bot->IsNonMeleeSpellCasted(false)) bot->InterruptNonMeleeSpells(false);
