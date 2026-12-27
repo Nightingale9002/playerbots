@@ -3732,20 +3732,9 @@ namespace
         return partypos::TrackedConeEnemy(bot) != nullptr;
     }
 
-    // [2026-12-10 站长口径] **宠物自己脚下的落石也要躲**：本体站在安全点、宠物留在近战位时，
-    //   上面的 PetEscapeActive() 只看本体 ⇒ 宠物留在落石里被砸死（16:40 实测 5 只宠物死于 Cave In）。
-    //   这里复用本体同一份危险快照，判断**宠物当前位置**是否安全；不安全就跟着本体跑。
-    bool PetStandsInHazard(Player* bot)
-    {
-        if (!bot || !bot->IsInCombat()) return false;
-        Pet* pet = bot->GetPet();
-        if (!pet || !pet->IsAlive() || !pet->IsInWorld()) return false;
-        return !partypos::SafeFromHazards(bot, pet->GetPositionX(), pet->GetPositionY());
-    }
-
     void RecallPetWhileEscaping(Player* bot)
     {
-        if (PetEscapeActive(bot) || PetStandsInHazard(bot)) RecallPetToFollow(bot);
+        if (PetEscapeActive(bot)) RecallPetToFollow(bot);
     }
 
     // [2026-10-31 修] **地形卡宠兜底**：`MovePoint(..., generatePath=false)` = 直线点移动（不寻路）。
@@ -3843,7 +3832,7 @@ namespace
         // [2026-12-11 站长口径] 宠物自己脚下有危险时，`RecallPetWhileEscaping()` 发的召回
         //   不能被同轮后面的普通输出重新下令覆盖（以前 Follow 立刻被 Chase 顶掉，宠物留在危险区）。
         //   这里在唯一的下令入口拒发，并保持跟随；直到同一份危险快照判定宠物已脱险才恢复咬。
-        if (PetStandsInHazard(s.bot) || PetEscapeActive(s.bot))
+        if (PetEscapeActive(s.bot))
         {
             RecallPetToFollow(s.bot);
             return false;
@@ -4174,7 +4163,7 @@ namespace
         bool acted = false;
 
         // 宠物位置危险时只召回，不喂/不复活占 GCD，也不挡本体输出。
-        if (present && (PetStandsInHazard(s.bot) || PetEscapeActive(s.bot)))
+        if (present && PetEscapeActive(s.bot))
         {
             CommandPetAttack(s, false);   // 内部做 RecallPetToFollow 后返回
             return false;
@@ -22704,13 +22693,25 @@ namespace ai
             && !CheckPartyCombat(bot, false, ai->IsRaidReadyHolding());
     }
 
+    static bool HealthNeedsRecovery(Player* bot, bool raidReady)
+    {
+        uint32 const hp = bot->GetHealth();
+        uint32 const maximum = bot->GetMaxHealth();
+        if (hp >= maximum) return false;
+        if (!encounterpull::ResourceReady(hp, maximum)) return true;
+        // Once a ten-player pull reaches its health floor, let the driver
+        // recheck the group instead of consuming every tick until full HP.
+        return !raidReady && !(bot->GetMap() && bot->GetMap()->GetMaxPlayers() == 10
+            && encounterpull::WaitingForResources(bot));
+    }
+
     bool NeedsNonCombatRecovery(PlayerbotAI* ai)
     {
         if (!IsNonCombatRecovery(ai)) return false;
         Player* bot = ai->GetBot();
         // [2026-11-25 站长口径] **喝水不能抢占 pull**：拉怪 pending/started 期间不启动恢复。
         if (PullBlocksRecovery(bot)) return false;
-        if (bot->GetHealth() < bot->GetMaxHealth()) return true;
+        if (HealthNeedsRecovery(bot, false)) return true;
         // 与准备层共用 80% 入口、满蓝出口及恢复状态。
         return ManaNeedsRecovery(bot, Mem(bot->GetGUIDLow()));
     }
@@ -22810,8 +22811,7 @@ namespace ai
         }
         bool const mana = raidReady ? NeedsManaRecovery(ai)
             : ManaNeedsRecovery(bot, m);
-        bool const health = raidReady ? !encounterpull::ResourceReady(bot->GetHealth(), bot->GetMaxHealth())
-            : bot->GetHealth() < bot->GetMaxHealth();
+        bool const health = HealthNeedsRecovery(bot, raidReady);
         if (!raidReady && !NeedsNonCombatRecovery(ai)) return false;
         if (bot->IsNonMeleeSpellCasted(false, false, true) || ai->SkillIssuedThisTick())
             return true;

@@ -5,6 +5,9 @@
 #include "playerbot/encounters/alar/alar.h"
 #include "playerbot/encounters/the_eye_kaelthas/the_eye_kaelthas.h"
 #include "Movement/MoveSpline.h"
+#include "Entities/Pet.h"
+#include "AI/BaseAI/UnitAI.h"
+#include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/EncounterCombat.h"
 #include "playerbot/BossHealingThreat.h"
 #include "playerbot/CombatControl.h"
@@ -341,7 +344,20 @@ namespace ai::encountercombat
 
     bool RecallPet(Player* bot, Unit* target)
     {
-        return leotheras::RecallPet(bot,target) || zuljin::RecallPet(bot,target);
+        if (leotheras::RecallPet(bot, target) || zuljin::RecallPet(bot, target)) return true;
+        if (!bot || !bot->IsInCombat()) return false;
+        Pet* pet = bot->GetPet();
+        if (!pet || !pet->IsAlive() || !pet->IsInWorld() || !pet->IsInMap(bot)) return false;
+
+        // The FSM recall and PetAI's immediate defensive assist must agree.
+        if (!partypos::SafeFromHazards(bot, pet->GetPositionX(), pet->GetPositionY())) return true;
+
+        // Once clear, do not order a melee pet back onto Malacrass while
+        // his floor is still unsafe. A safe existing attack can continue.
+        Unit* const enemy = target ? target : bot->GetVictim();
+        return bot->GetMapId() == malacrass::MapId && enemy && enemy->GetEntry() == malacrass::Boss
+            && enemy->IsInMap(bot) && !pet->GetVictim() && pet->AI() && pet->AI()->IsMeleeEnabled()
+            && !partypos::SafeFromHazards(bot, enemy->GetPositionX(), enemy->GetPositionY());
     }
 
     bool HoldThreatRelief(Player* bot)
