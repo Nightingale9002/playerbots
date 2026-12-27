@@ -36,6 +36,7 @@
 #include "playerbot/TankCarryMovement.h"
 #include "playerbot/PartyControl.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
+#include "playerbot/strategy/values/HazardsValue.h"
 #include "Spells/Spell.h"
 #include "Spells/SpellMgr.h"
 #include "Movement/MoveSplineInit.h"
@@ -388,9 +389,23 @@ namespace ai
                 hall.x += 18.f * std::cos(facing);
                 hall.y += 18.f * std::sin(facing);
             }
+            // Do not plan splash spacing through a floor effect that spans
+            // the whole hall. Keep same-side seats and normal CC admission.
+            float lowY = malacrass::HallFront, highY = malacrass::HallEntrance;
+            if (malacrassActor && !controlled.empty())
+                for (auto const& zone : hazard::CurrentHazards(bot))
+                {
+                    if (zone.kind != hazard::HazardKind::GroundAoe || zone.spell != 43429
+                        || !zone.source.IsDynamicObject()) continue;
+                    float const reach = hazard::Reach(zone);
+                    if (zone.x - reach > malacrass::HallLeft || zone.x + reach < malacrass::HallRight) continue;
+                    if (bot->GetPositionY() < zone.y) highY = std::min(highY, zone.y);
+                    else lowY = std::max(lowY, zone.y);
+                }
             auto inHall = [&](ai::spread::Point const& point, float radius)
             {
-                if (malacrassActor && !malacrass::InHall(point.x, point.y)) return false;
+                if (malacrassActor && (!malacrass::InHall(point.x, point.y)
+                    || point.y < lowY || point.y > highY)) return false;
                 // Once CC lands the whole central rectangle is available. The
                 // smaller approach circle can exclude every separated seat.
                 return !malacrassBoss || !controlled.empty()
@@ -506,7 +521,8 @@ namespace ai
                 || bot->IsNonMeleeSpellCasted(false, false, true)
                 || nightbane::MainTank(bot)) return false;
             auto const owner = bot->GetMotionMaster()->RequestedBotMovementOwner();
-            if (owner != MovementOwner::BossMechanic && owner != MovementOwner::Formation) return false;
+            if (owner != MovementOwner::BossMechanic && owner != MovementOwner::Formation
+                && !(owner == MovementOwner::Mechanic && malacrass::HallActive(bot))) return false;
 
             struct Search { uint32 last = 0; unsigned index = 0; };
             uint32 const now = WorldTimer::getMSTime();
@@ -3177,7 +3193,9 @@ namespace ai
         {
             // Eagle seats and kite legs can be preempted by a local escape.
             // A live Escape spline must also finish before a return can start.
-            if (bot && bot->GetMapId() == mechanics::ZulAmanMapId && zuljin::Eagle(bot))
+            // Malacrass hall seats (including a stationary CC pull) yield to live ground hazards.
+            if (bot && bot->GetMapId() == mechanics::ZulAmanMapId
+                && (zuljin::Eagle(bot) || malacrass::HallActive(bot)))
                 return MovementOwner::Mechanic;
             // Road gathering is ordinary tank duty. Rescue may preempt it;
             // defensive movement and real Boss mechanics keep their stronger owners.

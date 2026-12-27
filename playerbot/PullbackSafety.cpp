@@ -506,6 +506,12 @@ namespace ai { namespace pullback
             if (state.bossCarryUntil && int32(now - state.bossCarryUntil) < 0 && tank->IsInCombat())
                 if (Unit* boss = tank->GetMap()->GetUnit(state.bossCarryTarget);
                     boss && boss->IsAlive() && boss->IsInCombat()
+                    // In-hall CC spacing is not another pull. A blocked path or
+                    // a channel must not refresh a raid-wide stop on every tick.
+                    && !(boss->GetEntry() == malacrass::Boss && boss->GetVictim() == tank
+                        && malacrass::HallActive(tank)
+                        && malacrass::InHall(boss->GetPositionX(), boss->GetPositionY())
+                        && malacrass::InHall(tank->GetPositionX(), tank->GetPositionY()))
                     && ai::spread::BossDamagePending(
                         {boss->GetPositionX(), boss->GetPositionY(), boss->GetPositionZ()}, state.bossCarryCenter)) return true;
             if (state.manualPullbackSet && state.manualPullbackUntil

@@ -3139,7 +3139,9 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
         // Check live winds before a seat or kite leg can spend the next
         // update returning to a covered point after a knockback.
         bool const bombs = zulaman.boss && zulaman.boss->GetEntry() == NPC_JANALAI;
-        if (bombs || (zulaman.boss && zulaman.boss->GetEntry() == NPC_ZULJIN
+        // Register the live floor before Malacrass's carry or hall slot can spend the tick.
+        if (bombs || (zulaman.boss && zulaman.boss->GetEntry() == NPC_MALACRASS)
+            || (zulaman.boss && zulaman.boss->GetEntry() == NPC_ZULJIN
             && ai::encountercombat::CastPenalty(bot)))
         {
             ai::encounterposition::mechanics::EnsureProviders();
