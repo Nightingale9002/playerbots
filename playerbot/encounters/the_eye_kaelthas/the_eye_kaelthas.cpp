@@ -214,12 +214,30 @@ namespace ai::the_eye_kaelthas
                 float const step = distance(runner,end);
                 float const closing = ((end.x-runner.x)*(boss.x-runner.x)
                     + (end.y-runner.y)*(boss.y-runner.y)) / std::max(gap,1.f);
+                // A fixed ring point can send a knocked-back runner straight
+                // back at the moving advisor. Allow 5.5 yd of chase per 7 yd run.
+                if (lead - 0.8f*step < std::min(gap,14.f)) continue;
                 float score = step + std::abs(lead-26.f)*0.65f
                     + 2.f*std::max(0.f,closing) + 2.f*std::max(0.f,26.f-lead);
                 if (std::abs(side) > 4.f*reach && side*turn < 0.f) score += 30.f;
                 for (XY const& member : members)
                     if (pullback::SegmentDistance(member, boss, end) < 12.f) score += 8.f;
                 turns.push_back({end,score});
+            }
+            // On a cross-raid switch the near arc may be unreachable.
+            // Sidestep the chase first, then rejoin that arc on a later frame.
+            if (turns.empty() && gap > 1.f)
+            {
+                float const dx = (runner.x-boss.x)/gap, dy = (runner.y-boss.y)/gap;
+                float const away = std::clamp(24.f-gap,0.f,12.f);
+                for (float lateral : {-14.f,14.f})
+                {
+                    XY const end{runner.x+away*dx-lateral*dy,runner.y+away*dy+lateral*dx,0.f};
+                    float const clearance = pullback::SegmentDistance(raid,boss,end);
+                    float const score = std::abs(distance(raid,end)-24.f)
+                        + 3.f*std::max(0.f,16.f-clearance);
+                    turns.push_back({end,score});
+                }
             }
             std::sort(turns.begin(),turns.end(),[](Turn const& a,Turn const& b){return a.score < b.score;});
             return turns;
@@ -298,6 +316,14 @@ namespace ai::the_eye_kaelthas
 
     Creature* Prince(Player* bot) { return early::Actor(bot, 19622); }
     Player* MainTank(Player* bot) { return early::Roster(bot).main; }
+
+    Player* CapernianTank(Player* bot, Unit* target)
+    {
+        if (!target || target->GetEntry() != early::Capernian || !bot || bot->GetMapId() != 550
+            || !bot->GetGroup() || early::Advisor(bot, early::Capernian) != target) return nullptr;
+        Creature* prince = Prince(bot);
+        return prince && !bot->CanAttack(prince) ? early::Roster(bot).fire : nullptr;
+    }
 
     bool AllowsAdvisor(Player* bot, Unit* target)
     {
