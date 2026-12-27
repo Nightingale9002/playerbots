@@ -44,6 +44,19 @@ static bool EncounterMember(Player* member, Player* bot) {
             *pending = {caster->GetObjectGuid(), target->GetObjectGuid(), WorldTimer::getMSTime()};
     }
 
+    static float HunterTrapSpacing(Player* bot, Creature* boss)
+    {
+        auto pending = encounterstate::SharedStore<SiphonWarning>().Find(WarningKey(bot), WorldTimer::getMSTime());
+        if (!pending || pending->boss != boss->GetObjectGuid() || pending->victim.IsEmpty()
+            || !boss->HasChannelObject(pending->victim)) return 0.0f;
+        Player* victim = bot->GetMap()->GetPlayer(pending->victim);
+        if (!victim || victim->getClass() != CLASS_HUNTER || !victim->GetSpellAuraHolder(Siphon, pending->boss))
+            return 0.0f;
+        float const offset = EffectRadius(ExplosiveTrap);
+        float const blast = EffectRadius(TrapDamage);
+        return offset > 0.0f && blast > 0.0f ? offset + blast + bot->GetObjectBoundingRadius() + 1.0f : 0.0f;
+    }
+
     void AppendHazards(Player* bot, std::list<HazardPosition>& hazards)
     {
         if (!bot || !bot->IsInWorld() || bot->GetMapId() != MapId || !bot->IsInCombat()) return;
@@ -54,28 +67,22 @@ static bool EncounterMember(Player* member, Player* bot) {
         Player* victim = bot->GetMap()->GetPlayer(pending->victim);
         if (!victim || !victim->GetSpellAuraHolder(Siphon, pending->boss)) return;
 
-        bool const paladin = victim->getClass() == CLASS_PALADIN;
-        // Consecration first fires 13 s after Siphon. The first tick alone
-        // leaves less time than a melee player needs to clear the radius.
-        if (paladin)
-        {
-            uint32 const elapsed = WorldTimer::getMSTimeDiff(pending->began, WorldTimer::getMSTime());
-            if (elapsed < 11000 || elapsed >= 14000) return;
-        }
-        // Explosive Trap lands at a random offset. Consecration is centered
-        // on the boss. The live hazard takes over when the spell launches.
-        float const offset = paladin ? 0.0f : EffectRadius(ExplosiveTrap);
-        float const blast = EffectRadius(paladin ? Consecration : TrapDamage);
-        if ((!paladin && offset <= 0.0f) || blast <= 0.0f) return;
+        // Only Consecration has a fixed window. Hunter traps roll independently
+        // and can fail to spawn. HallSlot handles their advance positioning.
+        if (victim->getClass() != CLASS_PALADIN) return;
+        uint32 const elapsed = WorldTimer::getMSTimeDiff(pending->began, WorldTimer::getMSTime());
+        if (elapsed < 11000 || elapsed >= 14000) return;
+        float const blast = EffectRadius(Consecration);
+        if (blast <= 0.0f) return;
         HazardPosition zone;
         zone.first = WorldPosition(boss);
         zone.info.kind = hazard::HazardKind::GroundAoe;
         zone.info.source = pending->boss;
-        zone.info.spell = paladin ? Consecration : ExplosiveTrap;
+        zone.info.spell = Consecration;
         zone.info.x = boss->GetPositionX();
         zone.info.y = boss->GetPositionY();
         zone.info.z = boss->GetPositionZ();
-        zone.second = zone.info.radius = offset + blast + bot->GetObjectBoundingRadius();
+        zone.second = zone.info.radius = blast + bot->GetObjectBoundingRadius();
         hazards.push_back(zone);
     }
 
@@ -175,10 +182,11 @@ Creature* ActiveBoss(Player* bot) {
         bool const inside = InHall(bx, by);
         if (role == partypos::ROLE_RANGED || role == partypos::ROLE_MID || role == partypos::ROLE_HEALER)
         {
-            // Opening only. A mind-controlled hunter's trap explodes around the
-            // triggering player. Allow room for the sheep to wander after CC.
+            // During a hunter siphon prefer a safe firing position, but never
+            // block casts on a possible trap. A spawned trap remains a real hazard.
+            float const trapRange = HunterTrapSpacing(bot, boss);
             Plan const plan = Current(bot);
-            if (!plan.lastBoltsEnd && !plan.bolts && !plan.controls.empty())
+            if (trapRange > 0.0f || (!plan.lastBoltsEnd && !plan.bolts && !plan.controls.empty()))
             {
                 std::vector<Unit*> controlled;
                 Unit* renewal = nullptr;
@@ -197,6 +205,8 @@ Creature* ActiveBoss(Player* bot) {
                 }
                 auto clear = [&](float x, float y, float radius)
                 {
+                    if (trapRange > 0.0f && std::hypot(x - boss->GetPositionX(), y - boss->GetPositionY()) < trapRange)
+                        return false;
                     return std::none_of(controlled.begin(), controlled.end(), [&](Unit* add)
                     {
                         return std::hypot(x - add->GetPositionX(), y - add->GetPositionY()) < radius;
