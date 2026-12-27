@@ -405,8 +405,14 @@ namespace ai::encountercombat
         return curator::ActiveBoss(bot);
     }
 
+    bool KeepWisdomSeal(Player* bot)
+    {
+        return bot && bot->GetMapId() == 550 && alar::WisdomCollector(bot);
+    }
+
     bool HoldConsecration(Player* bot)
     {
+        if (bot && bot->GetMapId() == 550 && alar::HoldConsecration(bot)) return true;
         return janalai::HoldConsecration(bot) || malacrass::HoldConsecration(bot)
             || hydross::HoldConsecration(bot) || morogrim::HoldConsecration(bot) || leotheras::HoldConsecration(bot);
     }

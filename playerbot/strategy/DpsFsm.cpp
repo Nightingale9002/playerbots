@@ -11263,8 +11263,10 @@ namespace ai
         // 仇恨档位本 tick 只算一次：AoE / 爆发 / 平稳三处共用同一份判断
         //   （诊断日志在 EvalThreat 内部按 10 秒节流）。
         ThreatLevel const threat = EvalThreat(m, s);
-        // Critical fire hits can refresh Ignite even without a Fireball tail.
-        if (encountercombat::PreferDirectDamage(s.target,12000))
+        // Fire immunity also excludes Scorch and the Fireball filler.
+        // Reuse direct casts with normal threat, movement and spell admission.
+        if ((s.target && s.target->IsImmuneToDamage(SPELL_SCHOOL_MASK_FIRE))
+            || encountercombat::PreferDirectDamage(s.target,12000))
         {
             if (threat==ThreatLevel::Wait) return HoldWait(m,"threat-wait");
             return FsmResult(!s.moving && CastFirst(ai,m,s,{"frostbolt","arcane blast"}));
@@ -19031,7 +19033,8 @@ namespace ai
     //   正常蓝量审判后补正义，低蓝保留智慧圣印回蓝。
     char const* PalProtSeal(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
-        if (encountercombat::waves::WisdomCollector(s.bot)) return "seal of wisdom";
+        if (encountercombat::waves::WisdomCollector(s.bot) || encountercombat::KeepWisdomSeal(s.bot))
+            return "seal of wisdom";
         if (double(s.power) < TP(m, "prot_mana_low", 25.0))
             return SpellId(ai, s.bot, m, "seal of wisdom", false)
                 ? "seal of wisdom" : "seal of righteousness";
@@ -19213,7 +19216,8 @@ namespace ai
         if (PalConsecrate(ai, m, s)) return true;
 
         // Keep Wisdom through ranged pickup and melee; do not spend it judging each add.
-        if (wisdomCollector) return PalKeepBuff(ai, m, s, "seal of wisdom");
+        if (wisdomCollector || encountercombat::KeepWisdomSeal(s.bot))
+            return PalKeepBuff(ai, m, s, "seal of wisdom");
 
         if (encountercombat::PreferVengeance(s.target)) damagePickup=false;
         char const* const seal = damagePickup ? "seal of righteousness" : PalProtSeal(ai, m, s);
@@ -21140,7 +21144,7 @@ namespace ai
                     // damage. Phoenixes are taunt immune; prepare holy threat.
                     if (phoenixRescue && !PalBuffUp(ai, bot, m, "seal of righteousness"))
                         acted = PalKeepBuff(ai, m, s, "seal of righteousness");
-                    else if (CastFirst(ai, m, s, { "judgement" }, pick))
+                    else if (!encountercombat::KeepWisdomSeal(bot) && CastFirst(ai, m, s, { "judgement" }, pick))
                     { ++m->tankPickups; TankFocusTarget(ai, m, s, pick); acted = true; }
                 }
                 else if (pick->IsInCombat())

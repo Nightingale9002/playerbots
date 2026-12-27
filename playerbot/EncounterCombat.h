@@ -92,6 +92,7 @@ namespace ai::encountercombat
     bool UsesTimedDoom(Unit const* target);
     bool DoomWindow(Unit* target, unsigned spell);
     Creature* TimedDoomTarget(Player* bot);
+    bool KeepWisdomSeal(Player* bot);
     bool HoldConsecration(Player* bot);
     bool PreferAgony(Unit* target);
     bool HoldManaPet(Unit* target, unsigned lifetimeMs);

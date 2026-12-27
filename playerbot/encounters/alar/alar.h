@@ -9,6 +9,8 @@ namespace ai::alar
 {
     Player* CombatTank(Player* bot, Unit* target);
     Player* OpeningTank(Player* bot, Unit* target);
+    bool WisdomCollector(Player* bot);
+    bool HoldConsecration(Player* bot);
     bool Tick(PlayerbotAI* ai);
     bool OwnsPost(Player* bot);
     bool TankTargets(Player* bot, std::vector<Unit*>& targets, Unit*& handoff);

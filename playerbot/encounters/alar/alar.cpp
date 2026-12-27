@@ -2,6 +2,7 @@
 #include "playerbot/BotMovement.h"
 #include "playerbot/MovementPlanningTick.h"
 #include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/strategy/TankSplit.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "AI/ScriptDevAI/include/sc_grid_searchers.h"
 #include "AI/ScriptDevAI/include/sc_instance.h"
@@ -162,6 +163,30 @@ namespace ai::alar
             return Ready(scene) && (scene.stage != Stage::Platform || bot->CanReachWithMeleeAttack(boss));
         }
 
+        bool Secured(Player* bot, Unit* ember)
+        {
+            return bot->getClass() == CLASS_PALADIN && ember->GetVictim() == bot
+                && tanksplit::HasSecuredMob(*ember, *bot, tanksplit::ThreatLead(*ember, *bot));
+        }
+
+        unsigned SupportPost(Player* bot, unsigned platform)
+        {
+            // Crossing between the end platforms takes longer than a wounded
+            // tank can survive. Keep one Holy paladin covering each end.
+            if (bot->getClass() != CLASS_PALADIN || !PlayerbotAI::IsHeal(bot)) return platform;
+            bool lower = false, higher = false;
+            for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* p = ref->getSource();
+                if (!p || p == bot || p->getClass() != CLASS_PALADIN || !p->IsAlive()
+                    || !p->IsInWorld() || !p->IsInMap(bot) || p->IsGameMaster()
+                    || p->IsBeingTeleported() || !PlayerbotAI::IsHeal(p)) continue;
+                if (p->GetGUIDLow() < bot->GetGUIDLow()) lower = true;
+                else higher = true;
+            }
+            return lower == higher ? platform : lower ? 3u : 0u;
+        }
+
         Point const& NearestFloor(Player* bot)
         {
             auto distance = [bot](Point p) { return bot->GetDistance2d(p.x, p.y); };
@@ -270,6 +295,24 @@ namespace ai::alar
         return Assign(bot, static_cast<Creature*>(target), Scene{Stage::Platform}).lead;
     }
 
+    bool WisdomCollector(Player* bot)
+    {
+        if (!bot || bot->getClass() != CLASS_PALADIN || !PlayerbotAI::IsTank(bot)) return false;
+        Creature* boss = Active(bot);
+        return boss && Assign(bot, boss, Observe(boss)).collector == bot;
+    }
+
+    bool HoldConsecration(Player* bot)
+    {
+        if (!WisdomCollector(bot)) return false;
+        // Do not refresh a ground effect over a secured Ember while picking
+        // up another. Existing ticks and reflected damage resolve normally.
+        for (Unit* add : bot->getAttackers())
+            if (add->GetEntry() == Ember && add->IsAlive() && bot->IsWithinDistInMap(add, 8.f)
+                && Secured(bot, add)) return true;
+        return false;
+    }
+
     bool OwnsPost(Player* bot)
     {
         Creature* boss = Active(bot);
@@ -288,8 +331,9 @@ namespace ai::alar
         Duty const d = tank ? Assign(bot, boss, scene) : Duty{};
         if (bot->GetVictim() == boss && (!Ready(scene) || (tank && (d.lead != bot || !CanEngage(bot, boss, scene)))))
             bot->AttackStop();
-        if (bot->GetVictim() && bot->GetVictim()->GetEntry() == Ember
-            && (d.collector != bot || scene.stage == Stage::Retreat))
+        Unit* const carried = bot->GetVictim();
+        if (carried && carried->GetEntry() == Ember
+            && (d.collector != bot || scene.stage == Stage::Retreat || Secured(bot, carried)))
             bot->AttackStop();
         if (!partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY()))
             return false;
@@ -349,15 +393,14 @@ namespace ai::alar
         {
             // Once an Ember is secured, bring it away from the fire team.
             // An unclaimed add still gets normal tank pickup and movement.
-            Unit* add = bot->GetVictim();
-            if (add && add->GetEntry() == Ember && add->GetVictim() == bot)
+            if (carried && carried->GetEntry() == Ember && carried->GetVictim() == bot)
                 Move(bot, EmberPost, false);
             return false;
         }
         if (bot->GetVictim() && bot->GetVictim()->GetEntry() == Ember) return false;
         // Creature melee reach ignores vertical separation. The drop points
         // are directly under the perches, so keep the raid at the inner posts.
-        Move(bot, Support[scene.platform], false);
+        Move(bot, Support[SupportPost(bot, scene.platform)], false);
         return false;
     }
 
@@ -379,7 +422,7 @@ namespace ai::alar
                 || !bot->GetPlayerbotAI()->IsMelee(bot) || PlayerbotAI::IsHeal(bot);
         }
         Duty const d = Assign(bot, boss, scene);
-        return target == boss ? bot == d.lead && CanEngage(bot, boss, scene) : bot == d.collector;
+        return target == boss ? bot == d.lead && CanEngage(bot, boss, scene) : bot == d.collector && !Secured(bot, target);
     }
 
     bool FreeRangedDamage(Player* bot, Unit* target)
