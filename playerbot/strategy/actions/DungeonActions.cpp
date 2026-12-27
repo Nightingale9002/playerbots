@@ -410,9 +410,18 @@ bool MoveAwayFromHazard::Execute(Event& event)
                 lastMove.hazardEscapeAuraSpell = 0;
             }
 
+            // The hall is narrower than Malacrass's Consecration plus
+            // clearance. From the closed end, the only exit may initially
+            // approach the centre. Omit only that covering circle from the
+            // detour search. EscapeDestinationSafe still sees the full list
+            // and validates the hall, the other hazards and the endpoint.
+            bool const exitConsecration = closestHazard->info.spell == 43429
+                && closestHazard->info.kind == hazard::HazardKind::GroundAoe
+                && malacrass::HallActive(bot);
             std::vector<hazard::Hazard> obstacles;
             for (auto const& value : hazards)
-                if (value.first.getMapId() == bot->GetMapId()) obstacles.push_back(value.info);
+                if (value.first.getMapId() == bot->GetMapId() && (!exitConsecration || &value != closestHazard))
+                    obstacles.push_back(value.info);
             // Each destination must be safe. Rejected points advance to another angle.
             auto escape = [&](Unit* wallBoss)
             {
