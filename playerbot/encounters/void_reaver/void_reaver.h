@@ -11,6 +11,7 @@ namespace ai::void_reaver
 {
     bool IsReaver(Unit const* target);
     Unit* SharedBoss(Player* bot);
+    Player* TankPatient(Player* healer);
     bool TankCeiling(Player* bot, Unit* target, float& threat);
     bool Pounding(Unit* patient, unsigned withinMs);
     void Forget(PlayerbotAI* owner);

@@ -82,6 +82,32 @@ namespace ai::void_reaver
         return nullptr;
     }
 
+    Player* TankPatient(Player* healer)
+    {
+        if (!healer || healer->GetMapId() != Eye || healer->getClass() != CLASS_PALADIN
+            || !healer->GetGroup() || !healer->IsInCombat() || !PlayerbotAI::IsHeal(healer)) return nullptr;
+
+        // Knock Away reduces threat, but does not always change the victim.
+        // Follow the actual holder instead of the puller or a predicted swap.
+        Unit* boss = SharedBoss(healer);
+        auto* holder = boss ? dynamic_cast<Player*>(boss->GetVictim()) : nullptr;
+        if (!holder || !holder->IsAlive() || !holder->IsInMap(healer)
+            || holder->GetGroup() != healer->GetGroup() || !PlayerbotAI::IsTank(holder)) return nullptr;
+
+        // Reserve at most two Holy paladins. Leave other healers on raid triage.
+        unsigned earlier = 0;
+        for (GroupReference* ref = healer->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* p = ref->getSource();
+            if (!p || p->GetGUIDLow() >= healer->GetGUIDLow() || p->getClass() != CLASS_PALADIN
+                || !p->IsAlive() || !p->IsInWorld() || !p->IsInMap(healer) || p->IsGameMaster()
+                || p->IsBeingTeleported() || p->HasCharmer() || !p->GetPlayerbotAI()
+                || p->GetPlayerbotAI()->IsRealPlayer() || !PlayerbotAI::IsHeal(p)) continue;
+            if (++earlier == 2) return nullptr;
+        }
+        return holder;
+    }
+
     bool TankCeiling(Player* bot, Unit* target, float& threat)
     {
         if (!IsReaver(target) || !bot || !bot->GetGroup() || !bot->IsInMap(target)
