@@ -16,6 +16,9 @@
 ai::healing::RaidHealthPolicy ai::healing::RaidHealth(Player* bot)
 {
     if (!bot || !bot->IsInCombat()) return {};
+    if (bot->GetMapId() == 550 && bot->getClass() == CLASS_WARLOCK
+        && the_eye_kaelthas::ReserveFireTankHealth(bot))
+        return {0.f, false, 0.f};
     if (bot->GetMapId() == karathress::Map) return karathress::RaidHealth(bot);
     if (magtheridon::PreparingCollapse(bot)) return {85.f, false, 0.f};
     if (encountercombat::PrepareHealing(bot) == encountercombat::PreventiveHealing::Raid)

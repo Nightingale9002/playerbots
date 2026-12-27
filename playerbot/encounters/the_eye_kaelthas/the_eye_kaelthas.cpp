@@ -29,9 +29,11 @@ namespace ai::the_eye_kaelthas
 {
     namespace
     {
+        enum class Wave { Idle, Weapons, Advisors };
         struct Phase
         {
             uint32 instance, player;
+            Wave wave;
         };
 
         // Identity only. Never dereference a stored AI pointer.
@@ -43,6 +45,13 @@ namespace ai::the_eye_kaelthas
     {
         std::lock_guard<std::mutex> lock(guard);
         phases.erase(owner);
+    }
+
+    static void EnterWave(Player* bot, PlayerbotAI* owner, Wave wave)
+    {
+        if (!bot->IsInCombat()) return;
+        std::lock_guard<std::mutex> lock(guard);
+        phases[owner] = {bot->GetInstanceId(), bot->GetGUIDLow(), wave};
     }
 
     void Observe(Player* bot, WorldPacket const& packet)
@@ -61,7 +70,9 @@ namespace ai::the_eye_kaelthas
             // P2's 11261 is spoken at cast start, before the weapons exist.
             if (packet.size() != sizeof(uint32)) return;
             auto const sound = packet.read<uint32>(0);
-            if (sound == 11256 || sound == 11262 || sound == 11263)
+            if (sound == 11262)
+                EnterWave(bot, owner, Wave::Advisors);
+            else if (sound == 11256 || sound == 11263)
                 Forget(owner);
             return;
         }
@@ -78,13 +89,10 @@ namespace ai::the_eye_kaelthas
 
         // Direct self-cast, no missile travel. Resurrection also ends focus
         // for observers who missed the P3 sound.
-        if (spell == 36976 && opcode == SMSG_SPELL_GO && bot->IsInCombat())
-        {
-            std::lock_guard<std::mutex> lock(guard);
-            phases[owner] = {bot->GetInstanceId(), bot->GetGUIDLow()};
-        }
+        if (spell == 36976 && opcode == SMSG_SPELL_GO)
+            EnterWave(bot, owner, Wave::Weapons);
         else if (spell == 36450)
-            Forget(owner);
+            EnterWave(bot, owner, Wave::Advisors);
     }
 
     namespace early
@@ -113,13 +121,15 @@ namespace ai::the_eye_kaelthas
                 && !c->HasAura(29266) ? c : nullptr;
         }
 
-        bool InWeapons(Player* bot)
+        Wave CurrentWave(Player* bot)
         {
             std::lock_guard<std::mutex> lock(guard);
             auto it = phases.find(bot->GetPlayerbotAI());
             return it != phases.end() && it->second.instance == bot->GetInstanceId()
-                && it->second.player == bot->GetGUIDLow();
+                && it->second.player == bot->GetGUIDLow() ? it->second.wave : Wave::Idle;
         }
+
+        bool InWeapons(Player* bot) { return CurrentWave(bot) == Wave::Weapons; }
 
         // SetInCombatWithZone links each weapon to the raid at activation.
         Unit* ActiveWeapon(Player* bot, uint32 entry)
@@ -166,6 +176,12 @@ namespace ai::the_eye_kaelthas
                     && earlier(p, team.fire)) team.fire = p;
             }
             return team;
+        }
+
+        Player* ReturningFireTank(Player* bot)
+        {
+            Creature* fire = Stored(bot, Capernian);
+            return fire && fire->IsAlive() && fire->IsInMap(bot) ? Roster(bot).fire : nullptr;
         }
 
         // First phase exposes only one actor. After resurrection the tanks split
@@ -481,11 +497,23 @@ namespace ai::the_eye_kaelthas
         return prince && !bot->CanAttack(prince) ? early::Roster(bot).fire : nullptr;
     }
 
+    // Reserve the designated warlock's health from the resurrection
+    // announcement until Capernian dies, including the two-second wake-up.
+    bool ReserveFireTankHealth(Player* bot)
+    {
+        if (!bot || bot->GetMapId()!=550 || !bot->GetGroup()) return false;
+        Creature* prince = Prince(bot);
+        return prince && !bot->CanAttack(prince) && early::CurrentWave(bot)==Wave::Advisors
+            && early::ReturningFireTank(bot)==bot;
+    }
+
     Player* AdvisorPatient(Player* healer)
     {
         if (!healer || healer->GetMapId()!=550 || !healer->GetGroup()) return nullptr;
         Creature* prince = Prince(healer);
         if (!prince || healer->CanAttack(prince)) return nullptr;
+        Wave const wave = early::CurrentWave(healer);
+        if (wave == Wave::Advisors) return early::ReturningFireTank(healer);
         // P1 only. A fireball can still be in flight when the victim clears.
         if (early::Advisor(healer,early::Capernian)
             && early::Waiting(early::Stored(healer,early::Telonicus)))
@@ -494,7 +522,7 @@ namespace ai::the_eye_kaelthas
         // During the weapon wave the blades can switch tanks several times.
         // Follow their actual victim only while a friendly tank holds them.
         Unit* source = nullptr;
-        if (early::InWeapons(healer))
+        if (wave == Wave::Weapons)
             source = early::ActiveWeapon(healer, 21271);
         else
         {
