@@ -199,13 +199,20 @@ bool EagleSpread(Player* bot) { return Duty(bot) != EagleDuty::Melee; }
 bool WallRole(Player* bot) { return Duty(bot) == EagleDuty::Wall; }
 
 Unit* ChasingVortex(Player* bot) {
-        if (Duty(bot) != EagleDuty::Runner) return nullptr;
+        EagleDuty const duty = Duty(bot);
+        if (duty == EagleDuty::Melee) return nullptr;
         Unit* first = nullptr;
+        unsigned count = 0;
         for (Unit* enemy : bot->getAttackers())
             if (enemy && enemy->GetEntry() == Vortex && enemy->IsAlive() && enemy->GetVictim() == bot
-                && enemy->HasAura(VortexAura) && (!first || enemy->GetObjectGuid() < first->GetObjectGuid()))
-                first = enemy;
-        if (!first) return nullptr;
+                && enemy->HasAura(VortexAura))
+            {
+                if (!first || enemy->GetObjectGuid() < first->GetObjectGuid()) first = enemy;
+                ++count;
+            }
+        // A single pursuit still uses short dodges at the ranged seats.
+        // Take stacked fixates along the platform before they pin a neighbour.
+        if (!first || (duty == EagleDuty::Wall && count < 2)) return nullptr;
         // The slot can interrupt a cast. Finish a safe large heal already in flight.
         if (Spell const* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL))
             if (EagleBigHeal(cast->m_spellInfo) && CastWindow(bot, cast->GetCastedTime())) return nullptr;
@@ -267,7 +274,7 @@ bool KitePoint(Player* bot, Unit* vortex, EaglePoint& out) {
         {
             // Keep the platform circuit for runners already down there or
             // when a wind is approaching from the bridge side of their entry.
-            state->lower = bot->GetPositionY() >= platform[6].y
+            state->lower = WallRole(bot) || bot->GetPositionY() >= platform[6].y
                 || (vortex->GetPositionY() < bot->GetPositionY()
                     && bot->GetPositionY() >= bridge[0].y);
         }
@@ -506,7 +513,7 @@ bool EagleReturnSafe(Player* bot, Movement::PointsArray const& path) {
     float const radius = VortexClearance(bot, RecentWindHit(bot));
     auto const& end = path.back();
     if (HoldEagleLanding(bot, end.x, end.y)) return false;
-    if (!bot->movespline->Finalized() && Duty(bot) == EagleDuty::Runner && !ChasingVortex(bot))
+    if (!bot->movespline->Finalized() && Duty(bot) != EagleDuty::Melee && !ChasingVortex(bot))
     {
         // Losing one fixate must not reverse a safe escape halfway through the leg.
         auto const& goal = bot->movespline->FinalDestination();
