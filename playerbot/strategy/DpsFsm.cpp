@@ -28250,6 +28250,7 @@ namespace ai
                 if (s.moving) return false;
                 if (TryCast(ai,m,s,"mind blast",nullptr)) return true;
                 if (!AuraStacks(ai,s.bot,m,"shadowform",s.bot) && TryCast(ai,m,s,"smite",nullptr)) return true;
+                if (m->spec==Spec::Shadow && TryCast(ai,m,s,"mind flay",nullptr)) return true;
                 return s.bot->GetVictim() == s.target && !encountercombat::HoldWand(s.bot)
                     && TryWandAttack(ai,m,s);
             case CLASS_SHAMAN:

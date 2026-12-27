@@ -507,7 +507,14 @@ namespace ai::vashj
                             return Ring(a,9.f);
                     return home;
                 }
-            return Ring(Tau*.5f,s.Inner(id) ? 3.f : 6.f);
+            // Space the three interceptors inside the kite circuit. Each
+            // stair now enters one firing arc before the platform lip.
+            if (s.Inner(id))
+            {
+                auto const slot=std::find(s.inner.begin(),s.inner.end(),id);
+                return Ring(Tau*float(slot-s.inner.begin())/float(s.inner.size()),8.f);
+            }
+            return Ring(Tau*.5f,6.f);
         }
 
         bool HasFieldDuty(Player* p,State const& s)
@@ -650,8 +657,8 @@ namespace ai::vashj
             return leftRoom>rightRoom ? left : right;
         }
 
-        // Hunters own their quadrant. The inner team only covers the platform
-        // or an explicitly vacant post; it never chases down the stairs.
+        // Hunters own their quadrant. Interceptors fire from their posts,
+        // leaving a low runner to a guard who is still shooting it.
         Creature* WaterInReach(Player* bot,State const& s,bool melee)
         {
             if (melee) return nullptr;
@@ -674,7 +681,12 @@ namespace ai::vashj
                 unsigned const owner=s.guards[slot];
                 if (!inner && owner!=id) continue;
                 float const r=c->GetDistance2d(X,Y);
-                if (inner && r>PlatformRadius && owner!=s.taintedHunter && s.Available(Member(bot,owner))) continue;
+                if (inner && r>PlatformRadius && owner!=s.taintedHunter)
+                {
+                    Player* guard=Member(bot,owner);
+                    if (s.Available(guard) && guard->GetVictim()==c && c->GetHealthPercent()<=40.f
+                        && !guard->GetCurrentSpell(CURRENT_CHANNELED_SPELL)) continue;
+                }
                 if (!bot->IsWithinDistInMap(c,range) || (!inner && bot->IsWithinDistInMap(c,5.f))
                     || !bot->CanAttack(c) || !bot->IsWithinLOSInMap(c)) continue;
                 float score=r;
@@ -682,14 +694,17 @@ namespace ai::vashj
                 // The mage can finish a hunter's target while that post is vacant.
                 if (inner && owner && owner==s.taintedHunter && bot->getClass()!=CLASS_MAGE)
                     score-=9.f;
-                // Split simultaneous leaks without displacing an older wave.
+                // One interceptor per stair target. Once it reaches the
+                // platform allow overlapping fire on an older runner.
                 if (inner)
-                    for (unsigned other:s.inner)
-                        if (Player* p=Member(bot,other);other!=id && p && p->GetVictim()==c)
-                        {
-                            score+=4.f;
-                            break;
-                        }
+                {
+                    bool const covered=std::any_of(s.inner.begin(),s.inner.end(),[&](unsigned other) {
+                        Player* p=other!=id ? Member(bot,other) : nullptr;
+                        return p && s.Available(p) && p->GetVictim()==c;
+                    });
+                    if (covered && r>PlatformRadius && bot->GetVictim()!=c) continue;
+                    if (covered) score+=4.f;
+                }
                 auto const rank=std::make_pair(r>PlatformRadius,score);
                 if (pick && rank>=best) continue;
                 best=rank;
@@ -728,6 +743,17 @@ namespace ai::vashj
     {
         auto s=Active(bot);
         return s && s->phase==2;
+    }
+
+    bool HoldCharge(Player* bot,Unit* target)
+    {
+        // The previous elite can remain the bear's melee target after the
+        // handoff. Keep Charge available for the next intercept.
+        if (!target || target->GetEntry()!=Elite) return false;
+        auto s=Active(bot);
+        if (!s || s->phase!=2 || !s->collector || bot->GetGUIDLow()==s->collector) return false;
+        auto const it=s->pickups.find(target->GetObjectGuid());
+        return it!=s->pickups.end() && it->second==s->collector;
     }
 
     bool HoldBoss(Player* bot,Unit* enemy)
@@ -1613,18 +1639,23 @@ namespace ai::vashj
                 Unit* victim=walker->GetVictim();
                 bool const pursued=victim==bot || (victim && walker->getThreatManager().getThreat(bot)
                     > walker->getThreatManager().getThreat(victim));
-                // At full speed the strider closes 10.5 yd in one Searing Pain.
                 bool const slowed=walker->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED);
-                float const castFloor=slowed ? 21.f : 25.f;
                 // Pick up from spell range, then reach the ring before stopping
                 // for another cast. A slowed strider can still cut the corner.
                 bool const leaveCenter=pursued && bot->GetDistance2d(X,Y)<PlatformRadius;
                 bool const finishTurn=pursued && duty->circling
                     && !partypos::ReachedPoint2d(bot,duty->post.x,duty->post.y,1.6f);
-                if (!leaveCenter && !finishTurn && pursued && d>=castFloor && bot->IsNonMeleeSpellCasted(false))
+                if (!leaveCenter && !finishTurn && pursued && bot->IsNonMeleeSpellCasted(false))
                     if (auto* spell=bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-                        spell && spell->m_spellInfo->Id==ai->GetAiObjectContext()->GetValue<uint32>("spell id","searing pain")->Get())
-                        return true;
+                        spell && spell->m_spellInfo->Id==ai->GetAiObjectContext()->GetValue<uint32>("spell id","searing pain")->Get()
+                        && spell->m_targets.getUnitTargetGuid()==walker->GetObjectGuid())
+                    {
+                        // A nearly finished second shot needs only its remaining
+                        // cast time. Preserve a turn margin outside melee reach.
+                        float const safe=18.f+walker->GetSpeed(MOVE_RUN)*(spell->GetCastedTime()+250)*.001f;
+                        if (bot->GetDistance2d(walker->GetPositionX(),walker->GetPositionY(),DIST_CALC_NONE)>=safe*safe)
+                            return true;
+                    }
                 bool const stunnedLead=duty->acquired && !victim && walker->HasAuraType(SPELL_AURA_MOD_STUN);
                 // A long lead on a smaller circle cuts the chase across the raid.
                 if (leaveCenter || finishTurn || d<16.f || ((pursued || stunnedLead) && d<(slowed ? 22.f : 28.f)))

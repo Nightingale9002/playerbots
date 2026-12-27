@@ -769,6 +769,7 @@ namespace ai::encountercombat
 
     bool HoldCollectorCharge(Player* bot, Unit* target)
     {
+        if (vashj::HoldCharge(bot, target)) return true;
         return target && target->GetEntry() == morogrim::Lurker && morogrim::Owner(bot, target)
             && morogrim::LooseTarget(bot) != target;
     }
@@ -1080,17 +1081,31 @@ namespace ai::targetadmission
         return target->SpellDamageBonusTaken(member,school,info,EFFECT_INDEX_0,amount,SPELL_DIRECT_DAMAGE,1,false);
     }
 
+    static bool ElementalFlay(Unit* target, SpellEntry const* info)
+    {
+        return IsChanneledSpell(info) && sSpellMgr.GetFirstSpellInChain(info->Id)==15407
+            && vashj::IsElemental(target);
+    }
+
     static bool CoveredBeforeCast(Player* bot, Unit* target, SpellEntry const* info)
     {
         Group* group=bot->GetGroup();
-        if (!group || !target->IsAlive() || !target->IsInMap(bot) || info->Effect[0]!=SPELL_EFFECT_SCHOOL_DAMAGE
-            || IsChanneledSpell(info) || IsAutoRepeatRangedSpell(info) || AttackAction::IsDamageArea(info)) return false;
-        // Native hunter cast time includes a 500 ms ranged animation even on
-        // instant shots. Do not suppress an instant or interrupt a started cast.
-        auto const* times=sSpellCastTimesStore.LookupEntry(info->CastingTimeIndex);
-        if (!times || times->CastTime<=0 || bot->GetCurrentSpell(CURRENT_GENERIC_SPELL)) return false;
-        Spell probe(bot,info,false);
-        uint32 const deadline=GetSpellCastTime(info,bot,&probe,false);
+        if (!group || !target->IsAlive() || !target->IsInMap(bot)) return false;
+        // Compare pending hits with the first damage tick, not channel end.
+        uint32 deadline=0;
+        if (ElementalFlay(target,info))
+            deadline=info->EffectAmplitude[0];
+        else
+        {
+            if (info->Effect[0]!=SPELL_EFFECT_SCHOOL_DAMAGE || IsChanneledSpell(info)
+                || IsAutoRepeatRangedSpell(info) || AttackAction::IsDamageArea(info)) return false;
+            // Native hunter cast time includes a 500 ms ranged animation even on
+            // instant shots. Do not suppress an instant or interrupt a started cast.
+            auto const* times=sSpellCastTimesStore.LookupEntry(info->CastingTimeIndex);
+            if (!times || times->CastTime<=0 || bot->GetCurrentSpell(CURRENT_GENERIC_SPELL)) return false;
+            Spell probe(bot,info,false);
+            deadline=GetSpellCastTime(info,bot,&probe,false);
+        }
         if (!deadline) return false;
         uint64 pending=0;
         for (GroupReference* ref=group->GetFirstMember();ref;ref=ref->next())
@@ -1130,7 +1145,7 @@ namespace ai::targetadmission
         // still spends a cast on a DoT. Leave unrelated area hits alone.
         if (direct && caster == bot && target->GetTypeId() == TYPEID_UNIT
             && SpellHasPeriodicDamage(spell) && encountercombat::QuickKillAdd(target)
-            && !PlayerbotAI::IsTank(bot)) return false;
+            && !PlayerbotAI::IsTank(bot) && !ElementalFlay(target,spell)) return false;
         if (direct && caster==bot && target->GetTypeId()==TYPEID_UNIT && vashj::IsElemental(target)
             && (mask & (1u<<EFFECT_INDEX_0)) && CoveredBeforeCast(bot,target,spell)) return false;
         // A DoT applied before the stand-down can still own the first hit

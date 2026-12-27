@@ -15,6 +15,7 @@ namespace ai::vashj
     bool OwnsPost(Player* bot);
     bool HealDuty(Player* bot, Player*& tank, bool& dedicated);
     bool TankTargets(Player* bot, std::vector<Unit*>& out);
+    bool HoldCharge(Player* bot, Unit* target);
     bool HoldBoss(Player* bot, Unit* enemy);
     bool IsElemental(Unit const* target);
     bool AssignedBlizzardSlow(Player* bot, Unit const* enemy);
