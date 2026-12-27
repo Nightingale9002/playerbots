@@ -1266,18 +1266,27 @@ namespace ai::vashj
             float const a=std::atan2(self.y-Y,self.x-X);
             float const b=std::atan2(mob.y-Y,mob.x-X);
             float const clearance=std::min(15.f,std::hypot(mob.x-self.x,mob.y-self.y));
-            for (float radius:{KiteRadius,28.f,36.f})
+            // A clear endpoint can still send the runner back into the chase.
+            // Prefer an open turn that preserves the lead, even at the platform edge.
+            float const lead=walker->GetVictim()==bot ? walker->GetDistance2d(self.x,self.y,DIST_CALC_NONE) : 0.f;
+            float best=0.f;
+            for (float radius:{KiteRadius,PlatformRadius,28.f,36.f})
+            {
+                if (radius==PlatformRadius && lead==0.f) continue;
                 for (float angle:{next,a+.52f,a-.52f,a+.2f,a-.2f,b+.94f,b-.94f,a+.82f,a-.82f,b+.68f,b-.68f})
                 {
                     Point p=Ring(angle,radius);
+                    float const gap=walker->GetDistance2d(p.x,p.y,DIST_CALC_NONE);
                     if (partypos::ReachedPoint2d(bot,p.x,p.y,3.f)
-                        || walker->GetDistance2d(p.x,p.y,DIST_CALC_NONE)<20.f*20.f
+                        || gap<20.f*20.f || gap<=best
                         || pullback::SegmentDistance(mob,self,{p.x,p.y,0.f})+.01f<clearance
                         || !ClearLane(bot,walker,p)) continue;
                     post=p;
-                    return true;
+                    if (gap>=lead) return true;
+                    best=gap;
                 }
-            return false;
+            }
+            return best>0.f;
         }
 
         // Defend every role, including the Blizzard caster, healers, melee,
