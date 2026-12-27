@@ -1494,7 +1494,19 @@ namespace ai::botmove
                     {
                         auto jump=Movement::PointsArray{start};
                         for(auto const& point:arc)jump.emplace_back(point.getX(),point.getY(),point.getZ());
-                        jump.emplace_back(landing.getX(),landing.getY(),landing.getZ());
+                        // JumpAction settles the impact on the floor. A prop can
+                        // support the feet without connecting to a walkable tile.
+                        float z = landing.getZ();
+                        if (!landing.isInWater())
+                        {
+                            z += 0.5f;
+                            bot->UpdateAllowedPositionZ(landing.getX(), landing.getY(), z);
+                            WorldPosition mesh(bot->GetMapId(), landing.getX(), landing.getY(), z);
+                            if (!mesh.ClosestCorrectPoint(0.5f, 1.0f, bot->GetInstanceId())
+                                || std::hypot(mesh.getX() - landing.getX(), mesh.getY() - landing.getY()) > 0.5f
+                                || std::fabs(mesh.getZ() - z) > 1.0f) return false;
+                        }
+                        jump.emplace_back(landing.getX(),landing.getY(),z);
                         return HazardPathSafe(bot,hazards,jump) && (!admits || admits(jump));
                     }))return settled(HazardEscape::Moving);
                 return cached.searchCursor?HazardEscape::Deferred:HazardEscape::Blocked;

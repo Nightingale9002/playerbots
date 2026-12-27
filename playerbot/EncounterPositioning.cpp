@@ -1,4 +1,5 @@
 #include "playerbot/EncounterPositioning.h"
+#include "playerbot/EncounterStateStore.h"
 #include "playerbot/encounters/nightbane/nightbane.h"
 #include "playerbot/encounters/morogrim/morogrim.h"
 #include "playerbot/encounters/vashj/vashj.h"
@@ -474,6 +475,60 @@ namespace ai
             return release();
         }
 
+        // Recover under the current position owner's rules. A failed hazard
+        // detour is not evidence of a stuck player: first require native
+        // navigation to fail even without the temporary obstacles.
+        inline bool RecoverGroundStart(Player* bot, ai::spread::Point const& goal,
+            std::vector<hazard::Hazard> const& hazards,
+            std::function<bool(Movement::PointsArray const&)> const& pathAdmit)
+        {
+            PlayerbotAI* ai = bot->GetPlayerbotAI();
+            if (!ai || !bot->IsAlive() || !bot->IsInWorld() || !bot->movespline->Finalized()
+                || bot->GetTransport() || bot->IsInWater() || bot->IsFalling() || ai->IsJumping()
+                || bot->GetMotionMaster()->IsBotKnockback() || !ai->CanMove()
+                || bot->IsNonMeleeSpellCasted(false, false, true)
+                || nightbane::MainTank(bot)) return false;
+            auto const owner = bot->GetMotionMaster()->RequestedBotMovementOwner();
+            if (owner != MovementOwner::BossMechanic && owner != MovementOwner::Formation) return false;
+
+            struct Search { uint32 last = 0; unsigned index = 0; };
+            uint32 const now = WorldTimer::getMSTime();
+            auto search = encounterstate::SharedStore<Search>().Get(
+                {reinterpret_cast<std::uintptr_t>(bot->GetMap()), bot->GetInstanceId(), bot->GetGUIDLow()}, now);
+            uint32 const elapsed = WorldTimer::getMSTimeDiff(search->last, now);
+            if (search->last && elapsed < 250) return false;
+            if (elapsed > 3000) search->index = 0;
+            search->last = now ? now : 1;
+
+            PathFinder probe(bot, true);
+            if (probe.calculate(goal.x, goal.y, goal.z, false) && probe.IsPathExecutable()) return false;
+
+            // One direction per attempt: try the goal, then the compass
+            // headings nearest it, refining between headings on later passes.
+            float const x = bot->GetPositionX(), y = bot->GetPositionY();
+            float const bearing = std::atan2(goal.y - y, goal.x - x);
+            constexpr float sector = M_PI_F / 4.0f;
+            constexpr int offsets[] = {0, -1, 1, -2, 2, -3, 3, 4};
+            unsigned const attempt = search->index++ % 65;
+            float const angle = !attempt ? bearing : sector * (std::round(bearing / sector)
+                + offsets[(attempt - 1) % 8] + float((attempt - 1) / 8) / 8.0f);
+            return botmove::TryRecoveryJump(bot, x + 4.0f * std::cos(angle), y + 4.0f * std::sin(angle),
+                bot->GetPositionZ(), [&](Movement::PointsArray const& arc)
+                {
+                    auto jump = arc;
+                    auto& feet = jump.back();
+                    feet.z += 0.5f;
+                    bot->UpdateAllowedPositionZ(feet.x, feet.y, feet.z);
+                    if (partypos::ReachedPoint2d(bot, feet.x, feet.y, 0.5f)
+                        || !botmove::HazardPathSafe(bot, hazards, jump)
+                        || (pathAdmit && !pathAdmit(jump))) return false;
+                    Movement::PointsArray tail;
+                    return botmove::FindGroundRoute(bot, hazards, feet, {goal.x, goal.y, goal.z}, tail)
+                        && castavoid::RemainingPathSafe(bot, tail, nullptr)
+                        && (!pathAdmit || pathAdmit(tail));
+                });
+        }
+
         // 被击飞/卡墙导致无路径时的公共脱困：优先朝 boss 方向跳跃，落点必须
         // 可站立、无危险、可见；跳跃不可行才退回朝 boss 方向的短距步进。
         inline bool UnstuckStep(Player* bot, ai::spread::Point const& goal, Unit* toward = nullptr,
@@ -591,15 +646,28 @@ namespace ai
                 if (!ai::shareddamage::Route(bot, source, goal, path, cost, hostiles)) return reject("shared-route");
             }
             bool const nativeObstacles = !sharing && botmove::UsesGroundObstacles(bot, hazards);
+            auto recoverStart = [&]()
+            {
+                if (!allowRecovery || !RecoverGroundStart(bot, goal, hazards, pathAdmit)) return false;
+                if (failure) *failure = "recovery-jump";
+                if (sPlayerbotAIConfig.simMode && PlayerbotAI::PullAdmissionTraceEnabled())
+                    sLog.outString("[RECOVERY-JUMP] guid=%u map=%u inst=%u from=%.3f,%.3f,%.3f goal=%.3f,%.3f,%.3f",
+                        bot->GetGUIDLow(), bot->GetMapId(), bot->GetInstanceId(), bot->GetPositionX(), bot->GetPositionY(),
+                        bot->GetPositionZ(), goal.x, goal.y, goal.z);
+                return true;
+            };
             if (nativeObstacles)
             {
                 G3D::Vector3 const start(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
                 if (!botmove::FindGroundRoute(bot, hazards, start, {goal.x, goal.y, goal.z}, path,
-                    end == ai::spread::RouteEnd::Advance ? &complete : nullptr)) return reject("hazard-route");
+                    end == ai::spread::RouteEnd::Advance ? &complete : nullptr))
+                    return recoverStart() || reject("hazard-route");
                 if (!castavoid::RemainingPathSafe(bot, path, failure)) return false;
             }
             else if (!sharing && !ai::spread::Route(bot, goal, path, cost, routeTolerance, failure, end, &complete))
             {
+                if (bot->GetMotionMaster()->RequestedBotMovementOwner() == MovementOwner::BossMechanic)
+                    return recoverStart();
                 // 击飞落点卡墙/无路径：先做短距脱困步，不要原地不动。
                 if (allowRecovery && bot->movespline->Finalized() && UnstuckStep(bot, goal, toward, pathAdmit))
                 {
