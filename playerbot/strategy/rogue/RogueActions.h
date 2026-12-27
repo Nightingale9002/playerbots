@@ -356,7 +356,7 @@ namespace ai
                 return true;
 
 #ifndef MANGOSBOT_TWO
-            // Deny if grouped with shaman over 32 in same subgroup (non-WOTLK)
+            // Reserve the main hand for a potential Windfury provider in this party.
             if (bot->GetGroup())
             {
                 Group* group = bot->GetGroup();
@@ -366,8 +366,17 @@ namespace ai
                     if (!member || member == bot || !member->IsInWorld() || !group->SameSubGroup(bot, member))
                         continue;
 
-                    if (member->getClass() == CLASS_SHAMAN && member->GetLevel() > 32)
-                        return false;
+                    if (member->getClass() != CLASS_SHAMAN || member->GetLevel() <= 32)
+                        continue;
+
+                    // Elemental raid bots use Wrath of Air or Grace of Air.
+                    // Keep checking for another shaman who can provide Windfury.
+                    auto* shaman = member->GetPlayerbotAI();
+                    if (group->IsRaidGroup() && shaman && !shaman->IsRealPlayer()
+                        && shaman->HasStrategy("elemental", BotState::BOT_STATE_COMBAT)
+                        && !shaman->HasStrategy("enhancement", BotState::BOT_STATE_COMBAT))
+                        continue;
+                    return false;
                 }
             }
 #endif
