@@ -3133,6 +3133,15 @@ namespace
         }
     };
 
+    static bool AllowsRescueSuppression(Player* bot, Unit* target)
+    {
+        // Keep ordinary healing available for raid pets. Reserve this long
+        // cooldown for players and preserve the bear encounter's timing.
+        if (target && target->GetObjectGuid().IsPet() && bot && bot->GetMap() && bot->GetMap()->IsRaid())
+            return false;
+        return ai::nalorakk::AllowsPainSuppression(bot, target);
+    }
+
     SpellCastResult FsmCast(Player* bot, char const* reason, Unit* target, uint32 id, uint32 flags, AssignedControlAudit* audit = nullptr)
     {
         auto traceResult = [&](SpellCastResult value, char const* stage)
@@ -3161,7 +3170,7 @@ namespace
         if (dpsfsm::IsForbiddenRankOneHeal(id)) return SPELL_FAILED_SPELL_UNAVAILABLE;
         if (!ai::targetadmission::IsManualOpening(bot, bot, sServerFacade.LookupSpellInfo(id), target)
             && !ai::interrupts::AllowsSpellUse(bot->GetPlayerbotAI(), id, target)) return traceResult(SPELL_FAILED_NOT_READY, "interrupt-reservation");
-        if (id == 33206 && !ai::nalorakk::AllowsPainSuppression(bot, target)) return SPELL_FAILED_BAD_TARGETS;
+        if (id == 33206 && !AllowsRescueSuppression(bot, target)) return SPELL_FAILED_BAD_TARGETS;
         SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
         if (!TankMovingSpellAllowed(bot, spell)) return traceResult(SPELL_FAILED_MOVING, "moving");
         // This path starts the native cast directly, outside PlayerbotAI::CastSpellBody.
@@ -3281,7 +3290,7 @@ namespace
             return false;
         }
 
-        if (id == 33206 && !ai::nalorakk::AllowsPainSuppression(s.bot, tgt)) return false;
+        if (id == 33206 && !AllowsRescueSuppression(s.bot, tgt)) return false;
         SpellEntry const* info = sServerFacade.LookupSpellInfo(id);
         if (!info) return rejected("missing-info");
         if (s.bot->HasGCD(info)) return rejected("gcd");
@@ -3509,7 +3518,7 @@ namespace
     static bool EmergencySpellReady(PlayerbotAI* ai, Player* bot, uint32 id, Unit* target,
         bool instantOnly, bool selfArea = false)
     {
-        if (id == 33206 && !ai::nalorakk::AllowsPainSuppression(bot, target)) return false;
+        if (id == 33206 && !AllowsRescueSuppression(bot, target)) return false;
         SpellEntry const* entry = sServerFacade.LookupSpellInfo(id);
         if (!entry || !target || ai::dpsfsm::IsForbiddenRankOneHeal(id) || !Ready(bot, id) || bot->HasGCD(entry)
             || ai->SkillIssuedThisTick() || IsChanneledSpell(entry)) return false;
