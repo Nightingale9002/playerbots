@@ -223,6 +223,7 @@ namespace ai::void_reaver
             entry.info.kind = hazard::HazardKind::GroundAoe;
             entry.info.source = orb.caster;
             entry.info.spell = Impact;
+            entry.info.impactAtMs = orb.launch + orb.flight;
             entry.second = entry.info.radius = Radius + bot->GetObjectBoundingRadius();
             hazards.push_back(entry);
         }

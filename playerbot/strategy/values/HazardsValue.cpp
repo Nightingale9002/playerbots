@@ -437,8 +437,13 @@ namespace hazard
 
     uint32 WarningRemaining(Player* bot, Hazard const& value)
     {
-        if (!bot || !bot->IsInWorld() || value.kind != HazardKind::GroundAoe
-            || value.warning.clock == WarningClock::None) return 0;
+        if (!bot || !bot->IsInWorld() || value.kind != HazardKind::GroundAoe) return 0;
+        if (value.impactAtMs)
+        {
+            uint32 const remaining = value.impactAtMs - bot->GetMap()->GetCurrentMSTime();
+            return remaining < 0x80000000u ? remaining : 0;
+        }
+        if (value.warning.clock == WarningClock::None) return 0;
         Creature* source = bot->GetMap()->GetCreature(value.source);
         if (!source || !source->IsAlive() || !source->IsInWorld() || !source->IsInMap(bot)) return 0;
         SpellAuraHolder const* aura = value.warning.aura ? source->GetSpellAuraHolder(value.warning.aura) : nullptr;
@@ -1171,10 +1176,15 @@ namespace ai::botmove
         if (!OutsideHazards(bot, hazards, path.front()))
         {
             if (!OutsideHazards(bot, hazards, path.back())) return false;
-            // Leaving an existing hazard never licenses crossing another pack.
+            // Exiting one hazard must not enter an idle pack or another missile's landing circle.
             for (auto const& zone : hazards)
-                if (zone.kind == hazard::HazardKind::IdleMobCircle && !ClearsGroundObstacle(bot, zone, path, &refusal.probe))
+            {
+                bool const missile = zone.impactAtMs && hazard::Dodges(bot, zone)
+                    && !RouteHazardBlocks(bot, zone, path.front().x, path.front().y, path.front().z);
+                if ((missile || zone.kind == hazard::HazardKind::IdleMobCircle)
+                    && !ClearsGroundObstacle(bot, zone, path, &refusal.probe))
                     return refusal.Blocked(zone,refusal.probe);
+            }
             return true;
         }
         auto const now = time(nullptr);

@@ -68,6 +68,7 @@ namespace hazard
         uint32 expiresAt = 0;     // 绝对时间（秒）；0 = 不按时间失效
         uint8 dodgeRoles = 0;     // 0 = 全部角色；置位 = 只对这些角色生效
         Warning warning;
+        uint32 impactAtMs = 0;   // Map clock for a visible missile. Keep its landing circle a ground obstacle.
     };
 
     // 余量参数唯一定义处（旧 partypos::HAZARD_MARGIN / IDLE_MOB_MARGIN 改为别名）
