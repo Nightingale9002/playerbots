@@ -292,7 +292,7 @@ namespace ai::vashj
                 }
             }
             if (phase!=2) return;
-            // Two elemental shamans and the free mage in the standard raid.
+            // Prefer elemental shamans and free mages for fast direct damage.
             // Never take the active Blizzard, kite or core assignments.
             if (!waterAssigned)
             {
@@ -308,6 +308,16 @@ namespace ai::vashj
                         sLog.outString("[VASHJ] inner-water=%s",p->GetName());
                     }
                 }
+                // A one-shaman roster needs a third direct-damage backup
+                // when a guard leaves for a tainted elemental.
+                if (inner.size()<3)
+                    for (unsigned id:ranged)
+                        if (Player* p=Member(bot,id);p && p->getClass()==CLASS_PRIEST && Available(p))
+                        {
+                            inner.push_back(id);
+                            sLog.outString("[VASHJ] inner-water=%s",p->GetName());
+                            break;
+                        }
             }
             if (!found) { taintedHunter=0; return; }
             if (found==tainted && Available(Member(bot,taintedHunter))) return;
@@ -516,7 +526,8 @@ namespace ai::vashj
             float const a=Tau*GuardDegrees[slot]/360.f;
             float const radius=slot==0 ? 42.f : GuardRadius;
             float const step=slot==0 ? .5f : .44f;
-            Point const home=Ring(a,radius);
+            // Clear the close north lane without moving either dodge post.
+            Point const home=slot==0 ? Ring(3.f*Tau/360.f,41.f) : Ring(a,radius);
             Point const left=Ring(a-step,radius);
             Point const right=Ring(a+step,radius);
             float leftRoom=24.f*24.f,rightRoom=24.f*24.f;
@@ -563,6 +574,10 @@ namespace ai::vashj
                 if (!bot->IsWithinDistInMap(c,range) || (!inner && bot->IsWithinDistInMap(c,5.f))
                     || !bot->CanAttack(c) || !bot->IsWithinLOSInMap(c)) continue;
                 float score=r;
+                // Keep direct burst on the unguarded lane of this wave.
+                // The mage can finish a hunter's target while that post is vacant.
+                if (inner && owner && owner==s.taintedHunter && bot->getClass()!=CLASS_MAGE)
+                    score-=9.f;
                 // Split simultaneous leaks without displacing an older wave.
                 if (inner)
                     for (unsigned other:s.inner)
