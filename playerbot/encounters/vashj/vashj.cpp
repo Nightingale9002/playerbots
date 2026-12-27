@@ -495,7 +495,16 @@ namespace ai::vashj
                     if (guard && Chosen(s,guard->GetGUIDLow())) return guard;
                     for (unsigned runner:s.melee)
                         if (Player* p=Member(bot,runner); p && Sector(p)==i && p->GetDistance2d(X,Y)>GuardRadius)
+                        {
+                            // A stair runner may be behind the lip. Do not
+                            // abandon a wounded guard already in healing LOS.
+                            if (guard && guard->GetHealth()<guard->GetMaxHealth()
+                                && bot->IsWithinDistInMap(guard,35.f) && bot->IsWithinLOSInMap(guard)
+                                && (guard->GetHealthPercent()<=p->GetHealthPercent()
+                                    || !bot->IsWithinDistInMap(p,35.f) || !bot->IsWithinLOSInMap(p)))
+                                return guard;
                             return p;
+                        }
                     if (guard && guard->GetDistance2d(X,Y)>52.f) return guard;
                 }
             return nullptr;
@@ -1028,12 +1037,13 @@ namespace ai::vashj
         // into the raid. Until the assigned kiter actually has the chase,
         // keep shooting a reachable elite. Water, slow and redirect stay live.
         bool const pickup=walker && duty->kiter && !duty->acquired;
-        if (walker && bot->getClass()==CLASS_WARLOCK && s->Available(bot)
-            && (pickup || (!bot->IsWithinDistInMap(walker,partypos::RangedRotationRange(bot,30.f))
-                && walker->GetDistance2d(X,Y)>KiteRadius)))
+        // Interceptors must stay at their posts. Use their blind arc on
+        // the weakest held elite until the next water or strider shot.
+        bool const seed=bot->getClass()==CLASS_WARLOCK;
+        if (!melee && !guard && (central || seed) && s->Available(bot)
+            && (!walker || pickup || (!bot->IsWithinDistInMap(walker,partypos::RangedRotationRange(bot,30.f))
+                && (central || walker->GetDistance2d(X,Y)>KiteRadius))))
         {
-            // Do not chase a seed host. The instant a shot on the acquired
-            // strider is available the normal focus wins again.
             Player* tank=Member(bot,s->collector);
             Creature* host=nullptr;
             if (tank)
@@ -1041,7 +1051,7 @@ namespace ai::vashj
                     if (auto* c=s->Get(bot,guid); c && c->GetEntry()==Elite && c->IsAlive()
                         && c->GetVictim()==tank && bot->IsWithinDistInMap(c,30.f) && bot->IsWithinLOSInMap(c)
                         && (!host || c->GetHealth()<host->GetHealth())) host=c;
-            if (host && (BurnElites(bot,host) || NearbyElite(bot,host))) return host;
+            if (host && (central || !walker || BurnElites(bot,host) || NearbyElite(bot,host))) return host;
         }
         if (!melee && !guard && walker && !pickup) return walker;
         float best=10000.f;
@@ -2153,6 +2163,14 @@ namespace ai::vashj
         }
         if (healer)
         {
+            // GiveWay and lightning already ran. Heal a critical field
+            // partner in reach before chasing the next escort position.
+            if (Player* patient=FieldPatient(bot,*s); patient && patient->GetHealthPercent()<50.f
+                && bot->IsWithinDistInMap(patient,35.f) && bot->IsWithinLOSInMap(patient))
+            {
+                botmove::Hold(bot,MovementOwner::BossMechanic);
+                return false;
+            }
             // Returning from the stairs can cross the strider between safe
             // endpoints. Heal in place until the same corridor as a relay is clear.
             if (!SafeRaidReturn(bot,*s,raid))
