@@ -17,10 +17,12 @@ INSERT IGNORE INTO ai_playerbot_aura_hazard
 VALUES
     (550, 18805, 42783, 42787, 0, 0.75, 1);
 
+-- Solarian summons start on a random player. Bit 4 skips threat only, not initial engagement.
 -- The priest heals with 33387. Phoenix eggs are passive and hatch after 15 s.
 -- The egg rule excludes tanks and allows DPS to hit the unengaged egg.
 INSERT IGNORE INTO ai_playerbot_priority_target
     (entry, priority, ignore_mode, source, reason)
 VALUES
-    (18806, 5, 0, 'the_eye', 'Solarium Priest: Great Heal'),
+    (18925, 0, 4, 'the_eye', 'Solarium Agent: random initial threat'),
+    (18806, 5, 4, 'the_eye', 'Solarium Priest: Great Heal'),
     (21364, 5, 13, 'the_eye', 'Kael Phoenix Egg: stop rebirth');
