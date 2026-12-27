@@ -689,8 +689,11 @@ namespace ai::vashj
             float const step=slot==0 ? .5f : .44f;
             // See past the north obstruction before the strider forces a sidestep.
             Point const home=slot==0 ? Ring(7.f*Tau/360.f,39.5f) : Ring(a,58.f);
-            Point const left=Ring(a-step,GuardRadius);
-            Point const right=Ring(a+step,GuardRadius);
+            // A lateral dodge must not also pull the hunter inward onto
+            // the incoming strider. Keep the north stair's tested exits.
+            float const outside=slot==0 ? GuardRadius : 58.f;
+            Point const left=Ring(a-step,outside);
+            Point const right=Ring(a+step,outside);
             float leftRoom=24.f*24.f,rightRoom=24.f*24.f;
             sidestep=false;
             for (auto const& duty:s.kites)
@@ -710,7 +713,9 @@ namespace ai::vashj
                 rightRoom=std::min(rightRoom,clearance(right));
             }
             if (!sidestep) return home;
-            if (leftRoom==rightRoom)
+            // Stay on the near side when either post is clear. Chasing
+            // a slightly better endpoint can cross the entire fear lane.
+            if (leftRoom==rightRoom || std::min(leftRoom,rightRoom)>=18.f*18.f)
                 return bot->GetDistance2d(left.x,left.y)<bot->GetDistance2d(right.x,right.y) ? left : right;
             return leftRoom>rightRoom ? left : right;
         }
@@ -733,18 +738,18 @@ namespace ai::vashj
             return pick;
         }
 
-        // Keep a single spare on the innermost platform runner while an
-        // interceptor is carrying or receiving a core. Never chase a stair.
-        Creature* CoverRelay(Player* bot,State const& s)
+        // One spare covers a relay or a feared guard, only for the
+        // innermost runner already on the platform. Never chase a stair.
+        Creature* CoverPlatform(Player* bot,State const& s)
         {
             unsigned const id=bot->GetGUIDLow();
-            if (s.phase!=2 || (!s.relay && !s.carrier) || !s.Available(bot) || s.Inner(id)
+            if (s.phase!=2 || !s.Available(bot) || s.Inner(id)
                 || bot->getClass()==CLASS_HUNTER || Chosen(s,id)) return nullptr;
-            if (std::none_of(s.inner.begin(),s.inner.end(),[&](unsigned slot) {
+            bool const relay=std::any_of(s.inner.begin(),s.inner.end(),[&](unsigned slot) {
                 if (slot==s.relay) return true;
                 Player* p=slot==s.carrier ? Member(bot,slot) : nullptr;
                 return p && p->GetItemByEntry(Core);
-            })) return nullptr;
+            });
             Creature* leak=nullptr;
             float radius=PlatformRadius;
             for (auto guid:s.nearby)
@@ -754,6 +759,8 @@ namespace ai::vashj
                     if (d<=radius) { leak=c; radius=d; }
                 }
             if (!leak) return nullptr;
+            Player* guard=Member(bot,s.guards[Sector(leak)]);
+            if (!relay && guard && !guard->HasAura(Panic)) return nullptr;
             Player* spare=nullptr;
             for (unsigned candidate:s.ranged)
             {
@@ -893,10 +900,13 @@ namespace ai::vashj
             dedicated=tank && tank->GetHealth()<tank->GetMaxHealth();
             return true;
         }
-        if (Player* hunter=FieldPatient(bot,*s))
+        if (Player* patient=FieldPatient(bot,*s))
         {
-            tank=hunter;
-            dedicated=hunter->GetHealth()<hunter->GetMaxHealth();
+            // A stair escort may be beyond every other healer. Do not
+            // lock a critical healer onto a healthier partner.
+            tank=bot->GetHealthPercent()<50.f && bot->GetHealthPercent()<patient->GetHealthPercent()
+                ? bot : patient;
+            dedicated=tank->GetHealth()<tank->GetMaxHealth();
             return true;
         }
         bool const main=it-s->healers.begin()<2;
@@ -1004,7 +1014,7 @@ namespace ai::vashj
         Creature* water=WaterInReach(bot,*s,melee);
         if (water && water->GetDistance2d(X,Y)<=PlatformRadius) return water;
         if (!melee)
-            if (auto* cover=CoverRelay(bot,*s)) return cover;
+            if (auto* cover=CoverPlatform(bot,*s)) return cover;
         if (Chosen(*s,bot->GetGUIDLow()))
             if (auto* mob=s->Get(bot,s->tainted);mob && mob->IsAlive()) return mob;
         if (water) return water;
@@ -1064,10 +1074,10 @@ namespace ai::vashj
             return go && go->IsSpawned() && !go->HasFlag(GAMEOBJECT_FLAGS,GO_FLAG_NO_INTERACT|GO_FLAG_IN_USE) ? go : nullptr;
         }
 
-        Point Station(GameObject* go)
+        Point Station(GameObject* go,float offset=2.6f)
         {
             float a=std::atan2(go->GetPositionY()-Y,go->GetPositionX()-X);
-            return {go->GetPositionX()+2.6f*std::cos(a),go->GetPositionY()+2.6f*std::sin(a),41.5f};
+            return {go->GetPositionX()+offset*std::cos(a),go->GetPositionY()+offset*std::sin(a),41.5f};
         }
 
         // The stair lip can cut a throw even when both endpoints are in range.
@@ -1294,7 +1304,15 @@ namespace ai::vashj
                         }
                     }
                     unsigned option=s.relayOption;
-                    if (!receiver || !RelayPoint(bot,receiver,Station(goal),p,option) || !ClearRelay(receiver,s,p))
+                    // Finish on the raid side if the same throw reaches it.
+                    // Returning through the activated generator can trap a caster.
+                    Point const inside=Station(goal,-2.6f);
+                    unsigned direct=0;
+                    if (receiver && !option && receiver->getClass()!=CLASS_HUNTER
+                        && std::hypot(inside.x-bot->GetPositionX(),inside.y-bot->GetPositionY())<=37.f
+                        && RelayPoint(bot,receiver,inside,p,direct) && direct==1 && ClearRelay(receiver,s,p))
+                        option=direct;
+                    else if (!receiver || !RelayPoint(bot,receiver,Station(goal),p,option) || !ClearRelay(receiver,s,p))
                     {
                         s.itemAt=now;
                         return waitForRelay();
@@ -1819,8 +1837,17 @@ namespace ai::vashj
         {
             bool sidestep;
             Point const corner=GuardPost(bot,*s,guard-s->guards.begin(),sidestep);
-            if (!partypos::ReachedPoint2d(bot,corner.x,corner.y,1.6f)
-                && Advance(bot,corner)) return true;
+            // GiveWay owns emergencies. Before an ordinary reset check the
+            // leg, not just the destination, and keep firing from safety.
+            if (!partypos::ReachedPoint2d(bot,corner.x,corner.y,1.6f))
+            {
+                if (!ClearRelay(bot,*s,corner))
+                {
+                    botmove::Hold(bot,MovementOwner::BossMechanic);
+                    return false;
+                }
+                if (Advance(bot,corner)) return true;
+            }
         }
         // All four hunters normally have a corner. Slow from the post before
         // returning to the outer wave; never leave the post to seek a shot.
