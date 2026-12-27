@@ -2,6 +2,7 @@
 #include "playerbot/encounters/karathress/karathress.h"
 #include "playerbot/encounters/nightbane/nightbane.h"
 #include "playerbot/encounters/leotheras/leotheras.h"
+#include "playerbot/encounters/malacrass/malacrass.h"
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/playerbot.h"
 #include "playerbot/EncounterGroupRuntime.h"
@@ -1243,7 +1244,8 @@ namespace ai::encountergroup
     {
         if (assistTarget && assistTarget->GetEntry() == zuljin::Boss)
             return zuljin::RecoveryBoss(bot) == assistTarget;
-        return karathress::CanAssist(bot,assistTarget) || leotheras::AssistBoss(bot,assistTarget);
+        return karathress::CanAssist(bot,assistTarget) || leotheras::AssistBoss(bot,assistTarget)
+            || malacrass::CanAssist(bot,assistTarget);
     }
 
     bool IsOwner(Player* bot,Unit* target)

@@ -604,6 +604,20 @@ static Unit* TankFocus(Player* bot, Unit* boss, Plan const& plan)
     return boss;
 }
 
+bool CanAssist(Player* bot, Unit* target)
+{
+    if (!bot || !target || target->GetEntry() != Boss || bot->GetMapId() != MapId
+        || !target->IsInCombat() || !target->IsAlive() || !target->IsInMap(bot)
+        || !PlayerbotAI::IsTank(bot)) return false;
+    // A channel temporarily clears the victim. Use the same holder and
+    // temporary Banish cover as TankTargets, without transferring ownership.
+    Plan const plan = Current(bot);
+    if (!plan.active || plan.boss != target->GetObjectGuid() || plan.focus != plan.boss
+        || plan.bossTank.IsEmpty() || plan.coverTank == bot->GetObjectGuid()) return false;
+    Player* holder = bot->GetMap()->GetPlayer(plan.bossTank);
+    return holder != bot && EncounterMember(holder, bot) && !holder->HasCharmer();
+}
+
 bool TankTargets(Player* bot, std::vector<Unit*>& targets) {
         if (!bot || bot->GetMapId() != MapId) return false;
         Creature* boss = ActiveBoss(bot);

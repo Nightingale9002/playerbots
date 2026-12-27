@@ -77,6 +77,7 @@ struct Plan
     bool SingleTargetOpening(Player* bot, Unit* target);
     bool HoldConsecration(Player* bot);
     bool SeparatedControl(Player* bot, Unit* target);
+    bool CanAssist(Player* bot, Unit* target);
     bool TankTargets(Player* bot, std::vector<Unit*>& targets);
     Unit* HelperFocus(Player* bot);
     bool AllowsDamage(Player* bot, Unit* target);
