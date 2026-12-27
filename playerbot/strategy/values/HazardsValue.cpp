@@ -276,7 +276,7 @@ std::list<HazardPosition> HazardsValue::Calculate()
         SET_AI_VALUE(std::list<Hazard>, "stored hazards", storedHazards);
     }
 
-    // Death-learned fronts enter the same live snapshot as ground hazards, so
+    // Known and observed fronts enter the same live snapshot as ground hazards, so
     // standing ranged/healers also escape before their ordinary cast gate.
     // Rebuild from current sources instead of persisting a stale combat GUID.
     if (ai::cleave::HasSources(bot->GetMapId()))
@@ -342,7 +342,11 @@ namespace hazard
             if (!source)
                 return false;
             // 正面半平面（左右两侧与背后都算安全）——与原 MeleeFrontUnsafe 一致。
-            return dx * cosf(source->GetOrientation()) + dy * sinf(source->GetOrientation()) > 0.0f;
+            float const projection = dx * cosf(source->GetOrientation()) + dy * sinf(source->GetOrientation());
+            if (!live.spell) return projection > 0.0f;
+            float const distance = std::sqrt(distanceSq);
+            return (projection > 0.0f && distance <= bot->GetCombinedCombatReach(source, true) + 1.0f)
+                || ai::cleave::ConeBlocks(bot, source, distance, projection / distance);
         }
     }
 

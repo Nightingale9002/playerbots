@@ -31,6 +31,7 @@
 #include "playerbot/MeleeTargetEscape.h"
 #include "playerbot/encounters/janalai/janalai.h"
 #include "playerbot/encounters/malacrass/malacrass.h"
+#include "playerbot/CleaveLearning.h"
 #include "playerbot/BigBadWolfKite.h"
 #include "playerbot/encounters/kargath/kargath.h"
 #include "playerbot/encounters/kaelthas/kaelthas.h"
@@ -258,6 +259,7 @@ PlayerbotAI::PlayerbotAI(Player* bot) :
             return ai::targetadmission::Allows(caster, spell, target, mask, direct, primary);
         };
         Spell::BotSpellLaunchObserverProvider() = [](Unit* caster,SpellEntry const* spell,Unit* target) {
+            ai::cleave::ObserveCast(caster, spell);
             ai::maulgaropening::NativeSpellLaunched(caster,spell,target);
             ai::gruul::NativeSpellLaunched(caster,spell,target);
             ai::malacrass::NativeSpellLaunched(caster,spell,target);

@@ -24,7 +24,7 @@ namespace ai { struct HazardPosition; }
 
 namespace ai::zuljin {
 
-    constexpr uint32 Boss = 23863;
+    constexpr uint32 Boss = 23863, FlameBreath = 43215;
 
 
     constexpr uint32 BearForm = 42594, EagleForm = 42606, LynxForm = 42607, DragonhawkForm = 42608;
