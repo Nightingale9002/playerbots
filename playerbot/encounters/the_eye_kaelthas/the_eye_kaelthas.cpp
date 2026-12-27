@@ -356,7 +356,7 @@ namespace ai::the_eye_kaelthas
             return false;
         }
 
-        bool Evade(Player* bot, Unit* source, float radius)
+        bool Evade(Player* bot, Unit* source, float radius, Creature* fire = nullptr)
         {
             hazard::Hazard area;
             area.kind = hazard::HazardKind::ScriptPoint;
@@ -383,12 +383,47 @@ namespace ai::the_eye_kaelthas
             {
                 return hazard::HazardBlocks(bot,zone,bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
             };
-            if (!blocks(area) && !(approaching && blocks(ahead))) return false;
+            // After resurrection a gaze escape can funnel the whole back
+            // line into one Conflagration. Include its 30 yd targeting range
+            // in the same search, leaving the warlock and melee in reach.
+            bool const urgent = blocks(area) || (approaching && blocks(ahead));
+            hazard::Hazard burn;
+            if (fire)
+            {
+                burn.kind = hazard::HazardKind::ScriptPoint;
+                burn.source = fire->GetObjectGuid();
+                burn.x = fire->GetPositionX();
+                burn.y = fire->GetPositionY();
+                burn.z = fire->GetPositionZ();
+                burn.radius = 30.f + bot->GetObjectBoundingRadius();
+            }
+            if (!urgent && !(fire && blocks(burn))) return false;
             auto hazards = botmove::RouteHazards(bot);
             hazards.push_back(area);
             if (approaching) hazards.push_back(ahead);
             botmove::HazardEscapeSearch search;
             search.owner = MovementOwner::BossMechanic;
+            if (fire)
+            {
+                hazards.push_back(burn);
+                botmove::HazardPathAdmission admits;
+                if (PlayerbotAI::IsHeal(bot))
+                    admits = [team = Roster(bot, true), bot](Movement::PointsArray const& path)
+                    {
+                        if (path.empty()) return false;
+                        auto const& end = path.back();
+                        for (Player* tank : {team.main, team.second, team.fire})
+                            if (tank && tank->GetDistance(end.x, end.y, end.z) < 39.f
+                                && tank->IsWithinLOS(end.x, end.y, end.z + bot->GetCollisionHeight()))
+                                return true;
+                        return false;
+                    };
+                auto const result = botmove::EscapeFromHazards(bot, hazards, admits, search);
+                if (!urgent || result != botmove::HazardEscape::Blocked)
+                    return result == botmove::HazardEscape::Moving;
+                // Never strand a bystander in melee if only a short exit exists.
+                hazards.pop_back();
+            }
             return botmove::EscapeFromHazards(bot, hazards, {}, search) == botmove::HazardEscape::Moving;
         }
 
@@ -968,7 +1003,10 @@ namespace ai::the_eye_kaelthas
             if (bot->GetVictim() == actors.gaze && !AllowsAdvisor(bot, actors.gaze)) bot->AttackStop();
             if (fixated && early::Kite(bot, actors.gaze)) return true;
             // Even the next gaze target must already be outside melee reach.
-            if (early::Evade(bot, actors.gaze, fixated ? 23.f : 18.f)) return true;
+            bool const backLine = actors.fire && !fixated && !PlayerbotAI::IsTank(bot)
+                && (PlayerbotAI::IsHeal(bot) || !ai->IsMelee(bot))
+                && (bot->getClass() != CLASS_WARLOCK || bot != early::Roster(bot).fire);
+            if (early::Evade(bot, actors.gaze, fixated ? 23.f : 18.f, backLine ? actors.fire : nullptr)) return true;
         }
         if (actors.bomb && !actors.gaze && !actors.fear && !actors.fire
             && early::StageAtEngineer(bot,actors.bomb)) return true;
