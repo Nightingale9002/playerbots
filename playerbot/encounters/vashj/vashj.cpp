@@ -16,6 +16,7 @@
 #include "Entities/Item.h"
 #include "Loot/LootMgr.h"
 #include "Spells/Spell.h"
+#include "Spells/SpellAuras.h"
 #include "Server/WorldSession.h"
 #include "Server/WorldPacket.h"
 #include "Entities/Pet.h"
@@ -134,7 +135,7 @@ namespace ai::vashj
         unsigned looter=0, firstSender=0, relay=0, carrier=0;
         Point relayPost{};
         unsigned relayOption=0;
-        uint32 relayAt=0, stunAt=0;
+        uint32 relayAt=0, stunAt=0, blizzardAt=0;
         std::vector<unsigned> guards, inner;
         bool waterAssigned=false;
 
@@ -327,7 +328,7 @@ namespace ai::vashj
             // not send this wave's runner back to the opposite stair.
             if (found!=tainted) corpse.Clear();
             // Commit one melee as soon as the tainted elemental is visible.
-            // Leave the remaining melee on the elite stack and inner relay.
+            // The other melee keeps clearing the stairs during pickup.
             if (found!=tainted || !Member(bot,looter))
             {
                 looter=0;
@@ -688,6 +689,24 @@ namespace ai::vashj
             return leftRoom>rightRoom ? left : right;
         }
 
+        // Split the stairs between the two melee. Work from the outside
+        // in and leave platform runners to the fixed ranged interceptors.
+        Creature* StairWater(Player* bot,State const& s,size_t side)
+        {
+            Creature* pick=nullptr;
+            float best=0.f;
+            for (auto guid:s.nearby)
+            {
+                Creature* c=s.Get(bot,guid);
+                if (!c || !c->IsAlive() || c->GetEntry()!=Enchanted || !bot->CanAttack(c)
+                    || c->GetDistance2d(X,Y)<=PlatformRadius) continue;
+                if (s.melee.size()>1 && Sector(c)/2!=side) continue;
+                float const distance=bot->GetDistance(c);
+                if (!pick || distance<best) { pick=c; best=distance; }
+            }
+            return pick;
+        }
+
         // Hunters own their quadrant. Interceptors fire from their posts,
         // leaving a low runner to a guard who is still shooting it.
         Creature* WaterInReach(Player* bot,State const& s,bool melee)
@@ -873,16 +892,14 @@ namespace ai::vashj
         // two Blizzard channels. Tick still moves this mage into cast range.
         if (walker && bot->GetGUIDLow()==s->slowMage && AssignedBlizzardSlow(bot,walker)) return nullptr;
         if (walker && bot->GetGUIDLow()==duty->kiter) return walker;
-        if (melee && bot->GetGUIDLow()==s->looter)
-            if (auto* poison=s->Get(bot,s->tainted);poison && poison->IsAlive())
-            {
-                // Hit water already in swing range without chasing it uphill.
-                for (auto guid:s->nearby)
-                    if (auto* c=s->Get(bot,guid);c && c->GetEntry()==Enchanted && c->IsAlive()
-                        && Sector(c)==Sector(poison) && bot->CanReachWithMeleeAttack(c)
-                        && bot->CanAttack(c) && bot->IsWithinLOSInMap(c)) return c;
-                return poison;
-            }
+        if (melee && !PlayerbotAI::IsTank(bot))
+        {
+            if (bot->GetGUIDLow()==s->looter)
+                if (auto* poison=s->Get(bot,s->tainted);poison && poison->IsAlive()) return poison;
+            auto const slot=std::find(s->melee.begin(),s->melee.end(),bot->GetGUIDLow());
+            if (slot!=s->melee.end() && slot-s->melee.begin()<2)
+                return StairWater(bot,*s,size_t(slot-s->melee.begin()));
+        }
         // A guard can still finish a reachable platform leak in its sector.
         // Keep its assignment for the next tick and never chase a distant water.
         Creature* water=WaterInReach(bot,*s,melee);
@@ -1085,7 +1102,11 @@ namespace ai::vashj
                     s.relay=0;
                     sLog.outString("[VASHJ] carrier=%s",bot->GetName());
                 }
-                if (bot->IsNonMeleeSpellCasted(false) || (s.itemAt && WorldTimer::getMSTimeDiff(s.itemAt,now)<600)) return true;
+                // A rooted hunter can keep shooting while waiting for the
+                // receiver. Stop Auto Shot only when the core can be used.
+                bool const hunter=bot->getClass()==CLASS_HUNTER;
+                if (bot->IsNonMeleeSpellCasted(false,false,hunter)
+                    || (s.itemAt && WorldTimer::getMSTimeDiff(s.itemAt,now)<600)) return true;
                 GameObject* goal=nullptr;
                 unsigned active=0;
                 for (unsigned i=0;i<4;++i)
@@ -1106,6 +1127,7 @@ namespace ai::vashj
                     targets.setGOTarget(goal);
                     targets.m_targetMask=TARGET_FLAG_GAMEOBJECT;
                     s.itemAt=now;
+                    if (hunter) bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
                     bot->CastItemUseSpell(item,targets,0,1);
                     sLog.outString("[VASHJ] use=%u by=%s locked=%u",goal->GetEntry(),bot->GetName(),
                         unsigned(goal->HasFlag(GAMEOBJECT_FLAGS,GO_FLAG_NO_INTERACT)));
@@ -1118,7 +1140,7 @@ namespace ai::vashj
                 };
                 Player* receiver=Member(bot,s.relay);
                 // A runner caught in the strider's Panic cannot take the
-                // core. Release the post so another melee can run it now.
+                // core. Release the post so another caster can run it now.
                 if (receiver && receiver->HasAura(Panic))
                 {
                     sLog.outString("[VASHJ] relay-panic=%s",receiver->GetName());
@@ -1142,17 +1164,16 @@ namespace ai::vashj
                         Player* guard=Member(bot,s.guards[Sector(bot)]);
                         if (s.Available(guard) && CanReceiveCore(guard)) receiver=guard;
                     }
-                    for (auto const* team:{&s.melee,&s.ranged})
+                    // The pickup and the other stair guard stay outside.
+                    // Use a free caster on the platform for each inward throw.
+                    if (!receiver)
                     {
-                        if (receiver) break;
-                        for (unsigned candidate:*team)
+                        for (unsigned candidate:s.ranged)
                         {
                             Player* other=Member(bot,candidate);
-                            if (!other || other==bot || (id!=s.firstSender && candidate==s.firstSender)
-                                || candidate==s.looter || other->HasAura(Panic) || s.Kiting(candidate)
-                                || candidate==s.slowMage || !CanReceiveCore(other)) continue;
-                            float score=other->GetDistance2d(p.x,p.y);
-                            if (std::find(s.guards.begin(),s.guards.end(),candidate)!=s.guards.end()) score+=30.f;
+                            if (!other || other==bot || !s.Available(other) || Chosen(s,candidate)
+                                || other->getClass()==CLASS_HUNTER || !CanReceiveCore(other)) continue;
+                            float const score=other->GetDistance2d(p.x,p.y);
                             if (score<best) { best=score; receiver=other; }
                         }
                     }
@@ -1194,6 +1215,7 @@ namespace ai::vashj
                 SpellCastTargets targets;
                 targets.setUnitTarget(receiver);
                 s.itemAt=now;
+                if (hunter) bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
                 bot->CastItemUseSpell(item,targets,0,0);
                 sLog.outString("[VASHJ] pass=%s to=%s",bot->GetName(),receiver->GetName());
                 return true;
@@ -1398,7 +1420,7 @@ namespace ai::vashj
         }
 
 
-        bool SustainBlizzard(PlayerbotAI* ai,Creature* walker)
+        bool SustainBlizzard(PlayerbotAI* ai,State& s,Creature* walker)
         {
             Player* bot=ai->GetBot();
             bool const assigned=AssignedBlizzardSlow(bot,walker);
@@ -1413,7 +1435,16 @@ namespace ai::vashj
                 float x,y,z;
                 channel->m_targets.getDestination(x,y,z);
                 if (safe && walker->GetDistance(x,y,z,DIST_CALC_NONE)<=8.f*8.f
-                    && dpsfsm::CanStartDamageArea(bot,channel->m_spellInfo,x,y,z)) return true;
+                    && dpsfsm::CanStartDamageArea(bot,channel->m_spellInfo,x,y,z))
+                {
+                    // A live channel can tick on empty ground. Allow the first
+                    // pulse, then re-aim before the last chill runs out.
+                    if (WorldTimer::getMSTimeDiff(s.blizzardAt,WorldTimer::getMSTime())<1500
+                        || bot->HasGCD(nullptr) || ai->SkillIssuedThisTick()) return true;
+                    for (uint32 spell:{12486u,12485u,12484u})
+                        if (auto* chill=walker->GetSpellAuraHolder(spell); chill && chill->GetAuraDuration()>2000)
+                            return true;
+                }
                 bot->InterruptSpell(CURRENT_CHANNELED_SPELL,false);
             }
             if (!safe || !bot->IsWithinLOSInMap(walker)) return false;
@@ -1444,6 +1475,7 @@ namespace ai::vashj
             if (bot->IsMoving() || bot->HasGCD(nullptr) || ai->SkillIssuedThisTick()
                 || bot->IsNonMeleeSpellCasted(false,false,true)) return true;
             if (!encountercombat::TryBlizzardSlow(ai,{walker},center.x,center.y,center.z,true)) return false;
+            s.blizzardAt=WorldTimer::getMSTime();
             sLog.outString("[VASHJ] blizzard=%s walker=%u at %.1f %.1f",bot->GetName(),
                 walker->GetGUIDLow(),center.x,center.y);
             return true;
@@ -1639,12 +1671,20 @@ namespace ai::vashj
         Creature* walker=duty ? s->Get(bot,duty->strider) : nullptr;
         Player* kite=walker && walker->IsAlive() ? Member(bot,duty->kiter) : nullptr;
         if (id==s->slowMage && walker && walker->IsAlive()) target=walker;
-        if (id==s->slowMage && SustainBlizzard(ai,walker)) return true;
+        if (id==s->slowMage && SustainBlizzard(ai,*s,walker)) return true;
         Creature* tainted=Chosen(*s,id) ? s->Get(bot,s->tainted) : nullptr;
         bool const water=target && target->GetEntry()==Enchanted;
         if (id==s->looter && target && target->GetEntry()==Tainted)
             return !bot->CanReachWithMeleeAttack(target) && RunToCore(bot,*s,target);
         bool const urgentWater=water && target->GetDistance2d(X,Y)<=PlatformRadius;
+        if (water && !tank && ai->IsMelee(bot))
+        {
+            if (bot->CanReachWithMeleeAttack(target)) return false;
+            Point const step{target->GetPositionX(),target->GetPositionY(),target->GetPositionZ()};
+            if (ClearRelay(bot,*s,step)) Advance(bot,step);
+            else botmove::Hold(bot,MovementOwner::BossMechanic);
+            return true;
+        }
         if (guard!=s->guards.end() && (urgentWater || !tainted || !tainted->IsAlive()))
         {
             bool sidestep;
