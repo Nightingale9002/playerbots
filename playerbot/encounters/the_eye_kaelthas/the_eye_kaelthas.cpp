@@ -7,6 +7,7 @@
 #include "playerbot/BotMovement.h"
 #include "playerbot/SpreadGeometry.h"
 #include "playerbot/BotHazardPath.h"
+#include "playerbot/strategy/values/HazardsValue.h"
 #include "AI/ScriptDevAI/include/sc_grid_searchers.h"
 #include "AI/ScriptDevAI/include/sc_instance.h"
 #include "Entities/Item.h"
@@ -495,6 +496,26 @@ namespace ai::the_eye_kaelthas
             || !bot->GetGroup() || early::Advisor(bot, early::Capernian) != target) return nullptr;
         Creature* prince = Prince(bot);
         return prince && !bot->CanAttack(prince) ? early::Roster(bot).fire : nullptr;
+    }
+
+    void AppendHazards(Player* bot, std::list<HazardPosition>& hazards)
+    {
+        // The cast fixes a ground destination. Moving the target alone does
+        // not protect the other players there. The hit list closes at GO.
+        if (!bot->IsInCombat()) return;
+        Creature* engineer = early::Advisor(bot, early::Telonicus);
+        Spell* cast = engineer ? engineer->GetCurrentSpell(CURRENT_GENERIC_SPELL) : nullptr;
+        if (!cast || cast->m_spellInfo->Id != 37036 || !(cast->m_targets.m_targetMask & TARGET_FLAG_DEST_LOCATION)
+            || early::CurrentWave(bot) != Wave::Advisors) return;
+
+        HazardPosition bomb;
+        cast->m_targets.getDestination(bomb.info.x, bomb.info.y, bomb.info.z);
+        bomb.first = WorldPosition(550, bomb.info.x, bomb.info.y, bomb.info.z);
+        bomb.info.kind = hazard::HazardKind::GroundAoe;
+        bomb.info.source = engineer->GetObjectGuid();
+        bomb.info.spell = 37036;
+        bomb.second = bomb.info.radius = 5.f + bot->GetObjectBoundingRadius();
+        hazards.push_back(bomb);
     }
 
     bool FireGearFor(Player* bot)
