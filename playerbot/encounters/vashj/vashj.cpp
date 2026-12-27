@@ -332,8 +332,15 @@ namespace ai::vashj
                     for (unsigned id:melee)
                         if (Player* p=Member(bot,id);Available(p) && p->getClass()!=CLASS_HUNTER)
                         {
-                            float const d=poison->GetDistance(p);
-                            if (d<best) { best=d; looter=id; }
+                            // Compare arrival times. A ready rank 3 Sprint
+                            // covers an opposite stair before the poison fades.
+                            float speed=p->GetSpeed(MOVE_RUN);
+                            float const distance=poison->GetDistance(p);
+                            if (distance>PlatformRadius && p->getClass()==CLASS_ROGUE && p->HasSpell(11305)
+                                && p->IsSpellReady(11305) && !p->HasAura(11305)) speed*=1.70f;
+                            if (speed<=0.f) continue;
+                            float const eta=distance/speed;
+                            if (eta<best) { best=eta; looter=id; }
                         }
                 if (Player* runner=Member(bot,looter))
                     sLog.outString("[VASHJ] runner=%s tainted=%u",runner->GetName(),uint32(found.GetCounter()));
@@ -1673,8 +1680,9 @@ namespace ai::vashj
                 bool const leaveCenter=pursued && bot->GetDistance2d(X,Y)<PlatformRadius;
                 bool const finishTurn=pursued && duty->circling
                     && !partypos::ReachedPoint2d(bot,duty->post.x,duty->post.y,1.6f);
-                // Once threat has switched, run until a slow is actually
-                // active. An incoming Blizzard does not buy a second cast.
+                // Initial healing threat can point the strider at the warlock
+                // well outside firing range. Keep the firing line until the
+                // chase closes, then never finish a second cast at full speed.
                 bool const fullSpeed=pursued && !slowed && !walker->HasAuraType(SPELL_AURA_MOD_STUN);
                 if (!fullSpeed && !leaveCenter && !finishTurn && pursued && bot->IsNonMeleeSpellCasted(false))
                     if (auto* spell=bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
@@ -1689,7 +1697,7 @@ namespace ai::vashj
                     }
                 bool const stunnedLead=duty->acquired && !victim && walker->HasAuraType(SPELL_AURA_MOD_STUN);
                 // A long lead on a smaller circle cuts the chase across the raid.
-                if (fullSpeed || leaveCenter || finishTurn || d<16.f || ((pursued || stunnedLead) && d<(slowed ? 22.f : 28.f)))
+                if (leaveCenter || finishTurn || d<16.f || ((pursued || stunnedLead) && d<(slowed ? 22.f : 28.f)))
                 {
                     if (!duty->circling || partypos::ReachedPoint2d(bot,duty->post.x,duty->post.y,1.6f)
                         || !ClearLane(bot,walker,duty->post))
