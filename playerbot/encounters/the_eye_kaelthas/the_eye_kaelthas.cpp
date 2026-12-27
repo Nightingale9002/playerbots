@@ -414,6 +414,10 @@ namespace ai::the_eye_kaelthas
             if (next->GetEntry()!=Capernian)
             {
                 Player* owner = next->GetEntry()==Telonicus && team.second ? team.second : team.main;
+                // Gaze can leave the raid outside the next target's scan range.
+                // Close the gap during the introduction, keeping the tank closest.
+                if (bot!=owner && next->GetEntry()==Sanguinar && !bot->IsWithinDistInMap(next,32.f))
+                    return TakePost(bot,{center.x-24.f,center.y,center.z},1.f);
                 if (bot!=owner) return Evade(bot,next,14.f);
                 return TakePost(bot,{center.x-2.5f,center.y,center.z},1.f);
             }
