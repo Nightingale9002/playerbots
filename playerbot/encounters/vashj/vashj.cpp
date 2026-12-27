@@ -292,8 +292,8 @@ namespace ai::vashj
                 }
             }
             if (phase!=2) return;
-            // Prefer elemental shamans and free mages for fast direct damage.
-            // Never take the active Blizzard, kite or core assignments.
+            // Keep dispels and totem refreshes off the interception roster.
+            // Free mages and shadow priests use the shared direct-damage rotation.
             if (!waterAssigned)
             {
                 waterAssigned=true;
@@ -301,23 +301,13 @@ namespace ai::vashj
                 {
                     if (inner.size()==3) break;
                     Player* p=Member(bot,id);
-                    if (p && (p->getClass()==CLASS_SHAMAN || p->getClass()==CLASS_MAGE)
+                    if (p && (p->getClass()==CLASS_PRIEST || p->getClass()==CLASS_MAGE)
                         && Available(p))
                     {
                         inner.push_back(id);
                         sLog.outString("[VASHJ] inner-water=%s",p->GetName());
                     }
                 }
-                // A one-shaman roster needs a third direct-damage backup
-                // when a guard leaves for a tainted elemental.
-                if (inner.size()<3)
-                    for (unsigned id:ranged)
-                        if (Player* p=Member(bot,id);p && p->getClass()==CLASS_PRIEST && Available(p))
-                        {
-                            inner.push_back(id);
-                            sLog.outString("[VASHJ] inner-water=%s",p->GetName());
-                            break;
-                        }
             }
             if (!found) { taintedHunter=0; return; }
             if (found==tainted && Available(Member(bot,taintedHunter))) return;
@@ -557,9 +547,11 @@ namespace ai::vashj
             bool const inner=s.Inner(id);
             auto const post=std::find(s.guards.begin(),s.guards.end(),id);
             if ((!inner && post==s.guards.end()) || !s.Available(bot)) return nullptr;
-            float const range=inner && bot->getClass()==CLASS_MAGE
-                ? partypos::MaxSpellRange(bot->GetPlayerbotAI(),{"fire blast","ice lance"},30.f)
-                : partypos::RangedRotationRange(bot,inner ? 30.f : 35.f);
+            // A priest intercepts with direct damage, not the shorter Mind Flay.
+            float const range=!inner ? partypos::RangedRotationRange(bot,35.f)
+                : bot->getClass()==CLASS_PRIEST
+                    ? partypos::MaxSpellRange(bot->GetPlayerbotAI(),{"shadow word: death","mind blast"},30.f)
+                    : partypos::MaxSpellRange(bot->GetPlayerbotAI(),{"fire blast","ice lance"},30.f);
             Creature* pick=nullptr;
             std::pair<bool,float> best{};
             for (ObjectGuid guid:s.nearby)
