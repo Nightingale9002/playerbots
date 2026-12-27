@@ -826,9 +826,17 @@ namespace ai::the_eye_kaelthas
             if (staff->GetEntry() == 30313 && UseEquipped(ai, 30313, bot)) return true;
         if (bot->CanAttack(prince)) return false;
         early::Advisors const actors(bot);
+        // During Summon Weapons leave the central axe and sword to the
+        // staged tank. Both acquire the closest enemy before ordinary pickup.
         if (!actors.Active())
+        {
+            Spell* summon = prince->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            if (summon && summon->m_spellInfo->Id == 36976 && !PlayerbotAI::IsTank(bot)
+                && (bot->GetDistance2d(776.f, -0.7f) < 6.f || bot->GetDistance2d(781.f, 5.f) < 6.f))
+                return early::TakePost(bot, {769.f, bot->GetPositionY(), 48.73f}, 0.6f);
             return early::InWeapons(bot) ? early::EquipWeapons(ai, bot)
                 : early::PrepareAdvisor(bot,early::Next(bot));
+        }
         if (actors.gaze)
         {
             bool const fixated = actors.gaze->GetVictim() == bot;
