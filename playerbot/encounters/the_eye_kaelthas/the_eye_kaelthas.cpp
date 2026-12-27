@@ -1,5 +1,6 @@
 #include "the_eye_kaelthas.h"
 #include "Entities/Player.h"
+#include "Movement/MoveSpline.h"
 #include "Server/Opcodes.h"
 #include "Server/WorldPacket.h"
 #include "playerbot/PlayerbotAI.h"
@@ -208,7 +209,13 @@ namespace ai::the_eye_kaelthas
                 if (lead < 21.f || pullback::SegmentDistance(raid, boss, end) < std::min(reach, 16.f) - 0.1f
                     || pullback::SegmentDistance(boss, runner, end) < std::min(gap, 14.f) - 0.1f) continue;
                 float const turn = (boss.x-raid.x)*(end.y-raid.y) - (boss.y-raid.y)*(end.x-raid.x);
-                float score = distance(runner,end) + std::abs(lead-26.f)*0.65f;
+                // Approach the flank on the first gaze. On a switch, prefer
+                // a tangent over spending the new runner's head start.
+                float const step = distance(runner,end);
+                float const closing = ((end.x-runner.x)*(boss.x-runner.x)
+                    + (end.y-runner.y)*(boss.y-runner.y)) / std::max(gap,1.f);
+                float score = step + std::abs(lead-26.f)*0.65f
+                    + 2.f*std::max(0.f,closing) + 2.f*std::max(0.f,26.f-lead);
                 if (std::abs(side) > 4.f*reach && side*turn < 0.f) score += 30.f;
                 for (XY const& member : members)
                     if (pullback::SegmentDistance(member, boss, end) < 12.f) score += 8.f;
@@ -245,7 +252,16 @@ namespace ai::the_eye_kaelthas
                         {path[i].x,path[i].y,0.f}) < margin) return false;
                 return true;
             };
-            MotionMaster::MovementScope scope(*bot->GetMotionMaster(),MovementOwner::BossMechanic);
+            auto& motion = *bot->GetMotionMaster();
+            MotionMaster::MovementScope scope(motion,MovementOwner::BossMechanic);
+            // Between planning frames revalidate the live route instead of
+            // cancelling it for a different turn that cannot start yet.
+            if (!movementplanning::Frame::Allowed() && motion.OwnsBotMovement(MovementOwner::BossMechanic)
+                && !bot->movespline->Finalized())
+            {
+                auto const end = bot->movespline->FinalDestination();
+                return encounterposition::MoveToPoint(bot,{end.x,end.y,end.z},safe,nullptr,0.7f);
+            }
             for (auto const& turn : Turns(raid,boss,start,members))
             {
                 ai::spread::Point goal{turn.end.x,turn.end.y,bot->GetPositionZ()};
@@ -601,7 +617,7 @@ namespace ai::the_eye_kaelthas
             if (bot->GetVictim() == actors.gaze && !AllowsAdvisor(bot, actors.gaze)) bot->AttackStop();
             if (fixated && early::Kite(bot, actors.gaze)) return true;
             // Even the next gaze target must already be outside melee reach.
-            if (early::Evade(bot, actors.gaze, fixated ? 23.f : 15.f)) return true;
+            if (early::Evade(bot, actors.gaze, fixated ? 23.f : 18.f)) return true;
         }
         if (!actors.fire) return false;
         // 36970 hits within 10 yd. Keep the ranged tank out of the burst.
