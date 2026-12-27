@@ -637,6 +637,9 @@ namespace
         time_t bossPullAdmittedRequest = 0;
         uint32 spreadLogAt = 0;
         bool priorityControlsChecked = false;
+        // Per decision only. Damage positioning must preserve the assigned renewal.
+        spread::Point renewalAnchor{};
+        float renewalRange = 0.0f;
         bool priorityProtectionChecked = false;
         bool mechanicPositionChecked = false;
         bool encounterFocusChecked = false;
@@ -8020,7 +8023,9 @@ namespace ai
         float const distanceSq = bot->GetDistance(target, true, DIST_CALC_NONE);
         auto const stablePosition = [&](float x, float y, float z)
         {
-            return formation.AllowsRangedPosition(bot->GetMap(), x, y, z, clearance, minimum, maximum);
+            return formation.AllowsRangedPosition(bot->GetMap(), x, y, z, clearance, minimum, maximum)
+                && (m->renewalRange <= 0.0f || encountertactics::InRangeOfAnchor(
+                    bot->GetMap(), x, y, z, m->renewalAnchor, 0.0f, m->renewalRange));
         };
         if (distanceSq >= minimum * minimum && distanceSq <= maximum * maximum
             && stablePosition(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ())
@@ -8129,7 +8134,9 @@ namespace ai
         }
         auto const stablePosition = [&](float x, float y, float z)
         {
-            return formation.AllowsRangedPosition(bot->GetMap(), x, y, z, clearance, minimum, maximum);
+            return formation.AllowsRangedPosition(bot->GetMap(), x, y, z, clearance, minimum, maximum)
+                && (m->renewalRange <= 0.0f || encountertactics::InRangeOfAnchor(
+                    bot->GetMap(), x, y, z, m->renewalAnchor, 0.0f, m->renewalRange));
         };
         bool const reposition = !stablePosition(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ())
             || (minimum > 0.0f
@@ -8177,7 +8184,7 @@ namespace ai
         if (!found && sweep->Pending()) return bot->IsMoving();
         if (!found)
         {
-            if (!formation.rangedAnchors.empty()) return false;
+            if (!formation.rangedAnchors.empty() || m->renewalRange > 0.0f) return false;
             // 最后一级：连路径上和目标四周都没有可用点 ⇒ 直接朝目标挪到"够得着"的内侧。
             float const reach = bot->GetCombinedCombatReach(target, true);
             float const want = (reach > 1.0f) ? reach * 0.8f : 2.0f;
@@ -24102,7 +24109,21 @@ namespace ai
             uint32 const castMs = GetSpellCastTime(spell, bot);
             int const renew = std::string(task.name) == "banish" ? int(castMs)
                 : malacrassTasks ? int(encountercombat::ControlRenewal(bot, task, castMs)) : int(castMs + 500);
-            if (remaining > renew) continue;
+            if (remaining > renew)
+            {
+                // A controlled helper can stay at the pull while the boss walks
+                // through its controller. Keep both spells in reach on the next move.
+                if (malacrassTasks && !PlayerbotAI::IsHeal(bot) && partycontrol::IsLongControl(spell))
+                {
+                    float range = 0.0f;
+                    if (ai->GetSpellRange(task.name, &range, nullptr, target) && range > 0.5f)
+                    {
+                        m->renewalAnchor = spread::At(target);
+                        m->renewalRange = range - 0.5f;
+                    }
+                }
+                continue;
+            }
             pending = true;
             Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
             if (cast && cast->m_spellInfo->Id != task.spell && cast->m_targets.getUnitTarget()
@@ -29735,6 +29756,7 @@ namespace ai
         }
         if (!ai->GetBot()->IsInCombat()) m->waveEntries.Reset();
         m->priorityControlsChecked = false;
+        m->renewalRange = 0.0f;
         m->priorityProtectionChecked = false;
         m->mechanicPositionChecked = false;
         m->encounterFocusChecked = false;
