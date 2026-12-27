@@ -373,6 +373,8 @@ namespace
         uint32 petMendAt = 0;           // 上次尝试 mend pet
         uint32 petReviveAt = 0;         // 上次尝试 revive pet
         uint32 petCallAt = 0;           // 上次尝试 call pet（没有可召唤的宠物时别每 tick 重试）
+        ObjectGuid trainedHunterPet;
+        uint32 trainedPetLevel = 0;
         uint32 petAliveAt = 0;          // 本次连续存活起点（>=5s 才清掉连环死亡计数）
         uint32 petReviveFailures = 0;   // 连环 revive 尝试计数
         uint32 petReviveBackoffUntil = 0; // 反复救不活时暂停宠物事务，猎人照常输出
@@ -4140,6 +4142,17 @@ namespace
     }
 
     // 返回 true = 本 tick 宠物守卫**放了技能**（占了 GCD，调用方应当立刻返回 Acted）。
+    // Previously saved pets bypass both creation paths. Check once per summon or level.
+    void PrepareSavedHunterPet(BotMem* m, Player* bot, Pet* pet)
+    {
+        if (!pet || (m->trainedHunterPet == pet->GetObjectGuid() && m->trainedPetLevel == pet->GetLevel()))
+            return;
+        m->trainedHunterPet = pet->GetObjectGuid();
+        m->trainedPetLevel = pet->GetLevel();
+        if (ai::hunterpet::WindSerpentEntry(bot))
+            ai::hunterpet::PrepareDefenses(pet);
+    }
+
     bool HunterPetGuard(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         if (!ai || !m || !s.bot || !s.bot->IsInWorld() || s.bot->getClass() != CLASS_HUNTER)
@@ -4163,6 +4176,7 @@ namespace
         }
         if (present)
         {
+            PrepareSavedHunterPet(m, s.bot, raw);
             if (!m->petAliveAt)
                 m->petAliveAt = safeNow;
             if (m->petReviveFailures && WorldTimer::getMSTimeDiff(m->petAliveAt, safeNow) >= 30000)
@@ -22148,6 +22162,7 @@ namespace ai
                 }
                 else
                 {
+                    PrepareSavedHunterPet(m, bot, bot->GetPet());
                     prepLog("pet", "aura");
                 }
                 bool const viper = inCombat && HunterRecovering(m, bot, bot->GetPowerPercent(POWER_MANA))

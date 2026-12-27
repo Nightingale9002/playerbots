@@ -623,12 +623,47 @@ uint32 ai::hunterpet::WindSerpentEntry(Player* owner)
     return owner->GetLevel() >= 66 ? 20749u : 26038u;
 }
 
+void ai::hunterpet::PrepareDefenses(Pet* pet)
+{
+#ifdef MANGOSBOT_ONE
+    if (!pet || pet->getPetType() != HUNTER_PET)
+        return;
+
+    // Public hunters keep all five schools without swapping pets or spending training points.
+    if (pet->GetLevel() >= 60 && !pet->HasSpell(35698))
+        pet->learnSpell(35698); // Avoidance
+
+    // Teach the highest level-appropriate rank in each passive resistance chain.
+    static constexpr uint32 resistanceRanks[][5] = {
+        {24493, 24497, 24500, 24501, 27052}, // Arcane
+        {23992, 24439, 24444, 24445, 27053}, // Fire
+        {24446, 24447, 24448, 24449, 27054}, // Frost
+        {24492, 24502, 24503, 24504, 27055}, // Nature
+        {24488, 24505, 24506, 24507, 27056}  // Shadow
+    };
+    uint32 const level = pet->GetLevel();
+    if (level >= 20)
+    {
+        uint32 const rank = std::min<uint32>(level / 10 - 2, 4);
+        for (auto const& ranks : resistanceRanks)
+        {
+            if (!pet->HasSpell(ranks[rank]))
+                pet->learnSpell(ranks[rank]);
+            if (pet->HasSpell(ranks[rank]))
+                for (uint32 previous = 0; previous < rank; ++previous)
+                    pet->removeSpell(ranks[previous], false);
+        }
+    }
+#endif
+}
+
 void ai::hunterpet::PrepareWindSerpent(Pet* pet)
 {
     if (!pet || pet->getPetType() != HUNTER_PET || pet->GetCreatureInfo()->Family != 27)
         return;
 
     uint32 const level = pet->GetLevel();
+    PrepareDefenses(pet);
     uint32 const breath = level >= 60 ? 25012 : level >= 48 ? 25011 : level >= 36 ? 25010
         : level >= 24 ? 25009 : level >= 12 ? 25008 : 24844;
     if (!pet->HasSpell(breath))
@@ -2189,26 +2224,6 @@ void PlayerbotFactory::InitPetSpells()
             pet->learnSpell(cowerSpellId);
         }
 
-        // Avoidance (tbc)
-        struct AvoidanceRank
-        {
-            uint32 minLevel;
-            uint32 spellId;
-        };
-        static const AvoidanceRank avoidanceRanks[] = {
-            {60, 35698}  // Avoidance
-        };
-        uint32 avoidanceSpellId = 0;
-        for (const auto& rank : avoidanceRanks)
-        {
-            if (pet->GetLevel() >= rank.minLevel)
-                avoidanceSpellId = rank.spellId;
-        }
-        if (avoidanceSpellId && !pet->HasSpell(avoidanceSpellId))
-        {
-            pet->learnSpell(avoidanceSpellId);
-        }
-
         // Natural Armor
         struct NaturalArmorRank
         {
@@ -2269,30 +2284,10 @@ void PlayerbotFactory::InitPetSpells()
             pet->learnSpell(greatStaminaSpellId);
         }
 
-        // Teach the highest level-appropriate rank in each passive resistance chain.
-        static constexpr uint32 resistanceRanks[][5] = {
-            {24493, 24497, 24500, 24501, 27052}, // Arcane
-            {23992, 24439, 24444, 24445, 27053}, // Fire
-            {24446, 24447, 24448, 24449, 27054}, // Frost
-            {24492, 24502, 24503, 24504, 27055}, // Nature
-            {24488, 24505, 24506, 24507, 27056}  // Shadow
-        };
-        uint32 const level = pet->GetLevel();
-        if (level >= 20)
-        {
-            uint32 const rank = std::min<uint32>(level / 10 - 2, 4);
-            for (auto const& ranks : resistanceRanks)
-            {
-                if (!pet->HasSpell(ranks[rank]))
-                    pet->learnSpell(ranks[rank]);
-                if (pet->HasSpell(ranks[rank]))
-                    for (uint32 previous = 0; previous < rank; ++previous)
-                        pet->removeSpell(ranks[previous], false);
-            }
-        }
-
-        if (ai::hunterpet::WindSerpentEntry(bot))
+        if (ai::hunterpet::WindSerpentEntry(bot) && pet->GetCreatureInfo()->Family == 27)
             ai::hunterpet::PrepareWindSerpent(pet);
+        else
+            ai::hunterpet::PrepareDefenses(pet);
     }
 #endif
 
