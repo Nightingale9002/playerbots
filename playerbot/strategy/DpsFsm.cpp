@@ -22290,6 +22290,14 @@ namespace ai
             if (m) m->prepDrinking = m->prepRecovering = false;
             return false;
         }
+        // While a ten-player pull is waiting, the ordinary 80% trigger would
+        // leave partially depleted casters waiting for passive regeneration.
+        if (bot->GetMap() && bot->GetMap()->GetMaxPlayers() == 10 && encounterpull::WaitingForResources(bot))
+        {
+            m->prepRecovering = !encounterpull::MemberManaReady(bot);
+            m->prepDrinking = m->prepRecovering && !bot->IsStandState() && refreshment::Drinking(bot);
+            return m->prepRecovering;
+        }
         float const mana = bot->GetPowerPercent(POWER_MANA);
         float const enterMana = 80.0f;
         float const exitMana = 100.0f;

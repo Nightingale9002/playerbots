@@ -1393,6 +1393,12 @@ namespace encounterpull
             return it==countdowns.end()?nullptr:&it->second;
         }
 
+        bool UsesPullResources(Player* scope)
+        {
+            Map* map = scope ? scope->GetMap() : nullptr;
+            return map && map->IsRaid() && (map->GetMaxPlayers() == 10 || map->GetMaxPlayers() == 25);
+        }
+
         bool ResourcesReady(Player* scope, bool botsOnly = false)
         {
             for (GroupReference* ref = scope->GetGroup()->GetFirstMember(); ref; ref = ref->next())
@@ -1481,8 +1487,8 @@ namespace encounterpull
     bool CanOpen(Player* scope, Unit* target)
     {
         if (!scope || !target || !scope->GetGroup() || !scope->GetGroup()->IsRaidGroup()
-            || !scope->IsInMap(target) || !scope->GetMap()->IsRaid()
-            || scope->GetMap()->GetMaxPlayers() != 25 || ai::maulgarmovement::PreparationTarget(target))
+            || !scope->IsInMap(target) || !UsesPullResources(scope)
+            || ai::maulgarmovement::PreparationTarget(target))
             return true;
         if (!partypos::IsBossLike(target) && !ai::magtheridon::IsChanneler(target) && !ai::leotheras::IsBinder(target))
             return true;
@@ -1495,7 +1501,8 @@ namespace encounterpull
         }
 
         uint32 const now = WorldTimer::getMSTime();
-        uint32 const precast = PrecastMs(scope, target);
+        bool const resourcesOnly = scope->GetMap()->GetMaxPlayers() == 10;
+        uint32 const precast = resourcesOnly ? 0 : PrecastMs(scope, target);
         bool started = false;
         bool held;
         {
@@ -1515,6 +1522,13 @@ namespace encounterpull
                             target->GetObjectGuid(), scope->GetObjectGuid(), true};
                     return false;
                 }
+                // Ten-player bosses share the readiness gate, not the clock.
+                // Clear the wait so recovery yields immediately to the pull.
+                if (resourcesOnly)
+                {
+                    countdowns.erase(scope->GetGroup()->GetId());
+                    return true;
+                }
                 clock = {now + OpeningDurationMs, OpeningDurationMs / 1000, scope->GetMapId(),
                     scope->GetInstanceId(), target->GetObjectGuid(), scope->GetObjectGuid()};
                 started = true;
@@ -1530,8 +1544,7 @@ namespace encounterpull
 
     bool WaitingForResources(Player* scope)
     {
-        if (!scope || !scope->GetGroup() || !scope->GetMap() || !scope->GetMap()->IsRaid()
-            || scope->GetMap()->GetMaxPlayers() != 25)
+        if (!scope || !scope->GetGroup() || !UsesPullResources(scope))
             return false;
         std::lock_guard<std::mutex> lock(countdownMutex);
         auto const clock = Find(scope);
