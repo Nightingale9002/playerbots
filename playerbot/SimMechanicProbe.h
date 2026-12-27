@@ -680,9 +680,12 @@ namespace simmechanic
                 ? WorldDatabase.PQuery("SELECT guid,id,position_x,position_y FROM creature WHERE map=568 AND position_x BETWEEN 100 AND 480 AND position_y BETWEEN 1270 AND 1580")
                 : WorldDatabase.PQuery("SELECT guid,id,position_x,position_y FROM creature WHERE map=%u",map);
             if (!spawns) return "pre-entry clean has no native spawn inventory";
+            // The in-memory CreatureData may already contain the selected random entry.
+            std::set<uint32> randomSpawns;
             do
             {
                 Field* f=spawns->Fetch();
+                if (!f[1].GetUInt32()) randomSpawns.insert(f[0].GetUInt32());
                 instance->ForceLoadGrid(f[2].GetFloat(),f[3].GetFloat());
             } while (spawns->NextRow());
             std::vector<Creature*> creatures;
@@ -717,7 +720,7 @@ namespace simmechanic
             for (Creature* creature : creatures)
             {
                 CreatureData const* data=sObjectMgr.GetCreatureData(creature->GetDbGuid());
-                if (data && !data->id && creature->IsAlive())
+                if (creature->IsAlive() && randomSpawns.count(creature->GetDbGuid()))
                     sLog.outError("[BOSS-PREENTRY-RANDOM] leader=%u map=%u inst=%u dbguid=%u entry=%u",
                         leader->GetGUIDLow(), map, instance->GetInstanceId(), creature->GetDbGuid(), creature->GetEntry());
                 if (creature->GetEntry()==onlyBoss && creature->IsAlive() && data && data->mapid==map)
