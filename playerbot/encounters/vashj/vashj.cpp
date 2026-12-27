@@ -1472,12 +1472,19 @@ namespace ai::vashj
                 if (bot->IsNonMeleeSpellCasted(false)) return false;
                 // Do not run through the raid to regain cast range while
                 // being chased, including a brief stun between two legs.
-                if (d>30.f && (pursued || (duty->acquired && !victim)))
+                // Use the live spell limit, including talents and target reach.
+                // A fixed 30 yd test let the ordinary rotation spend the first
+                // cast on Immolate while the strider was still chasing a healer.
+                bool const warlock=bot->getClass()==CLASS_WARLOCK;
+                float range=0.f;
+                bool const inRange=warlock && ai->GetSpellRange("searing pain",&range,nullptr,walker)
+                    ? bot->GetDistance(walker,true,DIST_CALC_NONE)<=range*range : d<=30.f;
+                if (!inRange && (pursued || (duty->acquired && !victim)))
                 {
                     if (bot->IsMoving()) botmove::StopOwned(bot,MovementOwner::BossMechanic);
                     return true;
                 }
-                if (d>30.f && walker->GetDistance2d(X,Y)>40.f)
+                if (!inRange && walker->GetDistance2d(X,Y)>40.f)
                 {
                     // Pick up on a flank with room for the following turn.
                     // A radial approach leaves too little lead after the first cast.
@@ -1487,13 +1494,14 @@ namespace ai::vashj
                         Point const pickup=Ring(a+turn*.68f,28.f);
                         Point const exit=Ring(a+turn*1.20f,KiteRadius);
                         if (!ClearLane(bot,walker,pickup) || !ClearLane(bot,LanePoint{pickup.x,pickup.y,0.f},exit)) continue;
+                        if (partypos::ReachedPoint2d(bot,pickup.x,pickup.y,2.f)) return warlock;
                         return Move(bot,pickup,2.f);
                     }
                     Point goal{};
                     if (ClearKitePost(bot,walker,a+.68f,goal)) return Move(bot,goal,2.f);
                     return false;
                 }
-                if (d<=30.f && bot->getClass()==CLASS_WARLOCK && walker->IsInCombat()
+                if (inRange && warlock && walker->IsInCombat()
                     && bot->CanAttack(walker) && bot->IsWithinLOSInMap(walker))
                 {
                     if (bot->IsMoving())
