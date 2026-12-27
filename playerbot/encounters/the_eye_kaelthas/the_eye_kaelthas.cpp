@@ -331,7 +331,7 @@ namespace ai::the_eye_kaelthas
             return false;
         }
 
-        bool Evade(Player* bot, Creature* source, float radius)
+        bool Evade(Player* bot, Unit* source, float radius)
         {
             hazard::Hazard area;
             area.kind = hazard::HazardKind::ScriptPoint;
@@ -701,6 +701,10 @@ namespace ai::the_eye_kaelthas
             ObjectGuid const id = item->GetObjectGuid();
             bot->SwapItem(item->GetPos(), dest);
             if (!Hand(bot, slot) || Hand(bot, slot)->GetObjectGuid() != id) return false;
+            if (item->GetEntry() == 30317 && PlayerbotAI::PullAdmissionTraceEnabled())
+                sLog.outString("[KAEL-MACE] instance=%u guid=%u regen=%u healing=%u trigger=%u",
+                    bot->GetInstanceId(), bot->GetGUIDLow(), uint32(bot->HasAura(36411)),
+                    uint32(bot->HasAura(36387)), uint32(bot->HasAura(36488)));
             std::lock_guard<std::mutex> lock(gearMutex);
             auto& record = gear.emplace(bot->GetObjectGuid(), old).first->second;
             record.temporary[slot - EQUIPMENT_SLOT_MAINHAND] = id;
@@ -893,8 +897,16 @@ namespace ai::the_eye_kaelthas
             if (summon && summon->m_spellInfo->Id == 36976 && !PlayerbotAI::IsTank(bot)
                 && (bot->GetDistance2d(776.f, -0.7f) < 6.f || bot->GetDistance2d(781.f, 5.f) < 6.f))
                 return early::TakePost(bot, {769.f, bot->GetPositionY(), 48.73f}, 0.6f);
-            return early::InWeapons(bot) ? early::EquipWeapons(ai, bot)
-                : early::PrepareAdvisor(bot,early::Next(bot));
+            if (!early::InWeapons(bot)) return early::PrepareAdvisor(bot,early::Next(bot));
+            if (early::EquipWeapons(ai, bot)) return true;
+
+            // Shield Bash picks a nearby caster even when a tank holds the
+            // Bulwark. Leave melee range before planting another Seed.
+            if (bot->getClass() == CLASS_WARLOCK)
+                if (Unit* shield = early::ActiveWeapon(bot, 21273))
+                    if (shield->GetVictim() != bot)
+                        return early::Evade(bot, shield, 10.f);
+            return false;
         }
         if (actors.gaze)
         {
