@@ -45,7 +45,9 @@ namespace ai::vashj
         {
             float a=std::atan2(mob->GetPositionY()-Y,mob->GetPositionX()-X);
             if (a<0.f) a+=Tau;
-            return size_t(a*Sectors/Tau)%Sectors;
+            // Each observed lane spans both sides of a cardinal axis.
+            // Split at the diagonals so a wave has one hunter per lane.
+            return size_t(a*Sectors/Tau+.5f)%Sectors;
         }
 
         Point Ring(float angle, float radius)
@@ -493,20 +495,17 @@ namespace ai::vashj
                 && bot->IsWithinLOSInMap(walker,true);
         }
 
-        float GuardAngle(State const& s,size_t slot)
-        {
-            return Tau*(slot+.5f)/s.guards.size();
-        }
-
         Point GuardPost(Player* bot,State const& s,size_t slot,bool& sidestep)
         {
-            float const a=GuardAngle(s,slot);
-            Point const home=Ring(a,GuardRadius);
-            // A strider entering from the stairs can cross a guard before
-            // reaching the inner ring. Use visible positions, never spawn order.
-            // The ledge east of the first corner cuts off its longer left step.
-            Point const left=Ring(a-(slot==0 ? .36f : .44f),GuardRadius);
-            Point const right=Ring(a+.44f,GuardRadius);
+            // Stand between the incoming paths to avoid the hunter dead zone.
+            // The east ledge blocks the outer post, so step wider on a smaller ring.
+            constexpr float degrees[Sectors]={0.f,90.f,192.f,271.f};
+            float const a=Tau*degrees[slot]/360.f;
+            float const radius=slot==0 ? 42.f : GuardRadius;
+            float const step=slot==0 ? .5f : .44f;
+            Point const home=Ring(a,radius);
+            Point const left=Ring(a-step,radius);
+            Point const right=Ring(a+step,radius);
             float leftRoom=24.f*24.f,rightRoom=24.f*24.f;
             sidestep=false;
             for (auto const& duty:s.kites)
