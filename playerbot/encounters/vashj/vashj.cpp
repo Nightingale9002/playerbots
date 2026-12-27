@@ -294,6 +294,7 @@ namespace ai::vashj
             if (phase!=2) return;
             // Keep dispels and totem refreshes off the interception roster.
             // Free mages and shadow priests use the shared direct-damage rotation.
+            // WaterInReach checks temporary charges each tick. Keep the roster.
             if (!waterAssigned)
             {
                 waterAssigned=true;
@@ -302,7 +303,7 @@ namespace ai::vashj
                     if (inner.size()==3) break;
                     Player* p=Member(bot,id);
                     if (p && (p->getClass()==CLASS_PRIEST || p->getClass()==CLASS_MAGE)
-                        && Available(p))
+                        && id!=slowMage)
                     {
                         inner.push_back(id);
                         sLog.outString("[VASHJ] inner-water=%s",p->GetName());
@@ -418,14 +419,49 @@ namespace ai::vashj
             Unit* victim=c->GetVictim();
             if (!victim || !victim->IsPlayer() || !k.kiter || victim->GetGUIDLow()!=k.kiter)
                 return 1000.f;
-            Point const next=k.circling && !partypos::ReachedPoint2d(victim,k.post.x,k.post.y,3.f)
+            Point const next=k.circling && !partypos::ReachedPoint2d(victim,k.post.x,k.post.y,1.6f)
                 ? k.post : Ring(NextTurn(victim,c),KiteRadius);
             return std::min(pullback::SegmentDistance(p,XY(c),XY(victim)),
                 pullback::SegmentDistance(p,XY(c),{next.x,next.y,0.f}));
         }
 
+        // The three tank/kite healers keep their assignments. The other
+        // healers escort their quadrant hunter until back above the stairs.
+        Player* FieldHunter(Player* bot,State const& s)
+        {
+            if (s.phase!=2) return nullptr;
+            for (size_t i=0;i<Sectors && i+3<s.healers.size();++i)
+                if (s.healers[i+3]==bot->GetGUIDLow())
+                    if (Player* p=Member(bot,s.guards[i]); p && (Chosen(s,p->GetGUIDLow())
+                        || p->GetDistance2d(X,Y)>52.f)) return p;
+            return nullptr;
+        }
+
+        bool FieldPost(Player* bot,State const& s,Player* hunter,Point& post)
+        {
+            // The platform lip breaks healing LOS to the lower steps. Start
+            // towards the visible tainted spawn before the first poison tick.
+            Unit* aim=hunter;
+            if (Chosen(s,hunter->GetGUIDLow()))
+                if (auto* mob=s.Get(bot,s.tainted);mob && mob->IsAlive()) aim=mob;
+            float const a=std::atan2(aim->GetPositionY()-Y,aim->GetPositionX()-X);
+            post=Ring(a,58.f);
+            if (!partypos::TerrainOK(bot->GetMap(),Z+2.f,post.x,post.y,post.z)) return false;
+            for (auto const& k:s.kites)
+            {
+                Creature* c=s.Get(bot,k.strider);
+                if (!c || !c->IsAlive() || !c->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)) continue;
+                LanePoint const end{post.x,post.y,0.f};
+                if (ChaseRoom(c,k,end)<14.f || pullback::SegmentDistance(XY(c),XY(bot),end)<14.f)
+                    return false;
+            }
+            return true;
+        }
+
         Point RaidPost(Player* bot,State const& s,unsigned id)
         {
+            Point field{};
+            if (Player* hunter=FieldHunter(bot,s); hunter && FieldPost(bot,s,hunter,field)) return field;
             // Cover the whole inner ring, even opposite the raid.
             if (s.KiteHealer(id)) return Ring(Tau*.5f,2.f);
             // The four guard posts are out of healing range from centre.
@@ -450,7 +486,7 @@ namespace ai::vashj
         {
             unsigned const id=p->GetGUIDLow();
             if (PlayerbotAI::IsTank(p) || p->isRealPlayer() || id==s.looter || id==s.relay
-                || p->GetItemByEntry(Core) || p->HasAura(StaticCharge) || s.KiteHealer(id)
+                || p->GetItemByEntry(Core) || p->HasAura(StaticCharge) || s.KiteHealer(id) || FieldHunter(p,s)
                 || std::find(s.guards.begin(),s.guards.end(),id)!=s.guards.end()
                 || (!s.kites.empty() && (s.Kiting(id) || id==s.slowMage))) return true;
             if (Chosen(s,id))
@@ -692,6 +728,12 @@ namespace ai::vashj
         {
             tank=Member(bot,s->kites.front().kiter);
             dedicated=tank && tank->GetHealth()<tank->GetMaxHealth();
+            return true;
+        }
+        if (Player* hunter=FieldHunter(bot,*s))
+        {
+            tank=hunter;
+            dedicated=hunter->GetHealth()<hunter->GetMaxHealth();
             return true;
         }
         bool const main=it-s->healers.begin()<2;
@@ -1071,7 +1113,11 @@ namespace ai::vashj
 
         bool ClearLane(Player* bot,Creature* walker,Point const& post)
         {
-            return ClearLane(bot,XY(walker),post);
+            // A safe endpoint can still drag the strider across the inner raid.
+            LanePoint const start=XY(walker);
+            float const floor=std::min(26.f,std::hypot(start.x-X,start.y-Y));
+            return pullback::SegmentDistance({X,Y,0.f},start,{post.x,post.y,0.f})+.01f>=floor
+                && ClearLane(bot,start,post);
         }
 
         // Keep the original direction when the chase is clear. Try a shorter
@@ -1083,7 +1129,7 @@ namespace ai::vashj
             float const b=std::atan2(mob.y-Y,mob.x-X);
             float const clearance=std::min(15.f,std::hypot(mob.x-self.x,mob.y-self.y));
             for (float radius:{KiteRadius,28.f,36.f})
-                for (float angle:{next,a+.52f,a-.52f,b+.94f,b-.94f,a+.82f,a-.82f})
+                for (float angle:{next,a+.52f,a-.52f,b+.94f,b-.94f,a+.82f,a-.82f,b+.68f,b-.68f})
                 {
                     Point p=Ring(angle,radius);
                     if (partypos::ReachedPoint2d(bot,p.x,p.y,3.f)
@@ -1476,15 +1522,20 @@ namespace ai::vashj
                 // At full speed the strider closes 10.5 yd in one Searing Pain.
                 bool const slowed=walker->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED);
                 float const castFloor=slowed ? 21.f : 25.f;
-                if (pursued && d>=castFloor && bot->IsNonMeleeSpellCasted(false))
+                // Pick up from spell range, then reach the ring before stopping
+                // for another cast. A slowed strider can still cut the corner.
+                bool const leaveCenter=pursued && bot->GetDistance2d(X,Y)<PlatformRadius;
+                bool const finishTurn=pursued && duty->circling
+                    && !partypos::ReachedPoint2d(bot,duty->post.x,duty->post.y,1.6f);
+                if (!leaveCenter && !finishTurn && pursued && d>=castFloor && bot->IsNonMeleeSpellCasted(false))
                     if (auto* spell=bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
                         spell && spell->m_spellInfo->Id==ai->GetAiObjectContext()->GetValue<uint32>("spell id","searing pain")->Get())
                         return true;
                 bool const stunnedLead=duty->acquired && !victim && walker->HasAuraType(SPELL_AURA_MOD_STUN);
                 // A long lead on a smaller circle cuts the chase across the raid.
-                if (d<16.f || ((pursued || stunnedLead) && d<(slowed ? 22.f : 28.f)))
+                if (leaveCenter || finishTurn || d<16.f || ((pursued || stunnedLead) && d<(slowed ? 22.f : 28.f)))
                 {
-                    if (!duty->circling || partypos::ReachedPoint2d(bot,duty->post.x,duty->post.y,3.f)
+                    if (!duty->circling || partypos::ReachedPoint2d(bot,duty->post.x,duty->post.y,1.6f)
                         || !ClearLane(bot,walker,duty->post))
                     {
                         float const next=NextTurn(bot,walker);
