@@ -17,15 +17,15 @@ static bool EncounterMember(Player* member, Player* bot) {
 
     namespace
     {
-        constexpr uint32 ExplosiveTrap = 43444, TrapDamage = 43446;
-        struct HunterSiphon { ObjectGuid boss, hunter; };
+        constexpr uint32 ExplosiveTrap = 43444, TrapDamage = 43446, Consecration = 43429;
+        struct SiphonWarning { ObjectGuid boss, victim; uint32 began = 0; };
 
-        encounterstate::Key TrapKey(Unit* unit)
+        encounterstate::Key WarningKey(Unit* unit)
         {
             return {reinterpret_cast<std::uintptr_t>(unit->GetMap()), unit->GetInstanceId(), Boss};
         }
 
-        float TrapRadius(uint32 id)
+        float EffectRadius(uint32 id)
         {
             SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(id);
             return spell ? GetSpellRadius(sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[0])) : 0.0f;
@@ -34,33 +34,43 @@ static bool EncounterMember(Player* member, Player* bot) {
 
     void NativeSpellLaunched(Unit* caster, SpellEntry const* spell, Unit* target)
     {
-        if (!spell || (spell->Id != Siphon && spell->Id != ExplosiveTrap)
+        if (!spell || (spell->Id != Siphon && spell->Id != ExplosiveTrap && spell->Id != Consecration)
             || !caster || caster->GetEntry() != Boss || caster->GetMapId() != MapId) return;
-        auto pending = encounterstate::SharedStore<HunterSiphon>().Get(TrapKey(caster), WorldTimer::getMSTime());
+        auto pending = encounterstate::SharedStore<SiphonWarning>().Get(WarningKey(caster), WorldTimer::getMSTime());
         *pending = {};
-        if (spell->Id == Siphon && target && target->GetTypeId() == TYPEID_PLAYER && target->getClass() == CLASS_HUNTER)
-            *pending = {caster->GetObjectGuid(), target->GetObjectGuid()};
+        if (spell->Id == Siphon && target && target->GetTypeId() == TYPEID_PLAYER
+            && (target->getClass() == CLASS_HUNTER || target->getClass() == CLASS_PALADIN))
+            *pending = {caster->GetObjectGuid(), target->GetObjectGuid(), WorldTimer::getMSTime()};
     }
 
     void AppendHazards(Player* bot, std::list<HazardPosition>& hazards)
     {
         if (!bot || !bot->IsInWorld() || bot->GetMapId() != MapId || !bot->IsInCombat()) return;
-        auto pending = encounterstate::SharedStore<HunterSiphon>().Find(TrapKey(bot), WorldTimer::getMSTime());
-        if (!pending || pending->hunter.IsEmpty() || PlayerbotAI::IsTank(bot)) return;
+        auto pending = encounterstate::SharedStore<SiphonWarning>().Find(WarningKey(bot), WorldTimer::getMSTime());
+        if (!pending || pending->victim.IsEmpty() || PlayerbotAI::IsTank(bot)) return;
         Creature* boss = bot->GetMap()->GetCreature(pending->boss);
-        if (!boss || !boss->IsAlive() || !boss->IsInCombat() || !boss->HasChannelObject(pending->hunter)) return;
-        Player* hunter = bot->GetMap()->GetPlayer(pending->hunter);
-        if (!hunter || !hunter->GetSpellAuraHolder(Siphon, pending->boss)) return;
+        if (!boss || !boss->IsAlive() || !boss->IsInCombat() || !boss->HasChannelObject(pending->victim)) return;
+        Player* victim = bot->GetMap()->GetPlayer(pending->victim);
+        if (!victim || !victim->GetSpellAuraHolder(Siphon, pending->boss)) return;
 
-        // Random circumference around the caster, then an immediate blast.
-        // Once launched only the actual trap GO remains dangerous, not its DoT.
-        float const offset = TrapRadius(ExplosiveTrap), blast = TrapRadius(TrapDamage);
-        if (offset <= 0.0f || blast <= 0.0f) return;
+        bool const paladin = victim->getClass() == CLASS_PALADIN;
+        // Consecration first fires 13 s after Siphon. The first tick alone
+        // leaves less time than a melee player needs to clear the radius.
+        if (paladin)
+        {
+            uint32 const elapsed = WorldTimer::getMSTimeDiff(pending->began, WorldTimer::getMSTime());
+            if (elapsed < 11000 || elapsed >= 14000) return;
+        }
+        // Explosive Trap lands at a random offset. Consecration is centered
+        // on the boss. The live hazard takes over when the spell launches.
+        float const offset = paladin ? 0.0f : EffectRadius(ExplosiveTrap);
+        float const blast = EffectRadius(paladin ? Consecration : TrapDamage);
+        if ((!paladin && offset <= 0.0f) || blast <= 0.0f) return;
         HazardPosition zone;
         zone.first = WorldPosition(boss);
         zone.info.kind = hazard::HazardKind::GroundAoe;
         zone.info.source = pending->boss;
-        zone.info.spell = ExplosiveTrap;
+        zone.info.spell = paladin ? Consecration : ExplosiveTrap;
         zone.info.x = boss->GetPositionX();
         zone.info.y = boss->GetPositionY();
         zone.info.z = boss->GetPositionZ();
