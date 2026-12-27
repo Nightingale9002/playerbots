@@ -18,7 +18,7 @@ namespace ai::the_eye_kaelthas
     bool Priority(Player* bot, Unit* target);
     Creature* Prince(Player* bot);
     Player* MainTank(Player* bot);
-    Player* CapernianTank(Player* bot, Unit* target);
+    Player* AdvisorTank(Player* bot, Unit* target);
     Player* AdvisorPatient(Player* healer);
     bool ReserveFireTankHealth(Player* bot);
     bool FireGearFor(Player* bot);

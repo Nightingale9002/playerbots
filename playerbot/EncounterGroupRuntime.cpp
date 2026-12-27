@@ -1266,7 +1266,7 @@ namespace ai::encountergroup
         if(GuardianOwner(bot,target))return true;
         if(magtheridon::AssignedTank(bot,target))return true;
         if(alar::CombatTank(bot,target))return true;
-        if(the_eye_kaelthas::CapernianTank(bot,target))return true;
+        if(the_eye_kaelthas::AdvisorTank(bot,target))return true;
         if(hydross::AssignedBossTank(bot,target))return true;
         if(nightbane::Handles(bot,target))return true;
         std::lock_guard<std::mutex> lock(mutex);Runtime const* state=Current(bot);
@@ -1285,7 +1285,7 @@ namespace ai::encountergroup
         if(Player* assigned=GuardianOwner(bot,target))return assigned;
         if(Player* assigned=magtheridon::AssignedTank(bot,target))return assigned;
         if(Player* assigned=alar::CombatTank(bot,target))return assigned;
-        if(Player* assigned=the_eye_kaelthas::CapernianTank(bot,target))return assigned;
+        if(Player* assigned=the_eye_kaelthas::AdvisorTank(bot,target))return assigned;
         if(Player* assigned=hydross::AssignedBossTank(bot,target))return assigned;
         if(nightbane::Handles(bot,target))return nightbane::Owner(bot,target);
         std::lock_guard<std::mutex> lock(mutex);Runtime const* state=Current(bot);
@@ -1317,7 +1317,7 @@ namespace ai::encountergroup
         if(Player* assigned=GuardianOwner(bot,target))return assigned==bot;
         if(Player* assigned=magtheridon::AssignedTank(bot,target))return assigned==bot;
         if(Player* assigned=alar::CombatTank(bot,target))return assigned==bot;
-        if(Player* assigned=the_eye_kaelthas::CapernianTank(bot,target))return assigned==bot;
+        if(Player* assigned=the_eye_kaelthas::AdvisorTank(bot,target))return assigned==bot;
         if(Player* assigned=hydross::AssignedBossTank(bot,target))return assigned==bot;
         if(nightbane::Handles(bot,target))return nightbane::Owner(bot,target)==bot;
         std::lock_guard<std::mutex> lock(mutex);Runtime const* state=Current(bot);

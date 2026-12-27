@@ -153,17 +153,26 @@ namespace ai::the_eye_kaelthas
             Player* fire = nullptr;
         };
 
-        Team Roster(Player* bot)
+        Team Roster(Player* bot, bool coverRoar = false)
         {
             Team team;
             if (!bot || !bot->GetGroup()) return team;
             auto const mainGuid = bot->GetGroup()->GetMainTankGuid();
+            std::array<Player*, MAX_RAID_SUBGROUPS> tanks{};
+            std::array<bool, MAX_RAID_SUBGROUPS> tremor{};
             auto earlier = [](Player* a, Player* b) { return !b || a->GetGUIDLow() < b->GetGUIDLow(); };
             for (auto* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             {
                 Player* p = ref->getSource();
                 if (!p || !p->IsAlive() || !p->IsInMap(bot) || !p->IsInWorld()) continue;
-                if (p->GetObjectGuid() == mainGuid || PlayerbotAI::IsTank(p))
+                bool const tank = p->GetObjectGuid() == mainGuid || PlayerbotAI::IsTank(p);
+                if (coverRoar && p->GetSubGroup() < tanks.size())
+                {
+                    auto const group = p->GetSubGroup();
+                    if (tank && earlier(p, tanks[group])) tanks[group] = p;
+                    if (p->getClass() == CLASS_SHAMAN && p->HasSpell(8143)) tremor[group] = true;
+                }
+                if (tank)
                 {
                     if (p->GetObjectGuid() == mainGuid || ((!team.main || team.main->GetObjectGuid() != mainGuid)
                         && earlier(p, team.main)))
@@ -175,6 +184,20 @@ namespace ai::the_eye_kaelthas
                 }
                 else if (p->getClass() == CLASS_WARLOCK && p->GetPlayerbotAI() && !p->isRealPlayer()
                     && earlier(p, team.fire)) team.fire = p;
+            }
+            // Tremor Totem pulses only in the shaman's party. Prefer the
+            // designated tank when covered, then a covered alternative.
+            if (coverRoar && team.main && team.main->GetSubGroup() < tremor.size()
+                && !tremor[team.main->GetSubGroup()])
+            {
+                Player* covered = nullptr;
+                for (uint8 i = 0; i < MAX_RAID_SUBGROUPS; ++i)
+                    if (tremor[i] && tanks[i] && earlier(tanks[i], covered)) covered = tanks[i];
+                if (covered)
+                {
+                    if (covered == team.second) team.second = team.main;
+                    team.main = covered;
+                }
             }
             return team;
         }
@@ -204,9 +227,11 @@ namespace ai::the_eye_kaelthas
             bool Active() const { return gaze || fear || fire || bomb; }
             Creature* Assigned(Player* bot) const
             {
-                Team const t = Roster(bot);
+                Team const t = Roster(bot, fear != nullptr);
                 auto* ai = bot->GetPlayerbotAI();
                 bool const melee = ai && ai->IsMelee(bot);
+                // A third tank must not inherit the melee opener on Sanguinar.
+                if (fear && bot != t.main && bot != t.second && PlayerbotAI::IsTank(bot)) return nullptr;
                 Job job = bot == t.main ? Job::Main : bot == t.second ? Job::OtherTank :
                     bot == t.fire ? Job::FireTank : melee ? Job::Melee : Job::Ranged;
                 if (job == Job::OtherTank && !fear && (!bomb || bomb->GetVictim() != bot)) return nullptr;
@@ -443,7 +468,7 @@ namespace ai::the_eye_kaelthas
             if (lane==Lane::Cast)
                 return spread::InnerRingPoint(center,26.5f,0.f,rank<9 ? 9-rank : rank+1,18);
             if (lane==Lane::Heal)
-                return spread::InnerRingPoint(center,38.f,0.f,rank<5 ? 18-2*rank : rank==5 ? 7 : 8+2*rank,36);
+                return spread::InnerRingPoint(center,38.f,0.f,rank<5 ? 18-2*rank : rank==5 ? 23 : 8+2*rank,36);
             unsigned const slot=rank%2 ? (rank+1)/2 : (30-rank/2)%30;
             return spread::InnerRingPoint(center,51.f,spread::Pi,slot,30);
         }
@@ -451,7 +476,7 @@ namespace ai::the_eye_kaelthas
         bool PrepareAdvisor(Player* bot, Creature* next)
         {
             if (!next) return false;
-            Team const team = Roster(bot);
+            Team const team = Roster(bot, next->GetEntry() == Sanguinar);
             spread::Point const center{next->GetPositionX(),next->GetPositionY(),next->GetPositionZ()};
             if (next->GetEntry()!=Capernian)
             {
@@ -500,12 +525,14 @@ namespace ai::the_eye_kaelthas
     Creature* Prince(Player* bot) { return early::Actor(bot, 19622); }
     Player* MainTank(Player* bot) { return early::Roster(bot).main; }
 
-    Player* CapernianTank(Player* bot, Unit* target)
+    Player* AdvisorTank(Player* bot, Unit* target)
     {
-        if (!target || target->GetEntry() != early::Capernian || !bot || bot->GetMapId() != 550
-            || !bot->GetGroup() || early::Advisor(bot, early::Capernian) != target) return nullptr;
+        if (!target || (target->GetEntry() != early::Capernian && target->GetEntry() != early::Sanguinar)
+            || !bot || bot->GetMapId() != 550 || !bot->GetGroup()
+            || early::Advisor(bot, target->GetEntry()) != target) return nullptr;
         Creature* prince = Prince(bot);
-        return prince && !bot->CanAttack(prince) ? early::Roster(bot).fire : nullptr;
+        if (!prince || bot->CanAttack(prince)) return nullptr;
+        return target->GetEntry() == early::Sanguinar ? early::Roster(bot, true).main : early::Roster(bot).fire;
     }
 
     void AppendHazards(Player* bot, std::list<HazardPosition>& hazards)
@@ -584,6 +611,8 @@ namespace ai::the_eye_kaelthas
         if (target->GetEntry() == early::Thaladred)
             return target->GetVictim() != bot && (!bot->GetPlayerbotAI()
                 || (!PlayerbotAI::IsTank(bot) && !bot->GetPlayerbotAI()->IsMelee(bot)));
+        if (target->GetEntry() == early::Sanguinar && PlayerbotAI::IsTank(bot))
+            if (Player* owner = AdvisorTank(bot, target)) return owner == bot;
         if (target->GetEntry() != early::Capernian) return true;
         return !bot->GetPlayerbotAI() || !bot->GetPlayerbotAI()->IsMelee(bot);
     }
@@ -962,7 +991,7 @@ namespace ai::the_eye_kaelthas
             && early::CurrentWave(bot) == Wave::Advisors && bot->HasSpell(fearWard)
             && bot->IsSpellReady(fearWard) && !bot->IsNonMeleeSpellCasted(false, false, true))
         {
-            Player* tank = early::Roster(bot).main;
+            Player* tank = early::Roster(bot, true).main;
             if (tank && !tank->HasAura(fearWard) && !tank->HasAura(44863)
                 && ai->CanCastSpell(fearWard, tank, 0) && ai->CastSpell(fearWard, tank)) return true;
         }
