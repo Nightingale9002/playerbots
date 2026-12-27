@@ -1043,7 +1043,7 @@ namespace ai::vashj
             return true;
         }
 
-        bool SafeHealerReturn(Player* bot,State const& s,Point const& home)
+        bool SafeRaidReturn(Player* bot,State const& s,Point const& home)
         {
             return bot->GetDistance2d(X,Y)<=PlatformRadius || std::hypot(home.x-X,home.y-Y)>PlatformRadius
                 || ClearRelay(bot,s,home);
@@ -1355,7 +1355,7 @@ namespace ai::vashj
                 {
                     goal=RaidPost(bot,s,bot->GetGUIDLow());
                     // A safe home can be on the far side of the chase.
-                    found=SafeHealerReturn(bot,s,goal);
+                    found=SafeRaidReturn(bot,s,goal);
                 }
                 if (found && (partypos::ReachedPoint2d(bot,goal.x,goal.y,1.6f)
                     || ChaseRoom(danger,*lane,{goal.x,goal.y,0.f})<14.f
@@ -1920,7 +1920,7 @@ namespace ai::vashj
         {
             // Returning from the stairs can cross the strider between safe
             // endpoints. Heal in place until the same corridor as a relay is clear.
-            if (!SafeHealerReturn(bot,*s,raid))
+            if (!SafeRaidReturn(bot,*s,raid))
             {
                 if (bot->IsMoving()) botmove::StopOwned(bot,MovementOwner::BossMechanic);
                 return false;
@@ -1928,6 +1928,14 @@ namespace ai::vashj
             return Move(bot,raid,1.f);
         }
         if (guard!=s->guards.end()) return false;
+        // After a tainted kill the support assignment is already gone. Check
+        // the return leg before moving back through a live chase, even when
+        // both ends are clear. Keep shooting from the outside while it passes.
+        if (!s->kites.empty() && !s->Kiting(id) && id!=s->slowMage && !SafeRaidReturn(bot,*s,raid))
+        {
+            botmove::Hold(bot,MovementOwner::BossMechanic);
+            return false;
+        }
         if (target && target->GetEntry()==Strider)
         {
             float d=bot->GetDistance(target);
