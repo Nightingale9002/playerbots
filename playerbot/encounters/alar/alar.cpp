@@ -237,7 +237,7 @@ namespace ai::alar
         Duty const d = tank ? Assign(bot, boss, scene) : Duty{};
         if (bot->GetVictim() == boss && (!Ready(scene) || (tank && (d.lead != bot || !CanEngage(bot, boss, scene)))))
             bot->AttackStop();
-        if (tank && bot->GetVictim() && bot->GetVictim()->GetEntry() == Ember
+        if (bot->GetVictim() && bot->GetVictim()->GetEntry() == Ember
             && (d.collector != bot || scene.stage == Stage::Retreat))
             bot->AttackStop();
         if (scene.stage == Stage::Diving || !partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY()))
@@ -319,20 +319,9 @@ namespace ai::alar
         if (target->GetEntry() == Ember && scene.stage == Stage::Retreat) return false;
         if (!PlayerbotAI::IsTank(bot))
         {
-            // 34133 detonates on death. Only ranged attacks after pickup,
-            // from outside the blast; never chase an unclaimed Ember.
-            if (target->GetEntry() == Ember)
-            {
-                // During flight the collector holds the pack. A detonation
-                // here can launch it onto the outer wall before Quills.
-                if (scene.stage == Stage::Platform) return false;
-                Unit* holder = target->GetVictim();
-                if (!holder || !holder->IsPlayer() || !PlayerbotAI::IsTank(static_cast<Player*>(holder)))
-                    return false;
-                float const distance = bot->GetDistance(target);
-                return distance > 15.f && distance <= 40.f && bot->GetPlayerbotAI()
-                    && !bot->GetPlayerbotAI()->IsMelee(bot);
-            }
+            // Keep DPS on Al'ar. Detonating the held pack at Rebirth
+            // knocks the collector out of reach of the next Dive Bomb adds.
+            if (target->GetEntry() == Ember) return false;
             return target != boss || scene.stage != Stage::Platform || !bot->GetPlayerbotAI()
                 || !bot->GetPlayerbotAI()->IsMelee(bot) || PlayerbotAI::IsHeal(bot);
         }
