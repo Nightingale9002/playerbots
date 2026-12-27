@@ -58,10 +58,11 @@ namespace ai::zuljin {
     // not warrant the immunity reserved for Claw Rage or critical bleeds.
     inline bool RoutineRush(Player* patient)
     {
-        if (!RushBleed(patient) || patient->GetHealthPercent() < 35.0f
+        if (!patient || patient->GetMapId() != 568 || patient->GetHealthPercent() < 35.0f
             || patient->HasAura(ClawRage, EFFECT_INDEX_1)) return false;
+        // Rush changes the victim before the charge applies its bleed.
         Creature* boss = ActiveBoss(patient);
-        return boss && boss->HasAura(43152);
+        return boss && boss->HasAura(43152) && (boss->GetVictim() == patient || RushBleed(patient));
     }
 
     bool Eagle(Player* bot);

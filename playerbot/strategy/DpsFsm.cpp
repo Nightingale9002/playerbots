@@ -3720,10 +3720,20 @@ namespace
 
     // "本体正在被危险驱赶"：逃生/追踪锥/首领机制位移的所有权，或脚下/身上/读条危险。
     //   只读现有判据，不新造危险模型。
-    bool PetEscapeActive(Player* bot)
+    bool PetEscapeActive(Player* bot, Unit* target = nullptr)
     {
         if (!bot || !bot->IsInCombat() || !bot->GetPet()) return false;
         if (ai::encountercombat::RecallPet(bot)) return true;
+        // During Energy Storm the hunter can be kiting a vortex while the
+        // pet is safe at the boss. Preserve an existing melee attack only.
+        Pet* pet = bot->GetPet();
+        if (bot->getClass() == CLASS_HUNTER && ai::encountercombat::CastPenalty(bot)
+            && pet->IsAlive() && pet->IsInMap(bot))
+        {
+            Unit* victim = pet->GetVictim();
+            if (victim && (!target || target == victim) && victim->IsAlive()
+                && pet->CanReachWithMeleeAttack(victim)) return false;
+        }
         MotionMaster* motion = bot->GetMotionMaster();
         if (motion && (motion->OwnsBotMovement(MovementOwner::Escape)
             || motion->OwnsBotMovement(MovementOwner::TrackedCone)
@@ -3834,7 +3844,7 @@ namespace
         // [2026-12-11 站长口径] 宠物自己脚下有危险时，`RecallPetWhileEscaping()` 发的召回
         //   不能被同轮后面的普通输出重新下令覆盖（以前 Follow 立刻被 Chase 顶掉，宠物留在危险区）。
         //   这里在唯一的下令入口拒发，并保持跟随；直到同一份危险快照判定宠物已脱险才恢复咬。
-        if (PetEscapeActive(s.bot))
+        if (PetEscapeActive(s.bot, s.target))
         {
             RecallPetToFollow(s.bot);
             return false;
@@ -4165,7 +4175,7 @@ namespace
         bool acted = false;
 
         // 宠物位置危险时只召回，不喂/不复活占 GCD，也不挡本体输出。
-        if (present && PetEscapeActive(s.bot))
+        if (present && PetEscapeActive(s.bot, s.target))
         {
             CommandPetAttack(s, false);   // 内部做 RecallPetToFollow 后返回
             return false;
