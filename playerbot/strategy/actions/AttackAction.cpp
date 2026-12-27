@@ -431,8 +431,14 @@ bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* targe
     if (ai->IsTank(bot)) return false;
     // An assigned pickup tank can coexist with a threat-free damage window.
     if (!strictEliteArea && encountercombat::BurnWithoutThreatCap(bot, target)) return false;
+    // Pickup ownership protects the pull. Once engaged, the explicit
+    // ignore-threat flag also applies to an assigned target (direct hits only).
     if (encountergroup::HasAssignedOwner(bot, target))
-        return !encountergroup::IsOwner(bot, target);
+    {
+        if (encountergroup::IsOwner(bot, target)) return false;
+        return strictEliteArea || !target || !target->IsInCombat()
+            || !targetpolicy::IgnoresThreat(PossibleAttackTargetsValue::IgnoreModeOf(target));
+    }
     if ((!target || !target->IsIgnoringMisdirection()) && RedirectingThreatToTank(bot)) return false;
     Map const* map = bot->GetMap();
     if (!map || (!map->IsDungeon() && !map->IsContinent())) return false;
@@ -1213,6 +1219,11 @@ bool AttackAction::WaitingForCastThreat(Player* bot, Unit* target, SpellEntry co
         && !target->IsInCombat() && !target->getThreatManager().getCurrentVictim()) return false;
     if (auto const decision = encountercombat::ThreatFor(bot, target); decision.OverridesSpell(immune))
         return decision.Holds();
+    // The immune-target forecast bypasses ShouldControlThreat. Respect
+    // the same direct-hit flag after encounter holds, never for an AoE.
+    if (immune && target->IsInCombat()
+        && targetpolicy::IgnoresThreat(PossibleAttackTargetsValue::IgnoreModeOf(target))
+        && !IsDamageArea(spell)) return false;
 
     std::set<uint32> path;
     double const extra = CompleteSpellThreat(bot, target, spell, path, 1, true);
