@@ -88,7 +88,10 @@ static bool EncounterMember(Player* member, Player* bot) {
 
 int WindowCost(int expiry, int next, int castMs) {
         for (int start = next; start <= expiry + castMs + 1000; start += 40000)
-            if (expiry >= start - castMs - 1000 && expiry <= start + 10500) return 1;
+            // Banish is precast to land at expiry. A close
+            // pre-volley landing is still preferable to casting through bolts.
+            if (expiry >= start - castMs - 1000 && expiry <= start + 10500)
+                return expiry < start ? 1 : 2;
         return 0;
     }
 
@@ -384,9 +387,14 @@ static bool VolleyEdge(Plan const& plan, uint32 now)
 static void CoverBanish(Player* bot, Creature* boss, Creature* helper, Plan& plan)
 {
     plan.releasedBanish = helper->GetObjectGuid();
-    if (partycontrol::HasLongControl(helper) || partycontrol::PendingLongControl(bot, nullptr, helper)) return;
+    // A recast is not protection if the next Firebolt lands first.
+    // Use the same cast deadline as direct spell admission. While Banish
+    // is pending only a non-damaging stun may bridge the gap, never an attack.
+    if (partycontrol::HasLongControl(helper)
+        || partycontrol::Pending(bot, nullptr, helper, partycontrol::StopsCast)) return;
     Player* main = plan.bossTank.IsEmpty() ? nullptr : bot->GetMap()->GetPlayer(plan.bossTank);
     bool const tankable = EncounterMember(main, bot) && !main->HasCharmer()
+        && !partycontrol::PendingLongControl(bot, nullptr, helper)
         && targetpolicy::Allows(PossibleAttackTargetsValue::IgnoreModeOf(helper), true);
     Player* cover = nullptr;
     delrissa::Task stun{};
