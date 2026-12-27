@@ -248,6 +248,19 @@ namespace ai::alar
         }
     }
 
+    Player* CombatTank(Player* bot, Unit* target)
+    {
+        // Resolve the same duty as TankTargets without re-entering attack
+        // admission. The ready-check assignment still owns the initial pull.
+        if (!target || target->GetEntry() != Alar || !target->IsCreature()
+            || !target->IsInCombat() || target != Active(bot)) return nullptr;
+        Creature* boss = static_cast<Creature*>(target);
+        Scene const scene = Observe(boss);
+        if (!Ready(scene)) return nullptr;
+        Player* lead = Assign(bot, boss, scene).lead;
+        return lead && CanEngage(lead, boss, scene) ? lead : nullptr;
+    }
+
     Player* OpeningTank(Player* bot, Unit* target)
     {
         if (!target || target->GetEntry() != Alar || !target->IsCreature() || target->GetMapId() != Eye
