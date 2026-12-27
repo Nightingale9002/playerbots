@@ -438,9 +438,13 @@ namespace ai::encountercombat
         return leotheras::InEncounterArea(bot);
     }
 
-    bool NeedsDirectPrecast(Unit* patient)
+    bool NeedsDirectPrecast(Unit* patient, bool* opening)
     {
-        return zuljin::ClawPulse(patient) != nullptr;
+        Aura* pulse = zuljin::ClawPulse(patient);
+        if (opening)
+            *opening = pulse && pulse->GetAuraDuration() > 0
+                && pulse->GetAuraMaxDuration() - pulse->GetAuraDuration() < 1500;
+        return pulse != nullptr;
     }
 
     bool NeedsPeriodicHealing(Unit* patient)

@@ -16051,8 +16051,20 @@ namespace ai
         // use the long heal at or above its fixed floor for the current deficit.
         double const safety = TP(m, "rank_safety", 1.0);
         double const safetyMul = safety > 0.05 && safety <= 1.0 ? safety : 1.0;
-        bool const smallGap = cfg->filler && double(HealTheory(s.bot, h.u,
-            SpellId(ai, s.bot, m, cfg->filler, false))) * safetyMul >= deficitD;
+        double const fillerHeal = cfg->filler ? double(HealTheory(s.bot, h.u,
+            SpellId(ai, s.bot, m, cfg->filler, false))) * safetyMul : 0.0;
+        bool smallGap = fillerHeal >= deficitD;
+        // Between Spirit Bolts, two Flashes cost less than one rank 9 Holy Light.
+        // Cast only one now and re-evaluate the raid before any follow-up.
+        if (!smallGap && cfg == &kHealPaladinHoly && st == State::Raid && !h.tank
+            && !h.priorityTank && !h.maintainBossTank && !h.rescuePriority
+            && h.hpPct >= 60.f && deficitD <= 2.0 * fillerHeal
+            && (!h.u->IsPlayer() || !PlayerbotAI::IsTank(static_cast<Player*>(h.u))))
+        {
+            auto const volley = ai::encountercombat::VolleyFor(s.bot);
+            smallGap = volley.active && !volley.bolts && volley.nextBolts
+                && int32(volley.nextBolts - now) > 3000;
+        }
         // Priority tank calls can bypass lowMana. Check the healer's live
         // mana too, and only report a wait if neither direct heal is affordable.
         bool const tryFlash = cfg == &kHealPaladinHoly && (lowMana
@@ -17775,10 +17787,18 @@ namespace ai
         // even at full health. The other healers can still rescue teammates.
         if (castMs > 100)
             for (HealTgt const& h : list)
-                if (encountercombat::NeedsDirectPrecast(h.u)
-                    && std::find(incoming, incoming + count, h.u) == incoming + count
-                    && encountercombat::PeriodicDamageDue(h.u, castMs - 100))
-                    return HealCastNamed(ai, m, s, direct, h, State::Emergency);
+            {
+                bool opening = false;
+                if (!encountercombat::NeedsDirectPrecast(h.u, &opening)
+                    || std::find(incoming, incoming + count, h.u) != incoming + count
+                    || !encountercombat::PeriodicDamageDue(h.u, castMs - 100)) continue;
+                // Start Holy Light before the strikes ramp up. Don't switch
+                // to a long cast late in the train or on an injured victim.
+                if (opening && cfg == &kHealPaladinHoly && h.hpPct >= 85.f
+                    && s.bot->GetPowerPercent(POWER_MANA) >= TP(m, "recover_mana", 20.0)
+                    && HealCastNamed(ai, m, s, cfg->bigHeal, h, State::Emergency)) return true;
+                return HealCastNamed(ai, m, s, direct, h, State::Emergency);
+            }
         // Other periodic effects must not displace unrelated emergencies.
         for (HealTgt const& h : list)
             if (h.rescuePriority && !encountercombat::NeedsPeriodicHealing(h.u)) return false;
