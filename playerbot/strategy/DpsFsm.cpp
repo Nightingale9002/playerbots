@@ -637,6 +637,7 @@ namespace
         time_t bossPullAdmittedRequest = 0;
         uint32 spreadLogAt = 0;
         bool priorityControlsChecked = false;
+        bool betweenSpiritBolts = false;
         // Per decision only. Damage positioning must preserve the assigned renewal.
         spread::Point renewalAnchor{};
         float renewalRange = 0.0f;
@@ -24723,6 +24724,7 @@ namespace ai
         Player* bot = ai->GetBot();
         std::vector<partycontrol::ControlTask> controls;
         auto const plan = encountercombat::VolleyFor(bot, &controls);
+        m->betweenSpiritBolts = plan.active && !plan.bolts;
         if (plan.active)
         {
             if (TryMalacrassDefense(ai, m)) return true;
@@ -25931,6 +25933,37 @@ namespace ai
     }
 
     // 返回 true = 本 tick 由 HealCore 接管（包括 Decline：治疗者也要占住施法闸）。
+    // After a trap, the tank may still be covered while a ranged member is
+    // outside every healer's selection range. Only the closest escort moves.
+    static Player* UncoveredVolleyMember(Player* bot, Player* tank)
+    {
+        auto const reachable = [](Player* healer, Player* member)
+        {
+            return HealInWorkingRange(healer, member, {}, HealingTargetRange(healer));
+        };
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->getSource();
+            if (!member || member == bot || member == tank || !member->IsAlive() || !member->IsInWorld()
+                || !member->IsInMap(bot) || !member->IsInCombat() || member->IsGameMaster()
+                || member->HasCharmer() || reachable(bot, member)) continue;
+            bool covered = false;
+            for (GroupReference* peer = bot->GetGroup()->GetFirstMember(); peer; peer = peer->next())
+            {
+                Player* other = peer->getSource();
+                if (!other || other == bot || !other->IsAlive() || !other->IsInWorld()
+                    || !other->IsInMap(bot) || other->HasCharmer() || !PlayerbotAI::IsHeal(other)) continue;
+                if (reachable(other, member) && other->IsWithinLOSInMap(member, true))
+                {
+                    covered = true;
+                    break;
+                }
+            }
+            if (!covered && tankpullhealer::Select(member, tank).healer == bot) return member;
+        }
+        return nullptr;
+    }
+
     static bool CorrectHealerWorkingPosition(PlayerbotAI* ai, BotMem* m, Player* bot)
     {
         MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Combat);
@@ -25988,13 +26021,22 @@ namespace ai
         float const dx = bot->GetPositionX() - tank->GetPositionX();
         float const dy = bot->GetPositionY() - tank->GetPositionY();
         float const dz = bot->GetPositionZ() - tank->GetPositionZ();
+        Player* anchor = tank;
+        float anchorRange = range;
         if (dx * dx + dy * dy + dz * dz <= range * range
             && holderCoveredHere
             && !partypos::MeleeFrontUnsafe(bot, tank->GetVictim(), bot->GetPositionX(), bot->GetPositionY())
             && bot->IsWithinLOSInMap(tank, true))
         {
-            m->workingPositionSweep = {};
-            return false;
+            Player* member = m->betweenSpiritBolts && !pull.puller ? UncoveredVolleyMember(bot, tank) : nullptr;
+            if (!member)
+            {
+                m->workingPositionSweep = {};
+                return false;
+            }
+            anchor = member;
+            anchorRange = std::min(HealingTargetRange(bot), tankpullhealer::Range(bot, member)) - 0.75f;
+            if (anchorRange <= 0.0f) return false;
         }
         // An unreachable tank can otherwise cause hundreds of path queries
         // in a single update. Resume the same search across healer ticks.
@@ -26007,10 +26049,16 @@ namespace ai
         std::vector<Unit*> meleeThreats;
         for (Unit* enemy : partypos::ScanHostiles(bot, 30.0f))
             if (meleeescape::ThreatensHealer(bot, enemy)) meleeThreats.push_back(enemy);
+        auto maintainsCoverage = [&](float px, float py, float pz)
+        {
+            return holderWorking(px, py, pz) && (anchor == tank
+                || (tankpullhealer::WithinRange(tank, px, py, pz, range)
+                    && partypos::SlotHasLosTo(tank, bot->GetMap(), px, py, pz)));
+        };
         auto allowed = [&](float px, float py, float pz)
-        { return meleeescape::ClearAt(bot, meleeThreats, {px,py,pz}) && holderWorking(px, py, pz); };
+        { return meleeescape::ClearAt(bot, meleeThreats, {px,py,pz}) && maintainsCoverage(px, py, pz); };
         float x, y, z;
-        if (!partypos::FindNearestCombatPosition(bot, tank, 0.0f, range, x, y, z,
+        if (!partypos::FindNearestCombatPosition(bot, anchor, 0.0f, anchorRange, x, y, z,
             false, true, false, false, false, allowed, sweep)) return false;
         float const mx = x-bot->GetPositionX(), my = y-bot->GetPositionY(), mz = z-bot->GetPositionZ();
         if (mx*mx + my*my + mz*mz <= 0.0001f) return false;
@@ -26020,9 +26068,9 @@ namespace ai
         if (!meleeescape::ClearAt(bot, meleeThreats, {x,y,z})) return false;
         std::vector<pullback::Point> checked;
         if (!ai::pullback::MoveAllowed(bot, x, y, z, &checked)) return false;
-        if (pull.shared && holderCoveredHere)
+        if ((pull.shared && holderCoveredHere) || anchor != tank)
             for (auto const& point : checked)
-                if (!holderWorking(point.x, point.y, point.z)) return false;
+                if (!maintainsCoverage(point.x, point.y, point.z)) return false;
         std::vector<G3D::Vector3> path;
         for (auto const& point : checked) path.emplace_back(point.x, point.y, point.z);
         if (!meleeescape::RouteClear(bot, meleeThreats, path)) return false;
@@ -29756,6 +29804,7 @@ namespace ai
         }
         if (!ai->GetBot()->IsInCombat()) m->waveEntries.Reset();
         m->priorityControlsChecked = false;
+        m->betweenSpiritBolts = false;
         m->renewalRange = 0.0f;
         m->priorityProtectionChecked = false;
         m->mechanicPositionChecked = false;
