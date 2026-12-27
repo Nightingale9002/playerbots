@@ -373,7 +373,7 @@ namespace ai::encountercombat
 
     bool HasFireResistanceDuty(Player* bot)
     {
-        return leotheras::FireGearFor(bot);
+        return leotheras::FireGearFor(bot) || the_eye_kaelthas::FireGearFor(bot);
     }
 
     bool PreloadDot(Player* bot, Unit* boss, unsigned firstRank)

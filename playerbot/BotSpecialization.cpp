@@ -1,7 +1,7 @@
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/encounters/hydross/hydross.h"
 #include "playerbot/encounters/solarian/solarian.h"
-#include "playerbot/encounters/leotheras/leotheras.h"
+#include "playerbot/EncounterCombat.h"
 #include "playerbot/playerbot.h"
 #include "BotSpecialization.h"
 #include "FixedGearLoadouts.h"
@@ -296,7 +296,7 @@ static constexpr uint8 HydrossCollectorTab = 6;
 
 // Equipment tab 3 is class-specific. Do not apply fire enchants to
 // the normal bear set or to Krosh's mage tank.
-static constexpr uint8 LeotherasFireTab = 3;
+static constexpr uint8 WarlockFireTab = 3;
 // Preserve the original specialization for weapons and all unchanged slots.
 static constexpr uint8 SolarianFirstTab = 7;
 static bool ArcaneSet(unsigned tab)
@@ -307,7 +307,7 @@ static bool ArcaneSet(unsigned tab)
 static bool IsResistanceTab(unsigned classId, unsigned tab)
 {
     if (ArcaneSet(tab)) return true;
-    if (classId == CLASS_WARLOCK) return tab == LeotherasFireTab;
+    if (classId == CLASS_WARLOCK) return tab == WarlockFireTab;
     return tab == HydrossFrostTab || tab == HydrossNatureTab || tab == HydrossCollectorTab;
 }
 
@@ -320,7 +320,7 @@ struct ResistanceGearEnchant
 static ResistanceGearEnchant ResistanceEnchant(uint8 slot, uint8 tab, uint8 phase)
 {
     if (ArcaneSet(tab)) return {}; // keep normal caster enchants
-    if (tab == LeotherasFireTab)
+    if (tab == WarlockFireTab)
     {
         switch (slot)
         {
@@ -409,7 +409,7 @@ static uint8 FixedEquipmentTab(Player* bot, BotSpecialization const& spec)
         && bot->GetMapId() == 550 && FixedBotGearPhase(bot) == 1 && ai::solarian::ArcaneGearFor(bot))
         return uint8(SolarianFirstTab + spec.talentTab);
     if (spec.classId == CLASS_WARLOCK && FixedBotGearPhase(bot) == 1
-        && ai::leotheras::FireGearFor(bot)) return LeotherasFireTab;
+        && ai::encountercombat::HasFireResistanceDuty(bot)) return WarlockFireTab;
     ai::encountergroup::Plan ready;
     if (spec.classId == CLASS_MAGE && bot->IsInWorld() && bot->GetMapId() == 565
         && FixedBotGearPhase(bot) == 0 && bot->GetGroup()
@@ -1807,6 +1807,10 @@ bool ResistanceGearReady(Player* bot)
                 bot->GetInstanceId(), bot->GetGUIDLow(), arcane, bot->GetMaxHealth());
         return arcane >= 415;
     }
+    if (bot->GetMapId() == 550 && spec->classId == CLASS_WARLOCK && tab == WarlockFireTab
+        && PlayerbotAI::PullAdmissionTraceEnabled())
+        sLog.outString("[KAEL-FIRE] instance=%u guid=%u fire=%d hp=%u",
+            bot->GetInstanceId(), bot->GetGUIDLow(), bot->GetResistance(SPELL_SCHOOL_FIRE), bot->GetMaxHealth());
     return true;
 }
 

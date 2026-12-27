@@ -497,6 +497,16 @@ namespace ai::the_eye_kaelthas
         return prince && !bot->CanAttack(prince) ? early::Roster(bot).fire : nullptr;
     }
 
+    bool FireGearFor(Player* bot)
+    {
+        // Gear is selected during preparation, before the prince is in combat.
+        if (!bot || bot->getClass()!=CLASS_WARLOCK || !bot->IsInWorld()
+            || bot->GetMapId()!=550 || !bot->GetGroup()) return false;
+        Creature* prince = early::Stored(bot,19622);
+        return prince && prince->IsAlive() && bot->IsWithinDistInMap(prince,105.f)
+            && early::Roster(bot).fire==bot;
+    }
+
     // Reserve the designated warlock's health from the resurrection
     // announcement until Capernian dies, including the two-second wake-up.
     bool ReserveFireTankHealth(Player* bot)

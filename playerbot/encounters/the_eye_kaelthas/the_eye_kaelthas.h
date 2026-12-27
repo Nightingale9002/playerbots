@@ -18,6 +18,7 @@ namespace ai::the_eye_kaelthas
     Player* CapernianTank(Player* bot, Unit* target);
     Player* AdvisorPatient(Player* healer);
     bool ReserveFireTankHealth(Player* bot);
+    bool FireGearFor(Player* bot);
     bool AllowsAdvisor(Player* bot, Unit* target);
     bool TankTargets(Player* bot, std::vector<Unit*>& targets);
     bool UseEquipped(PlayerbotAI* ai, unsigned entry, Unit* target);
