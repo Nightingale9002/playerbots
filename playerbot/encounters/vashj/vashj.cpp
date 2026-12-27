@@ -247,7 +247,11 @@ namespace ai::vashj
                 if (!walker || !walker->IsAlive()) continue;
                 Player* current=Member(bot,k.kiter);
                 Unit* victim=walker->GetVictim();
-                if (current && victim==current) k.acquired=true;
+                if (!k.acquired && current && victim==current && walker->getThreatManager().getThreat(current)>0.f)
+                {
+                    k.acquired=true;
+                    sLog.outString("[VASHJ] pickup=%u by=%s",walker->GetGUIDLow(),current->GetName());
+                }
                 if (k.acquired && victim && victim!=current && victim->IsPlayer()
                     && victim->getClass()==CLASS_WARLOCK)
                 {
@@ -268,6 +272,7 @@ namespace ai::vashj
                     }
                 }
                 if (current) continue;
+                k.acquired=false;
                 k.redirect=0;
                 k.circling=false;
                 {
@@ -685,7 +690,11 @@ namespace ai::vashj
         auto const post=std::find(s->guards.begin(),s->guards.end(),bot->GetGUIDLow());
         bool const guard=post!=s->guards.end();
         bool const central=s->Inner(bot->GetGUIDLow());
-        if (!melee && !guard && walker) return walker;
+        // A support crit before the first Searing Pain turns the strider
+        // into the raid. Until the assigned kiter actually has the chase,
+        // keep shooting a reachable elite. Water, slow and redirect stay live.
+        bool const pickup=walker && duty->kiter && !duty->acquired;
+        if (!melee && !guard && walker && !pickup) return walker;
         float best=10000.f;
         Creature* pick=nullptr;
         for (auto guid:s->nearby)
@@ -694,9 +703,9 @@ namespace ai::vashj
             if (!c || !c->IsAlive()) continue;
             float d=bot->GetDistance(c);
             float score=d;
-            if (central && (d>29.f || !bot->IsWithinLOSInMap(c))) continue;
+            if ((central || (pickup && !melee)) && (d>29.f || !bot->IsWithinLOSInMap(c))) continue;
             if (c->GetEntry()==Elite && melee) score-=450.f;
-            else if (c->GetEntry()==Strider && !melee && guard && d<30.f)
+            else if (c->GetEntry()==Strider && !melee && guard && c==walker && !pickup && d<30.f)
                 score-=35.f;
             else if (c->GetEntry()==Elite && (!guard || d<28.f)) score+=guard ? 60.f : -15.f;
             else continue;
