@@ -382,6 +382,33 @@ bool MoveAwayFromHazard::Execute(Event& event)
                         uint32(EscapePointBlocked(bot, value.info, origin.getX(), origin.getY(), origin.getZ())),
                         PendingExplosionRemaining(bot, value));
             };
+            // A learned frontal attack and a nearby floor hazard share one exit.
+            // Only approach the melee DPS's own target, never an unrelated cleaver.
+            using Kind = hazard::HazardKind;
+            Kind const kind = closestHazard->info.kind;
+            Unit* rearTarget = nullptr;
+            if ((kind == Kind::FrontCone || kind == Kind::SelfAuraAoe || kind == Kind::GroundAoe)
+                && hazard::RoleMask(bot) == hazard::DODGE_MELEE)
+            {
+                Unit* target = bot->GetVictim();
+                auto const& motion = *bot->GetMotionMaster();
+                if (!target && motion.GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE && motion.GetCurrent())
+                    target = motion.GetCurrent()->GetCurrentTarget();
+                if (!target) target = ai->GetUnit(::AiValueOr<ObjectGuid>(ai->GetAiObjectContext(), "current target"));
+                hazard::Hazard front;
+                if (target && hazard::FrontConeHazard(bot, target, front) && front.spell
+                    && (kind == Kind::FrontCone ? front.source == closestHazard->info.source
+                        : bot->CanReachWithMeleeAttack(target) || hazard::HazardBlocks(bot, front,
+                            origin.getX(), origin.getY(), origin.getZ())))
+                    rearTarget = target;
+            }
+            float const meleeReach = rearTarget ? bot->GetCombinedCombatReach(rearTarget, true) : 0.0f;
+            auto rearInReach = [&](G3D::Vector3 const& point)
+            {
+                return partypos::IsBehindTarget(rearTarget, point.x, point.y)
+                    && rearTarget->GetDistance(point.x, point.y, point.z, DIST_CALC_NONE) <= meleeReach
+                    && partypos::SlotHasLosTo(rearTarget, bot->GetMap(), point.x, point.y, point.z);
+            };
             LastMovement& lastMove = AI_VALUE(LastMovement&, "last movement");
             auto& nextDirection = combatmovement::StateOf(bot).escapeHazards.searchCursor;
             bool const currentEscape = !bot->GetTransport() && !bot->movespline->Finalized()
@@ -408,6 +435,15 @@ bool MoveAwayFromHazard::Execute(Event& event)
                 lastMove.hazardEscapeSpline = 0;
                 lastMove.hazardEscapeAuraSource.Clear();
                 lastMove.hazardEscapeAuraSpell = 0;
+                // A chase already heading to a safe flank must not be reversed
+                // simply because it was started by a different movement owner.
+                if (rearTarget && !bot->GetTransport() && !bot->movespline->Finalized())
+                {
+                    auto const remaining = RemainingEscapePath(bot);
+                    if (remaining.size() >= 2 && rearInReach(remaining.back())
+                        && EscapeDestinationSafe(bot, remaining, hazards))
+                        return true;
+                }
             }
 
             // The hall is narrower than Malacrass's Consecration plus
@@ -425,13 +461,10 @@ bool MoveAwayFromHazard::Execute(Event& event)
             // Each destination must be safe. Rejected points advance to another angle.
             auto escape = [&](Unit* wallBoss)
             {
-                // 候选点以**危险源为圆心**、`危险半径 + 阈值`为半径搜索，单圈 24 方向：
-                // 落点天然落在这个圆的阈外，再被别的圆盖住就换方向。一圈全被盖住就说
-                // 明整片火海没有缝隙——直接放弃，不往远处扩圈烧服务器算力。
                 constexpr float escapeThreshold = 1.5f;
                 constexpr uint8 escapeDirections = 24;
                 float const initialAngle = closestHazard->first.getAngleTo(origin);
-                float const distance = hazard::Reach(closestHazard->info) + escapeThreshold;
+                float const distance = hazardRadius + escapeThreshold;
                 bool const nativeGround = UsesNativeGroundEscape(bot, closestHazard->info, wallBoss);
                 bool const hall = nativeGround && malacrass::HallActive(bot);
                 // Group escapes use the short shared budget window so they can
@@ -439,15 +472,33 @@ bool MoveAwayFromHazard::Execute(Event& event)
                 if (!hall && (nativeGround ? !TakeGroundEscapeProbe(bot) : !movementplanning::Frame::Allowed())) return true;
                 uint32 const first = nativeGround ? nextDirection % escapeDirections : 0;
                 bool probed = false;
-                for (uint32 offset = 0; offset < escapeDirections && !probed; ++offset)
+                // Try the nearest safe rear flank first. If fire cuts it off,
+                // exit the cone sideways at the current range before trying
+                // the ordinary radial escape. Bound extra navigation probes.
+                // Native floor escapes probe once per frame. A failed rear
+                // probe must advance to the normal cursor on the next frame.
+                uint32 const rearCount = rearTarget && (!nativeGround || !first) ? escapeDirections : 0;
+                uint32 const sideCount = rearTarget && kind == Kind::FrontCone ? escapeDirections : 0;
+                uint32 const radialStart = rearCount + sideCount;
+                WorldPosition const center = rearTarget ? WorldPosition(rearTarget) : closestHazard->first;
+                float const fromTarget = rearTarget ? center.getAngleTo(origin) : initialAngle;
+                unsigned probes = 0;
+                for (uint32 offset = 0; offset < radialStart + escapeDirections && !probed; ++offset)
                 {
+                    bool const rear = offset < rearCount;
+                    bool const flank = offset < radialStart;
+                    if (flank && probes >= (rear ? 2u : 4u)) continue;
                     if (traceEscape) ++candidates;
-                    uint32 const i = (first + offset) % escapeDirections;
-                    // In the hall, try the shortest turns first. The cursor still
-                    // indexes all 24 directions in order: 0, +1, -1, ..., +12.
-                    float const direction = hall ? float((i + 1) / 2) * (i % 2 ? 1.0f : -1.0f) : float(i);
-                    float const angle = initialAngle + direction * float(2 * M_PI / escapeDirections);
-                    WorldPosition point = closestHazard->first + WorldPosition(0, distance * cos(angle), distance * sin(angle), 0.0f);
+                    uint32 const i = ((flank ? 0 : first) + offset) % escapeDirections;
+                    // Try the shortest turns first: 0, +1, -1, ..., +12.
+                    float const direction = (flank || hall) ? float((i + 1) / 2) * (i % 2 ? 1.0f : -1.0f) : float(i);
+                    float const angle = (flank ? fromTarget : initialAngle) + direction * float(2 * M_PI / escapeDirections);
+                    float const radius = rear ? meleeReach * 0.8f
+                        : flank ? std::max(meleeReach, closestHazardDistance) : distance;
+                    WorldPosition point = (flank ? center : closestHazard->first)
+                        + WorldPosition(0, radius * cos(angle), radius * sin(angle), 0.0f);
+                    if (rear && !partypos::IsBehindTarget(rearTarget, point.getX(), point.getY())) continue;
+                    if (flank && !rear && partypos::ReachedPoint2d(bot, point.getX(), point.getY(), 0.5f)) continue;
                     if (hall && !malacrass::InHall(point.getX(), point.getY())) continue;
                     float ground;
                     bool const onFloor = partypos::TerrainOK(bot->GetMap(), origin.getZ(), point.getX(), point.getY(), ground);
@@ -456,15 +507,17 @@ bool MoveAwayFromHazard::Execute(Event& event)
                     // Exit the current floor hazard without entering another one.
                     if (gate(Terrain, onFloor)
                         && gate(Wall, !wallBoss || partypos::WallBehind(wallBoss, point.getX(), point.getY(), point.getZ()))
-                        && gate(EndHazard, !IsHazardNearby(point, hazards)))
+                        && gate(EndHazard, !IsHazardNearby(point, hazards))
+                        && (!rear || rearInReach(point.getVector3())))
                     {
+                        if (flank) ++probes;
                         Movement::PointsArray path;
                         bool calculated, complete;
                         if (nativeGround)
                         {
                             if (hall && !TakeGroundEscapeProbe(bot)) return true;
                             probed = true;
-                            nextDirection = (i + 1) % escapeDirections;
+                            nextDirection = rear ? 1 : (i + 1) % escapeDirections;
                             calculated = botmove::FindGroundRoute(bot, obstacles, origin.getVector3(), point.getVector3(), path);
                             complete = calculated;
                         }
@@ -482,7 +535,8 @@ bool MoveAwayFromHazard::Execute(Event& event)
                         if (gate(NavCalc, calculated) && gate(NavType, complete))
                         {
                             if (gate(PathSize, path.size() >= 2)
-                                && gate(PathEnd, (path.back() - point.getVector3()).squaredLength() <= 1.0f)
+                                && gate(PathEnd, (path.back() - point.getVector3()).squaredLength() <= 1.0f
+                                    && (!rear || rearInReach(path.back())))
                                 && (nativeGround || botmove::RouteAroundHazards(bot, obstacles, path, true))
                                 && gate(Destination, EscapeDestinationSafe(bot, path, hazards, traceEscape ? &pathFailures : nullptr)))
                             {
@@ -530,10 +584,11 @@ bool MoveAwayFromHazard::Execute(Event& event)
                                     float length = 0.0f;
                                     for (size_t segment = 1; segment < path.size(); ++segment)
                                         length += (path[segment] - path[segment - 1]).length();
-                                    sLog.outError("[ESCAPE-START] tick=%u guid=%u source=" UI64FMTD " spline=%u length=%.3f speed=%.3f eta=%.1f explosionRemaining=%u end=%.3f,%.3f,%.3f",
+                                    sLog.outError("[ESCAPE-START] tick=%u guid=%u source=" UI64FMTD " spline=%u length=%.3f speed=%.3f eta=%.1f explosionRemaining=%u end=%.3f,%.3f,%.3f kind=%u spell=%u exit=%s",
                                         WorldTimer::getMSTime(), bot->GetGUIDLow(), closestHazard->info.source.GetRawValue(),
                                         lastMove.hazardEscapeSpline, length, bot->GetSpeed(MOVE_RUN), EscapeTravelTime(bot, length),
-                                        PendingExplosionRemaining(bot, *closestHazard), path.back().x, path.back().y, path.back().z);
+                                        PendingExplosionRemaining(bot, *closestHazard), path.back().x, path.back().y, path.back().z,
+                                        uint32(kind), closestHazard->info.spell, rear ? "rear" : flank ? "side" : "radial");
                                 }
                                 if (closestHazard->info.kind == hazard::HazardKind::SelfAuraAoe
                                     || closestHazard->info.kind == hazard::HazardKind::EnemyBuffGround)
