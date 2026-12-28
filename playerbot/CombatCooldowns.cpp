@@ -8,6 +8,7 @@
 #include "playerbot/encounters/kaelthas/kaelthas.h"
 #include "playerbot/encounters/leotheras/leotheras.h"
 #include "playerbot/encounters/maulgar/maulgar.h"
+#include "playerbot/encounters/vashj/vashj.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "playerbot/strategy/values/ThreatValues.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
@@ -146,6 +147,7 @@ namespace {
 
         uint32 const map=target->GetMapId(), entry=target->GetEntry();
         Creature* creature=static_cast<Creature*>(target);
+        if (map==vashj::MapId && vashj::FreeStriderDamage(bot,target,true)) return true;
         if (bosshealing::IsBoss(creature)) return true;
         if (combatrank::IsTrashOverride(creature)) return false;
         // Formation registration includes trash and illusions. Keep scripted
