@@ -137,6 +137,14 @@ namespace ai::vashj
         unsigned looter=0, firstSender=0, relay=0, carrier=0;
         Point relayPost{};
         unsigned relayOption=0;
+        std::vector<unsigned> blockedRelays;
+        float relayDistance=0.f;
+
+        void RejectRoute(unsigned id)
+        {
+            blockedRelays.push_back(id);
+            relay=relayOption=0;
+        }
         uint32 relayAt=0, stunAt=0, blizzardAt=0;
         std::vector<unsigned> guards, inner, runners;
 
@@ -779,12 +787,12 @@ namespace ai::vashj
 
         // Emergency shots do not change assignments. Anyone in reach can
         // help, but never send a spare down the stairs or break a handoff.
-        Creature* AssistWater(Player* bot,State const& s,bool melee)
+        Creature* AssistWater(Player* bot,State const& s,bool melee,bool instantOnly=false)
         {
             unsigned const id=bot->GetGUIDLow();
             if (PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot) || bot->HasAura(Panic)
                 || bot->HasAura(StaticCharge) || bot->HasAura(34477) || bot->GetItemByEntry(Core)) return nullptr;
-            if (s.phase==2 && ((!s.Guard(id) && !s.Inner(id)) || id==s.relay || id==s.looter || Chosen(s,id)
+            if (s.phase==2 && ((instantOnly==(s.Guard(id) || s.Inner(id))) || id==s.relay || id==s.looter || Chosen(s,id)
                 || (!s.kites.empty() && (s.Kiting(id) || id==s.slowMage)))) return nullptr;
 
             bool const hunter=bot->getClass()==CLASS_HUNTER;
@@ -795,7 +803,7 @@ namespace ai::vashj
                 Creature* c=s.Get(bot,guid);
                 if (!c || !c->IsAlive() || !IsElemental(c)) continue;
                 bool const poison=c->GetEntry()==Tainted;
-                if (poison && pick) continue;
+                if (poison && (instantOnly || pick)) continue;
                 float const r=c->GetDistance2d(X,Y);
                 if (!poison && r>best) continue;
                 if (melee ? !bot->CanReachWithMeleeAttack(c)
@@ -1384,6 +1392,7 @@ namespace ai::vashj
                     Player* current=Member(bot,s.carrier);
                     if (current && current->GetItemByEntry(Core)) return true;
                     s.carrier=id;
+                    s.blockedRelays.clear();
                     s.relayOption=0;
                     s.relay=0;
                     sLog.outString("[VASHJ] carrier=%s",bot->GetName());
@@ -1442,13 +1451,16 @@ namespace ai::vashj
                     Point p{bot->GetPositionX()+(goal->GetPositionX()-bot->GetPositionX())*fraction,
                         bot->GetPositionY()+(goal->GetPositionY()-bot->GetPositionY())*fraction, Z};
                     if (fraction==1.f) p=Station(goal);
-                    float best=1000.f;
+                    float best=2000.f;
+                    auto blocked=[&](unsigned who) {
+                        return std::find(s.blockedRelays.begin(),s.blockedRelays.end(),who)!=s.blockedRelays.end();
+                    };
                     // The sector hunter takes the first throw from below.
                     // Send the next leg inward, never back to the pickup.
                     if (id==s.firstSender)
                     {
                         Player* guard=Member(bot,s.guards[Sector(bot)]);
-                        if (s.Available(guard) && CanReceiveCore(guard)) receiver=guard;
+                        if (s.Available(guard) && !blocked(guard->GetGUIDLow()) && CanReceiveCore(guard)) receiver=guard;
                     }
                     // The pickup and the other stair guard stay outside.
                     // Use a free caster on the platform for each inward throw.
@@ -1457,32 +1469,47 @@ namespace ai::vashj
                         for (unsigned candidate:s.ranged)
                         {
                             Player* other=Member(bot,candidate);
-                            if (!other || other==bot || !s.Available(other) || Chosen(s,candidate)
+                            if (!other || other==bot || blocked(candidate) || !s.Available(other) || Chosen(s,candidate)
                                 || (other->getClass()==CLASS_HUNTER || s.Guard(candidate)) || !CanReceiveCore(other)) continue;
                             // Keep both interceptors free when a main DPS can relay.
                             float const score=other->GetDistance2d(p.x,p.y)+(s.Inner(candidate) ? 1000.f : 0.f);
                             if (score<best) { best=score; receiver=other; }
                         }
                     }
+                    if (!receiver)
+                    {
+                        // Retry earlier runners only after trying the other available teammates.
+                        s.blockedRelays.clear();
+                        s.itemAt=now;
+                        return waitForRelay();
+                    }
                     unsigned option=s.relayOption;
                     // Finish on the raid side if the same throw reaches it.
                     // Returning through the activated generator can trap a caster.
                     Point const inside=Station(goal,-2.6f);
                     unsigned direct=0;
-                    if (receiver && !option && receiver->getClass()!=CLASS_HUNTER && !s.Guard(receiver->GetGUIDLow())
+                    if (!option && id==s.firstSender && !receiver->IsMoving()
+                        && receiver->GetDistance2d(goal->GetPositionX(),goal->GetPositionY())<distance
+                        && bot->IsWithinDistInMap(receiver,39.f) && bot->IsWithinLOSInMap(receiver)
+                        && AcceptsThrow(bot,receiver,item))
+                        p={receiver->GetPositionX(),receiver->GetPositionY(),receiver->GetPositionZ()};
+                    else if (!option && receiver->getClass()!=CLASS_HUNTER && !s.Guard(receiver->GetGUIDLow())
                         && std::hypot(inside.x-bot->GetPositionX(),inside.y-bot->GetPositionY())<=37.f
                         && RelayPoint(bot,receiver,inside,p,direct) && direct==1 && ClearRelay(receiver,s,p))
                         option=direct;
-                    else if (!receiver || !RelayPoint(bot,receiver,Station(goal),p,option) || !ClearRelay(receiver,s,p))
+                    else if (!RelayPoint(bot,receiver,Station(goal),p,option))
                     {
-                        // Once all alternatives have been exhausted, allow
-                        // the first post again when the obstruction clears.
-                        s.relayOption=0;
-                        s.itemAt=now;
+                        s.RejectRoute(receiver->GetGUIDLow());
+                        return waitForRelay();
+                    }
+                    if (!ClearRelay(receiver,s,p) || CrossesElite(receiver,s,p))
+                    {
+                        s.RejectRoute(receiver->GetGUIDLow());
                         return waitForRelay();
                     }
                     s.relayOption=option;
                     s.relayPost=p;
+                    s.relayDistance=receiver->GetDistance2d(p.x,p.y);
                     s.relay=receiver->GetGUIDLow();
                     s.relayAt=now;
                     sLog.outString("[VASHJ] relay=%s from=%s %.1f %.1f to %.1f %.1f %.1f",receiver->GetName(),bot->GetName(),
@@ -1538,20 +1565,27 @@ namespace ai::vashj
                         if (bot->IsMoving()) botmove::Hold(bot,MovementOwner::BossMechanic);
                         return true;
                     }
-                    if (!ClearRelay(bot,s,s.relayPost))
-                    {
+                    auto reroute=[&](char const* why) {
+                        sLog.outString("[VASHJ] relay-change=%s why=%s",bot->GetName(),why);
                         if (bot->IsMoving()) botmove::StopOwned(bot,MovementOwner::BossMechanic);
+                        s.RejectRoute(id);
                         return true;
+                    };
+                    if (!ClearRelay(bot,s,s.relayPost) || CrossesElite(bot,s,s.relayPost))
+                        return reroute("unsafe");
+                    float const remaining=bot->GetDistance2d(s.relayPost.x,s.relayPost.y);
+                    if (remaining+.5f<s.relayDistance)
+                    {
+                        s.relayDistance=remaining;
+                        s.relayAt=now;
                     }
                     MotionMaster::MovementScope scope(*bot->GetMotionMaster(),MovementOwner::BossMechanic);
                     botmove::Reserve(bot,MovementOwner::BossMechanic);
                     char const* reason=nullptr;
                     if (!encounterposition::MoveToPoint(bot,s.relayPost,{},nullptr,1.f,false,&reason)
-                        && WorldTimer::getMSTimeDiff(s.relayAt,now)>2000)
-                    {
-                        sLog.outString("[VASHJ] blocked=%s why=%s",bot->GetName(),reason ? reason : "unknown");
-                        s.relayAt=now;
-                    }
+                        && ((reason && std::string(reason)=="hazard-route")
+                            || WorldTimer::getMSTimeDiff(s.relayAt,now)>2000))
+                        return reroute(reason ? reason : "stalled");
                     return true;
                 }
             }
@@ -2150,6 +2184,27 @@ namespace ai::vashj
         if (bot->getClass()==CLASS_SHAMAN && !healer && !tank && !tainted
             && (!target || target->GetEntry()!=Tainted) && duty && duty->acquired
             && CoverChill(ai,walker,kite)) return true;
+        // Spend only a free instant on platform water. Preserve the main target and movement.
+        if (!water && !tainted && !tank && !healer && (!target || target->GetEntry()!=Tainted)
+            && !ai->SkillIssuedThisTick() && !bot->HasGCD(nullptr) && !bot->IsNonMeleeSpellCasted(false,false,true))
+        {
+            if (Creature* add=AssistWater(bot,*s,ai->IsMelee(bot),true))
+            {
+                auto hit=[&](char const* name) {
+                    uint32 const spell=ai->GetAiObjectContext()->GetValue<uint32>("spell id",name)->Get();
+                    if (!spell || !bot->IsSpellReady(spell) || !ai->CanCastSpell(spell,add,EFFECT_MASK_ALL)) return false;
+                    botmove::Face(bot,add);
+                    return ai->CastSpell(spell,add);
+                };
+                switch (bot->getClass())
+                {
+                    case CLASS_WARLOCK: if (hit("shadowburn")) return true; break;
+                    case CLASS_SHAMAN: if (hit("earth shock") || hit("frost shock")) return true; break;
+                    case CLASS_MAGE: if (hit("fire blast") || hit("ice lance")) return true; break;
+                    case CLASS_HUNTER: if (hit("arcane shot")) return true; break;
+                }
+            }
+        }
         bool const urgentWater=water && target->GetDistance2d(X,Y)<=PlatformRadius;
         if (water && !tank && ai->IsMelee(bot))
         {
