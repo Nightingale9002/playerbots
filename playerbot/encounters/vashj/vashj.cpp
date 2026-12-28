@@ -1916,8 +1916,8 @@ namespace ai::vashj
             // Use the same 11 yd panic boundary as ranged movement below.
             // Dropping the channel at 13 left the mage casting damage in place.
             bool const safe=assigned && walker->GetVictim()!=bot && bot->GetDistance(walker)>=11.f;
-            // A different slow must not prevent the first tick or a refresh.
-            // Keep a live channel while the strider is within its 8 yd radius.
+            // A live chill can outlast coverage at the old location.
+            Spell* refresh=nullptr;
             if (Spell* channel=bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
                 channel && channel->m_spellInfo && channel->m_spellInfo->Id==10)
             {
@@ -1930,13 +1930,26 @@ namespace ai::vashj
                     // pulse, then re-aim before the last chill runs out.
                     if (WorldTimer::getMSTimeDiff(s.blizzardAt,WorldTimer::getMSTime())<1500
                         || bot->HasGCD(nullptr) || ai->SkillIssuedThisTick()) return true;
-                    for (uint32 spell:{12486u,12485u,12484u})
-                        if (auto* chill=walker->GetSpellAuraHolder(spell); chill && chill->GetAuraDuration()>2000)
-                            return true;
+                    bool leaving=false;
+                    if (Unit* victim=walker->GetVictim(); victim && walker->IsMoving())
+                    {
+                        // Check the next pulse along the visible chase. Do not
+                        // re-aim when entering the circle from its far edge.
+                        float const a=walker->GetAngle(victim);
+                        float const dx=std::cos(a),dy=std::sin(a);
+                        float const lead=std::min(5.f,walker->GetSpeed(MOVE_RUN));
+                        leaving=(walker->GetPositionX()-x)*dx+(walker->GetPositionY()-y)*dy>0.f
+                            && walker->GetDistance(x-lead*dx,y-lead*dy,z,DIST_CALC_NONE)>8.f*8.f;
+                    }
+                    if (!leaving)
+                        for (uint32 spell:{12486u,12485u,12484u})
+                            if (auto* chill=walker->GetSpellAuraHolder(spell); chill && chill->GetAuraDuration()>2000)
+                                return true;
+                    refresh=channel;
                 }
-                bot->InterruptSpell(CURRENT_CHANNELED_SPELL,false);
+                else bot->InterruptSpell(CURRENT_CHANNELED_SPELL,false);
             }
-            if (!safe || !bot->IsWithinLOSInMap(walker)) return false;
+            if (!safe || !bot->IsWithinLOSInMap(walker)) return refresh!=nullptr;
 
             Point center{walker->GetPositionX(),walker->GetPositionY(),walker->GetPositionZ()};
             // Aim ahead along the visible chase, while still covering the mob.
@@ -1953,12 +1966,20 @@ namespace ai::vashj
             float const distanceSq=bot->GetDistance(center.x,center.y,center.z,DIST_CALC_NONE);
             if (distanceSq>30.f*30.f)
             {
-                if (distanceSq>37.f*37.f) return false;
+                if (distanceSq>37.f*37.f) return refresh!=nullptr;
                 float const a=bot->GetAngle(walker);
                 center={bot->GetPositionX()+29.5f*std::cos(a),bot->GetPositionY()+29.5f*std::sin(a),center.z};
                 if (!partypos::TerrainOK(bot->GetMap(),center.z+2.f,center.x,center.y,center.z)
                     || bot->GetDistance(center.x,center.y,center.z,DIST_CALC_NONE)>30.f*30.f
-                    || walker->GetDistance(center.x,center.y,center.z,DIST_CALC_NONE)>8.f*8.f) return false;
+                    || walker->GetDistance(center.x,center.y,center.z,DIST_CALC_NONE)>8.f*8.f) return refresh!=nullptr;
+            }
+            if (refresh)
+            {
+                // Keep the current pulses when the replacement is not legal.
+                if (bot->IsMoving() || !bot->IsSpellReady(*refresh->m_spellInfo)
+                    || !dpsfsm::CanStartDamageArea(bot,refresh->m_spellInfo,center.x,center.y,center.z)
+                    || !ai->CanCastSpell(10u,center.x,center.y,center.z,0)) return true;
+                bot->InterruptSpell(CURRENT_CHANNELED_SPELL,false);
             }
             if (bot->IsMoving()) botmove::StopOwned(bot,MovementOwner::BossMechanic);
             if (bot->IsMoving() || bot->HasGCD(nullptr) || ai->SkillIssuedThisTick()
