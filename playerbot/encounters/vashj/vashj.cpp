@@ -1211,6 +1211,18 @@ namespace ai::vashj
             return !player->GetItemByEntry(Core) && player->CanStoreNewItem(NULL_BAG,NULL_SLOT,dest,Core,1)==EQUIP_ERR_OK;
         }
 
+        // Throw Tainted Core uses TARGET_UNIT_FRIEND. Check the same
+        // recipient and reverse spell LOS as FillUnitTargets, without
+        // starting a cast or touching the item's in-use state.
+        bool AcceptsThrow(Player* from,Player* to,Item* item)
+        {
+            auto const* info=sSpellTemplate.LookupEntry<SpellEntry>(item->GetProto()->Spells[0].SpellId);
+            if (!info || !from->CanAssistSpell(to,info) || !CanReceiveCore(to)) return false;
+            Spell probe(from,info,TRIGGERED_NONE);
+            probe.m_targets.setUnitTarget(to);
+            return probe.CheckTarget(to,EFFECT_INDEX_0,false,false);
+        }
+
         bool LootCore(Player* bot,Creature* dead)
         {
             if (!dead->m_loot || !dead->m_loot->CanLoot(bot)) return false;
@@ -1410,6 +1422,9 @@ namespace ai::vashj
                         option=direct;
                     else if (!receiver || !RelayPoint(bot,receiver,Station(goal),p,option) || !ClearRelay(receiver,s,p))
                     {
+                        // Once all alternatives have been exhausted, allow
+                        // the first post again when the obstruction clears.
+                        s.relayOption=0;
                         s.itemAt=now;
                         return waitForRelay();
                     }
@@ -1422,11 +1437,14 @@ namespace ai::vashj
                 }
                 bool const arrived=partypos::ReachedPoint2d(receiver,s.relayPost.x,s.relayPost.y,1.f);
                 bool const clear=bot->IsWithinDistInMap(receiver,39.f) && bot->IsWithinLOSInMap(receiver);
-                if (arrived && !clear)
+                if (arrived && (!clear || (!receiver->IsMoving() && !AcceptsThrow(bot,receiver,item))))
                 {
-                    // The actual landing position can be occluded even when the sampled point was clear.
-                    sLog.outString("[VASHJ] relay-reject=%s option=%u range=%.1f los=%u",receiver->GetName(),
-                        s.relayOption,bot->GetDistance(receiver),unsigned(bot->IsWithinLOSInMap(receiver)));
+                    // Preserve the option cursor so the next assignment
+                    // tries a different landing point with the same core.
+                    sLog.outString("[VASHJ] relay-reject=%s option=%u range=%.1f los=%u reverse=%u space=%u",
+                        receiver->GetName(),s.relayOption,bot->GetDistance(receiver),
+                        unsigned(bot->IsWithinLOSInMap(receiver)),unsigned(receiver->IsWithinLOSInMap(bot,true)),
+                        unsigned(CanReceiveCore(receiver)));
                     s.relay=0;
                     s.itemAt=now;
                     return true;
