@@ -1294,6 +1294,12 @@ namespace ai::vashj
         }
         else
         {
+            // In P3 even the last elite can be cleaved with Vashj. The
+            // common area layer still checks both targets and the full blast.
+            if (s->phase==3 && tanked(focus))
+                if (Creature* boss=s->Get(bot,s->boss); boss && boss->IsAlive() && tanked(boss)
+                    && bot->CanAttack(boss) && focus->IsWithinDistInMap(boss,8.f)
+                    && boss->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)) return boss;
             // A bear may still hold a second elite beside the collector.
             // Keep the ordinary same-tank pack when it is already available.
             if ((s->HasDeckStrider() && bot->getClass()!=CLASS_WARLOCK)
@@ -2455,8 +2461,9 @@ namespace ai::vashj
         float const x=bot->GetPositionX(),y=bot->GetPositionY();
         bool const mt=tank && id==s.BossTank(bot);
         bool const spread=s.finalAngle.count(id)!=0;
-        float const cx=spread ? boss->GetPositionX() : X;
-        float const cy=spread ? boss->GetPositionY() : Y;
+        bool const addTank=tank && !mt;
+        float const cx=spread || addTank ? boss->GetPositionX() : X;
+        float const cy=spread || addTank ? boss->GetPositionY() : Y;
         bool const close=spread && std::hypot(x-cx,y-cy)<RootClearance;
         bool const pool=poisoned(x,y);
         bool const danger=pool || close || (!tank && crowded(x,y))
@@ -2472,8 +2479,7 @@ namespace ai::vashj
         Unit* focus=nullptr;
         if (tank)
         {
-            // Face the boss away from the add pack. Move the melee group
-            // only when the boss or its tank would stand in poison.
+            // Pick up loose adds before bringing them to the live boss position.
             if (!danger)
             {
                 std::vector<Unit*> targets;
@@ -2490,8 +2496,27 @@ namespace ai::vashj
                     }
                 if (mt && radius<15.f && x<X-4.f && bot->CanReachWithMeleeAttack(boss)) return false;
             }
-            angle=mt ? Tau*.5f : id==s.collector ? -.2f : .2f;
-            radius=10.f;
+            if (mt)
+            {
+                angle=Tau*.5f;
+                radius=10.f;
+            }
+            else
+            {
+                // Stand on separate flanks opposite the main tank. Pull through
+                // the boss first when an elite is still outside the cleave pack.
+                Player* main=Member(bot,s.BossTank(bot));
+                float const away=main ? std::atan2(cy-main->GetPositionY(),cx-main->GetPositionX()) : 0.f;
+                angle=away+(id==s.collector ? -1.1f : 1.1f);
+                radius=4.f;
+                for (ObjectGuid guid:s.nearby)
+                    if (Creature* elite=s.Get(bot,guid); elite && elite->GetEntry()==Elite && elite->IsAlive()
+                        && elite->GetVictim()==bot && elite->GetDistance2d(cx,cy)>8.f)
+                    {
+                        angle=std::atan2(cy-elite->GetPositionY(),cx-elite->GetPositionX());
+                        break;
+                    }
+            }
         }
         else if (charged)
         {
@@ -2522,7 +2547,7 @@ namespace ai::vashj
         for (float turn:{0.f,.4f,-.4f,.8f,-.8f,1.2f,-1.2f,1.6f,-1.6f,2.f,-2.f,2.4f,-2.4f,2.8f,-2.8f,3.14f})
             for (float r:{radius,std::max(6.f,radius-6.f),std::min(29.f,radius+6.f)})
             {
-                if (spread && r<RootClearance+1.6f) continue;
+                if ((spread && r<RootClearance+1.6f) || (addTank && !danger && r>6.f)) continue;
                 Point p=Ring(angle+turn,r);
                 p.x+=cx-X;
                 p.y+=cy-Y;
