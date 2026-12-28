@@ -1,5 +1,6 @@
 #include "playerbot/playerbot.h"
 #include "ImbueAction.h"
+#include "playerbot/EncounterCombat.h"
 #include "playerbot/PlayerbotAI.h"
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/ServerFacade.h"
@@ -202,7 +203,9 @@ bool TryEmergencyAction::Execute(Event& event)
         return false;
 
     // If bot does not have aggro: use bandage instead of potion/stone/crystal
-    if (!(AI_VALUE(uint8, "my attacker count") >= 1) && !bot->HasAura(11196)) // Recently bandaged
+    if (!(AI_VALUE(uint8, "my attacker count") >= 1) && !bot->HasAura(11196)
+        && !(bot->GetMapId()==548 && bot->GetHealthPercent()>35.f
+            && encountercombat::PreferLightningBolt(bot, AI_VALUE(Unit*, "current target")))) // Recently bandaged
     {
         Item* bandage = ai->FindBandage();
         if (bandage)

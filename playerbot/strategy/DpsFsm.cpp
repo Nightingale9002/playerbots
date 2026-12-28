@@ -12484,6 +12484,9 @@ namespace ai
         // A knock-up can cross the range twice without moving the group.
         // Defer only relocation until landing, not replacement of a dead totem.
         if (range > 0.0f
+            // Keep cleansing, tremor, expired and destroyed totems eligible.
+            && !(m->spec == Spec::Elemental && slot != TOTEM_SLOT_EARTH
+                && encountercombat::PreferLightningBolt(s.bot, s.target))
             && s.bot->GetDistance(m->totemPos[slot][0], m->totemPos[slot][1], m->totemPos[slot][2]) > range
             && !s.bot->hasUnitState(UNIT_STAT_PROPELLED) && !s.bot->GetMotionMaster()->IsBotKnockback()
             && !s.bot->IsFalling() && !ai->IsJumping())

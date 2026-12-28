@@ -1374,6 +1374,9 @@ namespace ai::vashj
         // Main ranged close the gap instead of switching to a nearby elite.
         // Interceptors keep their posts and use their blind arc for elites.
         if (slowed && !melee && !guard && !central) return walker;
+        // Do not start a fresh elite rotation during the first slow pickup.
+        if (walker && walker->IsAlive() && !melee && !guard && !central
+            && bot->getClass()==CLASS_WARLOCK && !slowed) return nullptr;
         if (!melee && !guard && s->Available(bot))
         {
             float const reach=partypos::RangedRotationRange(bot,30.f);
@@ -2072,6 +2075,7 @@ namespace ai::vashj
             // Prefer an open turn that preserves the lead, even at the platform edge.
             float const lead=walker->GetVictim()==bot ? walker->GetDistance2d(self.x,self.y,DIST_CALC_NONE) : 0.f;
             float best=0.f;
+            float const preferred=lead ? std::min(39.f,std::hypot(self.x-X,self.y-Y))-1.f : 0.f;
             for (float radius:{KiteRadius,PlatformRadius,28.f,36.f,39.f,42.f})
             {
                 // If both turns are blocked, the actual victim can step
@@ -2081,15 +2085,17 @@ namespace ai::vashj
                 if (radius==PlatformRadius && lead==0.f) continue;
                 for (float angle:{next,a+.52f,a-.52f,a+.2f,a-.2f,b+.94f,b-.94f,a+.82f,a-.82f,b+.68f,b-.68f,a,a+.05f,a-.05f})
                 {
-                    if (outward && std::abs(angle-a)>.1f) continue;
+                    // A pursued caster at the outer edge needs tangential exits too.
+                    if (outward && std::abs(angle-a)>.82f) continue;
                     Point p=Ring(angle,radius);
                     float const gap=walker->GetDistance2d(p.x,p.y,DIST_CALC_NONE);
                     if (partypos::ReachedPoint2d(bot,p.x,p.y,3.f)
-                        || gap<20.f*20.f || gap<=best
+                        || gap<20.f*20.f || (gap<=best && (gap<lead || radius<preferred))
                         || pullback::SegmentDistance(mob,self,{p.x,p.y,0.f})+.01f<clearance
                         || !ClearLane(bot,walker,p,margin)) continue;
                     post=p;
-                    if (gap>=lead) return true;
+                    // Keep an escape on the current ring ahead of an inward chord.
+                    if (gap>=lead && radius>=preferred) return true;
                     best=gap;
                 }
             }
@@ -2898,7 +2904,7 @@ namespace ai::vashj
         {
             uint32 const elapsed=WorldTimer::getMSTimeDiff(s->waveAt,WorldTimer::getMSTime());
             auto slot=std::find(s->lookouts.begin(),s->lookouts.end(),id);
-            if (elapsed>=(snowScout ? 46000u : 51000u) && elapsed<68000 && (snowScout || slot!=s->lookouts.end()))
+            if (elapsed>=(snowScout ? 41000u : 51000u) && elapsed<68000 && (snowScout || slot!=s->lookouts.end()))
             {
                 // Cover opposite halves before the random entrance is known.
                 // The stair lip may be blocked by the elite pack.
@@ -2907,7 +2913,8 @@ namespace ai::vashj
                     float const side=id==s->slowMage ? 0.f : Tau*.5f;
                     for (float offset:{0.f,.55f,-.55f,1.f,-1.f})
                     {
-                        Point post=Ring(side+offset,GuardRadius-5.f);
+                        // Stage nearer the centre so either flank can reach the stair lip.
+                        Point post=Ring(side+offset,PlatformRadius);
                         if (!partypos::TerrainOK(bot->GetMap(),Z+2.f,post.x,post.y,post.z)
                             || CrossesElite(bot,*s,post)) continue;
                         if (partypos::ReachedPoint2d(bot,post.x,post.y,1.6f)) break;
@@ -2955,9 +2962,11 @@ namespace ai::vashj
         {
             Player* owner=Member(bot,s->slowMage);
             auto const* snow=sSpellTemplate.LookupEntry<SpellEntry>(10u);
-            if (owner && !owner->IsWithinDistInMap(walker,37.f)
+            if (owner && (!owner->IsWithinDistInMap(walker,37.f) || !owner->IsWithinLOSInMap(walker))
                 && !owner->GetCurrentSpell(CURRENT_CHANNELED_SPELL)
-                && bot->GetDistance(walker)+8.f<owner->GetDistance(walker)
+                && (bot->GetDistance(walker)+8.f<owner->GetDistance(walker)
+                    || (!owner->IsWithinLOSInMap(walker) && bot->IsWithinDistInMap(walker,37.f)
+                        && bot->IsWithinLOSInMap(walker)))
                 && snow && bot->GetPower(POWER_MANA)>=Spell::CalculatePowerCost(snow,bot))
                 std::swap(s->slowMage,s->reliefMage);
         }
