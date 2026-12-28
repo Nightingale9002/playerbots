@@ -576,7 +576,7 @@ namespace ai::vashj
             if (s.Inner(id))
             {
                 auto const slot=std::find(s.inner.begin(),s.inner.end(),id);
-                return Ring(slot==s.inner.begin() ? -Tau/4.f : Tau/4.f,8.f);
+                return Ring(slot==s.inner.begin() ? -Tau/4.f : Tau/4.f,22.f);
             }
             // No common rally point. GiveWay chooses a local escape,
             // and unassigned healers stay where they can heal.
@@ -1749,6 +1749,40 @@ namespace ai::vashj
         // Reposition only when the post cannot cover a visible lane.
         // Compare firing points on the same stair and let the shared
         // navigator admit each route, including live strider obstacles.
+        // Move the nearer free interceptor along the lip before an
+        // uncovered water reaches the platform. Stay on the upper floor.
+        bool InterceptPost(Player* bot,State const& s,Point& post)
+        {
+            float const edge=22.f;
+            float best=edge+WaterRange(bot);
+            bool found=false;
+            for (ObjectGuid guid:s.nearby)
+            {
+                Creature* c=s.Get(bot,guid);
+                if (!c || !c->IsAlive() || c->GetEntry()!=Enchanted) continue;
+                float const r=c->GetDistance2d(X,Y);
+                if (r>=best || !bot->CanAttack(c) || !c->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)) continue;
+                Player* guard=Member(bot,s.guards[Sector(c)]);
+                if (r>PlatformRadius && s.Available(guard,true) && !Chosen(s,guard->GetGUIDLow())
+                    && guard->IsWithinDistInMap(c,WaterRange(guard)) && guard->IsWithinLOSInMap(c)) continue;
+                Point const p=Ring(std::atan2(c->GetPositionY()-Y,c->GetPositionX()-X),edge);
+                if (!ClearRelay(bot,s,p) || CrossesElite(bot,s,p)) continue;
+                float const d=bot->GetDistance2d(p.x,p.y);
+                if (std::any_of(s.inner.begin(),s.inner.end(),[&](unsigned id) {
+                    Player* other=Member(bot,id);
+                    if (other==bot || !s.Available(other)) return false;
+                    if (other->GetVictim()==c) return true;
+                    if (other->GetVictim() && other->GetVictim()->GetEntry()==Enchanted) return false;
+                    return std::make_pair(other->GetDistance2d(p.x,p.y),id)<std::make_pair(d,bot->GetGUIDLow())
+                        && ClearRelay(other,s,p) && !CrossesElite(other,s,p);
+                })) continue;
+                best=r;
+                post=p;
+                found=true;
+            }
+            return found;
+        }
+
         bool WaterShotPost(Player* bot, State const& s, size_t slot, Point& post)
         {
             Creature* first=nullptr;
@@ -2414,6 +2448,15 @@ namespace ai::vashj
             }
         if (holdShot || it==s->angle.end()) return false;
         Point raid=RaidPost(bot,*s,id);
+        if (s->Inner(id) && !water && s->Available(bot) && (!target || target->GetEntry()!=Tainted))
+        {
+            Point intercept;
+            if (InterceptPost(bot,*s,intercept))
+            {
+                if (partypos::ReachedPoint2d(bot,intercept.x,intercept.y,1.6f)) return false;
+                return Advance(bot,intercept);
+            }
+        }
         if (s->Inner(id) && bot->GetDistance2d(X,Y)>PlatformRadius && SafeRaidReturn(bot,*s,raid))
             return Advance(bot,raid);
         if (s->Inner(id) && !target && SafeRaidReturn(bot,*s,raid))
