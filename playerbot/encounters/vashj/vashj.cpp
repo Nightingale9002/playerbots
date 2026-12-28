@@ -96,7 +96,7 @@ namespace ai::vashj
         std::map<unsigned,float> angle;
         std::vector<ObjectGuid> nearby;
         ObjectGuid corpse, tainted;
-        unsigned collector=0, standby=0, slowMage=0, taintedHunter=0, taintedSupport=0;
+        unsigned collector=0, coreTank=0, standby=0, slowMage=0, taintedHunter=0, taintedSupport=0;
         unsigned lightningTarget=0;
         bool raidDodges=false;
         std::map<unsigned,Point> lightningPosts;
@@ -214,7 +214,7 @@ namespace ai::vashj
                             pickup=0;
                             std::pair<unsigned,float> best{~0u,0.f};
                             for (unsigned id:tanks)
-                                if (Player* t=Member(bot,id);t && t!=pal)
+                                if (Player* t=Member(bot,id);t && t!=pal && id!=coreTank)
                                 {
                                     // Free tanks first, then bears, then travel distance.
                                     unsigned rank=t->getClass()==CLASS_DRUID ? 0u : 1u;
@@ -337,7 +337,7 @@ namespace ai::vashj
                         inner.push_back(id);
                         sLog.outString("[VASHJ] inner-water=%s",p->GetName());
                     }
-                if (melee.empty()) runners=inner;
+                if (runners.empty()) runners=inner;
             }
             if (!found)
             {
@@ -348,8 +348,7 @@ namespace ai::vashj
             // CoreDuty runs before the live target. A previous corpse must
             // not send this wave's runner back to the opposite stair.
             if (found!=tainted) corpse.Clear();
-            // Commit one melee as soon as the tainted elemental is visible.
-            // The other melee keeps clearing the stairs during pickup.
+            // Start the runner on visual contact, before the corpse appears.
             if (found!=tainted || !Member(bot,looter))
             {
                 looter=0;
@@ -371,9 +370,7 @@ namespace ai::vashj
                 if (Player* runner=Member(bot,looter))
                     sLog.outString("[VASHJ] runner=%s tainted=%u",runner->GetName(),uint32(found.GetCounter()));
             }
-            // The closer interceptor assists the assigned hunter, then
-            // loots. The other stays in the middle for ordinary leaks.
-            taintedSupport=melee.empty() ? looter : 0;
+            taintedSupport=!coreTank && melee.empty() ? looter : 0;
             Player* current=found==tainted ? Member(bot,taintedHunter) : nullptr;
             if (Available(current)) return;
             Creature* mob=Get(bot,found);
@@ -438,7 +435,18 @@ namespace ai::vashj
             s->guards.push_back(s->lookouts.front());
             s->lookouts.erase(s->lookouts.begin());
         }
-        s->runners=s->melee;
+        // In a three-tank raid leave the collector and one pickup tank
+        // on elites. Prefer the non-main bear for the stair run.
+        if (s->collector && s->tanks.size()>=3)
+            for (auto const& r:roster)
+                if (r.member.tank && !r.human && r.member.guid!=s->collector
+                    && r.member.guid!=main && r.member.classId==CLASS_DRUID)
+                {
+                    s->coreTank=r.member.guid;
+                    break;
+                }
+        if (s->coreTank) s->runners.push_back(s->coreTank);
+        else s->runners=s->melee;
         s->guards.resize(Sectors,0);
         for (size_t i=0;i<s->healers.size();++i) s->angle[s->healers[i]]=Tau*i/s->healers.size();
         for (size_t i=0;i<s->ranged.size();++i)
@@ -714,10 +722,9 @@ namespace ai::vashj
             // Keep both dodge posts outside the chase, including the north turn.
             float const a=Tau*GuardDegrees[slot]/360.f;
             float const step=slot==0 ? .5f : .44f;
-            // Stair lips with a firing line above and below. The first
-            // and third old posts were blind to most lower approaches.
-            constexpr float angles[]={-18.f,90.f,162.f,270.f};
-            constexpr float radii[]={56.f,62.f,60.f,58.f};
+            // Balance the weakest firing line across all 19 stair paths.
+            constexpr float angles[]={-3.f,84.f,192.f,273.f};
+            constexpr float radii[]={46.f,58.f,50.f,56.f};
             Point home=Ring(angles[slot]*Tau/360.f,radii[slot]);
             if (!partypos::TerrainOK(bot->GetMap(),Z+2.f,home.x,home.y,home.z))
                 home=Ring(a,58.f);
@@ -1019,7 +1026,7 @@ namespace ai::vashj
         auto s=Active(bot);
         if (!s) return false;
         unsigned const id=bot->GetGUIDLow();
-        return s->angle.count(id) || bot->HasAura(StaticCharge)
+        return s->angle.count(id) || (s->phase==2 && id==s->coreTank) || bot->HasAura(StaticCharge)
             || (s->phase==2 && (id==s->relay || id==s->looter || bot->GetItemByEntry(Core)));
     }
 
@@ -1048,7 +1055,8 @@ namespace ai::vashj
         }
         bool const main=it-s->healers.begin()<2;
         tank=main ? Member(bot,s->phase==2 ? s->collector : s->main) : nullptr;
-        dedicated=main && it==s->healers.begin();
+        dedicated=main && it==s->healers.begin()
+            && (s->phase!=2 || (tank && tank->GetHealth()<tank->GetMaxHealth()));
         return true;
     }
 
@@ -1451,7 +1459,8 @@ namespace ai::vashj
                             Player* other=Member(bot,candidate);
                             if (!other || other==bot || !s.Available(other) || Chosen(s,candidate)
                                 || (other->getClass()==CLASS_HUNTER || s.Guard(candidate)) || !CanReceiveCore(other)) continue;
-                            float const score=other->GetDistance2d(p.x,p.y)+(s.Inner(candidate) ? 0.f : 1000.f);
+                            // Keep both interceptors free when a main DPS can relay.
+                            float const score=other->GetDistance2d(p.x,p.y)+(s.Inner(candidate) ? 1000.f : 0.f);
                             if (score<best) { best=score; receiver=other; }
                         }
                     }
@@ -1783,10 +1792,10 @@ namespace ai::vashj
             return found;
         }
 
-        bool WaterShotPost(Player* bot, State const& s, size_t slot, Point& post)
+        bool WaterShotPost(Player* bot, State const& s, size_t slot, Point& post, Unit* current)
         {
             Creature* first=nullptr;
-            float best=1000.f;
+            float best=current ? current->GetDistance2d(X,Y) : 1000.f;
             for (ObjectGuid guid:s.nearby)
             {
                 Creature* c=s.Get(bot,guid);
@@ -1803,7 +1812,7 @@ namespace ai::vashj
                 return d<=reach && (bot->getClass()!=CLASS_HUNTER || d>5.f)
                     && first->IsWithinLOS(p.x,p.y,p.z+bot->GetCollisionHeight());
             };
-            if (shot(post)) return false;
+            if (shot(post) && ClearRelay(bot,s,post)) return true;
             float const a=std::atan2(first->GetPositionY()-Y,first->GetPositionX()-X);
             float travel=1000.f;
             for (float turn:{0.f,.25f,-.25f})
@@ -2009,6 +2018,21 @@ namespace ai::vashj
             Move(bot,dodge,.6f);
             return true;
         }
+        if (id==s->coreTank)
+        {
+            if (id==s->looter)
+                if (auto* poison=s->Get(bot,s->tainted); poison && poison->IsAlive())
+                {
+                    if (!bot->CanReachWithMeleeAttack(poison)) return RunToCore(bot,*s,poison);
+                    botmove::Hold(bot,MovementOwner::BossMechanic);
+                    return true;
+                }
+            // Return from the last throw before the next stair is known.
+            Point const staging=Ring(0.f,0.f);
+            if (bot->GetDistance2d(X,Y)>PlatformRadius && ClearRelay(bot,*s,staging)
+                && !CrossesElite(bot,*s,staging)) return Advance(bot,staging);
+            return true;
+        }
         if (tank)
         {
             Player* pal=Member(bot,s->collector);
@@ -2144,16 +2168,22 @@ namespace ai::vashj
         }
         if (guard!=s->guards.end() && (!tainted || !tainted->IsAlive()))
         {
-            if (water && SpreadCorruption(ai,*s,target)) return true;
-            if (water && bot->IsWithinDistInMap(target,WaterRange(bot)) && bot->IsWithinLOSInMap(target))
-            {
-                botmove::Hold(bot,MovementOwner::BossMechanic);
-                return false;
-            }
             bool sidestep;
             size_t const slot=guard-s->guards.begin();
             Point corner=GuardPost(bot,*s,slot,sidestep);
-            if (!sidestep && !water) WaterShotPost(bot,*s,slot,corner);
+            // A later spawn already in range must not pin a hunter on
+            // the wrong side of a stair while an older water walks past.
+            bool const intercept=!sidestep && (!water || bot->getClass()==CLASS_HUNTER)
+                && WaterShotPost(bot,*s,slot,corner,water ? target : nullptr);
+            if (water && !intercept)
+            {
+                if (SpreadCorruption(ai,*s,target)) return true;
+                if (bot->IsWithinDistInMap(target,WaterRange(bot)) && bot->IsWithinLOSInMap(target))
+                {
+                    botmove::Hold(bot,MovementOwner::BossMechanic);
+                    return false;
+                }
+            }
             // GiveWay owns emergencies. Before an ordinary reset check the
             // leg, not just the destination, and keep firing from safety.
             if (!partypos::ReachedPoint2d(bot,corner.x,corner.y,1.6f))
@@ -2260,9 +2290,9 @@ namespace ai::vashj
                 Unit* victim=walker->GetVictim();
                 bool const pursued=victim==bot || (victim && walker->getThreatManager().getThreat(bot)
                     > walker->getThreatManager().getThreat(victim));
-                // A hunter's opening Concussive Shot can expire before the
+                // Concussive Shot and Frost Shock also slow the approach before the
                 // first Blizzard pulse. Reserve the shorter lead for a live chill.
-                bool const slowed=walker->HasAura(12486) || walker->HasAura(12485) || walker->HasAura(12484);
+                bool const slowed=walker->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED);
                 // Pick up from spell range, then reach the ring before stopping
                 // for another cast. A slowed strider can still cut the corner.
                 bool const leaveCenter=pursued && bot->GetDistance2d(X,Y)<PlatformRadius;
@@ -2285,7 +2315,8 @@ namespace ai::vashj
                     }
                 bool const stunnedLead=duty->acquired && !victim && walker->HasAuraType(SPELL_AURA_MOD_STUN);
                 // A long lead on a smaller circle cuts the chase across the raid.
-                if (leaveCenter || finishTurn || d<16.f || ((pursued || stunnedLead) && d<(slowed ? 22.f : 28.f)))
+                if (leaveCenter || finishTurn || d<16.f || (fullSpeed && d<35.f)
+                    || ((pursued || stunnedLead) && d<(slowed ? 22.f : 28.f)))
                 {
                     if (!duty->circling || partypos::ReachedPoint2d(bot,duty->post.x,duty->post.y,1.6f)
                         || !ClearLane(bot,walker,duty->post,duty->narrow && victim==bot ? 12.f : 14.f))
@@ -2336,7 +2367,8 @@ namespace ai::vashj
                     return true;
                 }
                 duty->circling=false;
-                if (recovered) return true;
+                // Never stop to hard-cast into an unslowed chase.
+                if (fullSpeed || recovered) return true;
                 if (bot->IsNonMeleeSpellCasted(false)) return false;
                 // Do not run through the raid to regain cast range while
                 // being chased, including a brief stun between two legs.
