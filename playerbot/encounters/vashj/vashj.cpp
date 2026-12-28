@@ -95,7 +95,7 @@ namespace ai::vashj
         ObjectGuid boss;
         unsigned main=0, phase=1;
         std::vector<unsigned> tanks, healers, ranged, melee;
-        std::map<unsigned,float> angle;
+        std::map<unsigned,float> angle, finalAngle;
         std::vector<ObjectGuid> nearby;
         ObjectGuid corpse, tainted;
         unsigned collector=0, interceptTank=0, coreTank=0, standby=0, slowMage=0, reliefMage=0, taintedHunter=0, taintedSupport=0;
@@ -185,6 +185,13 @@ namespace ai::vashj
             return guid ? bot->GetMap()->GetAnyTypeCreature(guid) : nullptr;
         }
 
+        unsigned BossTank(Player* bot) const
+        {
+            for (unsigned id:{main,coreTank,collector})
+                if (Member(bot,id)) return id;
+            return 0;
+        }
+
         void Refresh(Player* bot,Creature* lady)
         {
             uint32 now=WorldTimer::getMSTime();
@@ -225,6 +232,16 @@ namespace ai::vashj
                         if (!pickups.count(c->GetObjectGuid())) eliteAt=now;
                         auto& pickup=pickups[c->GetObjectGuid()];
                         Player* pal=Member(bot,collector);
+                        if (phase==3)
+                        {
+                            // Keep the existing pack. The freed runner takes the
+                            // pickup bear's add as that bear reacquires Vashj.
+                            unsigned const mt=BossTank(bot);
+                            bool const keep=pal && collector!=mt && (c->GetVictim()==pal || pickup==collector);
+                            if (!keep && coreTank!=mt && Member(bot,coreTank)) pickup=coreTank;
+                            else pickup=pal && collector!=mt ? collector : mt;
+                            continue;
+                        }
                         if (pal && c->GetVictim()==pal && pal->IsWithinDistInMap(c,8.f) && pickup!=collector)
                         {
                             pickup=collector;
@@ -485,6 +502,19 @@ namespace ai::vashj
             }
         if (s->coreTank) s->runners.push_back(s->coreTank);
         else s->runners=s->melee;
+        // Keep hunters on one lamp arc even after casualties. Other
+        // ranged spread over the remaining platform rim.
+        std::vector<unsigned> hunters,casters;
+        for (unsigned id:s->ranged)
+        {
+            auto* p=boss->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,id));
+            (p && p->getClass()==CLASS_HUNTER ? hunters : casters).push_back(id);
+        }
+        float const arc=hunters.empty() ? 0.f : casters.empty() ? 1.f : .25f;
+        for (size_t i=0;i<hunters.size();++i)
+            s->finalAngle[hunters[i]]=Tau*(.125f+arc*(i+.5f)/hunters.size());
+        for (size_t i=0;i<casters.size();++i)
+            s->finalAngle[casters[i]]=Tau*(.125f+arc+(1.f-arc)*(i+.5f)/casters.size());
         s->guards.resize(Sectors,0);
         for (size_t i=0;i<s->healers.size();++i) s->angle[s->healers[i]]=Tau*i/s->healers.size();
         for (size_t i=0;i<s->ranged.size();++i)
@@ -1074,6 +1104,13 @@ namespace ai::vashj
         return enemy && enemy->GetEntry()==Boss && Shielded(bot);
     }
 
+    bool SkipHealPrediction(Player* bot,Unit* enemy)
+    {
+        if (!enemy || enemy->GetEntry()!=Boss) return false;
+        auto s=Active(bot);
+        return s && s->phase>=2 && enemy->GetObjectGuid()==s->boss;
+    }
+
     bool OwnsPost(Player* bot)
     {
         auto s=Active(bot);
@@ -1089,6 +1126,20 @@ namespace ai::vashj
         if (!s) return false;
         auto it=std::find(s->healers.begin(),s->healers.end(),bot->GetGUIDLow());
         if (it==s->healers.end()) return false;
+        if (s->phase==3)
+        {
+            unsigned const mt=s->BossTank(bot);
+            auto const slot=it-s->healers.begin();
+            tank=slot<2 ? Member(bot,mt) : nullptr;
+            for (auto guid:s->nearby)
+                if (auto* c=s->Get(bot,guid); c && c->IsAlive() && c->GetEntry()==Elite)
+                {
+                    auto* addTank=Member(bot,slot==0 ? s->collector : slot==2 ? s->coreTank : 0);
+                    if (addTank && c->GetVictim()==addTank) { tank=addTank; break; }
+                }
+            dedicated=tank && tank->GetHealth()<tank->GetMaxHealth();
+            return true;
+        }
         // Preserve both tank assignments. The first raid healer follows
         // the live handoff and can help the raid while the kiter is full.
         if (s->KiteHealer(*it))
@@ -1150,9 +1201,15 @@ namespace ai::vashj
             // Returning all elites here makes the pickup tank reclaim the old one.
             return true;
         }
-        if (bot->GetGUIDLow()==s->main) out.push_back(s->Get(bot,s->boss));
-        for (auto guid:s->nearby)
-            if (auto* c=s->Get(bot,guid);c && c->IsAlive() && c->GetEntry()==Elite) out.push_back(c);
+        if (s->phase==3)
+        {
+            unsigned const id=bot->GetGUIDLow();
+            if (id==s->BossTank(bot)) out.push_back(s->Get(bot,s->boss));
+            for (auto guid:s->nearby)
+                if (auto* c=s->Get(bot,guid);c && c->IsAlive() && c->GetEntry()==Elite && s->pickups[guid]==id)
+                    out.push_back(c);
+            return true;
+        }
         if (out.empty()) out.push_back(s->Get(bot,s->boss));
         return true;
     }
@@ -1161,7 +1218,7 @@ namespace ai::vashj
     {
         if (!target || target->GetEntry()!=Elite) return false;
         auto s=Active(bot);
-        if (!s || s->phase!=2) return false;
+        if (!s || s->phase<2) return false;
         // While the strider approaches, idle warlocks can seed the stack.
         // The shared area layer still admits each host and the full blast.
         if (!s->kites.empty() && (bot->getClass()!=CLASS_WARLOCK || !s->Available(bot))) return false;
@@ -1178,7 +1235,7 @@ namespace ai::vashj
     {
         if (!focus || !focus->IsAlive() || (focus->GetEntry()!=Strider && focus->GetEntry()!=Elite)) return nullptr;
         auto s=Active(bot);
-        if (!s || s->phase!=2 || !s->Available(bot) || Chosen(*s,bot->GetGUIDLow())) return nullptr;
+        if (!s || s->phase<2 || (s->phase==2 && (!s->Available(bot) || Chosen(*s,bot->GetGUIDLow())))) return nullptr;
         auto tanked=[&](Unit* enemy) {
             return enemy->GetVictim() && std::any_of(s->tanks.begin(),s->tanks.end(),[&](unsigned id) {
                 return Member(bot,id)==enemy->GetVictim();
@@ -1215,6 +1272,12 @@ namespace ai::vashj
             {
                 if (auto* urgent=AssistWater(bot,*s,melee)) return urgent;
                 if (auto* water=WaterInReach(bot,*s,melee)) return water;
+                Creature* lowest=nullptr;
+                for (auto guid:s->nearby)
+                    if (auto* c=s->Get(bot,guid); c && c->GetEntry()==Elite && c->IsAlive()
+                        && bot->CanAttack(c) && c->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)
+                        && (!lowest || c->GetHealth()<lowest->GetHealth())) lowest=c;
+                if (lowest) return lowest;
             }
             return s->Get(bot,s->boss);
         }
@@ -2315,6 +2378,114 @@ namespace ai::vashj
         return true;
     }
 
+    static bool FinalPost(PlayerbotAI* ai,State& s,bool tank,bool healer)
+    {
+        Player* bot=ai->GetBot();
+        unsigned const id=bot->GetGUIDLow();
+        auto* boss=s.Get(bot,s.boss);
+        auto poisoned=[&](float x,float y) {
+            for (auto guid:s.nearby)
+                if (auto* c=s.Get(bot,guid); c && c->GetEntry()==Spores && c->IsAlive()
+                    && c->GetDistance2d(x,y)<8.f) return true;
+            return false;
+        };
+        bool const charged=bot->HasAura(StaticCharge);
+        auto crowded=[&](float x,float y) {
+            for (GroupReference* ref=bot->GetGroup()->GetFirstMember();ref;ref=ref->next())
+            {
+                Player* p=ref->getSource();
+                if (p && p!=bot && p->IsAlive() && p->IsInMap(bot) && !p->IsGameMaster()
+                    && (charged || p->HasAura(StaticCharge)) && p->GetDistance2d(x,y)<10.f) return true;
+            }
+            return false;
+        };
+        float const x=bot->GetPositionX(),y=bot->GetPositionY();
+        bool const mt=tank && id==s.BossTank(bot);
+        bool const danger=poisoned(x,y) || (!tank && crowded(x,y))
+            || (mt && boss->GetVictim()==bot && poisoned(boss->GetPositionX(),boss->GetPositionY()));
+        if (!danger && bot->IsNonMeleeSpellCasted(false)) return false;
+        float angle=std::atan2(y-Y,x-X), radius=std::hypot(x-X,y-Y);
+        Unit* focus=nullptr;
+        if (tank)
+        {
+            // Face the boss away from the add pack. Move the melee group
+            // only when the boss or its tank would stand in poison.
+            if (!danger)
+            {
+                std::vector<Unit*> targets;
+                TankTargets(bot,targets);
+                if (targets.empty()) return false;
+                for (Unit* c:targets)
+                    if (c->GetVictim()!=bot)
+                    {
+                        uint32 const spell=bot->getClass()==CLASS_DRUID ? 6795u : 31789u;
+                        if (c!=boss && bot->IsSpellReady(spell) && ai->CanCastSpell(spell,c,EFFECT_MASK_ALL)
+                            && ai->CastSpell(spell,c)) return true;
+                        if (!bot->CanReachWithMeleeAttack(c)) return Approach(bot,c,2.f);
+                        return false;
+                    }
+                if (mt && radius<15.f && x<X-4.f && bot->CanReachWithMeleeAttack(boss)) return false;
+            }
+            angle=mt ? Tau*.5f : id==s.collector ? -.2f : .2f;
+            radius=10.f;
+        }
+        else if (charged)
+        {
+            if (!danger) return !healer && ai->IsMelee(bot);
+            radius=32.f;
+        }
+        else if (auto it=s.angle.find(id); it!=s.angle.end())
+        {
+            focus=healer ? nullptr : Focus(bot,false);
+            if (!danger && focus && IsElemental(focus)) return false;
+            angle=it->second;
+            radius=healer ? 15.f : 22.f;
+            if (!healer)
+            {
+                if (auto post=s.finalAngle.find(id); post!=s.finalAngle.end()) angle=post->second;
+                if (bot->getClass()==CLASS_HUNTER) radius=25.f;
+            }
+            else if (!danger && radius<=18.f)
+            {
+                Player* patient=nullptr;
+                bool busy=false;
+                if (HealDuty(bot,patient,busy) && busy && bot->IsWithinDistInMap(patient,36.f)
+                    && bot->IsWithinLOSInMap(patient)) return false;
+            }
+            // Keep a usable firing position after stepping out of a pool.
+            if (!danger && partypos::ReachedPoint2d(bot,X+radius*std::cos(angle),Y+radius*std::sin(angle),6.f)
+                && (!focus || (bot->IsWithinDistInMap(focus,WaterRange(bot)) && bot->IsWithinLOSInMap(focus)))) return false;
+        }
+        else if (!danger) return false;
+        if (danger && !charged)
+        {
+            angle=std::atan2(y-Y,x-X);
+            radius=std::clamp(std::hypot(x-X,y-Y),8.f,25.f);
+        }
+
+        float const range=focus ? WaterRange(bot) : 0.f;
+        float best=1e9f;
+        Point goal{};
+        for (float turn:{0.f,.4f,-.4f,.8f,-.8f,1.2f,-1.2f,1.6f,-1.6f,2.f,-2.f,2.4f,-2.4f,2.8f,-2.8f,3.14f})
+            for (float r:{radius,std::max(6.f,radius-6.f),std::min(29.f,radius+6.f)})
+            {
+                Point p=Ring(angle+turn,r);
+                float const score=danger ? std::hypot(x-p.x,y-p.y) : radius*std::abs(turn)+std::abs(r-radius);
+                if (score>=best || (danger && partypos::ReachedPoint2d(bot,p.x,p.y,1.6f))
+                    || poisoned(p.x,p.y) || (!tank && crowded(p.x,p.y))
+                    || (!tank && CrossesElite(bot,s,p))
+                    || !partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)) continue;
+                if (!danger && focus && (focus->GetDistance2d(p.x,p.y)>range
+                    || !focus->IsWithinLOS(p.x,p.y,p.z+bot->GetCollisionHeight()))) continue;
+                best=score;
+                goal=p;
+            }
+        if (best==1e9f || partypos::ReachedPoint2d(bot,goal.x,goal.y,1.6f)) return false;
+        if (danger && bot->IsNonMeleeSpellCasted(false)) bot->InterruptNonMeleeSpells(false);
+        return Advance(bot,goal);
+    }
+
+
     bool Tick(PlayerbotAI* ai)
     {
         Player* bot=ai->GetBot();
@@ -2344,7 +2515,7 @@ namespace ai::vashj
         if (s->phase==2 && CoreDuty(bot,*s)) return true;
         // A loose elite can face the raid before the pickup. A firing
         // position check alone misses healers and the Blizzard channel.
-        if (s->phase==2 && !tank && !s->Kiting(id) && ai->CanMove() && !ai->IsJumping()
+        if (s->phase>=2 && !tank && (s->phase==3 || !s->Kiting(id)) && ai->CanMove() && !ai->IsJumping()
             && !bot->GetItemByEntry(Core))
             for (auto guid:s->nearby)
             {
@@ -2364,14 +2535,7 @@ namespace ai::vashj
                 }
             }
         if (!ai->CanMove() || ai->IsJumping()) return false;
-        if (s->phase==3)
-            for (auto guid:s->nearby)
-                if (auto* c=s->Get(bot,guid);c && c->GetEntry()==Spores && bot->IsWithinDistInMap(c,6.f))
-                {
-                    float a=c->GetAngle(bot);
-                    Point safe{c->GetPositionX()+10.f*std::cos(a),c->GetPositionY()+10.f*std::sin(a),bot->GetPositionZ()};
-                    if (partypos::TerrainOK(bot->GetMap(),safe.z,safe.x,safe.y,safe.z) && Move(bot,safe)) return true;
-                }
+        if (s->phase==3) return FinalPost(ai,*s,tank,healer);
         if (bot->HasAura(StaticCharge) && boss->GetVictim()!=bot)
         {
             float angle=std::atan2(bot->GetPositionY()-Y,bot->GetPositionX()-X);
@@ -2389,7 +2553,6 @@ namespace ai::vashj
                 }
             }
             if (it==s->angle.end() || bot->IsNonMeleeSpellCasted(false)) return false;
-            if (s->phase==3 && WaterInReach(bot,*s,ai->IsMelee(bot))) return false;
             if (healer)
                 if (Player* main=Member(bot,s->main); main && main->GetHealthPercent()<90.f
                     && bot->IsWithinDistInMap(main,36.f) && bot->IsWithinLOSInMap(main)) return false;
@@ -2410,9 +2573,6 @@ namespace ai::vashj
             }
             // The ranged ring crosses the raised platform edge.
             if (!healer && !partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)) return false;
-            if (s->phase==3)
-                for (auto guid:s->nearby)
-                    if (auto* c=s->Get(bot,guid);c && c->GetEntry()==Spores && c->GetDistance2d(p.x,p.y)<8.f) return false;
             return Move(bot,p);
         }
         Point dodge{};

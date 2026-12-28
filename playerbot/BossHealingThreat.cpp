@@ -42,9 +42,9 @@ namespace ai::bosshealing
                 || leotheras::Whirling(boss) || delrissa::RandomThreat(boss))
                 continue;
 
-            // Skip only the shielded boss's prediction. Native healing
+            // Skip the shield and post-reset boss prediction. Native healing
             // threat is still distributed, and other enemies keep their gates.
-            if (vashj::HoldBoss(bot, boss)) continue;
+            if (vashj::SkipHealPrediction(bot, boss)) continue;
 
             float tankThreat = 0.0f;
             bool hasTank = false;

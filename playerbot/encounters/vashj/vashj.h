@@ -21,6 +21,7 @@ namespace ai::vashj
     bool TankTargets(Player* bot, std::vector<Unit*>& out);
     bool HoldCharge(Player* bot, Unit* target);
     bool HoldBoss(Player* bot, Unit* enemy);
+    bool SkipHealPrediction(Player* bot, Unit* enemy);
     resources::Window ManaWindow(Player* bot, Unit* target, resources::Actor const& actor);
     bool MaintainFocusDots(Player* bot, Unit* focus, Unit* other);
     bool HealDuringPickup(Player* bot, Unit* enemy);
