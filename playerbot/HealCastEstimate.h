@@ -193,21 +193,17 @@ namespace ai::healcast
             UnitList targets;
             uint32 const mode = info->EffectImplicitTargetA[i];
             if (mode == TARGET_UNIT_CASTER) targets.push_back(bot);
-            else if (mode == TARGET_UNIT_FRIEND)
+            // A Chain Heal's late overheal decision belongs to its primary.
+            // The native cast still resolves the full chain.
+            else if (mode == TARGET_UNIT_FRIEND || mode == TARGET_UNIT_FRIEND_CHAIN_HEAL)
             {
                 Unit* target = cast->m_targets.getUnitTarget();
                 if (target && bot->CanAssistSpell(target, info)) targets.push_back(target);
             }
             else if (mode == TARGET_ENUM_UNITS_PARTY_WITHIN_CASTER_RANGE)
                 PartyTargets(bot, info, PartyRadius(bot, info, effect), targets);
-            else ChainTargets(bot, info, effect, cast->m_targets.getUnitTarget(), targets);
-            float multiplier = 1.0f;
-            float jumpMultiplier = info->DmgMultiplier[i];
-            bot->ApplySpellMod(info->Id, SPELLMOD_EFFECT_PAST_FIRST, jumpMultiplier, false);
             for (Unit* target : targets)
             {
-                // Core chooses the chain before CheckTarget and immunity checks;
-                // a rejected hop still advances attenuation and does not retarget.
                 if (target->IsInWorld() && target->IsInMap(bot) && target->IsAlive()
                     && cast->CheckTarget(target, effect, false, false)
                     && !target->IsImmuneToSpellEffect(info, effect, target == bot)
@@ -216,9 +212,8 @@ namespace ai::healcast
                     int32 const base = MeanBase(bot, cast, effect);
                     uint32 const done = bot->SpellHealingBonusDone(target, info, effect, base, HEAL);
                     uint32 const taken = target->SpellHealingBonusTaken(bot, info, effect, done, HEAL);
-                    rawByTarget[target] += float(uint32(taken * multiplier));
+                    rawByTarget[target] += float(taken);
                 }
-                if (mode == TARGET_UNIT_FRIEND_CHAIN_HEAL) multiplier *= jumpMultiplier;
             }
         }
         for (auto const& value : rawByTarget)

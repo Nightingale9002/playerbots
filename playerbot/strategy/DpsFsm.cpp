@@ -17460,7 +17460,7 @@ namespace ai
             return false;
         auto const estimate = ai::healcast::Estimate(s.bot, cur);
         ai::dpsfsm::policy::DirectHealCancelInput in;
-        // A group heal is one decision only after summing all native recipients.
+        // Chain Heal uses the primary deficit. Party heals sum their recipients.
         in.singleTargetDirect = estimate.supported;
         in.remainingMs = cur->GetCastedTime();
         // Either hand can land before the heal, including on an ordinary
@@ -18216,8 +18216,8 @@ namespace ai
                     break;
                 }
 
-        // Triage selects the first recipient. Count possible bounces before
-        // priority filtering removed the other injured party members.
+        // Count injured recipients on the predicted native path, before
+        // triage narrowed the list. No useful bounce means Healing Wave.
         if (cfg->chainHeal && role != 3 && !s.casting && !lowMana && !list.empty())
         {
             float hp;
@@ -18225,14 +18225,17 @@ namespace ai
             double const threshold = TP(m, "chain_heal_hp", 92.0);
             if (first && hp < threshold)
             {
-                float const radius = SpellTargetMgr::GetJumpRadius(SpellId(ai, s.bot, m, cfg->chainHeal, false));
-                int const hurt = 1 + std::count_if(dispelPatients.begin(), dispelPatients.end(), [&](HealTgt const& h)
+                UnitList recipients;
+                if (auto const* entry = sServerFacade.LookupSpellInfo(SpellId(ai, s.bot, m, cfg->chainHeal, false)))
+                    ai::healcast::ChainTargets(s.bot, entry, EFFECT_INDEX_0, first->u, recipients);
+                int const hurt = std::count_if(recipients.begin(), recipients.end(), [&](Unit* unit)
                 {
-                    return h.u != first->u && h.hpPct < threshold && first->u->IsWithinDistInMap(h.u, radius)
-                        && first->u->IsWithinLOSInMap(h.u, true);
+                    return unit->IsAlive() && unit->GetHealth() < unit->GetMaxHealth()
+                        && unit->GetHealthPercent() < threshold;
                 });
-                if (hurt >= int(TP(m, "chain_heal_count", 2.0))
+                if (hurt >= std::max(2, int(TP(m, "chain_heal_count", 2.0)))
                     && HealCastNamed(ai, m, s, cfg->chainHeal, *first, State::Raid)) return TickResult::Acted;
+                if (HealCastNamed(ai, m, s, cfg->bigHeal, *first, State::Raid)) return TickResult::Acted;
             }
         }
 

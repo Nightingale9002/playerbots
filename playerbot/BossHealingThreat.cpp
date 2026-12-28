@@ -1,6 +1,7 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/encounters/delrissa/delrissa.h"
 #include "playerbot/encounters/leotheras/leotheras.h"
+#include "playerbot/encounters/vashj/vashj.h"
 #include "playerbot/BossHealingThreat.h"
 
 namespace ai::bosshealing
@@ -40,6 +41,10 @@ namespace ai::bosshealing
                 || boss->IsCrowdControlled() || boss == caster || !boss->CanAttack(caster) || !IsBoss(boss)
                 || leotheras::Whirling(boss) || delrissa::RandomThreat(boss))
                 continue;
+
+            // Skip only the shielded boss's prediction. Native healing
+            // threat is still distributed, and other enemies keep their gates.
+            if (vashj::HoldBoss(bot, boss)) continue;
 
             float tankThreat = 0.0f;
             bool hasTank = false;
