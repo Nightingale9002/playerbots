@@ -22,6 +22,8 @@ namespace ai::vashj
     bool HoldCharge(Player* bot, Unit* target);
     bool HoldBoss(Player* bot, Unit* enemy);
     resources::Window ManaWindow(Player* bot, Unit* target, resources::Actor const& actor);
+    bool MaintainFocusDots(Player* bot, Unit* focus, Unit* other);
+    bool FreeStriderDamage(Player* bot, Unit* target);
     bool IsElemental(Unit const* target);
     bool GuardCorruption(Player* bot, Unit const* water);
     bool AssignedBlizzardSlow(Player* bot, Unit const* enemy);

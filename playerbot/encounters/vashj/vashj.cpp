@@ -268,14 +268,14 @@ namespace ai::vashj
                     sLog.outString("[VASHJ] pickup=%u by=%s",walker->GetGUIDLow(),current->GetName());
                 }
                 if (k.acquired && victim && victim!=current && victim->IsPlayer()
-                    && victim->getClass()==CLASS_WARLOCK)
+                    && std::find(ranged.begin(),ranged.end(),victim->GetGUIDLow())!=ranged.end())
                 {
                     // A kill can switch targets before or just after the next
                     // group scan. Keep the confirmed pickup through that gap.
                     unsigned const other=victim->GetGUIDLow();
                     Player* nextKiter=Member(bot,other);
                     if (nextKiter && nextKiter->GetPlayerbotAI() && !nextKiter->isRealPlayer()
-                        && !Guard(other) && !Kiting(other) && other!=looter && other!=relay && !nextKiter->GetItemByEntry(Core)
+                        && other!=slowMage && !Guard(other) && !Kiting(other) && other!=looter && other!=relay && !nextKiter->GetItemByEntry(Core)
                         && (!current || walker->getThreatManager().getThreat(nextKiter)>walker->getThreatManager().getThreat(current)))
                     {
                         k.kiter=other;
@@ -597,7 +597,9 @@ namespace ai::vashj
                 if (slot==s.inner.begin()) return Ring(-Tau/12.f,12.f); // Off the elite tank's cleave line.
                 return Ring(Tau*float(slot-s.inner.begin())/float(s.inner.size()),8.f);
             }
-            return Ring(Tau*.5f,6.f);
+            // No common rally point. GiveWay chooses a local escape,
+            // and unassigned healers stay where they can heal.
+            return {bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()};
         }
 
         bool HasFieldDuty(Player* p,State const& s)
@@ -843,7 +845,14 @@ namespace ai::vashj
                 if (!c || !c->IsAlive() || c->GetEntry()!=Enchanted) continue;
                 size_t const slot=Sector(c);
                 unsigned const owner=s.guards[slot];
-                if (!inner && owner!=id) continue;
+                // A guard chasing poison may be the only caster beside
+                // another stair. Cover it if its owner has no firing line.
+                if (!inner && owner!=id)
+                {
+                    Player* p=Member(bot,owner);
+                    if (s.Available(p) && !Chosen(s,owner) && p->IsWithinDistInMap(c,WaterRange(p))
+                        && p->CanAttack(c) && p->IsWithinLOSInMap(c)) continue;
+                }
                 float const r=c->GetDistance2d(X,Y);
                 if (inner && r>PlatformRadius && owner!=s.taintedHunter)
                 {
@@ -926,6 +935,31 @@ namespace ai::vashj
             zone.radius=11.f; // Panic pulse, before the shared route margin
             out.push_back(zone);
         }
+    }
+
+    bool MaintainFocusDots(Player* bot, Unit* focus, Unit* other)
+    {
+        if (!focus || focus->GetEntry()!=Strider || !FreeStriderDamage(bot,focus)) return false;
+        auto s=encountergroup::VashjState(bot);
+        if (!s || !s->Available(bot) || Chosen(*s,bot->GetGUIDLow())) return false;
+        if (!other) return true;
+        Unit* holder=other->GetVictim();
+        return other->GetEntry()==Elite && holder && std::any_of(s->tanks.begin(),s->tanks.end(),
+            [&](unsigned id) { return Member(bot,id)==holder; });
+    }
+
+    bool FreeStriderDamage(Player* bot,Unit* target)
+    {
+        // The pickup still needs a lead. Once slowed, the actual ranged
+        // victim takes over the kite. Other targets in the same AoE keep
+        // their own threat checks.
+        if (!bot || !target || target->GetEntry()!=Strider || !target->IsAlive()
+            || !target->IsInCombat() || !target->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED)) return false;
+        auto s=encountergroup::VashjState(bot);
+        if (!s || s->phase!=2) return false;
+        for (auto const& k:s->kites)
+            if (k.strider==target->GetObjectGuid()) return k.acquired;
+        return false;
     }
 
     bool IsElemental(Unit const* target)
@@ -2024,6 +2058,11 @@ namespace ai::vashj
         if (guard!=s->guards.end() && (!tainted || !tainted->IsAlive()))
         {
             if (water && SpreadCorruption(ai,*s,target)) return true;
+            if (water && bot->IsWithinDistInMap(target,WaterRange(bot)) && bot->IsWithinLOSInMap(target))
+            {
+                botmove::Hold(bot,MovementOwner::BossMechanic);
+                return false;
+            }
             bool sidestep;
             Point const corner=GuardPost(bot,*s,guard-s->guards.begin(),sidestep);
             // GiveWay owns emergencies. Before an ordinary reset check the
@@ -2313,17 +2352,16 @@ namespace ai::vashj
             && id!=s->slowMage && target && target->GetVictim()!=bot
             && (target->GetEntry()==Strider || target->GetEntry()==Elite))
         {
-            // Preserve the inner sentries' water coverage. Other casters can
-            // shoot from this side instead of crossing the collector to reset.
             float const d=bot->GetDistance(target);
-            if (!s->Inner(id) && d<=29.f && (target->GetEntry()==Elite || d>=15.f)
-                && bot->GetDistance2d(X,Y)<=(target->GetEntry()==Elite ? 16.f : 12.f) && bot->IsWithinLOSInMap(target)
+            // Fire from the current side whenever possible. Only pick a
+            // new firing angle to restore range, LOS or cleave clearance.
+            if (d<=partypos::RangedRotationRange(bot,30.f) && bot->IsWithinLOSInMap(target)
                 && !CrossesElite(bot,*s,{bot->GetPositionX(),bot->GetPositionY(),Z}))
             {
                 botmove::Hold(bot,MovementOwner::BossMechanic);
                 return false;
             }
-            if (target->GetEntry()==Strider && !s->Inner(id) && target->GetDistance2d(raid.x,raid.y)>29.f)
+            if (target->GetEntry()==Strider)
                 raid=Ring(std::atan2(target->GetPositionY()-Y,target->GetPositionX()-X),11.f);
             if (CrossesElite(bot,*s,raid))
             {
@@ -2370,18 +2408,8 @@ namespace ai::vashj
         if (target && target->GetEntry()==Strider)
         {
             float d=bot->GetDistance(target);
-            float const fromRaid=target->GetDistance2d(raid.x,raid.y);
-            if (id!=s->slowMage && !s->Kiting(id) && target->GetVictim()!=bot
-                && fromRaid>14.f && (s->Inner(id) || fromRaid<=29.f)) return Move(bot,raid,1.f);
-            if (s->Inner(id)) return false;
-            // Keep supporting damage inside the chase. Advancing to 24 yd
-            // blocked both turns and put the casters within fear range.
             if (!s->Kiting(id) && id!=s->slowMage && target->GetVictim()!=bot)
-            {
-                if (d<=30.f && bot->GetDistance2d(X,Y)<=12.f) return false;
-                float const a=std::atan2(target->GetPositionY()-Y,target->GetPositionX()-X);
-                return Move(bot,Ring(a,11.f),1.f);
-            }
+                return Move(bot,raid,1.f);
             if (d>30.f)
             {
                 float a=std::atan2(target->GetPositionY()-Y,target->GetPositionX()-X);
@@ -2399,11 +2427,9 @@ namespace ai::vashj
         }
         if (target)
         {
-            if (target->GetEntry()==Elite && target->GetDistance2d(raid.x,raid.y)<=28.f)
-                return Move(bot,raid,1.f);
             if (bot->IsWithinDistInMap(target,29.f) && bot->IsWithinLOSInMap(target)) return false;
             return Approach(bot,target,24.f);
         }
-        return Move(bot,raid,1.f);
+        return false;
     }
 }

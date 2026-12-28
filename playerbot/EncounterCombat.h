@@ -21,6 +21,7 @@ namespace ai::partycontrol { struct ControlTask; }
 namespace ai::encountercombat
 {
     bool RankedTankCeiling(Unit* target, Player* bot);
+    bool MaintainFocusDots(Player* bot, Unit* focus, Unit* other);
     bool BypassesThreatControl(Player* bot, Unit* target);
     bool BurnWithoutThreatCap(Player* bot, Unit* target);
     bool WaiveOpeningLead(Player* bot, Unit* target);

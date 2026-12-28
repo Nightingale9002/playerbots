@@ -1022,8 +1022,14 @@ namespace ai::encountercombat
         return false;
     }
 
+    bool MaintainFocusDots(Player* bot, Unit* focus, Unit* other)
+    {
+        return focus && focus->GetMapId()==vashj::MapId && vashj::MaintainFocusDots(bot,focus,other);
+    }
+
     bool BypassesThreatControl(Player* bot, Unit* target)
     {
+        if (target && target->GetMapId()==vashj::MapId && vashj::FreeStriderDamage(bot,target)) return true;
         if (waves::ReleasedHatcher(bot, target)) return true;
         if (leotheras::Whirling(target) || leotheras::PersonalTarget(bot,target)) return true;
         if (akilzon::GauntletBurstTarget(bot, target) || nightbane::IgnoresThreat(bot, target)

@@ -28276,7 +28276,7 @@ namespace ai
         return ai::dpsfsm::profiles::DotProfileOf(m->spec) != nullptr;
     }
 
-    static bool TryMultiDotLayer(PlayerbotAI* ai, BotMem* m)
+    static bool TryMultiDotLayer(PlayerbotAI* ai, BotMem* m, Unit* primary = nullptr, bool planned = false)
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
         if (!bot || !bot->IsInCombat() || PlayerbotAI::IsHeal(bot) || PlayerbotAI::IsTank(bot)
@@ -28287,6 +28287,21 @@ namespace ai
         BuildSnapshot(ai, m, s);
         // 触发条件看**已进战**目标数（engaged30），不是 30 码内全部敌对。
         if (s.engaged30 < 2 || s.nearby.empty()) return false;
+        if (primary)
+        {
+            // Keep the selection. A maintenance cast is never a pack attack
+            // and must not consume the quick-kill window on a fragile add.
+            if (encountercombat::QuickKillAdd(primary) || !primary->IsInCombat()) return false;
+            s.target = primary;
+            s.nearby.erase(std::remove_if(s.nearby.begin(), s.nearby.end(), [&](Snapshot::NearbyEnemy const& e)
+            {
+                Unit* u = bot->GetMap()->GetUnit(e.guid);
+                return !u || u == primary || !u->IsInCombat() || encountercombat::QuickKillAdd(u)
+                    || !PossibleAttackTargetsValue::AllowsDamageTarget(u, bot)
+                    || (planned && !encountercombat::MaintainFocusDots(bot, primary, u));
+            }), s.nearby.end());
+            if (s.nearby.empty()) return false;
+        }
         s.aoeLayer = true;
         if (m->spec == Spec::Shadow)
             return ShadowMultiDot(ai, m, s);
@@ -28394,6 +28409,8 @@ namespace ai
             // Spec rotations re-evaluate pack size after the damage layer selected a target.
             m->encounterSingle = plan.mode == encountercombat::FocusMode::Single;
             m->encounterFocus = plan.target->GetObjectGuid();
+            if (SpecHasMultiDot(m) && encountercombat::MaintainFocusDots(bot, plan.target, nullptr)
+                && TryMultiDotLayer(ai, m, plan.target, true)) return DamageLayerResult::Acted;
             return SelectSingleDamageLayer(ai, m, true, plan.target)
                 ? DamageLayerResult::Single : DamageLayerResult::NoTarget;
         }
@@ -28421,8 +28438,11 @@ namespace ai
                 && !(encountercombat::waves::IsHatcher(priority) && encountercombat::waves::IsPackCaster(bot)
                     && !PossibleAttackTargetsValue::IsPlayerSkullMarked(priority, bot)
                     && encountercombat::waves::Active(bot) && !encountercombat::waves::Hatchlings(bot).empty()))
+            {
+                if (TryMultiDotLayer(ai, m, priority)) return DamageLayerResult::Acted;
                 return SelectSingleDamageLayer(ai, m, false, priority)
                     ? DamageLayerResult::Single : DamageLayerResult::NoTarget;
+            }
             // The boss planner has already chosen its target and control duties.
             // Illhoof uses ordinary pack selection until chains need focused damage.
             // Other encounters keep their explicit add-cleave policy.
@@ -28449,8 +28469,11 @@ namespace ai
         }
         // [2026-12-10 站长口径] 骷髅 / prio5 单目标 > AoE：点名目标在场时先单点，不铺 AoE。
         if (Unit* priority = PrioritySingleTarget(ai, m))
+        {
+            if (TryMultiDotLayer(ai, m, priority)) return DamageLayerResult::Acted;
             return SelectSingleDamageLayer(ai, m, false, priority)
                 ? DamageLayerResult::Single : DamageLayerResult::NoTarget;
+        }
         // AoE → 多目标 → 单目标：前一层不满足就落到下一层，保证输出最大化。
         if (TryThreatAllowedAoe(ai, m)) return DamageLayerResult::Acted;
         if (TryMultiDotLayer(ai, m)) return DamageLayerResult::Acted;
