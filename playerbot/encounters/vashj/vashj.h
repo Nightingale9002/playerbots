@@ -6,6 +6,7 @@ class PlayerbotAI;
 class Creature;
 class Unit;
 namespace ai::encountergroup { struct ReadyMember; }
+namespace ai::resources { enum class Window; }
 namespace ai::vashj
 {
     constexpr unsigned MapId = 548, Boss = 21212;
@@ -17,6 +18,7 @@ namespace ai::vashj
     bool TankTargets(Player* bot, std::vector<Unit*>& out);
     bool HoldCharge(Player* bot, Unit* target);
     bool HoldBoss(Player* bot, Unit* enemy);
+    resources::Window ManaWindow(Player* bot, Unit* target);
     bool IsElemental(Unit const* target);
     bool AssignedBlizzardSlow(Player* bot, Unit const* enemy);
     bool BurnElites(Player* bot,Unit* target);

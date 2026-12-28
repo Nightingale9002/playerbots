@@ -1,3 +1,4 @@
+#include "playerbot/CombatResourcePolicy.h"
 #include "playerbot/encounters/vashj/vashj.h"
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/PartyPositionCoordinator.h"
@@ -833,6 +834,22 @@ namespace ai::vashj
             }
             return pick;
         }
+    }
+
+    resources::Window ManaWindow(Player* bot, Unit* target)
+    {
+        using resources::Window;
+        // Read the encounter's existing observation. Never refresh the roster or scan here.
+        if (target->GetEntry() == Tainted || target->GetEntry() == Strider) return Window::Urgent;
+        if (target->GetEntry() != Boss && target->GetEntry() != Enchanted) return Window::Ordinary;
+        auto state = encountergroup::VashjState(bot);
+        if (!state) return Window::Ordinary;
+        if (target->GetEntry() == Boss && target->GetObjectGuid() == state->boss)
+            return state->phase == 1 ? Window::Conserve : Window::Ordinary;
+        if (target->GetEntry() == Enchanted)
+            return state->phase == 2 && target->GetDistance2d(X, Y) > PlatformRadius
+                ? Window::Conserve : Window::Urgent;
+        return Window::Ordinary;
     }
 
     bool IsElemental(Unit const* target)

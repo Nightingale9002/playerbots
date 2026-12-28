@@ -1,3 +1,4 @@
+#include "playerbot/CombatResourcePolicy.h"
 #include "playerbot/encounters/vashj/vashj.h"
 #include "playerbot/encounters/karathress/karathress.h"
 #include "playerbot/encounters/solarian/solarian.h"
@@ -336,6 +337,22 @@ namespace ai::encountercombat
     bool HoldSpellForMana(Player* bot, Unit* target, SpellEntry const* spell)
     {
         return leotheras::ReserveMana(bot, target, spell);
+    }
+
+    resources::Window ManaWindow(Player* bot, Unit* target)
+    {
+        using resources::Window;
+        if (!bot || !target || target->GetTypeId() != TYPEID_UNIT || !bot->IsInCombat()
+            || !target->IsAlive() || !bot->IsInMap(target)) return Window::Ordinary;
+        if (curator::IsBoss(target))
+            return curator::BurnPhase(bot, target) ? Window::Burn : Window::Conserve;
+        if (target->GetMapId() == vashj::MapId)
+        {
+            Window const window = vashj::ManaWindow(bot, target);
+            if (window != Window::Ordinary) return window;
+        }
+        if (QuickKillAdd(target) || UrgentFocus(target)) return Window::Urgent;
+        return Window::Ordinary;
     }
 
     unsigned ManaReserve(Player* bot)
