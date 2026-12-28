@@ -651,6 +651,7 @@ namespace
         bool encounterFocusChecked = false;
         bool encounterSingle = false;
         bool aoeLayerChecked = false;
+        bool areaAttempted = false;
         // A failed chain must not be proposed again by the single-target
         // rotation after the AoE layer already found breakable control.
         std::set<std::pair<uint32, ObjectGuid>> controlledChains;
@@ -3357,6 +3358,8 @@ namespace
         if (id == 33206 && !AllowsRescueSuppression(s.bot, tgt)) return false;
         SpellEntry const* info = sServerFacade.LookupSpellInfo(id);
         if (!info) return rejected("missing-info");
+        if (s.damageSpellFailures && !s.aoeLayer && m->areaAttempted && AttackAction::IsDamageArea(info))
+            return rejected("single-after-area");
         if (s.bot->HasGCD(info)) return rejected("gcd");
         if (!TankMovingSpellAllowed(s.bot, info)) return rejected("tank-moving");
         bool threatRejected;
@@ -8584,11 +8587,10 @@ namespace ai
 
         // One Multi-Shot attempt per center. If it would break control, use
         // the same decision for a legal single shot. Never clip a pending auto.
-        if (s.multiReady && (!m->savingMana || AoeCount30(s, m) >= 2)
-            && TryCast(ai, m, s, "multi-shot", s.target))
+        bool const multi = s.multiReady && (!m->savingMana || AoeCount30(s, m) >= 2);
+        if (multi && !m->areaAttempted && TryCast(ai, m, s, "multi-shot", s.target))
             return TickResult::Acted;
-        bool const blocked = s.target && !m->controlledChains.empty()
-            && m->controlledChains.count({SpellId(ai, s.bot, m, "multi-shot", false), s.target->GetObjectGuid()});
+        bool const blocked = multi || m->areaAttempted;
         bool const shortWindow = s.autoRemainMs <= land || s.autoRemainMs < steadyWindow;
         if ((!shortWindow || (blocked && !s.bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL)))
             && !s.moving && TryCast(ai, m, s, "steady shot", s.target))
@@ -14808,7 +14810,7 @@ namespace ai
 
     // [2026-11-01 站长口径] **恢复萨（Restoration Shaman）：治疗链为核心**
     //   · 主技能 chain heal：队伍里受伤人数 ≥ `chain_heal_count`(2) 时用它（简化版的"串最多目标"）；
-    //     链子不好用时：次级治疗波（1.5s）抢缺口 → 治疗波（2.5s）集中刷坦克；
+    //     治疗链无合适跳转时优先治疗波，次级治疗波用于补救。
     //   · 治疗之道：低等级治疗波快速叠满 3 层（`hw_stack_enabled`，默认 1）；
     //   · 水盾**必须常驻自己**（主要回蓝）／大地之盾给主坦；
     //   · 图腾复用 DPS 侧子系统（ShTotemNeed / ShCastTotem / ShTickTotems），**不重新记账**；
@@ -16185,7 +16187,7 @@ namespace ai
         double const safetyMul = safety > 0.05 && safety <= 1.0 ? safety : 1.0;
         double const fillerHeal = cfg->filler ? double(HealTheory(s.bot, h.u,
             SpellId(ai, s.bot, m, cfg->filler, false))) * safetyMul : 0.0;
-        bool smallGap = fillerHeal >= deficitD;
+        bool smallGap = cfg != &kHealShamanResto && fillerHeal >= deficitD;
         // Between Spirit Bolts, two Flashes cost less than one rank 9 Holy Light.
         // Cast only one now and re-evaluate the raid before any follow-up.
         if (!smallGap && cfg == &kHealPaladinHoly && st == State::Raid && !h.tank
@@ -16259,6 +16261,11 @@ namespace ai
                 theory = altTheory;
                 spellName = other;
             }
+        }
+        if (!id && cfg == &kHealShamanResto)
+        {
+            spellName = cfg->flashHeal;
+            id = HealPickRank(ai, m, h.u, spellName, int32(deficitD), safety, &theory);
         }
         if (!id)
             return false;
@@ -16820,7 +16827,7 @@ namespace ai
         // [2026-11-17 站长口径] **奶骑给坦克上牺牲祝福**：有人 OT / 换坦时，坦克挨的伤害
         //   会有一部分转到圣骑士身上，避免主坦在仇恨没坐稳的那几秒被瞬秒。
         //   只挂坦克（不铺全队）；坦克不在战斗、没这个法术、自己蓝太低就跳过。
-        if (cfg->sacrifice && s.bot->IsInCombat())
+        if (cfg->sacrifice && s.bot->IsInCombat() && s.bot->GetHealthPercent() >= 50.f)
         {
             Player* sacrificeTank = HealOpeningTank(ai, s.bot);
             uint32 const sacrificeId = SpellId(ai, s.bot, m, cfg->sacrifice, false);
@@ -17122,6 +17129,18 @@ namespace ai
                 && h.u->GetMaxNegativeAuraModifier(SPELL_AURA_MOD_HEALING_PCT) > -100; }))
             patients.erase(std::remove_if(patients.begin(), patients.end(), [](HealTgt const& h)
                 { return h.u->GetObjectGuid().IsPet(); }), patients.end());
+        // At the paladin rescue threshold, don't lose the healer to routine
+        // tank triage. Never displace an equally critical tank or cancel a cast.
+        if (cfg == &kHealPaladinHoly && !s.bot->IsNonMeleeSpellCasted(false, false, true))
+            for (HealTgt const& h : patients)
+                if (h.u == s.bot && h.rescuePriority && h.hpPct < TP(m, "loh_save_hp", 25.0)
+                    && !std::any_of(patients.begin(), patients.end(), [&](HealTgt const& other)
+                        { return other.tank && other.hpPct <= h.hpPct; }))
+                {
+                    HealTgt const self = h;
+                    patients.assign(1, self);
+                    return;
+                }
         unsigned highest = 0;
         for (HealTgt const& h : patients) highest = std::max(highest, HealTriagePriority(h));
         patients.erase(std::remove_if(patients.begin(), patients.end(), [&](HealTgt const& h)
@@ -17879,7 +17898,7 @@ namespace ai
         // [2026-12-25 站长口径] 牧师在优先级治疗里先走常规选法（强效/恢复等按缺口选级），
         // 快速治疗降为兜底，不再第一时间顶掉强效。
         bool cast = false;
-        if (s.bot->getClass() == CLASS_PRIEST)
+        if (s.bot->getClass() == CLASS_PRIEST || cfg == &kHealShamanResto)
             cast = HealOneTarget(ai, m, s, cfg, *selected,
                     selected->priorityHealGoal, selected->priorityHealGoal, false, State::Raid)
                 || (fast && HealCastNamed(ai, m, s, fast, *selected, State::Raid));
@@ -18188,6 +18207,26 @@ namespace ai
                     break;
                 }
 
+        // Triage selects the first recipient. Count possible bounces before
+        // priority filtering removed the other injured party members.
+        if (cfg->chainHeal && role != 3 && !s.casting && !lowMana && !list.empty())
+        {
+            float hp;
+            HealTgt const* first = HealLowestCurrent(list, hp);
+            double const threshold = TP(m, "chain_heal_hp", 92.0);
+            if (first && hp < threshold)
+            {
+                float const radius = SpellTargetMgr::GetJumpRadius(SpellId(ai, s.bot, m, cfg->chainHeal, false));
+                int const hurt = 1 + std::count_if(dispelPatients.begin(), dispelPatients.end(), [&](HealTgt const& h)
+                {
+                    return h.u != first->u && h.hpPct < threshold && first->u->IsWithinDistInMap(h.u, radius)
+                        && first->u->IsWithinLOSInMap(h.u, true);
+                });
+                if (hurt >= int(TP(m, "chain_heal_count", 2.0))
+                    && HealCastNamed(ai, m, s, cfg->chainHeal, *first, State::Raid)) return TickResult::Acted;
+            }
+        }
+
         if (role != 3 && HealPriorityTarget(ai, m, s, cfg, list)) return TickResult::Acted;
 
         if (disc && role != 3 && !s.casting)
@@ -18269,9 +18308,10 @@ namespace ai
                 && TargetAuraRemain(ai, s.bot, m, cfg->shield, lowest->u) <= 0
                 && HealCastNamed(ai, m, s, cfg->shield, *lowest, State::Emergency))
                 return TickResult::Acted;
-            if (HealCastNamed(ai, m, s, cfg->flashHeal, *lowest, State::Emergency))
+            if (cfg != &kHealShamanResto && HealCastNamed(ai, m, s, cfg->flashHeal, *lowest, State::Emergency))
                 return TickResult::Acted;
-            if (HealOneTarget(ai, m, s, cfg, *lowest, goalPct, goalPct, lowMana, State::Emergency))
+            if (HealOneTarget(ai, m, s, cfg, *lowest, goalPct, goalPct, lowMana, State::Emergency)
+                || (cfg == &kHealShamanResto && HealCastNamed(ai, m, s, cfg->flashHeal, *lowest, State::Emergency)))
                 return TickResult::Acted;
         }
 
@@ -18386,21 +18426,6 @@ namespace ai
         // ---- ④ 团队 ----
         if (role != 1)
         {
-            // [2026-11-01 站长口径] **治疗链（奶萨主技能）**：队伍里受伤人数 ≥ `chain_heal_count`(2)
-            //   就放 chain heal（简化版的"串到最多受伤目标"：落点选血量最低的那个）。
-            if (!lowMana && cfg->chainHeal && lowest)
-            {
-                int hurt = 0;
-                double const chainHp = TP(m, "chain_heal_hp", 92.0);
-                for (HealTgt const& h : list)
-                    if (h.hpPct < chainHp)
-                        ++hurt;
-                if (hurt >= int(TP(m, "chain_heal_count", 2.0)))
-                {
-                    if (HealCastNamed(ai, m, s, cfg->chainHeal, *lowest, State::Raid))
-                        return TickResult::Acted;
-                }
-            }
             // 群体治疗：小队里**多个人**同时掉血才值得（单人掉血放群体治疗是纯浪费蓝）
             if (s.bot->getClass() != CLASS_PRIEST && !lowMana && cfg->groupHeal)
             {
@@ -25345,6 +25370,7 @@ namespace ai
         if (!s.bot->IsInCombat()) return false;
         auto const tryCleave = [&](Unit* center)
         {
+            m->areaAttempted = true;
             // Blade Flurry is a positive buff, not a damage-area cast. It keeps
             // its original threat gate instead of borrowing the AOE exemption.
             if (s.bot->getClass() == CLASS_ROGUE)
@@ -25673,6 +25699,7 @@ namespace ai
             bool const gauntlet = encountercombat::gauntlet::Active(bot)
                 && GauntletAoeCount(bot) >= size_t(AoEPack(m));
             if (!gauntlet && AoeCount30(s, m) < pack && AoeCount10(s, m) < pack) continue;
+            m->areaAttempted = true;
             if (TryRotationAoe(ai, m, s)) return true;
         }
         // 法师 AoE 兜底：1 级暴风雪铺减速覆盖（不算伤害阈值、不需要仇恨）。
@@ -28279,7 +28306,8 @@ namespace ai
     static bool TryMultiDotLayer(PlayerbotAI* ai, BotMem* m, Unit* primary = nullptr, bool planned = false)
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
-        if (!bot || !bot->IsInCombat() || PlayerbotAI::IsHeal(bot) || PlayerbotAI::IsTank(bot)
+        // A declined area cast falls straight through to the class single-target rotation.
+        if (m->areaAttempted || !bot || !bot->IsInCombat() || PlayerbotAI::IsHeal(bot) || PlayerbotAI::IsTank(bot)
             || !SpecHasMultiDot(m) || encountercombat::arena::SingleTarget(bot)) return false;
         if (bot->IsNonMeleeSpellCasted(false, false, true) || bot->HasGCD(nullptr)
             || ai->SkillIssuedThisTick()) return false;
@@ -30121,6 +30149,7 @@ namespace ai
         m->encounterFocusChecked = false;
         m->encounterSingle = false;
         m->aoeLayerChecked = false;
+        m->areaAttempted = false;
         // Disarm interrupted casts before an unrelated cast of the same rank.
         if (m->pendingPrepSpell || m->pendingWaveFlame)
         {

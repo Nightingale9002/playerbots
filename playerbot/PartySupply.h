@@ -608,6 +608,13 @@ namespace ai { namespace partysupply
         if (!bot || bot->isRealPlayer() || !bot->IsAlive() || !bot->IsInCombat() || bot->IsStunned()
             || (!allowCastInterrupt && bot->IsNonMeleeSpellCasted(false, false, true)) || healingpause::Active(ai)
             || (!earlyStoneOnly && bot->GetHealthPercent() > 50.0f)) return {};
+        // Native item spells replace the generic cast before their effect lands.
+        // The reaction selector and the direct survival tick must agree here.
+        if (allowCastInterrupt)
+            for (CurrentSpellTypes slot : { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL })
+                if (Spell* cast = bot->GetCurrentSpell(slot); cast && cast->m_spellInfo
+                    && cast->getState() != SPELL_STATE_FINISHED && PlayerbotAI::IsHealSpell(cast->m_spellInfo))
+                    return {};
         EmergencyConsumable stone, potion, seed;
         auto consider = [&](ItemPrototype const* proto, Item* item)
         {
@@ -625,6 +632,10 @@ namespace ai { namespace partysupply
                 for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
                     if (spell->Effect[effect] == SPELL_EFFECT_HEAL) heals = true;
                 if (!heals) continue;
+                // Check the same self-heal gate before replacing any offensive
+                // cast. Native resolution still verifies it at effect time.
+                if (auto gate = Spell::BotTargetGateProvider(); gate && !gate(bot, spell, bot, EFFECT_MASK_ALL, true, bot))
+                    continue;
                 if (use.SpellCategory == 1153 && (!stone.proto || proto->ItemLevel > stone.proto->ItemLevel)) stone = candidate;
                 if (proto->ItemId == potions::Healing && potions::CanUse(ai, proto->ItemId)) potion = candidate;
             }

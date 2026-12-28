@@ -1223,7 +1223,8 @@ namespace ai::targetadmission
             && !PlayerbotAI::IsTank(bot) && !ElementalFlay(target,spell)
             && !(sSpellMgr.GetFirstSpellInChain(spell->Id)==172 && vashj::GuardCorruption(bot,target))) return false;
         if (direct && caster==bot && target->GetTypeId()==TYPEID_UNIT && vashj::IsElemental(target)
-            && (mask & (1u<<EFFECT_INDEX_0)) && CoveredBeforeCast(bot,target,spell)) return false;
+            && (AttackAction::IsDamageArea(spell)
+                || ((mask & (1u<<EFFECT_INDEX_0)) && CoveredBeforeCast(bot,target,spell)))) return false;
         // A DoT applied before the stand-down can still own the first hit
         // after a shape change. Channels stop with the caster and have no tail.
         if (direct && caster == bot && target->GetEntry() == zuljin::Boss
