@@ -1158,6 +1158,12 @@ namespace ai::targetadmission
         uint32 deadline=0;
         if (ElementalFlay(target,info))
             deadline=info->EffectAmplitude[0];
+        else if (sSpellMgr.GetFirstSpellInChain(info->Id)==172)
+        {
+            // An assigned water guard's Corruption lands on the first tick.
+            Spell probe(bot,info,false);
+            deadline=GetSpellCastTime(info,bot,&probe,false)+info->EffectAmplitude[0];
+        }
         else
         {
             if (info->Effect[0]!=SPELL_EFFECT_SCHOOL_DAMAGE || IsChanneledSpell(info)
@@ -1208,7 +1214,8 @@ namespace ai::targetadmission
         // still spends a cast on a DoT. Leave unrelated area hits alone.
         if (direct && caster == bot && target->GetTypeId() == TYPEID_UNIT
             && SpellHasPeriodicDamage(spell) && encountercombat::QuickKillAdd(target)
-            && !PlayerbotAI::IsTank(bot) && !ElementalFlay(target,spell)) return false;
+            && !PlayerbotAI::IsTank(bot) && !ElementalFlay(target,spell)
+            && !(sSpellMgr.GetFirstSpellInChain(spell->Id)==172 && vashj::GuardCorruption(bot,target))) return false;
         if (direct && caster==bot && target->GetTypeId()==TYPEID_UNIT && vashj::IsElemental(target)
             && (mask & (1u<<EFFECT_INDEX_0)) && CoveredBeforeCast(bot,target,spell)) return false;
         // A DoT applied before the stand-down can still own the first hit

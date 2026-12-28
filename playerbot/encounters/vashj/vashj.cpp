@@ -250,7 +250,7 @@ namespace ai::vashj
             // Reserve a ranged kiter before assigning the first tainted team.
             if (kites.empty() && !Member(bot,standby))
                 for (unsigned id:ranged)
-                    if (Player* p=Member(bot,id);p && p->getClass()==CLASS_WARLOCK && id!=relay && id!=looter
+                    if (Player* p=Member(bot,id);p && !Guard(id) && p->getClass()==CLASS_WARLOCK && id!=relay && id!=looter
                         && !p->GetItemByEntry(Core)) { standby=id;break; }
             for (auto& k:kites)
             {
@@ -274,7 +274,7 @@ namespace ai::vashj
                     unsigned const other=victim->GetGUIDLow();
                     Player* nextKiter=Member(bot,other);
                     if (nextKiter && nextKiter->GetPlayerbotAI() && !nextKiter->isRealPlayer()
-                        && !Kiting(other) && other!=looter && other!=relay && !nextKiter->GetItemByEntry(Core)
+                        && !Guard(other) && !Kiting(other) && other!=looter && other!=relay && !nextKiter->GetItemByEntry(Core)
                         && (!current || walker->getThreatManager().getThreat(nextKiter)>walker->getThreatManager().getThreat(current)))
                     {
                         k.kiter=other;
@@ -306,25 +306,32 @@ namespace ai::vashj
                 }
             }
             if (phase!=2) return;
-            // Keep dispels and totem refreshes off the interception roster.
-            // Free mages and shadow priests use the shared direct-damage rotation.
-            // WaterInReach checks temporary charges each tick. Keep the roster.
+            // Preserve fixed sectors across temporary duties. Hunters and
+            // spare warlocks are already posted. Reserve the Blizzard mage
+            // before filling any remaining posts with other ranged DPS.
             if (!waterAssigned)
             {
                 waterAssigned=true;
-                // In an all-caster raid reserve the Blizzard mage first. The
-                // other mages take the same four posts and first relay.
-                if (melee.empty() && !guards.front())
+                for (unsigned id:ranged)
                 {
-                    size_t slot=0;
-                    for (unsigned id:ranged)
-                    {
-                        Player* p=Member(bot,id);
-                        if (!p || id==slowMage || p->getClass()!=CLASS_MAGE) continue;
-                        guards[slot]=id;
-                        sLog.outString("[VASHJ] guard=%s sector=%u",p->GetName(),unsigned(slot));
-                        if (++slot==Sectors) break;
-                    }
+                    auto vacancy=std::find(guards.begin(),guards.end(),0u);
+                    if (vacancy==guards.end()) break;
+                    if (!Guard(id) && id!=slowMage && !Kiting(id) && Member(bot,id))
+                        *vacancy=id;
+                }
+                for (size_t i=0;i<guards.size();++i)
+                    if (Player* p=Member(bot,guards[i]))
+                        sLog.outString("[VASHJ] guard=%s sector=%u",p->GetName(),unsigned(i));
+                if (melee.empty())
+                {
+                    // Prefer two spare warlocks. In other compositions allow
+                    // unposted ranged DPS, never the hunter or Blizzard mage.
+                    if (lookouts.size()>=3)
+                        runners.assign(lookouts.end()-2,lookouts.end());
+                    else
+                        for (unsigned id:ranged)
+                            if (Player* p=Member(bot,id); p && id!=slowMage && !Guard(id) && p->getClass()!=CLASS_HUNTER)
+                                runners.push_back(id);
                 }
                 for (unsigned id:ranged)
                 {
@@ -376,7 +383,7 @@ namespace ai::vashj
             {
                 taintedSupport=0;
                 for (unsigned id:ranged)
-                    if (Player* p=Member(bot,id); Available(p) && !p->isRealPlayer() && p->getClass()==CLASS_SHAMAN)
+                    if (Player* p=Member(bot,id); Available(p) && !Guard(id) && !p->isRealPlayer() && p->getClass()==CLASS_SHAMAN)
                     {
                         taintedSupport=id;
                         sLog.outString("[VASHJ] tainted-support=%s target=%u",p->GetName(),uint32(found.GetCounter()));
@@ -387,7 +394,7 @@ namespace ai::vashj
             if (Available(current)) return;
             Creature* mob=Get(bot,found);
             if (!mob) return;
-            // Send the sector owner, or the nearest free hunter if absent.
+            // Send the sector owner, or the nearest free guard if absent.
             // Other ranged stay on the strider instead of running down the stairs.
             Player* hunter=Member(bot,guards[Sector(mob)]);
             if (!Available(hunter))
@@ -406,7 +413,7 @@ namespace ai::vashj
             if (hunter)
             {
                 taintedHunter=hunter->GetGUIDLow();
-                sLog.outString("[VASHJ] tainted=%u at %.1f %.1f hunter=%s",mob->GetGUIDLow(),
+                sLog.outString("[VASHJ] tainted=%u at %.1f %.1f guard=%s",mob->GetGUIDLow(),
                     mob->GetPositionX(),mob->GetPositionY(),hunter->GetName());
             }
         }
@@ -440,12 +447,14 @@ namespace ai::vashj
                 if (r.member.classId==CLASS_HUNTER && s->guards.size()<Sectors) s->guards.push_back(id);
             }
         }
-        // Preserve the four fixed quadrants even when a hunter is missing.
+        // Keep a warlock free for the strider. A posted warlock must not
+        // leave the stairs to scout the next spawn or run a core.
+        while (s->guards.size()<Sectors && s->lookouts.size()>1)
+        {
+            s->guards.push_back(s->lookouts.front());
+            s->lookouts.erase(s->lookouts.begin());
+        }
         s->runners=s->melee;
-        // Keep the extra warlocks on normal ranged duty until a visible
-        // tainted spawn. Available() excludes the active kiter and relay.
-        if (s->guards.empty() && s->melee.empty() && s->lookouts.size()>=3)
-            s->runners.assign(s->lookouts.end()-2,s->lookouts.end());
         s->guards.resize(Sectors,0);
         for (size_t i=0;i<s->healers.size();++i) s->angle[s->healers[i]]=Tau*i/s->healers.size();
         for (size_t i=0;i<s->ranged.size();++i)
@@ -803,7 +812,19 @@ namespace ai::vashj
             return pick;
         }
 
-        // Hunters own their quadrant. Interceptors fire from their posts,
+        float WaterRange(Player* bot)
+        {
+            auto* ai=bot->GetPlayerbotAI();
+            switch (bot->getClass())
+            {
+                case CLASS_HUNTER: return partypos::RangedRotationRange(bot,35.f);
+                case CLASS_PRIEST: return partypos::MaxSpellRange(ai,{"shadow word: death","mind blast"},30.f);
+                case CLASS_MAGE: return partypos::MaxSpellRange(ai,{"fire blast","ice lance"},30.f);
+                default: return partypos::RangedRotationRange(bot,30.f);
+            }
+        }
+
+        // Guards own their quadrant. Interceptors fire from their posts,
         // leaving a low runner to a guard who is still shooting it.
         Creature* WaterInReach(Player* bot,State const& s,bool melee)
         {
@@ -812,11 +833,7 @@ namespace ai::vashj
             bool const inner=s.Inner(id);
             auto const post=std::find(s.guards.begin(),s.guards.end(),id);
             if ((!inner && post==s.guards.end()) || !s.Available(bot,post!=s.guards.end())) return nullptr;
-            // A priest intercepts with direct damage, not the shorter Mind Flay.
-            float const range=bot->getClass()==CLASS_HUNTER ? partypos::RangedRotationRange(bot,35.f)
-                : bot->getClass()==CLASS_PRIEST
-                    ? partypos::MaxSpellRange(bot->GetPlayerbotAI(),{"shadow word: death","mind blast"},30.f)
-                    : partypos::MaxSpellRange(bot->GetPlayerbotAI(),{"fire blast","ice lance"},30.f);
+            float const range=WaterRange(bot);
             Creature* pick=nullptr;
             std::pair<bool,float> best{};
             for (ObjectGuid guid:s.nearby)
@@ -890,6 +907,25 @@ namespace ai::vashj
     bool IsElemental(Unit const* target)
     {
         return target && target->GetMapId()==MapId && (target->GetEntry()==Enchanted || target->GetEntry()==Tainted);
+    }
+
+    namespace
+    {
+        bool OuterWater(State const& s,unsigned id,Unit const* water)
+        {
+            return water && water->GetEntry()==Enchanted && water->IsAlive()
+                && water->GetDistance2d(X,Y)>GuardRadius && water->GetHealthPercent()>40.f
+                && s.guards[Sector(water)]==id;
+        }
+    }
+
+    bool GuardCorruption(Player* bot,Unit const* water)
+    {
+        if (!bot || bot->getClass()!=CLASS_WARLOCK || bot->isRealPlayer() || !water
+            || water->GetMapId()!=MapId || !bot->IsInMap(water)) return false;
+        auto s=encountergroup::VashjState(bot);
+        unsigned const id=bot->GetGUIDLow();
+        return s && s->phase==2 && OuterWater(*s,id,water) && s->Available(bot) && !Chosen(*s,id);
     }
 
     bool AssignedBlizzardSlow(Player* bot,Unit const* enemy)
@@ -1620,6 +1656,51 @@ namespace ai::vashj
         }
 
 
+        // Only spread while the front water is still outside the guard
+        // ring. A nearer runner immediately switches back to direct damage.
+        bool SpreadCorruption(PlayerbotAI* ai,State& s,Unit* front)
+        {
+            Player* bot=ai->GetBot();
+            unsigned const id=bot->GetGUIDLow();
+            if (bot->getClass()!=CLASS_WARLOCK || !OuterWater(s,id,front) || !s.Available(bot)
+                || ai->SkillIssuedThisTick() || bot->HasGCD(nullptr) || bot->IsNonMeleeSpellCasted(false)) return false;
+            uint32 const spell=ai->GetAiObjectContext()->GetValue<uint32>("spell id","corruption")->Get();
+            if (!spell || !bot->IsSpellReady(spell)) return false;
+            Unit* pick=nullptr;
+            for (ObjectGuid guid:s.nearby)
+            {
+                Creature* water=s.Get(bot,guid);
+                if (!OuterWater(s,id,water) || water->GetSpellAuraHolder(spell,bot->GetObjectGuid())
+                    || !bot->CanAttack(water) || !bot->IsWithinLOSInMap(water)
+                    || !ai->CanCastSpell(spell,water,EFFECT_MASK_ALL)) continue;
+                if (!pick || water->GetDistance2d(X,Y)<pick->GetDistance2d(X,Y)) pick=water;
+            }
+            if (!pick) return false;
+            botmove::Face(bot,pick);
+            return ai->CastSpell(spell,pick);
+        }
+
+        bool CoverChill(PlayerbotAI* ai,Creature* walker,Player* kite)
+        {
+            Player* bot=ai->GetBot();
+            // Frost Shock carries extra threat. Never race the first Searing
+            // Pain or chase the strider into its fear radius for a shock.
+            if (!kite || walker->GetVictim()!=kite || kite==bot || !walker->IsInCombat()
+                || !bot->IsWithinDistInMap(walker,20.f) || !bot->IsSpellReady(25464)
+                || ai->SkillIssuedThisTick() || bot->HasGCD(nullptr) || bot->IsNonMeleeSpellCasted(false))
+                return false;
+            // Blizzard refreshes a 1.5 s chill. Layer the 8 s shock while
+            // in range, then let it run down before another shaman casts.
+            for (Aura* aura:walker->GetAurasByType(SPELL_AURA_MOD_DECREASE_SPEED))
+            {
+                int32 const left=aura->GetAuraDuration();
+                if (left<0 || left>1500) return false;
+            }
+            if (!bot->CanAttack(walker) || !bot->IsWithinLOSInMap(walker)) return false;
+            botmove::Face(bot,walker);
+            return ai->CanCastSpell(25464,walker,EFFECT_MASK_ALL) && ai->CastSpell(25464,walker);
+        }
+
         bool SustainBlizzard(PlayerbotAI* ai,State& s,Creature* walker)
         {
             Player* bot=ai->GetBot();
@@ -1837,7 +1918,7 @@ namespace ai::vashj
         }
         // The entrance varies. Spread the warlocks only near the observed
         // one-minute interval, then assign the closest to the visible add.
-        if (s->kites.empty() && id!=s->looter && bot->getClass()==CLASS_WARLOCK && !bot->HasAura(StaticCharge))
+        if (s->kites.empty() && !s->Guard(id) && id!=s->looter && bot->getClass()==CLASS_WARLOCK && !bot->HasAura(StaticCharge))
         {
             uint32 const elapsed=WorldTimer::getMSTimeDiff(s->waveAt,WorldTimer::getMSTime());
             auto slot=std::find(s->lookouts.begin(),s->lookouts.end(),id);
@@ -1877,6 +1958,11 @@ namespace ai::vashj
         bool const water=target && target->GetEntry()==Enchanted;
         if (id==s->looter && target && target->GetEntry()==Tainted)
             return !bot->CanReachWithMeleeAttack(target) && RunToCore(bot,*s,target);
+        // Reserve the shock before the quick-kill rotation spends the shared
+        // cooldown on ordinary water. Never delay the tainted assignment.
+        if (bot->getClass()==CLASS_SHAMAN && !healer && !tank && !tainted
+            && (!target || target->GetEntry()!=Tainted) && duty && duty->acquired
+            && CoverChill(ai,walker,kite)) return true;
         bool const urgentWater=water && target->GetDistance2d(X,Y)<=PlatformRadius;
         if (water && !tank && ai->IsMelee(bot))
         {
@@ -1895,6 +1981,7 @@ namespace ai::vashj
         }
         if (guard!=s->guards.end() && (!tainted || !tainted->IsAlive()))
         {
+            if (water && SpreadCorruption(ai,*s,target)) return true;
             bool sidestep;
             Point const corner=GuardPost(bot,*s,guard-s->guards.begin(),sidestep);
             // GiveWay owns emergencies. Before an ordinary reset check the
@@ -1964,9 +2051,7 @@ namespace ai::vashj
                 for (char const* shock:{"earth shock","frost shock"})
                     if (ai->CanCastSpell(shock,mob,EFFECT_MASK_ALL) && ai->CastSpell(shock,mob)) return true;
             }
-            float const reach=bot->getClass()==CLASS_MAGE
-                ? partypos::MaxSpellRange(ai,{"fire blast","ice lance"},30.f)
-                : bot->getClass()==CLASS_HUNTER ? 35.f : 20.f;
+            float const reach=id==s->taintedSupport ? 20.f : WaterRange(bot);
             if (bot->IsWithinDistInMap(mob,reach)
                 && bot->IsWithinLOSInMap(mob)) return false;
             // The lower north stair blocks the direct route from the guard.
@@ -2137,12 +2222,6 @@ namespace ai::vashj
                     botmove::Face(bot,walker);
                     if (ai->CastSpell("searing pain",walker)) return true;
                 }
-            }
-            if (bot->getClass()==CLASS_SHAMAN && !healer && d<20.f && !walker->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED)
-                && bot->IsSpellReady(25464) && !bot->IsNonMeleeSpellCasted(false))
-            {
-                botmove::Face(bot,walker);
-                if (ai->CanCastSpell(25464,walker,EFFECT_MASK_ALL) && ai->CastSpell(25464,walker)) return true;
             }
         }
         // Hold the current firing position through the cast. Repeated short

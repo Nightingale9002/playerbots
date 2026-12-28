@@ -20,6 +20,7 @@ namespace ai::vashj
     bool HoldBoss(Player* bot, Unit* enemy);
     resources::Window ManaWindow(Player* bot, Unit* target, resources::Actor const& actor);
     bool IsElemental(Unit const* target);
+    bool GuardCorruption(Player* bot, Unit const* water);
     bool AssignedBlizzardSlow(Player* bot, Unit const* enemy);
     bool BurnElites(Player* bot,Unit* target);
     Unit* NearbyElite(Player* bot,Unit* strider);
