@@ -1038,6 +1038,16 @@ namespace ai::encountercombat
         return focus && focus->GetMapId()==vashj::MapId && vashj::MaintainFocusDots(bot,focus,other);
     }
 
+    bool UseVictimThreatCeiling(Player* bot, Unit* target)
+    {
+        return target && target->GetMapId()==vashj::MapId && vashj::SnowCaster(bot,target);
+    }
+
+    bool PreferLightningBolt(Player* bot, Unit* target)
+    {
+        return target && target->GetMapId()==vashj::MapId && vashj::FreeStriderDamage(bot,target);
+    }
+
     bool BypassesThreatControl(Player* bot, Unit* target)
     {
         if (target && target->GetMapId()==vashj::MapId && vashj::FreeStriderDamage(bot,target)) return true;

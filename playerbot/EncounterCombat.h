@@ -22,6 +22,8 @@ namespace ai::encountercombat
 {
     bool RankedTankCeiling(Unit* target, Player* bot);
     bool MaintainFocusDots(Player* bot, Unit* focus, Unit* other);
+    bool UseVictimThreatCeiling(Player* bot, Unit* target);
+    bool PreferLightningBolt(Player* bot, Unit* target);
     bool BypassesThreatControl(Player* bot, Unit* target);
     bool BurnWithoutThreatCap(Player* bot, Unit* target);
     bool WaiveOpeningLead(Player* bot, Unit* target);

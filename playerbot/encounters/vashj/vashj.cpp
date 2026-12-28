@@ -1045,6 +1045,15 @@ namespace ai::vashj
         return s && s->phase==2;
     }
 
+    bool SnowCaster(Player* bot,Unit* target)
+    {
+        if (!bot || bot->getClass()!=CLASS_MAGE || !target || target->GetEntry()!=Strider) return false;
+        auto s=encountergroup::VashjState(bot);
+        if (!s || s->phase!=2) return false;
+        unsigned const id=bot->GetGUIDLow();
+        return id==s->slowMage || id==s->reliefMage;
+    }
+
     bool FreeStriderDamage(Player* bot,Unit* target)
     {
         // Normal damage, secondary DoTs and burst share the live slow.
@@ -1292,6 +1301,8 @@ namespace ai::vashj
         };
         if (focus->GetEntry()==Strider)
         {
+            // Preserve the snow pair's single-cast threat forecast and the shaman's bolt.
+            if (SnowCaster(bot,focus) || bot->getClass()==CLASS_SHAMAN) return nullptr;
             auto* duty=s->Assignment(bot->GetGUIDLow());
             if (!duty || duty->strider!=focus->GetObjectGuid() || !FreeStriderDamage(bot,focus)) return nullptr;
         }
@@ -1527,20 +1538,32 @@ namespace ai::vashj
             Point best{};
             float travel=0.f;
             bool found=false;
-            for (float angle:{toward,toward+.52f,toward-.52f,inward,inward+.52f,inward-.52f})
-            {
-                Point p{walker->GetPositionX()+gap*std::cos(angle),walker->GetPositionY()+gap*std::sin(angle),Z};
-                if (std::hypot(p.x-X,p.y-Y)>PlatformRadius) continue;
+            auto consider=[&](float angle,float radius,float limit) {
+                Point p{walker->GetPositionX()+radius*std::cos(angle),walker->GetPositionY()+radius*std::sin(angle),Z};
+                if (std::hypot(p.x-X,p.y-Y)>limit) return;
                 float const d=bot->GetDistance2d(p.x,p.y,DIST_CALC_NONE);
                 if ((found && d>=travel) || partypos::ReachedPoint2d(bot,p.x,p.y,1.6f)
                     || !partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)
                     || walker->GetDistance(p.x,p.y,p.z,DIST_CALC_NONE)>reach*reach
                     || !walker->IsWithinLOS(p.x,p.y,p.z+bot->GetCollisionHeight())
-                    || !ClearRelay(bot,s,p) || CrossesElite(bot,s,p)) continue;
+                    || !ClearRelay(bot,s,p) || CrossesElite(bot,s,p)) return;
                 best=p;
                 travel=d;
                 found=true;
+            };
+            // On either flank of the actual chase choose the shortest safe
+            // move. Keep shooting once in range rather than tracking a post.
+            if (Unit* victim=walker->GetVictim(); victim && victim!=bot)
+            {
+                float const axis=walker->GetAngle(victim);
+                for (float side:{-1.f,1.f})
+                    for (float offset:{Tau*.25f,1.05f,2.09f})
+                        for (float radius:{gap,21.f})
+                            consider(axis+side*offset,radius,GuardRadius-5.f);
             }
+            if (!found)
+                for (float angle:{toward,toward+.52f,toward-.52f,inward,inward+.52f,inward-.52f})
+                    consider(angle,gap,PlatformRadius);
             if (found) return Advance(bot,best);
             // The stair is visible before it is in range. Approach from a flank
             // outside the chase, without sending the raid down to the guards.
@@ -1729,8 +1752,14 @@ namespace ai::vashj
                     if (!next && s.coreTank)
                         if (Player* tank=Member(bot,s.coreTank); tank && tank->getAttackers().empty()
                             && tank->GetDistance2d(X,Y)<=PlatformRadius) immediate(s.coreTank);
-                    if (!next)
-                        for (unsigned candidate:s.ranged) immediate(candidate);
+                    // Preserve warlock uptime unless the relay would otherwise stall.
+                    for (bool warlock:{false,true})
+                    {
+                        if (next) break;
+                        for (unsigned candidate:s.ranged)
+                            if (auto* p=Member(bot,candidate); p && (p->getClass()==CLASS_WARLOCK)==warlock)
+                                immediate(candidate);
+                    }
                     bool const parking=!next && s.coreTank && s.firstSender==s.coreTank && s.looter!=s.coreTank;
                     if (parking)
                     {
@@ -1816,14 +1845,19 @@ namespace ai::vashj
                                 }
                             }
                             if (inPlace) return;
-                            // Keep both interceptors free when a main DPS can relay.
+                            // Within each tier prefer a free ranged player over an interceptor.
                             float const score=other->GetDistance2d(p.x,p.y)+(s.Inner(candidate) ? 1000.f : 0.f);
                             if (score<best) { best=score; receiver=other; }
                         };
                         for (unsigned candidate:s.melee) consider(candidate,true);
                         if (!receiver && s.coreTank) consider(s.coreTank,true);
-                        if (!receiver)
-                            for (unsigned candidate:s.ranged) consider(candidate,false);
+                        for (bool warlock:{false,true})
+                        {
+                            if (receiver) break;
+                            for (unsigned candidate:s.ranged)
+                                if (auto* member=Member(bot,candidate); member && (member->getClass()==CLASS_WARLOCK)==warlock)
+                                    consider(candidate,false);
+                        }
                     }
                     if (!receiver)
                     {

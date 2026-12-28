@@ -1216,6 +1216,20 @@ bool AttackAction::WaitingForCastThreat(Player* bot, Unit* target, SpellEntry co
 {
     if (!bot || !target || !spell || !bot->CanAttack(target)) return false;
     if (misdirection::RedirectedShot(bot,target,spell)) return false;
+    // A moving victim supplies the threat ceiling for alternating slow casters.
+    // Keep rank-one Blizzard available even when direct damage must pause.
+    if (!IsUtilityBlizzard(spell) && encountercombat::UseVictimThreatCeiling(bot,target))
+        for (uint32 e=0;e<MAX_EFFECT_INDEX;++e)
+            if (IsThreatDamageEffect(spell,e))
+            {
+                Unit* holder=target->GetVictim();
+                if (!holder || holder==bot || !holder->IsAlive()) return true;
+                std::set<uint32> path;
+                double const extra=CompleteSpellThreat(bot,target,spell,path,1,true);
+                double const own=target->getThreatManager().getThreat(bot)+InFlightThreat(bot,target);
+                return !std::isfinite(extra) || extra<0.0 || !std::isfinite(own)
+                    || CastThreatReachesCeiling(bot,own,extra,target->getThreatManager().getThreat(holder));
+            }
     if (encountercombat::waves::ReleasedHatcher(bot, target)) return false;
     if (!IsUtilityBlizzard(spell))
         if (auto const pack = encountercombat::waves::PackThreat(bot, target); pack.Applies())

@@ -13065,7 +13065,8 @@ namespace ai
         ShUpdateCombatTarget(m, s, safeNow);
 
         ShTotemCtx const c = ShCombatTotemContext(ai, m, s);
-        m->shClOk = elemental && !m->savingMana && (s.power >= float(TP(m, "cl_mana_min", 60.0)));
+        bool const boltFocus = elemental && encountercombat::PreferLightningBolt(bot, s.target);
+        m->shClOk = elemental && !boltFocus && !m->savingMana && (s.power >= float(TP(m, "cl_mana_min", 60.0)));
 
         // TickInner services totems before the offensive threat hold.
         TickResult result = TickResult::Decline;
@@ -13088,7 +13089,7 @@ namespace ai
                 st = State::Recover;
             else if (lightning && m->shLightningShield == 0)
                 st = State::Prep;
-            else if (c.inAoe)
+            else if (c.inAoe && !boltFocus)
                 st = State::Aoe;
             else
             {

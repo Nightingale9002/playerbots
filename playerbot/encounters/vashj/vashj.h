@@ -25,6 +25,7 @@ namespace ai::vashj
     resources::Window ManaWindow(Player* bot, Unit* target, resources::Actor const& actor);
     bool MaintainFocusDots(Player* bot, Unit* focus, Unit* other);
     bool HealDuringPickup(Player* bot, Unit* enemy);
+    bool SnowCaster(Player* bot, Unit* target);
     bool FreeStriderDamage(Player* bot, Unit* target);
     bool IsElemental(Unit const* target);
     bool GuardCorruption(Player* bot, Unit const* water);
