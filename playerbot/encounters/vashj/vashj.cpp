@@ -137,7 +137,12 @@ namespace ai::vashj
         Point relayPost{};
         unsigned relayOption=0;
         uint32 relayAt=0, stunAt=0, blizzardAt=0;
-        std::vector<unsigned> guards, inner;
+        std::vector<unsigned> guards, inner, runners;
+
+        bool Guard(unsigned id) const
+        {
+            return id && std::find(guards.begin(),guards.end(),id)!=guards.end();
+        }
         bool waterAssigned=false;
 
         bool Inner(unsigned id) const
@@ -234,7 +239,7 @@ namespace ai::vashj
                 for (unsigned id:ranged)
                 {
                     Player* p=Member(bot,id);
-                    if (!p || p->getClass()!=CLASS_MAGE || p->isRealPlayer() || !p->HasSpell(10)
+                    if (!p || p->getClass()!=CLASS_MAGE || Guard(id) || p->isRealPlayer() || !p->HasSpell(10)
                         || !encountercombat::HasImprovedBlizzard(p) || id==relay || id==looter
                         || Kiting(id) || p->GetItemByEntry(Core)) continue;
                     if (!mage || (p->HasSpell(12519) && !mage->HasSpell(12519))) mage=p;
@@ -307,12 +312,26 @@ namespace ai::vashj
             if (!waterAssigned)
             {
                 waterAssigned=true;
+                // In an all-caster raid reserve the Blizzard mage first. The
+                // other mages take the same four posts and first relay.
+                if (melee.empty() && !guards.front())
+                {
+                    size_t slot=0;
+                    for (unsigned id:ranged)
+                    {
+                        Player* p=Member(bot,id);
+                        if (!p || id==slowMage || p->getClass()!=CLASS_MAGE) continue;
+                        guards[slot]=id;
+                        sLog.outString("[VASHJ] guard=%s sector=%u",p->GetName(),unsigned(slot));
+                        if (++slot==Sectors) break;
+                    }
+                }
                 for (unsigned id:ranged)
                 {
                     if (inner.size()==3) break;
                     Player* p=Member(bot,id);
                     if (p && (p->getClass()==CLASS_PRIEST || p->getClass()==CLASS_MAGE)
-                        && id!=slowMage)
+                        && id!=slowMage && !Guard(id))
                     {
                         inner.push_back(id);
                         sLog.outString("[VASHJ] inner-water=%s",p->GetName());
@@ -335,7 +354,7 @@ namespace ai::vashj
                 looter=0;
                 float best=1000.f;
                 if (Creature* poison=Get(bot,found))
-                    for (unsigned id:melee)
+                    for (unsigned id:runners)
                         if (Player* p=Member(bot,id);Available(p) && p->getClass()!=CLASS_HUNTER)
                         {
                             // Compare arrival times. A ready rank 3 Sprint
@@ -422,6 +441,11 @@ namespace ai::vashj
             }
         }
         // Preserve the four fixed quadrants even when a hunter is missing.
+        s->runners=s->melee;
+        // Keep the extra warlocks on normal ranged duty until a visible
+        // tainted spawn. Available() excludes the active kiter and relay.
+        if (s->guards.empty() && s->melee.empty() && s->lookouts.size()>=3)
+            s->runners.assign(s->lookouts.end()-2,s->lookouts.end());
         s->guards.resize(Sectors,0);
         for (size_t i=0;i<s->healers.size();++i) s->angle[s->healers[i]]=Tau*i/s->healers.size();
         for (size_t i=0;i<s->ranged.size();++i)
@@ -494,8 +518,8 @@ namespace ai::vashj
                 {
                     Player* guard=Member(bot,s.guards[i]);
                     if (guard && Chosen(s,guard->GetGUIDLow())) return guard;
-                    for (unsigned runner:s.melee)
-                        if (Player* p=Member(bot,runner); p && Sector(p)==i && p->GetDistance2d(X,Y)>GuardRadius)
+                    for (unsigned runner:s.runners)
+                        if (Player* p=Member(bot,runner); p && (!s.melee.empty() || runner==s.looter) && Sector(p)==i && p->GetDistance2d(X,Y)>GuardRadius)
                         {
                             // A stair runner may be behind the lip. Do not
                             // abandon a wounded guard already in healing LOS.
@@ -789,7 +813,7 @@ namespace ai::vashj
             auto const post=std::find(s.guards.begin(),s.guards.end(),id);
             if ((!inner && post==s.guards.end()) || !s.Available(bot,post!=s.guards.end())) return nullptr;
             // A priest intercepts with direct damage, not the shorter Mind Flay.
-            float const range=!inner ? partypos::RangedRotationRange(bot,35.f)
+            float const range=bot->getClass()==CLASS_HUNTER ? partypos::RangedRotationRange(bot,35.f)
                 : bot->getClass()==CLASS_PRIEST
                     ? partypos::MaxSpellRange(bot->GetPlayerbotAI(),{"shadow word: death","mind blast"},30.f)
                     : partypos::MaxSpellRange(bot->GetPlayerbotAI(),{"fire blast","ice lance"},30.f);
@@ -809,7 +833,7 @@ namespace ai::vashj
                     if (s.Available(guard) && guard->GetVictim()==c && c->GetHealthPercent()<=40.f
                         && !guard->GetCurrentSpell(CURRENT_CHANNELED_SPELL)) continue;
                 }
-                if (!bot->IsWithinDistInMap(c,range) || (!inner && bot->IsWithinDistInMap(c,5.f))
+                if (!bot->IsWithinDistInMap(c,range) || (bot->getClass()==CLASS_HUNTER && bot->IsWithinDistInMap(c,5.f))
                     || !bot->CanAttack(c) || !bot->IsWithinLOSInMap(c)) continue;
                 float score=r;
                 // Keep direct burst on the unguarded lane of this wave.
@@ -1027,10 +1051,10 @@ namespace ai::vashj
         if (walker && bot->GetGUIDLow()==s->slowMage && AssignedBlizzardSlow(bot,walker)) return nullptr;
         if (walker && bot->GetGUIDLow()==duty->kiter) return walker;
         if (auto* urgent=AssistWater(bot,*s,melee)) return urgent;
+        if (bot->GetGUIDLow()==s->looter)
+            if (auto* poison=s->Get(bot,s->tainted);poison && poison->IsAlive()) return poison;
         if (melee && !PlayerbotAI::IsTank(bot))
         {
-            if (bot->GetGUIDLow()==s->looter)
-                if (auto* poison=s->Get(bot,s->tainted);poison && poison->IsAlive()) return poison;
             auto const slot=std::find(s->melee.begin(),s->melee.end(),bot->GetGUIDLow());
             if (slot!=s->melee.end() && slot-s->melee.begin()<2)
                 return StairWater(bot,*s,size_t(slot-s->melee.begin()));
@@ -1323,7 +1347,7 @@ namespace ai::vashj
                         {
                             Player* other=Member(bot,candidate);
                             if (!other || other==bot || !s.Available(other) || Chosen(s,candidate)
-                                || other->getClass()==CLASS_HUNTER || !CanReceiveCore(other)) continue;
+                                || (other->getClass()==CLASS_HUNTER || s.Guard(candidate)) || !CanReceiveCore(other)) continue;
                             float const score=other->GetDistance2d(p.x,p.y);
                             if (score<best) { best=score; receiver=other; }
                         }
@@ -1333,7 +1357,7 @@ namespace ai::vashj
                     // Returning through the activated generator can trap a caster.
                     Point const inside=Station(goal,-2.6f);
                     unsigned direct=0;
-                    if (receiver && !option && receiver->getClass()!=CLASS_HUNTER
+                    if (receiver && !option && receiver->getClass()!=CLASS_HUNTER && !s.Guard(receiver->GetGUIDLow())
                         && std::hypot(inside.x-bot->GetPositionX(),inside.y-bot->GetPositionY())<=37.f
                         && RelayPoint(bot,receiver,inside,p,direct) && direct==1 && ClearRelay(receiver,s,p))
                         option=direct;
@@ -1420,7 +1444,7 @@ namespace ai::vashj
             {
                 s.looter=0;
                 float best=1000.f;
-                for (unsigned candidate:s.melee)
+                for (unsigned candidate:s.runners)
                     if (auto* other=Member(bot,candidate);s.Available(other) && other->getClass()!=CLASS_HUNTER
                         && dead->m_loot->CanLoot(other) && CanReceiveCore(other))
                     {
@@ -1802,7 +1826,7 @@ namespace ai::vashj
         }
         // The entrance varies. Spread the warlocks only near the observed
         // one-minute interval, then assign the closest to the visible add.
-        if (s->kites.empty() && bot->getClass()==CLASS_WARLOCK && !bot->HasAura(StaticCharge))
+        if (s->kites.empty() && id!=s->looter && bot->getClass()==CLASS_WARLOCK && !bot->HasAura(StaticCharge))
         {
             uint32 const elapsed=WorldTimer::getMSTimeDiff(s->waveAt,WorldTimer::getMSTime());
             auto slot=std::find(s->lookouts.begin(),s->lookouts.end(),id);
@@ -1929,11 +1953,14 @@ namespace ai::vashj
                 for (char const* shock:{"earth shock","frost shock"})
                     if (ai->CanCastSpell(shock,mob,EFFECT_MASK_ALL) && ai->CastSpell(shock,mob)) return true;
             }
-            if (bot->IsWithinDistInMap(mob,bot->getClass()==CLASS_HUNTER ? 35.f : 20.f)
+            float const reach=bot->getClass()==CLASS_MAGE
+                ? partypos::MaxSpellRange(ai,{"fire blast","ice lance"},30.f)
+                : bot->getClass()==CLASS_HUNTER ? 35.f : 20.f;
+            if (bot->IsWithinDistInMap(mob,reach)
                 && bot->IsWithinLOSInMap(mob)) return false;
             // The lower north stair blocks the direct route from the guard.
             // The upper landing already puts the tainted elemental in shot range.
-            float const radius=bot->getClass()==CLASS_HUNTER && Sector(mob)==0 ? 64.f : 73.f;
+            float const radius=s->Guard(id) && Sector(mob)==0 ? 64.f : 73.f;
             Point p=Ring(std::atan2(mob->GetPositionY()-Y,mob->GetPositionX()-X),radius);
             if (!partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)) return false;
             // Hunters need a firing line, not an exact stop on the stair.
