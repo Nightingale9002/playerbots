@@ -66,6 +66,10 @@ namespace ai::bosshealing
             float const chain = AdditionalChainThreat(caster, target, boss, spell);
             if (hasTank && current + projected + chain > limit)
             {
+                if (std::getenv("BOT_KARA_AUDIT"))
+                    sLog.outString("[HEAL-THREAT] tick=%u instance=%u bot=%u spell=%u target=%u boss=%u current=%.1f first=%.1f jumps=%.1f limit=%.1f",
+                        WorldTimer::getMSTime(), bot->GetInstanceId(), bot->GetGUIDLow(), spell->Id,
+                        target->GetGUIDLow(), boss->GetEntry(), current, projected, chain, limit);
                 if (chain > 0.0f && current + projected <= limit && std::getenv("PB_TACTIC_TRACE"))
                     sLog.outString("[CHAIN-HEAL-THREAT] bot=%s boss=%u current=%.1f first=%.1f jumps=%.1f tank=%.1f",
                         bot->GetName(), boss->GetEntry(), current, projected, chain, limit);

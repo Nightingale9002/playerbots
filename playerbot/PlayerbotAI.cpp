@@ -6930,6 +6930,10 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, uint8 effectMask, b
             && !ai::bosshealing::Allows(bot, bot, target, spellInfo, effectMask ? effectMask : 0x7);
         if (paused || threatHold)
         {
+            if (std::getenv("BOT_KARA_AUDIT"))
+                sLog.outString("[HEAL-REJECT] tick=%u instance=%u bot=%u spell=%u target=%u phase=admission gate=%s",
+                    WorldTimer::getMSTime(), bot->GetInstanceId(), bot->GetGUIDLow(), spellid,
+                    target ? target->GetGUIDLow() : 0u, paused ? "healing-pause" : "healing-threat");
             if (bot->GetMapId() == 565 && std::getenv("BOT_KARA_AUDIT"))
                 sLog.outString("[MAULGAR-HEAL-GATE] tick=%u bot=%u patient=%u spell=%u gate=%s phase=admission",
                     WorldTimer::getMSTime(), bot->GetGUIDLow(), target->GetGUIDLow(), spellid,

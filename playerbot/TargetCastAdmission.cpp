@@ -380,25 +380,27 @@ namespace ai { namespace targetadmission {
     {
         Player* bot = Controller(caster);
         if (!bot || !spell || !target) return true;
-        auto traceChainReject = [&](char const* gate)
+        auto reject = [&](char const* gate)
         {
-            if (spell->EffectImplicitTargetA[0] == TARGET_UNIT_FRIEND_CHAIN_HEAL && std::getenv("BOT_KARA_AUDIT"))
-                sLog.outString("[CHAIN-HEAL-REJECT] instance=%u bot=%u spell=%u primary=%u target=%u direct=%u gate=%s",
-                    bot->GetInstanceId(), bot->GetGUIDLow(), spell->Id, primary ? primary->GetGUIDLow() : 0u,
-                    target->GetGUIDLow(), unsigned(direct), gate);
+            if (std::getenv("BOT_KARA_AUDIT") && PlayerbotAI::IsHealSpell(spell))
+                sLog.outString("[HEAL-REJECT] tick=%u instance=%u bot=%u spell=%u primary=%u target=%u direct=%u hp=%u max=%u mask=%u gate=%s",
+                    WorldTimer::getMSTime(), bot->GetInstanceId(), bot->GetGUIDLow(), spell->Id,
+                    primary ? primary->GetGUIDLow() : 0u, target->GetGUIDLow(), unsigned(direct),
+                    target->GetHealth(), target->GetMaxHealth(), unsigned(mask), gate);
+            return false;
         };
         EncounterSpell const encounter{bot, caster, spell, target, mask, direct};
-        if (!encounter.AllowsStart()) return false;
+        if (!encounter.AllowsStart()) return reject("encounter-start");
         if (!direct && sSpellMgr.GetFirstSpellInChain(spell->Id) == 26573
-            && !AllowsConsecrationHit(bot, target)) return false;
-        if (!AllowsUtility(bot, spell, target, mask)) return false;
-        if (!AllowsPriorityControl(bot, caster, spell, target, mask)) return false;
-        if (auto const decision = encounter.Opening()) return *decision;
+            && !AllowsConsecrationHit(bot, target)) return reject("consecration");
+        if (!AllowsUtility(bot, spell, target, mask)) return reject("utility");
+        if (!AllowsPriorityControl(bot, caster, spell, target, mask)) return reject("priority-control");
+        if (auto const decision = encounter.Opening()) return *decision || reject("opening");
         // Apply to native secondary targets as well as the planning probe, before
         // manual opener/control shortcuts. Buffs and resurrection keep their rules.
         if (encountergroup::Active(bot))
         {
-            if (!encounter.AllowsAssignedDispel()) return false;
+            if (!encounter.AllowsAssignedDispel()) return reject("assigned-dispel");
             bool healing = false, offense = false, groupTaunt = false;
             for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
                 if (mask & (1 << i))
@@ -424,15 +426,14 @@ namespace ai { namespace targetadmission {
                         && PlayerbotAI::IsTank(static_cast<Player*>(target)));
                 if (healing && !tankPatient && !encountergroup::AllowsHealing(bot, target))
                 {
-                    traceChainReject("group");
-                    return false;
+                    return reject("group");
                 }
             }
-            else if (offense && !encountergroup::AllowsTarget(bot, target)) return false;
+            else if (offense && !encountergroup::AllowsTarget(bot, target)) return reject("group-offense");
             if (groupTaunt && encountergroup::HasAssignedOwner(bot, target)
-                && encountergroup::Owner(bot, target) != bot) return false;
+                && encountergroup::Owner(bot, target) != bot) return reject("group-taunt");
         }
-        if (direct && !AllowsAoePrimary(bot, spell, target)) return false;
+        if (direct && !AllowsAoePrimary(bot, spell, target)) return reject("aoe-primary");
         // A manual command authorizes the primary. Recheck every actual
         // bounce here, even when the pre-cast preview passed.
         bool chain = false;
@@ -443,12 +444,12 @@ namespace ai { namespace targetadmission {
             && IsReservedOpening(bot, caster, spell, openingTarget))
             return direct ? PossibleAttackTargetsValue::AllowsDamageTarget(target, bot, true)
                           : AllowsOpeningBounce(bot, openingTarget, target);
-        if (!chaincc::Allows(caster, spell, openingTarget)) return false;
-        if (!encounter.AllowsDirectEffects()) return false;
+        if (!chaincc::Allows(caster, spell, openingTarget)) return reject("chain-control");
+        if (!encounter.AllowsDirectEffects()) return reject("direct-effects");
         if (bot->IsFriend(target))
         {
             bool const allowed = bosshealing::Allows(bot, caster, target, spell, mask);
-            if (!allowed) traceChainReject("healing-threat");
+            if (!allowed) reject("healing-threat");
             if (!allowed && bot->GetMapId() == 565 && std::getenv("BOT_KARA_AUDIT"))
                 sLog.outString("[MAULGAR-HEAL-GATE] tick=%u bot=%u patient=%u spell=%u gate=healing-threat phase=resolved-target direct=%u",
                     WorldTimer::getMSTime(), bot->GetGUIDLow(), target->GetGUIDLow(), spell->Id, uint32(direct));

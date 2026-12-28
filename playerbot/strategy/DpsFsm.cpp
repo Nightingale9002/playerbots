@@ -27793,7 +27793,8 @@ namespace ai
                     tick, last.group, previous.GetCounter(), last.pending.GetCounter());
         }
         if (!last.pending || encountercombat::PersonalTarget(bot,target)) return false;
-        ObjectGuid const pending = healingpause::RestoresHealth(spell) ? last.healPending : last.pending;
+        bool const heal = spell && (healingpause::RestoresHealth(spell) || PlayerbotAI::IsHealSpell(spell));
+        ObjectGuid const pending = heal ? last.healPending : last.pending;
         if (!pending) return false;
         Creature* enemy = map->GetCreature(pending);
         // Only the redirected shot on this very pickup may precede tank threat.
@@ -27830,6 +27831,10 @@ namespace ai
         // Native resolved-target admission runs once before emission, including
         // casts started before the threat reset and instant-cast procs.
         if (!resolving && PrecastHeal(bot, spell)) return true;
+        if ((healingpause::RestoresHealth(spell) || PlayerbotAI::IsHealSpell(spell)) && std::getenv("BOT_KARA_AUDIT"))
+            sLog.outString("[HEAL-REJECT] tick=%u instance=%u bot=%u spell=%u target=%u resolving=%u gate=%s",
+                WorldTimer::getMSTime(), bot->GetInstanceId(), bot->GetGUIDLow(), spell->Id,
+                target ? target->GetGUIDLow() : 0u, unsigned(resolving), tank ? "opening-pickup" : "encounter-pickup");
         if (resolving && std::getenv("PB_TACTIC_TRACE"))
             sLog.outString("[BOSS-PICKUP-HOLD] bot=%s spell=%u tank=%s", bot->GetName(), spell->Id, tank ? tank->GetName() : "encounter");
         return false;
