@@ -14,6 +14,7 @@
 #include "playerbot/EncounterCombat.h"
 #include "playerbot/strategy/AiObjectContext.h"
 #include "playerbot/strategy/DpsFsm.h"
+#include "playerbot/strategy/paladin/PaladinAuraPolicy.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "AI/ScriptDevAI/include/sc_grid_searchers.h"
 #include "AI/ScriptDevAI/include/sc_instance.h"
@@ -2437,6 +2438,56 @@ namespace ai::vashj
         return victim && ai->CastSpell(Freedom,victim);
     }
 
+    Creature* RecoveryElite(Player* bot,bool& inPosition)
+    {
+        auto s=Active(bot);
+        if (!s || s->phase!=2 || !s->Available(bot) || s->lightningTarget) return nullptr;
+        auto const slot=std::find(s->healers.begin(),s->healers.end(),bot->GetGUIDLow());
+        // Only the two tank healers can leave their post. Keep the outer and chase coverage.
+        if (slot==s->healers.end() || slot-s->healers.begin()>=2) return nullptr;
+        Point const here{bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()};
+        if (!SafeRelay(bot,*s,here)) return nullptr;
+        Creature* best=nullptr;
+        for (ObjectGuid guid:s->nearby)
+        {
+            auto* c=s->Get(bot,guid);
+            if (!c || c->GetEntry()!=Elite || !c->IsAlive() || !c->GetVictim()
+                || !c->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)
+                || !c->CanReachWithMeleeAttack(c->GetVictim())
+                || !std::any_of(s->tanks.begin(),s->tanks.end(),[&](unsigned id) {
+                    return Member(bot,id)==c->GetVictim(); })) continue;
+            bool const ready=bot->CanReachWithMeleeAttack(c) && partypos::IsBehindTarget(c,here.x,here.y)
+                && bot->IsWithinLOSInMap(c);
+            if (best)
+            {
+                bool const judged=paladinaura::JudgementUp(c,true), prior=paladinaura::JudgementUp(best,true);
+                if (ready!=inPosition ? !ready : judged!=prior ? !judged :
+                    bot->GetDistance(c)>=bot->GetDistance(best)) continue;
+            }
+            best=c;
+            inPosition=ready;
+        }
+        return best;
+    }
+
+    bool ApproachRecoveryElite(Player* bot,Creature* elite)
+    {
+        auto s=encountergroup::VashjState(bot);
+        PlayerbotAI* ai=bot->GetPlayerbotAI();
+        if (!s || !ai || !ai->CanMove() || ai->IsJumping()) return false;
+        Player* patient=nullptr;
+        bool dedicated=false;
+        HealDuty(bot,patient,dedicated);
+        auto safe=[&](float x,float y,float z) {
+            return (!patient || (patient->GetDistance2d(x,y)<=35.f
+                && patient->IsWithinLOS(x,y,z+bot->GetCollisionHeight()))) && SafeRelay(bot,*s,{x,y,z});
+        };
+        Point post{};
+        float const reach=bot->GetCombinedCombatReach(elite,true);
+        return partypos::FindNearestCombatPosition(bot,elite,0.f,reach-.25f,post.x,post.y,post.z,
+            true,true,false,false,false,safe) && Move(bot,post,.5f);
+    }
+
     static bool FinalPost(PlayerbotAI* ai,State& s,bool tank,bool healer)
     {
         Player* bot=ai->GetBot();
@@ -2521,6 +2572,18 @@ namespace ai::vashj
         else if (charged)
         {
             if (!danger) return !healer && ai->IsMelee(bot);
+            // A free point on the far side of the room may require crossing
+            // Entangle. Search from the carrier and check the route before moving.
+            Point exit{};
+            auto isolated=[&](float px,float py,float pz) {
+                return !crowded(px,py) && !poisoned(px,py) && !CrossesElite(bot,s,{px,py,pz});
+            };
+            if (partypos::FindNearestCombatPosition(bot,boss,RootClearance+1.6f,38.f,
+                exit.x,exit.y,exit.z,false,false,false,false,false,isolated))
+            {
+                if (bot->IsNonMeleeSpellCasted(false)) bot->InterruptNonMeleeSpells(false);
+                return Move(bot,exit,.5f);
+            }
             radius=32.f;
         }
         else if (auto it=s.finalAngle.find(id); it!=s.finalAngle.end())

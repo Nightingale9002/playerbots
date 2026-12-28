@@ -825,6 +825,16 @@ namespace ai::encountercombat
         return morogrim::Engaged(bot);
     }
 
+    Creature* HealerRecoveryAdd(Player* bot, bool& inPosition)
+    {
+        return vashj::RecoveryElite(bot, inPosition);
+    }
+
+    bool ApproachRecoveryAdd(Player* bot, Creature* add)
+    {
+        return vashj::ApproachRecoveryElite(bot, add);
+    }
+
     bool RequiresIndividualPickup(Unit* enemy)
     {
         return lurker::GuardianRoute(enemy) != 0;

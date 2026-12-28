@@ -229,6 +229,8 @@ namespace ai::encountercombat
     bool PreparingPack(Player* bot);
     bool UsesCollectedPack(Player* bot);
     bool HasRecoveryApproach(Player* bot);
+    Creature* HealerRecoveryAdd(Player* bot, bool& inPosition);
+    bool ApproachRecoveryAdd(Player* bot, Creature* add);
     bool RequiresIndividualPickup(Unit* enemy);
 
     bool HasCollectorRecovery(Player* bot);

@@ -18629,16 +18629,20 @@ namespace ai
         bool const low = bot->IsInCombat() && bot->GetMap()->IsDungeon()
             && bot->GetPowerPercent(POWER_MANA) < TP(m, "recover_mana", 20.0);
         if (m->healManaTarget.IsEmpty() && (!low || !idle)) return false;
-        Creature* boss = low ? HealActiveBoss(ai) : nullptr;
+        bool inPosition = false;
+        Creature* add = low && idle && bot->getClass() == CLASS_PALADIN
+            ? encountercombat::HealerRecoveryAdd(bot, inPosition) : nullptr;
+        Creature* boss = add ? add : low ? HealActiveBoss(ai) : nullptr;
         bool const judged = boss && paladinaura::JudgementUp(boss, true);
-        bool const wisdom = judged || (boss && bot->getClass() == CLASS_PALADIN
-            && AuraStacks(ai, bot, m, "seal of wisdom", bot) > 0);
-        bool const allowed = wisdom && bot->CanAttack(boss) && boss->GetVictim()
+        bool const sealed = boss && bot->getClass() == CLASS_PALADIN && (add || !judged)
+            && AuraStacks(ai, bot, m, "seal of wisdom", bot) > 0;
+        bool const allowed = (add || judged || sealed) && bot->CanAttack(boss) && boss->GetVictim()
             && !boss->HasBreakableByDamageCrowdControlAura()
             && !ai::pullback::HoldDps(bot, bot) && !healingpause::Active(ai)
             && PossibleAttackTargetsValue::AllowsDamageTarget(boss, bot)
             && !AttackAction::WaitingForTankThreat(ai, bot, boss);
-        if (!m->healManaTarget.IsEmpty() && (!allowed || boss->GetObjectGuid() != m->healManaTarget))
+        if (!m->healManaTarget.IsEmpty() && (!allowed || (add && !inPosition)
+            || boss->GetObjectGuid() != m->healManaTarget))
         {
             if (Spell* repeat = bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
                 if (repeat->m_spellInfo->Id == 5019 && repeat->m_targets.getUnitTargetGuid() == m->healManaTarget)
@@ -18649,6 +18653,13 @@ namespace ai
         }
         if (!allowed || !idle || ai->SkillIssuedThisTick() || s.casting || s.moving
             || (bot->GetVictim() && bot->GetVictim() != boss)) return false;
+        if (add)
+        {
+            // Idle healer only. Keep the seal for swings, never consume it with Judgement.
+            if (!sealed && !bot->HasGCD(nullptr) && TryCast(ai, m, s, "seal of wisdom", bot)) return true;
+            if (!judged && !sealed) return false;
+            if (!inPosition) return encountercombat::ApproachRecoveryAdd(bot, add);
+        }
         if (judged && bot->GetWeaponForAttack(RANGED_ATTACK, true, true))
         {
             if (Spell* repeat = bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
