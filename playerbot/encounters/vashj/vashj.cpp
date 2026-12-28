@@ -48,6 +48,9 @@ namespace ai::vashj
         // Map 548: top of the stairs, outside the inner water interception ring.
         constexpr float StairLip=58.f;
         constexpr float GuardLaneRadius=30.f, GuardRadius=46.f;
+        // Keep ordinary intercepts local across successive waters. This
+        // still covers all 19 stair lanes before the inner ring at 27 yd.
+        constexpr float HunterPostRadius=16.f;
         constexpr float Tau=6.2831853f;
         using Point = spread::Point;
 
@@ -1708,8 +1711,8 @@ namespace ai::vashj
             bool dodge=false;
             post=GuardPost(bot,s,slot-s.guards.begin(),dodge);
             if (!ClearRelay(bot,s,here) || CrossesElite(bot,s,here)) return true;
-            if (dodge) return !partypos::ReachedPoint2d(bot,post.x,post.y,1.6f);
-            post=here;
+            if (dodge || !partypos::ReachedPoint2d(bot,post.x,post.y,HunterPostRadius))
+                return !partypos::ReachedPoint2d(bot,post.x,post.y,1.6f);
             return WaterShotPost(bot,s,slot-s.guards.begin(),post,nullptr)
                 && !partypos::ReachedPoint2d(bot,post.x,post.y,1.f);
         }
@@ -2304,6 +2307,13 @@ namespace ai::vashj
                 return d<=reach && (bot->getClass()!=CLASS_HUNTER || d>5.f)
                     && first->IsWithinLOS(p.x,p.y,p.z+bot->GetCollisionHeight());
             };
+            bool const local=first->GetEntry()==Enchanted && bot->getClass()==CLASS_HUNTER;
+            Point const home=post;
+            if (local && partypos::ReachedPoint2d(bot,home.x,home.y,HunterPostRadius))
+            {
+                Point const here{bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()};
+                if (shot(here) && ClearRelay(bot,s,here)) { post=here; return true; }
+            }
             if (shot(post) && ClearRelay(bot,s,post)) return true;
             float const a=std::atan2(first->GetPositionY()-Y,first->GetPositionX()-X);
             float travel=1000.f;
@@ -2311,6 +2321,15 @@ namespace ai::vashj
                 for (float r:{GuardRadius,58.f,64.f})
                 {
                     Point p=Ring(a+turn,r);
+                    if (local)
+                    {
+                        float const offset=std::hypot(p.x-home.x,p.y-home.y);
+                        if (offset>HunterPostRadius)
+                        {
+                            p.x=home.x+(p.x-home.x)*HunterPostRadius/offset;
+                            p.y=home.y+(p.y-home.y)*HunterPostRadius/offset;
+                        }
+                    }
                     float const d=bot->GetDistance2d(p.x,p.y,DIST_CALC_NONE);
                     if (d>=travel || !partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)
                         || !shot(p) || !ClearRelay(bot,s,p)) continue;
@@ -3205,7 +3224,10 @@ namespace ai::vashj
             // the wrong side of a stair while an older water walks past.
             bool const intercept=!sidestep && (!water || bot->getClass()==CLASS_HUNTER)
                 && WaterShotPost(bot,*s,slot,corner,water ? target : nullptr);
-            if (water && !intercept)
+            // Do not chain ordinary shots from a distant poison or dodge post.
+            bool const returning=!sidestep && !intercept && bot->getClass()==CLASS_HUNTER
+                && !partypos::ReachedPoint2d(bot,corner.x,corner.y,HunterPostRadius);
+            if (water && !intercept && !returning)
             {
                 if (SpreadCorruption(ai,*s,target)) return true;
                 if (bot->IsWithinDistInMap(target,WaterRange(bot)) && bot->IsWithinLOSInMap(target))
