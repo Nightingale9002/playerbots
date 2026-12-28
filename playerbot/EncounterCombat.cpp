@@ -112,6 +112,11 @@ namespace ai::encountercombat
         return count;
     }
 
+    Creature* IncomingBlizzardTarget(Player* bot,float x,float y,float z,float radius)
+    {
+        return vashj::IncomingSnow(bot,x,y,z,radius);
+    }
+
     bool HasImprovedBlizzard(Player* bot)
     {
         return bot->HasOverrideScript(836) || bot->HasOverrideScript(988) || bot->HasOverrideScript(989);
@@ -142,7 +147,8 @@ namespace ai::encountercombat
         unsigned count = CountUnslowed(adds, x, y, z, radius);
         if (!count && rankOne && adds.size() == 1 && vashj::AssignedBlizzardSlow(bot, adds.front())
             && !targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(adds.front()))
-            && adds.front()->GetDistance(x, y, z, DIST_CALC_NONE) <= radius * radius)
+            && (adds.front()->GetDistance(x, y, z, DIST_CALC_NONE) <= radius * radius
+                || IncomingBlizzardTarget(bot,x,y,z,radius)==adds.front()))
             count = 1;
         if (!count
             || !dpsfsm::CanStartDamageArea(bot, spell, x, y, z)

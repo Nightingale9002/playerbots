@@ -28,6 +28,7 @@ namespace ai::vashj
     bool FreeStriderDamage(Player* bot, Unit* target);
     bool IsElemental(Unit const* target);
     bool GuardCorruption(Player* bot, Unit const* water);
+    Creature* IncomingSnow(Player* mage,float x,float y,float z,float radius);
     bool AssignedBlizzardSlow(Player* bot, Unit const* enemy);
     bool BurnElites(Player* bot,Unit* target);
     Unit* NearbyElite(Player* bot,Unit* strider);

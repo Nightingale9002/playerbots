@@ -114,6 +114,11 @@ namespace ai::vashj
         std::vector<unsigned> lookouts;
         uint32 waveAt=0, eliteAt=0;
 
+        bool SnowDuty(unsigned id) const
+        {
+            return id==slowMage || (kites.size()>1 && id==reliefMage);
+        }
+
         bool Kiting(unsigned id) const
         {
             if (kites.empty()) return id==standby;
@@ -125,10 +130,11 @@ namespace ai::vashj
             return phase==2 && !kites.empty() && kites.front().kiter && healers.size()>2 && healers[2]==id;
         }
 
-        // Keep assisting the oldest live strider. Only the assigned kiter
-        // and its redirecting hunter split off to pick up a later one.
+        // Keep damage on the oldest. Give the second mage the new
+        // approach while the first channel is still needed.
         Kite* Assignment(unsigned id)
         {
+            if (id==reliefMage && kites.size()>1) return &kites.back();
             for (auto& k:kites)
                 if (k.kiter==id || k.redirect==id) return &k;
             return kites.empty() ? nullptr : &kites.front();
@@ -176,7 +182,7 @@ namespace ai::vashj
         {
             if (!player || player->HasAura(Panic) || player->HasAura(StaticCharge)) return false;
             unsigned const id=player->GetGUIDLow();
-            return id!=slowMage && (id!=relay || (guardShot && player->getClass()==CLASS_HUNTER)) && id!=looter && !Kiting(id)
+            return !SnowDuty(id) && (id!=relay || (guardShot && player->getClass()==CLASS_HUNTER)) && id!=looter && !Kiting(id)
                 && ((guardShot && id==carrier) || !player->GetItemByEntry(Core));
         }
 
@@ -267,9 +273,15 @@ namespace ai::vashj
                     }
                 }
             }
+            ObjectGuid const coveredByRelief=kites.size()>1 ? kites.back().strider : ObjectGuid();
             kites.erase(std::remove_if(kites.begin(),kites.end(),[&](Kite const& k) {
                 return std::find(nearby.begin(),nearby.end(),k.strider)==nearby.end();
             }),kites.end());
+            if (kites.size()==1 && kites.front().strider==coveredByRelief)
+                if (Player* relief=Member(bot,reliefMage))
+                    if (Spell* ch=relief->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+                        ch && ch->m_spellInfo && ch->m_spellInfo->Id==10)
+                        std::swap(slowMage,reliefMage);
             // Keep the two trained casters out of jobs that can take
             // them off the platform. Only the current channel owner is busy.
             if (phase==2 && (!Member(bot,slowMage) || !Member(bot,reliefMage)))
@@ -886,7 +898,7 @@ namespace ai::vashj
             if ((PlayerbotAI::IsTank(bot) && !pickup) || PlayerbotAI::IsHeal(bot) || bot->HasAura(Panic)
                 || bot->HasAura(StaticCharge) || bot->HasAura(34477) || bot->GetItemByEntry(Core)) return nullptr;
             if (s.phase==2 && ((!pickup && instantOnly==(s.Guard(id) || s.Inner(id))) || id==s.relay || id==s.looter || Chosen(s,id)
-                || (!s.kites.empty() && (s.Kiting(id) || id==s.slowMage)))) return nullptr;
+                || (!s.kites.empty() && (s.Kiting(id) || s.SnowDuty(id))))) return nullptr;
 
             bool const hunter=bot->getClass()==CLASS_HUNTER;
             Creature* pick=nullptr;
@@ -1078,10 +1090,38 @@ namespace ai::vashj
             || enemy->GetEntry()!=Strider || !enemy->IsAlive() || !enemy->IsInCombat()
             || !bot->IsInMap(enemy) || !encountercombat::HasImprovedBlizzard(bot)) return false;
         auto s=encountergroup::VashjState(bot);
-        if (!s || s->phase!=2 || s->slowMage!=bot->GetGUIDLow() || s->kites.empty()) return false;
-        Creature* walker=s->Get(bot,s->kites.front().strider);
+        if (!s || s->phase!=2 || !s->SnowDuty(bot->GetGUIDLow()) || s->kites.empty()) return false;
+        Creature* walker=s->Get(bot,s->Assignment(bot->GetGUIDLow())->strider);
         return walker && walker==enemy && !walker->GetCombatManager().IsInEvadeMode()
             && bot->CanAttack(walker) && !targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(walker));
+    }
+
+    // Estimate the next two pulses only from an observed, moving chase.
+    // Never project past the victim or treat a stopped add as incoming.
+    static bool SnowLead(Player* mage,Creature* walker,Point& p)
+    {
+        Unit* victim=walker->GetVictim();
+        if (!victim || victim==mage || !victim->IsAlive() || walker->IsStopped()
+            || !walker->IsVisibleForOrDetect(mage,mage->GetCamera().GetBody(),true)) return false;
+        float const a=walker->GetAngle(victim);
+        float const lead=std::min({16.f,2.f*walker->GetSpeed(MOVE_RUN),
+            walker->GetDistance2d(victim->GetPositionX(),victim->GetPositionY())});
+        if (lead<=0.f) return false;
+        p={walker->GetPositionX()+lead*std::cos(a),walker->GetPositionY()+lead*std::sin(a),walker->GetPositionZ()};
+        return partypos::TerrainOK(mage->GetMap(),p.z+2.f,p.x,p.y,p.z);
+    }
+
+    Creature* IncomingSnow(Player* mage,float x,float y,float z,float radius)
+    {
+        if (!mage || mage->GetMapId()!=MapId || radius<=0.f) return nullptr;
+        auto s=encountergroup::VashjState(mage);
+        if (!s || s->phase!=2 || !s->SnowDuty(mage->GetGUIDLow())) return nullptr;
+        auto* duty=s->Assignment(mage->GetGUIDLow());
+        Creature* walker=duty ? s->Get(mage,duty->strider) : nullptr;
+        Point p{};
+        if (!AssignedBlizzardSlow(mage,walker) || !SnowLead(mage,walker,p)) return nullptr;
+        float const predicted=(p.x-x)*(p.x-x)+(p.y-y)*(p.y-y)+(p.z-z)*(p.z-z);
+        return predicted<=radius*radius && predicted<walker->GetDistance(x,y,z,DIST_CALC_NONE) ? walker : nullptr;
     }
 
     Player* Kiter(Player* bot)
@@ -1295,7 +1335,7 @@ namespace ai::vashj
         if (walker && !walker->IsAlive()) walker=nullptr;
         // The normal rotation must not start another Arcane Blast between
         // two Blizzard channels. Tick still moves this mage into cast range.
-        if (walker && bot->GetGUIDLow()==s->slowMage && AssignedBlizzardSlow(bot,walker)) return nullptr;
+        if (walker && s->SnowDuty(bot->GetGUIDLow()) && AssignedBlizzardSlow(bot,walker)) return nullptr;
         if (walker && bot->GetGUIDLow()==duty->kiter)
             return FreeStriderDamage(bot,walker) ? walker : nullptr;
         // Once the stair hunter commits, let the interceptors cover ordinary water.
@@ -2288,7 +2328,8 @@ namespace ai::vashj
             channel->m_targets.getDestination(x,y,z);
             float radius=GetSpellRadius(sSpellRadiusStore.LookupEntry(channel->m_spellInfo->EffectRadiusIndex[EFFECT_INDEX_0]));
             mage->ApplySpellMod(channel->m_spellInfo->Id,SPELLMOD_RADIUS,radius,false);
-            return radius>0.f && walker->GetDistance(x,y,z,DIST_CALC_NONE)<=radius*radius;
+            return radius>0.f && (walker->GetDistance(x,y,z,DIST_CALC_NONE)<=radius*radius
+                || IncomingSnow(mage,x,y,z,radius)==walker);
         }
 
         bool SustainBlizzard(PlayerbotAI* ai,State& s,Creature* walker)
@@ -2306,9 +2347,14 @@ namespace ai::vashj
                 bot->InterruptSpell(CURRENT_CHANNELED_SPELL,false);
             }
             if (!safe) return false;
+            Point center{walker->GetPositionX(),walker->GetPositionY(),walker->GetPositionZ()};
+            Point lead{};
+            bool const ahead=SnowLead(bot,walker,lead)
+                && bot->GetDistance(lead.x,lead.y,lead.z,DIST_CALC_NONE)<=37.f*37.f;
+            if (ahead) center=lead;
             // Move to the stair flank on first sight, outside the approach lane.
             // Do not wait at the raid post for Concussive Shot to expire.
-            if ((bot->GetDistance(walker,true,DIST_CALC_NONE)>37.f*37.f || !bot->IsWithinLOSInMap(walker))
+            if (((!ahead && bot->GetDistance(walker,true,DIST_CALC_NONE)>37.f*37.f) || !bot->IsWithinLOSInMap(walker))
                 && walker->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true))
             {
                 float const a=std::atan2(walker->GetPositionY()-Y,walker->GetPositionX()-X);
@@ -2327,35 +2373,25 @@ namespace ai::vashj
             }
             if (!bot->IsWithinLOSInMap(walker)) return false;
 
-            Point center{walker->GetPositionX(),walker->GetPositionY(),walker->GetPositionZ()};
-            // Aim ahead along the visible chase, while still covering the mob.
-            if (Unit* victim=walker->GetVictim(); victim && walker->IsMoving())
-            {
-                float const a=walker->GetAngle(victim);
-                float const lead=std::min(7.f,walker->GetSpeed(MOVE_RUN));
-                Point p{center.x+lead*std::cos(a),center.y+lead*std::sin(a),center.z};
-                if (partypos::TerrainOK(bot->GetMap(),center.z+2.f,p.x,p.y,p.z)
-                    && walker->GetDistance(p.x,p.y,p.z,DIST_CALC_NONE)<=8.f*8.f
-                    && bot->GetDistance(p.x,p.y,p.z,DIST_CALC_NONE)<=30.f*30.f) center=p;
-            }
             // A strider just beyond cast range can still be covered by the
             // outer edge of the spell. Keep the lead point when it was legal.
             float const distanceSq=bot->GetDistance(center.x,center.y,center.z,DIST_CALC_NONE);
             if (distanceSq>30.f*30.f)
             {
                 if (distanceSq>37.f*37.f) return false;
-                float const a=bot->GetAngle(walker);
+                float const a=std::atan2(center.y-bot->GetPositionY(),center.x-bot->GetPositionX());
                 center={bot->GetPositionX()+29.5f*std::cos(a),bot->GetPositionY()+29.5f*std::sin(a),center.z};
                 if (!partypos::TerrainOK(bot->GetMap(),center.z+2.f,center.x,center.y,center.z)
                     || bot->GetDistance(center.x,center.y,center.z,DIST_CALC_NONE)>30.f*30.f
-                    || walker->GetDistance(center.x,center.y,center.z,DIST_CALC_NONE)>8.f*8.f) return false;
+                    || (walker->GetDistance(center.x,center.y,center.z,DIST_CALC_NONE)>8.f*8.f
+                        && IncomingSnow(bot,center.x,center.y,center.z,8.f)!=walker)) return false;
             }
             if (bot->IsMoving()) botmove::StopOwned(bot,MovementOwner::BossMechanic);
             if (bot->IsMoving() || bot->HasGCD(nullptr) || ai->SkillIssuedThisTick()
                 || bot->IsNonMeleeSpellCasted(false,false,true)) return true;
             if (!encountercombat::TryBlizzardSlow(ai,{walker},center.x,center.y,center.z,true)) return false;
-            sLog.outString("[VASHJ] blizzard=%s walker=%u at %.1f %.1f",bot->GetName(),
-                walker->GetGUIDLow(),center.x,center.y);
+            sLog.outString("[VASHJ] blizzard=%s walker=%u at %.1f %.1f lead=%u gap=%.1f",bot->GetName(),
+                walker->GetGUIDLow(),center.x,center.y,unsigned(ahead),walker->GetDistance(center.x,center.y,center.z));
             return true;
         }
     }
@@ -2840,7 +2876,7 @@ namespace ai::vashj
         Player* kite=walker && walker->IsAlive() ? Member(bot,duty->kiter) : nullptr;
         // On first sight send the closer prepared mage, even outside cast
         // range. Once the owner can cast, TakeSnow controls mana rotation.
-        if (id==s->reliefMage && walker && walker->IsAlive() && walker->IsInCombat()
+        if (id==s->reliefMage && s->kites.size()==1 && walker && walker->IsAlive() && walker->IsInCombat()
             && s->Available(bot) && walker->GetVictim()!=bot && bot->HasSpell(10)
             && walker->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true))
         {
@@ -2852,9 +2888,9 @@ namespace ai::vashj
                 && snow && bot->GetPower(POWER_MANA)>=Spell::CalculatePowerCost(snow,bot))
                 std::swap(s->slowMage,s->reliefMage);
         }
-        if (id==s->reliefMage && TakeSnow(ai,*s,walker)) return true;
-        if (id==s->slowMage && walker && walker->IsAlive()) target=walker;
-        if (id==s->slowMage && SustainBlizzard(ai,*s,walker)) return true;
+        if (id==s->reliefMage && s->kites.size()==1 && TakeSnow(ai,*s,walker)) return true;
+        if (s->SnowDuty(id) && walker && walker->IsAlive()) target=walker;
+        if (s->SnowDuty(id) && SustainBlizzard(ai,*s,walker)) return true;
         Creature* tainted=Chosen(*s,id) ? s->Get(bot,s->tainted) : nullptr;
         bool const water=target && target->GetEntry()==Enchanted;
         if (id==s->looter && target && target->GetEntry()==Tainted && ai->IsMelee(bot))

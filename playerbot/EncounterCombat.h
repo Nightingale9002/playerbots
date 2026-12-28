@@ -30,6 +30,7 @@ namespace ai::encountercombat
 
     unsigned CountUnslowed(std::vector<Creature*> const& adds, float x, float y, float z, float radius);
     bool HasImprovedBlizzard(Player* bot);
+    Creature* IncomingBlizzardTarget(Player* bot,float x,float y,float z,float radius);
     bool ManagesPackSlow(Player* bot);
     Player* PackSlowMage(Player* member, Unit* center = nullptr);
     bool IncomingToTank(Unit* add);

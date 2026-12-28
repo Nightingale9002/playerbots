@@ -3027,6 +3027,12 @@ namespace
         MaNGOS::AnyUnitInObjectRangeCheck check(bot, scan);
         MaNGOS::UnitListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(units, check);
         Cell::VisitAllObjects(bot, searcher, scan);
+        // Keep the real footprint and run the same collateral, threat and
+        // immunity checks for the assigned strider approaching the first pulse.
+        Creature* incoming = needsBlizzardSlow && spell->Id == 10
+            ? encountercombat::IncomingBlizzardTarget(bot,x,y,z,radius) : nullptr;
+        if (incoming && std::find(units.begin(),units.end(),incoming)==units.end())
+            units.push_back(incoming);
         unsigned hits = 0, actualHits = 0;
         unsigned threatTargets = 0, threatPassed = 0;
         bool blizzardCanSlow = false;
@@ -3058,7 +3064,7 @@ namespace
         for (Unit* enemy : units)
             if (enemy && enemy->IsAlive() && enemy->IsInMap(bot) && bot->CanAttack(enemy)
                 && !enemy->GetCombatManager().IsInEvadeMode()
-                && std::sqrt(enemy->GetDistance(x, y, z, DIST_CALC_NONE)) <= radius + enemy->GetCombatReach()
+                && (enemy == incoming || std::sqrt(enemy->GetDistance(x, y, z, DIST_CALC_NONE)) <= radius + enemy->GetCombatReach())
                 && (jumpTarget ? jumpTarget->IsWithinLOSInMap(enemy, true)
                     : enemy->IsWithinLOS(x, y, z + bot->GetCollisionHeight(), true))
                 && ai::spelladmission::CanAffect(bot, spell, enemy))
