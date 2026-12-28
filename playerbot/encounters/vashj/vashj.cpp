@@ -81,6 +81,8 @@ namespace ai::vashj
             return botmove::MoveTo(bot,p.x,p.y,p.z,{false,tolerance});
         }
 
+        float WaterRange(Player* bot);
+
         bool Advance(Player* bot,Point const& goal,char const** reason=nullptr)
         {
             MotionMaster::MovementScope scope(*bot->GetMotionMaster(),MovementOwner::BossMechanic);
@@ -429,20 +431,24 @@ namespace ai::vashj
             if (Available(current)) return;
             Creature* mob=Get(bot,found);
             if (!mob) return;
-            // Send the sector owner, or the nearest free guard if absent.
-            // Other ranged stay on the strider instead of running down the stairs.
-            Player* hunter=Member(bot,guards[Sector(mob)]);
-            if (!Available(hunter))
+            // Assign on sight. Sector ownership is for ordinary water only.
+            // Prefer an immediate shot, then the nearest available guard.
+            Player* hunter=nullptr;
+            bool canShoot=false;
+            for (unsigned id:guards)
             {
-                hunter=nullptr;
-                for (unsigned id:guards)
-                    if (Player* p=Member(bot,id);Available(p) && (!hunter || mob->GetDistance(p)<mob->GetDistance(hunter)))
-                        hunter=p;
+                Player* guard=Member(bot,id);
+                if (!Available(guard)) continue;
+                bool const shot=guard->IsWithinDistInMap(mob,WaterRange(guard))
+                    && (guard->getClass()!=CLASS_HUNTER || !guard->IsWithinDistInMap(mob,5.f))
+                    && guard->IsWithinLOSInMap(mob);
+                if (!hunter || (shot!=canShoot ? shot : mob->GetDistance(guard)<mob->GetDistance(hunter)))
+                {
+                    hunter=guard;
+                    canShoot=shot;
+                }
             }
-            // A brief panic on the stair must not send a distant guard
-            // across the room. Hand off only to a hunter who can shoot now.
-            if (current && current->HasAura(Panic) && (!hunter
-                || !hunter->IsWithinDistInMap(mob,35.f) || !hunter->IsWithinLOSInMap(mob))) return;
+            if (current && current->HasAura(Panic) && !canShoot) return;
             tainted=found;
             taintedHunter=0;
             if (hunter)
@@ -923,15 +929,16 @@ namespace ai::vashj
                 Creature* c=s.Get(bot,guid);
                 if (!c || !c->IsAlive() || !IsElemental(c)) continue;
                 bool const poison=c->GetEntry()==Tainted;
-                if (poison && (instantOnly || pick)) continue;
+                if (poison && instantOnly) continue;
                 float const r=c->GetDistance2d(X,Y);
                 if (!poison && r>best) continue;
                 if (melee ? !bot->CanReachWithMeleeAttack(c)
                     : !bot->IsWithinDistInMap(c,hunter ? 35.f : 30.f)
                         || (hunter && bot->IsWithinDistInMap(c,5.f))) continue;
                 if (!bot->CanAttack(c) || !bot->IsWithinLOSInMap(c)) continue;
+                if (poison) return c;
                 pick=c;
-                if (!poison) best=r;
+                best=r;
             }
             return pick;
         }
@@ -1918,6 +1925,20 @@ namespace ai::vashj
                         if (urgent) break;
                         return PlayerbotAI::IsTank(bot) || !Focus(bot,bot->GetPlayerbotAI()->IsMelee(bot));
                     }
+                    // Throw and Open use different slots on the same item.
+                    // Leave form only for a usable generator, never to throw.
+                    auto const* open=sSpellTemplate.LookupEntry<SpellEntry>(item->GetProto()->Spells[1].SpellId);
+                    if (!open) continue;
+                    if (GetErrorAtShapeshiftedCast(open,bot->GetShapeshiftForm())==SPELL_FAILED_NOT_SHAPESHIFT)
+                    {
+                        // Keep armor while tanking and let the relay planner choose a receiver.
+                        if (std::any_of(s.nearby.begin(),s.nearby.end(),[&](ObjectGuid guid) {
+                            auto* mob=s.Get(bot,guid);
+                            return mob && mob->GetEntry()==Elite && mob->IsAlive() && mob->GetVictim()==bot;
+                        })) break;
+                        bot->GetPlayerbotAI()->RemoveShapeshift();
+                        if (GetErrorAtShapeshiftedCast(open,bot->GetShapeshiftForm())!=SPELL_CAST_OK) break;
+                    }
                     SpellCastTargets targets;
                     targets.setGOTarget(goal);
                     targets.m_targetMask=TARGET_FLAG_GAMEOBJECT;
@@ -2274,19 +2295,8 @@ namespace ai::vashj
             return found;
         }
 
-        bool WaterShotPost(Player* bot, State const& s, size_t slot, Point& post, Unit* current)
+        bool FindWaterShot(Player* bot,State const& s,Unit* first,Point& post)
         {
-            Creature* first=nullptr;
-            float best=current ? current->GetDistance2d(X,Y) : 1000.f;
-            for (ObjectGuid guid:s.nearby)
-            {
-                Creature* c=s.Get(bot,guid);
-                if (!c || !c->IsAlive() || c->GetEntry()!=Enchanted || Sector(c)!=slot
-                    || !bot->CanAttack(c) || !c->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)) continue;
-                float const r=c->GetDistance2d(X,Y);
-                if (r>PlatformRadius && r<best) { best=r; first=c; }
-            }
-            if (!first) return false;
             float const reach=WaterRange(bot);
             auto shot=[&](Point const& p)
             {
@@ -2308,6 +2318,21 @@ namespace ai::vashj
                     travel=d;
                 }
             return travel<1000.f;
+        }
+
+        bool WaterShotPost(Player* bot, State const& s, size_t slot, Point& post, Unit* current)
+        {
+            Creature* first=nullptr;
+            float best=current ? current->GetDistance2d(X,Y) : 1000.f;
+            for (ObjectGuid guid:s.nearby)
+            {
+                Creature* c=s.Get(bot,guid);
+                if (!c || !c->IsAlive() || c->GetEntry()!=Enchanted || Sector(c)!=slot
+                    || !bot->CanAttack(c) || !c->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)) continue;
+                float const r=c->GetDistance2d(X,Y);
+                if (r>PlatformRadius && r<best) { best=r; first=c; }
+            }
+            return first && FindWaterShot(bot,s,first,post);
         }
 
         // Only spread while the front water is still outside the guard
@@ -2536,8 +2561,10 @@ namespace ai::vashj
         auto s=Active(bot);
         if (!s || s->phase!=2 || !s->Available(bot) || s->lightningTarget) return nullptr;
         auto const slot=std::find(s->healers.begin(),s->healers.end(),bot->GetGUIDLow());
-        // Only the two tank healers can leave their post. Keep the outer and chase coverage.
-        if (slot==s->healers.end() || slot-s->healers.begin()>=2) return nullptr;
+        if (slot==s->healers.end()) return nullptr;
+        // Only a designated tank paladin can approach. Everyone else must
+        // already be in place and have a real Wisdom judgement to proc.
+        bool const approach=bot->getClass()==CLASS_PALADIN && slot-s->healers.begin()<2;
         Point const here{bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()};
         if (!SafeRelay(bot,*s,here)) return nullptr;
         Creature* best=nullptr;
@@ -2549,8 +2576,10 @@ namespace ai::vashj
                 || !c->CanReachWithMeleeAttack(c->GetVictim())
                 || !std::any_of(s->tanks.begin(),s->tanks.end(),[&](unsigned id) {
                     return Member(bot,id)==c->GetVictim(); })) continue;
-            bool const ready=bot->CanReachWithMeleeAttack(c) && partypos::IsBehindTarget(c,here.x,here.y)
+            bool const wand=bot->getClass()==CLASS_PRIEST && bot->HasSpell(5019) && bot->IsWithinDistInMap(c,30.f);
+            bool const ready=(wand || (bot->CanReachWithMeleeAttack(c) && partypos::IsBehindTarget(c,here.x,here.y)))
                 && bot->IsWithinLOSInMap(c);
+            if (!approach && (!ready || !paladinaura::JudgementUp(c,true))) continue;
             if (best)
             {
                 bool const judged=paladinaura::JudgementUp(c,true), prior=paladinaura::JudgementUp(best,true);
@@ -3201,6 +3230,13 @@ namespace ai::vashj
         if (water) return false;
         if (auto* mob=tainted;mob && mob->IsAlive())
         {
+            // Release an obsolete Auto Shot only when the new shot or
+            // the approach is ready. A rejected path must not cancel a cast.
+            auto releaseOldShot=[&] {
+                if (Spell* repeat=bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL);
+                    repeat && repeat->m_targets.getUnitTargetGuid()!=mob->GetObjectGuid())
+                    bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+            };
             // The supporting shaman reaches the stair with only a few
             // seconds left. Shock before spending the global on new totems.
             if (id==s->taintedSupport && bot->getClass()==CLASS_SHAMAN && bot->IsWithinDistInMap(mob,20.f)
@@ -3213,6 +3249,7 @@ namespace ai::vashj
             float const reach=WaterRange(bot);
             if (bot->IsWithinDistInMap(mob,reach) && bot->IsWithinLOSInMap(mob))
             {
+                releaseOldShot();
                 if (bot->IsMoving()) botmove::StopOwned(bot,MovementOwner::BossMechanic);
                 return false;
             }
@@ -3223,12 +3260,14 @@ namespace ai::vashj
             if (!partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)) return false;
             // Hunters need a firing line, not an exact stop on the stair.
             // Advance on the admitted path and recheck range and LOS each tick.
-            if (!ClearRelay(bot,*s,p))
+            if (!FindWaterShot(bot,*s,mob,p) && !ClearRelay(bot,*s,p))
             {
                 if (bot->IsMoving()) botmove::StopOwned(bot,MovementOwner::BossMechanic);
                 return true;
             }
-            return Advance(bot,p);
+            bool const moved=Advance(bot,p);
+            if (moved && !bot->movespline->Finalized()) releaseOldShot();
+            return EscapeStarted(bot,moved);
         }
         // Hold the current firing position through the cast. Repeated short
         // corrections otherwise interrupt the same spell on every attempt.

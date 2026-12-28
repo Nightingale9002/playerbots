@@ -814,6 +814,7 @@ namespace
         uint32 lastHealLog = 0;
         uint32 lastHpsLog = 0;
         uint32 healTargetGuid = 0;
+        bool healManaEmergency = false;
         ObjectGuid healManaTarget;
         // [2026-11-05][DISC] 戒律牧专属生存层（TickHealDiscLead）的诊断节流：
         //   `discLogAt` = 上一条 `[DPSFSM-DISC]` 的毫秒时刻（3 秒一条，绝不刷每 tick）；
@@ -6537,6 +6538,7 @@ namespace ai
             m->lastHealLog = 0;
             m->lastHpsLog = 0;
             m->healTargetGuid = 0;
+            m->healManaEmergency = false;
             m->healManaTarget = ObjectGuid();
             // [2026-11-01 站长口径] 奶德 HoT 记忆同样跨轮清零（三花/补花次数不能带进下一轮）
             m->hotLastLog = 0;
@@ -18100,7 +18102,7 @@ namespace ai
         return cfg==&kHealPaladinHoly && HealCastNamed(ai,m,s,cfg->filler,h,State::Emergency);
     }
 
-    static bool HealManaAttack(PlayerbotAI* ai, BotMem* m, Snapshot& s, bool idle, bool preferAdd = false);
+    static bool HealManaAttack(PlayerbotAI* ai, BotMem* m, Snapshot& s, bool idle);
 
     static ai::dpsfsm::TickResult ExecuteHealing(PlayerbotAI* ai, BotMem* m, Snapshot& s, healing::Strategy const& strategy)
     {
@@ -18210,17 +18212,6 @@ namespace ai
         // A full-health pre-cast must not delay a marked patient.
         bool const marked = s.healing.maintainTankHot && std::any_of(dispelPatients.begin(),dispelPatients.end(),
             [&](HealTgt const& h) { return h.u!=duty.tank && h.priorityHealGoal>h.hpPct; });
-        // Spend safe gaps on Wisdom swings before speculative top-offs.
-        // Only the encounter's designated healers have a recovery add.
-        if (cfg == &kHealPaladinHoly && strategy.fixedDuty && role != 3 && !opening && !marked
-            && !s.casting && s.bot->IsInCombat() && s.bot->GetPowerPercent(POWER_MANA) < 50.f
-            && s.bot->GetHealthPercent() >= 70.f && strategy.tank && strategy.tank->IsAlive()
-            && strategy.tank->GetHealthPercent() >= 85.f
-            && std::none_of(dispelPatients.begin(), dispelPatients.end(), [](HealTgt const& h) {
-                return h.rescuePriority || (!h.maintainBossTank && h.priorityHealGoal > h.hpPct)
-                    || h.hpPct < (h.tank ? 85.f : 70.f);
-            }) && HealManaAttack(ai, m, s, true, true))
-            return TickResult::Acted;
         // Keep recovery ahead of routine pre-casts, without displacing a
         // rescue, a marked patient or maintenance HoTs on the assigned tank.
         if (!s.casting && !marked && role != 3 && s.bot->IsInCombat() && !s.bot->HasGCD(nullptr))
@@ -18269,6 +18260,16 @@ namespace ai
                     return TickResult::Acted;
             }
         }
+        // After ordinary mana tools and emergency triage, a safe Wisdom
+        // swing may replace a small top-off. A failed attack spends no tick.
+        if (m->healManaEmergency && role != 3 && !opening && !marked && !s.casting
+            && s.bot->GetHealthPercent() >= 70.f
+            && (!duty.tank || (duty.tank->IsAlive() && duty.tank->GetHealthPercent() >= 85.f))
+            && std::none_of(dispelPatients.begin(), dispelPatients.end(), [](HealTgt const& h) {
+                return h.rescuePriority || (!h.maintainBossTank && h.priorityHealGoal > h.hpPct)
+                    || h.hpPct < (h.tank ? 85.f : 70.f);
+            }) && HealManaAttack(ai, m, s, true))
+            return TickResult::Acted;
         // Never reintroduce a tank excluded by triage or healer assignment.
         bool const maintainDirect = !s.casting && !marked && duty.role == 1 && duty.tank
             && s.healing.precastTank && duty.tank == s.healing.tank && duty.tank->IsInCombat()
@@ -18659,18 +18660,13 @@ namespace ai
 
     // Own only attacks started by recovery. A normal heal can interrupt a
     // wand shot, and stopping a swing must never interrupt a direct heal.
-    static bool HealManaAttack(PlayerbotAI* ai, BotMem* m, Snapshot& s, bool idle, bool preferAdd)
+    static bool HealManaAttack(PlayerbotAI* ai, BotMem* m, Snapshot& s, bool idle)
     {
         Player* bot = s.bot;
-        bool const low = bot->IsInCombat() && bot->GetMap()->IsDungeon()
-            && bot->GetPowerPercent(POWER_MANA) < TP(m, "recover_mana", 20.0);
-        if (!preferAdd && m->healManaTarget.IsEmpty() && (!low || !idle)) return false;
+        if (m->healManaTarget.IsEmpty() && (!m->healManaEmergency || !idle)) return false;
         bool inPosition = false;
-        bool const keepSwing = !m->healManaTarget.IsEmpty() && bot->GetPowerPercent(POWER_MANA) < 50.f;
-        Creature* add = (preferAdd || keepSwing || (low && idle)) && bot->getClass() == CLASS_PALADIN
-            ? encountercombat::HealerRecoveryAdd(bot, inPosition) : nullptr;
-        if (preferAdd && !add) return false;
-        Creature* boss = add ? add : low ? HealActiveBoss(ai) : nullptr;
+        Creature* add = m->healManaEmergency ? encountercombat::HealerRecoveryAdd(bot, inPosition) : nullptr;
+        Creature* boss = add ? add : m->healManaEmergency ? HealActiveBoss(ai) : nullptr;
         bool const judged = boss && paladinaura::JudgementUp(boss, true);
         bool const sealed = boss && bot->getClass() == CLASS_PALADIN && (add || !judged)
             && AuraStacks(ai, bot, m, "seal of wisdom", bot) > 0;
@@ -18694,7 +18690,8 @@ namespace ai
         if (add)
         {
             // Idle healer only. Keep the seal for swings, never consume it with Judgement.
-            if (!sealed && !bot->HasGCD(nullptr) && TryCast(ai, m, s, "seal of wisdom", bot)) return true;
+            if (bot->getClass() == CLASS_PALADIN && !sealed && !bot->HasGCD(nullptr)
+                && TryCast(ai, m, s, "seal of wisdom", bot)) return true;
             if (!judged && !sealed) return false;
             if (!inPosition) return encountercombat::ApproachRecoveryAdd(bot, add);
         }
@@ -18703,8 +18700,11 @@ namespace ai
             if (Spell* repeat = bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
                 if (repeat->m_spellInfo->Id != 5019 || repeat->m_targets.getUnitTargetGuid() != boss->GetObjectGuid())
                     return false;
+            Unit* saved = s.target;
             s.target = boss;
-            if (!TryWandAttack(ai, m, s)) return false;
+            bool const fired = TryWandAttack(ai, m, s);
+            s.target = saved;
+            if (!fired) return false;
         }
         else
         {
@@ -18745,6 +18745,12 @@ namespace ai
 
     ai::dpsfsm::TickResult TickHealFsm(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
+        // Keep the low-mana episode across heals and target changes. The
+        // normal healing executor still owns every emergency and marked patient.
+        double const enter = TP(m, "recover_mana", 20.0);
+        double const finish = std::max(enter, TP(m, "heal_recover_exit", 35.0));
+        m->healManaEmergency = s.bot->IsInCombat() && s.bot->GetMap()->IsDungeon()
+            && s.bot->GetPowerPercent(POWER_MANA) < (m->healManaEmergency ? finish : enter);
         ai::dpsfsm::TickResult result;
         if (!healing::Dispatch(s.bot, [&](healing::Strategy const& strategy)
             { return ExecuteHealing(ai, m, s, strategy); }, result))
