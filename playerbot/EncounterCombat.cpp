@@ -736,6 +736,11 @@ namespace ai::encountercombat
         return hydross::FrostTotemAnchor(bot);
     }
 
+    Player* GroundingAnchor(Player* bot)
+    {
+        return vashj::GroundingAnchor(bot);
+    }
+
     Player* FrostCoverageAnchor(Player* bot)
     {
         return morogrim::Engaged(bot) && !bot->HasAura(27152) ? bot : hydross::FrostTotemAnchor(bot);

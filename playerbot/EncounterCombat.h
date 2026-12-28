@@ -214,6 +214,7 @@ namespace ai::encountercombat
     Player* NatureResistanceAnchor(Player* hunter);
     bool MaintainTremor(Player* bot);
     Player* FrostTotemAnchor(Player* bot);
+    Player* GroundingAnchor(Player* bot);
     Player* FrostCoverageAnchor(Player* bot);
     bool NeedsFrostAura(Player* bot);
     Player* RotationHealingAnchor(Player* bot);

@@ -19,6 +19,7 @@ namespace ai::vashj
     bool Tick(PlayerbotAI* ai);
     bool OwnsPost(Player* bot);
     bool HealDuty(Player* bot, Player*& tank, bool& dedicated);
+    Player* GroundingAnchor(Player* bot);
     Creature* RecoveryElite(Player* bot, bool& inPosition);
     bool ApproachRecoveryElite(Player* bot, Creature* elite);
     bool TankTargets(Player* bot, std::vector<Unit*>& out);

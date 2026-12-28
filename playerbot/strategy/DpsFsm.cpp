@@ -11995,6 +11995,9 @@ namespace ai
         m->shEarthRescue.Clear();
         m->shFireBurst = false;
         if (!bot->IsInCombat() && !s.target) return;
+        // Reserve the air slot for instant tank-targeted magic, even
+        // between casts. Both the emergency and rotation paths use this flag.
+        m->shSpellFoe = encountercombat::GroundingAnchor(bot) != nullptr;
         struct FearData
         {
             uint32 loadedAt = 0;
@@ -12444,6 +12447,23 @@ namespace ai
         if (!wantId)
             return false;
         ShSyncTotemSlot(m, s, slot);
+        if (slot == TOTEM_SLOT_AIR && m->shSpellFoe && m->totemEntry[slot] == wantId
+            && wantId == SpellId(ai, s.bot, m, "grounding totem", false))
+        {
+            Player* anchor = encountercombat::GroundingAnchor(s.bot);
+            Totem* live = s.bot->GetTotem(TOTEM_SLOT_AIR);
+            if (anchor && live && live->IsAlive() && live->GetCreatedBySpellId() == wantId)
+            {
+                uint32 const effect = live->GetSpell();
+                if (auto const* aura = sSpellTemplate.LookupEntry<SpellEntry>(effect))
+                {
+                    float range = GetSpellRadius(sSpellRadiusStore.LookupEntry(aura->EffectRadiusIndex[EFFECT_INDEX_0]));
+                    s.bot->ApplySpellMod(effect, SPELLMOD_RADIUS, range, false);
+                    if (anchor->IsWithinDistInMap(live, range)) return false;
+                    if (range > 3.f && anchor->IsWithinDistInMap(s.bot, range - 3.f)) return true;
+                }
+            }
+        }
         if (slot == TOTEM_SLOT_WATER && wantId == SpellId(ai, s.bot, m, "poison cleansing totem", false)
             && m->totemEntry[slot] == wantId)
         {
@@ -18080,6 +18100,8 @@ namespace ai
         return cfg==&kHealPaladinHoly && HealCastNamed(ai,m,s,cfg->filler,h,State::Emergency);
     }
 
+    static bool HealManaAttack(PlayerbotAI* ai, BotMem* m, Snapshot& s, bool idle, bool preferAdd = false);
+
     static ai::dpsfsm::TickResult ExecuteHealing(PlayerbotAI* ai, BotMem* m, Snapshot& s, healing::Strategy const& strategy)
     {
         using ai::dpsfsm::TickResult;
@@ -18188,6 +18210,17 @@ namespace ai
         // A full-health pre-cast must not delay a marked patient.
         bool const marked = s.healing.maintainTankHot && std::any_of(dispelPatients.begin(),dispelPatients.end(),
             [&](HealTgt const& h) { return h.u!=duty.tank && h.priorityHealGoal>h.hpPct; });
+        // Spend safe gaps on Wisdom swings before speculative top-offs.
+        // Only the encounter's designated healers have a recovery add.
+        if (cfg == &kHealPaladinHoly && strategy.fixedDuty && role != 3 && !opening && !marked
+            && !s.casting && s.bot->IsInCombat() && s.bot->GetPowerPercent(POWER_MANA) < 50.f
+            && s.bot->GetHealthPercent() >= 70.f && strategy.tank && strategy.tank->IsAlive()
+            && strategy.tank->GetHealthPercent() >= 85.f
+            && std::none_of(dispelPatients.begin(), dispelPatients.end(), [](HealTgt const& h) {
+                return h.rescuePriority || (!h.maintainBossTank && h.priorityHealGoal > h.hpPct)
+                    || h.hpPct < (h.tank ? 85.f : 70.f);
+            }) && HealManaAttack(ai, m, s, true, true))
+            return TickResult::Acted;
         // Keep recovery ahead of routine pre-casts, without displacing a
         // rescue, a marked patient or maintenance HoTs on the assigned tank.
         if (!s.casting && !marked && role != 3 && s.bot->IsInCombat() && !s.bot->HasGCD(nullptr))
@@ -18626,15 +18659,17 @@ namespace ai
 
     // Own only attacks started by recovery. A normal heal can interrupt a
     // wand shot, and stopping a swing must never interrupt a direct heal.
-    static bool HealManaAttack(PlayerbotAI* ai, BotMem* m, Snapshot& s, bool idle)
+    static bool HealManaAttack(PlayerbotAI* ai, BotMem* m, Snapshot& s, bool idle, bool preferAdd)
     {
         Player* bot = s.bot;
         bool const low = bot->IsInCombat() && bot->GetMap()->IsDungeon()
             && bot->GetPowerPercent(POWER_MANA) < TP(m, "recover_mana", 20.0);
-        if (m->healManaTarget.IsEmpty() && (!low || !idle)) return false;
+        if (!preferAdd && m->healManaTarget.IsEmpty() && (!low || !idle)) return false;
         bool inPosition = false;
-        Creature* add = low && idle && bot->getClass() == CLASS_PALADIN
+        bool const keepSwing = !m->healManaTarget.IsEmpty() && bot->GetPowerPercent(POWER_MANA) < 50.f;
+        Creature* add = (preferAdd || keepSwing || (low && idle)) && bot->getClass() == CLASS_PALADIN
             ? encountercombat::HealerRecoveryAdd(bot, inPosition) : nullptr;
+        if (preferAdd && !add) return false;
         Creature* boss = add ? add : low ? HealActiveBoss(ai) : nullptr;
         bool const judged = boss && paladinaura::JudgementUp(boss, true);
         bool const sealed = boss && bot->getClass() == CLASS_PALADIN && (add || !judged)

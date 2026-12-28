@@ -38,6 +38,7 @@ namespace ai::vashj
     {
         constexpr unsigned Enchanted=21958, Tainted=22009, Elite=22055, Strider=22056;
         constexpr unsigned StaticCharge=38280, Barrier=38112, Core=31088;
+        constexpr unsigned Grounding=8178, Persuasion=38511;
         constexpr unsigned Entangle=38316, Freedom=1044;
         constexpr float RootClearance=19.f; // 15 yd Entangle plus movement and positioning margin
         constexpr unsigned ForkedLightning=38145;
@@ -205,10 +206,40 @@ namespace ai::vashj
             return guid ? bot->GetMap()->GetAnyTypeCreature(guid) : nullptr;
         }
 
+        static uint32 TauntSpell(Player* tank)
+        {
+            return tank->getClass()==CLASS_DRUID ? 6795u : tank->getClass()==CLASS_PALADIN ? 31789u : 355u;
+        }
+
+        Player* GroundedRelief(Player* bot,Creature* lady) const
+        {
+            for (unsigned id:tanks)
+            {
+                auto* p=Member(bot,id);
+                if (!p || p->isRealPlayer() || p->HasCharmer() || p->IsCrowdControlled() || !p->HasAura(Grounding)
+                    || p->HasAura(StaticCharge) || p->HasAura(ToxicSpores) || !p->CanReachWithMeleeAttack(lady)
+                    || !p->HasSpell(TauntSpell(p)) || !p->IsSpellReady(TauntSpell(p)) || !p->IsWithinLOSInMap(lady)) continue;
+                if (std::none_of(nearby.begin(),nearby.end(),[&](ObjectGuid guid) {
+                    auto* c=Get(bot,guid);
+                    return c && c->IsAlive() && c->GetEntry()==Elite && c->GetVictim()==p;
+                })) return p;
+            }
+            return nullptr;
+        }
+
         unsigned BossTank(Player* bot) const
         {
+            // A resisted taunt must not move the heal assignment off the real victim.
+            if (phase!=2)
+                if (auto* lady=Get(bot,boss); lady && lady->GetVictim())
+                {
+                    for (unsigned id:tanks)
+                        if (auto* tank=Member(bot,id); tank && !tank->HasCharmer() && lady->GetVictim()==tank)
+                            return id;
+                    if (auto* next=GroundedRelief(bot,lady)) return next->GetGUIDLow();
+                }
             for (unsigned id:{main,coreTank,collector})
-                if (Member(bot,id)) return id;
+                if (auto* tank=Member(bot,id); tank && !tank->HasCharmer()) return id;
             return 0;
         }
 
@@ -1273,7 +1304,7 @@ namespace ai::vashj
                         }
             return true;
         }
-        tank=main ? Member(bot,s->main) : nullptr;
+        tank=main ? Member(bot,s->BossTank(bot)) : nullptr;
         dedicated=main && it==s->healers.begin();
         return true;
     }
@@ -1307,7 +1338,7 @@ namespace ai::vashj
                     out.push_back(c);
             return true;
         }
-        if (out.empty()) out.push_back(s->Get(bot,s->boss));
+        if (out.empty() && bot->GetGUIDLow()==s->BossTank(bot)) out.push_back(s->Get(bot,s->boss));
         return true;
     }
 
@@ -2490,6 +2521,16 @@ namespace ai::vashj
         return victim && ai->CastSpell(Freedom,victim);
     }
 
+    Player* GroundingAnchor(Player* bot)
+    {
+        auto s=Active(bot);
+        if (!s || s->phase==2) return nullptr;
+        for (unsigned id:s->tanks)
+            if (auto* tank=Member(bot,id); tank && !tank->HasCharmer() && bot->GetGroup()->SameSubGroup(bot,tank))
+                return tank;
+        return nullptr;
+    }
+
     Creature* RecoveryElite(Player* bot,bool& inPosition)
     {
         auto s=Active(bot);
@@ -2538,6 +2579,47 @@ namespace ai::vashj
         float const reach=bot->GetCombinedCombatReach(elite,true);
         return partypos::FindNearestCombatPosition(bot,elite,0.f,reach-.25f,post.x,post.y,post.z,
             true,true,false,false,false,safe) && Move(bot,post,.5f);
+    }
+
+    // A tank can use its own party's live Grounding aura. Do not redirect
+    // healing or move the pack on the strength of a cast request alone.
+    static bool CoverTank(PlayerbotAI* ai,State const& s,Creature* lady)
+    {
+        Player* bot=ai->GetBot();
+        Unit* victim=lady->GetVictim();
+        if (!victim || victim==bot || bot->HasCharmer() || bot->IsCrowdControlled()
+            || ai->SkillIssuedThisTick() || bot->HasAura(StaticCharge) || bot->HasAura(ToxicSpores)) return false;
+        uint32 const spell=State::TauntSpell(bot);
+        if (!bot->HasSpell(spell) || !bot->IsSpellReady(spell)) return false;
+        for (auto guid:s.nearby)
+            if (auto* c=s.Get(bot,guid); c && c->IsAlive() && c->GetEntry()==Elite && c->GetVictim()==bot)
+                return false;
+        auto taunt=[&](Unit* target) {
+            return bot->CanAttack(target) && ai->CanCastSpell(spell,target,EFFECT_MASK_ALL)
+                && ai->CastSpell(spell,target);
+        };
+        bool const held=std::any_of(s.tanks.begin(),s.tanks.end(),[&](unsigned id) {
+            return Member(bot,id)==victim;
+        });
+        if (!held || !victim->HasAura(Grounding))
+        {
+            if (auto* next=s.GroundedRelief(bot,lady)) return next==bot && taunt(lady);
+            if (!held) return taunt(lady);
+        }
+        if (s.phase!=3) return false;
+        // Taunt only hostile, actively charmed raid members. Never put them
+        // on the damage list or spend the boss tank's taunt on them.
+        for (GroupReference* ref=bot->GetGroup()->GetFirstMember();ref;ref=ref->next())
+        {
+            Player* p=ref->getSource();
+            if (!p || !p->IsAlive() || !p->IsInMap(bot) || !p->HasAura(Persuasion)
+                || !p->HasCharmer(lady->GetObjectGuid()) || !p->CanHaveThreatList()
+                || p->HasBreakableByDamageCrowdControlAura()) continue;
+            Unit* target=p->GetVictim();
+            if (target && target->IsPlayer() && static_cast<Player*>(target)->GetGroup()==bot->GetGroup() && target!=bot
+                && !PlayerbotAI::IsTank(static_cast<Player*>(target)) && taunt(p)) return true;
+        }
+        return false;
     }
 
     static bool FinalPost(PlayerbotAI* ai,State& s,bool tank,bool healer)
@@ -2595,7 +2677,7 @@ namespace ai::vashj
                 for (Unit* c:targets)
                     if (c->GetVictim()!=bot)
                     {
-                        uint32 const spell=bot->getClass()==CLASS_DRUID ? 6795u : 31789u;
+                        uint32 const spell=State::TauntSpell(bot);
                         if (c!=boss && bot->IsSpellReady(spell) && ai->CanCastSpell(spell,c,EFFECT_MASK_ALL)
                             && ai->CastSpell(spell,c)) return true;
                         if (!bot->CanReachWithMeleeAttack(c)) return Approach(bot,c,2.f);
@@ -2646,7 +2728,8 @@ namespace ai::vashj
             focus=healer ? nullptr : Focus(bot,false);
             if (!danger && focus && IsElemental(focus)) return false;
             angle=it->second;
-            radius=healer ? 22.f : bot->getClass()==CLASS_HUNTER ? 28.f : 26.f;
+            radius=(healer || (bot->getClass()==CLASS_SHAMAN && GroundingAnchor(bot))) ? 22.f
+                : bot->getClass()==CLASS_HUNTER ? 28.f : 26.f;
             if (!danger && partypos::ReachedPoint2d(bot,cx+radius*std::cos(angle),cy+radius*std::sin(angle),3.f)
                 && (!focus || (bot->IsWithinDistInMap(focus,WaterRange(bot)) && bot->IsWithinLOSInMap(focus)))) return false;
         }
@@ -2707,6 +2790,7 @@ namespace ai::vashj
             return true;
         }
         if (s->phase==2 && CoreDuty(bot,*s)) return true;
+        if (tank && s->phase!=2 && CoverTank(ai,*s,boss)) return true;
         if (s->phase==2 && bot->GetItemByEntry(Core)) return false;
         // A loose elite can face the raid before the pickup. A firing
         // position check alone misses healers and the Blizzard channel.
