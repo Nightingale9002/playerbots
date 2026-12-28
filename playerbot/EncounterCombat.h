@@ -73,6 +73,7 @@ namespace ai::encountercombat
     Player* AssignedTankPatient(Player* bot);
     float HealingGoal(Player* healer, Unit* patient);
 
+    bool HealDuringPickup(Player* member, Creature* enemy);
     Pickup PickupFor(Player* member, Creature* enemy);
     Redirect RedirectThreat(PlayerbotAI* ai);
     bool CanRebuffAsOffTank(Player* bot, Unit* target);

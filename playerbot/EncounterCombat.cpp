@@ -274,6 +274,11 @@ namespace ai::encountercombat
 
 
 
+    bool HealDuringPickup(Player* member, Creature* enemy)
+    {
+        return enemy && enemy->GetMapId() == vashj::MapId && vashj::HealDuringPickup(member, enemy);
+    }
+
     Pickup PickupFor(Player* member, Creature* enemy)
     {
         if (malacrass::Reserved(member, enemy)) return Pickup::Proceed;

@@ -27734,7 +27734,7 @@ namespace ai
         {
             Map* map = nullptr;
             uint32 group = 0, tick = 0;
-            ObjectGuid pending;
+            ObjectGuid pending, healPending;
         };
         static thread_local Snapshot last;
         Map* map = bot->GetMap();
@@ -27743,7 +27743,7 @@ namespace ai
         if (last.map != map || last.group != group->GetId() || last.tick != tick)
         {
             ObjectGuid const previous = last.map == map && last.group == group->GetId() ? last.pending : ObjectGuid();
-            last = {map, group->GetId(), tick, ObjectGuid()};
+            last = {map, group->GetId(), tick, ObjectGuid(), ObjectGuid()};
             std::vector<Player*> tanks;
             std::set<Creature*> enemies;
             for (GroupReference* it = group->GetFirstMember(); it; it = it->next())
@@ -27780,7 +27780,11 @@ namespace ai
                 for (Creature* enemy : enemies)
                     if (NeedsEncounterPickup(bot, enemy, tanks))
                     {
-                        last.pending = enemy->GetObjectGuid();
+                        // Keep the original attack gate. A concurrent ordinary
+                        // pickup must still protect heals even if seen second.
+                        if (!last.pending) last.pending = enemy->GetObjectGuid();
+                        if (encountercombat::HealDuringPickup(bot, enemy)) continue;
+                        last.healPending = enemy->GetObjectGuid();
                         break;
                     }
             }
@@ -27789,7 +27793,9 @@ namespace ai
                     tick, last.group, previous.GetCounter(), last.pending.GetCounter());
         }
         if (!last.pending || encountercombat::PersonalTarget(bot,target)) return false;
-        Creature* enemy = map->GetCreature(last.pending);
+        ObjectGuid const pending = healingpause::RestoresHealth(spell) ? last.healPending : last.pending;
+        if (!pending) return false;
+        Creature* enemy = map->GetCreature(pending);
         // Only the redirected shot on this very pickup may precede tank threat.
         if (enemy && target==enemy && misdirection::RedirectedShot(bot,target,spell)) return false;
         // The pending enemy is shared by the raid. Exemption belongs only to this attack.

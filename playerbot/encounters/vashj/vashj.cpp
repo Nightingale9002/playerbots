@@ -112,7 +112,7 @@ namespace ai::vashj
         };
         std::vector<Kite> kites;
         std::vector<unsigned> lookouts;
-        uint32 waveAt=0;
+        uint32 waveAt=0, eliteAt=0;
 
         bool Kiting(unsigned id) const
         {
@@ -195,7 +195,7 @@ namespace ai::vashj
             if (next!=phase)
             {
                 phase=next;
-                if (phase==2) waveAt=now;
+                if (phase==2) waveAt=eliteAt=now;
                 sLog.outString("[VASHJ] phase=%u hp=%.1f",phase,lady->GetHealthPercent());
             }
             if (phase==1) return;
@@ -222,6 +222,7 @@ namespace ai::vashj
                     }
                     if (c->GetEntry()==Elite)
                     {
+                        if (!pickups.count(c->GetObjectGuid())) eliteAt=now;
                         auto& pickup=pickups[c->GetObjectGuid()];
                         Player* pal=Member(bot,collector);
                         if (pal && c->GetVictim()==pal && pal->IsWithinDistInMap(c,8.f) && pickup!=collector)
@@ -954,6 +955,13 @@ namespace ai::vashj
         Unit* holder=other->GetVictim();
         return other->GetEntry()==Elite && holder && std::any_of(s->tanks.begin(),s->tanks.end(),
             [&](unsigned id) { return Member(bot,id)==holder; });
+    }
+
+    bool HealDuringPickup(Player* bot, Unit* enemy)
+    {
+        if (!bot || !enemy || (enemy->GetEntry()!=Elite && enemy->GetEntry()!=Strider)) return false;
+        auto s=encountergroup::VashjState(bot);
+        return s && s->phase==2;
     }
 
     bool FreeStriderDamage(Player* bot,Unit* target,bool requirePickup)
@@ -2365,7 +2373,7 @@ namespace ai::vashj
         {
             Player* pal=Member(bot,s->collector);
             Point const stack=Ring(0.f,5.f);
-            bool waiting=false, holding=false;
+            bool waiting=false, holding=false, assignedElite=false;
             for (auto guid:s->nearby)
             {
                 auto* c=s->Get(bot,guid);
@@ -2374,6 +2382,7 @@ namespace ai::vashj
                 // Panic can carry the collector and every held elite into
                 // the kite lane. Regroup even after the pickup has changed.
                 if (bot==pal && c->GetVictim()==pal) holding=true;
+                if (c->GetVictim()==bot) assignedElite=true;
                 if (!assigned || assigned==pal) continue;
                 // A distant pickup must not preempt another bear's handoff.
                 if (bot==pal && c->GetVictim()!=bot && c->GetDistance2d(X,Y)>24.f && !bot->CanReachWithMeleeAttack(c)
@@ -2381,6 +2390,7 @@ namespace ai::vashj
                     waiting=true;
                 if (assigned==bot)
                 {
+                    assignedElite=true;
                     if (c->GetVictim()!=bot && c->GetVictim()!=pal)
                     {
                         if (bot->getClass()==CLASS_DRUID)
@@ -2428,6 +2438,22 @@ namespace ai::vashj
             if ((waiting && !holding) || (holding && !partypos::ReachedPoint2d(bot,stack.x,stack.y,4.f)))
             {
                 if (Move(bot,stack,4.f)) dpsfsm::TickTankMovingInstants(ai,true);
+                return true;
+            }
+            // Random entrance. Stage centrally near the next wave,
+            // without pulling a held elite away from the handoff.
+            uint32 const elapsed=WorldTimer::getMSTimeDiff(s->eliteAt,WorldTimer::getMSTime());
+            if (bot!=pal && id!=s->coreTank && bot->getClass()==CLASS_DRUID
+                && !assignedElite && !holding && !bot->HasAura(StaticCharge)
+                && elapsed>=41000 && elapsed<49000)
+            {
+                Point const post=Ring(0.f,0.f);
+                if (!partypos::ReachedPoint2d(bot,post.x,post.y,1.6f))
+                {
+                    if (CrossesElite(bot,*s,post) || !ClearRelay(bot,*s,post)) return false;
+                    return Advance(bot,post);
+                }
+                botmove::Hold(bot,MovementOwner::BossMechanic);
                 return true;
             }
         }
