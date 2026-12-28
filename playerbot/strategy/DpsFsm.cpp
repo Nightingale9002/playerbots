@@ -305,7 +305,8 @@ namespace
         time_t tabSpecAt = 0;
         time_t specCheckedAt = 0;
         uint32 vexSupportLogAt = 0;
-        uint32 salvationCheckAt = 0;
+        uint32 blessingCheckAt = 0;
+        uint32 innervateCheckAt = 0;
         uint32 patrolCheckAt = 0;
         std::map<std::string, uint32> ids;      // 技能名 → 已学会的最高 rank id
         std::set<std::string> unresolved;       // 只报一次的"没有这个技能"
@@ -12183,14 +12184,14 @@ namespace ai
         return id && m->totemEntry[slot] == id && m->totemCastAt[slot] && m->totemExpireAt[slot] > now;
     }
 
-    // [2026-11-17 站长口径] 法力之潮图腾（水槽 5 分钟大 CD）：队伍里够多人缺蓝才放。
-    //   `mana_tide_mana`(40%)=低于该比例算缺蓝；`mana_tide_count`(2)=至少几个人缺（含自己）。
-    //   没人缺蓝就不占水槽 —— 否则顶掉法力之泉/治疗之泉，反而更亏。
-    static bool ShManaTideWanted(PlayerbotAI* ai, BotMem* m, Player* bot)
+    static bool ShManaTideWanted(BotMem* m, Player* bot)
     {
-        (void)ai;
-        if (!bot || !bot->IsInWorld())
-            return false;
+        if (!bot || !bot->IsInWorld()) return false;
+        // The triggered party pulse (not the summon) supplies the radius.
+        SpellEntry const* pulse = sSpellTemplate.LookupEntry<SpellEntry>(39610);
+        auto const* radius = pulse ? sSpellRadiusStore.LookupEntry(pulse->EffectRadiusIndex[EFFECT_INDEX_0]) : nullptr;
+        if (!radius) return false;
+        float const range = GetSpellRadius(radius);
         // Four 6% pulses, only the totem owner's subgroup benefits.
         int const need = std::max(1, int(TP(m, "mana_tide_count", 2.0)));
         int lowCount = 0;
@@ -12200,7 +12201,8 @@ namespace ai
                 return;
             if (!p->GetMaxPower(POWER_MANA))
                 return;
-            if (p->GetSubGroup() == bot->GetSubGroup() && ManaDeficit(p) * 100u >= p->GetMaxPower(POWER_MANA) * 24u)
+            if (p->GetSubGroup() == bot->GetSubGroup() && bot->IsWithinDistInMap(p, range)
+                && ManaDeficit(p) * 100u >= p->GetMaxPower(POWER_MANA) * 24u)
                 ++lowCount;
         };
         check(bot);
@@ -12298,7 +12300,7 @@ namespace ai
                 return "mana tide totem";
             uint32 const manaTideId = SpellId(ai, s.bot, m, "mana tide totem", false);
             // 只在战斗中放（5 分钟 CD，不值得脱战空放）；已经放着的一直保留到消失。
-            if (s.bot->IsInCombat() && manaTideId && Ready(s.bot, manaTideId) && ShManaTideWanted(ai, m, s.bot))
+            if (s.bot->IsInCombat() && manaTideId && Ready(s.bot, manaTideId) && ShManaTideWanted(m, s.bot))
                 return "mana tide totem";
         }
         // Castable control belongs to ShTickFearProtection. Do not refresh an
@@ -13609,15 +13611,17 @@ namespace ai
             if (!enemy || !enemy->IsAlive() || !enemy->IsInMap(s.bot) || !s.bot->CanAttack(enemy)
                 || !partypos::EngagedByParty(s.bot, enemy)
                 || !PossibleAttackTargetsValue::AllowsDamageTarget(enemy, s.bot)
+                || encountercombat::QuickKillAdd(enemy) || encountercombat::HoldManaPet(enemy, 15000u)
                 || !s.bot->IsWithinLOSInMap(enemy, true))
                 return;
             float const distance = s.bot->GetDistance(enemy, true, DIST_CALC_COMBAT_REACH);
-            if (distance > range || (target && distance >= s.bot->GetDistance(target, true, DIST_CALC_COMBAT_REACH)))
-                return;
+            if (distance > range || (target && (enemy->GetHealth() < target->GetHealth()
+                || (enemy->GetHealth() == target->GetHealth()
+                    && distance >= s.bot->GetDistance(target, true, DIST_CALC_COMBAT_REACH))))) return;
             target = enemy;
         };
         consider(s.target);
-        if (!target)
+        if (!target || target->GetTypeId() != TYPEID_UNIT || !ai::bosshealing::IsBoss(static_cast<Creature*>(target)))
         {
             std::vector<Unit*> enemies;
             CountHostilesNear(ai, s.bot, range + 5.0f, &enemies, true);
@@ -13625,10 +13629,6 @@ namespace ai
                 consider(enemy);
         }
         if (!target) return false;
-
-        // A recalled fiend cannot return mana. Use the same uninterrupted
-        // demon window as long DoTs while form changes are still possible.
-        if (encountercombat::HoldManaPet(target, 15000u)) return false;
 
         // The summon script orders the fiend to attack the spell's unit target.
         ai::dpsfsm::FaceForCombat(s.bot, target);
@@ -14117,12 +14117,16 @@ namespace ai
         }
     }
 
-    static bool InnervateFits(Player* recipient)
+    // Twenty seconds of fivefold spirit regeneration. Flat MP5 is not multiplied.
+    static float InnervateReturn(Player* recipient)
     {
-        // Twenty seconds at five times spirit regen. Keep a margin for low-mana casters.
-        float const spirit = std::sqrt(std::max(0.0f, recipient->GetStat(STAT_INTELLECT))) * recipient->OCTRegenMPPerSpirit();
-        return spirit > 0.0f && recipient->GetMaxPower(POWER_MANA)
-            && ManaDeficit(recipient) >= std::min(0.9f * recipient->GetMaxPower(POWER_MANA), spirit * 100.0f);
+        return 100.0f * std::sqrt(std::max(0.0f, recipient->GetStat(STAT_INTELLECT))) * recipient->OCTRegenMPPerSpirit();
+    }
+
+    static bool InnervateFits(Player* recipient, float gain)
+    {
+        return gain > 0.0f && recipient->GetMaxPower(POWER_MANA)
+            && ManaDeficit(recipient) >= std::min(0.9f * recipient->GetMaxPower(POWER_MANA), gain);
     }
 
     // [2026-11-01 站长口径] B. 猫德**主动回蓝**（两条都做，顺序：药水 → 激活 → 等自然回能）。
@@ -14145,7 +14149,7 @@ namespace ai
             return true;
         }
 
-        if (InnervateFits(bot))
+        if (bot->IsInCombat() && InnervateFits(bot, InnervateReturn(bot)))
         {
             uint32 const id = SpellId(ai, bot, m, "innervate", false);
             if (!id || !bot->HasSpell(id))
@@ -14753,7 +14757,7 @@ namespace ai
         char const* bigCdInstant = nullptr;    // 大救急的前置瞬发（奶德 nature's swiftness）
         char const* bigCdHeal = nullptr;       // 大救急的治疗本体（奶德 healing touch）
         char const* groupChannel = nullptr;    // 引导式团疗（奶德 tranquility）
-        char const* selfDraw = nullptr;        // 回蓝（奶德 innervate，给自己）
+        char const* selfDraw = nullptr;        // 回蓝（奶德 innervate，优先精神治疗）
         char const* form = nullptr;            // 形态维护（奶德 tree of life）
         uint8 formId = 0;                      // 形态编号（FORM_TREE）
         bool hotModel = false;                 // true ⇒ **HoT 模型**：判据换"剩余时间 + 受伤速率"，不用预读
@@ -16796,29 +16800,28 @@ namespace ai
         return false;
     }
 
-    // A resurrected healer loses Salvation. Reuse the blessing assignment
-    // only when it is missing, and never replace a whole class in combat.
-    static bool RestoreHealerSalvation(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    // Restore missing healer blessings individually. The common planner
+    // owns assignments; a class-wide buff could overwrite other roles.
+    static bool RestoreHealerBlessing(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
 #ifdef MANGOSBOT_ONE
         Player* bot = s.bot;
-        if (bot->getClass() != CLASS_PALADIN || !bot->IsInCombat() || s.casting || s.gcd
-            || !encountercombat::MaintainHealerSalvation(bot) || TP(m, "pal_blessings", 1.0) < 1.0) return false;
+        if (bot->getClass() != CLASS_PALADIN || !bot->GetGroup() || !bot->IsInCombat()
+            || s.casting || s.gcd || TP(m, "pal_blessings", 1.0) < 1.0) return false;
         uint32 const now = WorldTimer::getMSTime();
-        if (m->salvationCheckAt && WorldTimer::getMSTimeDiff(m->salvationCheckAt, now) < 4000)
-            return false;
-        m->salvationCheckAt = now ? now : 1;
-        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        if (m->blessingCheckAt && WorldTimer::getMSTimeDiff(m->blessingCheckAt, now) < 4000) return false;
+        m->blessingCheckAt = now ? now : 1;
+        bool const salvation = encountercombat::MaintainHealerSalvation(bot);
+        for (auto const& cast : ai::PlanPaladinBlessings(ai))
         {
-            Player* p = ref->getSource();
-            if (!p || !p->IsAlive() || !p->IsInMap(bot) || !PlayerbotAI::IsHeal(p)
-                || p->HasAura(1038) || p->HasAura(25895) || !bot->IsWithinDistInMap(p, 30.f)) continue;
-            for (auto const& cast : ai::PlanPaladinBlessings(ai))
-                if (!strcmp(cast.spell, "blessing of salvation") && PlayerbotAI::IsHeal(cast.target)
-                    && !cast.target->HasAura(1038) && !cast.target->HasAura(25895)
-                    && ai->CanCastSpell(cast.spell, cast.target, 0)
-                    && TryCast(ai, m, s, cast.spell, cast.target)) return true;
-            break;
+            Player* p = cast.target;
+            if (!PlayerbotAI::IsHeal(p) || p->HasAura(1044)) continue;
+            bool const wisdom = !strcmp(cast.spell, "blessing of wisdom");
+            if (!wisdom && !(salvation && !strcmp(cast.spell, "blessing of salvation"))) continue;
+            if (ai->HasAura(cast.spell, p)
+                || ai->HasAura(wisdom ? "greater blessing of wisdom" : "greater blessing of salvation", p))
+                continue;
+            if (ai->CanCastSpell(cast.spell, p, 0) && TryCast(ai, m, s, cast.spell, p)) return true;
         }
 #endif
         return false;
@@ -17189,30 +17192,47 @@ namespace ai
     static HealTgt const* HealLowestCurrent(std::vector<HealTgt> const& list, float& currentPct,
         HealTgt const* attempted = nullptr);
 
-    // [2026-12-10 站长口径] 奶德回蓝：**先把激活给"没蓝的治疗"**（其他治疗法力缺口可容纳激活、同图 30 码、
-    //   身上没有激活），都不缺蓝才按原逻辑给自己。每个 bot 2 秒最多扫一次组员（组员扫描不便宜）。
+    // Reserve the cooldown for spirit healers when the group has one.
+    // Include the caster in the same ranking. A throttled scan must not
+    // authorize a separate self-cast on the next update.
     static Player* InnervateOomHealer(PlayerbotAI* ai, Player* bot, BotMem* m)
     {
-        if (!ai || !bot || !bot->GetGroup() || !m) return nullptr;
+        if (!ai || !bot || !m || !bot->IsInCombat()) return nullptr;
         uint32 const now = HealSafeNow();
-        static std::unordered_map<uint32, uint32> lastScan;
-        auto it = lastScan.find(bot->GetGUIDLow());
-        if (it != lastScan.end() && WorldTimer::getMSTimeDiff(it->second, now) < 2000) return nullptr;
-        lastScan[bot->GetGUIDLow()] = now;
+        if (m->innervateCheckAt && WorldTimer::getMSTimeDiff(m->innervateCheckAt, now) < 2000) return nullptr;
+        m->innervateCheckAt = now ? now : 1;
         Player* best = nullptr;
-        float bestMana = 101.0f;
-        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        bool spiritGroup = false;
+        float bestGain = 0.0f;
+        auto consider = [&](Player* member)
         {
-            Player* member = ref->getSource();
-            if (!member || member == bot || !member->IsAlive() || !member->IsInWorld()
-                || !bot->IsInMap(member) || !bot->IsWithinDistInMap(member, 30.0f)
-                || !PlayerbotAI::IsHeal(member) || !member->GetMaxPower(POWER_MANA)) continue;
-            float const mana = member->GetPowerPercent(POWER_MANA);
-            if (mana >= bestMana || !InnervateFits(member)) continue;
-            if (TargetAuraRemain(ai, bot, m, "innervate", member) > 0) continue;
-            best = member;
-            bestMana = mana;
+            if (!member || !member->IsAlive() || !member->IsInWorld() || !bot->IsInMap(member)
+                || !PlayerbotAI::IsHeal(member) || !member->GetMaxPower(POWER_MANA)) return;
+            bool const spirit = member->getClass() == CLASS_PRIEST || member->getClass() == CLASS_DRUID;
+            if (spirit && !spiritGroup)
+            {
+                spiritGroup = true;
+                best = nullptr;
+            }
+            if ((!spirit && spiritGroup) || !bot->IsWithinDistInMap(member, 30.0f)) return;
+            float const gain = InnervateReturn(member);
+            if (!InnervateFits(member, gain) || TargetAuraRemain(ai, bot, m, "innervate", member) > 0
+                || (member != bot && !bot->IsWithinLOSInMap(member))) return;
+            float const usable = std::min(gain, float(ManaDeficit(member)));
+            bool const urgent = member->GetPowerPercent(POWER_MANA) < TP(m, "recover_mana", 20.0);
+            bool const bestUrgent = best && best->GetPowerPercent(POWER_MANA) < TP(m, "recover_mana", 20.0);
+            if (!best || (urgent != bestUrgent ? urgent : usable > bestGain))
+            {
+                best = member;
+                bestGain = usable;
+            }
+        };
+        if (Group* group = bot->GetGroup())
+        {
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                consider(ref->getSource());
         }
+        else consider(bot);
         return best;
     }
 
@@ -17238,29 +17258,6 @@ namespace ai
         float currentPct;
         HealTgt const* lowest = HealLowestCurrent(list, currentPct);
         bool const emergency = lowest && currentPct < lowest->emergencyHp;
-
-        // ---- ① 激活（没蓝的治疗优先，再考虑自己；它是回蓝，不占治疗节奏）----
-        //   [2026-12-10 站长口径] 其他治疗已经缺蓝时先把这一手给他们；都不缺蓝才给自己。
-        if (!bot->IsInCombat() && !emergency && cfg->selfDraw && role != 3)
-        {
-            if (Player* donor = InnervateOomHealer(ai, bot, m))
-            {
-                if (TryCast(ai, m, s, cfg->selfDraw, donor))
-                {
-                    m->state = State::Recover;
-                    return TickResult::Acted;
-                }
-            }
-            else if (InnervateFits(bot)
-                && TargetAuraRemain(ai, bot, m, cfg->selfDraw, bot) <= 0)
-            {
-                if (TryCastSelf(ai, m, s, cfg->selfDraw))
-                {
-                    m->state = State::Recover;
-                    return TickResult::Acted;
-                }
-            }
-        }
 
         // ---- ② 第一层：坦克"三花"不断档（最高优先，只关心花的计时器）----
         //   ⚠ 唯一的例外：**有人在救急线以下时把这一手让给救急**（救急是瞬发牌，晚一个 GCD
@@ -18203,20 +18200,29 @@ namespace ai
                 if (cfg->selfHot && AuraStacks(ai,s.bot,m,cfg->selfHot,s.bot)==0
                     && TryCastSelf(ai,m,s,cfg->selfHot))
                     return TickResult::Acted;
+                if (cfg == &kHealPaladinHoly && (!patient || currentPct >= TP(m, "heal_target", 80.0))
+                    && RestoreHealerBlessing(ai, m, s))
+                    return TickResult::Acted;
                 if (cfg->totems && s.bot->getClass()==CLASS_SHAMAN)
                 {
-                    uint32 const tide = SpellId(ai,s.bot,m,"mana tide totem",false);
-                    if (tide && Ready(s.bot,tide) && ShManaTideWanted(ai,m,s.bot)
-                        && ShTotemNeed(ai,m,s,TOTEM_SLOT_WATER,tide,now)
-                        && ShCastTotem(ai,m,s,TOTEM_SLOT_WATER,"mana tide totem",now))
-                        return TickResult::Acted;
+                    // Maintain the water slot even when the air/earth slots or
+                    // speculative heals would otherwise occupy every idle GCD.
+                    ShTotemCtx c;
+                    c.resto = true;
+                    c.restoHealStream = TP(m, "totem_water_healing", 0.0) >= 1.0;
+                    char const* water = ShDesiredTotem(ai, m, s, c, TOTEM_SLOT_WATER);
+                    if (water && (!strcmp(water, "mana tide totem")
+                        || (!strcmp(water, "mana spring totem") && !ai->HasAura("mana spring", s.bot))))
+                    {
+                        uint32 const id = SpellId(ai, s.bot, m, water, false);
+                        if (id && Ready(s.bot, id) && ShTotemNeed(ai, m, s, TOTEM_SLOT_WATER, id, now)
+                            && ShCastTotem(ai, m, s, TOTEM_SLOT_WATER, water, now))
+                            return TickResult::Acted;
+                    }
                 }
                 if (cfg->selfDraw && Ready(s.bot,SpellId(ai,s.bot,m,cfg->selfDraw,false)))
                 {
                     Player* recipient=InnervateOomHealer(ai,s.bot,m);
-                    if (!recipient && InnervateFits(s.bot)
-                        && TargetAuraRemain(ai,s.bot,m,cfg->selfDraw,s.bot)<=0)
-                        recipient=s.bot;
                     if (recipient && TryCast(ai,m,s,cfg->selfDraw,recipient))
                     {
                         m->state=State::Recover;
@@ -18326,16 +18332,7 @@ namespace ai
             // 没有病人：先补图腾/形态/自身 HoT，再补 buff；蓝紧就喝药，然后交回引擎（喝水/魔杖归它）
             if (cfg->totems && HealTickTotems(ai, m, s))
                 return TickResult::Acted;
-            if (cfg->selfDraw && InnervateFits(s.bot)
-                && TargetAuraRemain(ai, s.bot, m, cfg->selfDraw, s.bot) <= 0)
-            {
-                if (TryCastSelf(ai, m, s, cfg->selfDraw))
-                {
-                    m->state = State::Recover;
-                    return TickResult::Acted;
-                }
-            }
-            if ((!lowMana && RestoreHealerSalvation(ai, m, s))
+            if (RestoreHealerBlessing(ai, m, s)
                 || (!s.bot->IsInCombat() && HealPrep(ai, m, s, cfg)))
                 return TickResult::Acted;
             m->state = State::Idle;
@@ -18591,7 +18588,7 @@ namespace ai
             if (cfg->totems && HealTickTotems(ai, m, s))
                 return TickResult::Acted;
             if (TickUpkeep(ai, m, s) == TickResult::Acted
-                || (!lowMana && RestoreHealerSalvation(ai, m, s))
+                || RestoreHealerBlessing(ai, m, s)
                 || (!s.bot->IsInCombat() && HealPrep(ai, m, s, cfg)))
                 return TickResult::Acted;
         }
@@ -20717,7 +20714,7 @@ namespace ai
                 acted = PalAssignBlessing(ai,m,s);
             if (!acted && !damagePickup && !lowThreat && !aoe
                 && encountercombat::CanRebuffAsOffTank(bot, s.target))
-                acted = RestoreHealerSalvation(ai, m, s);
+                acted = RestoreHealerBlessing(ai, m, s);
         }
         else
         {
@@ -24340,14 +24337,10 @@ namespace ai
         // public paths. A non-healing druid can donate Innervate to a healer.
         if (bot->getClass()==CLASS_DRUID && !PlayerbotAI::IsHeal(bot))
         {
-            Player* recipient=nullptr;
-            for (GroupReference* ref=bot->GetGroup()->GetFirstMember();ref;ref=ref->next())
-                if (Player* p=ref->getSource();p && p->IsAlive() && p->IsInMap(bot) && PlayerbotAI::IsHeal(p)
-                    && InnervateFits(p)
-                    && (!recipient || p->GetPowerPercent(POWER_MANA)<recipient->GetPowerPercent(POWER_MANA))) recipient=p;
             uint32 const innervate=SpellId(ai,bot,m,"innervate",false);
-            if (recipient && innervate && Ready(bot,innervate) && !recipient->HasAura(innervate)
-                && TryCast(ai,m,support,"innervate",recipient)) return true;
+            if (!innervate || !Ready(bot,innervate)) return false;
+            if (Player* recipient=InnervateOomHealer(ai,bot,m))
+                return TryCast(ai,m,support,"innervate",recipient);
         }
         return false;
     }
