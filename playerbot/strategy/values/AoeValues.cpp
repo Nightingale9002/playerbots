@@ -6,6 +6,7 @@
 #include "playerbot/ServerFacade.h"
 #include "playerbot/EncounterSpreadPolicy.h"
 #include "playerbot/encounters/vexallus/vexallus.h"
+#include "playerbot/encounters/vashj/vashj.h"
 #include "playerbot/EnemyBuffGround.h"
 #include "playerbot/GroundHazardRules.h"
 #include "HazardsValue.h"
@@ -187,7 +188,11 @@ namespace
 
             // 必须是我方之外的人放的
             Unit* caster = go->GetCaster();
-            if (caster && !sServerFacade.IsHostileTo(bot, caster))
+            // The spore trigger is neutral to the victim, but its damaging
+            // field outlives Vashj. Keep registering it after her strategy ends.
+            if (caster && !sServerFacade.IsHostileTo(bot, caster)
+                && !(bot->GetMapId() == ai::vashj::MapId && spellProto->Id == ai::vashj::ToxicSpores
+                    && caster->GetEntry() == ai::vashj::Spores))
                 continue;
 
             float radius = go->GetRadius();

@@ -5,7 +5,7 @@
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/EncounterSpread.h"
 #include "playerbot/BotMovement.h"
-#include "playerbot/BotHazardPath.h"
+#include "playerbot/BotHazardEscape.h"
 #include "Entities/DynamicObject.h"
 #include "playerbot/HazardModel.h"
 #include "playerbot/PullbackSafety.h"
@@ -37,8 +37,8 @@ namespace ai::vashj
     namespace
     {
         constexpr unsigned Enchanted=21958, Tainted=22009, Elite=22055, Strider=22056;
-        constexpr unsigned StaticCharge=38280, Barrier=38112, Core=31088, Spores=22207;
-        constexpr unsigned ToxicSpores=38575, Entangle=38316, Freedom=1044;
+        constexpr unsigned StaticCharge=38280, Barrier=38112, Core=31088;
+        constexpr unsigned Entangle=38316, Freedom=1044;
         constexpr float RootClearance=19.f; // 15 yd Entangle plus movement and positioning margin
         constexpr unsigned ForkedLightning=38145;
         constexpr unsigned Panic=38258;
@@ -87,6 +87,14 @@ namespace ai::vashj
             return encounterposition::MoveToPoint(bot,goal,{},nullptr,1.6f,false,reason,spread::RouteEnd::Advance);
         }
 
+        // Only interrupt after the movement owner actually accepted a route.
+        bool EscapeStarted(Player* bot,bool moved)
+        {
+            if (moved && !bot->movespline->Finalized() && bot->IsNonMeleeSpellCasted(false))
+                encounterposition::InterruptSlotCast(bot->GetPlayerbotAI(),bot);
+            return moved;
+        }
+
         bool Approach(Player* bot,Unit* target,float range)
         {
             MotionMaster::MovementScope scope(*bot->GetMotionMaster(),MovementOwner::BossMechanic);
@@ -101,6 +109,7 @@ namespace ai::vashj
         unsigned main=0, phase=1;
         std::vector<unsigned> tanks, healers, ranged, melee;
         std::map<unsigned,float> angle, finalAngle;
+        botmove::HazardEscapeBudget sporeBudget;
         std::vector<ObjectGuid> nearby;
         ObjectGuid corpse, tainted;
         unsigned collector=0, interceptTank=0, coreTank=0, slowMage=0, reliefMage=0, taintedHunter=0, taintedSupport=0;
@@ -418,6 +427,7 @@ namespace ai::vashj
     {
         auto s=std::make_shared<State>();
         std::vector<unsigned> guardWarlocks;
+        std::vector<encountergroup::ReadyMember const*> healerSeats;
         s->main=main;
         s->boss=boss->GetObjectGuid();
         for (auto const& r:roster)
@@ -428,7 +438,11 @@ namespace ai::vashj
                 s->tanks.push_back(id);
                 if (!s->collector && r.member.classId==CLASS_PALADIN) s->collector=id;
             }
-            else if (r.member.healer) s->healers.push_back(id);
+            else if (r.member.healer)
+            {
+                s->healers.push_back(id);
+                healerSeats.push_back(&r);
+            }
             else if (!r.human)
             {
                 Player* p=boss->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,id));
@@ -469,13 +483,28 @@ namespace ai::vashj
             }
         if (s->coreTank) s->runners.push_back(s->coreTank);
         else s->runners=s->melee;
+        // Only permute P3 seats. Keep the original tank-healing assignments
+        // and put same-party paladins and shamans within a totem's reach.
+        for (size_t i=0;i+1<healerSeats.size();++i)
+        {
+            auto const* first=healerSeats[i];
+            auto const cls=first->member.classId;
+            if (cls!=CLASS_PALADIN && cls!=CLASS_SHAMAN) continue;
+            auto const partner=cls==CLASS_PALADIN ? CLASS_SHAMAN : CLASS_PALADIN;
+            auto const match=std::find_if(healerSeats.begin()+i+1,healerSeats.end(),[&](auto const* other) {
+                return other->subgroup==first->subgroup && other->member.classId==partner;
+            });
+            if (match==healerSeats.end()) continue;
+            std::iter_swap(healerSeats.begin()+i+1,match);
+            ++i;
+        }
         // Interleave healers throughout the firing line. P1/P2 keep their own posts.
         size_t const seats=s->healers.size()+s->ranged.size();
         size_t h=0, r=0;
         for (size_t i=0;i<seats;++i)
         {
             bool const support=h<s->healers.size() && i==h*seats/s->healers.size();
-            unsigned const id=support ? s->healers[h++] : s->ranged[r++];
+            unsigned const id=support ? healerSeats[h++]->member.guid : s->ranged[r++];
             s->finalAngle[id]=Tau*i/seats;
         }
         s->guards.resize(Sectors,0);
@@ -935,6 +964,30 @@ namespace ai::vashj
         return Window::Urgent;
     }
 
+    // PersistentAreaAura uses combat reach. Keep selection, escape and the
+    // public ground-hazard radius consistent, including large player models.
+    static void AppendSporePools(Player* bot,State const& state,std::vector<hazard::Hazard>& out)
+    {
+        for (ObjectGuid guid:state.nearby)
+        {
+            Creature* trigger=state.Get(bot,guid);
+            if (!trigger || trigger->GetEntry()!=Spores) continue;
+            DynamicObject* field=trigger->GetDynObject(ToxicSpores);
+            if (!field || !field->IsInWorld() || !field->GetDuration() || field->GetRadius()<=0.f) continue;
+            if (std::any_of(out.begin(),out.end(),[&](hazard::Hazard const& z)
+                { return z.source==field->GetObjectGuid(); })) continue;
+            hazard::Hazard zone;
+            zone.kind=hazard::HazardKind::GroundAoe;
+            zone.source=field->GetObjectGuid();
+            zone.spell=ToxicSpores;
+            zone.x=field->GetPositionX();
+            zone.y=field->GetPositionY();
+            zone.z=field->GetPositionZ();
+            zone.radius=field->GetRadius()+bot->GetCombinedCombatReach(field,false);
+            out.push_back(zone);
+        }
+    }
+
     void AppendRouteObstacles(Player* bot, std::vector<hazard::Hazard>& out)
     {
         // Use the encounter snapshot without refreshing assignments from a route query.
@@ -943,28 +996,11 @@ namespace ai::vashj
         if (!s) return;
         if (s->phase==3)
         {
-            for (ObjectGuid guid:s->nearby)
-            {
-                Creature* trigger=s->Get(bot,guid);
-                if (!trigger || trigger->GetEntry()!=Spores) continue;
-                DynamicObject* field=trigger->GetDynObject(ToxicSpores);
-                if (!field || !field->IsInWorld() || !field->GetDuration() || field->GetRadius()<=0.f) continue;
-                if (std::any_of(out.begin(),out.end(),[&](hazard::Hazard const& z)
-                    { return z.source==field->GetObjectGuid(); })) continue;
-                hazard::Hazard zone;
-                zone.kind=hazard::HazardKind::GroundAoe;
-                zone.source=field->GetObjectGuid();
-                zone.spell=ToxicSpores;
-                zone.x=field->GetPositionX();
-                zone.y=field->GetPositionY();
-                zone.z=field->GetPositionZ();
-                zone.radius=field->GetRadius()+bot->GetObjectBoundingRadius();
-                out.push_back(zone);
-            }
+            AppendSporePools(bot,*s,out);
             // Entangle affects nearby players, not the boss. Keep its radius
             // out of ranged and healer paths even between casts.
             if (s->finalAngle.count(bot->GetGUIDLow()))
-                if (Creature* boss=s->Get(bot,s->boss))
+                if (Creature* boss=s->Get(bot,s->boss); boss && boss->IsAlive() && boss->IsInCombat())
                 {
                     hazard::Hazard zone;
                     zone.kind=hazard::HazardKind::ScriptPoint;
@@ -2119,10 +2155,9 @@ namespace ai::vashj
                 if (best>=safe) break;
             }
             if (best<=nearest) return false;
-            if (bot->IsNonMeleeSpellCasted(false)) bot->InterruptNonMeleeSpells(false);
-            if (Advance(bot,goal))
-                if (auto* duty=s.Assignment(bot->GetGUIDLow()); duty && duty->strider==danger->GetObjectGuid())
-                    RunningShot(bot,s,danger);
+            if (!EscapeStarted(bot,Advance(bot,goal))) return false;
+            if (auto* duty=s.Assignment(bot->GetGUIDLow()); duty && duty->strider==danger->GetObjectGuid())
+                RunningShot(bot,s,danger);
             return true;
         }
 
@@ -2493,11 +2528,12 @@ namespace ai::vashj
         Player* bot=ai->GetBot();
         unsigned const id=bot->GetGUIDLow();
         auto* boss=s.Get(bot,s.boss);
+        std::vector<hazard::Hazard> pools;
+        AppendSporePools(bot,s,pools);
         auto poisoned=[&](float x,float y) {
-            for (auto guid:s.nearby)
-                if (auto* c=s.Get(bot,guid); c && c->GetEntry()==Spores && c->IsAlive()
-                    && c->GetDistance2d(x,y)<8.f) return true;
-            return false;
+            return std::any_of(pools.begin(),pools.end(),[&](hazard::Hazard const& zone) {
+                return hazard::HazardBlocks(bot,zone,x,y,zone.z);
+            });
         };
         bool const charged=bot->HasAura(StaticCharge);
         auto crowded=[&](float x,float y) {
@@ -2522,7 +2558,10 @@ namespace ai::vashj
         if (pool || close)
         {
             // Keep an admitted escape instead of changing the goal every tick.
-            auto const result=botmove::EscapeFromHazards(bot,botmove::RouteHazards(bot));
+            // A blocked shortest exit must not consume every update at a mesh seam.
+            auto const hazards=botmove::RouteHazards(bot);
+            auto const result=pool ? botmove::EscapeFromHazards(bot,hazards,s.sporeBudget)
+                                   : botmove::EscapeFromHazards(bot,hazards);
             if (result==botmove::HazardEscape::Moving || result==botmove::HazardEscape::Deferred) return true;
         }
         if (!danger && bot->IsNonMeleeSpellCasted(false)) return false;
@@ -2581,8 +2620,7 @@ namespace ai::vashj
             if (partypos::FindNearestCombatPosition(bot,boss,RootClearance+1.6f,38.f,
                 exit.x,exit.y,exit.z,false,false,false,false,false,isolated))
             {
-                if (bot->IsNonMeleeSpellCasted(false)) bot->InterruptNonMeleeSpells(false);
-                return Move(bot,exit,.5f);
+                return EscapeStarted(bot,Move(bot,exit,.5f));
             }
             radius=32.f;
         }
@@ -2627,8 +2665,8 @@ namespace ai::vashj
                 goal=p;
             }
         if (best==1e9f || partypos::ReachedPoint2d(bot,goal.x,goal.y,1.6f)) return false;
-        if (danger && bot->IsNonMeleeSpellCasted(false)) bot->InterruptNonMeleeSpells(false);
-        return Advance(bot,goal);
+        bool const moved=Advance(bot,goal);
+        return danger ? EscapeStarted(bot,moved) : moved;
     }
 
 
@@ -2671,8 +2709,7 @@ namespace ai::vashj
                             bot->GetPositionY()+8.f*std::sin(away+turn),bot->GetPositionZ()};
                     if (!partypos::TerrainOK(bot->GetMap(),p.z+2.f,p.x,p.y,p.z)
                         || CrossesElite(bot,*s,p) || !ClearRelay(bot,*s,p)) continue;
-                    if (bot->IsNonMeleeSpellCasted(false)) bot->InterruptNonMeleeSpells(false);
-                    return Advance(bot,p);
+                    return EscapeStarted(bot,Advance(bot,p));
                 }
             }
         if (!ai->CanMove() || ai->IsJumping()) return false;
@@ -2720,9 +2757,7 @@ namespace ai::vashj
         if (LightningPost(bot,boss,*s,dodge))
         {
             if (partypos::ReachedPoint2d(bot,dodge.x,dodge.y,.6f)) return false;
-            if (bot->IsNonMeleeSpellCasted(false)) bot->InterruptNonMeleeSpells(false);
-            Move(bot,dodge,.6f);
-            return true;
+            return EscapeStarted(bot,Move(bot,dodge,.6f));
         }
         // On phase entry the raid can still be at the door. Only the inner
         // team needs to come in; release positioning as soon as pickups begin.

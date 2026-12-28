@@ -619,7 +619,7 @@ namespace
         //   （召唤走 SPELL_EFFECT_SUMMON，没登记成玩家的图腾槽位）⇒ 一旦按槽位判空，
         //   每 tick 都认为"这槽没图腾"，GCD 全喂给图腾（实测 25 秒 20 次法力之泉、元素萨 dps 0~250）。
         //   ⇒ 每个槽登记三样：**什么时候插的**（totemCastAt）、**插的是哪个法术**（totemEntry，
-        //     用来识别"换图腾组"）、**插在哪里**（totemPos，队伍移动 > totem_range 就重插）。
+        //     用来识别"换图腾组"）、**插在哪里**（totemPos，萨满离图腾超过 20 码就重插）。
         //   totemExpireAt = totemCastAt + 该法术的 Duration（拿不到按 120 秒兜底），
         //   剩余 < totem_refresh_ms(3000) 就补 —— 四条判据见 DpsFsm.cpp → ShTotemNeed()。
         uint32 shTotemThreatAt = 0;
@@ -6915,6 +6915,13 @@ namespace ai
         // [2026-10-30 站长口径] 职业=技能空间、专精=策略；实现见 DpsPolicy.inc（纯文本包含，便于与旧处理器 A/B）
     // [2026-10-30] 顺序很重要：DpsValue 必须在 DpsPolicy 之前包含（表内打分调用 dpsvalue::ValueOfId）
 #include "playerbot/strategy/DpsValue.inc"
+    // Both policies use the caster's displacement, independent of aura radius.
+    static bool BeyondTotemRange(Player* bot, float x, float y, float z)
+    {
+        constexpr float range = 20.0f;
+        return bot->GetDistance(x, y, z, DIST_CALC_NONE) > range * range;
+    }
+
     bool DrPowerShiftForPolicy(PlayerbotAI* ai, BotMem* m, Snapshot& s);
 #include "playerbot/strategy/DpsPolicy.inc"
 
@@ -11899,7 +11906,7 @@ namespace ai
     //     ⇒ 自己记账（BotMem 的 totemCastAt / totemEntry / totemExpireAt / totemPos），四条判据：
     //         ① 槽位没有登记过（从没插过 / 上一轮清过）
     //         ② 剩余时间 < totem_refresh_ms(3000)
-    //         ③ 离插下去的位置 > totem_range(10)（站长 2026-12-11：自己离图腾超过 10 码就重放）
+    //         ③ 萨满离图腾超过 20 码
     //         ④ 想要的法术变了（切图腾组：单体↔群体、元素↔增强、图腾舞 优雅↔风怒）
     //     图腾时长取 `SpellEntry` 的 Duration（sSpellMgr.GetSpellDuration）；拿不到/无限按 120 秒兜底。
     //     补图腾占**一个 GCD**，优先级：空槽/快到期 > 输出技能。
@@ -12469,9 +12476,6 @@ namespace ai
         if (elemental && m->totemEntry[slot] == wantId && m->totemExpireAt[slot] > now)
             return false;
         int const refreshMs = int(TP(m, "totem_refresh_ms", 3000.0));
-        // [2026-12-11 站长口径] 图腾要一直存在：自己离插下去的位置超过 10 码就重放。
-        float const range = wantId == SpellId(ai, s.bot, m, "tremor totem", false)
-            ? 10.0f : float(TP(m, "totem_range", 10.0));
 
         // ① 槽位没有登记过
         if (!m->totemEntry[slot])
@@ -12485,11 +12489,10 @@ namespace ai
         // ③ 队伍移动：离插下去的位置太远，光环照不到（重插比"等它过期"值）
         // A knock-up can cross the range twice without moving the group.
         // Defer only relocation until landing, not replacement of a dead totem.
-        if (range > 0.0f
-            // Keep cleansing, tremor, expired and destroyed totems eligible.
-            && !(m->spec == Spec::Elemental && slot != TOTEM_SLOT_EARTH
+        // Keep cleansing, tremor, expired and destroyed totems eligible.
+        if (!(m->spec == Spec::Elemental && slot != TOTEM_SLOT_EARTH
                 && encountercombat::PreferLightningBolt(s.bot, s.target))
-            && s.bot->GetDistance(m->totemPos[slot][0], m->totemPos[slot][1], m->totemPos[slot][2]) > range
+            && BeyondTotemRange(s.bot, m->totemPos[slot][0], m->totemPos[slot][1], m->totemPos[slot][2])
             && !s.bot->hasUnitState(UNIT_STAT_PROPELLED) && !s.bot->GetMotionMaster()->IsBotKnockback()
             && !s.bot->IsFalling() && !ai->IsJumping())
             return true;

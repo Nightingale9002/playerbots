@@ -1557,13 +1557,14 @@ namespace ai::botmove
                 && (!complete || (path.back()-end).length()<=1.0f)
                 && HazardPathSafe(bot,hazards,path) && (!admits || admits(path)))
             {
-                bot->InterruptNonMeleeSpells(false);
                 PathOptions options;
                 options.complete=complete;
                 options.admits=[&](Movement::PointsArray const& points){return HazardPathSafe(bot,hazards,points) && (!admits || admits(points));};
                 HazardRouteValidationScope validation(budget?bot:nullptr);
                 if(MoveAlongPath(bot,path,options))
                 {
+                    // The movement owner and the spline launch can still veto a planned path.
+                    bot->InterruptNonMeleeSpells(false);
                     // A successful non-budget dodge ends this direction search.
                     if (platformWind) cached.searchCursor = 0;
                     cached.Remember(bot,hazards);return settled(HazardEscape::Moving);
