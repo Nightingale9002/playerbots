@@ -1542,6 +1542,21 @@ namespace ai::vashj
                 found=true;
             }
             if (found) return Advance(bot,best);
+            // The stair is visible before it is in range. Approach from a flank
+            // outside the chase, without sending the raid down to the guards.
+            if (walker->GetDistance2d(X,Y)>GuardRadius)
+            {
+                float const a=inward+Tau*.5f;
+                float const side=std::sin(std::atan2(bot->GetPositionY()-Y,bot->GetPositionX()-X)-a)>=0.f ? 1.f : -1.f;
+                for (float offset:{side*.55f,-side*.55f,side*.75f,-side*.75f})
+                {
+                    Point p=Ring(a+offset,GuardRadius-5.f);
+                    if (!partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)
+                        || !ClearRelay(bot,s,p) || CrossesElite(bot,s,p)) continue;
+                    if (partypos::ReachedPoint2d(bot,p.x,p.y,1.6f)) return true;
+                    if (Advance(bot,p)) return true;
+                }
+            }
             // While the add is still climbing, advance to the near lip.
             if (walker->GetDistance2d(X,Y)<=PlatformRadius+gap) return false;
             Point p=Ring(inward+Tau*.5f,PlatformRadius);
@@ -2028,7 +2043,7 @@ namespace ai::vashj
                 // If both turns are blocked, the actual victim can step
                 // radially out short of the guard ring, never stage there.
                 bool const outward=radius>36.f;
-                if (outward && (!lead || best>0.f)) break;
+                if (outward && !lead) break;
                 if (radius==PlatformRadius && lead==0.f) continue;
                 for (float angle:{next,a+.52f,a-.52f,a+.2f,a-.2f,b+.94f,b-.94f,a+.82f,a-.82f,b+.68f,b-.68f,a,a+.05f,a-.05f})
                 {
@@ -2919,10 +2934,11 @@ namespace ai::vashj
         bool const water=target && target->GetEntry()==Enchanted;
         if (id==s->looter && target && target->GetEntry()==Tainted && ai->IsMelee(bot))
             return !bot->CanReachWithMeleeAttack(target) && RunToCore(bot,*s,target);
-        // Keep the shared shock for a live water assignment.
+        // Cover either approach without changing the raid's damage target.
         if (bot->getClass()==CLASS_SHAMAN && !healer && !tank && !tainted
-            && (!target || (target->GetEntry()!=Tainted && !water))
-            && CoverChill(ai,walker)) return true;
+            && (!target || (target->GetEntry()!=Tainted && !water)))
+            for (auto const& k:s->kites)
+                if (CoverChill(ai,s->Get(bot,k.strider))) return true;
         // Spend only a free instant on platform water. Preserve the main target and movement.
         if (!water && !tainted && !tank && !healer && (!target || target->GetEntry()!=Tainted)
             && !ai->SkillIssuedThisTick() && !bot->HasGCD(nullptr) && !bot->IsNonMeleeSpellCasted(false,false,true))
@@ -2960,17 +2976,31 @@ namespace ai::vashj
             botmove::Hold(bot,MovementOwner::BossMechanic);
             return false;
         }
+        // Move during the first slow setup, but leave damage admission to Focus.
+        if (walker && walker->IsAlive() && walker->IsInCombat() && walker->GetVictim()!=bot
+            && !tank && !healer && !ai->IsMelee(bot) && guard==s->guards.end() && !s->Inner(id)
+            && !water && !tainted && s->Available(bot) && (!target || target->GetEntry()==Elite)
+            && walker->GetDistance2d(X,Y)>GuardRadius && !walker->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED)
+            && walker->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)
+            && ai->CanMove() && !bot->IsNonMeleeSpellCasted(false))
+        {
+            float const reach=partypos::RangedRotationRange(bot,30.f);
+            if ((!bot->IsWithinDistInMap(walker,reach) || !bot->IsWithinLOSInMap(walker))
+                && CloseStriderRange(bot,*s,walker,reach)) return true;
+        }
         // All four hunters normally have a corner. Slow from the post before
         // returning to the outer wave; never leave the post to seek a shot.
-        if (bot->getClass()==CLASS_HUNTER && (!tainted || !tainted->IsAlive()) && walker && walker->IsAlive()
-            && walker->IsInCombat() && !walker->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED)
-            && !walker->HasAuraType(SPELL_AURA_MOD_STUN) && !bot->HasAura(34477)
-            && bot->IsSpellReady(5116) && !bot->HasGCD(nullptr) && !bot->IsNonMeleeSpellCasted(false,false,true)
-            && bot->IsWithinDistInMap(walker,35.f) && bot->IsWithinLOSInMap(walker,true))
-        {
-            botmove::Face(bot,walker);
-            if (ai->CanCastSpell(5116,walker,EFFECT_MASK_ALL) && ai->CastSpell(5116,walker)) return true;
-        }
+        if (bot->getClass()==CLASS_HUNTER && (!tainted || !tainted->IsAlive()) && !bot->HasAura(34477)
+            && bot->IsSpellReady(5116) && !bot->HasGCD(nullptr) && !bot->IsNonMeleeSpellCasted(false,false,true))
+            for (auto const& k:s->kites)
+            {
+                Creature* add=s->Get(bot,k.strider);
+                if (!add || !add->IsAlive() || !add->IsInCombat() || add->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED)
+                    || add->HasAuraType(SPELL_AURA_MOD_STUN) || !bot->IsWithinDistInMap(add,35.f)
+                    || !bot->IsWithinLOSInMap(add,true)) continue;
+                botmove::Face(bot,add);
+                if (ai->CanCastSpell(5116,add,EFFECT_MASK_ALL) && ai->CastSpell(5116,add)) return true;
+            }
         if (guard!=s->guards.end() && (!tainted || !tainted->IsAlive()))
         {
             bool sidestep;
@@ -3085,8 +3115,8 @@ namespace ai::vashj
                 Unit* victim=walker->GetVictim();
                 bool const pursued=victim==bot || (victim && walker->getThreatManager().getThreat(bot)
                     > walker->getThreatManager().getThreat(victim));
-                // Concussive Shot and Frost Shock also slow the approach before the
-                // first Blizzard pulse. Reserve the shorter lead for a live chill.
+                // Even a slowed strider cuts across the runner's turn. Keep
+                // the same running margin through the last pulse of a slow.
                 bool const slowed=walker->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED);
                 // Pick up from spell range, then reach the ring before stopping
                 // for another cast. A slowed strider can still cut the corner.
@@ -3097,7 +3127,7 @@ namespace ai::vashj
                 bool const stunnedLead=duty->acquired && !victim && walker->HasAuraType(SPELL_AURA_MOD_STUN);
                 // A long lead on a smaller circle cuts the chase across the raid.
                 if (leaveCenter || finishTurn || d<16.f || (fullSpeed && d<walker->GetSpeed(MOVE_RUN)*2.f+28.f)
-                    || ((pursued || stunnedLead) && d<(slowed ? 22.f : 28.f)))
+                    || ((pursued || stunnedLead) && d<28.f))
                 {
                     if (!duty->circling || partypos::ReachedPoint2d(bot,duty->post.x,duty->post.y,3.f)
                         || walker->GetDistance2d(duty->post.x,duty->post.y,DIST_CALC_NONE)<20.f*20.f
