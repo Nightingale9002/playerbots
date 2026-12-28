@@ -38,6 +38,8 @@ namespace ai::bossburst
         std::string name = spell->SpellName[0];
         for (char& c : name) c = char(std::tolower(static_cast<unsigned char>(c)));
         if (OffensiveCooldown(name)) return true;
+        // Power Circle's script applies Limitless Power (45044) outside EffectTriggerSpell.
+        if (item && spell->Id == 45043) return true;
         for (int i = 0; i < MAX_EFFECT_INDEX; ++i)
         {
             if (item)
@@ -46,6 +48,11 @@ namespace ai::bossburst
                 // and haste/destruction potions. Restorative effects stay usable.
                 switch (spell->EffectApplyAuraName[i])
                 {
+                    case SPELL_AURA_MOD_TARGET_RESISTANCE:
+                        // Armor penetration (e.g. Icon of Unyielding Courage) lowers target armor.
+                        if ((spell->EffectMiscValue[i] & SPELL_SCHOOL_MASK_NORMAL)
+                            && spell->CalculateSimpleValue(SpellEffectIndex(i)) < 0) return true;
+                        break;
                     case SPELL_AURA_MOD_RATING:
                     {
                         uint32 const offensive = (1u << CR_HIT_MELEE) | (1u << CR_HIT_RANGED) | (1u << CR_HIT_SPELL)

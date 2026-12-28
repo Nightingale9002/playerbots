@@ -4,9 +4,11 @@
 #include "playerbot/CombatCooldownPolicy.h"
 #include "playerbot/BossBurstControl.h"
 #include "playerbot/BossHealingThreat.h"
-#include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/encounters/hydross/hydross.h"
+#include "playerbot/encounters/kaelthas/kaelthas.h"
+#include "playerbot/encounters/karathress/karathress.h"
 #include "playerbot/encounters/leotheras/leotheras.h"
+#include "playerbot/encounters/maulgar/maulgar.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "playerbot/strategy/values/ThreatValues.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
@@ -112,14 +114,48 @@ namespace {
         it->second.seen=now;
         return it->second;
     }
-    // A raid map alone does not make a trash pull a boss fight.
+    // A self-cast has no hostile spell target. Never borrow the tank's boss
+    // for a personal cooldown while this bot is between targets or on adds.
+    Unit* BurstEnemy(PlayerbotAI* ai, Unit* target, bool group)
+    {
+        Player* bot=ai->GetBot();
+        if (target && !bot->IsFriend(target)) return target;
+        if (Unit* victim=bot->GetVictim()) return victim;
+        if (Unit* focus=ai->GetUnit(ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get()))
+            return focus;
+        // A healer casting party haste may have no attack target.
+        return group ? Enemy(ai) : nullptr;
+    }
+
     bool BurstTarget(Player* bot, Unit* target)
     {
         if (!bot->GetMap()->IsDungeon()) return true;
-        if (!target || !target->IsAlive() || !target->IsInMap(bot)) return false;
+        if (!target || !target->IsAlive() || !target->IsInWorld() || !target->IsInMap(bot)
+            || bot->IsFriend(target)) return false;
         if (target->IsPlayer()) return true;
-        return target->GetTypeId()==TYPEID_UNIT
-            && (bosshealing::IsBoss(static_cast<Creature*>(target)) || partypos::IsBossLike(target));
+        if (target->GetTypeId()!=TYPEID_UNIT) return false;
+
+        // Releases are scoped to their actual target, not to every add in the room.
+        if (kaelthas::IsPhoenix(target))
+            return bot->GetVictim()==target && kaelthas::BurstDecision(bot)==bossburst::Decision::Release;
+        if (maulgarmovement::Blindeye(target))
+            return maulgarmovement::ShieldBurstTarget(bot)==target;
+
+        uint32 const map=target->GetMapId(), entry=target->GetEntry();
+        // These encounter helpers also carry a boss script or world-boss rank.
+        if (entry==17256 // Hellfire Channeler
+            || (map==565 && (entry==18832 || entry==18834 || entry==18835))
+            || (map==550 && (entry==20060 || entry==20062 || entry==20063 || entry==20064))
+            || (map==karathress::Map && (entry==karathress::Priest || entry==karathress::Shaman
+                || entry==karathress::Hunter))) return false;
+
+        Creature* creature=static_cast<Creature*>(target);
+        if (bosshealing::IsBoss(creature)) return true;
+        if (combatrank::IsTrashOverride(creature)) return false;
+        // Formation registration includes trash and illusions. Keep scripted
+        // multi-boss fights and the uncredited Nazan and Mechanar gatewatchers.
+        return (map==543 && entry==17536) || (map==554 && (entry==19218 || entry==19710))
+            || creature->GetScriptName().compare(0,5,"boss_")==0;
     }
     policy::Fight Inspect(PlayerbotAI* ai, Unit* target)
     {
@@ -318,16 +354,24 @@ Action PlanRelief(PlayerbotAI* ai, Unit* target)
 bool AllowCast(Player* bot, SpellEntry const* spell, bool item, Unit* target)
 {
     PlayerbotAI* ai=bot?bot->GetPlayerbotAI():nullptr;
-    if (!ai || !spell || !bot->IsInCombat()) return true;
+    if (!ai || !spell) return true;
+    bool const combat=bot->IsInCombat();
+    if (!combat && (!bot->IsInWorld() || !bot->GetMap()->IsDungeon())) return true;
     std::string const name=Name(spell);
     policy::Skill const skill=policy::Classify(name);
     if (skill.kind==policy::Kind::Ordinary && !(item && bossburst::OffensiveSpell(spell,true))) return true;
+    bool const offensive=skill.kind==policy::Kind::Burst || skill.kind==policy::Kind::Ordinary;
+    if (!combat)
+    {
+        if (!offensive && skill.kind!=policy::Kind::Reset) return true;
+        Unit* enemy=BurstEnemy(ai,target,skill.group);
+        return !enemy || BurstTarget(bot,enemy);
+    }
     if ((skill.kind==policy::Kind::MinorRelief || skill.kind==policy::Kind::MajorRelief)
         && leotheras::HoldThreatRelief(bot)) return false;
     if (skill.kind==policy::Kind::Resource || skill.kind==policy::Kind::MinorRelief) return true;
-    Unit* enemy=Enemy(ai,target);
-    if ((skill.kind==policy::Kind::Burst || skill.kind==policy::Kind::Ordinary)
-        && !BurstTarget(bot,enemy)) return false;
+    Unit* enemy=offensive && bot->GetMap()->IsDungeon() ? BurstEnemy(ai,target,skill.group) : Enemy(ai,target);
+    if (offensive && !BurstTarget(bot,enemy)) return false;
     if (enemy && enemy->GetTypeId()==TYPEID_PLAYER) return true;
     if (skill.kind==policy::Kind::MajorRelief || skill.kind==policy::Kind::Reset)
     {
@@ -348,6 +392,12 @@ bool AllowCast(Player* bot, SpellEntry const* spell, bool item, Unit* target)
         if ((name=="cold snap" && defensive==Action::ColdSnap)
             || (name=="readiness" && defensive==Action::Readiness)
             || (name=="preparation" && defensive==Action::Preparation)) return true;
+        // The relief target is only valid for a defensive reset.
+        if (bot->GetMap()->IsDungeon())
+        {
+            enemy=BurstEnemy(ai,target,false);
+            if (!BurstTarget(bot,enemy)) return false;
+        }
         if (name=="cold snap")
         {
             if (defensive==Action::IceBlock) return false; // Use the first block before resetting it.
