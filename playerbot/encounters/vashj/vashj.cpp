@@ -98,7 +98,7 @@ namespace ai::vashj
         std::map<unsigned,float> angle;
         std::vector<ObjectGuid> nearby;
         ObjectGuid corpse, tainted;
-        unsigned collector=0, coreTank=0, standby=0, slowMage=0, reliefMage=0, taintedHunter=0, taintedSupport=0;
+        unsigned collector=0, interceptTank=0, coreTank=0, standby=0, slowMage=0, reliefMage=0, taintedHunter=0, taintedSupport=0;
         unsigned lightningTarget=0;
         bool raidDodges=false;
         std::map<unsigned,Point> lightningPosts;
@@ -475,6 +475,14 @@ namespace ai::vashj
                     s->coreTank=r.member.guid;
                     break;
                 }
+        // Identify the intercept tank independently of elite ownership.
+        // The stair runner never takes this slot.
+        for (auto const& r:roster)
+            if (r.member.tank && r.member.guid!=s->collector && r.member.guid!=s->coreTank)
+            {
+                s->interceptTank=r.member.guid;
+                if (r.member.classId==CLASS_DRUID) break;
+            }
         if (s->coreTank) s->runners.push_back(s->coreTank);
         else s->runners=s->melee;
         s->guards.resize(Sectors,0);
@@ -1077,9 +1085,25 @@ namespace ai::vashj
             return true;
         }
         bool const main=it-s->healers.begin()<2;
-        tank=main ? Member(bot,s->phase==2 ? s->collector : s->main) : nullptr;
-        dedicated=main && it==s->healers.begin()
-            && (s->phase!=2 || (tank && tank->GetHealth()<tank->GetMaxHealth()));
+        if (s->phase==2)
+        {
+            tank=main ? Member(bot,s->collector) : nullptr;
+            dedicated=main && it==s->healers.begin() && tank && tank->GetHealth()<tank->GetMaxHealth();
+            // The second healer shares the collector and raid between pulls.
+            // Follow real attackers, not assignment or residual missing health.
+            if (it-s->healers.begin()==1)
+                if (Player* bear=Member(bot,s->interceptTank))
+                    for (Unit* enemy:bear->getAttackers())
+                        if (enemy && enemy->IsCreature() && enemy->IsAlive() && enemy->GetVictim()==bear)
+                        {
+                            tank=bear;
+                            dedicated=bear->GetHealth()<bear->GetMaxHealth();
+                            break;
+                        }
+            return true;
+        }
+        tank=main ? Member(bot,s->main) : nullptr;
+        dedicated=main && it==s->healers.begin();
         return true;
     }
 
