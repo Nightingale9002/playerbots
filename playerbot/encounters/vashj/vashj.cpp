@@ -2332,6 +2332,27 @@ namespace ai::vashj
                 || IncomingSnow(mage,x,y,z,radius)==walker);
         }
 
+        // Intercept the visible chase at the outer guard ring. Re-evaluate
+        // when the victim changes, without following the add down the stairs.
+        float StairBearing(Creature* walker)
+        {
+            float x=walker->GetPositionX()-X,y=walker->GetPositionY()-Y;
+            float const outside=x*x+y*y-GuardRadius*GuardRadius;
+            Unit* victim=walker->GetVictim();
+            if (outside>0.f && victim && victim->IsAlive())
+            {
+                float const dx=victim->GetPositionX()-X-x,dy=victim->GetPositionY()-Y-y;
+                float const inward=-(x*dx+y*dy);
+                float const disc=inward*inward-outside*(dx*dx+dy*dy);
+                if (inward>0.f && disc>=0.f)
+                {
+                    float const t=outside/(inward+std::sqrt(disc));
+                    if (t<=1.f) { x+=t*dx; y+=t*dy; }
+                }
+            }
+            return std::atan2(y,x);
+        }
+
         bool SustainBlizzard(PlayerbotAI* ai,State& s,Creature* walker)
         {
             Player* bot=ai->GetBot();
@@ -2354,13 +2375,15 @@ namespace ai::vashj
             if (ahead) center=lead;
             // Move to the stair flank on first sight, outside the approach lane.
             // Do not wait at the raid post for Concussive Shot to expire.
-            if (((!ahead && bot->GetDistance(walker,true,DIST_CALC_NONE)>37.f*37.f) || !bot->IsWithinLOSInMap(walker))
+            bool const visible=bot->IsWithinLOSInMap(walker);
+            bool const canLead=ahead && bot->IsWithinLOS(lead.x,lead.y,lead.z+1.f);
+            if (!canLead && (!visible || bot->GetDistance(walker,true,DIST_CALC_NONE)>37.f*37.f)
                 && walker->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true))
             {
-                float const a=std::atan2(walker->GetPositionY()-Y,walker->GetPositionX()-X);
+                float const a=StairBearing(walker);
                 float const side=std::sin(std::atan2(bot->GetPositionY()-Y,bot->GetPositionX()-X)-a)>=0.f ? 1.f : -1.f;
-                for (float radius:{GuardRadius,PlatformRadius})
-                    for (float offset:{side*.44f,-side*.44f,0.f})
+                for (float radius:{GuardRadius-5.f,PlatformRadius})
+                    for (float offset:{side*.5f,-side*.5f,side*.7f,-side*.7f})
                     {
                         if (radius>PlatformRadius && walker->GetDistance2d(X,Y)<GuardRadius) continue;
                         Point p=Ring(a+offset,radius);
@@ -2371,7 +2394,8 @@ namespace ai::vashj
                     }
                 return true;
             }
-            if (!bot->IsWithinLOSInMap(walker)) return false;
+            if (!visible && !canLead) return false;
+            if (!canLead) center={walker->GetPositionX(),walker->GetPositionY(),walker->GetPositionZ()};
 
             // A strider just beyond cast range can still be covered by the
             // outer edge of the spell. Keep the lead point when it was legal.
@@ -2391,7 +2415,7 @@ namespace ai::vashj
                 || bot->IsNonMeleeSpellCasted(false,false,true)) return true;
             if (!encountercombat::TryBlizzardSlow(ai,{walker},center.x,center.y,center.z,true)) return false;
             sLog.outString("[VASHJ] blizzard=%s walker=%u at %.1f %.1f lead=%u gap=%.1f",bot->GetName(),
-                walker->GetGUIDLow(),center.x,center.y,unsigned(ahead),walker->GetDistance(center.x,center.y,center.z));
+                walker->GetGUIDLow(),center.x,center.y,unsigned(canLead),walker->GetDistance(center.x,center.y,center.z));
             return true;
         }
     }
