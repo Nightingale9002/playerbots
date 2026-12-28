@@ -1,14 +1,37 @@
 #pragma once
 #include <array>
 #include <cstdint>
+#include <initializer_list>
 
 class Player;
 class Unit;
 
+namespace ai::dpsfsm { enum class Spec; }
 namespace ai::resources
 {
     // Urgent bypasses economy for normal attacks, never grants cooldown permission.
     enum class Window { Ordinary, Conserve, Urgent, Burn };
+    enum class Role { Any, Tank, Healer, Damage };
+
+    // Class distinguishes shared spec names (Holy, Restoration, Protection).
+    // Encounter-specific jobs, e.g. an assigned guard, stay in encounter state.
+    struct Actor
+    {
+        Role role;
+        unsigned classId;
+        dpsfsm::Spec spec;
+
+        constexpr bool Matches(Role duty, unsigned cls = 0,
+                               std::initializer_list<dpsfsm::Spec> specs = {}) const
+        {
+            if ((duty != Role::Any && role != duty) || (cls && classId != cls)) return false;
+            if (!specs.size()) return true;
+            for (auto candidate : specs)
+                if (candidate == spec) return true;
+            return false;
+        }
+    };
+
     struct Limits { float enter, leave; };
 
     // Owned by the bot, independent of focus, rotation state and damage counters.
@@ -65,5 +88,5 @@ namespace ai::resources
 
 namespace ai::encountercombat
 {
-    resources::Window ManaWindow(Player* bot, Unit* target);
+    resources::Window ManaWindow(Player* bot, Unit* target, dpsfsm::Spec spec);
 }

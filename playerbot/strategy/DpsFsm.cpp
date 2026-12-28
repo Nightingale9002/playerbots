@@ -1048,7 +1048,7 @@ namespace
 
     static void SelectManaMode(Player* bot, BotMem* m, Unit* target)
     {
-        m->manaWindow = ai::encountercombat::ManaWindow(bot, target);
+        m->manaWindow = ai::encountercombat::ManaWindow(bot, target, m->spec);
         bool const save = m->manaBudget.Save(m->manaWindow);
         if (save != m->savingMana && PlayerbotAI::PullAdmissionTraceEnabled())
             sLog.outString("[MANA-MODE] bot=%s target=%u save=%u phase=%u mana=%u/%u secondsLeft=%.1f",

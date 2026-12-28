@@ -860,20 +860,31 @@ namespace ai::vashj
         }
     }
 
-    resources::Window ManaWindow(Player* bot, Unit* target)
+    resources::Window ManaWindow(Player* bot, Unit* target, resources::Actor const& actor)
     {
+        using dpsfsm::Spec;
+        using resources::Role;
         using resources::Window;
-        // Read the encounter's existing observation. Never refresh the roster or scan here.
+        // Read the existing assignment. No roster refresh or spatial search here.
+        if (!target) return Window::Ordinary;
         if (target->GetEntry() == Tainted || target->GetEntry() == Strider) return Window::Urgent;
         if (target->GetEntry() != Boss && target->GetEntry() != Enchanted) return Window::Ordinary;
         auto state = encountergroup::VashjState(bot);
         if (!state) return Window::Ordinary;
         if (target->GetEntry() == Boss && target->GetObjectGuid() == state->boss)
-            return state->phase == 1 ? Window::Conserve : Window::Ordinary;
-        if (target->GetEntry() == Enchanted)
-            return state->phase == 2 && target->GetDistance2d(X, Y) > PlatformRadius
-                ? Window::Conserve : Window::Urgent;
-        return Window::Ordinary;
+            return state->phase == 1 && actor.Matches(Role::Damage) ? Window::Conserve : Window::Ordinary;
+
+        if (target->GetEntry() != Enchanted) return Window::Ordinary;
+        if (state->phase != 2 || target->GetDistance2d(X, Y) <= PlatformRadius) return Window::Urgent;
+
+        // Only the posted hunter/mage economizes. A substitute intercepting a
+        // leak, a kiter or a core runner cannot inherit a guard's restrictions.
+        unsigned const id = bot->GetGUIDLow();
+        if (state->Guard(id) && state->Available(bot, true)
+            && (actor.Matches(Role::Damage, CLASS_HUNTER, {Spec::BeastMastery, Spec::Marksmanship, Spec::Survival})
+                || actor.Matches(Role::Damage, CLASS_MAGE, {Spec::Arcane, Spec::Fire, Spec::Frost})))
+            return Window::Conserve;
+        return Window::Urgent;
     }
 
     bool IsElemental(Unit const* target)

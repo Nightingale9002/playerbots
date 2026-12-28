@@ -339,19 +339,32 @@ namespace ai::encountercombat
         return leotheras::ReserveMana(bot, target, spell);
     }
 
-    resources::Window ManaWindow(Player* bot, Unit* target)
+    resources::Window ManaWindow(Player* bot, Unit* target, dpsfsm::Spec spec)
     {
+        using resources::Role;
         using resources::Window;
-        if (!bot || !target || target->GetTypeId() != TYPEID_UNIT || !bot->IsInCombat()
-            || !target->IsAlive() || !bot->IsInMap(target)) return Window::Ordinary;
-        if (curator::IsBoss(target))
-            return curator::BurnPhase(bot, target) ? Window::Burn : Window::Conserve;
-        if (target->GetMapId() == vashj::MapId)
+        if (!bot || !bot->IsInCombat()) return Window::Ordinary;
+        if (target && (target->GetTypeId() != TYPEID_UNIT || !target->IsAlive() || !bot->IsInMap(target)))
+            target = nullptr;
+
+        // Resolve role only for participating encounters. A healer may have no victim.
+        auto actor = [bot, spec]()
         {
-            Window const window = vashj::ManaWindow(bot, target);
+            Role const role = PlayerbotAI::IsTank(bot) ? Role::Tank
+                : PlayerbotAI::IsHeal(bot) ? Role::Healer : Role::Damage;
+            return resources::Actor{role, bot->getClass(), spec};
+        };
+        if (target && curator::IsBoss(target))
+        {
+            if (curator::BurnPhase(bot, target)) return Window::Burn;
+            return actor().Matches(Role::Damage) ? Window::Conserve : Window::Ordinary;
+        }
+        if (bot->GetMapId() == vashj::MapId)
+        {
+            Window const window = vashj::ManaWindow(bot, target, actor());
             if (window != Window::Ordinary) return window;
         }
-        if (QuickKillAdd(target) || UrgentFocus(target)) return Window::Urgent;
+        if (target && (QuickKillAdd(target) || UrgentFocus(target))) return Window::Urgent;
         return Window::Ordinary;
     }
 
