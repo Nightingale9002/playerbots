@@ -4,6 +4,7 @@
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/EncounterSpread.h"
 #include "playerbot/BotMovement.h"
+#include "playerbot/HazardModel.h"
 #include "playerbot/PullbackSafety.h"
 #include "playerbot/PartySupply.h"
 #include "playerbot/EncounterReadyPlan.h"
@@ -902,6 +903,29 @@ namespace ai::vashj
                 || actor.Matches(Role::Damage, CLASS_MAGE, {Spec::Arcane, Spec::Fire, Spec::Frost})))
             return Window::Conserve;
         return Window::Urgent;
+    }
+
+    void AppendStriderObstacles(Player* bot, std::vector<hazard::Hazard>& out)
+    {
+        // Use already observed striders, without refreshing assignments from
+        // inside a route query. Panic is a periodic fear, not a damage aura.
+        auto s=encountergroup::VashjState(bot);
+        if (!s || s->phase!=2) return;
+        for (auto const& k:s->kites)
+        {
+            Creature* c=s->Get(bot,k.strider);
+            if (!c || !c->IsAlive() || !c->IsInCombat()
+                || !c->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)) continue;
+            hazard::Hazard zone;
+            zone.kind=hazard::HazardKind::SelfAuraAoe;
+            zone.source=c->GetObjectGuid();
+            zone.spell=PanicPeriodic;
+            zone.x=c->GetPositionX();
+            zone.y=c->GetPositionY();
+            zone.z=c->GetPositionZ();
+            zone.radius=11.f; // Panic pulse, before the shared route margin
+            out.push_back(zone);
+        }
     }
 
     bool IsElemental(Unit const* target)

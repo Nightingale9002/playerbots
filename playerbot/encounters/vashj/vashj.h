@@ -5,11 +5,14 @@ class Player;
 class PlayerbotAI;
 class Creature;
 class Unit;
+namespace hazard { struct Hazard; }
 namespace ai::encountergroup { struct ReadyMember; }
 namespace ai::resources { enum class Window; struct Actor; }
 namespace ai::vashj
 {
     constexpr unsigned MapId = 548, Boss = 21212;
+    constexpr unsigned PanicPeriodic = 38257;
+    void AppendStriderObstacles(Player* bot, std::vector<hazard::Hazard>& out);
     struct State;
     std::shared_ptr<State> Bind(Creature* boss, unsigned main, std::vector<encountergroup::ReadyMember> const& roster);
     bool Tick(PlayerbotAI* ai);

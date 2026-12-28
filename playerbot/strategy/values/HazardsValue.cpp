@@ -17,6 +17,7 @@
 #include "playerbot/encounters/malacrass/malacrass.h"
 #include "playerbot/SharedDamagePolicy.h"
 #include "playerbot/encounters/zuljin/zuljin.h"
+#include "playerbot/encounters/vashj/vashj.h"
 #include "MotionGenerators/TargetedMovementGenerator.h"
 
 // [统一危险模型 2026-11-20] HazardModel.h 的实现在本文件（见文件末尾）：
@@ -1056,7 +1057,9 @@ namespace ai::botmove
         // its circle in the path search, not just in the final route check.
         bool const pillar = zone.kind == hazard::HazardKind::SelfAuraAoe
             && zone.spell == ai::zuljin::PillarTrigger && bot && bot->GetMapId() == 568;
-        return (zone.kind == hazard::HazardKind::GroundAoe || zone.kind == hazard::HazardKind::IdleMobCircle || pillar)
+        bool const strider = zone.kind == hazard::HazardKind::SelfAuraAoe
+            && zone.spell == ai::vashj::PanicPeriodic && bot && bot->GetMapId() == ai::vashj::MapId;
+        return (zone.kind == hazard::HazardKind::GroundAoe || zone.kind == hazard::HazardKind::IdleMobCircle || pillar || strider)
             && zone.warning.clock == hazard::WarningClock::None && HazardChecksRoute(zone)
             && (zone.spell != 30129 || !nightbane::MayCrossCharredEarth(bot));
     }
@@ -1614,6 +1617,8 @@ namespace ai::botmove
         hazard::BuildHazards(bot, hazards, hazard::HAZARD_KIND_ALL & ~idle);
         std::vector<hazard::Hazard> result(hazards.begin(), hazards.end());
         pullback::AppendRouteObstacles(bot, path, result);
+        if (bot && bot->GetMapId() == ai::vashj::MapId)
+            ai::vashj::AppendStriderObstacles(bot, result);
         if(auto provider=ExtraRouteHazards())
         {
             auto extra=provider(bot);result.insert(result.end(),extra.begin(),extra.end());
