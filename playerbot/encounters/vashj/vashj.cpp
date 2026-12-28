@@ -925,7 +925,8 @@ namespace ai::vashj
 
     bool MaintainFocusDots(Player* bot, Unit* focus, Unit* other)
     {
-        if (!focus || focus->GetEntry()!=Strider || !FreeStriderDamage(bot,focus)) return false;
+        if (!focus || focus->GetEntry()!=Strider || !FreeStriderDamage(bot,focus)
+            || !focus->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED)) return false;
         auto s=encountergroup::VashjState(bot);
         if (!s || !s->Available(bot) || Chosen(*s,bot->GetGUIDLow())) return false;
         if (!other) return true;
@@ -936,11 +937,10 @@ namespace ai::vashj
 
     bool FreeStriderDamage(Player* bot,Unit* target)
     {
-        // The pickup still needs a lead. Once slowed, the actual ranged
-        // victim takes over the kite. Other targets in the same AoE keep
-        // their own threat checks.
+        // Release only the acquired strider. A gap between slows must
+        // not stop damage or affect threat checks on other AoE targets.
         if (!bot || !target || target->GetEntry()!=Strider || !target->IsAlive()
-            || !target->IsInCombat() || !target->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED)) return false;
+            || !target->IsInCombat()) return false;
         auto s=encountergroup::VashjState(bot);
         if (!s || s->phase!=2) return false;
         for (auto const& k:s->kites)
