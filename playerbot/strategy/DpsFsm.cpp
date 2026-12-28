@@ -12387,6 +12387,42 @@ namespace ai
         return nullptr;
     }
 
+    static float PoisonPulseRadius()
+    {
+        SpellEntry const* pulse = sSpellTemplate.LookupEntry<SpellEntry>(8168);
+        SpellRadiusEntry const* radius = pulse ? sSpellRadiusStore.LookupEntry(pulse->EffectRadiusIndex[EFFECT_INDEX_0]) : nullptr;
+        return radius ? GetSpellRadius(radius) : 0.0f;
+    }
+
+    static bool PoisonPulseCovers(Unit* target)
+    {
+        if (!target || target->GetMapId()!=548 || !target->IsPlayer()) return false;
+        Player* patient=static_cast<Player*>(target);
+        Group* group=patient->GetGroup();
+        if (!group) return false;
+        float const range=PoisonPulseRadius();
+        for (GroupReference* ref=group->GetFirstMember(); ref; ref=ref->next())
+        {
+            Player* owner=ref->getSource();
+            if (!owner || owner->getClass()!=CLASS_SHAMAN || !owner->IsInMap(patient)
+                || !group->SameSubGroup(owner,patient)) continue;
+            Totem* water=owner->GetTotem(TOTEM_SLOT_WATER);
+            if (water && water->IsAlive() && water->GetCreatedBySpellId()==8166 && range>0.f
+                && water->GetDistance(patient,true,DIST_CALC_NONE)<=range*range) return true;
+        }
+        return false;
+    }
+
+    static bool WaterBeforeUpkeep(PlayerbotAI* ai, BotMem* m)
+    {
+        Player* bot=ai->GetBot();
+        if (bot->GetMapId()!=548 || !bot->IsInCombat() || PlayerbotAI::IsHeal(bot) || PlayerbotAI::IsTank(bot))
+            return false;
+        auto const plan=encountercombat::DamageTargets(ai,IsMeleeSpec(m->spec),[]() -> Unit* { return nullptr; });
+        return plan.target && (plan.target->GetEntry()==21958 || plan.target->GetEntry()==22009)
+            && encountercombat::QuickKillAdd(plan.target);
+    }
+
     // 这一槽**要不要补**（四条判据，见节头注释）。
     bool ShTotemNeed(PlayerbotAI* ai, BotMem* m, Snapshot& s, int slot, uint32 wantId, uint32 now)
     {
@@ -12398,9 +12434,7 @@ namespace ai
         {
             // The cleansing pulse is 20 yd in the current DBC, not the generic
             // 40 yd buff-totem range. Keep this tied to the real pulse effect.
-            SpellEntry const* pulse = sSpellTemplate.LookupEntry<SpellEntry>(8168);
-            SpellRadiusEntry const* radius = pulse ? sSpellRadiusStore.LookupEntry(pulse->EffectRadiusIndex[EFFECT_INDEX_0]) : nullptr;
-            float const range = radius ? GetSpellRadius(radius) : 0.0f;
+            float const range = PoisonPulseRadius();
             if (range > 0.0f)
             {
                 float const ox = m->totemPos[slot][0], oy = m->totemPos[slot][1], oz = m->totemPos[slot][2];
@@ -12766,6 +12800,7 @@ namespace ai
     // 一次 tick 最多补一个图腾：元素 空气→火→水→土；增强/恢复 空气→土→水→火。
     bool ShTickTotems(PlayerbotAI* ai, BotMem* m, Snapshot& s, ShTotemCtx const& c, uint32 now)
     {
+        if (WaterBeforeUpkeep(ai,m)) return false;
         ShUpdateTotemThreat(ai, m, s, now);
         bool const twist = c.enhance && c.twist && !m->shSpellFoe;
         if (!twist)
@@ -16107,7 +16142,7 @@ namespace ai
                 }
             }
             // [2026-11-01 站长口径] 恢复萨要驱中毒（cure poison）；神圣骑的 cleanse 三类全包、奶德 abolish poison。
-            if (cfg->curePoison && ai->HasAuraToDispel(h.u, DISPEL_POISON))
+            if (cfg->curePoison && ai->HasAuraToDispel(h.u, DISPEL_POISON) && !PoisonPulseCovers(h.u))
             {
                 if (CastChecked(ai, m, s, cfg->curePoison, h.u))
                 {
@@ -24877,6 +24912,7 @@ namespace ai
                 if (!member || !member->IsAlive() || !member->IsInWorld() || !member->IsInMap(bot)
                     || member->HasCharmer() || !bot->IsFriend(member)) return false;
                 if (!controlled && !ai->HasAuraToDispel(member, uint32(rule.type))) return false;
+                if (!controlled && rule.type==DISPEL_POISON && PoisonPulseCovers(member)) return false;
                 if (!CastChecked(ai, m, s, rule.spell, member, nullptr, controlled != nullptr, id)) return false;
                 m->partyDispelAt = now;
                 m->state = State::Dispel;
@@ -25005,7 +25041,7 @@ namespace ai
         support.bot = bot;
         support.target = bot->GetVictim();
         // [2026-12-10 站长口径] 非治疗按**职业驱散能力**驱散队友（防骑清洁术等）。
-        if (TryPartyDispel(ai, m, support))
+        if (!WaterBeforeUpkeep(ai,m) && TryPartyDispel(ai, m, support))
         {
             m->holdThisTick = true;
             return true;
