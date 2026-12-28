@@ -828,8 +828,7 @@ namespace ai::vashj
             }
         }
 
-        // Guards own their quadrant. Interceptors fire from their posts,
-        // leaving a low runner to a guard who is still shooting it.
+        // Guards own their quadrant. Interceptors can shoot any water in reach.
         Creature* WaterInReach(Player* bot,State const& s,bool melee)
         {
             if (melee) return nullptr;
@@ -855,12 +854,6 @@ namespace ai::vashj
                         && p->CanAttack(c) && p->IsWithinLOSInMap(c)) continue;
                 }
                 float const r=c->GetDistance2d(X,Y);
-                if (inner && r>PlatformRadius && owner!=s.taintedHunter)
-                {
-                    Player* guard=Member(bot,owner);
-                    if (s.Available(guard) && guard->GetVictim()==c && c->GetHealthPercent()<=40.f
-                        && !guard->GetCurrentSpell(CURRENT_CHANNELED_SPELL)) continue;
-                }
                 if (!bot->IsWithinDistInMap(c,range) || (bot->getClass()==CLASS_HUNTER && bot->IsWithinDistInMap(c,5.f))
                     || !bot->CanAttack(c) || !bot->IsWithinLOSInMap(c)) continue;
                 float score=r;
@@ -868,15 +861,13 @@ namespace ai::vashj
                 // The mage can finish a hunter's target while that post is vacant.
                 if (inner && owner && owner==s.taintedHunter && bot->getClass()!=CLASS_MAGE)
                     score-=9.f;
-                // One interceptor per stair target. Once it reaches the
-                // platform allow overlapping fire on an older runner.
+                // Prefer a free target without excluding a shared shot.
                 if (inner)
                 {
                     bool const covered=std::any_of(s.inner.begin(),s.inner.end(),[&](unsigned other) {
                         Player* p=other!=id ? Member(bot,other) : nullptr;
                         return p && s.Available(p) && p->GetVictim()==c;
                     });
-                    if (covered && r>PlatformRadius && bot->GetVictim()!=c) continue;
                     if (covered) score+=4.f;
                 }
                 auto const rank=std::make_pair(r>PlatformRadius,score);
@@ -2263,7 +2254,7 @@ namespace ai::vashj
         }
         // GiveWay has already handled actual danger. Do not run to a
         // different post while a platform water is in shooting range.
-        if (urgentWater || (target && target->GetEntry()==Tainted && !tainted))
+        if (urgentWater || (water && s->Inner(id)) || (target && target->GetEntry()==Tainted && !tainted))
         {
             botmove::Hold(bot,MovementOwner::BossMechanic);
             return false;
