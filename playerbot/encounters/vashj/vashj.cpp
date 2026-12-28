@@ -531,8 +531,7 @@ namespace ai::vashj
             return id && (id==s.taintedHunter || id==s.taintedSupport);
         }
 
-        // Keep the raid just south of the boss and the elite stack north.
-        // Do not aim from the exact centre: even a small step flips the cone.
+        // Keep the outer guard lanes separate from the central elite stack.
         constexpr float GuardDegrees[Sectors]={0.f,90.f,192.f,271.f};
 
         using LanePoint = pullback::Point;
@@ -680,7 +679,16 @@ namespace ai::vashj
         bool HasFieldDuty(Player* p,State const& s)
         {
             unsigned const id=p->GetGUIDLow();
-            if (PlayerbotAI::IsTank(p) || p->isRealPlayer() || id==s.looter || id==s.relay
+            if (PlayerbotAI::IsTank(p))
+            {
+                if (id!=s.collector) return true;
+                // Do not abandon a loose elite to dodge a bolt.
+                for (auto const& pickup:s.pickups)
+                    if (pickup.second==id)
+                        if (auto* c=s.Get(p,pickup.first); c && c->IsAlive()
+                            && (c->GetVictim()!=p || c->HasAura(31790))) return true;
+            }
+            if (p->isRealPlayer() || id==s.looter || id==s.relay
                 || p->GetItemByEntry(Core) || p->HasAura(StaticCharge) || s.ChaseHealer(id) || FieldPatient(p,s)
                 || std::find(s.guards.begin(),s.guards.end(),id)!=s.guards.end()
                 || (!s.kites.empty() && (id==s.slowMage))) return true;
@@ -730,6 +738,11 @@ namespace ai::vashj
             rule.radiusEffect=1;
             float const cone=partypos::TrackedConeAngle(rule);
             float const radius=partypos::TrackedConeRadius(boss,rule);
+            auto tankExit=[&](Player* tank,Point const& goal) {
+                if (!ClearRelay(tank,s,goal) || CrossesElite(tank,s,goal)) return false;
+                Player* carrier=Member(tank,s.carrier);
+                return !carrier || !carrier->GetItemByEntry(Core) || carrier->GetDistance2d(goal.x,goal.y)>=14.f;
+            };
             if (s.lightningTarget!=marked->GetGUIDLow())
             {
                 s.lightningTarget=marked->GetGUIDLow();
@@ -743,6 +756,7 @@ namespace ai::vashj
                     for (float a:{Tau*.25f,-Tau*.25f})
                     {
                         Point const side=Ring(a,6.f);
+                        if (s.lightningTarget==s.collector && !tankExit(marked,side)) continue;
                         unsigned hits=CrossesElite(marked,s,side) ? 26u : 0u;
                         for (GroupReference* ref=bot->GetGroup()->GetFirstMember();ref;ref=ref->next())
                         {
@@ -754,6 +768,7 @@ namespace ai::vashj
                         auto score=std::make_pair(hits,marked->GetDistance2d(side.x,side.y));
                         if (score<best) {best=score;s.lightningPosts[s.lightningTarget]=side;}
                     }
+                    if (s.lightningPosts.empty()) s.raidDodges=true;
                 }
                 sLog.outString("[VASHJ] lightning=%s move=%s",marked->GetName(),s.raidDodges?"raid":"target");
             }
@@ -765,9 +780,10 @@ namespace ai::vashj
             }
             unsigned const id=bot->GetGUIDLow();
             auto it=s.lightningPosts.find(id);
-            if (!s.raidDodges)
+            bool const collector=id==s.collector;
+            if (!s.raidDodges && (!collector || bot==marked))
             {
-                if (it==s.lightningPosts.end()) return false;
+                if (it==s.lightningPosts.end() || (collector && !tankExit(bot,it->second))) return false;
                 post=it->second;
                 return true;
             }
@@ -777,18 +793,19 @@ namespace ai::vashj
             auto unsafe=[&](float px,float py) {
                 return quagmirran::Unsafe(px-x,py-y,0.f,radius,bot->GetCombatReach(),facing,bearing,cone,false);
             };
-            if (it!=s.lightningPosts.end() && !unsafe(it->second.x,it->second.y))
+            if (it!=s.lightningPosts.end() && !unsafe(it->second.x,it->second.y)
+                && (!collector || tankExit(bot,it->second)))
             {
                 post=it->second;
                 return true;
             }
             if (!unsafe(bot->GetPositionX(),bot->GetPositionY())) return false;
             for (auto const& exit:quagmirran::SprayExits(bot->GetPositionX()-x,bot->GetPositionY()-y,
-                facing,bearing,cone,radius,false,false,0.f,14.f))
+                facing,bearing,cone,radius,false,collector,6.f,14.f))
             {
                 post={x+exit.x,y+exit.y,Z};
                 if (!partypos::TerrainOK(bot->GetMap(),bot->GetPositionZ()+2.f,post.x,post.y,post.z)) continue;
-                if (CrossesElite(bot,s,post)) continue;
+                if (collector ? !tankExit(bot,post) : CrossesElite(bot,s,post)) continue;
                 s.lightningPosts[id]=post;
                 return true;
             }
@@ -2699,7 +2716,8 @@ namespace ai::vashj
             {
                 Creature* elite=s->Get(bot,guid);
                 if (!elite || elite->GetEntry()!=Elite || !elite->IsAlive() || !elite->GetVictim()
-                    || (tank && elite->GetVictim()==bot)
+                    || (tank && (elite->GetVictim()==bot
+                        || (id==s->collector && s->pickups[guid]==id && elite->GetVictim()!=Member(bot,s->interceptTank))))
                     || !elite->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)
                     || !partypos::MeleeFrontUnsafe(bot,elite,bot->GetPositionX(),bot->GetPositionY())) continue;
                 float const away=elite->GetAngle(bot);
@@ -2765,7 +2783,7 @@ namespace ai::vashj
             && !s->Guard(id) && !s->Inner(id) && !Chosen(*s,id) && id!=s->looter && id!=s->coreTank
             && (id==s->collector || (it!=s->angle.end() && !FieldPatient(bot,*s))))
         {
-            Point const entry=id==s->collector ? Ring(0.f,5.f) : Ring(it->second,12.f);
+            Point const entry=id==s->collector ? Ring(0.f,0.f) : Ring(it->second,12.f);
             if (!bot->IsNonMeleeSpellCasted(false) && Advance(bot,entry)) return true;
         }
         if (id==s->coreTank)
@@ -2802,7 +2820,7 @@ namespace ai::vashj
         if (tank)
         {
             Player* pal=Member(bot,s->collector);
-            Point stack=Ring(0.f,5.f);
+            Point stack{boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ()};
             bool holding=false, assignedElite=false;
             for (auto guid:s->nearby)
             {
@@ -2812,7 +2830,8 @@ namespace ai::vashj
                 if (victim==bot) holding=true;
                 if (s->pickups[guid]!=id) continue;
                 assignedElite=true;
-                if (victim==bot) continue;
+                // A forced victim during Righteous Defense is not a secure pickup.
+                if (victim==bot && (bot!=pal || !c->HasAura(31790))) continue;
                 if (bot!=pal)
                 {
                     if (bot->getClass()==CLASS_DRUID)
@@ -2820,8 +2839,10 @@ namespace ai::vashj
                             if (bot->IsSpellReady(spell) && ai->CanCastSpell(spell,c,EFFECT_MASK_ALL)
                                 && ai->CastSpell(spell,c)) return true;
                     if (!bot->CanReachWithMeleeAttack(c)) return Approach(bot,c,2.f);
+                    continue;
                 }
-                else if (victim)
+                if (bot->IsNonMeleeSpellCasted(false)) return true;
+                if (victim && victim!=bot)
                 {
                     // Righteous Defense can pull multiple attackers off its
                     // friendly target. Never sweep the bear's pack onto us.
@@ -2837,6 +2858,7 @@ namespace ai::vashj
                     if (allowed && ai->CastSpell(31789,c))
                     {
                         sLog.outString("[VASHJ] pickup=%u from=%s to=%s",c->GetGUIDLow(),victim->GetName(),bot->GetName());
+                        if (!bot->CanReachWithMeleeAttack(c)) Approach(bot,c,2.f);
                         return true;
                     }
                     if (audit)
@@ -2853,6 +2875,28 @@ namespace ai::vashj
                         }
                     }
                 }
+
+                // Build threat during the taunt, before dragging the elite back.
+                bool const melee=bot->CanReachWithMeleeAttack(c);
+                if (!ai->SkillIssuedThisTick() && !bot->HasGCD(nullptr))
+                {
+                    auto spell=[&](char const* name) {
+                        return ai->GetAiObjectContext()->GetValue<uint32>("spell id",name)->Get();
+                    };
+                    auto hit=[&](uint32 ability) {
+                        if (!ability || !bot->IsSpellReady(ability) || !ai->CanCastSpell(ability,c,EFFECT_MASK_ALL)) return false;
+                        botmove::Face(bot,c);
+                        return ai->CastSpell(ability,c);
+                    };
+                    uint32 const seal=spell("seal of righteousness");
+                    bool const righteous=seal && bot->HasAura(seal);
+                    bool const judged=righteous && hit(20271);
+                    if (!judged && !melee && hit(spell("avenger's shield"))) return true;
+                    if (!righteous && seal && bot->IsSpellReady(seal) && ai->CanCastSpell(seal,bot,EFFECT_MASK_ALL))
+                        ai->CastSpell(seal,bot);
+                }
+                if (!melee) return Approach(bot,c,2.f) || ai->SkillIssuedThisTick();
+                return ai->SkillIssuedThisTick(); // Allow the normal melee rotation at contact.
             }
             // Keep the usual stack if both the destination and the pull
             // are clear. A rooted carrier cannot step out of a cleave.
