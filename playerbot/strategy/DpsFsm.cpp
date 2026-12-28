@@ -17129,18 +17129,6 @@ namespace ai
                 && h.u->GetMaxNegativeAuraModifier(SPELL_AURA_MOD_HEALING_PCT) > -100; }))
             patients.erase(std::remove_if(patients.begin(), patients.end(), [](HealTgt const& h)
                 { return h.u->GetObjectGuid().IsPet(); }), patients.end());
-        // At the paladin rescue threshold, don't lose the healer to routine
-        // tank triage. Never displace an equally critical tank or cancel a cast.
-        if (cfg == &kHealPaladinHoly && !s.bot->IsNonMeleeSpellCasted(false, false, true))
-            for (HealTgt const& h : patients)
-                if (h.u == s.bot && h.rescuePriority && h.hpPct < TP(m, "loh_save_hp", 25.0)
-                    && !std::any_of(patients.begin(), patients.end(), [&](HealTgt const& other)
-                        { return other.tank && other.hpPct <= h.hpPct; }))
-                {
-                    HealTgt const self = h;
-                    patients.assign(1, self);
-                    return;
-                }
         unsigned highest = 0;
         for (HealTgt const& h : patients) highest = std::max(highest, HealTriagePriority(h));
         patients.erase(std::remove_if(patients.begin(), patients.end(), [&](HealTgt const& h)
@@ -18072,6 +18060,27 @@ namespace ai
             HealFlushPending(ai, m, s, now);
             HealLogHps(m, s, now);
             return HealZuljinEagle(ai, m, s, cfg, std::move(list));
+        }
+        // Check all reachable tanks before assignment or coverage filters
+        // remove them. Do not interrupt an existing cast or consume tank NS.
+        if (!s.casting && !opening && role != 3 && s.bot->IsInCombat()
+            && s.bot->GetHealthPercent() < TP(m, "loh_save_hp", 25.0)
+            && !encountercombat::CastPenalty(s.bot) && !ai->HasAura("nature's swiftness", s.bot))
+        {
+            auto self = std::find_if(list.begin(), list.end(),
+                [&](HealTgt const& h) { return h.u == s.bot && h.rescuePriority; });
+            double const danger = TP(m, "emergency_hp", 35.0);
+            if (self != list.end() && !std::any_of(list.begin(), list.end(), [&](HealTgt const& h)
+                { return h.tank && h.hpPct <= danger; }))
+            {
+                HealFlushPending(ai, m, s, now);
+                if ((cfg->shield && !ai->HasAura(cfg->shield, s.bot)
+                        && HealCastNamed(ai, m, s, cfg->shield, *self, State::Emergency))
+                    || HealCastNamed(ai, m, s, cfg->flashHeal, *self, State::Emergency)
+                    || (cfg == &kHealPaladinHoly && HealCastNamed(ai, m, s, cfg->filler, *self, State::Emergency))
+                    || (cfg->hotModel && HealCastNamed(ai, m, s, cfg->hotFill, *self, State::Emergency)))
+                    return TickResult::Acted;
+            }
         }
         std::vector<HealTgt> const dispelPatients = list;
         // Resolve real coverage before triage narrows the raid to a single

@@ -380,6 +380,13 @@ namespace ai { namespace targetadmission {
     {
         Player* bot = Controller(caster);
         if (!bot || !spell || !target) return true;
+        auto traceChainReject = [&](char const* gate)
+        {
+            if (spell->EffectImplicitTargetA[0] == TARGET_UNIT_FRIEND_CHAIN_HEAL && std::getenv("BOT_KARA_AUDIT"))
+                sLog.outString("[CHAIN-HEAL-REJECT] instance=%u bot=%u spell=%u primary=%u target=%u direct=%u gate=%s",
+                    bot->GetInstanceId(), bot->GetGUIDLow(), spell->Id, primary ? primary->GetGUIDLow() : 0u,
+                    target->GetGUIDLow(), unsigned(direct), gate);
+        };
         EncounterSpell const encounter{bot, caster, spell, target, mask, direct};
         if (!encounter.AllowsStart()) return false;
         if (!direct && sSpellMgr.GetFirstSpellInChain(spell->Id) == 26573
@@ -415,7 +422,11 @@ namespace ai { namespace targetadmission {
                 bool const tankPatient = encountergroup::IsAssignedTank(bot, target)
                     || (target->GetTypeId() == TYPEID_PLAYER
                         && PlayerbotAI::IsTank(static_cast<Player*>(target)));
-                if (healing && !tankPatient && !encountergroup::AllowsHealing(bot, target)) return false;
+                if (healing && !tankPatient && !encountergroup::AllowsHealing(bot, target))
+                {
+                    traceChainReject("group");
+                    return false;
+                }
             }
             else if (offense && !encountergroup::AllowsTarget(bot, target)) return false;
             if (groupTaunt && encountergroup::HasAssignedOwner(bot, target)
@@ -437,6 +448,7 @@ namespace ai { namespace targetadmission {
         if (bot->IsFriend(target))
         {
             bool const allowed = bosshealing::Allows(bot, caster, target, spell, mask);
+            if (!allowed) traceChainReject("healing-threat");
             if (!allowed && bot->GetMapId() == 565 && std::getenv("BOT_KARA_AUDIT"))
                 sLog.outString("[MAULGAR-HEAL-GATE] tick=%u bot=%u patient=%u spell=%u gate=healing-threat phase=resolved-target direct=%u",
                     WorldTimer::getMSTime(), bot->GetGUIDLow(), target->GetGUIDLow(), spell->Id, uint32(direct));
