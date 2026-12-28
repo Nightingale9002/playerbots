@@ -16216,13 +16216,19 @@ namespace ai
         uint32 id = 0;
         char const* spellName = cfg->bigHeal;
 
-        // A full-rank fast heal handles deficits it can cover; larger deficits
-        // use the long heal at or above its fixed floor for the current deficit.
+        // Reserve the fast filler for urgent or genuinely small deficits.
+        // A tank taking sustained hits gets a ranked long heal instead of
+        // chaining quick heals against a deficit sampled before the next swing.
         double const safety = TP(m, "rank_safety", 1.0);
         double const safetyMul = safety > 0.05 && safety <= 1.0 ? safety : 1.0;
         double const fillerHeal = cfg->filler ? double(HealTheory(s.bot, h.u,
             SpellId(ai, s.bot, m, cfg->filler, false))) * safetyMul : 0.0;
-        bool smallGap = cfg != &kHealShamanResto && fillerHeal >= deficitD;
+        bool const sustained = (h.tank || h.priorityTank || h.maintainBossTank)
+            && !h.u->getAttackers().empty();
+        bool const urgent = st == State::Emergency || h.rescuePriority || h.hpPct <= h.emergencyHp;
+        bool const preferLarge = !urgent && !lowMana && !m->savingMana && cfg->bigHeal
+            && (sustained || deficitD > fillerHeal * .5);
+        bool smallGap = cfg != &kHealShamanResto && !preferLarge && fillerHeal >= deficitD;
         // Between Spirit Bolts, two Flashes cost less than one rank 9 Holy Light.
         // Cast only one now and re-evaluate the raid before any follow-up.
         if (!smallGap && cfg == &kHealPaladinHoly && st == State::Raid && !h.tank
@@ -18562,7 +18568,9 @@ namespace ai
                 for (HealTgt const& patient : list)
                     if (patient.u == duty.tank && patient.maintainBossTank && patient.hp == patient.maxHp)
                     {
-                        char const* spell = cfg->filler ? cfg->filler : cfg->bigHeal;
+                        bool const conserve = lowMana || m->savingMana
+                            || s.bot->GetPowerPercent(POWER_MANA) < TP(m, "recover_mana", 20.0);
+                        char const* spell = conserve && cfg->filler ? cfg->filler : cfg->bigHeal;
                         int const ms = CastMsWithMod(ai, m, s, spell, 1500);
                         if (ms > 0 && TankMeleeDue(duty.tank, uint32(ms))
                             && HealCastNamed(ai, m, s, spell, patient, State::Tank))
@@ -28897,7 +28905,7 @@ namespace ai
                 Snapshot priority;
                 priority.bot = bot;
                 priority.target = bot->GetVictim();
-                if (!groupFight && encounterFocus.allowsPriorityPreempt
+                if (!groupFight && encounterFocus.allowsPriorityPreempt && !WaterBeforeUpkeep(ai,m)
                     && !encountercombat::waves::Active(bot) && !encountercombat::gauntlet::UpdateFocus(ai) && !encounteradds::PolicyBoss(bot))
                     (void)TryPriorityPreempt(ai, m, priority, encounterFocus.orderedPreemptOnly);
                 else
