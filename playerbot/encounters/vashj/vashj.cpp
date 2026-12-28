@@ -1561,9 +1561,9 @@ namespace ai::vashj
                         for (float radius:{gap,21.f})
                             consider(axis+side*offset,radius,GuardRadius-5.f);
             }
-            if (!found)
-                for (float angle:{toward,toward+.52f,toward-.52f,inward,inward+.52f,inward-.52f})
-                    consider(angle,gap,PlatformRadius);
+            // A shorter inside shot is valid if it clears the same chase lane.
+            for (float angle:{toward,toward+.52f,toward-.52f,inward,inward+.52f,inward-.52f})
+                consider(angle,gap,PlatformRadius);
             if (found) return Advance(bot,best);
             // The stair is visible before it is in range. Approach from a flank
             // outside the chase, without sending the raid down to the guards.
