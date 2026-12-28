@@ -140,7 +140,7 @@ namespace ai::vashj
             return kites.empty() ? nullptr : &kites.front();
         }
         std::map<ObjectGuid,unsigned> pickups;
-        std::map<ObjectGuid,uint32> handoffLogAt;
+        std::map<ObjectGuid,uint32> pickupLogAt;
         uint32 scan=0, itemAt=0;
         unsigned looter=0, firstSender=0, relay=0, carrier=0;
         Point relayPost{}, returnPost{};
@@ -248,27 +248,23 @@ namespace ai::vashj
                             else pickup=pal && collector!=mt ? collector : mt;
                             continue;
                         }
-                        if (pal && c->GetVictim()==pal && pal->IsWithinDistInMap(c,8.f) && pickup!=collector)
-                        {
-                            pickup=collector;
-                            sLog.outString("[VASHJ] elite=%u held=%s",c->GetGUIDLow(),pal->GetName());
-                        }
+                        // P2 ownership survives temporary aggro changes. Split live
+                        // elites by workload, then by distance to the new arrival.
                         if (!Member(bot,pickup))
                         {
                             pickup=0;
                             std::pair<unsigned,float> best{~0u,0.f};
                             for (unsigned id:tanks)
-                                if (Player* t=Member(bot,id);t && t!=pal && id!=coreTank)
+                                if (Player* t=Member(bot,id);t && id!=coreTank)
                                 {
-                                    // Free tanks first, then bears, then travel distance.
-                                    unsigned rank=t->getClass()==CLASS_DRUID ? 0u : 1u;
+                                    unsigned count=0;
                                     for (auto const& prior:pickups)
                                         if (prior.second==id)
-                                            if (auto* other=Get(bot,prior.first);other && other->IsAlive()) rank+=2;
-                                    auto score=std::make_pair(rank,t->GetDistance(c));
+                                            if (auto* other=Get(bot,prior.first);other && other->IsAlive()) ++count;
+                                    auto score=std::make_pair(count,t->GetDistance(c));
                                     if (score<best) {best=score; pickup=id;}
                                 }
-                            if (!pickup && pal) pickup=collector;
+                            if (pickup) sLog.outString("[VASHJ] elite=%u owner=%u",c->GetGUIDLow(),pickup);
                         }
                     }
                 }
@@ -1113,7 +1109,10 @@ namespace ai::vashj
         if (!victim || victim==mage || !victim->IsAlive() || walker->IsStopped()
             || !walker->IsVisibleForOrDetect(mage,mage->GetCamera().GetBody(),true)) return false;
         float const a=walker->GetAngle(victim);
-        float const lead=std::min({16.f,2.f*walker->GetSpeed(MOVE_RUN),
+        // Once in reach, cover the current position as well as the next pulse.
+        // A long projection misses a strider that switches victims mid-cast.
+        float const cap=mage->GetDistance(walker,true,DIST_CALC_NONE)<=37.f*37.f ? 6.f : 16.f;
+        float const lead=std::min({cap,2.f*walker->GetSpeed(MOVE_RUN),
             walker->GetDistance2d(victim->GetPositionX(),victim->GetPositionY())});
         if (lead<=0.f) return false;
         p={walker->GetPositionX()+lead*std::cos(a),walker->GetPositionY()+lead*std::sin(a),walker->GetPositionZ()};
@@ -1148,8 +1147,7 @@ namespace ai::vashj
 
     bool HoldCharge(Player* bot,Unit* target)
     {
-        // The previous elite can remain the bear's melee target after the
-        // handoff. Keep Charge available for the next intercept.
+        // Save Charge for the bear's own pickup.
         if (!target || target->GetEntry()!=Elite) return false;
         auto s=Active(bot);
         if (!s || s->phase!=2 || !s->collector || bot->GetGUIDLow()==s->collector) return false;
@@ -1255,8 +1253,7 @@ namespace ai::vashj
                     if (s->pickups[guid]==bot->GetGUIDLow()) out.push_back(c);
             if (out.empty() && bot->GetGUIDLow()==s->coreTank)
                 if (auto* water=AssistWater(bot,*s,true)) out.push_back(water);
-            // An empty assignment is intentional after the paladin takes over.
-            // Returning all elites here makes the pickup tank reclaim the old one.
+            // An empty assignment keeps an idle tank off the other tank's pack.
             return true;
         }
         if (s->phase==3)
@@ -1537,7 +1534,7 @@ namespace ai::vashj
         {
             float const toward=walker->GetAngle(bot);
             float const inward=std::atan2(Y-walker->GetPositionY(),X-walker->GetPositionX());
-            float const gap=std::max(19.f,reach-2.f);
+            float const gap=std::max(22.f,reach-2.f);
             Point best{};
             float travel=0.f;
             bool found=false;
@@ -1561,7 +1558,7 @@ namespace ai::vashj
                 float const axis=walker->GetAngle(victim);
                 for (float side:{-1.f,1.f})
                     for (float offset:{Tau*.25f,1.05f,2.09f})
-                        for (float radius:{gap,21.f})
+                        for (float radius:{gap,22.f})
                             consider(axis+side*offset,radius,GuardRadius-5.f);
             }
             // A shorter inside shot is valid if it clears the same chase lane.
@@ -2135,25 +2132,26 @@ namespace ai::vashj
         {
             Creature* danger=trapped;
             State::Kite const* lane=nullptr;
-            bool const clearApproach=bot->GetGUIDLow()!=s.collector || trapped;
+            // Every mobile role yields to Panic, including the elite tanks.
+            bool const shooter=std::find(s.ranged.begin(),s.ranged.end(),bot->GetGUIDLow())!=s.ranged.end();
+            float const buffer=shooter ? 21.f : 18.f;
             float nearest=trapped ? trapped->GetDistance2d(bot->GetPositionX(),bot->GetPositionY(),DIST_CALC_NONE)
                                   : 24.f*24.f;
             for (auto const& k:s.kites)
             {
                 Creature* c=s.Get(bot,k.strider);
-                if (!c || !c->IsAlive() || k.kiter==bot->GetGUIDLow()
+                if (!c || !c->IsAlive()
                     || !c->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)) continue;
                 float const d=c->GetDistance2d(bot->GetPositionX(),bot->GetPositionY(),DIST_CALC_NONE);
                 if (danger && d>=nearest) continue;
                 Unit* victim=c->GetVictim();
-                bool const immediate=victim==bot ? d<28.f*28.f :
-                    d<24.f*24.f && (d<15.f*15.f || (victim
-                        && pullback::SegmentDistance(XY(bot),XY(c),XY(victim))<12.f));
-                // While a new strider is still climbing to its first
-                // victim, clear its visible approach before pickup.
-                bool const incoming=clearApproach && victim && d<32.f*32.f
-                    && pullback::SegmentDistance(XY(bot),XY(c),XY(victim))<16.f;
-                if (!immediate && !incoming && ChaseRoom(c,k,XY(bot))>=14.f) continue;
+                if (victim==bot)
+                {
+                    // The assigned runner already maintains the normal outer turn.
+                    float const limit=k.kiter==bot->GetGUIDLow() ? 26.f : 28.f;
+                    if (d>=limit*limit) continue;
+                }
+                else if (d>=buffer*buffer && ChaseRoom(c,k,XY(bot))>=16.f) continue;
                 danger=c;
                 lane=&k;
                 nearest=d;
@@ -2162,12 +2160,15 @@ namespace ai::vashj
             Unit* victim=danger->GetVictim();
             Point goal{};
             bool found=false;
-            if (!trapped && victim==bot)
+            // At close range a turn can give the pursuing add a shortcut.
+            // Try the existing short escape first, then the normal ring.
+            bool const escape=victim==bot && nearest<26.f*26.f;
+            if (!trapped && victim==bot && !escape)
             {
                 float const turn=NextTurn(bot,danger);
                 found=ClearKitePost(bot,danger,turn,goal) || ClearKitePost(bot,danger,turn,goal,12.f);
             }
-            if (lane && !trapped && victim!=bot && nearest>=15.f*15.f)
+            if (lane && !trapped && victim!=bot && nearest>=buffer*buffer)
             {
                 // Clear the turn before resuming a shot or heal. Keep guards
                 // outside the chase and their healers on the inside.
@@ -2180,9 +2181,9 @@ namespace ai::vashj
                     // A safe home can be on the far side of the chase.
                     found=SafeRaidReturn(bot,s,goal);
                 }
-                if (found && (partypos::ReachedPoint2d(bot,goal.x,goal.y,1.6f)
-                    || ChaseRoom(danger,*lane,{goal.x,goal.y,0.f})<14.f
-                    || danger->GetDistance2d(goal.x,goal.y,DIST_CALC_NONE)<15.f*15.f)) found=false;
+                if (found && (!ClearRelay(bot,s,goal) || partypos::ReachedPoint2d(bot,goal.x,goal.y,1.6f)
+                    || ChaseRoom(danger,*lane,{goal.x,goal.y,0.f})<16.f
+                    || danger->GetDistance2d(goal.x,goal.y,DIST_CALC_NONE)<buffer*buffer)) found=false;
             }
             bool const foundHome=found;
             if (!found)
@@ -2194,7 +2195,7 @@ namespace ai::vashj
                 {
                     Point p{bot->GetPositionX()+12.f*std::cos(away+turn),
                         bot->GetPositionY()+12.f*std::sin(away+turn),Z};
-                    float room=24.f;
+                    float room=escape ? 40.f : 24.f;
                     for (auto const& k:s.kites)
                         if (auto* c=s.Get(bot,k.strider); c && c->IsAlive()
                             && c->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true))
@@ -2203,17 +2204,33 @@ namespace ai::vashj
                             Unit* target=c->GetVictim();
                             LanePoint const to=target && target!=bot ? XY(target) : XY(c);
                             room=std::min(room,pullback::SegmentDistance(end,XY(c),to));
-                            if (target!=bot) room=std::min(room,ChaseRoom(c,k,end));
+                            if (target!=bot)
+                            {
+                                // Do not cross the pulse to reach a safe endpoint.
+                                if (pullback::SegmentDistance(XY(c),XY(bot),end)+.01f
+                                    <std::min(16.f,c->GetDistance2d(bot->GetPositionX(),bot->GetPositionY())))
+                                {
+                                    room=0.f;
+                                    break;
+                                }
+                                room=std::min(room,ChaseRoom(c,k,end));
+                            }
                         }
                     // Do not chain escape steps down a stair while leading
                     // the strider. Other players can still yield to the outside.
-                    if (room<=best || ((trapped || victim==bot)
-                        && (std::hypot(p.x-X,p.y-Y)>36.f || !ClearLane(bot,danger,p)))
+                    if (room<=best || (escape && room<=std::sqrt(nearest))
+                        || ((trapped || victim==bot)
+                        && (std::hypot(p.x-X,p.y-Y)>(escape ? 42.f : 36.f) || !ClearLane(bot,danger,p)))
                         || !partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)) continue;
                     goal=p;
                     best=room;
                     found=true;
                 }
+            }
+            if (!found && escape && !trapped)
+            {
+                float const turn=NextTurn(bot,danger);
+                found=ClearKitePost(bot,danger,turn,goal) || ClearKitePost(bot,danger,turn,goal,12.f);
             }
             if (!found) return false;
             if (bot->IsNonMeleeSpellCasted(false)) bot->InterruptNonMeleeSpells(false);
@@ -2221,7 +2238,10 @@ namespace ai::vashj
             if (Advance(bot,goal,&reason))
             {
                 if (auto* duty=s.Assignment(bot->GetGUIDLow()); duty && duty->strider==danger->GetObjectGuid())
+                {
+                    if (escape && duty->kiter==bot->GetGUIDLow()) duty->circling=false;
                     RunningShot(bot,s,danger);
+                }
                 return true;
             }
             if (reason && !std::strcmp(reason,"planning-deferred")) return true;
@@ -2774,40 +2794,29 @@ namespace ai::vashj
         {
             Player* pal=Member(bot,s->collector);
             Point stack=Ring(0.f,5.f);
-            bool waiting=false, holding=false, assignedElite=false;
+            bool holding=false, assignedElite=false;
             for (auto guid:s->nearby)
             {
                 auto* c=s->Get(bot,guid);
                 if (!c || c->GetEntry()!=Elite || !c->IsAlive()) continue;
-                Player* assigned=Member(bot,s->pickups[guid]);
-                // Panic can carry the collector and every held elite into
-                // the kite lane. Regroup even after the pickup has changed.
-                if ((!pal || bot==pal) && c->GetVictim()==bot) holding=true;
-                if (c->GetVictim()==bot) assignedElite=true;
-                if (!assigned || assigned==pal) continue;
-                // A distant pickup must not preempt another bear's handoff.
-                if (bot==pal && c->GetVictim()!=bot && c->GetDistance2d(X,Y)>24.f && !bot->CanReachWithMeleeAttack(c)
-                    && (!bot->GetVictim() || !bot->CanReachWithMeleeAttack(bot->GetVictim())))
-                    waiting=true;
-                if (assigned==bot)
-                {
-                    assignedElite=true;
-                    if (c->GetVictim()!=bot && c->GetVictim()!=pal)
-                    {
-                        if (bot->getClass()==CLASS_DRUID)
-                            for (uint32 spell:{6795u,16979u})
-                                if (bot->IsSpellReady(spell) && ai->CanCastSpell(spell,c,EFFECT_MASK_ALL)
-                                    && ai->CastSpell(spell,c)) return true;
-                        if (!bot->CanReachWithMeleeAttack(c)) return Approach(bot,c,2.f);
-                    }
-                    else if (pal && c->GetVictim()==bot) holding=true;
-                }
                 Unit* victim=c->GetVictim();
-                if (bot==pal && victim && victim!=bot)
+                if (victim==bot) holding=true;
+                if (s->pickups[guid]!=id) continue;
+                assignedElite=true;
+                if (victim==bot) continue;
+                if (bot!=pal)
                 {
-                    // Let the pickup tank bring it into the same 8 yd area
-                    // used to confirm the handoff. Rescue other victims now.
-                    if (victim==assigned && !bot->IsWithinDistInMap(c,8.f)) continue;
+                    if (bot->getClass()==CLASS_DRUID)
+                        for (uint32 spell:{6795u,16979u})
+                            if (bot->IsSpellReady(spell) && ai->CanCastSpell(spell,c,EFFECT_MASK_ALL)
+                                && ai->CastSpell(spell,c)) return true;
+                    if (!bot->CanReachWithMeleeAttack(c)) return Approach(bot,c,2.f);
+                }
+                else if (victim)
+                {
+                    // Righteous Defense can pull multiple attackers off its
+                    // friendly target. Never sweep the bear's pack onto us.
+                    if (victim==Member(bot,s->interceptTank)) continue;
                     static char const* const trace=std::getenv("PB_TACTIC_TRACE");
                     bool const audit=sPlayerbotAIConfig.simMode && trace && *trace=='1';
                     bool const front=audit && bot->HasInArc(c);
@@ -2818,13 +2827,13 @@ namespace ai::vashj
                     bool const allowed=ready && ai->CanCastSpell(31789,c,EFFECT_MASK_ALL,true,nullptr,false,false,false,&check);
                     if (allowed && ai->CastSpell(31789,c))
                     {
-                        sLog.outString("[VASHJ] handoff=%u from=%s to=%s",c->GetGUIDLow(),victim->GetName(),bot->GetName());
+                        sLog.outString("[VASHJ] pickup=%u from=%s to=%s",c->GetGUIDLow(),victim->GetName(),bot->GetName());
                         return true;
                     }
                     if (audit)
                     {
                         uint32 const stamp=WorldTimer::getMSTime();
-                        uint32& last=s->handoffLogAt[guid];
+                        uint32& last=s->pickupLogAt[guid];
                         if (!last || WorldTimer::getMSTimeDiff(last,stamp)>=3000)
                         {
                             last=stamp;
@@ -2839,11 +2848,10 @@ namespace ai::vashj
             // Keep the usual stack if both the destination and the pull
             // are clear. A rooted carrier cannot step out of a cleave.
             if (Player* carrier=Member(bot,s->carrier); carrier && carrier!=bot && carrier->GetItemByEntry(Core)
-                && (holding || waiting))
+                && holding)
             {
                 float const away=std::atan2(Y-carrier->GetPositionY(),X-carrier->GetPositionX());
                 if (carrier->GetDistance2d(stack.x,stack.y)<18.f) stack=Ring(away,18.f);
-                if (holding)
                 {
                     auto clear=[&](Point const& p) {
                         if (carrier->GetDistance2d(p.x,p.y)<14.f) return false;
@@ -2874,15 +2882,15 @@ namespace ai::vashj
                     }
                 }
             }
-            if ((waiting && !holding) || (holding && !partypos::ReachedPoint2d(bot,stack.x,stack.y,4.f)))
+            if (holding && !partypos::ReachedPoint2d(bot,stack.x,stack.y,4.f))
             {
                 if (Move(bot,stack,4.f)) dpsfsm::TickTankMovingInstants(ai,true);
                 return true;
             }
             // Random entrance. Stage centrally near the next wave,
-            // without pulling a held elite away from the handoff.
+            // without pulling a held elite away from the stack.
             uint32 const elapsed=WorldTimer::getMSTimeDiff(s->eliteAt,WorldTimer::getMSTime());
-            if (bot!=pal && id!=s->coreTank && bot->getClass()==CLASS_DRUID
+            if ((bot==pal || id==s->interceptTank) && id!=s->coreTank
                 && !assignedElite && !holding && !bot->HasAura(StaticCharge)
                 && elapsed>=41000 && elapsed<49000)
             {
@@ -3023,7 +3031,7 @@ namespace ai::vashj
         if (walker && walker->IsAlive() && walker->IsInCombat() && walker->GetVictim()!=bot
             && !tank && !healer && !ai->IsMelee(bot) && guard==s->guards.end() && !s->Inner(id)
             && !water && !tainted && s->Available(bot) && (!target || target->GetEntry()==Elite)
-            && walker->GetDistance2d(X,Y)>GuardRadius && !walker->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED)
+            && !walker->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED)
             && walker->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)
             && ai->CanMove() && !bot->IsNonMeleeSpellCasted(false))
         {
@@ -3038,9 +3046,14 @@ namespace ai::vashj
             for (auto const& k:s->kites)
             {
                 Creature* add=s->Get(bot,k.strider);
-                if (!add || !add->IsAlive() || !add->IsInCombat() || add->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED)
+                if (!add || !add->IsAlive() || !add->IsInCombat()
                     || add->HasAuraType(SPELL_AURA_MOD_STUN) || !bot->IsWithinDistInMap(add,35.f)
                     || !bot->IsWithinLOSInMap(add,true)) continue;
+                // Bridge a fading slow on the approach, before melee range.
+                bool covered=false;
+                for (Aura* aura:add->GetAurasByType(SPELL_AURA_MOD_DECREASE_SPEED))
+                    if (aura->GetAuraDuration()<0 || aura->GetAuraDuration()>1000) { covered=true; break; }
+                if (covered) continue;
                 botmove::Face(bot,add);
                 if (ai->CanCastSpell(5116,add,EFFECT_MASK_ALL) && ai->CastSpell(5116,add)) return true;
             }
