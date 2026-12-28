@@ -1975,22 +1975,6 @@ namespace ai::vashj
             return true;
         }
 
-        // Use only the visible pursuit. A nearby ally already inside the
-        // corridor is safe to leave behind, never to run back across.
-        bool ClearLane(Player* bot,LanePoint const& start,Point const& post,float margin=14.f)
-        {
-            LanePoint const end{post.x,post.y,0.f};
-            for (GroupReference* ref=bot->GetGroup()->GetFirstMember();ref;ref=ref->next())
-            {
-                Player* p=ref->getSource();
-                if (!p || p==bot || !p->IsAlive() || !p->IsInWorld() || p->IsGameMaster() || !bot->IsInMap(p)) continue;
-                float const room=pullback::SegmentDistance(XY(p),start,end);
-                if (room<margin && (p->GetDistance2d(post.x,post.y,DIST_CALC_NONE)<margin*margin
-                    || (room+.25f)*(room+.25f)<p->GetDistance2d(start.x,start.y,DIST_CALC_NONE))) return false;
-            }
-            return true;
-        }
-
         // Defend every role, including the Blizzard caster, healers, melee,
         // and runners. Rooted core carriers must pass the item first.
         // A movement command owns this tick. Only use a learned instant
@@ -2065,8 +2049,6 @@ namespace ai::vashj
                         }
                     if (room<=best || !partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)
                         || CrossesElite(bot,s,p)) continue;
-                    // Only a real chase can drag the add into teammates.
-                    if (danger->GetVictim()==bot && !ClearLane(bot,XY(danger),p)) continue;
                     goal=p;
                     best=room;
                 }
