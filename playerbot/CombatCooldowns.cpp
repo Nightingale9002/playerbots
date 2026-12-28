@@ -6,7 +6,6 @@
 #include "playerbot/BossHealingThreat.h"
 #include "playerbot/encounters/hydross/hydross.h"
 #include "playerbot/encounters/kaelthas/kaelthas.h"
-#include "playerbot/encounters/karathress/karathress.h"
 #include "playerbot/encounters/leotheras/leotheras.h"
 #include "playerbot/encounters/maulgar/maulgar.h"
 #include "playerbot/strategy/actions/AttackAction.h"
@@ -129,6 +128,10 @@ namespace {
 
     bool BurstTarget(Player* bot, Unit* target)
     {
+        // An explicit burst veto also applies to shields, phoenixes and
+        // scripted releases. Rescue, mana and manual actions use separate gates.
+        if (target && target->GetTypeId()==TYPEID_UNIT
+            && targetpolicy::IgnoresBurst(PossibleAttackTargetsValue::IgnoreModeOf(target, true))) return false;
         if (!bot->GetMap()->IsDungeon()) return true;
         if (!target || !target->IsAlive() || !target->IsInWorld() || !target->IsInMap(bot)
             || bot->IsFriend(target)) return false;
@@ -142,13 +145,6 @@ namespace {
             return maulgarmovement::ShieldBurstTarget(bot)==target;
 
         uint32 const map=target->GetMapId(), entry=target->GetEntry();
-        // These encounter helpers also carry a boss script or world-boss rank.
-        if (entry==17256 // Hellfire Channeler
-            || (map==565 && (entry==18832 || entry==18834 || entry==18835))
-            || (map==550 && (entry==20060 || entry==20062 || entry==20063 || entry==20064))
-            || (map==karathress::Map && (entry==karathress::Priest || entry==karathress::Shaman
-                || entry==karathress::Hunter))) return false;
-
         Creature* creature=static_cast<Creature*>(target);
         if (bosshealing::IsBoss(creature)) return true;
         if (combatrank::IsTrashOverride(creature)) return false;

@@ -751,35 +751,34 @@ int32 PossibleAttackTargetsValue::PriorityRankOf(Unit* target)
     return 0;
 }
 
-targetpolicy::IgnoreMode PossibleAttackTargetsValue::IgnoreModeOf(Unit* target)
+targetpolicy::IgnoreMode PossibleAttackTargetsValue::IgnoreModeOf(Unit* target, bool storedOnly)
 {
     if (!target || target->GetTypeId() != TYPEID_UNIT)
         return targetpolicy::IgnoreMode::None;
 
     LoadPriorityTargets();
-    bool const trapSnake = malacrass::TrapSnake(target);
+    using Mode = targetpolicy::IgnoreMode;
+    Mode stored = Mode::None;
     {
         std::scoped_lock lock(priorityMutex);
         auto const found = ignoreByEntry.find(target->GetEntry());
-        if (trapSnake)
-        {
-            unsigned const flags = found == ignoreByEntry.end() ? 0u : unsigned(found->second);
-            return targetpolicy::IgnoreMode(flags | unsigned(targetpolicy::IgnoreMode::Threat));
-        }
-        if (found != ignoreByEntry.end()) return found->second;
+        if (found != ignoreByEntry.end()) stored = found->second;
     }
+    if (storedOnly) return stored;
+    if (malacrass::TrapSnake(target))
+        return Mode(unsigned(stored) | unsigned(Mode::Threat));
 
+    // A burst-only rule must not opt passive units into tank pickup.
+    if (stored != Mode::None && stored != Mode::Burst) return stored;
     UnitAI const* targetAI = target->AI();
     if (targetAI && targetAI->HasReactState(REACT_PASSIVE)
         && !target->GetVictim() && !target->IsPlayerControlled())
     {
-        // Explicit ignore flags above win. A priority boss summon can be
-        // attackable before its scripted passive spawn period ends.
         if (ai::dpsfsm::IsBossSummon(static_cast<Creature*>(target)) && PriorityRankOf(target) == 5)
-            return targetpolicy::IgnoreMode::None;
-        return targetpolicy::IgnoreMode::Tank;
+            return stored;
+        return Mode(unsigned(stored) | unsigned(Mode::Tank));
     }
-    return targetpolicy::IgnoreMode::None;
+    return stored;
 }
 
 bool PossibleAttackTargetsValue::AllowsIdleTarget(Unit* target, Player* bot)

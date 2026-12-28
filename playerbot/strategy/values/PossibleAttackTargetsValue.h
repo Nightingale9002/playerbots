@@ -73,7 +73,7 @@ namespace ai
         // [2026-10-18 站长口径] 表 `ai_playerbot_priority_target` 里的优先级原值（0 = 不在表里）。
         //   语义：5=任何情况立刻转火杀、4=**需要优先控制**、3=优先击杀、2=无对应驱散才优先、1=只打断。
         static int32 PriorityRankOf(Unit* target);
-        static targetpolicy::IgnoreMode IgnoreModeOf(Unit* target);
+        static targetpolicy::IgnoreMode IgnoreModeOf(Unit* target, bool storedOnly = false);
         // DB opt-in for idle mechanic targets during an existing fight.
         // Does not grant priority or bypass role, threat, CC or attackability rules.
         static bool AllowsIdleTarget(Unit* target, Player* bot);
