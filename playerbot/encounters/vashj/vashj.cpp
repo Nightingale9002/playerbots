@@ -1074,6 +1074,12 @@ namespace ai::vashj
         if (!s) return false;
         if (s->phase==2)
         {
+            if (bot->GetGUIDLow()==s->coreTank && s->looter==s->coreTank)
+                if (auto* poison=s->Get(bot,s->tainted); poison && poison->IsAlive())
+                {
+                    out.push_back(poison);
+                    return true;
+                }
             for (auto guid:s->nearby)
                 if (auto* c=s->Get(bot,guid); c && c->IsAlive() && c->GetEntry()==Elite)
                     if (s->pickups[guid]==bot->GetGUIDLow()) out.push_back(c);
@@ -1157,9 +1163,10 @@ namespace ai::vashj
         // two Blizzard channels. Tick still moves this mage into cast range.
         if (walker && bot->GetGUIDLow()==s->slowMage && AssignedBlizzardSlow(bot,walker)) return nullptr;
         if (walker && bot->GetGUIDLow()==duty->kiter) return walker;
-        if (auto* urgent=AssistWater(bot,*s,melee)) return urgent;
-        if (bot->GetGUIDLow()==s->looter)
+        // Once the stair hunter commits, let the interceptors cover ordinary water.
+        if (Chosen(*s,bot->GetGUIDLow()) || bot->GetGUIDLow()==s->looter)
             if (auto* poison=s->Get(bot,s->tainted);poison && poison->IsAlive()) return poison;
+        if (auto* urgent=AssistWater(bot,*s,melee)) return urgent;
         if (melee && !PlayerbotAI::IsTank(bot))
         {
             auto const slot=std::find(s->melee.begin(),s->melee.end(),bot->GetGUIDLow());
@@ -1170,8 +1177,6 @@ namespace ai::vashj
         // Keep its assignment for the next tick and never chase a distant water.
         Creature* water=WaterInReach(bot,*s,melee);
         if (water && water->GetDistance2d(X,Y)<=PlatformRadius) return water;
-        if (Chosen(*s,bot->GetGUIDLow()))
-            if (auto* mob=s->Get(bot,s->tainted);mob && mob->IsAlive()) return mob;
         if (water) return water;
         if (duty && duty->redirect==bot->GetGUIDLow() && bot->HasAura(34477))
             if (auto* kite=Member(bot,duty->kiter);kite && bot->getHostileRefManager().GetThreatRedirectionTarget()==kite)
@@ -1797,7 +1802,10 @@ namespace ai::vashj
         bool InterceptPost(Player* bot,State const& s,Point& post)
         {
             float const edge=22.f;
-            float best=edge+WaterRange(bot);
+            // A vacated lane needs a head start. Walk only to the inner
+            // lip, even when the water itself is still on the stairs.
+            float const range=WaterRange(bot);
+            float best=GuardRadius+range;
             bool found=false;
             for (ObjectGuid guid:s.nearby)
             {
@@ -1806,8 +1814,11 @@ namespace ai::vashj
                 float const r=c->GetDistance2d(X,Y);
                 if (r>=best || !bot->CanAttack(c) || !c->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)) continue;
                 Player* guard=Member(bot,s.guards[Sector(c)]);
-                if (r>PlatformRadius && s.Available(guard,true) && !Chosen(s,guard->GetGUIDLow())
-                    && guard->IsWithinDistInMap(c,WaterRange(guard)) && guard->IsWithinLOSInMap(c)) continue;
+                if (r>PlatformRadius && s.Available(guard,true) && !Chosen(s,guard->GetGUIDLow()))
+                {
+                    bool const covered=guard->IsWithinDistInMap(c,WaterRange(guard)) && guard->IsWithinLOSInMap(c);
+                    if (covered || (r>edge+range && Sector(guard)==Sector(c))) continue;
+                }
                 Point const p=Ring(std::atan2(c->GetPositionY()-Y,c->GetPositionX()-X),edge);
                 if (!ClearRelay(bot,s,p) || CrossesElite(bot,s,p)) continue;
                 float const d=bot->GetDistance2d(p.x,p.y);
@@ -1992,6 +2003,27 @@ namespace ai::vashj
         if (s->phase==2 && !s->kites.empty() && !bot->GetItemByEntry(Core)
             && ai->CanMove() && !ai->IsJumping() && GiveWay(bot,*s)) return true;
         if (s->phase==2 && CoreDuty(bot,*s)) return true;
+        // A loose elite can face the raid before the pickup. A firing
+        // position check alone misses healers and the Blizzard channel.
+        if (s->phase==2 && !tank && !s->Kiting(id) && ai->CanMove() && !ai->IsJumping()
+            && !bot->GetItemByEntry(Core))
+            for (auto guid:s->nearby)
+            {
+                Creature* elite=s->Get(bot,guid);
+                if (!elite || elite->GetEntry()!=Elite || !elite->IsAlive() || !elite->GetVictim()
+                    || !elite->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)
+                    || !partypos::MeleeFrontUnsafe(bot,elite,bot->GetPositionX(),bot->GetPositionY())) continue;
+                float const away=elite->GetAngle(bot);
+                for (float turn:{0.f,.8f,-.8f,1.57f,-1.57f})
+                {
+                    Point p{bot->GetPositionX()+8.f*std::cos(away+turn),
+                            bot->GetPositionY()+8.f*std::sin(away+turn),bot->GetPositionZ()};
+                    if (!partypos::TerrainOK(bot->GetMap(),p.z+2.f,p.x,p.y,p.z)
+                        || CrossesElite(bot,*s,p) || !ClearRelay(bot,*s,p)) continue;
+                    if (bot->IsNonMeleeSpellCasted(false)) bot->InterruptNonMeleeSpells(false);
+                    return Advance(bot,p);
+                }
+            }
         if (!ai->CanMove() || ai->IsJumping()) return false;
         if (s->phase==3)
             for (auto guid:s->nearby)
@@ -2052,6 +2084,15 @@ namespace ai::vashj
             Move(bot,dodge,.6f);
             return true;
         }
+        // On phase entry the raid can still be at the door. Only the inner
+        // team needs to come in; release positioning as soon as pickups begin.
+        if (s->pickups.empty() && s->kites.empty() && bot->GetDistance2d(X,Y)>PlatformRadius
+            && !s->Guard(id) && !s->Inner(id) && !Chosen(*s,id) && id!=s->looter && id!=s->coreTank
+            && (id==s->collector || (it!=s->angle.end() && !FieldPatient(bot,*s))))
+        {
+            Point const entry=id==s->collector ? Ring(0.f,5.f) : Ring(it->second,12.f);
+            if (!bot->IsNonMeleeSpellCasted(false) && Advance(bot,entry)) return true;
+        }
         if (id==s->coreTank)
         {
             if (id==s->looter)
@@ -2059,6 +2100,12 @@ namespace ai::vashj
                 {
                     if (!bot->CanReachWithMeleeAttack(poison)) return RunToCore(bot,*s,poison);
                     botmove::Hold(bot,MovementOwner::BossMechanic);
+                    if (bot->CanAttack(poison) && bot->IsWithinLOSInMap(poison))
+                    {
+                        botmove::Face(bot,poison);
+                        bot->Attack(poison,true);
+                        return false; // Allow the tank rotation on this assignment only.
+                    }
                     return true;
                 }
             // Return from the last throw before the next stair is known.
@@ -2221,6 +2268,17 @@ namespace ai::vashj
             botmove::Hold(bot,MovementOwner::BossMechanic);
             return false;
         }
+        // All four hunters normally have a corner. Slow from the post before
+        // returning to the outer wave; never leave the post to seek a shot.
+        if (bot->getClass()==CLASS_HUNTER && (!tainted || !tainted->IsAlive()) && walker && walker->IsAlive()
+            && walker->IsInCombat() && !walker->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED)
+            && !walker->HasAuraType(SPELL_AURA_MOD_STUN) && !bot->HasAura(34477)
+            && bot->IsSpellReady(5116) && !bot->HasGCD(nullptr) && !bot->IsNonMeleeSpellCasted(false,false,true)
+            && bot->IsWithinDistInMap(walker,35.f) && bot->IsWithinLOSInMap(walker,true))
+        {
+            botmove::Face(bot,walker);
+            if (ai->CanCastSpell(5116,walker,EFFECT_MASK_ALL) && ai->CastSpell(5116,walker)) return true;
+        }
         if (guard!=s->guards.end() && (!tainted || !tainted->IsAlive()))
         {
             bool sidestep;
@@ -2250,17 +2308,6 @@ namespace ai::vashj
                 }
                 if (Advance(bot,corner)) return true;
             }
-        }
-        // All four hunters normally have a corner. Slow from the post before
-        // returning to the outer wave; never leave the post to seek a shot.
-        if (bot->getClass()==CLASS_HUNTER && (!tainted || !tainted->IsAlive()) && walker && walker->IsAlive()
-            && walker->IsInCombat() && !walker->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED)
-            && !walker->HasAuraType(SPELL_AURA_MOD_STUN) && !bot->HasAura(34477)
-            && bot->IsSpellReady(5116) && !bot->HasGCD(nullptr) && !bot->IsNonMeleeSpellCasted(false,false,true)
-            && bot->IsWithinDistInMap(walker,35.f) && bot->IsWithinLOSInMap(walker,true))
-        {
-            botmove::Face(bot,walker);
-            if (ai->CanCastSpell(5116,walker,EFFECT_MASK_ALL) && ai->CastSpell(5116,walker)) return true;
         }
         if (water) return false;
         // Never arm at approach range or pull a runner off a live core target.
