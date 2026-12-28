@@ -5,6 +5,8 @@
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/EncounterSpread.h"
 #include "playerbot/BotMovement.h"
+#include "playerbot/BotHazardPath.h"
+#include "Entities/DynamicObject.h"
 #include "playerbot/HazardModel.h"
 #include "playerbot/PullbackSafety.h"
 #include "playerbot/PartySupply.h"
@@ -35,6 +37,8 @@ namespace ai::vashj
     {
         constexpr unsigned Enchanted=21958, Tainted=22009, Elite=22055, Strider=22056;
         constexpr unsigned StaticCharge=38280, Barrier=38112, Core=31088, Spores=22207;
+        constexpr unsigned ToxicSpores=38575, Entangle=38316, Freedom=1044;
+        constexpr float RootClearance=19.f; // 15 yd Entangle plus movement and positioning margin
         constexpr unsigned ForkedLightning=38145;
         constexpr unsigned Panic=38258;
         constexpr float X=29.83f, Y=-923.27f, Z=42.9f;
@@ -464,19 +468,15 @@ namespace ai::vashj
             }
         if (s->coreTank) s->runners.push_back(s->coreTank);
         else s->runners=s->melee;
-        // Keep hunters on one lamp arc even after casualties. Other
-        // ranged spread over the remaining platform rim.
-        std::vector<unsigned> hunters,casters;
-        for (unsigned id:s->ranged)
+        // Interleave healers throughout the firing line. P1/P2 keep their own posts.
+        size_t const seats=s->healers.size()+s->ranged.size();
+        size_t h=0, r=0;
+        for (size_t i=0;i<seats;++i)
         {
-            auto* p=boss->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,id));
-            (p && p->getClass()==CLASS_HUNTER ? hunters : casters).push_back(id);
+            bool const support=h<s->healers.size() && i==h*seats/s->healers.size();
+            unsigned const id=support ? s->healers[h++] : s->ranged[r++];
+            s->finalAngle[id]=Tau*i/seats;
         }
-        float const arc=hunters.empty() ? 0.f : casters.empty() ? 1.f : .25f;
-        for (size_t i=0;i<hunters.size();++i)
-            s->finalAngle[hunters[i]]=Tau*(.125f+arc*(i+.5f)/hunters.size());
-        for (size_t i=0;i<casters.size();++i)
-            s->finalAngle[casters[i]]=Tau*(.125f+arc+(1.f-arc)*(i+.5f)/casters.size());
         s->guards.resize(Sectors,0);
         for (size_t i=0;i<s->healers.size();++i) s->angle[s->healers[i]]=Tau*i/s->healers.size();
         for (size_t i=0;i<s->ranged.size();++i)
@@ -934,12 +934,50 @@ namespace ai::vashj
         return Window::Urgent;
     }
 
-    void AppendStriderObstacles(Player* bot, std::vector<hazard::Hazard>& out)
+    void AppendRouteObstacles(Player* bot, std::vector<hazard::Hazard>& out)
     {
-        // Use already observed striders, without refreshing assignments from
-        // inside a route query. Panic is a periodic fear, not a damage aura.
+        // Use the encounter snapshot without refreshing assignments from a route query.
+        // Register active pools even before the first party member steps inside.
         auto s=encountergroup::VashjState(bot);
-        if (!s || s->phase!=2) return;
+        if (!s) return;
+        if (s->phase==3)
+        {
+            for (ObjectGuid guid:s->nearby)
+            {
+                Creature* trigger=s->Get(bot,guid);
+                if (!trigger || trigger->GetEntry()!=Spores) continue;
+                DynamicObject* field=trigger->GetDynObject(ToxicSpores);
+                if (!field || !field->IsInWorld() || !field->GetDuration() || field->GetRadius()<=0.f) continue;
+                if (std::any_of(out.begin(),out.end(),[&](hazard::Hazard const& z)
+                    { return z.source==field->GetObjectGuid(); })) continue;
+                hazard::Hazard zone;
+                zone.kind=hazard::HazardKind::GroundAoe;
+                zone.source=field->GetObjectGuid();
+                zone.spell=ToxicSpores;
+                zone.x=field->GetPositionX();
+                zone.y=field->GetPositionY();
+                zone.z=field->GetPositionZ();
+                zone.radius=field->GetRadius()+bot->GetObjectBoundingRadius();
+                out.push_back(zone);
+            }
+            // Entangle affects nearby players, not the boss. Keep its radius
+            // out of ranged and healer paths even between casts.
+            if (s->finalAngle.count(bot->GetGUIDLow()))
+                if (Creature* boss=s->Get(bot,s->boss))
+                {
+                    hazard::Hazard zone;
+                    zone.kind=hazard::HazardKind::ScriptPoint;
+                    zone.source=boss->GetObjectGuid();
+                    zone.spell=Entangle;
+                    zone.x=boss->GetPositionX();
+                    zone.y=boss->GetPositionY();
+                    zone.z=boss->GetPositionZ();
+                    zone.radius=RootClearance-hazard::HAZARD_MARGIN;
+                    out.push_back(zone);
+                }
+            return;
+        }
+        if (s->phase!=2) return;
         for (auto const& k:s->kites)
         {
             Creature* c=s->Get(bot,k.strider);
@@ -2375,6 +2413,24 @@ namespace ai::vashj
         return true;
     }
 
+    static bool FreeFromSpores(PlayerbotAI* ai)
+    {
+        Player* bot=ai->GetBot();
+        if (bot->getClass()!=CLASS_PALADIN || !bot->IsSpellReady(Freedom) || bot->HasGCD(nullptr)
+            || bot->IsNonMeleeSpellCasted(false)) return false;
+        Player* victim=nullptr;
+        for (GroupReference* ref=bot->GetGroup()->GetFirstMember();ref;ref=ref->next())
+        {
+            Player* p=ref->getSource();
+            if (!p || !p->IsAlive() || !p->IsInMap(bot) || !p->HasAura(Entangle)
+                || !p->HasAura(ToxicSpores) || p->HasAura(Freedom)
+                || !ai->CanCastSpell(Freedom,p,EFFECT_MASK_ALL)) continue;
+            if (p==bot) { victim=p; break; }
+            if (!victim || p->GetHealthPercent()<victim->GetHealthPercent()) victim=p;
+        }
+        return victim && ai->CastSpell(Freedom,victim);
+    }
+
     static bool FinalPost(PlayerbotAI* ai,State& s,bool tank,bool healer)
     {
         Player* bot=ai->GetBot();
@@ -2398,10 +2454,21 @@ namespace ai::vashj
         };
         float const x=bot->GetPositionX(),y=bot->GetPositionY();
         bool const mt=tank && id==s.BossTank(bot);
-        bool const danger=poisoned(x,y) || (!tank && crowded(x,y))
+        bool const spread=s.finalAngle.count(id)!=0;
+        float const cx=spread ? boss->GetPositionX() : X;
+        float const cy=spread ? boss->GetPositionY() : Y;
+        bool const close=spread && std::hypot(x-cx,y-cy)<RootClearance;
+        bool const pool=poisoned(x,y);
+        bool const danger=pool || close || (!tank && crowded(x,y))
             || (mt && boss->GetVictim()==bot && poisoned(boss->GetPositionX(),boss->GetPositionY()));
+        if (pool || close)
+        {
+            // Keep an admitted escape instead of changing the goal every tick.
+            auto const result=botmove::EscapeFromHazards(bot,botmove::RouteHazards(bot));
+            if (result==botmove::HazardEscape::Moving || result==botmove::HazardEscape::Deferred) return true;
+        }
         if (!danger && bot->IsNonMeleeSpellCasted(false)) return false;
-        float angle=std::atan2(y-Y,x-X), radius=std::hypot(x-X,y-Y);
+        float angle=std::atan2(y-cy,x-cx), radius=std::hypot(x-cx,y-cy);
         Unit* focus=nullptr;
         if (tank)
         {
@@ -2431,47 +2498,41 @@ namespace ai::vashj
             if (!danger) return !healer && ai->IsMelee(bot);
             radius=32.f;
         }
-        else if (auto it=s.angle.find(id); it!=s.angle.end())
+        else if (auto it=s.finalAngle.find(id); it!=s.finalAngle.end())
         {
             focus=healer ? nullptr : Focus(bot,false);
             if (!danger && focus && IsElemental(focus)) return false;
             angle=it->second;
-            radius=healer ? 15.f : 22.f;
-            if (!healer)
-            {
-                if (auto post=s.finalAngle.find(id); post!=s.finalAngle.end()) angle=post->second;
-                if (bot->getClass()==CLASS_HUNTER) radius=25.f;
-            }
-            else if (!danger && radius<=18.f)
-            {
-                Player* patient=nullptr;
-                bool busy=false;
-                if (HealDuty(bot,patient,busy) && busy && bot->IsWithinDistInMap(patient,36.f)
-                    && bot->IsWithinLOSInMap(patient)) return false;
-            }
-            // Keep a usable firing position after stepping out of a pool.
-            if (!danger && partypos::ReachedPoint2d(bot,X+radius*std::cos(angle),Y+radius*std::sin(angle),6.f)
+            radius=healer ? 22.f : bot->getClass()==CLASS_HUNTER ? 28.f : 26.f;
+            if (!danger && partypos::ReachedPoint2d(bot,cx+radius*std::cos(angle),cy+radius*std::sin(angle),3.f)
                 && (!focus || (bot->IsWithinDistInMap(focus,WaterRange(bot)) && bot->IsWithinLOSInMap(focus)))) return false;
         }
         else if (!danger) return false;
         if (danger && !charged)
         {
-            angle=std::atan2(y-Y,x-X);
-            radius=std::clamp(std::hypot(x-X,y-Y),8.f,25.f);
+            angle=std::atan2(y-cy,x-cx);
+            radius=std::clamp(std::hypot(x-cx,y-cy),spread ? 22.f : 8.f,28.f);
         }
-
+        Player* patient=nullptr;
+        bool dedicated=false;
+        if (healer) HealDuty(bot,patient,dedicated);
         float const range=focus ? WaterRange(bot) : 0.f;
         float best=1e9f;
         Point goal{};
         for (float turn:{0.f,.4f,-.4f,.8f,-.8f,1.2f,-1.2f,1.6f,-1.6f,2.f,-2.f,2.4f,-2.4f,2.8f,-2.8f,3.14f})
             for (float r:{radius,std::max(6.f,radius-6.f),std::min(29.f,radius+6.f)})
             {
+                if (spread && r<RootClearance+1.6f) continue;
                 Point p=Ring(angle+turn,r);
+                p.x+=cx-X;
+                p.y+=cy-Y;
                 float const score=danger ? std::hypot(x-p.x,y-p.y) : radius*std::abs(turn)+std::abs(r-radius);
                 if (score>=best || (danger && partypos::ReachedPoint2d(bot,p.x,p.y,1.6f))
                     || poisoned(p.x,p.y) || (!tank && crowded(p.x,p.y))
                     || (!tank && CrossesElite(bot,s,p))
                     || !partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)) continue;
+                if (!danger && patient && (patient->GetDistance2d(p.x,p.y)>36.f
+                    || !patient->IsWithinLOS(p.x,p.y,p.z+bot->GetCollisionHeight()))) continue;
                 if (!danger && focus && (focus->GetDistance2d(p.x,p.y)>range
                     || !focus->IsWithinLOS(p.x,p.y,p.z+bot->GetCollisionHeight()))) continue;
                 best=score;
@@ -2494,6 +2555,8 @@ namespace ai::vashj
         bool tank=PlayerbotAI::IsTank(bot);
         bool const healer=PlayerbotAI::IsHeal(bot);
         auto it=s->angle.find(id);
+        if (s->phase==3 && (!bot->HasAura(ToxicSpores) || bot->HasAura(Entangle))
+            && FreeFromSpores(ai)) return true;
         if (s->phase==2 && !s->kites.empty() && !bot->GetItemByEntry(Core)
             && ai->CanMove() && !ai->IsJumping() && GiveWay(bot,*s))
         {

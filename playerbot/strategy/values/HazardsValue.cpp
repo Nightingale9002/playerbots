@@ -1618,7 +1618,7 @@ namespace ai::botmove
         std::vector<hazard::Hazard> result(hazards.begin(), hazards.end());
         pullback::AppendRouteObstacles(bot, path, result);
         if (bot && bot->GetMapId() == ai::vashj::MapId)
-            ai::vashj::AppendStriderObstacles(bot, result);
+            ai::vashj::AppendRouteObstacles(bot, result);
         if(auto provider=ExtraRouteHazards())
         {
             auto extra=provider(bot);result.insert(result.end(),extra.begin(),extra.end());
