@@ -147,7 +147,7 @@ namespace {
 
         uint32 const map=target->GetMapId(), entry=target->GetEntry();
         Creature* creature=static_cast<Creature*>(target);
-        if (map==vashj::MapId && vashj::FreeStriderDamage(bot,target,true)) return true;
+        if (map==vashj::MapId && vashj::FreeStriderDamage(bot,target)) return true;
         if (bosshealing::IsBoss(creature)) return true;
         if (combatrank::IsTrashOverride(creature)) return false;
         // Formation registration includes trash and illusions. Keep scripted
