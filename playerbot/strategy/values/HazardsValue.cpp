@@ -990,6 +990,7 @@ namespace ai::botmove
             std::vector<pointgrid::Circle> pools;
             float const limit=vashj::DeckLimit(bot);
             float depth=0.f;
+            unsigned covering=0;
             auto const now=time(nullptr);
             for (auto const& zone:hazards)
             {
@@ -997,25 +998,60 @@ namespace ai::botmove
                     || (zone.expiresAt && now>time_t(zone.expiresAt)) || !hazard::Dodges(bot,zone)) continue;
                 float const dx=zone.x-start.x,dy=zone.y-start.y,r=hazard::Reach(zone);
                 pools.push_back({dx,dy,r});
+                if (dx*dx+dy*dy<=r*r) ++covering;
                 depth=std::max(depth,r-std::sqrt(dx*dx+dy*dy));
             }
             auto it=std::lower_bound(offsets.begin(),offsets.end(),depth*depth,
                 [](Point const& p,float d){return p.squaredLength()<d;});
             Movement::PointsArray nodes;
-            for (;it!=offsets.end();++it)
-            {
-                if (std::any_of(pools.begin(),pools.end(),[&](pointgrid::Circle const& c) {
-                    float const dx=it->x-c.x,dy=it->y-c.y;
-                    return dx*dx+dy*dy<=c.radius*c.radius;
-                })) continue;
-                Point p=start+*it;
+            // Keep shortest exits first. Within one ring, prefer less time
+            // in overlapping pools without adding any path searches.
+            auto exposure=[&](Point const& d) {
+                float const length2=d.squaredLength();
+                float cost=0.f;
+                for (auto const& c:pools)
+                {
+                    float const dot=d.x*c.x+d.y*c.y;
+                    float const cross=d.x*c.y-d.y*c.x;
+                    float const disc=length2*c.radius*c.radius-cross*cross;
+                    if (disc<=0.f) continue;
+                    float const span=std::sqrt(disc);
+                    cost+=std::max(0.f,std::min(length2,dot+span)-std::max(0.f,dot-span));
+                }
+                return cost;
+            };
+            auto add=[&](Point const& d) {
+                Point p=start+d;
                 if ((limit>0.f && !vashj::InsideDeck(limit,p.x,p.y))
                     || !partypos::TerrainOK(bot->GetMap(),start.z,p.x,p.y,p.z)
-                    || !OutsideHazards(bot,hazards,p)) continue;
+                    || !OutsideHazards(bot,hazards,p)) return;
                 nodes.push_back(p);
-                // The shared budget attempts one route. Keep the next slot so
-                // a rejected path resumes at its neighbour instead of wrapping.
-                if (nodes.size()>size_t(cursor)+1) break;
+            };
+            std::vector<std::pair<float,Point>> ring;
+            while (it!=offsets.end() && nodes.size()<=size_t(cursor)+1)
+            {
+                float const length2=it->squaredLength();
+                ring.clear();
+                do
+                {
+                    Point const& d=*it++;
+                    if (std::any_of(pools.begin(),pools.end(),[&](pointgrid::Circle const& c) {
+                        float const dx=d.x-c.x,dy=d.y-c.y;
+                        return dx*dx+dy*dy<=c.radius*c.radius;
+                    })) continue;
+                    if (covering<2) add(d);
+                    else ring.emplace_back(0.f,d);
+                } while (covering>=2 && it!=offsets.end() && it->squaredLength()==length2);
+                if (ring.size()>1)
+                {
+                    for (auto& candidate:ring) candidate.first=exposure(candidate.second);
+                    std::stable_sort(ring.begin(),ring.end(),[](auto const& a,auto const& b){return a.first<b.first;});
+                }
+                for (auto const& candidate:ring)
+                {
+                    add(candidate.second);
+                    if (nodes.size()>size_t(cursor)+1) break;
+                }
             }
             return nodes;
         }
