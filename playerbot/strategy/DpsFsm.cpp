@@ -15848,6 +15848,14 @@ namespace ai
         return pull.puller && (patient == pull.puller || patient == pull.holder);
     }
 
+    // Nightmare Seed removes the same temporary health from current and
+    // maximum HP on expiry. Heal the real deficit while the aura is active.
+    static bool NeedsSeedHeal(Unit* patient)
+    {
+        return patient && patient->IsPlayer() && patient->IsAlive()
+            && patient->GetHealth() < patient->GetMaxHealth() && patient->HasAura(28726);
+    }
+
     static bool HealInWorkingRange(Player* bot, Unit* patient, HealPullContext const& pull,
         float defaultRange, float* actualRange = nullptr)
     {
@@ -15856,7 +15864,7 @@ namespace ai
             if (actualRange) *actualRange = defaultRange;
             if (bot->IsWithinDistInMap(patient, defaultRange)) return true;
             // Inner Demon victims cannot close the gap while fighting their own target.
-            if (!healing::UseMarkedHealRange(bot, patient)
+            if (!NeedsSeedHeal(patient) && !healing::UseMarkedHealRange(bot, patient)
                 && !(patient->GetTypeId() == TYPEID_PLAYER
                     && encountercombat::Isolated(static_cast<Player*>(patient)))) return false;
         }
@@ -16017,7 +16025,7 @@ namespace ai
                 h.priorityHealGoal = 100.f;
             if (u->IsPlayer() && !(s.healing.fixedDuty && s.healing.raidHealing))
                 h.priorityHealGoal = std::max(h.priorityHealGoal, s.healing.healthGoal);
-            if (fullHealthPatient==u || sprayPatient==u) h.priorityHealGoal=100.0f;
+            if (fullHealthPatient==u || sprayPatient==u || NeedsSeedHeal(u)) h.priorityHealGoal=100.0f;
             if (duty.tank == u && encountercombat::council::PrioritizeFullHealth(bot, u)) h.priorityHealGoal = 100.0f;
             h.maintainBossTank = maintainBossTank && u == duty.tank;
             if (h.maintainBossTank) h.priorityHealGoal = 100.0f;
@@ -26333,9 +26341,9 @@ namespace ai
     }
 
     // 返回 true = 本 tick 由 HealCore 接管（包括 Decline：治疗者也要占住施法闸）。
-    // A trap or personal duel may leave a player
-    // outside every healer's selection range. Only the closest escort moves.
-    static Player* UncoveredRaidMember(Player* bot, Player* tank, bool duel)
+    // When no healer covers a marked player, use the existing escort selection
+    // and keep the assigned tank in range along the entire route.
+    static Player* UncoveredRaidMember(Player* bot, Player* tank, bool duel, bool seedOnly)
     {
         auto const reachable = [](Player* healer, Player* member)
         {
@@ -26344,11 +26352,14 @@ namespace ai
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->getSource();
+            if (seedOnly && !NeedsSeedHeal(member)) continue;
             if (!member || member == bot || member == tank || !member->IsAlive() || !member->IsInWorld()
                 || !member->IsInMap(bot) || !member->IsInCombat() || member->IsGameMaster()
                 || member->HasCharmer() || (duel && (!encountercombat::Isolated(member)
                     || member->GetHealth() == member->GetMaxHealth()))
-                || (reachable(bot, member) && (!duel || bot->IsWithinLOSInMap(member, true)))) continue;
+                || (seedOnly && (!encountertactics::AllowsHealingTarget(member)
+                    || !encountergroup::AllowsHealing(bot, member)))
+                || (reachable(bot, member) && ((!duel && !seedOnly) || bot->IsWithinLOSInMap(member, true)))) continue;
             float const mine = duel ? bot->GetDistance(member) : 0.f;
             bool covered = false;
             for (GroupReference* peer = bot->GetGroup()->GetFirstMember(); peer; peer = peer->next())
@@ -26442,8 +26453,9 @@ namespace ai
         {
             bool const duel = special && bot->GetMapId() == 548 && encountercombat::HasFireResistanceDuty(special)
                 && !encountercombat::Isolated(bot);
-            Player* member = (m->betweenSpiritBolts || duel) && !pull.puller
-                ? UncoveredRaidMember(bot, tank, duel) : nullptr;
+            bool const seedOnly = !m->betweenSpiritBolts && !duel;
+            Player* member = !pull.puller && (!seedOnly || bot->IsInCombat())
+                ? UncoveredRaidMember(bot, tank, duel, seedOnly) : nullptr;
             if (!member)
             {
                 m->workingPositionSweep = {};
