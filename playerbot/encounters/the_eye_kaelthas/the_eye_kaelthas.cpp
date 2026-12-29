@@ -765,6 +765,18 @@ namespace ai::the_eye_kaelthas
             if (fire)
             {
                 if (!holder) hazards.push_back(burn);
+                // Do not use the roar circle as a landing area for a
+                // bystander leaving the projected gaze lane.
+                if (bystander && !bot->HasAura(6346) && RoarDue(bot))
+                    if (Creature* fear = Advisor(bot,Sanguinar); fear && fear->GetVictim()!=bot)
+                    {
+                        hazard::Hazard roar = burn;
+                        roar.source = fear->GetObjectGuid();
+                        roar.x = fear->GetPositionX();
+                        roar.y = fear->GetPositionY();
+                        roar.z = fear->GetPositionZ();
+                        hazards.push_back(roar);
+                    }
                 bool const healer = PlayerbotAI::IsHeal(bot);
                 Team const team = healer ? Roster(bot,true) : Team{};
                 auto admits = [&](Movement::PointsArray const& path)
@@ -839,7 +851,15 @@ namespace ai::the_eye_kaelthas
                 >= std::min(gap, GazeClearance) - 0.1f;
         }
 
-        int JoinLoop(XY start, XY boss)
+        bool ClearOfRoar(XY start, XY post, XY const* roar)
+        {
+            if (!roar) return true;
+            float const gap = std::hypot(start.x-roar->x,start.y-roar->y);
+            return pullback::SegmentDistance(*roar,start,post) >= std::min(gap,36.f)-0.1f
+                && std::hypot(post.x-roar->x,post.y-roar->y) >= 36.f;
+        }
+
+        int JoinLoop(XY start, XY boss, XY const* roar)
         {
             auto gap = [](XY a, XY b) { return std::hypot(a.x-b.x,a.y-b.y); };
             float const lead = gap(start,boss);
@@ -850,13 +870,14 @@ namespace ai::the_eye_kaelthas
             {
                 XY const p = GazeLoop[i-1];
                 float const run = gap(start,p);
-                if (!CanReachPostAhead(start,boss,p)
+                if (!CanReachPostAhead(start,boss,p) || !ClearOfRoar(start,p,roar)
                     || pullback::SegmentDistance(boss,start,p)<std::min(lead,14.f)-0.1f
                     || pullback::SegmentDistance(Rally,start,p)<std::min(14.f,gap(start,Rally))-0.1f
                     || pullback::SegmentDistance(Rally,boss,p)<lane-0.1f) continue;
                 for (int step : {i,-i})
                 {
                     XY const next = GazeLoop[std::abs(NextPost(step))-1];
+                    if (!ClearOfRoar(p,next,roar)) continue;
                     // Prefer an entry that still has a lead after the turn.
                     float const room = std::min(gap(boss,p)-0.8f*run,
                         gap(boss,next)-0.8f*(run+gap(p,next)));
@@ -872,6 +893,20 @@ namespace ai::the_eye_kaelthas
         {
             XY const start{bot->GetPositionX(),bot->GetPositionY(),0.f};
             XY const boss{gaze->GetPositionX(),gaze->GetPositionY(),0.f};
+            // Sample outside the phase lock. A roar can become due mid-leg.
+            XY center{};
+            XY const* roar = nullptr;
+            if (fixated && !bot->HasAura(6346) && RoarDue(bot))
+                if (Creature* fear = Advisor(bot,Sanguinar))
+                {
+                    center = {fear->GetPositionX(),fear->GetPositionY(),0.f};
+                    roar = &center;
+                }
+            auto allowed = [&](int n)
+            {
+                XY const p = GazeLoop[std::abs(n)-1];
+                return CanReachPostAhead(start,boss,p) && ClearOfRoar(start,p,roar);
+            };
             int step;
             {
                 std::lock_guard<std::mutex> lock(guard);
@@ -880,14 +915,13 @@ namespace ai::the_eye_kaelthas
                     || it->second.player!=bot->GetGUIDLow() || it->second.wave!=Wave::Advisors) return false;
                 auto& route = it->second.gazeStep;
                 if (!fixated) { route=0; return false; }
-                if (route && !CanReachPostAhead(start,boss,GazeLoop[std::abs(route)-1]))
-                    route=0;
-                if (!route) route=JoinLoop(start,boss);
+                if (route && !allowed(route)) route=0;
+                if (!route) route=JoinLoop(start,boss,roar);
                 if (route)
                 {
                     XY const p = GazeLoop[std::abs(route)-1];
                     if (partypos::ReachedPoint2d(bot,p.x,p.y,3.f)) route=NextPost(route);
-                    if (!CanReachPostAhead(start,boss,GazeLoop[std::abs(route)-1])) route=0;
+                    if (!allowed(route)) route=0;
                 }
                 step=route;
             }
@@ -902,7 +936,9 @@ namespace ai::the_eye_kaelthas
                 for (auto const& p : path)
                 {
                     XY const next{p.x,p.y,0.f};
-                    if (pullback::SegmentDistance(boss,last,next)<margin) return false;
+                    if (pullback::SegmentDistance(boss,last,next)<margin
+                        || (roar && pullback::SegmentDistance(*roar,last,next)
+                            < std::min(36.f,std::hypot(start.x-roar->x,start.y-roar->y))-0.1f)) return false;
                     last=next;
                 }
                 return FireRoute(bot,fire,false,start,path);
@@ -1027,7 +1063,7 @@ namespace ai::the_eye_kaelthas
                 return Lane::Ranged;
             };
             Lane const role = lane(bot);
-            if (role == Lane::Heal && bot->IsNonMeleeSpellCasted(false)) return false;
+            if (bot->IsNonMeleeSpellCasted(false,false,true)) return false;
             unsigned slot = 0;
             for (auto* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             {
@@ -1321,16 +1357,23 @@ namespace ai::the_eye_kaelthas
             Creature* fear = actors.fear;
             // While burning Thaladred the ranged group never needs to
             // follow him through the baron, even between two roars.
-            bool const backLine = actors.gaze && !PlayerbotAI::IsTank(bot)
+            if (!fear || fear->GetVictim()==bot || (actors.gaze && actors.gaze->GetVictim()==bot)) return false;
+            bool const ranged = !PlayerbotAI::IsTank(bot)
                 && !bot->GetPlayerbotAI()->IsMelee(bot) && !PlayerbotAI::IsHeal(bot)
                 && (!actors.fire || bot->getClass()!=CLASS_WARLOCK || Roster(bot).fire!=bot);
-            bool const due = fear && RoarDue(bot);
-            if (!fear || bot->HasAura(6346) || (!backLine && !due) || fear->GetVictim()==bot
-                || (actors.gaze && actors.gaze->GetVictim()==bot)) return false;
+            bool const backLine = actors.gaze && ranged;
+            // Knockback can leave the last runner outside normal acquisition
+            // distance. Recover to the same firing ring without forcing a pull.
+            bool const rejoin = ranged && !actors.gaze && CurrentWave(bot)==Wave::Advisors
+                && !bot->GetVictim() && fear->GetDistance(bot,true,DIST_CALC_COMBAT_REACH)
+                    > partypos::RangedRotationRange(bot,0.f)
+                && fear->GetDistance2d(bot->GetPositionX(),bot->GetPositionY(),DIST_CALC_NONE)>RoarPost*RoarPost;
+            bool const due = RoarDue(bot);
+            if (!rejoin && (bot->HasAura(6346) || (!backLine && !due))) return false;
             if (PlayerbotAI::IsTank(bot) && Roster(bot,true).main==bot) return false;
             float const x = bot->GetPositionX(), y = bot->GetPositionY();
             float const range = fear->GetDistance2d(x,y,DIST_CALC_NONE);
-            if (range >= 36.f*36.f)
+            if (!rejoin && range >= 36.f*36.f)
             {
                 // Allow casts, but do not resume a chase into the circle.
                 if (!bot->movespline->Finalized())
@@ -1347,7 +1390,7 @@ namespace ai::the_eye_kaelthas
 
             // Between roars this is only a positioning correction. Let the
             // current cast land before following the moving fear boundary.
-            if (!due && bot->IsNonMeleeSpellCasted(false,false,true)) return false;
+            if ((!due || rejoin) && bot->IsNonMeleeSpellCasted(false,false,true)) return false;
             spread::Point const center{fear->GetPositionX(),fear->GetPositionY(),fear->GetPositionZ()};
             float const angle = backLine ? std::atan2(Rally.y-center.y,Rally.x-center.x)
                 : std::atan2(y-center.y,x-center.x);
@@ -1383,7 +1426,7 @@ namespace ai::the_eye_kaelthas
 
         bool PrepareAdvisor(Player* bot, Creature* next)
         {
-            if (!next) return false;
+            if (!next || bot->IsNonMeleeSpellCasted(false,false,true)) return false;
             Team const team = Roster(bot, next->GetEntry() == Sanguinar);
             spread::Point const center{next->GetPositionX(),next->GetPositionY(),next->GetPositionZ()};
             if (next->GetEntry()!=Capernian)
