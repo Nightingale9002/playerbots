@@ -590,20 +590,30 @@ namespace ai::alar
             if (!bot->GetPlayerbotAI() || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot)
                 || (scene.stage != Stage::Ground && scene.stage != Stage::Platform)) return nullptr;
             bool const melee = bot->GetPlayerbotAI()->IsMelee(bot);
-            if (!melee && bot->getClass() != CLASS_HUNTER) return nullptr;
+            bool const support = !melee && bot->getClass() != CLASS_HUNTER;
+            if (support && scene.stage != Stage::Ground) return nullptr;
             Duty const duty = Assign(bot, boss, scene);
             Player* tank = duty.collector;
             // Keep finishers off the moving pack during the post-Quills handoff.
             if (!tank || duty.bridge) return nullptr;
             Unit* focus = nullptr;
+            unsigned pressure = 0;
             for (Unit* add : tank->getAttackers())
             {
                 if (add->GetEntry() != Ember || !add->IsAlive() || !add->IsInMap(bot)
                     || !bot->CanAttack(add) || !OnCollectorFloor(tank, add) || !Secured(tank, add)) continue;
+                ++pressure;
                 if (!focus || std::make_pair(add->GetHealth(), add->GetGUIDLow())
                     < std::make_pair(focus->GetHealth(), focus->GetGUIDLow())) focus = add;
             }
             if (!focus || (melee && !MeleeWindow(focus))) return nullptr;
+            // A second wave is overlapping the first. Help from the firing
+            // line, without dragging casters into the pack or away from Al'ar.
+            if (support && (pressure < 3 || !bot->IsWithinDistInMap(focus, 30.f)
+                || !bot->IsWithinLOSInMap(focus, true))) return nullptr;
+            // Leave room for the death blast and incoming swings. Stop
+            // direct damage before the last volley is already in flight.
+            if (!MeleeWindow(focus) && tank->GetHealth() < 11000u) return nullptr;
             // All finishers select the same Ember. Hold the last shots if
             // a player has not yet cleared the blast radius.
             if (focus->GetHealthPercent() <= 20.f)
@@ -834,8 +844,22 @@ namespace ai::alar
             CreatureList embers;
             GetCreatureListWithEntryInGrid(embers, bot, Ember, 90.f);
             for (Creature* add : embers)
+            {
                 if (Loose(bot, add) && PossibleAttackTargetsValue::AllowsDamageTarget(add, bot))
                     targets.push_back(add);
+
+                // Righteous Defense is cast on the ally, not at the Ember's
+                // elevation. Request only a taunt, never a chase up the ramp.
+                if (bot->getClass() != CLASS_PALADIN || OnCollectorFloor(bot, add)
+                    || !add->IsAlive() || !add->IsInCombat() || !bot->CanAttack(add)) continue;
+                Unit* ally = add->GetVictim();
+                if (!ally || ally == bot || !ally->IsPlayer() || !ally->IsAlive()
+                    || static_cast<Player*>(ally)->GetGroup() != bot->GetGroup()
+                    || !ally->getAttackers().count(add) || ally->getAttackers().count(boss)
+                    || boss->GetVictim() == ally || !bot->IsWithinDistInMap(ally, 40.f)
+                    || !bot->IsWithinLOSInMap(ally, true)) continue;
+                if (!handoff || add->GetGUIDLow() < handoff->GetGUIDLow()) handoff = add;
+            }
             auto rank = [bot](Unit* u)
             {
                 Unit* v = u->GetVictim();
