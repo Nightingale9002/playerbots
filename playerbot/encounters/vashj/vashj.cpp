@@ -129,7 +129,7 @@ namespace ai::vashj
             bool onDeck=false;
         };
         std::vector<Kite> kites;
-        uint32 shieldAt=0, waveAt=0, eliteAt=0;
+        uint32 shieldAt=0, taintedDownAt=0, waveAt=0, eliteAt=0;
         unsigned finalCarrier=0;
 
         bool OnDeck(Unit const* walker) const
@@ -260,7 +260,11 @@ namespace ai::vashj
             if (next!=phase)
             {
                 phase=next;
-                if (phase==2) shieldAt=waveAt=eliteAt=now;
+                if (phase==2)
+                {
+                    shieldAt=waveAt=eliteAt=now;
+                    taintedDownAt=finalCarrier=0;
+                }
                 sLog.outString("[VASHJ] phase=%u hp=%.1f",phase,lady->GetHealthPercent());
             }
             if (phase==1) return;
@@ -274,7 +278,12 @@ namespace ai::vashj
                 if (c->GetEntry()==Tainted)
                 {
                     if (c->IsAlive()) found=c->GetObjectGuid();
-                    else if (c->GetObjectGuid()==tainted && c->m_loot) corpse=tainted;
+                    else if (c->GetObjectGuid()==tainted && c->m_loot && corpse!=tainted)
+                    {
+                        // Record the first lootable frame, not the later pickup.
+                        taintedDownAt=now;
+                        corpse=tainted;
+                    }
                 }
                 if (c->IsAlive())
                 {
@@ -1935,12 +1944,11 @@ namespace ai::vashj
                 {
                     GameObject* goal=goals[i];
                     if (!goal->IsAtInteractDistance(bot) || !goal->CanUseNow(bot)) continue;
-                    // First strider at ~62s, then one per minute. Time the last
-                    // pillar from the observed shield, not a rolling wave clock.
-                    // Leave five seconds for cast completion before wave five.
-                    // An early kill does not move this opening forward.
-                    constexpr uint32 lastOpenMs=62000u+4u*60000u-5000u;
-                    if (active==1 && WorldTimer::getMSTimeDiff(s.shieldAt,now)<lastOpenMs)
+                    // The next tainted spawn is 50s after the last kill.
+                    // Leave five seconds before whichever wave comes first.
+                    constexpr uint32 lead=5000u;
+                    if (active==1 && WorldTimer::getMSTimeDiff(s.shieldAt,now)<62000u+4u*60000u-lead
+                        && (!s.taintedDownAt || WorldTimer::getMSTimeDiff(s.taintedDownAt,now)<50000u-lead))
                     {
                         s.finalCarrier=urgent ? 0 : id;
                         if (urgent) break;
