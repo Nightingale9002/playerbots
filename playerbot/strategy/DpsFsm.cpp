@@ -5111,7 +5111,8 @@ namespace
                 char const* failure = nullptr;
                 spread::Point goal;
                 goal.x = bx; goal.y = by; goal.z = s.target->GetPositionZ();
-                if (encounterposition::mechanics::MoveToPoint(s.bot, goal, s.target, 0.8f, false, &failure))
+                if (encounterposition::mechanics::MoveToPoint(s.bot, goal, s.target, 0.8f, false,
+                    &failure, spread::RouteEnd::Exact, s.target))
                     return true;
             }
         }

@@ -59,7 +59,7 @@ namespace ai::botmove
     // Use only the surface connected to both ends of this bearing. The regular
     // path request still owns collision, obstacle and endpoint validation.
     static bool OffsetSurface(dtNavMeshQuery const& query, float const* start, float const* target,
-        float const* offset, float& height)
+        float const* offset, float& height, bool flank)
     {
         dtQueryFilter filter;
         filter.setIncludeFlags(NAV_GROUND);
@@ -74,10 +74,18 @@ namespace ai::botmove
         dtPolyRef visited[64];
         int count = 0;
         float hit = 0.f, normal[3], floor;
-        dtStatus const status = query.raycast(first, feet, target, &filter, &hit, normal, visited, &count, 64);
+        // A rear point need not lie along the line to the victim. Trace to
+        // the requested XY from our own floor before planning the exact path.
+        float const* end = flank ? offset : target;
+        dtStatus const status = query.raycast(first, feet, end, &filter, &hit, normal, visited, &count, 64);
         if (dtStatusFailed(status) || dtStatusDetail(status, DT_BUFFER_TOO_SMALL) || !count || hit < 1.f
-            || dtStatusFailed(query.getPolyHeight(visited[count-1], target, &floor))
-            || std::fabs(floor - target[1]) > 1.f) return false;
+            || dtStatusFailed(query.getPolyHeight(visited[count-1], end, &floor))
+            || !std::isfinite(floor) || std::fabs(floor - end[1]) > (flank ? bounds[1] : 1.f)) return false;
+        if (flank)
+        {
+            height = floor;
+            return true;
+        }
         for (int i = 0; i < count; ++i)
             if (dtStatusSucceed(query.getPolyHeight(visited[i], offset, &height)))
                 return std::isfinite(height);
@@ -762,7 +770,7 @@ namespace ai
                 float const target[] = {offsetTarget->GetPositionY(), offsetTarget->GetPositionZ(), offsetTarget->GetPositionX()};
                 float const point[] = {goal.y, goal.z, goal.x};
                 float surface;
-                if (query && query->getAttachedNavMesh() && botmove::OffsetSurface(*query, start, target, point, surface))
+                if (query && query->getAttachedNavMesh() && botmove::OffsetSurface(*query, start, target, point, surface, toward == offsetTarget))
                     goal.z = surface;
             }
             Movement::PointsArray path;
@@ -985,11 +993,11 @@ namespace ai
                 Unit* toward)
             {
                 // 已有调用方（圣女/祖阿曼）保留原有遭遇路径规则，移动本身走公共实现。
-                return encounterposition::MoveToPoint(bot, goal, [bot](Movement::PointsArray const& path)
+                return encounterposition::PlanPointMove(bot, goal, [bot](Movement::PointsArray const& path)
                 {
                     return MurmurAuraPathSafe(bot, path) && janalai::FirewallPathSafe(bot, path)
                         && zuljin::EagleReturnSafe(bot, path);
-                }, face, routeTolerance, backpedal, failure, end, toward);
+                }, face, routeTolerance, backpedal, failure, end, toward, true, toward);
             }
 
             // 机制槽位点：沿"center→bot"径向取距 center = distance 的地面点。
