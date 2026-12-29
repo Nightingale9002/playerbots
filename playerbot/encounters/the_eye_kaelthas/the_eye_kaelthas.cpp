@@ -677,17 +677,24 @@ namespace ai::the_eye_kaelthas
 
         // Only the warlock should be close at activation. 37018 spreads
         // within 8 yd and triggers a second, 5 yd area on every carrier.
+        // The advisors revive where they fell. Use the open floor toward
+        // the entrance, clear of the weapons and the returning melee tanks.
+        constexpr float FireLine = 752.f;
+        spread::Point const FirePull{716.f,-13.24f,46.78f};
+
         spread::Point FirePost(spread::Point center, Lane lane, unsigned rank)
         {
-            // The console and the drop south of the platform block lines
-            // across that edge. Use the open arc and leave the front to the tank.
             if (lane==Lane::Fire) return {center.x-16.f,center.y,center.z};
+            // Leave both ends of the pull lane open. Idle melee wait on
+            // the engineer side, away from the path and the ranged arc.
             if (lane==Lane::Cast)
-                return spread::InnerRingPoint(center,26.5f,0.f,rank<9 ? 9-rank : rank+1,18);
+                return spread::InnerRingPoint(center,26.5f,0.f,rank<6 ? 6-rank : rank+3,15);
             if (lane==Lane::Heal)
-                return spread::InnerRingPoint(center,38.f,0.f,rank<5 ? 18-2*rank : rank==5 ? 23 : 8+2*rank,36);
-            unsigned const slot=rank%2 ? (rank+1)/2 : (30-rank/2)%30;
-            return spread::InnerRingPoint(center,51.f,spread::Pi,slot,30);
+            {
+                constexpr unsigned slots[] = {18,15,12,9,30,23,20};
+                return spread::InnerRingPoint(center,38.f,0.f,rank<7 ? slots[rank] : 26+2*(rank-7),36);
+            }
+            return {774.f+7.f*rank,16.f,48.73f};
         }
 
         bool PrepareAdvisor(Player* bot, Creature* next)
@@ -734,15 +741,29 @@ namespace ai::the_eye_kaelthas
             // Leave positions stable when another member dies. An interrupted
             // healer can finish a cast instead of chasing a sub-yard correction.
             if (role==Lane::Heal && bot->IsNonMeleeSpellCasted(false)) return false;
-            auto const post = FirePost(center,role,rank);
+            bool const pulling = center.x > FireLine && team.fire;
+            if (pulling && role==Lane::Fire && !Waiting(next))
+            {
+                // Secure an actual lead before leaving casting range. Do
+                // not run back toward a caster finishing a stationary cast.
+                if (next->GetVictim()!=bot || (bot->GetPositionX()>FireLine
+                    && !tanksplit::HasSecuredMob(*next,*bot,tanksplit::ThreatLead(*next,*bot))))
+                    return false;
+                if (partypos::ReachedPoint2d(bot,FirePull.x,FirePull.y,1.f))
+                    return botmove::Hold(bot,MovementOwner::BossMechanic);
+                return TakePost(bot,FirePull,1.f,spread::RouteEnd::Advance);
+            }
+            // Stage once around the expected stop, not around a moving target.
+            auto const post = FirePost(pulling && role!=Lane::Fire
+                ? spread::Point{746.f,FirePull.y,FirePull.z} : center,role,rank);
             if (yieldOpening && bot->GetDistance2d(center.x,center.y) >= 22.f
                 && pullback::SegmentDistance({center.x,center.y,center.z},
                     {bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()},
                     {post.x,post.y,post.z}) < 22.f)
                 return botmove::Hold(bot, MovementOwner::BossMechanic);
-            // Waiting melee may need several safe legs to clear the casters.
-            // Keep the original outer post until ReachedPoint2d confirms it.
-            return TakePost(bot,post,0.6f,role == Lane::Wait ? spread::RouteEnd::Advance : spread::RouteEnd::Exact);
+            if (pulling && role==Lane::Cast && partypos::ReachedPoint2d(bot,post.x,post.y,1.f))
+                return botmove::Hold(bot,MovementOwner::BossMechanic);
+            return TakePost(bot,post,role==Lane::Wait ? 1.f : 0.6f,spread::RouteEnd::Advance);
         }
     }
 
@@ -1294,7 +1315,19 @@ namespace ai::the_eye_kaelthas
                 return early::PrepareAdvisor(bot,early::Next(bot));
             }
             if (wave == Wave::Advisors)
-                return early::EquipWeapons(ai, bot, true);
+            {
+                if (early::EquipWeapons(ai, bot, true)) return true;
+                // Approach the actual body from the raid side while the
+                // advisors are waking. Do not chase a live caster here.
+                if (bot->getClass()==CLASS_WARLOCK && early::ReturningFireTank(bot)==bot)
+                {
+                    Creature* fire = early::Stored(bot,early::Capernian);
+                    if (fire && fire->GetPositionX()<=early::FireLine && !early::WeaponFocus(bot))
+                        return early::TakePost(bot,{fire->GetPositionX()+18.f,fire->GetPositionY(),
+                            fire->GetPositionZ()},1.f,spread::RouteEnd::Advance);
+                }
+                return false;
+            }
             // The weapons are summons, so the normal boss-only trigger misses
             // this pickup. Use the first available global while the mace lives.
             constexpr uint32 wings = 31884;
