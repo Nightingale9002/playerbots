@@ -485,15 +485,27 @@ namespace ai::encountergroup
                 || assigned==state.duties.plan.owners.end())return nullptr;
             // A single opening assignment does not reserve attacks after contact.
             // Only use the locked roster here; live role queries may re-enter this mutex.
-            if (canAssist && state.started && state.actors.size() == 1 && state.posts.empty()
-                && !state.gruul && !state.tide && !state.lady && !state.council
-                && target->IsAlive() && target->IsInCombat() && target->GetVictim()
-                && bot->IsAlive() && bot->IsInCombat() && assigned->second != bot->GetGUIDLow())
+            bool const lady = state.lady && target->GetEntry() == vashj::Boss;
+            if (state.started && (lady || (canAssist && state.actors.size() == 1 && state.posts.empty()
+                    && !state.gruul && !state.tide && !state.lady && !state.council))
+                && target->IsAlive() && target->IsInCombat() && target->GetVictim())
             {
-                auto const member = std::lower_bound(state.roster.begin(), state.roster.end(), bot->GetGUIDLow(),
-                    [](ReadyMember const& row, uint32 guid) { return row.member.guid < guid; });
-                *canAssist = member != state.roster.end() && member->member.guid == bot->GetGUIDLow()
-                    && member->member.tank;
+                auto rosterTank = [&](uint32 id) {
+                    auto const member = std::lower_bound(state.roster.begin(), state.roster.end(), id,
+                        [](ReadyMember const& row, uint32 guid) { return row.member.guid < guid; });
+                    return member != state.roster.end() && member->member.guid == id && member->member.tank;
+                };
+                if (canAssist && bot->IsAlive() && bot->IsInCombat()
+                    && (lady ? !bot->HasCharmer() : assigned->second != bot->GetGUIDLow()))
+                    *canAssist = rosterTank(bot->GetGUIDLow());
+                // Grounding swaps change who holds Vashj. Assisting is not a taunt order.
+                if (lady && target->GetVictim()->GetTypeId() == TYPEID_PLAYER)
+                {
+                    Player* holder = static_cast<Player*>(target->GetVictim());
+                    if (Eligible(holder) && holder->IsAlive() && !holder->HasCharmer()
+                        && holder->GetGroup() == bot->GetGroup() && rosterTank(holder->GetGUIDLow()))
+                        return holder;
+                }
             }
             Player* owner=bot->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,assigned->second));
             return Eligible(owner) && owner->IsAlive() && owner->IsInMap(bot)
@@ -1302,11 +1314,6 @@ namespace ai::encountergroup
     }
     bool ReleasedTank(Player* bot,Unit* assistTarget)
     {
-        // Grounding taunts change the active tank, not the opening assignment.
-        if (assistTarget && assistTarget->GetEntry() == vashj::Boss)
-            return bot && bot->GetMapId() == vashj::MapId && assistTarget->IsInMap(bot)
-                && assistTarget->IsAlive() && assistTarget->IsInCombat() && assistTarget->GetVictim() == bot
-                && bot->IsAlive() && !bot->HasCharmer() && PlayerbotAI::IsTank(bot);
         if (assistTarget && assistTarget->GetEntry() == zuljin::Boss)
             return zuljin::RecoveryBoss(bot) == assistTarget;
         return karathress::CanAssist(bot,assistTarget) || leotheras::AssistBoss(bot,assistTarget)

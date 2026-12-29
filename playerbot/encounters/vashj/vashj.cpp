@@ -1040,6 +1040,8 @@ namespace ai::vashj
         }
     }
 
+    static bool HeldByTank(Player* bot, State const& s, Unit* enemy);
+
     resources::Window ManaWindow(Player* bot, Unit* target, resources::Actor const& actor)
     {
         using dpsfsm::Spec;
@@ -1052,7 +1054,13 @@ namespace ai::vashj
         auto state = encountergroup::VashjState(bot);
         if (!state) return Window::Ordinary;
         if (target->GetEntry() == Boss && target->GetObjectGuid() == state->boss)
+        {
+            // Spare tank swings restore mana between swaps. Resume threat generation on pickup.
+            if (state->phase != 2 && actor.Matches(Role::Tank, CLASS_PALADIN)
+                && target->GetVictim() != bot && bot->getAttackers().empty() && HeldByTank(bot,*state,target))
+                return Window::Conserve;
             return state->phase == 1 && actor.Matches(Role::Damage) ? Window::Conserve : Window::Ordinary;
+        }
 
         if (target->GetEntry() != Enchanted) return Window::Ordinary;
         if (state->phase != 2 || target->GetDistance2d(X, Y) <= PlatformRadius) return Window::Urgent;
@@ -1409,16 +1417,18 @@ namespace ai::vashj
             // An empty assignment keeps an idle tank off the other tank's pack.
             return true;
         }
+        unsigned const id=bot->GetGUIDLow();
+        auto* boss=s->Get(bot,s->boss);
+        if (id==s->BossTank(bot) && boss) out.push_back(boss);
         if (s->phase==3)
-        {
-            unsigned const id=bot->GetGUIDLow();
-            if (id==s->BossTank(bot)) out.push_back(s->Get(bot,s->boss));
             for (auto guid:s->nearby)
                 if (auto* c=s->Get(bot,guid);c && c->IsAlive() && c->GetEntry()==Elite && s->pickups[guid]==id)
                     out.push_back(c);
-            return true;
-        }
-        if (out.empty() && bot->GetGUIDLow()==s->BossTank(bot)) out.push_back(s->Get(bot,s->boss));
+        // Keep the pull and assigned elites exclusive. Idle tanks can build threat after contact.
+        if (out.empty() && boss && boss->IsAlive() && boss->IsInCombat() && boss->GetVictim()
+            && bot->IsAlive() && bot->IsInCombat() && !bot->HasCharmer()
+            && std::find(s->tanks.begin(),s->tanks.end(),id)!=s->tanks.end())
+            out.push_back(boss);
         return true;
     }
 
@@ -1999,13 +2009,18 @@ namespace ai::vashj
                 // A rooted hunter can keep shooting while waiting for the
                 // receiver. Stop Auto Shot only when the core can be used.
                 bool const hunter=bot->getClass()==CLASS_HUNTER;
-                if (bot->IsNonMeleeSpellCasted(false,false,hunter)
+                // Let the last carrier finish bandaging unless the generator is ready now.
+                Spell* channel=bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+                bool const bandage=s.finalCarrier==id && channel && channel->m_spellInfo
+                    && channel->m_spellInfo->Mechanic==MECHANIC_BANDAGE
+                    && channel->m_targets.getUnitTargetGuid()==bot->GetObjectGuid();
+                if ((!bandage && bot->IsNonMeleeSpellCasted(false,false,hunter))
                     || (s.itemAt && WorldTimer::getMSTimeDiff(s.itemAt,now)<600)) return true;
                 GameObject* goals[Sectors]{};
                 unsigned active=0;
                 for (unsigned i=0;i<Sectors;++i)
                     if (auto* go=Generator(bot,i)) goals[active++]=go;
-                if (!active) return true;
+                if (!active || (bandage && active!=1)) return true;
                 Point const here{bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()};
                 bool const urgent=!ClearRelay(bot,s,here);
                 for (unsigned i=0;i<active;++i)
@@ -2018,6 +2033,7 @@ namespace ai::vashj
                     if (active==1 && WorldTimer::getMSTimeDiff(s.shieldAt,now)<62000u+4u*60000u-lead
                         && (!s.taintedDownAt || WorldTimer::getMSTimeDiff(s.taintedDownAt,now)<50000u-lead))
                     {
+                        if (bandage) return true;
                         s.finalCarrier=urgent ? 0 : id;
                         if (urgent) break;
                         return PlayerbotAI::IsTank(bot) || !Focus(bot,bot->GetPlayerbotAI()->IsMelee(bot));
@@ -2041,11 +2057,13 @@ namespace ai::vashj
                     targets.m_targetMask=TARGET_FLAG_GAMEOBJECT;
                     s.itemAt=now;
                     if (hunter) bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+                    if (bandage) bot->InterruptSpell(CURRENT_CHANNELED_SPELL,false);
                     bot->CastItemUseSpell(item,targets,0,1);
                     sLog.outString("[VASHJ] use=%u by=%s locked=%u",goal->GetEntry(),bot->GetName(),
                         unsigned(goal->HasFlag(GAMEOBJECT_FLAGS,GO_FLAG_NO_INTERACT)));
                     return true;
                 }
+                if (bandage) return true;
                 // While the lane is blocked the hunter can still fire from
                 // the rooted position, even before a relay is assigned.
                 auto waitForRelay=[&] {
