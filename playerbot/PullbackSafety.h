@@ -152,10 +152,8 @@ namespace ai { namespace pullback
     // Reuse the shared tank-threat exemption for the current attack target.
     // This never admits another member of its spawn group.
     Unit* AdmittedApproachTarget(Player* bot);
-    // During an active return, DPS wait for enemies to enter their current range.
-    // Offense and ordinary approach pause; higher-priority movement remains available.
+    // Manual pullback holds position only. Attack admission owns threat.
     void HoldDpsPosition(PlayerbotAI* ai);
-    bool HoldDps(Player* bot, Unit* caster = nullptr);
     // Local to one synchronous candidate enumeration. Never retain across updates.
     std::function<bool(float,float)> IdlePositionCheck(Player* bot, std::list<Unit*> const& nearby);
     bool PositionSafe(Player* bot, float x, float y, float z, FailureDetails* failure = nullptr);

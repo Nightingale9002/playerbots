@@ -2612,12 +2612,6 @@ namespace ai::encountercombat
         if (actor!=bot)
             return {(!main || target->GetVictim()!=main || mt<=self*1.08f+200) ? ThreatAction::Hold : ThreatAction::Allow, true};
         // Keep MD above this gate: its damage belongs to the receiving tank.
-        // Only the initial carry can hold damage for position. Cave-in escapes
-        // and later recentering keep the ordinary threat gates below.
-        if (!PlayerbotAI::IsTank(bot) && !s->initialPositioned && !s->scatter
-            && spread::BossDamagePending({target->GetPositionX(),target->GetPositionY(),target->GetPositionZ()},
-                {s->center.x,s->center.y,s->center.z}))
-            return {ThreatAction::Hold, true};
         // Ordinary damage uses the shared threat limits.
         return {};
     }

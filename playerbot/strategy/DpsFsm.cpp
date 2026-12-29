@@ -3255,8 +3255,7 @@ namespace
         //   熊的挫志怒吼 47 次是 63（NOT_READY），等于每次都在白扔一个 GCD/读条。
         //   这类法术的守门交给下面按**足迹逐个目标**做的 area 准入（CC/仇恨/免疫都在那里判）。
         bool const selfHarmfulArea = spell && target == bot && !IsPositiveSpell(spell, bot, bot);
-        if (selfHarmfulArea ? ai::pullback::HoldDps(bot, bot)
-                            : !ai::targetadmission::Allows(bot, spell, target, EFFECT_MASK_ALL, true))
+        if (!selfHarmfulArea && !ai::targetadmission::Allows(bot, spell, target, EFFECT_MASK_ALL, true))
             return traceResult(SPELL_FAILED_NOT_READY, "target-admission");
         // [2026-12-11 站长口径] 准入拒绝**不许再伪装成"免疫"**：真免疫才算 IMMUNE，
         //   面积/足迹准入没过一律 NOT_READY（与上面 target-admission 同口径）。否则日志里
@@ -18672,7 +18671,7 @@ namespace ai
             && AuraStacks(ai, bot, m, "seal of wisdom", bot) > 0;
         bool const allowed = (add || judged || sealed) && bot->CanAttack(boss) && boss->GetVictim()
             && !boss->HasBreakableByDamageCrowdControlAura()
-            && !ai::pullback::HoldDps(bot, bot) && !healingpause::Active(ai)
+            && !healingpause::Active(ai)
             && PossibleAttackTargetsValue::AllowsDamageTarget(boss, bot)
             && !AttackAction::WaitingForTankThreat(ai, bot, boss);
         if (!m->healManaTarget.IsEmpty() && (!allowed || (add && !inPosition)

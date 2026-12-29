@@ -276,6 +276,9 @@ namespace ai
             for (Creature* c : nearby)
             {
                 if (!c || !c->IsAlive() || !c->IsInWorld() || !c->IsInMap(bot)) continue;
+                // Stair water follows its own route or stays rooted. Neither
+                // kind belongs to a movable pack or an idle-pull obstacle.
+                if (vashj::IsElemental(c)) continue;
                 // Do not replace a live boss's formation with an idle-pack
                 // detour. Malacrass explicitly needs separation in his hall.
                 // Sap and other controls applied before the pull need not put

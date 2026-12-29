@@ -484,18 +484,14 @@ namespace ai { namespace pullback
 
 
 
-    bool HoldDps(Player* bot, Unit* caster)
+    void HoldDpsPosition(PlayerbotAI* ai)
     {
+        Player* bot = ai ? ai->GetBot() : nullptr;
         if (!bot || !bot->IsInWorld() || !bot->IsAlive() || bot->IsBeingTeleported()
-            || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot) || !bot->GetGroup()) return false;
-        // Misdirection is tank threat support. Only the hunter's own attacks
-        // redirect threat; a pet must still obey the carry damage hold.
-        if ((!caster || caster == bot) && bot->getClass() == CLASS_HUNTER && bot->HasAura(34477))
-            if (Unit* receiver = bot->getHostileRefManager().GetThreatRedirectionTarget();
-                receiver && receiver->IsPlayer() && receiver->IsAlive() && receiver->IsInMap(bot)
-                && PlayerbotAI::IsTank(static_cast<Player*>(receiver))
-                && static_cast<Player*>(receiver)->GetGroup() == bot->GetGroup()) return false;
-        bool hold = false;
+            || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot) || !bot->GetGroup()) return;
+
+        // Keep DPS from following a manual pull out of position. A tank's
+        // movement does not revoke admitted casts, Auto Shot or pet attacks.
         uint32 const now = WorldTimer::getMSTime();
         for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
         {
@@ -503,36 +499,15 @@ namespace ai { namespace pullback
             if (!tank || !tank->IsInWorld() || !tank->IsAlive() || tank->IsBeingTeleported()
                 || !tank->IsInMap(bot) || !tank->GetPlayerbotAI() || !PlayerbotAI::IsTank(tank)) continue;
             auto const& state = ai::combatmovement::StateOf(tank);
-            if (state.bossCarryUntil && int32(now - state.bossCarryUntil) < 0 && tank->IsInCombat())
-                if (Unit* boss = tank->GetMap()->GetUnit(state.bossCarryTarget);
-                    boss && boss->IsAlive() && boss->IsInCombat()
-                    // In-hall CC spacing is not another pull. A blocked path or
-                    // a channel must not refresh a raid-wide stop on every tick.
-                    && !(boss->GetEntry() == malacrass::Boss && boss->GetVictim() == tank
-                        && malacrass::HallActive(tank)
-                        && malacrass::InHall(boss->GetPositionX(), boss->GetPositionY())
-                        && malacrass::InHall(tank->GetPositionX(), tank->GetPositionY()))
-                    && ai::spread::BossDamagePending(
-                        {boss->GetPositionX(), boss->GetPositionY(), boss->GetPositionZ()}, state.bossCarryCenter)) return true;
             if (state.manualPullbackSet && state.manualPullbackUntil
                 && tank->GetMapId() == state.manualPullbackMap
                 && tank->GetInstanceId() == state.manualPullbackInstance
                 && int32(now - state.manualPullbackUntil) < 0)
             {
-                hold = true;
-                break;
+                bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Opening);
+                return;
             }
         }
-        return hold;
-    }
-    void HoldDpsPosition(PlayerbotAI* ai)
-    {
-        Player* bot = ai ? ai->GetBot() : nullptr;
-        if (!HoldDps(bot)) return;
-        // Renew across movement and threat pauses, stopping existing casts and
-        // pets as well as new attacks. Healing/support and escape remain active.
-        dpsfsm::SuspendOffense(bot);
-        bot->GetMotionMaster()->HoldBotPosition(MovementOwner::Opening);
     }
 
     Unit* AdmittedApproachTarget(Player* bot)

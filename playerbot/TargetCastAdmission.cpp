@@ -12,7 +12,6 @@
 #include "playerbot/strategy/DpsFsmPolicy.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
 #include "playerbot/EncounterTactics.h"
-#include "playerbot/PullbackSafety.h"
 #include "playerbot/BossHealingThreat.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/PartyControl.h"
@@ -81,7 +80,6 @@ namespace ai { namespace targetadmission {
     {
         if (preserveTarget) *preserveTarget = false;
         Player* bot = Controller(caster);
-        if (bot && pullback::HoldDps(bot, caster)) return false;
         if (!AllowsEncounterAttack(bot, caster, target)) return false;
         // The native swing gate also runs after the tank FSM restarts Attack().
         // A held off-tank must not rebuild threat through automatic melee.
@@ -474,7 +472,6 @@ namespace ai { namespace targetadmission {
             }
         if (!hostile) return true;
         if (!encounter.AllowsHostileEffect(damage, taunt)) return false;
-        if ((damage || taunt) && pullback::HoldDps(bot, caster)) return false;
         bool const predictsImmune = caster == bot && damage && target->GetTypeId() == TYPEID_UNIT
             && ai::combatcontrol::IsImmuneToTaunt(target);
         if (predictsImmune && AttackAction::WaitingForCastThreat(bot, target, spell)) return false;
