@@ -1302,6 +1302,11 @@ namespace ai::encountergroup
     }
     bool ReleasedTank(Player* bot,Unit* assistTarget)
     {
+        // Grounding taunts change the active tank, not the opening assignment.
+        if (assistTarget && assistTarget->GetEntry() == vashj::Boss)
+            return bot && bot->GetMapId() == vashj::MapId && assistTarget->IsInMap(bot)
+                && assistTarget->IsAlive() && assistTarget->IsInCombat() && assistTarget->GetVictim() == bot
+                && bot->IsAlive() && !bot->HasCharmer() && PlayerbotAI::IsTank(bot);
         if (assistTarget && assistTarget->GetEntry() == zuljin::Boss)
             return zuljin::RecoveryBoss(bot) == assistTarget;
         return karathress::CanAssist(bot,assistTarget) || leotheras::AssistBoss(bot,assistTarget)
