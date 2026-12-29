@@ -5,6 +5,7 @@
 #include "Server/WorldPacket.h"
 #include "playerbot/PlayerbotAI.h"
 #include "playerbot/BotMovement.h"
+#include "playerbot/HunterMisdirection.h"
 #include "playerbot/SpreadGeometry.h"
 #include "playerbot/BotHazardPath.h"
 #include "playerbot/strategy/values/HazardsValue.h"
@@ -220,6 +221,30 @@ namespace ai::the_eye_kaelthas
                 targets.push_back(weapon);
             }
             return !targets.empty();
+        }
+
+        // Only the tank actually holding the bow can receive its threat.
+        // Keep regular target selection available on cooldown or out of range.
+        bool RedirectBow(PlayerbotAI* ai, Player* hunter)
+        {
+            bool const armed = hunter->HasAura(34477);
+            if ((!armed && (!hunter->HasSpell(34477) || !hunter->IsSpellReady(34477)))
+                || hunter->HasGCD(nullptr) || ai->SkillIssuedThisTick()
+                || hunter->IsNonMeleeSpellCasted(false, false, true) || ActiveWeapon(hunter, 21270))
+                return false;
+
+            Unit* bow = ActiveWeapon(hunter, 21268);
+            if (!bow || bow->IsIgnoringMisdirection() || !hunter->CanAttack(bow)) return false;
+            Player* tank = dynamic_cast<Player*>(bow->GetVictim());
+            if (!tank || !tank->IsAlive() || tank->HasCharmer() || !tank->IsInMap(hunter)
+                || tank->GetGroup() != hunter->GetGroup() || !PlayerbotAI::IsTank(tank)
+                || !hunter->IsWithinDistInMap(bow, 35.f) || hunter->IsWithinDistInMap(bow, 5.f)
+                || !hunter->IsWithinLOSInMap(bow, true))
+                return false;
+            if (armed) return misdirection::Shoot(ai, tank, bow);
+            return hunter->IsWithinDistInMap(tank, 30.f) && hunter->IsWithinLOSInMap(tank)
+                && !tanksplit::HasSecuredMob(*bow, *tank, tanksplit::ThreatLead(*bow, *tank))
+                && ai->CastSpell(34477, tank, nullptr, false);
         }
 
         Player* ReturningFireTank(Player* bot)
@@ -1019,6 +1044,8 @@ namespace ai::the_eye_kaelthas
                 if (botmove::MoveTo(bot, victim, 2.f)) return true;
             }
             if (early::EquipWeapons(ai, bot)) return true;
+            if (wave == Wave::Weapons && bot->getClass() == CLASS_HUNTER && early::RedirectBow(ai, bot))
+                return true;
 
             // Shield Bash picks a nearby caster even when a tank holds the
             // Bulwark. Leave melee range before planting another Seed.
