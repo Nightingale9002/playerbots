@@ -810,11 +810,11 @@ namespace ai::the_eye_kaelthas
             Creature* gaze = Stored(bot,Thaladred);
             Creature* fear = Stored(bot,Sanguinar);
             Creature* bomb = Stored(bot,Telonicus);
+            spread::Point const opener{780.8f,-27.f,48.73f};
             if (bot == team.fire)
             {
                 // The two engineer tanks are 26 and 28 yd from her spawn.
                 // Be closer at the wake-up while remaining clear of Arcane Burst.
-                spread::Point const opener{780.8f,-27.f,48.73f};
                 if (!preparing && gaze && gaze->IsAlive() && gaze->GetDistance2d(opener.x,opener.y)<20.f)
                     return false;
                 if (partypos::ReachedPoint2d(bot,opener.x,opener.y,0.5f))
@@ -839,10 +839,12 @@ namespace ai::the_eye_kaelthas
                     || TakePost(bot,post,0.7f,spread::RouteEnd::Advance);
             }
 
-            if (preparing)
+            // The warlock's healers need their own lane before the first
+            // fireball. The normal rally can be over 50 yd from the opener.
+            bool const medic = FireMedic(bot) && team.fire;
+            if (preparing && !medic)
             {
-                // The whole raid except the four pickups uses the same rally
-                // point. Pick the first lane clear of the actual bodies.
+                // Pick the first rally lane clear of the actual bodies.
                 for (spread::Point const& post : {spread::Point{757.f,4.f,46.78f},
                         spread::Point{754.f,-6.f,46.78f},
                         spread::Point{755.f,-12.f,46.78f}, spread::Point{755.f,12.f,46.78f},
@@ -859,10 +861,9 @@ namespace ai::the_eye_kaelthas
                 }
                 return false;
             }
-            bool const medic = FireMedic(bot);
             if (bot->IsNonMeleeSpellCasted(false)) return false;
-            spread::Point center{};
-            fire->GetRespawnCoord(center.x,center.y,center.z);
+            // A shift during pickup can put the spawn ring inside 37018.
+            spread::Point const center{fire->GetPositionX(),fire->GetPositionY(),fire->GetPositionZ()};
             // Approach the engineer from the north, with a separate southern
             // lane for the healers of the isolated warlock.
             for (unsigned angle : {medic ? 211u : 124u, medic ? 201u : 134u, medic ? 240u : 117u, medic ? 185u : 211u})
@@ -870,13 +871,18 @@ namespace ai::the_eye_kaelthas
                 auto post = spread::InnerRingPoint(center,40.f,0.f,angle,360);
                 if ((gaze && gaze->IsAlive() && gaze->GetDistance2d(post.x,post.y)<20.f)
                     || fire->GetDistance2d(post.x,post.y)<37.f) continue;
-                if (medic && team.fire)
+                if (preparing && ((fear && fear->GetDistance2d(post.x,post.y)<15.f)
+                    || (bomb && bomb->GetDistance2d(post.x,post.y)<15.f))) continue;
+                if (medic)
                 {
+                    auto const tank = preparing ? opener : spread::Point{team.fire->GetPositionX(),
+                        team.fire->GetPositionY(),team.fire->GetPositionZ()};
                     if (!partypos::TerrainOK(bot->GetMap(),post.z+2.f,post.x,post.y,post.z)
-                        || team.fire->GetDistance(post.x,post.y,post.z)>39.f
-                        || !team.fire->IsWithinLOS(post.x,post.y,post.z+bot->GetCollisionHeight())) continue;
+                        || std::hypot(post.x-tank.x,post.y-tank.y,post.z-tank.z)>39.f
+                        || !bot->GetMap()->IsInLineOfSight(tank.x,tank.y,tank.z+team.fire->GetCollisionHeight(),
+                            post.x,post.y,post.z+bot->GetCollisionHeight(),true)) continue;
                 }
-                if (partypos::ReachedPoint2d(bot,post.x,post.y,0.6f)) return false;
+                if (partypos::ReachedPoint2d(bot,post.x,post.y,0.6f)) return preparing;
                 return TakePost(bot,post,0.6f,spread::RouteEnd::Advance);
             }
             return false;
