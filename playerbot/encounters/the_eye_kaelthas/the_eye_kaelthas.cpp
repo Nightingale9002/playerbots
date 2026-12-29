@@ -1634,7 +1634,10 @@ namespace ai::the_eye_kaelthas
             bool const fixated = actors.gaze->GetVictim() == bot;
             if (bot->GetVictim() == actors.gaze && !AllowsAdvisor(bot, actors.gaze)) bot->AttackStop();
             bool const holder = actors.fire && bot->getClass()==CLASS_WARLOCK && bot==early::Roster(bot).fire;
-            if (fixated && early::Kite(bot,actors.gaze,actors.fire,holder)) return true;
+            // A distant gaze must not cancel the warlock's opening Searing Pain.
+            // Start circling 12 yd before the 23 yd emergency escape band.
+            if (fixated && (!holder || actors.gaze->GetDistance(bot,false,DIST_CALC_NONE) <= 35.f*35.f)
+                && early::Kite(bot,actors.gaze,actors.fire,holder)) return true;
             if (early::Evade(bot,actors.gaze,fixated ? 23.f : 18.f,actors.fire,holder)) return true;
         }
         if (bot->HasAura(37018) && early::CurrentWave(bot)==Wave::Advisors
