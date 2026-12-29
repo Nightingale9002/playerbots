@@ -6,6 +6,7 @@
 #include "playerbot/FleeManager.h"
 #include "playerbot/TravelMgr.h"
 #include "playerbot/ServerFacade.h"
+#include "playerbot/BotSummonRevive.h"
 #include "playerbot/strategy/values/DeadValues.h"
 
 using namespace ai;
@@ -52,6 +53,7 @@ bool ReviveFromCorpseAction::Execute(Event& event)
             return false;
     }
 
+    if (summonrevive::UnsafeBossLanding(bot)) return false;
     sLog.outDetail("Bot #%d %s:%d <%s> revives at body", bot->GetGUIDLow(), bot->GetTeam() == ALLIANCE ? "A" : "H", bot->GetLevel(), bot->GetName());
 
     ai->StopMoving();
@@ -291,6 +293,7 @@ bool SpiritHealerAction::Execute(Event& event)
         }
 
 
+        if (summonrevive::UnsafeBossLanding(bot)) return false;
         sLog.outDetail("Bot #%d %s:%d <%s> revives at spirit healer", bot->GetGUIDLow(), bot->GetTeam() == ALLIANCE ? "A" : "H", bot->GetLevel(), bot->GetName());
         PlayerbotChatHandler ch(bot);
         bot->ResurrectPlayer(0.5f, !ai->HasCheat(BotCheatMask::repair));

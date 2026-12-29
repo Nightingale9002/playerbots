@@ -524,6 +524,38 @@ static bool CancelSoulPortal(Player* bot, bool combat)
     return cancelled;
 }
 
+bool ai::summonrevive::UnsafeBossLanding(Player* bot)
+{
+    if (!bot || !bot->GetPlayerbotAI() || bot->isRealPlayer() || bot->IsAlive()
+        || !bot->FindMap() || !bot->GetMap()->IsDungeon()) return false;
+    if (!bot->IsInWorld()) return true;
+
+    // CanAttackOnSight rejects a corpse. Predict aggro at the actual landing
+    // point without granting a stale pull order or relying on ghost visibility.
+    float const range = bot->GetMap()->GetVisibilityDistance();
+    std::list<Unit*> nearby;
+    MaNGOS::AnyUnitInObjectRangeCheck check(bot, range);
+    MaNGOS::UnitListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(nearby, check);
+    Cell::VisitAllObjects(bot, searcher, range);
+    for (Unit* unit : nearby)
+    {
+        if (!unit->IsCreature() || !unit->IsEnemy(bot)) continue;
+        bool const resetting = unit->GetCombatManager().IsEvadingHome();
+        if (unit->IsInCombat() && !resetting) continue;
+        float const radius = unit->GetAttackDistance(bot);
+        if (radius <= 0.f) continue;
+        if (!unit->IsWithinDistInMap(bot, radius))
+        {
+            if (!resetting) continue;
+            float x, y, z;
+            static_cast<Creature*>(unit)->GetRespawnCoord(x, y, z);
+            if (!bot->IsWithinDist3d(x, y, z, radius)) continue;
+        }
+        if (partypos::IsBossLike(unit)) return true;
+    }
+    return false;
+}
+
 void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
 {
     m_skillTick.BeginTick();
@@ -673,7 +705,8 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
             recovery->Set(now + 5);
             auto* instance = bot->GetMap()->GetInstanceData();
             if (!bot->isRessurectRequested() && !ai::summonrevive::PartyInCombat(bot)
-                && (!instance || !instance->IsEncounterInProgress()))
+                && (!instance || !instance->IsEncounterInProgress())
+                && !ai::summonrevive::UnsafeBossLanding(bot))
             {
                 bot->ResurrectPlayer(0.5f, false);
                 bot->SpawnCorpseBones();

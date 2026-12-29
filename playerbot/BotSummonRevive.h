@@ -1,9 +1,13 @@
 #pragma once
 
+class Player;
+
 namespace ai
 {
     namespace summonrevive
     {
+        bool UnsafeBossLanding(Player* bot);
+
         // A ghost normally has no combat flag. Check both whole parties so
         // summoning a dead member cannot become repeatable combat resurrection.
         template<class PlayerT>

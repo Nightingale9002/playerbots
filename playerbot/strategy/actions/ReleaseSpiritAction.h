@@ -1,6 +1,7 @@
 #pragma once
 
 #include "playerbot/ServerFacade.h"
+#include "playerbot/BotSummonRevive.h"
 #include "playerbot/strategy/Action.h"
 #include "MovementActions.h"
 #include "playerbot/strategy/values/LastMovementValue.h"
@@ -186,6 +187,7 @@ namespace ai
 
             if (bot->IsDead())
             {
+                if (summonrevive::UnsafeBossLanding(bot)) return false;
                 bot->ResurrectPlayer(1.0f, false);
                 bot->SpawnCorpseBones();
                 bot->SaveToDB();
@@ -257,6 +259,7 @@ namespace ai
     public:
         bool Execute(Event& event) override
         {
+            if (summonrevive::UnsafeBossLanding(bot)) return false;
             WorldPacket packet(CMSG_SELF_RES);
             bot->GetSession()->HandleSelfResOpcode(packet);
             return true;
