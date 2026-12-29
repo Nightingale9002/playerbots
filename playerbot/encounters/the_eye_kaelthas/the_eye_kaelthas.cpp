@@ -24,6 +24,7 @@
 #include <cmath>
 #include <algorithm>
 #include <array>
+#include <iterator>
 #include <atomic>
 #include <map>
 #include <mutex>
@@ -39,6 +40,7 @@ namespace ai::the_eye_kaelthas
             uint32 instance, player;
             Wave wave;
             uint32 roarAt = 0;
+            int gazeStep = 0;
         };
 
         // Identity only. Never dereference a stored AI pointer.
@@ -785,6 +787,86 @@ namespace ai::the_eye_kaelthas
             return encounterposition::MoveToPoint(bot,post,admit,nullptr,tolerance,false,nullptr,end);
         }
 
+        // Signed one-based index: choose a direction at the gaze switch
+        // and then follow adjacent floor posts until the next switch.
+        constexpr XY GazeLoop[] = {
+            {726,-12,0}, {722,-24,0}, {712,-31,0}, {699,-30,0},
+            {689,-21,0}, {684,-8,0}, {686,6,0}, {693,18,0},
+            {705,24,0}, {717,22,0}, {726,13,0}, {727,1,0}
+        };
+        constexpr XY Rally{708,-4,0};
+
+        int NextPost(int step)
+        {
+            int const count = int(std::size(GazeLoop));
+            if (step>0) return step==count ? 1 : step+1;
+            return step==-1 ? -count : step+1;
+        }
+
+        int JoinLoop(XY start, XY boss)
+        {
+            auto gap = [](XY a, XY b) { return std::hypot(a.x-b.x,a.y-b.y); };
+            float const lead = gap(start,boss);
+            float const lane = std::min(16.f,pullback::SegmentDistance(Rally,boss,start));
+            int entry = 0;
+            float best = 0.f;
+            for (int i=1; i<=int(std::size(GazeLoop)); ++i)
+            {
+                XY const p = GazeLoop[i-1];
+                float const run = gap(start,p);
+                if (pullback::SegmentDistance(boss,start,p)<std::min(lead,14.f)-0.1f
+                    || pullback::SegmentDistance(Rally,start,p)<std::min(14.f,gap(start,Rally))-0.1f
+                    || pullback::SegmentDistance(Rally,boss,p)<lane-0.1f) continue;
+                for (int step : {i,-i})
+                {
+                    XY const next = GazeLoop[std::abs(NextPost(step))-1];
+                    // Prefer an entry that still has a lead after the turn.
+                    float const room = std::min(gap(boss,p)-0.8f*run,
+                        gap(boss,next)-0.8f*(run+gap(p,next)));
+                    float const score = run + 6.f*std::max(0.f,16.f-room)
+                        + 3.f*std::max(0.f,16.f-pullback::SegmentDistance(Rally,boss,p));
+                    if (!entry || score<best) { best=score; entry=step; }
+                }
+            }
+            return entry;
+        }
+
+        bool RunLoop(Player* bot, Creature* gaze, Creature* fire, bool fixated)
+        {
+            XY const start{bot->GetPositionX(),bot->GetPositionY(),0.f};
+            XY const boss{gaze->GetPositionX(),gaze->GetPositionY(),0.f};
+            int step;
+            {
+                std::lock_guard<std::mutex> lock(guard);
+                auto it = phases.find(bot->GetPlayerbotAI());
+                if (it==phases.end() || it->second.instance!=bot->GetInstanceId()
+                    || it->second.player!=bot->GetGUIDLow() || it->second.wave!=Wave::Advisors) return false;
+                auto& route = it->second.gazeStep;
+                if (!fixated) { route=0; return false; }
+                if (!route) route=JoinLoop(start,boss);
+                if (!route) return false;
+                XY const p = GazeLoop[std::abs(route)-1];
+                if (partypos::ReachedPoint2d(bot,p.x,p.y,3.f)) route=NextPost(route);
+                step=route;
+            }
+            XY const post = GazeLoop[std::abs(step)-1];
+            float const margin = std::min(14.f,std::hypot(start.x-boss.x,start.y-boss.y))-0.1f;
+            auto safe = [&](Movement::PointsArray const& path)
+            {
+                XY last = start;
+                for (auto const& p : path)
+                {
+                    XY const next{p.x,p.y,0.f};
+                    if (pullback::SegmentDistance(boss,last,next)<margin) return false;
+                    last=next;
+                }
+                return FireRoute(bot,fire,false,start,path);
+            };
+            if (!botmove::Reserve(bot,MovementOwner::BossMechanic)) return false;
+            if (bot->IsNonMeleeSpellCasted(false,false,true)) bot->InterruptNonMeleeSpells(false);
+            return TakePost(bot,{post.x,post.y,46.78f},0.7f,spread::RouteEnd::Advance,safe);
+        }
+
         spread::Point const PackPost{786.f,2.5f,48.73f};
 
         // Chasing the ranged staff drags the melee pack away from the axe.
@@ -999,7 +1081,9 @@ namespace ai::the_eye_kaelthas
             if (preparing && !medic)
             {
                 // Pick the first rally lane clear of the actual bodies.
-                for (spread::Point const& post : {spread::Point{719.f,-6.f,46.78f},
+                for (spread::Point const& post : {spread::Point{Rally.x,Rally.y,46.78f},
+                        spread::Point{707.f,10.f,46.78f}, spread::Point{711.f,-18.f,46.78f},
+                        spread::Point{719.f,-6.f,46.78f},
                         spread::Point{718.f,-14.f,46.78f}, spread::Point{717.f,5.f,46.78f},
                         spread::Point{720.f,-22.f,46.78f}, spread::Point{756.f,4.f,46.78f},
                         spread::Point{752.f,-6.f,46.78f},
@@ -1193,7 +1277,7 @@ namespace ai::the_eye_kaelthas
             }
 
             spread::Point const center{fear->GetPositionX(),fear->GetPositionY(),fear->GetPositionZ()};
-            float const angle = backLine ? std::atan2(-6.f-center.y,719.f-center.x)
+            float const angle = backLine ? std::atan2(Rally.y-center.y,Rally.x-center.x)
                 : std::atan2(y-center.y,x-center.x);
             bool const holder = actors.fire && bot->getClass()==CLASS_WARLOCK && Roster(bot).fire==bot;
             for (unsigned i : {0u,1u,15u,2u,14u,3u,13u,4u,12u})
@@ -1907,7 +1991,11 @@ namespace ai::the_eye_kaelthas
             bool const holder = actors.fire && bot->getClass()==CLASS_WARLOCK && bot==early::Roster(bot).fire;
             // A distant gaze must not cancel the warlock's opening Searing Pain.
             // Start circling 12 yd before the 23 yd emergency escape band.
-            if (fixated && (!holder || actors.gaze->GetDistance(bot,false,DIST_CALC_NONE) <= 35.f*35.f)
+            if (!holder && early::CurrentWave(bot)==Wave::Advisors)
+            {
+                if (early::RunLoop(bot,actors.gaze,actors.fire,fixated)) return true;
+            }
+            else if (fixated && (!holder || actors.gaze->GetDistance(bot,false,DIST_CALC_NONE) <= 35.f*35.f)
                 && early::Kite(bot,actors.gaze,actors.fire,holder)) return true;
             if (early::Evade(bot,actors.gaze,fixated ? 23.f : 18.f,actors.fire,holder)) return true;
         }
@@ -2015,6 +2103,7 @@ namespace ai::the_eye_kaelthas
 }
 
 #include "playerbot/EncounterCombat.h"
+#include "playerbot/strategy/actions/AttackAction.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "Movement/MoveSpline.h"
@@ -2209,10 +2298,15 @@ namespace ai::the_eye_kaelthas
         if (late::Exposed(bot, boss) && (Barrier(boss) || late::Pyro(boss))
             && PossibleAttackTargetsValue::AllowsDamageTarget(boss, bot)) return boss;
         auto adds = late::Summons(bot, boss, true);
-        if (!adds.empty()) return adds.front();
+        // Eggs have no tank. A live phoenix without an opening lead would
+        // pin the whole raid to a target on which damage is still blocked.
+        for (Creature* add : adds)
+            if (add->GetEntry()==late::Egg || AttackAction::HasTankThreatRoom(bot,add,0)) return add;
         if (early::CurrentWave(bot) == Wave::Advisors && !PlayerbotAI::IsTank(bot))
             if (Creature* target = early::Advisors(bot).Assigned(bot))
                 if (PossibleAttackTargetsValue::AllowsDamageTarget(target,bot)) return target;
+        if (!adds.empty() && late::Exposed(bot,boss)
+            && PossibleAttackTargetsValue::AllowsDamageTarget(boss,bot)) return boss;
         return nullptr;
     }
 
