@@ -485,7 +485,29 @@ namespace ai::the_eye_kaelthas
             return turns;
         }
 
-        bool Kite(Player* bot, Creature* gaze)
+        // A gaze switch must not carry Capernian across the raid. Her tank
+        // runs around her, while everybody else stays on the outside.
+        bool FireRoute(Creature* fire, bool holder, XY start, Movement::PointsArray const& path)
+        {
+            if (!fire) return true;
+            if (path.empty()) return false;
+            XY const center{fire->GetPositionX(),fire->GetPositionY(),0.f};
+            auto range = [&](XY p) { return std::hypot(p.x-center.x,p.y-center.y); };
+            float const inner = holder ? 12.f : 37.f;
+            float const outer = std::max(28.f,range(start));
+            float const margin = std::min(inner,range(start))-0.1f;
+            for (auto const& p : path)
+            {
+                XY const next{p.x,p.y,0.f};
+                if (pullback::SegmentDistance(center,start,next)<margin
+                    || (holder && range(next)>outer+0.1f)) return false;
+                start=next;
+            }
+            return range(start)>=inner && (!holder || (range(start)<=28.f
+                && fire->IsWithinLOS(start.x,start.y,path.back().z+1.5f)));
+        }
+
+        bool Kite(Player* bot, Creature* gaze, Creature* fire, bool holder)
         {
             auto point = [](Unit* u) { return XY{u->GetPositionX(),u->GetPositionY(),0.f}; };
             XY raid{};
@@ -503,6 +525,7 @@ namespace ai::the_eye_kaelthas
             // individual casters adjust their positions.
             raid.x = 2.f * std::round(raid.x / (2.f * members.size()));
             raid.y = 2.f * std::round(raid.y / (2.f * members.size()));
+            if (fire && holder) raid = point(fire);
             XY const boss = point(gaze), start = point(bot);
             float const margin = std::min(GazeClearance,std::hypot(boss.x-start.x,boss.y-start.y)) - 0.1f;
             auto safe = [&](Movement::PointsArray const& path)
@@ -510,7 +533,7 @@ namespace ai::the_eye_kaelthas
                 for (size_t i = 1; i < path.size(); ++i)
                     if (pullback::SegmentDistance(boss,{path[i-1].x,path[i-1].y,0.f},
                         {path[i].x,path[i].y,0.f}) < margin) return false;
-                return true;
+                return FireRoute(fire,holder,start,path);
             };
             auto& motion = *bot->GetMotionMaster();
             MotionMaster::MovementScope scope(motion,MovementOwner::BossMechanic);
@@ -523,14 +546,13 @@ namespace ai::the_eye_kaelthas
                 return encounterposition::MoveToPoint(bot,{end.x,end.y,end.z},safe,nullptr,0.7f);
             }
             auto turns = Turns(raid,boss,start,members,CurrentWave(bot)==Wave::Idle);
-            // Do not kite the gaze through the warlock's pickup lane.
-            if (Creature* fire = Advisor(bot,Capernian))
-                std::stable_partition(turns.begin(),turns.end(),[&](Turn const& turn)
-                {
-                    return pullback::SegmentDistance(point(fire),start,turn.end) >= 37.f;
-                });
             for (auto const& turn : turns)
             {
+                if (fire)
+                {
+                    float const d = fire->GetDistance2d(turn.end.x,turn.end.y,DIST_CALC_NONE);
+                    if (holder ? (d<12.f*12.f || d>28.f*28.f) : d<37.f*37.f) continue;
+                }
                 ai::spread::Point goal{turn.end.x,turn.end.y,bot->GetPositionZ()};
                 if (!partypos::TerrainOK(bot->GetMap(),goal.z+2.f,goal.x,goal.y,goal.z)
                     || !partypos::SafeFromHazards(bot,goal.x,goal.y)) continue;
@@ -544,7 +566,7 @@ namespace ai::the_eye_kaelthas
             return false;
         }
 
-        bool Evade(Player* bot, Unit* source, float radius, Creature* fire = nullptr)
+        bool Evade(Player* bot, Unit* source, float radius, Creature* fire = nullptr, bool holder = false)
         {
             hazard::Hazard area;
             area.kind = hazard::HazardKind::ScriptPoint;
@@ -595,24 +617,21 @@ namespace ai::the_eye_kaelthas
             search.owner = MovementOwner::BossMechanic;
             if (fire)
             {
-                hazards.push_back(burn);
-                botmove::HazardPathAdmission admits;
-                if (PlayerbotAI::IsHeal(bot))
-                    admits = [team = Roster(bot, true), bot](Movement::PointsArray const& path)
-                    {
-                        if (path.empty()) return false;
-                        auto const& end = path.back();
-                        for (Player* tank : {team.main, team.second, team.fire})
-                            if (tank && tank->GetDistance(end.x, end.y, end.z) < 39.f
-                                && tank->IsWithinLOS(end.x, end.y, end.z + bot->GetCollisionHeight()))
-                                return true;
-                        return false;
-                    };
-                auto const result = botmove::EscapeFromHazards(bot, hazards, admits, search);
-                if (result != botmove::HazardEscape::Blocked)
-                    return result == botmove::HazardEscape::Moving;
-                // Never strand a bystander in melee if only a short exit exists.
-                hazards.pop_back();
+                if (!holder) hazards.push_back(burn);
+                bool const healer = PlayerbotAI::IsHeal(bot);
+                Team const team = healer ? Roster(bot,true) : Team{};
+                auto admits = [&](Movement::PointsArray const& path)
+                {
+                    if (!FireRoute(fire,holder,{bot->GetPositionX(),bot->GetPositionY(),0.f},path)) return false;
+                    if (!healer) return true;
+                    auto const& end = path.back();
+                    for (Player* tank : {team.main, team.second, team.fire})
+                        if (tank && tank->GetDistance(end.x, end.y, end.z) < 39.f
+                            && tank->IsWithinLOS(end.x, end.y, end.z + bot->GetCollisionHeight()))
+                            return true;
+                    return false;
+                };
+                return botmove::EscapeFromHazards(bot,hazards,admits,search) == botmove::HazardEscape::Moving;
             }
             return botmove::EscapeFromHazards(bot, hazards, {}, search) == botmove::HazardEscape::Moving;
         }
@@ -1608,11 +1627,9 @@ namespace ai::the_eye_kaelthas
         {
             bool const fixated = actors.gaze->GetVictim() == bot;
             if (bot->GetVictim() == actors.gaze && !AllowsAdvisor(bot, actors.gaze)) bot->AttackStop();
-            if (fixated && early::Kite(bot, actors.gaze)) return true;
-            // Even the next gaze target must already be outside melee reach.
-            bool const avoidFire = actors.fire && !fixated
-                && (bot->getClass() != CLASS_WARLOCK || bot != early::Roster(bot).fire);
-            if (early::Evade(bot, actors.gaze, fixated ? 23.f : 18.f, avoidFire ? actors.fire : nullptr)) return true;
+            bool const holder = actors.fire && bot->getClass()==CLASS_WARLOCK && bot==early::Roster(bot).fire;
+            if (fixated && early::Kite(bot,actors.gaze,actors.fire,holder)) return true;
+            if (early::Evade(bot,actors.gaze,fixated ? 23.f : 18.f,actors.fire,holder)) return true;
         }
         if (bot->HasAura(37018) && early::CurrentWave(bot)==Wave::Advisors
             && early::LeaveGroupWithFire(bot,actors.gaze)) return true;
