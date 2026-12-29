@@ -240,6 +240,8 @@ namespace ai::solarian
             || BringingAgent(bot) || Stack(bot, Active(bot)) != Seat::Free);
     }
 
+    static bool SelectTankTargets(Player* bot, Creature* boss, std::vector<Unit*>& targets);
+
     bool Tick(PlayerbotAI* ai)
     {
         Player* bot = ai->GetBot();
@@ -267,19 +269,19 @@ namespace ai::solarian
         bool const regroup = bringing || seat != Seat::Free;
         if (!post && !carrier && !clear && !regroup)
         {
-            // Solarian can channel instead of closing on the threat leader.
-            // Own only the approach; the tank FSM still selects and attacks.
-            if (boss && AllowsTarget(boss) && PlayerbotAI::IsTank(bot)
-                && (bot->GetVictim() == boss || boss->GetVictim() == bot)
-                && !bot->CanReachWithMeleeAttack(boss) && bot->CanAttack(boss)
-                && ai->CanMove() && !ai->IsJumping() && !bot->IsFalling()
-                && !bot->IsNonMeleeSpellCasted(false, false, true)
-                && partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY()))
-            {
-                MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
-                if (botmove::Reserve(bot, MovementOwner::BossMechanic))
-                    botmove::MoveTo(bot, boss, bot->GetCombinedCombatReach(boss, true) * 0.7f);
-            }
+            // Missile targets can change before a bear lands its first swing.
+            // Approach on the same assignment as the tank FSM, even without
+            // a current victim. Never chase through an outstanding add duty.
+            if (!boss || !AllowsTarget(boss) || !PlayerbotAI::IsTank(bot)
+                || bot->CanReachWithMeleeAttack(boss) || !bot->CanAttack(boss)
+                || !ai->CanMove() || ai->IsJumping() || bot->IsFalling()
+                || bot->IsNonMeleeSpellCasted(false, false, true)
+                || !partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY())) return false;
+            std::vector<Unit*> targets;
+            if (!SelectTankTargets(bot, boss, targets) || targets.front() != boss) return false;
+            MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
+            if (botmove::Reserve(bot, MovementOwner::BossMechanic))
+                botmove::MoveTo(bot, boss, bot->GetCombinedCombatReach(boss, true) * 0.7f);
             return false;
         }
         if (!post && !regroup && !Posts(bot).second) return false;
@@ -341,7 +343,11 @@ namespace ai::solarian
     bool TankTargets(Player* bot, std::vector<Unit*>& targets)
     {
         Creature* boss = Active(bot);
-        if (!boss) return false;
+        return boss && SelectTankTargets(bot, boss, targets);
+    }
+
+    static bool SelectTankTargets(Player* bot, Creature* boss, std::vector<Unit*>& targets)
+    {
         if (AllowsTarget(boss) && HoldsBoss(bot, boss) && PossibleAttackTargetsValue::AllowsTarget(boss, bot))
         {
             targets.push_back(boss);
