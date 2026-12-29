@@ -427,7 +427,7 @@ bool Prepare(Player* driver, Unit* target) {
                 groupPoints[g]=best;
                 for(unsigned guid:state.plan.assignment.membersPerGroup[g])
                     if(!state.plan.healers.count(guid))state.goals[guid]=best;
-                sLog.outString("[MAULGAR-PREP] raid=%u group=%u point=%.3f,%.3f,%.3f instance=%u plan=%llu",
+                DEBUG_LOG("[MAULGAR-PREP] raid=%u group=%u point=%.3f,%.3f,%.3f instance=%u plan=%llu",
                     driver->GetGroup()->GetId(),specs[g].index,best.x,best.y,best.z,driver->GetInstanceId(),
                     static_cast<unsigned long long>(state.generation));
             }
@@ -490,7 +490,7 @@ bool Prepare(Player* driver, Unit* target) {
                 }
                 if(bestCost==std::numeric_limits<float>::max())return false;
                 state.goals[guid]=best;
-                sLog.outString("[MAULGAR-PREP] raid=%u phase=healer-point bot=%u group=%u point=%.3f,%.3f,%.3f raid_distance=%.3f patients=%zu plan=%llu",
+                DEBUG_LOG("[MAULGAR-PREP] raid=%u phase=healer-point bot=%u group=%u point=%.3f,%.3f,%.3f raid_distance=%.3f patients=%zu plan=%llu",
                     driver->GetGroup()->GetId(),guid,state.plan.membership.at(guid),best.x,best.y,best.z,
                     (best-state.raidAnchor).length(),patients.size(),static_cast<unsigned long long>(state.generation));
             }

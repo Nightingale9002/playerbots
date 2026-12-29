@@ -1148,7 +1148,7 @@ namespace ai
                         trip.handled = true;
                         trip.returning = false;
                         trip.waiting = false;
-                        sLog.outError("[MAIDEN-TANK-WAKE] tank=%u inst=%u phase=selected healer=%u class=%u x=%.3f y=%.3f z=%.3f homeX=%.3f homeY=%.3f homeZ=%.3f",
+                        DEBUG_LOG("[MAIDEN-TANK-WAKE] tank=%u inst=%u phase=selected healer=%u class=%u x=%.3f y=%.3f z=%.3f homeX=%.3f homeY=%.3f homeZ=%.3f",
                             bot->GetGUIDLow(), bot->GetInstanceId(), selected->GetGUIDLow(), selected->getClass(),
                             trip.visit.x, trip.visit.y, trip.visit.z, home.x, home.y, home.z);
                     }
@@ -1168,7 +1168,7 @@ namespace ai
                     trip.returning = true;
                     trip.waiting = false;
                     trip.moveAt = 0;
-                    sLog.outError("[MAIDEN-TANK-WAKE] tank=%u inst=%u phase=awake-return healer=%u elapsed=%u alive=%u",
+                    DEBUG_LOG("[MAIDEN-TANK-WAKE] tank=%u inst=%u phase=awake-return healer=%u elapsed=%u alive=%u",
                         bot->GetGUIDLow(), bot->GetInstanceId(), trip.healer.GetCounter(),
                         WorldTimer::getMSTimeDiff(trip.started, now), uint32(healer && healer->IsAlive()));
                 }
@@ -1179,7 +1179,7 @@ namespace ai
                     if (!ai::spread::Slot(bot, seat, profile)) return true;
                     if (!DriveBossToPoint(ai, bot, maiden, seat, profile, MovementOwner::BossMechanic,
                         trip.moveAt, trip.pullLogAt)) return true;
-                    sLog.outError("[MAIDEN-TANK-WAKE] tank=%u inst=%u phase=home healer=%u elapsed=%u",
+                    DEBUG_LOG("[MAIDEN-TANK-WAKE] tank=%u inst=%u phase=home healer=%u elapsed=%u",
                         bot->GetGUIDLow(), bot->GetInstanceId(), trip.healer.GetCounter(),
                         WorldTimer::getMSTimeDiff(trip.started, now));
                     trip.healer.Clear();

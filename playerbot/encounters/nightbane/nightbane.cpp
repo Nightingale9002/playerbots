@@ -187,7 +187,7 @@ namespace ai::nightbane
                     || !partypos::PathLooksWalkable(bot->GetMap(),-11142.7f,-1891.19f,91.47f,p.x,p.y,p.z,true)) continue;
                 grid.points->push_back(p);
             }
-            sLog.outError("[NIGHTBANE-MELEE-GRID] inst=%u group=%u points=%u step=0.5 x=%.3f y=%.3f reach=%.3f",
+            DEBUG_LOG("[NIGHTBANE-MELEE-GRID] inst=%u group=%u points=%u step=0.5 x=%.3f y=%.3f reach=%.3f",
                 bot->GetInstanceId(),bot->GetGroup()->GetId(),unsigned(grid.points->size()),bx,by,reach);
             return grid.points;
         }
@@ -349,7 +349,7 @@ namespace ai::nightbane
             if (!currentSafe && otherSafe)
             {layout.side=1-layout.side;changed=true;reason="switch";}
             if (changed)
-                sLog.outError("[NIGHTBANE-GROUND] inst=%u group=%u generation=%llu x=%.3f y=%.3f facing=%.4f side=%u tankX=%.3f tankY=%.3f valid=1 reason=%s anchorX=%.3f anchorY=%.3f soaking=%u",
+                DEBUG_LOG("[NIGHTBANE-GROUND] inst=%u group=%u generation=%llu x=%.3f y=%.3f facing=%.4f side=%u tankX=%.3f tankY=%.3f valid=1 reason=%s anchorX=%.3f anchorY=%.3f soaking=%u",
                     f.main->GetInstanceId(),f.main->GetGroup()->GetId(),static_cast<unsigned long long>(f.generation),
                     layout.center.x,layout.center.y,layout.head+float(layout.side)*M_PI_F,layout.side,
                     layout.seats[layout.side].x,layout.seats[layout.side].y,reason,layout.anchorX,layout.anchorY,

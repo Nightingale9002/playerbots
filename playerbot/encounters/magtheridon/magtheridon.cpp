@@ -752,7 +752,7 @@ namespace ai::magtheridon
                     raid.ring = ring;
                     raid.ringCount = ringCount;
                     raid.ringBuilt = true;
-                    sLog.outError("[MAG-RING] rays=%u inward=1 points=%u", uint32(ring.size()), ringCount);
+                    DEBUG_LOG("[MAG-RING] rays=%u inward=1 points=%u", uint32(ring.size()), ringCount);
                 }
             }
             bool const released = Released(scope);
@@ -814,6 +814,7 @@ namespace ai::magtheridon
                         raid.collapse = Collapse::Landed;
                         break;
                     }
+            if (sLog.HasLogLevelOrHigher(LOG_LVL_DEBUG))
             {
                 std::string const kbKey = "kbinfo:"
                     + std::to_string(reinterpret_cast<std::uintptr_t>(scope->GetMap())) + ":"
@@ -825,7 +826,7 @@ namespace ai::magtheridon
                         if (Creature* trigger = AliveCreature(scope, guid); trigger && trigger->HasAura(30657)) ++quakeAura;
                     for (hazard::Hazard const& hazard : raid.hazards)
                         if (hazard.spell == Fire) ++fires;
-                    sLog.outError("[MAG-KB-INFO] triggers=%u quakeAura=%u fireHazards=%u hazards=%u",
+                    sLog.outDebug("[MAG-KB-INFO] triggers=%u quakeAura=%u fireHazards=%u hazards=%u",
                         uint32(raid.quakeTriggers.size()), quakeAura, fires, uint32(raid.hazards.size()));
                 }
             }
@@ -2652,7 +2653,7 @@ namespace ai::magtheridon
             {
                 Point const& goal = raid->bossSeat;
                 if (!duty->bossCarry)
-                    sLog.outError("[MAG-BOSS-CARRY] bot=%s secured lead=%.0f seat=%.3f,%.3f,%.3f",
+                    DEBUG_LOG("[MAG-BOSS-CARRY] bot=%s secured lead=%.0f seat=%.3f,%.3f,%.3f",
                         bot->GetName(), tanksplit::ThreatLead(*boss, *bot), goal.x, goal.y, goal.z);
                 duty->bossCarry = true;
                 if (SafeAt(bot, *raid, goal) && KnockbackSafe(bot, *raid, boss, goal)

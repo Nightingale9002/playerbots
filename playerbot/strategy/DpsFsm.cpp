@@ -1277,12 +1277,12 @@ namespace
     // ==================================================================================
     void IdsNoteReparse(BotMem* m, Player* bot, char const* name, uint32 safeNow)
     {
-        if (!m || !bot || !name)
+        if (!m || !bot || !name || !sLog.HasLogLevelOrHigher(LOG_LVL_DEBUG))
             return;
         if (m->lastIdsLog && WorldTimer::getMSTimeDiff(m->lastIdsLog, safeNow) < 5000)
             return;
         m->lastIdsLog = safeNow;
-        sLog.outError("[DPSFSM-IDS] %s reparse %s", bot->GetName(), name);
+        sLog.outDebug("[DPSFSM-IDS] %s reparse %s", bot->GetName(), name);
     }
 
     // 轮转体检：5 秒一次、一次只查一条（成本可忽略）。被删掉的条目下一 tick 由 SpellId() 重解析。
@@ -5241,15 +5241,15 @@ namespace
                 //   只有目标 <20% 血才成立；不放在最前会被猛击/致死把怒气吃光（实测低血木桩仍只出致死）。
                 if (executeWindow)
                 {
-                    uint32 const exId = SpellId(ai, s.bot, m, "execute", false);
-                    bool const has = exId && s.bot->HasSpell(exId);
-                    SpellCastResult res = SPELL_FAILED_DONT_REPORT;
-                    bool const can = exId != 0 && ai->CanCastSpell(exId, s.target, 0, false, nullptr, false, false, false, &res);
-                    static time_t lastExLog = 0;
-                    if (lastExLog + 3 <= time(nullptr))
+                    static thread_local time_t lastExLog = 0;
+                    if (sLog.HasLogLevelOrHigher(LOG_LVL_DEBUG) && lastExLog + 3 <= time(nullptr))
                     {
                         lastExLog = time(nullptr);
-                        sLog.outError("[EXECUTE-DBG] %s exId=%u has=%d can=%d res=%d hp=%.1f burst=%.0f rage=%d",
+                        uint32 const exId = SpellId(ai, s.bot, m, "execute", false);
+                        bool const has = exId && s.bot->HasSpell(exId);
+                        SpellCastResult res = SPELL_FAILED_DONT_REPORT;
+                        bool const can = exId != 0 && ai->CanCastSpell(exId, s.target, 0, false, nullptr, false, false, false, &res);
+                        sLog.outDebug("[EXECUTE-DBG] %s exId=%u has=%d can=%d res=%d hp=%.1f burst=%.0f rage=%d",
                             s.bot->GetName(), exId, has ? 1 : 0, can ? 1 : 0, int(res), s.targetHp, BurstHp(m), s.rage);
                     }
                     if (CastFirst(ai, m, s, { "execute" })) break;
@@ -22803,6 +22803,15 @@ namespace ai
     }
 
     // Observational only: never call Mem/StateOf/CurrentOrd/FindTarget from here.
+    static bool AdmissionDetailsEnabled()
+    {
+        static bool const details = [] {
+            char const* value = std::getenv("PB_PULL_ADMISSION_DETAILS");
+            return value && std::strcmp(value, "1") == 0;
+        }();
+        return details;
+    }
+
     static bool TraceAdmissionDecision(PlayerbotAI* ai, Unit* target, char const* reason,
         bool result, int routeGate = -1, int partyCombat = -1, int prepActive = -1, int eligible = -1)
     {
@@ -22818,6 +22827,22 @@ namespace ai
             bot->GetGUIDLow(), seq, ai->GetPullAdmissionTraceId(), reason, int(result), routeGate, partyCombat, prepActive, eligible);
         if (!bot->IsInWorld()) return result;
         bool const targetLocal = target && target->IsInWorld() && target->IsInMap(bot);
+        // A formation sweep can ask the same question hundreds of times in
+        // one update. Keep every admission/seq and the first full snapshot.
+        // Explicit requests, denials and pre-combat queries always keep theirs.
+        if (!AdmissionDetailsEnabled() && !result && !ai->GetPullAdmissionTraceId() && targetLocal
+            && bot->IsInCombat() && target->IsInCombat() && std::strcmp(reason, "waiting-existing-party-combat") == 0)
+        {
+            auto key = std::make_tuple(bot->GetMapId(), bot->GetInstanceId(), bot->GetMap()->GetCurrentMSTime(),
+                bot->GetGUIDLow(), target->GetObjectGuid(), bot->GetVictim() ? bot->GetVictim()->GetObjectGuid() : ObjectGuid(),
+                target->GetVictim() ? target->GetVictim()->GetObjectGuid() : ObjectGuid());
+            static thread_local decltype(key) last{};
+            static thread_local uint64 previous = 0;
+            bool const repeat = previous && previous + 1 == seq && last == key;
+            previous = seq;
+            if (repeat) return result;
+            last = key;
+        }
         auto snapshot = [&](Player* member)
         {
             if (!member) return;
@@ -22856,7 +22881,10 @@ namespace ai
 
     static void ClearCombatPrep(BotMem* m)
     {
-        if (PlayerbotAI::PullAdmissionTraceEnabled())
+        if (PlayerbotAI::PullAdmissionTraceEnabled()
+            && (AdmissionDetailsEnabled() || !m->prepDriver.IsEmpty() || !m->prepTarget.IsEmpty()
+                || m->prepStage || m->prepMap
+                || m->prepInstance || m->prepRequestedAt || m->prepReadyAt || m->prepResourcesReady || m->prepWasReady))
             sLog.outError("[PB-PREPCLEAR] ms=%u member=%u prepDriver=" UI64FMTD " prepTarget=" UI64FMTD " prepStage=%u prepMap=%u prepInst=%u requestedAt=%u readyAt=%u resourcesReady=%d wasReady=%d context=unavailable",
                 WorldTimer::getMSTime(), m->guid, m->prepDriver.GetRawValue(), m->prepTarget.GetRawValue(), uint32(m->prepStage), m->prepMap, m->prepInstance,
                 m->prepRequestedAt, m->prepReadyAt, int(m->prepResourcesReady), int(m->prepWasReady));
@@ -30427,13 +30455,13 @@ namespace ai
             || !m->emergencyBlindTarget.IsEmpty());
 
         // [2026-11-03] 诊断 mode=5 在副本战斗中是否无条件压过通用策略引擎。
-        if (mode == DecisionMode::Fsm && inCombat)
+        if (mode == DecisionMode::Fsm && inCombat && sLog.HasLogLevelOrHigher(LOG_LVL_DEBUG))
         {
             uint32 const ownNow = WorldTimer::getMSTime() ? WorldTimer::getMSTime() : 1;
             if (!m->lastOwnDiag || WorldTimer::getMSTimeDiff(m->lastOwnDiag, ownNow) >= 10000)
             {
                 m->lastOwnDiag = ownNow;
-            sLog.outError("[DPSFSM-OWN] %s map=%u dungeon=%d handled=%d fsmCast=%d scenario=%d owns=%d fixedCombatGate=1 victim=%s",
+                sLog.outDebug("[DPSFSM-OWN] %s map=%u dungeon=%d handled=%d fsmCast=%d scenario=%d owns=%d fixedCombatGate=1 victim=%s",
                     bot->GetName(), bot->GetMapId(), bot->GetMap() && bot->GetMap()->IsDungeon() ? 1 : 0,
                     handled ? 1 : 0, fsmCast ? 1 : 0, scenario ? 1 : 0, owns ? 1 : 0,
                     bot->GetVictim() ? bot->GetVictim()->GetName() : "-");

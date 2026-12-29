@@ -1830,7 +1830,7 @@ namespace ai::gruul
                 }
                 member.normalCheckAt=now?now:1;
                 member.navigationFailed=false;
-                sLog.outString("[GRUUL-SECTOR] inst=%u guid=%u phase=assigned sector=%u inner=%u point=%.3f,%.3f,%.3f distance=%.2f",
+                DEBUG_LOG("[GRUUL-SECTOR] inst=%u guid=%u phase=assigned sector=%u inner=%u point=%.3f,%.3f,%.3f distance=%.2f",
                     bot->GetInstanceId(),bot->GetGUIDLow(),member.sector,unsigned(member.inner),
                     point.x,point.y,point.z,scatter::Distance(point,Position(boss)));
             }
@@ -1840,7 +1840,7 @@ namespace ai::gruul
             {
                 botmove::Hold(bot,MovementOwner::Seat);
                 if(!member.normalArrived)
-                    sLog.outString("[GRUUL-SECTOR] inst=%u guid=%u phase=arrived sector=%u actual=%.3f,%.3f,%.3f",
+                    DEBUG_LOG("[GRUUL-SECTOR] inst=%u guid=%u phase=arrived sector=%u actual=%.3f,%.3f,%.3f",
                         bot->GetInstanceId(),bot->GetGUIDLow(),member.sector,bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
                 member.normalArrived=true;
                 member.normalCandidate=0;

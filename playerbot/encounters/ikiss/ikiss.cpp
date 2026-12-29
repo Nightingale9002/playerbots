@@ -206,12 +206,14 @@ namespace ai::ikiss
         e.pillars.clear();
         ScanPillars(bot, boss, e.pillars);
         e.scannedAt = now;
-        if (!e.pillars.empty())
-            sLog.outString("[IKISS] scanned %u pillars boss=%u map=%u inst=%u",
+        if (!e.pillars.empty() && sLog.HasLogLevelOrHigher(LOG_LVL_DEBUG))
+        {
+            sLog.outDebug("[IKISS] scanned %u pillars boss=%u map=%u inst=%u",
                 unsigned(e.pillars.size()), boss->GetGUIDLow(), bot->GetMapId(), bot->GetInstanceId());
             for (auto const& p : e.pillars)
-                sLog.outString("[IKISS] pillar c=(%.2f,%.2f,%.2f) r=%.2f slots=%u",
+                sLog.outDebug("[IKISS] pillar c=(%.2f,%.2f,%.2f) r=%.2f slots=%u",
                     p.front.x, p.front.y, p.front.z, p.radius, unsigned(p.slots.size()));
+        }
     }
 
     void Forget(uint32 botGuid)
@@ -349,7 +351,7 @@ namespace ai::ikiss
 
         if (moved && (now - st.lastLog) >= 5000)
         {
-            sLog.outString("[IKISS] bot=%u pillar=%u hide=%u stand=(%.1f,%.1f,%.1f) boss=(%.1f,%.1f,%.1f)",
+            DEBUG_LOG("[IKISS] bot=%u pillar=%u hide=%u stand=(%.1f,%.1f,%.1f) boss=(%.1f,%.1f,%.1f)",
                 bot->GetGUIDLow(), st.pillar, unsigned(explosion),
                 st.stand.x, st.stand.y, st.stand.z,
                 boss->GetPositionX(), boss->GetPositionY(), boss->GetPositionZ());
