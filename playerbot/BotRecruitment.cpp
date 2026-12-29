@@ -291,11 +291,12 @@ FillMember DescribeFillMember(Player* player)
         human ? PlayerSpecialization(player) : GearSpecialization(player), role, human};
 }
 
-bool FixedFillSeat(std::size_t size, std::size_t seat, BotSpecialization const& spec)
+bool FixedFillSeat(std::size_t size, std::size_t seat, BotSpecialization const& spec, bool preset = false)
 {
     // Keep the supported 25-player ranged-tank and misdirection profiles available.
     return spec.role != Damage || (size == 25 &&
-        (seat == 12 || seat == 13 || seat == 14 || seat == 16 || seat == 17 || seat == 24));
+        (seat == 12 || seat == 13 || seat == 14 || seat == 16 || seat == 17 ||
+         (preset ? seat == 24 : std::string_view(spec.key) == "fire")));
 }
 
 bool FitsFillSeat(FillMember const& member, BotSpecialization const& spec, std::size_t size, std::size_t seat)
@@ -303,7 +304,9 @@ bool FitsFillSeat(FillMember const& member, BotSpecialization const& spec, std::
     if (size == 25)
     {
         if (seat == 10) return member.role == Tank && member.player->getClass() == spec.classId;
-        if (seat == 12 || seat == 13 || seat == 14 || seat == 16 || seat == 17 || seat == 24)
+        if (std::string_view(spec.key) == "fire")
+            return member.role == Damage && member.spec && std::string_view(member.spec->key) == spec.key;
+        if (seat == 12 || seat == 13 || seat == 14 || seat == 16 || seat == 17)
             return member.role == Damage && member.player->getClass() == spec.classId;
     }
     // Extra human tanks/healers can occupy a flexible seat without changing their specialization.
@@ -331,8 +334,9 @@ std::vector<int> PlanFillSeats(std::array<char const*, N> const& roster, std::ve
             if (!humanPass && index < members.size() && members[index].human) return forbidden;
             auto spec = FindBotSpecialization(roster[seat]);
             bool const fixed = FixedFillSeat(N, seat, *spec);
-            if (index >= members.size() || (humanPass && !members[index].human))
-                return humanPass || fixed ? 0 : 1000;
+            // Empty rows have no profile. Penalizing a vacant flexible seat
+            // moved an exact match out of its fixed slot and recruited it twice.
+            if (index >= members.size() || (humanPass && !members[index].human)) return 0;
             auto const& member = members[index];
             // Reserve the offline member's seat while prioritizing known roles for fixed slots.
             if (!member.player) return fixed ? 1000000 : 0;
@@ -603,7 +607,7 @@ std::string ContinueRaid(Player* master, std::array<char const*, N> const& roste
         for (std::size_t seat = 0; seat < N; ++seat)
         {
             auto spec = FindBotSpecialization(roster[seat]);
-            if (seats[seat] < 0 && FixedFillSeat(N, seat, *spec) == fixed)
+            if (seats[seat] < 0 && FixedFillSeat(N, seat, *spec, true) == fixed)
                 return StartRecruitment(master, spec, uint8(N));
         }
     return "未找到空缺岗位。";
@@ -627,7 +631,18 @@ std::string ContinueFillRaid(Player* master, std::array<char const*, N> const& r
         {
             Player* player = sObjectMgr.GetPlayer(slot.guid, false);
             if (HasActiveSession(player))
-                members.push_back(DescribeFillMember(player));
+            {
+                auto member = DescribeFillMember(player);
+                // A newly recruited dead mage keeps its requested seat until
+                // the existing resurrection transaction applies the profile.
+                auto const job = deferredProfiles.find(player->GetGUIDLow());
+                if (!member.human && player->getClass() == CLASS_MAGE && job != deferredProfiles.end()
+                    && job->second.groupId == group->GetId() && job->second.session == player->GetSession()
+                    && job->second.leader == master->GetGUIDLow()
+                    && job->second.originalWeight == sRandomItemMgr.GetExplicitSpecId(player))
+                    member.spec = job->second.spec;
+                members.push_back(member);
+            }
             else
                 members.push_back({slot.guid, slot.name, nullptr, nullptr, Damage, false});
         }
@@ -648,12 +663,12 @@ std::string ContinueFillRaid(Player* master, std::array<char const*, N> const& r
             bears += member.role == Tank && member.player->getClass() == CLASS_DRUID;
             hunters += member.role == Damage && member.player->getClass() == CLASS_HUNTER;
             warlocks += member.role == Damage && member.player->getClass() == CLASS_WARLOCK;
-            mages += member.role == Damage && member.player->getClass() == CLASS_MAGE;
+            mages += member.role == Damage && member.spec && std::string_view(member.spec->key) == "fire";
         }
         return "现有成员无法全部安排且保留必要岗位。所需/现有：坦克3/" + std::to_string(tanks) +
             "、治疗7/" + std::to_string(healers) + "、熊坦1/" + std::to_string(bears) +
             "、猎人3/" + std::to_string(hunters) + "、术士2/" + std::to_string(warlocks) +
-            "、法师1/" + std::to_string(mages) + "；请调整缺岗后重试，不会自动移除成员。";
+            "、火法1/" + std::to_string(mages) + "；请调整缺岗后重试，不会自动移除成员。";
     }
     if (group)
     {
