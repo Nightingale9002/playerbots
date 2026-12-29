@@ -944,13 +944,21 @@ namespace ai::the_eye_kaelthas
         return focus;
     }
 
+    static bool HunterAutoShot(Player* bot)
+    {
+        Spell* repeat = bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL);
+        return bot->getClass() == CLASS_HUNTER && repeat && repeat->m_spellInfo->Id == 75;
+    }
+
     // Only a real equipped, usable item may provide a weapon ability. Spell
     // indices are the original item slots (the staff's use is not slot zero).
     bool UseEquipped(PlayerbotAI* ai, unsigned entry, Unit* target)
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
         if (!bot || target != bot || !bot->IsAlive() || bot->GetMapId() != 550
-            || !bot->GetSession() || bot->IsNonMeleeSpellCasted(false) || !Prince(bot)) return false;
+            || !bot->GetSession() || !Prince(bot)) return false;
+        bool const makeArrows = entry == 30318 && HunterAutoShot(bot);
+        if (bot->IsNonMeleeSpellCasted(false, false, makeArrows)) return false;
         Item* item = bot->GetItemByEntry(entry);
         if (!item || !item->IsEquipped() || bot->CanUseItem(item) != EQUIP_ERR_OK) return false;
         auto const* proto = item->GetProto();
@@ -964,6 +972,7 @@ namespace ai::the_eye_kaelthas
             WorldPacket packet(CMSG_USE_ITEM, 24);
             packet << item->GetBagSlot() << item->GetSlot() << i << uint8(0) << item->GetObjectGuid();
             targets.write(packet);
+            if (makeArrows) bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
             bot->GetSession()->HandleUseItemOpcode(packet);
             return entry == 30318 ? bot->HasItemCount(30320, 1) : bot->HasAura(spell.SpellId);
         }
@@ -1115,14 +1124,20 @@ namespace ai::the_eye_kaelthas
             bot->GetSession()->HandleLootReleaseOpcode(close);
         }
 
-        bool Arrows(PlayerbotAI* ai, Player* bot)
+        bool Arrows(PlayerbotAI* ai, Player* bot, Item* bow)
         {
+            if (Hand(bot, EQUIPMENT_SLOT_RANGED) != bow) return false;
             if (bot->GetUInt32Value(PLAYER_AMMO_ID) == 30319 && bot->HasItemCount(30319, 1)) return false;
             if (bot->HasItemCount(30319, 1))
             {
                 if (bot->CanUseAmmo(30319) != EQUIP_ERR_OK) return false;
                 bot->SetAmmo(30319);
-                return bot->GetUInt32Value(PLAYER_AMMO_ID) == 30319;
+                uint32 const ammo = bot->GetUInt32Value(PLAYER_AMMO_ID);
+                if (ammo == 30319 && PlayerbotAI::PullAdmissionTraceEnabled())
+                    sLog.outString("[KAEL-AMMO] instance=%u guid=%u bow=%u ammo=%u count=%u",
+                        bot->GetInstanceId(), bot->GetGUIDLow(), bow->GetEntry(),
+                        ammo, bot->GetItemCount(ammo));
+                return ammo == 30319;
             }
             if (Item* bundle = bot->GetItemByEntry(30320))
             {
@@ -1139,7 +1154,10 @@ namespace ai::the_eye_kaelthas
 
         bool EquipWeapons(PlayerbotAI* ai, Player* bot, bool nearbyOnly = false)
         {
-            if (bot->GetLootGuid() || !bot->GetSession() || bot->IsNonMeleeSpellCasted(false)
+            // Auto Shot can remain queued through the entire 60-second loot window.
+            // Leave it running during the approach and the actual loot request.
+            bool const autoShot = HunterAutoShot(bot);
+            if (bot->GetLootGuid() || !bot->GetSession() || bot->IsNonMeleeSpellCasted(false, false, autoShot)
                 || bot->IsStunned() || !bot->IsStandState()) return false;
             bool const tank = PlayerbotAI::IsTank(bot);
             bool const heal = PlayerbotAI::IsHeal(bot);
@@ -1154,10 +1172,15 @@ namespace ai::the_eye_kaelthas
                 {
                     if (item->IsEquipped())
                     {
-                        if (w.item == 30318 && Arrows(ai, bot)) return true;
+                        if (w.item == 30318 && Arrows(ai, bot, item)) return true;
 
                     }
-                    else if (Equip(bot, item, slot)) return true;
+                    else
+                    {
+                        if (autoShot && w.item == 30318)
+                            bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+                        if (Equip(bot, item, slot)) return true;
+                    }
                     continue;
                 }
                 auto const* proto = sItemStorage.LookupEntry<ItemPrototype>(w.item);
