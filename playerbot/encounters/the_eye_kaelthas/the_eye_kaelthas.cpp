@@ -41,6 +41,7 @@ namespace ai::the_eye_kaelthas
             Wave wave;
             uint32 roarAt = 0;
             int gazeStep = 0;
+            bool weaponsSeen = false;
         };
 
         // Identity only. Never dereference a stored AI pointer.
@@ -1033,7 +1034,20 @@ namespace ai::the_eye_kaelthas
             return fireTank;
         }
 
-        // Use the actual four bodies during the resurrection speech. Once
+        // Summoning and clearing the pack both leave an empty focus. Only
+        // the latter opens the pickup-to-resurrection positioning window.
+        bool PackCleared(Player* bot)
+        {
+            bool const active = WeaponFocus(bot) != 0;
+            std::lock_guard<std::mutex> lock(guard);
+            auto it = phases.find(bot->GetPlayerbotAI());
+            if (it==phases.end() || it->second.instance!=bot->GetInstanceId()
+                || it->second.player!=bot->GetGUIDLow() || it->second.wave!=Wave::Weapons) return false;
+            if (active) it->second.weaponsSeen = true;
+            return !active && it->second.weaponsSeen;
+        }
+
+        // Stage against the four actual bodies before resurrection. Once
         // awake, don't chase a moving gaze with the entire ranged formation.
         bool ReturnPost(Player* bot, Creature* fire, bool preparing)
         {
@@ -1080,8 +1094,14 @@ namespace ai::the_eye_kaelthas
             float const clearance = FireClearance(bot,fire);
             if (preparing && !medic)
             {
-                // Pick the first rally lane clear of the actual bodies.
-                for (spread::Point const& post : {spread::Point{Rally.x,Rally.y,46.78f},
+                // When Thaladred fell near the dais, start on the near side
+                // of the loop. Stay at the rally if it already gives range.
+                spread::Point const entry{728.f,-12.f,46.78f};
+                float const range = gaze ? gaze->GetDistance2d(Rally.x,Rally.y,DIST_CALC_NONE) : 0.f;
+                bool const approach = gaze && range>40.f*40.f
+                    && gaze->GetDistance2d(entry.x,entry.y,DIST_CALC_NONE)<range
+                    && gaze->IsWithinLOS(entry.x,entry.y,entry.z+bot->GetCollisionHeight());
+                spread::Point const posts[] = {entry, {Rally.x,Rally.y,46.78f},
                         spread::Point{707.f,10.f,46.78f}, spread::Point{711.f,-18.f,46.78f},
                         spread::Point{719.f,-6.f,46.78f},
                         spread::Point{718.f,-14.f,46.78f}, spread::Point{717.f,5.f,46.78f},
@@ -1094,8 +1114,10 @@ namespace ai::the_eye_kaelthas
                         spread::Point{748.f,34.f,46.78f}, spread::Point{748.f,-34.f,46.78f},
                         spread::Point{720.f,34.f,46.78f}, spread::Point{720.f,-34.f,46.78f},
                         spread::Point{700.f,0.f,46.78f}, spread::Point{699.f,28.f,46.78f},
-                        spread::Point{699.f,-28.f,46.78f}})
+                        spread::Point{699.f,-28.f,46.78f}};
+                for (size_t i = approach ? 0 : 1; i < std::size(posts); ++i)
                 {
+                    auto const& post = posts[i];
                     if ((gaze && gaze->GetDistance2d(post.x,post.y,DIST_CALC_NONE)<22.f*22.f)
                         || (fear && fear->GetDistance2d(post.x,post.y,DIST_CALC_NONE)<RoarPost*RoarPost)
                         || (bomb && bomb->GetDistance2d(post.x,post.y,DIST_CALC_NONE)<15.f*15.f)
@@ -1958,6 +1980,9 @@ namespace ai::the_eye_kaelthas
             if (early::EquipWeapons(ai, bot)) return true;
             if (wave == Wave::Weapons)
             {
+                if (early::PackCleared(bot))
+                    if (Creature* fire = early::Stored(bot,early::Capernian))
+                        if (fire->IsAlive()) return early::ReturnPost(bot,fire,true);
                 if (bot->getClass()==CLASS_PALADIN)
                 {
                     early::KeepPackTogether(bot);
@@ -1993,7 +2018,12 @@ namespace ai::the_eye_kaelthas
             // Start circling 12 yd before the 23 yd emergency escape band.
             if (!holder && early::CurrentWave(bot)==Wave::Advisors)
             {
-                if (early::RunLoop(bot,actors.gaze,actors.fire,fixated)) return true;
+                // A tank already holding a second advisor is outside the
+                // loop. Do not run towards Thaladred or drag that advisor
+                // through the raid. Evade locally only when he closes.
+                bool const tanking = PlayerbotAI::IsTank(bot) && ((actors.fear && actors.fear->GetVictim()==bot)
+                    || (actors.bomb && actors.bomb->GetVictim()==bot));
+                if (early::RunLoop(bot,actors.gaze,actors.fire,fixated && !tanking)) return true;
             }
             else if (fixated && (!holder || actors.gaze->GetDistance(bot,false,DIST_CALC_NONE) <= 35.f*35.f)
                 && early::Kite(bot,actors.gaze,actors.fire,holder)) return true;
