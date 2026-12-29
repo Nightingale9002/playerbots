@@ -15,6 +15,7 @@
 #include "playerbot/BossHealingThreat.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/PartyControl.h"
+#include "playerbot/encounters/the_eye_kaelthas/the_eye_kaelthas.h"
 #include "playerbot/DispelPolicy.h"
 #include "playerbot/InterruptControl.h"
 #include "playerbot/ChainCrowdControl.h"
@@ -91,6 +92,11 @@ namespace ai { namespace targetadmission {
                     || (pull->GetOpeningMode() == PullStrategy::OpeningMode::Ranged
                         && (!pull->IsPullPendingToStart() || pull->UsesMeleeFallback(target)))))
                 return PossibleAttackTargetsValue::AllowsDamageTarget(target, bot, true);
+
+        // Only the assigned Infinity Blade wielder can break this charm
+        // by swinging. Spell admission and pet attacks keep CC protection.
+        if (bot && caster == bot && bot->GetMapId() == 550
+            && the_eye_kaelthas::AssignedDaggerSwing(bot, target)) return true;
 
         // Engaged pickups bypass idle-target selection. Native swings still
         // have to yield to a live control or an admitted control cast.

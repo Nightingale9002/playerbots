@@ -39,6 +39,7 @@ namespace ai::encountercombat { struct FlightState; }
 namespace ai::the_eye_kaelthas
 {
     bool TickLate(PlayerbotAI* ai);
+    bool AssignedDaggerSwing(Player* bot, Unit* target);
     bool LateTanks(Player* bot, std::vector<Unit*>& targets);
     Unit* LateDamage(Player* bot);
     bool AllowsLateDamage(Player* bot, Unit* target);

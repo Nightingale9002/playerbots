@@ -2393,6 +2393,42 @@ namespace ai::the_eye_kaelthas
             auto birds = Summons(bot, boss, false);
             return rank < birds.size() ? birds[rank] : nullptr;
         }
+
+        // Meet the assigned collector instead of dragging a loose phoenix
+        // away from the pickup. Do not restart movement inside the outer
+        // radius, take over an escape spline or cancel a heal for regrouping.
+        bool MeetCollector(PlayerbotAI* ai, Player* bot, Creature* boss)
+        {
+            if (bot->getAttackers().empty() || !PlayerbotAI::IsHeal(bot)
+                || bot->IsNonMeleeSpellCasted(false) || !bot->movespline->Finalized()
+                || !ai->CanMove()) return false;
+            for (Unit* attacker : bot->getAttackers())
+            {
+                if (attacker->GetEntry() != Bird || attacker->GetVictim() != bot) continue;
+                Player* main = MainTank(bot);
+                for (GroupReference* r = bot->GetGroup()->GetFirstMember(); r; r = r->next())
+                {
+                    Player* tank = r->getSource();
+                    if (!Member(bot,tank) || tank->HasCharmer() || !PlayerbotAI::IsTank(tank)
+                        || Pickup(tank,boss,main) != attacker) continue;
+                    if (bot->IsWithinDistInMap(tank, 22.f)) return false;
+                    MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
+                    return botmove::MoveTo(bot, tank, 12.f);
+                }
+            }
+            return false;
+        }
+    }
+
+    // Check both Attack() and the actual swing. The charm, weapon, health
+    // margin or assigned wielder can change while the attack timer runs.
+    bool AssignedDaggerSwing(Player* bot, Unit* target)
+    {
+        if (!target || !target->IsPlayer() || !target->HasAura(36797)) return false;
+        Creature* boss = late::Active(bot);
+        return boss && target->HasCharmer(boss->GetObjectGuid()) && !GravityFlight(bot)
+            && bot->CanReachWithMeleeAttack(target) && !bot->GetCurrentSpell(CURRENT_MELEE_SPELL)
+            && late::Rescue(bot, boss) == target;
     }
 
     bool AllowsLateDamage(Player* bot, Unit* target)
@@ -2454,6 +2490,7 @@ namespace ai::the_eye_kaelthas
             }
         }
         if (late::FreeAlly(ai, bot, late::Rescue(bot, boss))) return true;
+        if (late::MeetCollector(ai, bot, boss)) return true;
         if (PlayerbotAI::IsTank(bot) && ai->CanMove())
         {
             if (Creature* bird = late::Pickup(bot, boss, MainTank(bot)))
