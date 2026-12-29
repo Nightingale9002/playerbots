@@ -502,8 +502,12 @@ namespace ai::the_eye_kaelthas
                 if (!first)
                 {
                     // Preserve a turning lane along the north and south edges.
+                    // Facing the dais, the left flank is +Y; the entrance is
+                    // -X. Prefer that arc over cutting toward the caster tank.
                     score += 2.f*std::abs(distance(raid,end)-24.f)
-                        + 5.f*std::max(0.f,std::abs(end.y)-44.f);
+                        + 5.f*std::max(0.f,std::abs(end.y)-44.f)
+                        + 1.5f*std::max(0.f,end.x-raid.x)
+                        + std::max(0.f,raid.y-end.y);
                 }
                 if (std::abs(side) > 4.f*reach && side*turn < 0.f) score += 30.f;
                 for (XY const& member : members)
@@ -947,7 +951,9 @@ namespace ai::the_eye_kaelthas
             if (preparing && !medic)
             {
                 // Pick the first rally lane clear of the actual bodies.
-                for (spread::Point const& post : {spread::Point{756.f,4.f,46.78f},
+                for (spread::Point const& post : {spread::Point{719.f,-6.f,46.78f},
+                        spread::Point{718.f,-14.f,46.78f}, spread::Point{717.f,5.f,46.78f},
+                        spread::Point{720.f,-22.f,46.78f}, spread::Point{756.f,4.f,46.78f},
                         spread::Point{752.f,-6.f,46.78f},
                         spread::Point{755.f,-12.f,46.78f}, spread::Point{755.f,12.f,46.78f},
                         spread::Point{755.f,-18.f,46.78f}, spread::Point{755.f,18.f,46.78f},
@@ -1119,10 +1125,12 @@ namespace ai::the_eye_kaelthas
         {
             // Keep the resurrection pickup out of Thaladred's escape lane.
             // His actual feign-death point varies with the final gaze.
-            spread::Point const center{730.f,-6.f,46.78f};
+            // Tank on the near side of the steps, with room for the raid
+            // towards the entrance and the warlock on the opposite flank.
+            spread::Point const center{753.f,10.f,46.78f};
             Creature* gaze = Stored(bot, Thaladred);
             if (!gaze || gaze->GetDistance2d(center.x, center.y) >= 32.f) return center;
-            return {737.f, gaze->GetPositionY() < 0.f ? 30.f : -30.f, 46.78f};
+            return {751.f, gaze->GetPositionY() < 0.f ? 26.f : -24.f, 46.78f};
         }
 
         bool PrepareAdvisor(Player* bot, Creature* next)
@@ -1140,8 +1148,8 @@ namespace ai::the_eye_kaelthas
                     return WeaponPost(bot);
                 // Keep the tremor group's tank closest, on the line to midfield.
                 if (next->GetEntry()==Sanguinar)
-                    return TakePost(bot,bot==owner ? spread::Point{758.f,-16.f,46.78f} : FearCenter(bot),
-                        1.f,spread::RouteEnd::Advance);
+                    return TakePost(bot,bot==owner ? spread::Point{771.f,-8.f,46.78f}
+                        : spread::Point{719.f,-6.f,46.78f},1.f,spread::RouteEnd::Advance);
                 if (bot!=owner) return Evade(bot,next,14.f);
                 if (next->GetEntry()==Telonicus)
                     return TakePost(bot,EngineerTankPost(next),0.5f);
