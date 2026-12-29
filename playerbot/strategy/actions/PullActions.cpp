@@ -16,6 +16,7 @@
 #include "playerbot/TankPullPolicy.h"
 #include "playerbot/TankPullHealer.h"
 #include "playerbot/strategy/TankSplit.h"
+#include "playerbot/encounters/alar/alar.h"
 #include "playerbot/CombatMovementState.h"
 #include "playerbot/EncounterCombat.h"
 #include "playerbot/EncounterPullCountdown.h"
@@ -70,7 +71,7 @@ namespace
         if (pull->GetOpeningMode() == PullStrategy::OpeningMode::Push || pull->GetPullActionName() == "melee"
             || pull->UsesMeleeFallback(target))
             return !bot->CanReachWithMeleeAttack(target);
-        if (pull->IsCloseBossPull(target))
+        if (pull->IsCloseBossPull(target) && !alar::OpeningTank(bot, target))
             return bot->GetDistance(target) > pull->GetRange();
 
         float maximum = 0.0f, minimum = 0.0f;
@@ -132,6 +133,9 @@ bool ReachPullAction::Execute(Event& event)
     bool const closeBoss = pull->IsCloseBossPull();
     if ((explicitOpening || closeBoss) && !ai::dpsfsm::CanExecutePreparedPull(ai,target))
         return trace("prep-pending",false);
+    // Al'ar patrols above the gallery. Wait on the first lip for a legal
+    // shot instead of re-planning a route to its changing airborne position.
+    if (alar::OpeningTank(bot, target)) return !alar::ReadyForCheck(bot, target, true);
     if (!isUseful() || !ai->CanMove()) return trace("movement-disabled",false);
     float const aim = spellRange ? PullMaxDistance(minimum, maximum) : maximum;
     // GetSpellRange(target) and native chase both include the two combat reaches.
@@ -455,6 +459,11 @@ bool PullRequestAction::Execute(Event& event)
         return false;
     }
 
+    if (push && alar::OpeningTank(bot, target))
+    {
+        reply("奥在空中巡逻，请用 pull 从一号台远程开怪。");
+        return false;
+    }
     bool const manualOpening = manualTank;
     // Validate the named target before AllowManualPull installs the order.
     // The explicit opening can engage idle ignore-threat targets and break control.
@@ -593,7 +602,7 @@ bool PullRequestAction::Execute(Event& event)
         return false;
     };
 
-    if (!manualTank && (!PossibleAttackTargetsValue::CanReachTarget(target, bot)
+    if (!manualTank && !alar::OpeningTank(bot, target) && (!PossibleAttackTargetsValue::CanReachTarget(target, bot)
         || !strategy->CanDoPullAction(target)))
     {
         // [2026-11-25 站长口径] **回执必须与实际状态一致**。
@@ -785,6 +794,7 @@ bool PullAction::Execute(Event& event)
         if (!target || !strategy->IsPullPendingToStart() || !ai::dpsfsm::CanExecutePreparedPull(ai, target))
             return false;
         if (!ai::encountercombat::ChannelerPullReady(bot, target)) return false;
+        if (alar::OpeningTank(bot, target) && !alar::ReadyForCheck(bot, target, true)) return false;
         bool const meleeFallback = strategy->UsesMeleeFallback(target);
         bool const melee = strategy->GetOpeningMode() == PullStrategy::OpeningMode::Push
             || strategy->GetPullActionName() == "melee" || meleeFallback;
@@ -886,7 +896,10 @@ bool PullAction::Execute(Event& event)
     {
         Unit* target = strategy->GetTarget();
         if (!target || !ai::dpsfsm::CanExecutePreparedPull(ai, target)) return false;
-        if (bot->GetDistance(target) > strategy->GetRange() || !bot->IsWithinLOSInMap(target, true))
+        bool const platform = alar::OpeningTank(bot, target) != nullptr;
+        if (platform && !alar::ReadyForCheck(bot, target, true)) return false;
+        if (platform ? NeedsPullPosition(ai, strategy, target)
+                     : bot->GetDistance(target) > strategy->GetRange() || !bot->IsWithinLOSInMap(target, true))
         {
             ReachPullAction reach(ai);
             return reach.Execute(event);
@@ -900,6 +913,7 @@ bool PullAction::Execute(Event& event)
             if (action != "charge") ai->StopMoving();
             pulled = ExecutePullLeaf(ai, action, event);
         }
+        if (platform && !pulled) return false;
         if (!pulled && bot->CanReachWithMeleeAttack(target))
         {
             class CloseAttack : public AttackAction

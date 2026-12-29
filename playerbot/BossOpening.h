@@ -1,4 +1,5 @@
 #pragma once
+#include "playerbot/encounters/alar/alar.h"
 #include "playerbot/EncounterSpread.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
 
@@ -53,12 +54,13 @@ namespace bossopening
         Player* tank = ai ? ai->GetBot() : nullptr;
         if (!tank || !tank->GetGroup() || !IsPulling(tank, target) || !partypos::IsBossLike(target))
             return true;
+        bool const platforms = ai::alar::OpeningTank(tank, target) != nullptr;
         for (GroupReference* ref = tank->GetGroup()->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->getSource();
             if (!member || member == tank || !member->IsAlive() || !member->IsInWorld()
                 || member->IsBeingTeleported() || !member->IsInMap(tank) || !member->GetPlayerbotAI()) continue;
-            if (!InSupportRange(member, tank))
+            if (platforms ? !ai::alar::ReadyForCheck(member, target, false) : !InSupportRange(member, tank))
                 return false;
         }
         return true;
@@ -76,6 +78,12 @@ namespace bossopening
             return false;
         }
 
+        Unit* pending = ai::PullStrategy::Get(tank->GetPlayerbotAI())->GetTarget();
+        if (ai::alar::OpeningTank(tank, pending))
+        {
+            motion.StopOwnedBotMovement(MovementOwner::Opening);
+            return !ai::alar::ReadyForCheck(bot, pending, true);
+        }
         bool const nearby = InSupportRange(bot, tank);
         if (nearby)
         {

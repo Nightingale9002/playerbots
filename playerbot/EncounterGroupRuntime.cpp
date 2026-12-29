@@ -6,6 +6,9 @@
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/playerbot.h"
 #include "playerbot/EncounterGroupRuntime.h"
+#include "playerbot/BotMovement.h"
+#include "playerbot/MovementPlanningTick.h"
+#include "AI/ScriptDevAI/include/sc_instance.h"
 #include "playerbot/encounters/magtheridon/magtheridon.h"
 #include "playerbot/EncounterPullCountdown.h"
 #include "playerbot/encounters/alar/alar.h"
@@ -58,6 +61,7 @@ namespace ai::encountergroup
         std::map<Key,Runtime> states;
         struct ReadyState
         {
+            ObjectGuid eyeTarget;
             ReadyDuties duties;
             lurker::Layout posts;
             std::shared_ptr<morogrim::State> tide;
@@ -539,6 +543,74 @@ namespace ai::encountergroup
         }
     }
 
+    namespace
+    {
+        Creature* OpeningInRoom(Player* requester)
+        {
+            Creature* selected = requester->GetMap()->GetCreature(requester->GetSelectionGuid());
+            if (selected)
+            {
+                switch (selected->GetEntry())
+                {
+                    case 19514: case 19516: case 18805: return selected;
+                    default: return nullptr;
+                }
+            }
+            // Only resolve a missing selection from inside the corresponding room.
+            if (requester->IsWithinDist2d(333.f, 0.f, 90.f))
+            {
+                auto* instance = dynamic_cast<ScriptedInstance*>(requester->GetInstanceData());
+                return instance ? instance->GetSingleCreatureFromStorage(19514, true) : nullptr;
+            }
+            if (requester->IsWithinDist2d(424.f, 403.f, 75.f))
+                return GetClosestCreatureWithEntry(requester, 19516, 80.f);
+            if (requester->IsWithinDist2d(433.f, -373.f, 70.f))
+                return GetClosestCreatureWithEntry(requester, 18805, 75.f);
+            return nullptr;
+        }
+
+        Creature* EyeTarget(Player* member)
+        {
+            if (member->GetMapId() != 550 || member->IsInCombat() || Human(member)
+                || !member->GetPlayerbotAI() || !member->GetPlayerbotAI()->IsRaidReadyHolding()) return nullptr;
+            ObjectGuid guid;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                auto const it = readyStates.find(Scope(member));
+                if (it == readyStates.end()) return nullptr;
+                guid = it->second.eyeTarget;
+            }
+            Creature* boss = guid ? member->GetMap()->GetCreature(guid) : nullptr;
+            return boss && boss->IsAlive() && !boss->IsInCombat() ? boss : nullptr;
+        }
+
+        bool AtEyePost(Player* member, Creature* boss, bool move)
+        {
+            if (boss->GetEntry() == 19514) return alar::ReadyForCheck(member, boss, move);
+            bool const tank = PlayerbotAI::IsTank(member);
+            // Stage on the entrance side, outside aggro. Combat posts take over on engagement.
+            spread::Point post;
+            if (boss->GetEntry() == 18805)
+                post = solarian::ArcaneGearFor(member) ? spread::Point{447.f,-335.f,15.67f}
+                    : spread::Point{432.f,tank ? -339.f : -332.f,tank ? 16.57f : 15.51f};
+            else
+                post = tank ? spread::Point{424.f,369.f,15.f}
+                    : spread::Point{424.f + 7.f * (int(member->GetSubGroup()) - 2),360.f,15.f};
+            if (!partypos::SafeFromHazards(member, post.x, post.y)) return false;
+            if (partypos::ReachedPoint2d(member, post.x, post.y, 1.5f)) return true;
+            auto& motion = *member->GetMotionMaster();
+            if (move && movementplanning::Frame::Allowed() && member->GetPlayerbotAI()->CanMove()
+                && !member->IsNonMeleeSpellCasted(false, false, true) && !member->GetPlayerbotAI()->IsJumping()
+                && !(motion.OwnsBotMovement(MovementOwner::BossMechanic) && member->IsMoving())
+                && partypos::TerrainOK(member->GetMap(), post.z, post.x, post.y, post.z))
+            {
+                MotionMaster::MovementScope scope(motion, MovementOwner::BossMechanic);
+                encounterposition::MoveToPoint(member, post, {}, nullptr, 1.5f, false, nullptr, spread::RouteEnd::Advance);
+            }
+            return false;
+        }
+    }
+
     void OnReadyCheck(Player* requester, bool nativeScenario)
     {
         if(!Eligible(requester) || (!Human(requester) && !(nativeScenario && sPlayerbotAIConfig.simMode))
@@ -566,8 +638,21 @@ namespace ai::encountergroup
         AnnounceBotDuties(requester);
         if (requester->GetMapId() == 550)
         {
-            Creature* selected = requester->GetMap()->GetCreature(requester->GetSelectionGuid());
-            if (selected && selected->GetEntry() == 18805 && selected->IsAlive())
+            Creature* selected = OpeningInRoom(requester);
+            if (selected && (!selected->IsAlive() || selected->IsInCombat())) selected = nullptr;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                readyStates[Scope(requester)].eyeTarget = selected ? selected->GetObjectGuid() : ObjectGuid();
+            }
+            if (selected && selected->GetEntry() != 18805)
+            {
+                refreshGear();
+                RaidSay(requester, selected->GetEntry() == 19514
+                    ? "主坦一号台远程开怪，副坦二号台，余烬坦留在底层，远程和治疗下层接应。"
+                    : "坦克前排，其他队员按小队在入口侧就位。");
+                return;
+            }
+            if (selected)
             {
                 refreshGear();
                 std::string const brief = solarian::ReadyBrief(requester);
@@ -1020,6 +1105,7 @@ namespace ai::encountergroup
     {
         if (!Eligible(member) || member->IsInCombat() || !member->GetGroup()
             || !member->GetGroup()->IsRaidGroup()) return false;
+        if (EyeTarget(member)) return true;
         if (magtheridon::HasPrepullPost(member) || karathress::HasPrepullPost(member)
             || leotheras::HasPrepullPost(member)) return true;
         if (member->GetMapId()!=lurker::MapId || Human(member)) return false;
@@ -1031,8 +1117,10 @@ namespace ai::encountergroup
 
     bool AtAssignedPost(Player* member, Player* requester)
     {
-        if(!Eligible(member) || member->GetMapId()!=lurker::MapId || !Eligible(requester)
+        if(!Eligible(member) || !Eligible(requester)
             || member->GetGroup()!=requester->GetGroup() || !member->IsInMap(requester))return false;
+        if (Creature* boss = EyeTarget(member)) return AtEyePost(member, boss, false);
+        if (member->GetMapId() != lurker::MapId) return false;
         if(karathress::HasPrepullPost(member))return karathress::ReadyForCheck(member,false);
         if(leotheras::HasPrepullPost(member))return leotheras::ReadyForCheck(member);
         if(!lurker::AtPool(requester))return false;
@@ -1058,6 +1146,7 @@ namespace ai::encountergroup
             }
             if(!playerbot::ResistanceGearReady(member))return false;
         }
+        if (Creature* boss = EyeTarget(member)) return AtEyePost(member, boss, true);
         if(member->GetMapId()==lurker::MapId)
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -1388,6 +1477,7 @@ namespace ai::encountergroup
     Player* PlannedOwner(Player* bot, Unit* target)
     {
         if (!target) return nullptr;
+        if (Player* assigned = alar::OpeningTank(bot, target)) return assigned;
         if (Player* assigned = karathress::Owner(bot, target)) return assigned;
         if (Player* assigned = magtheridon::AssignedTank(bot, target)) return assigned;
         if (Player* assigned = hydross::AssignedBossTank(bot, target)) return assigned;

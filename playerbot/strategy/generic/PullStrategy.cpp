@@ -3,6 +3,7 @@
 #include "playerbot/strategy/TankSplit.h"
 #include "playerbot/EncounterPullCountdown.h"
 #include "playerbot/encounters/hydross/hydross.h"
+#include "playerbot/encounters/alar/alar.h"
 #include "playerbot/encounters/malacrass/malacrass.h"
 #include "playerbot/strategy/PassiveMultiplier.h"
 #include "playerbot/PullbackSafety.h"
@@ -90,7 +91,7 @@ std::string PullStrategy::GetPullActionName() const
             default: return "";
         }
     }
-    if (IsCloseBossPull() && ai->GetBot()->getClass() == CLASS_WARRIOR)
+    if (IsCloseBossPull() && bot->getClass() == CLASS_WARRIOR && !alar::OpeningTank(bot, target))
     {
         Player* bot = ai->GetBot();
         Unit* target = GetTarget();
@@ -200,7 +201,7 @@ std::string PullStrategy::GetSpellName() const
 
 float PullStrategy::GetRange() const
 {
-    if (IsCloseBossPull())
+    if (IsCloseBossPull() && !alar::OpeningTank(ai->GetBot(), GetTarget()))
     {
         std::string const action = GetPullActionName();
         if (action == "charge") return 12.0f;
@@ -340,7 +341,7 @@ bool PullStrategy::CanDoPullAction(Unit* target)
 
 bool PullStrategy::CanCastPullAction(Unit* target)
 {
-    if (IsCloseBossPull(target)) return target->IsAlive() && target->IsInWorld()
+    if (IsCloseBossPull(target) && !alar::OpeningTank(ai->GetBot(), target)) return target->IsAlive() && target->IsInWorld()
         && target->IsInMap(ai->GetBot()) && ai->GetBot()->IsWithinLOSInMap(target, true)
         && ai->GetBot()->CanReachWithMeleeAttack(target);
     bool const hasRangedWeapon =

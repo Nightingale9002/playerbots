@@ -1,5 +1,6 @@
 #include "playerbot/encounters/alar/alar.h"
 #include "playerbot/BotMovement.h"
+#include "playerbot/EncounterStateStore.h"
 #include "playerbot/MovementPlanningTick.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/strategy/TankSplit.h"
@@ -107,6 +108,13 @@ namespace ai::alar
             Player* lead = nullptr;
             Player* next = nullptr;
             Player* collector = nullptr;
+            bool bridge = false;
+        };
+
+        struct PlatformSides
+        {
+            ObjectGuid north, south;
+            bool retreating = false, bridge = false;
         };
 
         Duty Assign(Player* bot, Creature* boss, Scene scene)
@@ -127,6 +135,39 @@ namespace ai::alar
             };
             std::sort(tanks.begin(), tanks.end(), [&](Player* a, Player* b) { return rank(a) < rank(b); });
             Duty d{tanks[0], tanks.size() > 1 ? tanks[1] : nullptr, tanks.size() > 2 ? tanks.back() : nullptr};
+            if (d.next && (scene.stage == Stage::Platform || scene.stage == Stage::Retreat))
+            {
+                // Choose sides once when leaving the gallery. Keep that pairing
+                // through the next rotation, even as the tanks pass each other.
+                encounterstate::Key const key{reinterpret_cast<std::uintptr_t>(boss->GetMap()),
+                    boss->GetInstanceId(), boss->GetGUIDLow()};
+                auto sides = encounterstate::SharedStore<PlatformSides>().Get(key, WorldTimer::getMSTime());
+                if (!boss->IsInCombat()) *sides = PlatformSides{};
+                else if (scene.stage == Stage::Retreat)
+                {
+                    if (!sides->retreating)
+                    {
+                        bool const reverse = d.next->GetPositionY() > d.lead->GetPositionY();
+                        sides->north = (reverse ? d.next : d.lead)->GetObjectGuid();
+                        sides->south = (reverse ? d.lead : d.next)->GetObjectGuid();
+                    }
+                    sides->retreating = true;
+                }
+                else
+                {
+                    if (sides->retreating) sides->bridge = true;
+                    sides->retreating = false;
+                }
+                if (sides->north == d.next->GetObjectGuid() && sides->south == d.lead->GetObjectGuid())
+                    std::swap(d.lead, d.next);
+                if (scene.stage == Stage::Platform && sides->bridge)
+                {
+                    Player* landing = scene.platform == 3 ? d.next : d.lead;
+                    if ((scene.platform != 0 && scene.platform != 3)
+                        || (scene.landed && landing->CanReachWithMeleeAttack(boss))) sides->bridge = false;
+                    d.bridge = sides->bridge;
+                }
+            }
             if (scene.stage == Stage::Platform)
             {
                 if (d.next && scene.platform % 2) std::swap(d.lead, d.next);
@@ -151,6 +192,104 @@ namespace ai::alar
             return d;
         }
 
+        struct FireMove
+        {
+            ObjectGuid tank;
+            uint32 checked = 0, moveAt = 0, logAt = 0;
+            Point center{}, seat{};
+            bool moving = false;
+        };
+
+        // Flame Patch 20602 channels 35380; its damage spell 35383 has a six-yard radius.
+        void ClearFire(PlayerbotAI* ai, Player* bot, Creature* boss)
+        {
+            if (boss->GetVictim() != bot || bot->HasAura(Melt) || bot->IsFalling() || ai->IsJumping()) return;
+            uint32 const now = WorldTimer::getMSTime();
+            encounterstate::Key const key{reinterpret_cast<std::uintptr_t>(boss->GetMap()),
+                boss->GetInstanceId(), boss->GetGUIDLow()};
+            auto state = encounterstate::SharedStore<FireMove>().Get(key, now);
+            auto& s = *state;
+            if (s.tank != bot->GetObjectGuid() || WorldTimer::getMSTimeDiff(s.checked, now) > 2500)
+            {
+                s = FireMove{};
+                s.tank = bot->GetObjectGuid();
+            }
+            if (!s.checked || WorldTimer::getMSTimeDiff(s.checked, now) >= 500)
+            {
+                s.checked = now;
+                CreatureList fires;
+                GetCreatureListWithEntryInGrid(fires, boss, 20602, 65.f);
+                fires.remove_if([](Creature* p) { return !p->IsAlive() || !p->HasAura(35380); });
+                if (fires.empty()) { s.moving = false; return; }
+                auto clear = [&](float x, float y, float margin)
+                {
+                    for (Creature* fire : fires)
+                        if (std::hypot(fire->GetPositionX() - x, fire->GetPositionY() - y) <= 6.f + margin)
+                            return false;
+                    return true;
+                };
+                float const bx = boss->GetPositionX(), by = boss->GetPositionY();
+                float const reach = boss->GetCombinedCombatReach(bot, true);
+                constexpr float step = 6.2831853f / 12;
+                auto open = [&](float x, float y)
+                {
+                    int count = 0;
+                    for (int i = 0; i < 12; ++i)
+                        if (clear(x + reach * std::cos(step*i), y + reach * std::sin(step*i), 1.f)) ++count;
+                    return count;
+                };
+                auto usable = [&](Point const& c, Point const& t)
+                {
+                    if (!clear(c.x, c.y, spread::BossCarryTolerance) || !clear(t.x, t.y, 2.f)
+                        || !partypos::SafeFromHazards(bot, t.x, t.y) || !partypos::SafeFromHazards(bot, c.x, c.y))
+                        return false;
+                    for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+                        if (Player* h = ref->getSource(); h && h->IsAlive() && h->IsInWorld() && h->IsInMap(bot)
+                            && !h->IsGameMaster() && !h->HasCharmer() && PlayerbotAI::IsHeal(h)
+                            && h->GetDistance2d(t.x, t.y) <= 36.f && h->IsWithinLOS(t.x, t.y, t.z + bot->GetCollisionHeight()))
+                            return true;
+                    return false;
+                };
+                // Finish the chosen pull instead of continually moving the goal with the boss.
+                if (s.moving && (partypos::ReachedPoint2d(boss, s.center.x, s.center.y, spread::BossCarryTolerance)
+                    || !usable(s.center, s.seat) || open(s.center.x, s.center.y) < 8))
+                    s.moving = false;
+                if (!s.moving)
+                {
+                    bool const burning = !clear(bx, by, 0.f);
+                    if (!burning && open(bx, by) > 6) return;
+                    float const bearing = std::atan2(bot->GetPositionY() - by, bot->GetPositionX() - bx);
+                    float best = 1e9f;
+                    for (float r : {8.f, 14.f, 20.f, 26.f})
+                    {
+                        for (int i = 0; i < 12; ++i)
+                        {
+                            float const dx = std::cos(bearing + i*step), dy = std::sin(bearing + i*step);
+                            Point c{bx + r*dx, by + r*dy, EmberPost.z};
+                            Point t{c.x + reach*dx, c.y + reach*dy, EmberPost.z};
+                            if (std::hypot(t.x - 333.f, t.y) > 48.f || std::hypot(c.x - 333.f, c.y) > 48.f) continue;
+                            int const free = open(c.x, c.y);
+                            float score = bot->GetDistance2d(t.x, t.y) + 2.f*(12 - free);
+                            if (free < 8 || score >= best || !partypos::TerrainOK(bot->GetMap(), 0.f, c.x, c.y, c.z)
+                                || !partypos::TerrainOK(bot->GetMap(), 0.f, t.x, t.y, t.z) || !usable(c, t)) continue;
+                            best = score;
+                            s.center = c;
+                            s.seat = t;
+                            s.moving = true;
+                        }
+                        if (best <= r) break;
+                    }
+                }
+            }
+            if (!s.moving) return;
+            encounterposition::FixedBossPoint point;
+            point.boss = boss;
+            point.center = s.center;
+            point.seat = s.seat;
+            point.steerHazards = true;
+            encounterposition::DriveBossToPoint(ai, bot, point, MovementOwner::BossMechanic, s.moveAt, s.logAt);
+        }
+
         bool Ready(Scene scene)
         {
             return scene.stage == Stage::Ground || (scene.stage == Stage::Platform && scene.landed);
@@ -161,6 +300,27 @@ namespace ai::alar
         bool CanEngage(Player* bot, Creature* boss, Scene scene)
         {
             return Ready(scene) && (scene.stage != Stage::Platform || bot->CanReachWithMeleeAttack(boss));
+        }
+
+        bool ChargePerch(PlayerbotAI* ai, Player* bot, Creature* boss)
+        {
+            constexpr uint32 charge = 16979;
+            if (bot->getClass() != CLASS_DRUID || bot->CanReachWithMeleeAttack(boss)
+                || (bot->GetShapeshiftForm() != FORM_BEAR && bot->GetShapeshiftForm() != FORM_DIREBEAR)
+                || !bot->HasSpell(charge) || !bot->IsSpellReady(charge) || bot->HasGCD(nullptr)
+                || ai->SkillIssuedThisTick() || !bot->IsWithinLOSInMap(boss, true)) return false;
+
+            if (!movementplanning::Frame::Allowed() || !bot->CanAttack(boss)) return false;
+            // Use the same collision point as MotionMaster::MoveCharge. Never
+            // charge across the lower room or onto a different gallery segment.
+            ::Position end;
+            boss->GetFirstCollisionPosition(end, boss->GetCombatReach(), boss->GetAngle(bot));
+            if (end.z < 14.f || !partypos::SafeFromHazards(bot, end.x, end.y)) return false;
+            MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
+            if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
+            botmove::Face(bot, boss);
+            return ai->CanCastSpell(charge, boss, EFFECT_MASK_ALL)
+                && botmove::Reserve(bot, MovementOwner::BossMechanic) && ai->CastSpell(charge, boss);
         }
 
         bool Secured(Player* bot, Unit* ember)
@@ -295,6 +455,27 @@ namespace ai::alar
         return Assign(bot, static_cast<Creature*>(target), Scene{Stage::Platform}).lead;
     }
 
+    bool ReadyForCheck(Player* bot, Unit* target, bool move)
+    {
+        if (!bot || !bot->GetGroup() || !target || target->GetEntry() != Alar || !target->IsCreature()
+            || !bot->IsInMap(target) || target->IsInCombat()) return false;
+        Duty const d = Assign(bot, static_cast<Creature*>(target), Scene{Stage::Platform});
+        if (!d.lead) return false;
+        bool const upstairs = bot == d.lead || bot == d.next;
+        unsigned const platform = bot == d.next ? 1u : 0u;
+        Point const& goal = upstairs ? PlatformPost(bot, platform)
+            : bot == d.collector ? EmberPost : Support[SupportPost(bot, 0)];
+        bool const final = !upstairs || &goal == Gallery + 3 * platform;
+        float const tolerance = upstairs && final ? 0.4f : 1.5f;
+        if (final && partypos::ReachedPoint2d(bot, goal.x, goal.y, tolerance)
+            && partypos::SafeFromHazards(bot, goal.x, goal.y)) return true;
+        if (move && movementplanning::Frame::Allowed() && bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->CanMove()
+            && !bot->IsNonMeleeSpellCasted(false, false, true) && !bot->GetPlayerbotAI()->IsJumping()
+            && !(bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::BossMechanic) && bot->IsMoving()))
+            Move(bot, goal, !upstairs, tolerance);
+        return false;
+    }
+
     bool WisdomCollector(Player* bot)
     {
         if (!bot || bot->getClass() != CLASS_PALADIN || !PlayerbotAI::IsTank(bot)) return false;
@@ -357,6 +538,7 @@ namespace ai::alar
                         low = &foot;
                 return Move(bot, *low, true, 1.5f, low);
             }
+            if (bot == d.lead) ClearFire(ai, bot, boss);
             // After a dive, the two tanks can be on opposite sides of the
             // raid. Regain range on both before the next heal without
             // interrupting a cast or following either tank onto the gallery.
@@ -395,6 +577,8 @@ namespace ai::alar
         {
             // The two possible landings after Quills are 0 and 3. Stage each
             // tank on its own safe side until a real destination is visible.
+            if (bot == d.collector && (!carried || (carried->GetEntry() == Ember && Secured(bot, carried))))
+                return Move(bot, EmberPost, true);
             if (bot != d.lead && bot != d.next && bot->GetDistance2d(333.218f, -0.5324f) < 53.f)
                 return false;
             Point const goal = d.lead == bot ? Ramp[0] : d.next == bot ? Ramp[1] : Outside;
@@ -405,7 +589,10 @@ namespace ai::alar
             // Melee range alone can leave the tank hidden behind the ledge.
             unsigned const post = (scene.platform + (d.next == bot ? 1 : 0)) % 4;
             Point const& goal = PlatformPost(bot, post);
-            return Move(bot, goal, false, &goal == Gallery + 3 * post ? 0.4f : 1.5f);
+            if (bot->hasUnitState(UNIT_STAT_PROPELLED)) return true;
+            bool const final = &goal == Gallery + 3 * post;
+            if (bot == d.lead && scene.landed && final && ChargePerch(ai, bot, boss)) return true;
+            return Move(bot, goal, false, final ? 0.4f : 1.5f);
         }
 
         // Stay below the upper ring. Give the collector the normal pickup
@@ -413,9 +600,21 @@ namespace ai::alar
         if (bot->GetPositionZ() > 3.f) return Move(bot, Floor[scene.platform], true);
         if (bot == d.collector)
         {
+            // Bridge the long ascent after Quills from the safe lower floor.
+            // Only escort secured Embers. Release movement for new pickups
+            // and go back to the center as soon as the platform tank connects.
+            if (d.bridge
+                && (!carried || (carried->GetEntry() == Ember && Secured(bot, carried)))
+                && std::all_of(bot->getAttackers().begin(), bot->getAttackers().end(),
+                    [&](Unit* u) { return u == boss || (u->GetEntry() == Ember && Secured(bot, u)); }))
+            {
+                Move(bot, Floor[scene.platform], false);
+                return false;
+            }
             // Once an Ember is secured, bring it away from the fire team.
             // An unclaimed add still gets normal tank pickup and movement.
-            if (carried && carried->GetEntry() == Ember && carried->GetVictim() == bot)
+            if ((carried && carried->GetEntry() == Ember && carried->GetVictim() == bot)
+                || (!carried && boss->GetVictim() == bot))
                 Move(bot, EmberPost, false);
             return false;
         }
