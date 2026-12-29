@@ -2316,6 +2316,9 @@ namespace ai::the_eye_kaelthas
             });
             for (Player* victim : victims)
             {
+                // The core resolves every swing as an evade in this state.
+                // Leave the wielder available for the next controlled ally.
+                if (victim->GetCombatManager().IsInEvadeMode()) continue;
                 Player* pick = nullptr;
                 for (Player* p : armed)
                 {
@@ -2360,7 +2363,7 @@ namespace ai::the_eye_kaelthas
 
         // The phoenix remains alive while feigning death. Its passive egg
         // belongs to it, not directly to the prince, and need not be in combat.
-        std::vector<Creature*> Summons(Player* bot, Creature* boss, bool includeEggs)
+        std::vector<Creature*> Summons(Player* bot, Creature* boss, bool includeEggs, bool hazardsOnly = false)
         {
             CreatureList nearBoss;
             GetCreatureListWithEntryInGrid(nearBoss, boss, {Bird, Egg}, 90.f);
@@ -2375,7 +2378,8 @@ namespace ai::the_eye_kaelthas
                     if (!owner || owner->GetEntry() != Bird || owner->GetSpawnerGuid() != boss->GetObjectGuid()) continue;
                 }
                 else if (!c->IsInCombat() || c->GetSpawnerGuid() != boss->GetObjectGuid()) continue;
-                if (bot->CanAttack(c) && PossibleAttackTargetsValue::AllowsDamageTarget(c, bot)) result.push_back(c);
+                if (hazardsOnly || (bot->CanAttack(c) && PossibleAttackTargetsValue::AllowsDamageTarget(c, bot)))
+                    result.push_back(c);
             }
             std::sort(result.begin(), result.end(), [](Creature* a, Creature* b) {
                 if (a->GetEntry() != b->GetEntry()) return a->GetEntry() == Egg;
@@ -2442,8 +2446,10 @@ namespace ai::the_eye_kaelthas
     {
         if (!bot || !target || target->GetMapId() != 550) return true;
         if (target->IsPlayer()) return !target->HasAura(36797);
-        if (target->GetEntry() != late::Bird) return true;
-        return PlayerbotAI::IsTank(bot) || !bot->GetPlayerbotAI() || !bot->GetPlayerbotAI()->IsMelee(bot);
+        if (target->GetEntry() != late::Bird && target->GetEntry() != late::Egg) return true;
+        if (PlayerbotAI::IsTank(bot)) return bot != MainTank(bot);
+        if (target->GetEntry() == late::Egg) return true;
+        return !bot->GetPlayerbotAI() || !bot->GetPlayerbotAI()->IsMelee(bot);
     }
 
     bool LateTanks(Player* bot, std::vector<Unit*>& targets)
@@ -2453,8 +2459,15 @@ namespace ai::the_eye_kaelthas
         Player* main = MainTank(bot);
         Creature* engineer = bot != main && early::CurrentWave(bot)==Wave::Advisors
             ? early::Advisor(bot,early::Telonicus) : nullptr;
-        if (main == bot && late::Exposed(bot, boss) && PossibleAttackTargetsValue::AllowsDamageTarget(boss, bot))
-            targets.push_back(boss);
+        // Keep ownership even while the prince is airborne. A generic
+        // pickup here chases the dying phoenix and its knockback moves
+        // the landing tank (and then the whole gravity phase) to a wall.
+        if (main == bot)
+        {
+            if (late::Exposed(bot, boss) && PossibleAttackTargetsValue::AllowsDamageTarget(boss, bot))
+                targets.push_back(boss);
+            return true;
+        }
         else if (engineer && early::Roster(bot).second == bot) targets.push_back(engineer);
         else if (Creature* bird = late::Pickup(bot, boss, main)) targets.push_back(bird);
         else return false;
@@ -2500,9 +2513,33 @@ namespace ai::the_eye_kaelthas
         if (late::MeetCollector(ai, bot, boss)) return true;
         if (PlayerbotAI::IsTank(bot) && ai->CanMove())
         {
-            if (Creature* bird = late::Pickup(bot, boss, MainTank(bot)))
+            Player* main = MainTank(bot);
+            if (bot == main && boss->GetHealthPercent() < 50.f && boss->AI() && boss->AI()->GetCombatScriptStatus())
+            {
+                // Even though the tank never targets this bird, its blast
+                // still matters while staging for the prince's landing.
+                for (Creature* bird : late::Summons(bot, boss, false, true))
+                {
+                    if (bird->IsWithinDistInMap(bot, 9.f))
+                        return early::Evade(bot, bird, 12.f);
+                    if (bird->GetDistance2d(early::PackPost.x, early::PackPost.y, DIST_CALC_NONE) < 12.f * 12.f)
+                        return false;
+                }
+                return early::TakePost(bot, early::PackPost, 5.f, spread::RouteEnd::Advance);
+            }
+            if (Creature* bird = late::Pickup(bot, boss, main))
+            {
                 if (bird->GetVictim() == bot && bot->CanReachWithMeleeAttack(bird))
                     return early::Evade(bot, boss, 14.f);
+            }
+            // Return from the engineer corner or a charm before the next
+            // phoenix spawns. Keep the main tank and active pickups in place.
+            else if (main && bot != main && boss->GetHealthPercent() > 50.f
+                && boss->GetVictim() != bot && bot->getAttackers().empty()
+                && !early::Advisor(bot, early::Telonicus)
+                && !bot->IsNonMeleeSpellCasted(false) && bot->movespline->Finalized()
+                && !partypos::ReachedPoint2d(bot, early::PackPost.x, early::PackPost.y, 20.f))
+                return early::TakePost(bot, early::PackPost, 10.f, spread::RouteEnd::Advance);
         }
         return false;
     }
