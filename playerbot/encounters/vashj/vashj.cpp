@@ -608,6 +608,15 @@ namespace ai::vashj
 
         constexpr float StriderClearance=18.f;
 
+        // Fear immunity never protects against a melee swing or a new chase.
+        float StriderSpace(Player* bot,Creature* c)
+        {
+            if (c->GetVictim()!=bot && bot->IsImmuneToSpell(sSpellTemplate.LookupEntry<SpellEntry>(Panic),
+                    false,EFFECT_MASK_ALL,c))
+                return c->GetCombinedCombatReach(bot)+MELEE_LEEWAY;
+            return StriderClearance;
+        }
+
         float ChaseRoom(Creature* c,LanePoint const& p)
         {
             Unit* victim=c->GetVictim();
@@ -691,7 +700,8 @@ namespace ai::vashj
                 Creature* c=s.Get(bot,k.strider);
                 if (!c || !c->IsAlive() || !c->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)) continue;
                 LanePoint const end{post.x,post.y,0.f};
-                if (ChaseRoom(c,end)<StriderClearance || pullback::SegmentDistance(XY(c),XY(bot),end)<StriderClearance)
+                float const space=StriderSpace(bot,c);
+                if (ChaseRoom(c,end)<space || pullback::SegmentDistance(XY(c),XY(bot),end)<space)
                     return false;
             }
             return true;
@@ -725,7 +735,7 @@ namespace ai::vashj
                     for (auto const& k:s.kites)
                         if (auto* c=s.Get(bot,k.strider); c && c->IsAlive()
                             && c->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)
-                            && ChaseRoom(c,{home.x,home.y,0.f})<StriderClearance)
+                            && ChaseRoom(c,{home.x,home.y,0.f})<StriderSpace(bot,c))
                             return {bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()};
                     return home;
                 }
@@ -903,6 +913,8 @@ namespace ai::vashj
             {
                 Creature* c=s.Get(bot,duty.strider);
                 if (!c || !c->IsAlive() || !c->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)) continue;
+                float const space=StriderSpace(bot,c);
+                if (space<StriderClearance && ChaseRoom(c,{home.x,home.y,0.f})>=space) continue;
                 if (ChaseRoom(c,{home.x,home.y,0.f})>=StriderClearance
                     && (c->GetDistance2d(X,Y,DIST_CALC_NONE)<=GuardLaneRadius*GuardLaneRadius
                         || c->GetDistance2d(home.x,home.y,DIST_CALC_NONE)>=24.f*24.f)) continue;
@@ -1100,7 +1112,7 @@ namespace ai::vashj
             zone.x=c->GetPositionX();
             zone.y=c->GetPositionY();
             zone.z=c->GetPositionZ();
-            zone.radius=11.f; // Panic pulse, before the shared route margin
+            zone.radius=std::min(11.f,StriderSpace(bot,c)); // Panic or melee, before the shared route margin
             out.push_back(zone);
         }
     }
@@ -1667,9 +1679,10 @@ namespace ai::vashj
             {
                 Creature* c=s.Get(receiver,k.strider);
                 if (!c || !c->IsAlive() || !c->IsVisibleForOrDetect(receiver,receiver->GetCamera().GetBody(),true)) continue;
-                if (pullback::SegmentDistance(XY(c),start,end)<StriderClearance) return false;
+                float const space=StriderSpace(receiver,c);
+                if (pullback::SegmentDistance(XY(c),start,end)<space) return false;
                 for (float t:{.25f,.5f,.75f,1.f})
-                    if (ChaseRoom(c,{start.x+t*(end.x-start.x),start.y+t*(end.y-start.y),0.f})<StriderClearance)
+                    if (ChaseRoom(c,{start.x+t*(end.x-start.x),start.y+t*(end.y-start.y),0.f})<space)
                         return false;
             }
             return true;
@@ -2248,8 +2261,27 @@ namespace ai::vashj
             }
         }
 
-        // One safety test for the whole raid, independent of role or threat.
-        // A pursued player naturally repeats the same escape as the add closes.
+        // Use the same firing line for an escape and a normal water shot.
+        bool WaterLine(Player* bot,Unit* water,Point const& p,float reach)
+        {
+            float const d=water->GetDistance(p.x,p.y,p.z);
+            return d<=reach && (bot->getClass()!=CLASS_HUNTER || d>5.f)
+                && water->IsWithinLOS(p.x,p.y,p.z+bot->GetCollisionHeight());
+        }
+
+        bool GuardWrath(PlayerbotAI* ai,State& s)
+        {
+            Player* bot=ai->GetBot();
+            if (bot->getClass()!=CLASS_HUNTER || bot->GetGUIDLow()!=s.taintedHunter
+                || !bot->HasSpell(34692) || !bot->HasSpell(19574) || !bot->IsSpellReady(19574)
+                || !bot->GetPet() || !bot->GetPet()->IsAlive() || ai->SkillIssuedThisTick()
+                || bot->IsNonMeleeSpellCasted(false,false,true)) return false;
+            Creature* water=s.Get(bot,s.tainted);
+            return water && water->IsAlive() && bot->CanAttack(water)
+                && bot->IsWithinDistInMap(water,WaterRange(bot)) && bot->IsWithinLOSInMap(water)
+                && ai->CanCastSpell(19574u,bot,EFFECT_MASK_ALL) && ai->CastSpell(19574u,bot);
+        }
+
         bool GiveWay(Player* bot,State& s)
         {
             constexpr float safe=StriderClearance;
@@ -2265,7 +2297,7 @@ namespace ai::vashj
                 if (auto* c=visible(k))
                 {
                     float const room=ChaseRoom(c,start);
-                    if (room<nearest) { nearest=room; danger=c; }
+                    if (room<nearest && room<StriderSpace(bot,c)) { nearest=room; danger=c; }
                 }
             if (!danger) return false;
 
@@ -2287,7 +2319,8 @@ namespace ai::vashj
             float const speed=bot->GetSpeed(MOVE_RUN);
             float const closing=std::min(speed,danger->GetSpeed(MOVE_RUN));
             float const limit=DeckLimit(bot);
-            bool bestPullsAway=false;
+            bool bestPullsAway=false,bestShot=false;
+            float const reach=poison ? WaterRange(bot) : 0.f;
             for (float step:{6.f,12.f,safe})
             {
                 for (float angle:{axis+Tau*.25f,axis-Tau*.25f,away+1.25f,away-1.25f,away+.65f,away-.65f,away})
@@ -2320,12 +2353,18 @@ namespace ai::vashj
                     float const miss=poison ? poison->GetDistance2d(p.x,p.y) : 0.f;
                     float const score=std::hypot(p.x-start.x,p.y-start.y)*std::abs(std::cos(heading-axis))+drift+miss;
                     bool const pullsAway=victim==bot && speed*std::cos(heading-away)>=closing;
-                    if (best>=safe && (pullsAway==bestPullsAway ? score>=cost : !pullsAway)) continue;
+                    if (best>=safe && !pullsAway && bestPullsAway) continue;
+                    if (best>=safe && !poison && pullsAway==bestPullsAway && score>=cost) continue;
                     if (!partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)
                         || CrossesElite(bot,s,p)
                         || std::any_of(pools.begin(),pools.end(),[&](hazard::Hazard const& zone) {
                             return hazard::HazardBlocks(bot,zone,p.x,p.y,p.z);
                         })) continue;
+                    // Among equally safe escapes keep a usable shot down the stairs.
+                    bool const shot=poison && WaterLine(bot,poison,p,reach);
+                    if (best>=safe && poison && pullsAway==bestPullsAway
+                        && (shot!=bestShot ? !shot : score>=cost)) continue;
+                    bestShot=shot;
                     goal=p;
                     best=room;
                     cost=score;
@@ -2409,9 +2448,7 @@ namespace ai::vashj
             float const reach=WaterRange(bot);
             auto shot=[&](Point const& p)
             {
-                float const d=first->GetDistance(p.x,p.y,p.z);
-                return d<=reach && (bot->getClass()!=CLASS_HUNTER || d>5.f)
-                    && first->IsWithinLOS(p.x,p.y,p.z+bot->GetCollisionHeight());
+                return WaterLine(bot,first,p,reach);
             };
             bool const local=first->GetEntry()==Enchanted && bot->getClass()==CLASS_HUNTER;
             Point const home=post;
@@ -2560,7 +2597,7 @@ namespace ai::vashj
         {
             Player* bot=ai->GetBot();
             bool const assigned=SnowAssignment(bot,walker);
-            bool const safe=assigned && ChaseRoom(walker,XY(bot))>=StriderClearance;
+            bool const safe=assigned && ChaseRoom(walker,XY(bot))>=StriderSpace(bot,walker);
             // A live chill can outlast coverage at the old location.
             if (Spell* channel=bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
                 channel && channel->m_spellInfo && channel->m_spellInfo->Id==10)
@@ -2632,12 +2669,12 @@ namespace ai::vashj
         if (!owner || !walker || !walker->IsAlive() || !walker->IsInCombat()
             || !s.Available(bot) || bot->IsMoving() || bot->HasGCD(nullptr) || ai->SkillIssuedThisTick()
             || bot->IsNonMeleeSpellCasted(false)
-            || ChaseRoom(walker,XY(bot))<StriderClearance || !bot->IsWithinDistInMap(walker,37.f)
+            || ChaseRoom(walker,XY(bot))<StriderSpace(bot,walker) || !bot->IsWithinDistInMap(walker,37.f)
             || !bot->IsWithinLOSInMap(walker) || !bot->IsSpellReady(10u)) return false;
         PlayerbotAI* primary=owner->GetPlayerbotAI();
         if (!primary) return false;
         Spell* ch=owner->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
-        bool const yielding=ChaseRoom(walker,XY(owner))<StriderClearance;
+        bool const yielding=ChaseRoom(walker,XY(owner))<StriderSpace(owner,walker);
         if (!yielding && ch && ch->m_spellInfo && ch->m_spellInfo->Id==10 && CoversStrider(owner,ch,walker))
             return false;
         auto const* snow=sSpellTemplate.LookupEntry<SpellEntry>(10u);
@@ -3005,6 +3042,7 @@ namespace ai::vashj
         auto it=s->angle.find(id);
         if (s->phase==3 && (!bot->HasAura(ToxicSpores) || bot->HasAura(Entangle))
             && FreeFromSpores(ai)) return true;
+        bool const wrath=s->phase==2 && !bot->GetItemByEntry(Core) && GuardWrath(ai,*s);
         bool const slowed=s->phase>=2 && !s->kites.empty() && !bot->GetItemByEntry(Core) && BridgeSlow(ai,*s);
         if ((s->phase==3 || (s->phase==2 && !bot->GetItemByEntry(Core))) && !s->kites.empty()
             && ai->CanMove() && !ai->IsJumping() && GiveWay(bot,*s))
@@ -3012,7 +3050,7 @@ namespace ai::vashj
             s->Ready(bot,false);
             return true;
         }
-        if (slowed) return true;
+        if (slowed || wrath) return true;
         if (s->phase==2 && CoreDuty(bot,*s)) return true;
         if (tank && s->phase!=2 && CoverTank(ai,*s,boss)) return true;
         if (s->phase==2 && bot->GetItemByEntry(Core)) return false;
@@ -3353,7 +3391,7 @@ namespace ai::vashj
         // On first sight send the closer prepared mage, even outside cast
         // range. Once the owner can cast, TakeSnow controls mana rotation.
         if (id==s->reliefMage && s->kites.size()==1 && walker && walker->IsAlive() && walker->IsInCombat()
-            && s->Available(bot) && ChaseRoom(walker,XY(bot))>=StriderClearance && bot->HasSpell(10)
+            && s->Available(bot) && ChaseRoom(walker,XY(bot))>=StriderSpace(bot,walker) && bot->HasSpell(10)
             && walker->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true))
         {
             Player* owner=Member(bot,s->slowMage);
