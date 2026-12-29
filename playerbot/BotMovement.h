@@ -29,21 +29,7 @@ namespace ai::botmove
     }
 
     // 保持与目标 distance 码的落点（客户端“走到目标附近”的常用形式）。
-    inline bool MoveTo(Player* bot, Unit* target, float distance, MoveOptions const& options = {})
-    {
-        if (!bot || !target)
-            return false;
-        float const dx = target->GetPositionX() - bot->GetPositionX();
-        float const dy = target->GetPositionY() - bot->GetPositionY();
-        float const length = std::hypot(dx, dy);
-        if (length < 0.01f)
-            return false;
-        float const keep = std::min(distance, length);
-        return MoveTo(bot,
-            target->GetPositionX() - dx / length * keep,
-            target->GetPositionY() - dy / length * keep,
-            target->GetPositionZ(), options);
-    }
+    bool MoveTo(Player* bot, Unit* target, float distance, MoveOptions const& options = {});
 
     // 朝一个点跳；jumpBackward=true 为后退跳。跳跃只做位移，不锁定朝向。
     bool JumpTo(Player* bot, float x, float y, float z, bool jumpBackward = false,

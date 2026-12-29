@@ -15,7 +15,9 @@
 #include "playerbot/encounters/malacrass/malacrass.h"
 #include "playerbot/encounters/zuljin/zuljin.h"
 #include "playerbot/SharedDamagePositioning.h"
-#include "playerbot/BotMovementPrimitives.h"
+#include "playerbot/BotMovement.h"
+#include "MotionGenerators/MoveMap.h"
+#include "MotionGenerators/MoveMapSharedDefines.h"
 #include "playerbot/BotHazardPath.h"
 #include "playerbot/BotHazardEscape.h"
 #include "playerbot/EncounterCreatureSearch.h"
@@ -50,6 +52,39 @@
 #include <map>
 #include <mutex>
 #include <limits>
+
+namespace ai::botmove
+{
+    // The destination is an offset on the ground, not the target's feet.
+    // Use only the surface connected to both ends of this bearing. The regular
+    // path request still owns collision, obstacle and endpoint validation.
+    static bool OffsetSurface(dtNavMeshQuery const& query, float const* start, float const* target,
+        float const* offset, float& height)
+    {
+        dtQueryFilter filter;
+        filter.setIncludeFlags(NAV_GROUND);
+        filter.setExcludeFlags(NAV_WATER | NAV_MAGMA_SLIME | NAV_GROUND_STEEP);
+        float const bounds[] = {1.f, 2.f, 1.f};
+        dtPolyRef first = 0;
+        float feet[3];
+        bool over = false;
+        if (dtStatusFailed(query.findNearestPoly(start, bounds, &filter, &first, feet, &over))
+            || !first || !over || std::fabs(feet[1] - start[1]) > 1.f) return false;
+
+        dtPolyRef visited[64];
+        int count = 0;
+        float hit = 0.f, normal[3], floor;
+        dtStatus const status = query.raycast(first, feet, target, &filter, &hit, normal, visited, &count, 64);
+        if (dtStatusFailed(status) || dtStatusDetail(status, DT_BUFFER_TOO_SMALL) || !count || hit < 1.f
+            || dtStatusFailed(query.getPolyHeight(visited[count-1], target, &floor))
+            || std::fabs(floor - target[1]) > 1.f) return false;
+        for (int i = 0; i < count; ++i)
+            if (dtStatusSucceed(query.getPolyHeight(visited[i], offset, &height)))
+                return std::isfinite(height);
+        return false;
+    }
+
+}
 
 namespace ai::eleaudit
 {
@@ -669,24 +704,25 @@ namespace ai
         // 寻路、路径准入、移动所有权与 spline 下发都在这里完成。
         // 遭遇特有的路径规则通过 pathAdmit 回调注入，不写进公共函数。
         // ===================================================================
-        bool MoveToPoint(Player* bot, ai::spread::Point const& goal,
+        static bool PlanPointMove(Player* bot, ai::spread::Point const& request,
             std::function<bool(Movement::PointsArray const&)> const& pathAdmit,
             WorldObject* face, float routeTolerance, bool backpedal,
             char const** failure, ai::spread::RouteEnd end,
-            Unit* toward, bool allowRecovery)
+            Unit* toward, bool allowRecovery, Unit* offsetTarget)
         {
             auto reject = [failure](char const* reason) { if (failure) *failure = reason; return false; };
             if (!bot) return reject("no-bot");
             auto const hazards = botmove::RouteHazards(bot);
             auto& motion = *bot->GetMotionMaster();
             auto& saved = combatmovement::StateOf(bot);
+            ObjectGuid const relative = offsetTarget ? offsetTarget->GetObjectGuid() : ObjectGuid();
             ObjectGuid const facing = face ? face->GetObjectGuid() : ObjectGuid();
             bool const continueRequest = saved.pointRouteSpline == bot->movespline->GetId() && !bot->movespline->Finalized()
                 && saved.pointRouteMap == bot->GetMapId() && saved.pointRouteInstance == bot->GetInstanceId()
                 && saved.pointRouteBackpedal == backpedal && saved.pointRouteFace == facing
-                && saved.pointRouteEnd == uint8(end)
-                && std::hypot(goal.x-saved.pointRouteX, goal.y-saved.pointRouteY) <= 0.25f
-                && std::fabs(goal.z-saved.pointRouteZ) <= 0.25f;
+                && saved.pointRouteEnd == uint8(end) && saved.pointRouteTarget == relative
+                && std::hypot(request.x-saved.pointRouteX, request.y-saved.pointRouteY) <= 0.25f
+                && std::fabs(request.z-saved.pointRouteZ) <= 0.25f;
             bool const unchanged = continueRequest && saved.pointHazards.Unchanged(bot, hazards);
             if (unchanged && !pathAdmit && motion.CanChangeMovement())
             { if (failure) *failure = "continuing"; return true; }
@@ -703,6 +739,19 @@ namespace ai
                 botmove::Stop(bot);
             }
             if (!movementplanning::Frame::Allowed()) return reject("planning-deferred");
+            auto goal = request;
+            if (offsetTarget && !bot->GetTransport() && !offsetTarget->GetTransport()
+                && !bot->IsInWater() && !offsetTarget->IsInWater()
+                && !bot->IsFalling() && !bot->IsFreeFlying() && !offsetTarget->IsFlying())
+            {
+                auto const* query = MMAP::MMapFactory::createOrGetMMapManager()->GetNavMeshQuery(bot->GetMapId(), bot->GetInstanceId());
+                float const start[] = {bot->GetPositionY(), bot->GetPositionZ(), bot->GetPositionX()};
+                float const target[] = {offsetTarget->GetPositionY(), offsetTarget->GetPositionZ(), offsetTarget->GetPositionX()};
+                float const point[] = {goal.y, goal.z, goal.x};
+                float surface;
+                if (query && query->getAttachedNavMesh() && botmove::OffsetSurface(*query, start, target, point, surface))
+                    goal.z = surface;
+            }
             Movement::PointsArray path;
             bool complete = true;
             float cost = 0.0f;
@@ -767,15 +816,26 @@ namespace ai
             else if (!botmove::MoveAlongPath(bot, path, options)) return false;
             saved.pointRouteSpline = bot->movespline->GetId();
             saved.pointRouteMap = bot->GetMapId(); saved.pointRouteInstance = bot->GetInstanceId();
-            saved.pointRouteX = goal.x; saved.pointRouteY = goal.y; saved.pointRouteZ = goal.z;
+            // Compare the next request before doing any terrain work.
+            saved.pointRouteX = request.x; saved.pointRouteY = request.y; saved.pointRouteZ = request.z;
             saved.pointRouteBackpedal = backpedal; saved.pointRouteFace = facing;
-            saved.pointRouteEnd = uint8(end);
+            saved.pointRouteEnd = uint8(end); saved.pointRouteTarget = relative;
             saved.pointHazards.Remember(bot, hazards);
             if (sharing) ai::shareddamage::TrackRoute(bot, path);
             if (failure && (destination - G3D::Vector3(goal.x, goal.y, goal.z)).squaredLength()
                 > routeTolerance * routeTolerance)
                 *failure = "launched-projected";
             return true;
+        }
+
+        bool MoveToPoint(Player* bot, ai::spread::Point const& goal,
+            std::function<bool(Movement::PointsArray const&)> const& pathAdmit,
+            WorldObject* face, float routeTolerance, bool backpedal,
+            char const** failure, ai::spread::RouteEnd end,
+            Unit* toward, bool allowRecovery)
+        {
+            return PlanPointMove(bot, goal, pathAdmit, face, routeTolerance, backpedal,
+                failure, end, toward, allowRecovery, nullptr);
         }
 
         // ===================================================================
@@ -3376,5 +3436,23 @@ namespace ai::encounterposition::mechanics
             bot->GetGUIDLow(), bot->GetInstanceId(), reason, uint32(bot->IsMoving()),
             uint32(bot->IsNonMeleeSpellCasted(false, false, true)),
             bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+    }
+}
+
+namespace ai::botmove
+{
+    bool MoveTo(Player* bot, Unit* target, float distance, MoveOptions const& options)
+    {
+        if (!bot || !target || !bot->IsInMap(target)) return false;
+        float const dx = target->GetPositionX() - bot->GetPositionX();
+        float const dy = target->GetPositionY() - bot->GetPositionY();
+        float const length = std::hypot(dx, dy);
+        if (length < 0.01f) return false;
+        float const keep = std::min(distance, length);
+        float const x = target->GetPositionX() - dx / length * keep;
+        float const y = target->GetPositionY() - dy / length * keep;
+        return encounterposition::PlanPointMove(bot, {x, y, target->GetPositionZ()}, {}, nullptr,
+            options.tolerance, options.backpedal, nullptr, spread::RouteEnd::Exact, nullptr, true,
+            keep > 0.f && keep < length ? target : nullptr);
     }
 }

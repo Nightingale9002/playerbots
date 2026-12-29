@@ -55,7 +55,7 @@ namespace ai::combatmovement
         float pointRouteX = 0, pointRouteY = 0, pointRouteZ = 0;
         bool pointRouteBackpedal = false;
         uint8 pointRouteEnd = 0;
-        ObjectGuid pointRouteFace;
+        ObjectGuid pointRouteFace, pointRouteTarget;
         botmove::HazardPathCache pointHazards, escapeHazards;
         uint32 threatHolds = 0;
         uint32 threatLogAt = 0;
