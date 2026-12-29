@@ -158,9 +158,15 @@ namespace ai::solarian
             if (!boss || boss->HasAura(Transform)) return Seat::Free;
             bool const tank = PlayerbotAI::IsTank(bot);
             bool const split = !AllowsTarget(boss);
-            // Do not wait for an Agent to target the paladin before staging.
-            if (tank && bot->getClass() == CLASS_PALADIN && !HoldsBoss(bot, boss)
-                && (split || boss->GetVictim() != bot)) return Seat::Collector;
+            // Stage during the five-second split warning. Release the post
+            // on reappearance unless a live Agent still needs collecting.
+            if (tank && bot->getClass() == CLASS_PALADIN && !HoldsBoss(bot, boss))
+            {
+                if (split) return Seat::Collector;
+                if (boss->GetVictim() != bot)
+                    if (Creature* add = GetClosestCreatureWithEntry(bot, Agent, RoomRadius))
+                        if (partypos::EngagedByParty(bot, add)) return Seat::Collector;
+            }
             if (split) return Seat::Gather;
             if (!tank && (PlayerbotAI::IsHeal(bot) || !bot->GetPlayerbotAI()->IsMelee(bot))) return Seat::Ranged;
             return Seat::Free;
@@ -259,7 +265,23 @@ namespace ai::solarian
         Seat const seat = Stack(bot, boss);
         bool const bringing = !post && !carrier && !clear && BringingAgent(bot);
         bool const regroup = bringing || seat != Seat::Free;
-        if (!post && !carrier && !clear && !regroup) return false;
+        if (!post && !carrier && !clear && !regroup)
+        {
+            // Solarian can channel instead of closing on the threat leader.
+            // Own only the approach; the tank FSM still selects and attacks.
+            if (boss && AllowsTarget(boss) && PlayerbotAI::IsTank(bot)
+                && (bot->GetVictim() == boss || boss->GetVictim() == bot)
+                && !bot->CanReachWithMeleeAttack(boss) && bot->CanAttack(boss)
+                && ai->CanMove() && !ai->IsJumping() && !bot->IsFalling()
+                && !bot->IsNonMeleeSpellCasted(false, false, true)
+                && partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY()))
+            {
+                MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
+                if (botmove::Reserve(bot, MovementOwner::BossMechanic))
+                    botmove::MoveTo(bot, boss, bot->GetCombinedCombatReach(boss, true) * 0.7f);
+            }
+            return false;
+        }
         if (!post && !regroup && !Posts(bot).second) return false;
         // Auto Shot and wand repeat must not indefinitely block regrouping.
         if (regroup && bot->IsNonMeleeSpellCasted(false, false, true)) return false;
@@ -332,7 +354,15 @@ namespace ai::solarian
             if (partypos::EngagedByParty(bot, add) && PossibleAttackTargetsValue::AllowsTarget(add, bot)
                 && tanksplit::Decide(bot, add).take)
                 targets.push_back(add);
-        if (targets.empty()) return false;
+        if (targets.empty())
+        {
+            // The opening assignment controls pickup. Idle tanks can assist
+            // once contact is established and their wave targets are gone.
+            if (!AllowsTarget(boss) || !boss->GetVictim() || !tanksplit::AllowsPullAttack(bot, boss)
+                || !PossibleAttackTargetsValue::AllowsTarget(boss, bot)) return false;
+            targets.push_back(boss);
+            return true;
+        }
 
         // Keep the full pack for ordinary rescue, taunt and area threat.
         auto rank = [bot](Unit* add)

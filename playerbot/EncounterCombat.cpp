@@ -756,8 +756,12 @@ namespace ai::encountercombat
                 || the_eye_kaelthas::LateTanks(bot, targets)
                 || the_eye_kaelthas::TankTargets(bot, targets)
                 || solarian::TankTargets(bot, targets))
-                return {true, targets.empty() || (targets.front() == current && bot->GetVictim() == current)
+            {
+                bool const restart = current && current->GetEntry() == 18805
+                    && !bot->hasUnitState(UNIT_STAT_MELEE_ATTACKING);
+                return {true, targets.empty() || (targets.front() == current && bot->GetVictim() == current && !restart)
                     ? nullptr : targets.front(), handoff};
+            }
             if (Unit* boss = void_reaver::SharedBoss(bot))
             {
                 targets.assign(1, boss);
