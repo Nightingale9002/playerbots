@@ -42,6 +42,7 @@ namespace ai::the_eye_kaelthas
             uint32 roarAt = 0;
             int gazeStep = 0;
             bool weaponsSeen = false;
+            uint32 raisedAt = 0;
         };
 
         // Identity only. Never dereference a stored AI pointer.
@@ -55,11 +56,12 @@ namespace ai::the_eye_kaelthas
         phases.erase(owner);
     }
 
-    static void EnterWave(Player* bot, PlayerbotAI* owner, Wave wave)
+    static void EnterWave(Player* bot, PlayerbotAI* owner, Wave wave, uint32 raisedAt = 0)
     {
         if (!bot->IsInCombat()) return;
         std::lock_guard<std::mutex> lock(guard);
         phases[owner] = {bot->GetInstanceId(), bot->GetGUIDLow(), wave};
+        phases[owner].raisedAt = raisedAt;
     }
 
     void Observe(Player* bot, WorldPacket const& packet)
@@ -115,7 +117,7 @@ namespace ai::the_eye_kaelthas
         if (spell == 36976 && opcode == SMSG_SPELL_GO)
             EnterWave(bot, owner, Wave::Weapons);
         else if (spell == 36450)
-            EnterWave(bot, owner, Wave::Advisors);
+            EnterWave(bot, owner, Wave::Advisors, opcode == SMSG_SPELL_GO ? WorldTimer::getMSTime() : 0);
     }
 
     namespace early
@@ -155,13 +157,19 @@ namespace ai::the_eye_kaelthas
         // Spell 44863 checks centres within 35 yd. The repeat is 30 s;
         // leave six seconds for a melee player to clear the circle.
         constexpr float RoarPost = 37.5f;
-        bool RoarDue(Player* bot)
+        bool RoarDue(Player* bot, bool fireOpener = false)
         {
             std::lock_guard<std::mutex> lock(guard);
             auto it = phases.find(bot->GetPlayerbotAI());
-            return it == phases.end() || it->second.instance != bot->GetInstanceId()
-                || it->second.player != bot->GetGUIDLow() || !it->second.roarAt
-                || WorldTimer::getMSTimeDiff(it->second.roarAt,WorldTimer::getMSTime()) >= 24000;
+            if (it == phases.end() || it->second.instance != bot->GetInstanceId()
+                || it->second.player != bot->GetGUIDLow()) return true;
+            auto const now = WorldTimer::getMSTime();
+            if (it->second.roarAt)
+                return WorldTimer::getMSTimeDiff(it->second.roarAt,now) >= 24000;
+            // A two-second wake precedes the first ten-second roar timer.
+            // Reserve the first four active seconds for Searing Pain only.
+            return !fireOpener || !it->second.raisedAt
+                || WorldTimer::getMSTimeDiff(it->second.raisedAt,now) >= 6000;
         }
 
         bool InWeapons(Player* bot) { return CurrentWave(bot) == Wave::Weapons; }
@@ -1118,11 +1126,24 @@ namespace ai::the_eye_kaelthas
             return fireTank;
         }
 
+        // The staff does not block Bellowing Roar. Cover the returning
+        // baron tank while the priests and tanks are still together.
+        bool WardBaronTank(PlayerbotAI* ai, Player* bot, bool weapons)
+        {
+            constexpr uint32 fearWard = 6346;
+            if (bot->getClass()!=CLASS_PRIEST || PlayerbotAI::IsHeal(bot)
+                || !bot->HasSpell(fearWard) || !bot->IsSpellReady(fearWard)
+                || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+            if (weapons && ActiveWeapon(bot, 21270)) return false;
+            Player* tank = Roster(bot, true).main;
+            return tank && !tank->HasAura(fearWard) && !tank->HasAura(44863)
+                && ai->CanCastSpell(fearWard, tank, 0) && ai->CastSpell(fearWard, tank);
+        }
+
         // Summoning and clearing the pack both leave an empty focus. Only
         // the latter opens the pickup-to-resurrection positioning window.
-        bool PackCleared(Player* bot)
+        bool PackCleared(Player* bot, bool active)
         {
-            bool const active = WeaponFocus(bot) != 0;
             std::lock_guard<std::mutex> lock(guard);
             auto it = phases.find(bot->GetPlayerbotAI());
             if (it==phases.end() || it->second.instance!=bot->GetInstanceId()
@@ -1308,6 +1329,12 @@ namespace ai::the_eye_kaelthas
                 }
                 return false;
             }
+            // The 40-yard post is a destination. Do not interrupt a ranged
+            // cast merely for crossing the buffer outside actual spell reach.
+            if (OutsideConflagration(bot,fire) && bot->IsNonMeleeSpellCasted(false,false,true)
+                && !PlayerbotAI::IsTank(bot) && !bot->GetPlayerbotAI()->IsMelee(bot)
+                && partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY()))
+                return true;
             if (!PlayerbotAI::IsHeal(bot))
             {
                 if (bot->GetVictim()) bot->AttackStop();
@@ -1365,9 +1392,9 @@ namespace ai::the_eye_kaelthas
             // While burning Thaladred the ranged group never needs to
             // follow him through the baron, even between two roars.
             if (!fear || fear->GetVictim()==bot || (actors.gaze && actors.gaze->GetVictim()==bot)) return false;
-            bool const ranged = !PlayerbotAI::IsTank(bot)
-                && !bot->GetPlayerbotAI()->IsMelee(bot) && !PlayerbotAI::IsHeal(bot)
-                && (!actors.fire || bot->getClass()!=CLASS_WARLOCK || Roster(bot).fire!=bot);
+            bool const holder = actors.fire && bot->getClass()==CLASS_WARLOCK && Roster(bot).fire==bot;
+            bool const ranged = !holder && !PlayerbotAI::IsTank(bot)
+                && !bot->GetPlayerbotAI()->IsMelee(bot) && !PlayerbotAI::IsHeal(bot);
             bool const backLine = actors.gaze && ranged;
             // Knockback can leave the last runner outside normal acquisition
             // distance. Recover to the same firing ring without forcing a pull.
@@ -1375,7 +1402,7 @@ namespace ai::the_eye_kaelthas
                 && !bot->GetVictim() && fear->GetDistance(bot,true,DIST_CALC_COMBAT_REACH)
                     > partypos::RangedRotationRange(bot,0.f)
                 && fear->GetDistance2d(bot->GetPositionX(),bot->GetPositionY(),DIST_CALC_NONE)>RoarPost*RoarPost;
-            bool const due = RoarDue(bot);
+            bool const due = RoarDue(bot,holder);
             if (!rejoin && (bot->HasAura(6346) || (!backLine && !due))) return false;
             if (PlayerbotAI::IsTank(bot) && Roster(bot,true).main==bot) return false;
             float const x = bot->GetPositionX(), y = bot->GetPositionY();
@@ -1401,7 +1428,6 @@ namespace ai::the_eye_kaelthas
             spread::Point const center{fear->GetPositionX(),fear->GetPositionY(),fear->GetPositionZ()};
             float const angle = backLine ? std::atan2(Rally.y-center.y,Rally.x-center.x)
                 : std::atan2(y-center.y,x-center.x);
-            bool const holder = actors.fire && bot->getClass()==CLASS_WARLOCK && Roster(bot).fire==bot;
             for (unsigned i : {0u,1u,15u,2u,14u,3u,13u,4u,12u})
             {
                 auto const post = spread::InnerRingPoint(center,RoarPost,angle,i,16);
@@ -2080,7 +2106,10 @@ namespace ai::the_eye_kaelthas
             if (early::EquipWeapons(ai, bot)) return true;
             if (wave == Wave::Weapons)
             {
-                if (early::PackCleared(bot))
+                bool const active = early::WeaponFocus(bot) != 0;
+                bool const cleared = early::PackCleared(bot, active);
+                if ((active || cleared) && early::WardBaronTank(ai, bot, true)) return true;
+                if (cleared)
                     if (Creature* fire = early::Stored(bot,early::Capernian))
                         if (fire->IsAlive()) return early::ReturnPost(bot,fire,true);
                 if (bot->getClass()==CLASS_PALADIN)
@@ -2172,17 +2201,8 @@ namespace ai::the_eye_kaelthas
         if (early::CurrentWave(bot) == Wave::Advisors
             && (!actors.fire || bot->getClass() != CLASS_WARLOCK || bot != early::Roster(bot).fire)
             && early::EquipWeapons(ai, bot, true)) return true;
-        // The staff does not block Bellowing Roar. Use a shadow priest
-        // on the returning Sanguinar's tank without displacing a heal.
-        constexpr uint32 fearWard = 6346;
-        if (actors.fear && bot->getClass() == CLASS_PRIEST && !PlayerbotAI::IsHeal(bot)
-            && early::CurrentWave(bot) == Wave::Advisors && bot->HasSpell(fearWard)
-            && bot->IsSpellReady(fearWard) && !bot->IsNonMeleeSpellCasted(false, false, true))
-        {
-            Player* tank = early::Roster(bot, true).main;
-            if (tank && !tank->HasAura(fearWard) && !tank->HasAura(44863)
-                && ai->CanCastSpell(fearWard, tank, 0) && ai->CastSpell(fearWard, tank)) return true;
-        }
+        if (actors.fear && early::CurrentWave(bot) == Wave::Advisors
+            && early::WardBaronTank(ai, bot, false)) return true;
         if (early::AvoidRoar(bot,actors)) return true;
         if (!actors.fire) return false;
         Player* const holder = early::Roster(bot).fire;
