@@ -41,6 +41,27 @@ namespace ai::encountercombat
     {
         struct CollectedAdd { unsigned tank; bool clear = false; };
         using Pickups = std::map<ObjectGuid, CollectedAdd>;
+        // Estimates use available damage dealers only, excluding the slow mage.
+        constexpr unsigned ClearCapacity(unsigned warlocks, unsigned mages,
+            unsigned perWarlock = 5000, unsigned perMage = 1200)
+        {
+            return warlocks * perWarlock + mages * perMage;
+        }
+
+        struct ClearWindow
+        {
+            unsigned base, cap;
+            constexpr bool Covers(unsigned hp) const { return hp <= cap; }
+            constexpr unsigned RequiredLead(unsigned hp) const { return hp > base ? hp - base : 0; }
+        };
+
+        // A collected pack uses the full estimate. An individual caster may
+        // spend its own threat lead to extend a smaller base up to the same cap.
+        constexpr ClearWindow ClearThreshold(unsigned capacity, unsigned percent = 100)
+        {
+            return {static_cast<unsigned>(capacity * 1ULL * (percent < 100 ? percent : 100) / 100), capacity};
+        }
+        bool ReadyToClear(Player* bot, Unit* enemy, unsigned percent);
         unsigned ClearHealth(Player* member);
         void ObservePickup(Pickups& history, Unit* add, Player* collector, unsigned health);
     }

@@ -936,7 +936,7 @@ namespace ai::encountercombat
         Group* group = member ? member->GetGroup() : nullptr;
         if (!group) return 0;
         Player* const slow = member->GetMapId() == 534 ? hyjal::SlowMage(member) : PackSlowMage(member);
-        unsigned health = 0;
+        unsigned warlocks = 0, mages = 0;
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* player = ref->getSource();
@@ -946,11 +946,30 @@ namespace ai::encountercombat
                 || PlayerbotAI::IsTank(player) || PlayerbotAI::IsHeal(player)) continue;
             PlayerbotAI* ai = player->GetPlayerbotAI();
             if (!player->isRealPlayer() && (!ai || !ai->HasStrategy("aoe", BotState::BOT_STATE_COMBAT))) continue;
-            if (player->getClass() == CLASS_WARLOCK && player->HasSpell(27243)) health += 5000;
+            if (player->getClass() == CLASS_WARLOCK && player->HasSpell(27243)) ++warlocks;
             if (player->getClass() == CLASS_MAGE && (player->HasSpell(27086)
-                || player->HasSpell(10216) || player->HasSpell(27082))) health += 1200;
+                || player->HasSpell(10216) || player->HasSpell(27082))) ++mages;
         }
-        return health;
+        return ClearCapacity(warlocks, mages);
+    }
+
+    bool waves::ReadyToClear(Player* bot, Unit* enemy, unsigned percent)
+    {
+        if (!bot || !enemy || !bot->GetGroup() || !bot->IsInWorld() || !enemy->IsInWorld()
+            || !enemy->IsInMap(bot) || !enemy->IsAlive() || !enemy->IsInCombat()
+            || !bot->GetPlayerbotAI() || PlayerbotAI::IsTank(bot)) return false;
+        // Share only the roster estimate. Recheck each victim on every admission,
+        // including a new arrival or a mob that has been healed since the last cast.
+        struct Budget { Map* map; uint32 group, tick; unsigned health; };
+        static thread_local Budget budget{};
+        Map* map = bot->GetMap();
+        uint32 const group = bot->GetGroup()->GetId(), tick = map->GetCurrentMSTime();
+        if (budget.map != map || budget.group != group || budget.tick != tick)
+            budget = {map, group, tick, ClearHealth(bot)};
+        auto const window = ClearThreshold(budget.health, percent);
+        unsigned const hp = enemy->GetHealth();
+        return hp && hp < enemy->GetMaxHealth() && window.Covers(hp)
+            && AttackAction::HasTankThreatRoom(bot, enemy, window.RequiredLead(hp));
     }
 
     void waves::ObservePickup(Pickups& history, Unit* add, Player* collector, unsigned health)
@@ -964,7 +983,7 @@ namespace ai::encountercombat
         }
         CollectedAdd& pickup = it->second;
         if (pickup.clear) return;
-        if (add->GetHealth() <= health) { pickup.clear = true; return; }
+        if (ClearThreshold(health).Covers(add->GetHealth())) { pickup.clear = true; return; }
         Unit* victim = add->GetVictim();
         if (!victim || !victim->IsPlayer() || !victim->IsAlive()
             || add->HasAuraType(SPELL_AURA_MOD_TAUNT) || add->hasUnitState(UNIT_STAT_ROOT)) return;
@@ -994,7 +1013,7 @@ namespace ai::encountercombat
     ThreatDecision waves::PackThreat(Player* bot, Unit* target)
     {
         if (!bot || !target || target->GetTypeId() != TYPEID_UNIT) return {};
-        if (hyjal::Invader(bot, target) && hyjal::ReadyToClear(bot, target))
+        if (hyjal::Invader(bot, target) && ReadyToClear(bot, target, 40))
             return {ThreatAction::Allow, false};
         bool const fish = target->GetEntry() == morogrim::Lurker && bot->GetMapId() == morogrim::Map;
         bool const bird = IsHatchling(target) && bot->GetMapId() == 568;

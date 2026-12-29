@@ -5,7 +5,6 @@
 #include "playerbot/BotMovement.h"
 #include "playerbot/strategy/AiObjectContext.h"
 #include "playerbot/strategy/DpsFsm.h"
-#include "playerbot/strategy/actions/AttackAction.h"
 #include "Entities/DynamicObject.h"
 #include "Spells/SpellMgr.h"
 #include "AI/ScriptDevAI/include/sc_grid_searchers.h"
@@ -92,26 +91,6 @@ namespace ai::hyjal
                 && encountercombat::HasImprovedBlizzard(p)) chosen = p;
         }
         return chosen;
-    }
-
-    bool ReadyToClear(Player* bot, Unit* enemy)
-    {
-        if (!enemy->IsInCombat() || !bot->GetPlayerbotAI() || PlayerbotAI::IsTank(bot)) return false;
-        // Share only the roster estimate. Recheck each victim on every admission,
-        // including a new arrival or a mob that has been healed since the last cast.
-        struct Budget { Map* map; uint32 group, tick; unsigned health; };
-        static thread_local Budget budget{};
-        Map* map = bot->GetMap();
-        uint32 const group = bot->GetGroup()->GetId(), tick = map->GetCurrentMSTime();
-        if (budget.map != map || budget.group != group || budget.tick != tick)
-            budget = {map, group, tick, encountercombat::waves::ClearHealth(bot)};
-        // A full wave budget took several seconds even with all casters alive.
-        // Start with half. Credit one HP per spare threat point up to the
-        // original roster cap, never a future tank swing or another mob's lead.
-        unsigned const hp = enemy->GetHealth();
-        if (!hp || hp >= enemy->GetMaxHealth() || hp > budget.health) return false;
-        unsigned const base = budget.health / 2;
-        return AttackAction::HasTankThreatRoom(bot, enemy, hp > base ? hp - base : 0);
     }
 
     bool Preparing(Player* bot)
