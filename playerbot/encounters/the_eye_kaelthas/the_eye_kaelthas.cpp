@@ -595,13 +595,13 @@ namespace ai::the_eye_kaelthas
             return nullptr;
         }
 
-        bool TakePost(Player* bot, spread::Point post, float tolerance)
+        bool TakePost(Player* bot, spread::Point post, float tolerance, spread::RouteEnd end = spread::RouteEnd::Exact)
         {
             if (partypos::ReachedPoint2d(bot,post.x,post.y,tolerance)) return false;
             if (!partypos::TerrainOK(bot->GetMap(),post.z+2.f,post.x,post.y,post.z)
                 || !partypos::SafeFromHazards(bot,post.x,post.y)) return false;
             MotionMaster::MovementScope scope(*bot->GetMotionMaster(),MovementOwner::BossMechanic);
-            return botmove::MoveTo(bot,post.x,post.y,post.z,{false,tolerance});
+            return encounterposition::MoveToPoint(bot,post,{},nullptr,tolerance,false,nullptr,end);
         }
 
         spread::Point const PackPost{786.f,2.5f,48.73f};
@@ -740,7 +740,9 @@ namespace ai::the_eye_kaelthas
                     {bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()},
                     {post.x,post.y,post.z}) < 22.f)
                 return botmove::Hold(bot, MovementOwner::BossMechanic);
-            return TakePost(bot,post,0.6f);
+            // Waiting melee may need several safe legs to clear the casters.
+            // Keep the original outer post until ReachedPoint2d confirms it.
+            return TakePost(bot,post,0.6f,role == Lane::Wait ? spread::RouteEnd::Advance : spread::RouteEnd::Exact);
         }
     }
 
