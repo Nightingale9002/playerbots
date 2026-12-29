@@ -1064,7 +1064,17 @@ namespace ai::the_eye_kaelthas
             if (bot->getClass() == CLASS_WARLOCK)
                 if (Unit* shield = early::ActiveWeapon(bot, 21273))
                     if (shield->GetVictim() != bot)
-                        return early::Evade(bot, shield, 10.f);
+                    {
+                        // A ten-yard exit can still be inside the ranged
+                        // rotation's minimum on the adjacent Seed target.
+                        // Clear the packed weapons together, without moving
+                        // an active cast just to improve its next position.
+                        bool const packed = victim && victim->IsAlive()
+                            && victim->GetEntry() >= 21268 && victim->GetEntry() <= 21274
+                            && victim->GetDistance(shield, true, DIST_CALC_NONE) <= 5.f * 5.f
+                            && !bot->IsNonMeleeSpellCasted(false);
+                        return early::Evade(bot, shield, packed ? 21.f : 10.f);
+                    }
             return false;
         }
         if (actors.gaze)
