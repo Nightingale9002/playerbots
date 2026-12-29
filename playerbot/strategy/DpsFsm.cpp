@@ -9072,6 +9072,45 @@ namespace ai
         return TickResult::Decline;
     }
 
+    bool RaidDebuffTarget(Player* bot, Unit* target);
+
+    bool TryFurySunder(PlayerbotAI* ai, BotMem* m, Snapshot& s)
+    {
+        Player* bot = s.bot;
+        Unit* target = s.target;
+        Group* group = bot->GetGroup();
+        if (m->spec != Spec::Fury || !group || !target || !target->IsCreature()
+            || !target->IsInCombat() || !bot->CanReachWithMeleeAttack(target)
+            || encountercombat::QuickKillAdd(target) || !SpellId(ai, bot, m, "sunder armor", false))
+            return false;
+        // Expose Armor belongs to the rogue spell chain, not our spellbook.
+        for (uint32 id = 8647; id; id = sSpellMgr.GetNextSpellInChain(id))
+            if (target->HasAura(id)) return false;
+        if (AuraStacks(ai, bot, m, "sunder armor", target) >= 5
+            && TargetAuraRemain(ai, bot, m, "sunder armor", target) > 5000) return false;
+
+        // Preserve the existing tank/raid rogue assignment. Elect one backup
+        // among Fury bots actually in contact with this same target.
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* p = ref->getSource();
+            if (!p || p == bot || (p->getClass() != CLASS_WARRIOR && p->getClass() != CLASS_ROGUE)
+                || !p->IsAlive() || !p->IsInWorld() || p->IsBeingTeleported() || !p->IsInMap(bot)
+                || p->HasCharmer() || p->IsCrowdControlled() || p->GetVictim() != target
+                || !p->CanReachWithMeleeAttack(target) || !p->GetPlayerbotAI() || p->isRealPlayer()) continue;
+            BotMem* other = Mem(p->GetGUIDLow());
+            if (p->getClass() == CLASS_ROGUE)
+            {
+                if (RaidDebuffTarget(p, target) && SpellId(p->GetPlayerbotAI(), p, other, "expose armor", false))
+                    return false;
+            }
+            else if ((PlayerbotAI::IsTank(p) || (other->spec == Spec::Fury && p->GetGUIDLow() < bot->GetGUIDLow()))
+                && SpellId(p->GetPlayerbotAI(), p, other, "sunder armor", false))
+                return false;
+        }
+        return TryCast(ai, m, s, "sunder armor", target);
+    }
+
     ai::dpsfsm::TickResult TickWarriorFsm(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
         using ai::dpsfsm::TickResult;
@@ -9147,6 +9186,8 @@ namespace ai
         {
             result = TickResult::Acted;
         }
+        else if ((wantBehind || st == State::Recover) && TryFurySunder(ai, m, s))
+            result = TickResult::Acted;
         else switch (st)
         {
             case State::Recover:
@@ -9253,7 +9294,6 @@ namespace ai
     // Maintain 动作表（顺序，命中即停）：
     //   ① 切割（剩余 < snd_refresh 且星够 snd_cp）→ ② 满星且能量 >= fin_energy 放终结技
     //   → ③ 满星但能量不够 ⇒ Hold（等能量、不攒星）→ ④ 攒星：刺杀毁伤 / 其他邪恶攻击。
-    bool RaidDebuffTarget(Player* bot, Unit* target);
 
     int32 RogueFivePointExpose(Player* player, Unit* target, SpellEntry const* spell)
     {
