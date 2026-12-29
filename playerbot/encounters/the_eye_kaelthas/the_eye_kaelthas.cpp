@@ -1564,6 +1564,16 @@ namespace ai::the_eye_kaelthas
                 && !bot->HasAura(25771) && !bot->HasGCD(nullptr) && !ai->SkillIssuedThisTick()
                 && !bot->IsNonMeleeSpellCasted(false) && WingsPickup(bot)
                 && ai->CastSpell(wings, bot, nullptr, false)) return true;
+            // The staff normally casts from range. Only close the gap when
+            // its chase cannot reach its tank, before evade regeneration.
+            if (wave == Wave::Weapons && PlayerbotAI::IsTank(bot) && ai->CanMove())
+                if (Unit* staff = early::ActiveWeapon(bot,21274))
+                    if (staff->GetVictim() == bot && staff->GetCombatManager().GetEvadeTimer()
+                        && !bot->CanReachWithMeleeAttack(staff))
+                    {
+                        MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
+                        if (botmove::MoveTo(bot, staff, 2.f)) return true;
+                    }
             Unit* victim = bot->GetVictim();
             if (early::EquipWeapons(ai, bot)) return true;
             if (wave == Wave::Weapons)
