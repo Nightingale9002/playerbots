@@ -328,7 +328,7 @@ namespace ai::vashj
                         std::swap(slowMage,reliefMage);
             // Keep the two trained casters out of jobs that can take
             // them off the platform. Only the current channel owner is busy.
-            if (phase==2 && (!Member(bot,slowMage) || !Member(bot,reliefMage)))
+            if ((phase==2 || !kites.empty()) && (!Member(bot,slowMage) || !Member(bot,reliefMage)))
             {
                 Player* mage=Member(bot,slowMage);
                 Player* partner=nullptr;
@@ -1082,9 +1082,8 @@ namespace ai::vashj
                     zone.radius=RootClearance-hazard::HAZARD_MARGIN;
                     out.push_back(zone);
                 }
-            return;
         }
-        if (s->phase!=2) return;
+        else if (s->phase!=2) return;
         for (auto const& k:s->kites)
         {
             Creature* c=s->Get(bot,k.strider);
@@ -1131,7 +1130,7 @@ namespace ai::vashj
     {
         if (!bot || bot->getClass()!=CLASS_MAGE || !target || target->GetEntry()!=Strider) return false;
         auto s=encountergroup::VashjState(bot);
-        if (!s || s->phase!=2) return false;
+        if (!s || s->phase<2) return false;
         unsigned const id=bot->GetGUIDLow();
         return id==s->slowMage || id==s->reliefMage;
     }
@@ -1143,7 +1142,7 @@ namespace ai::vashj
         if (!bot || !target || target->GetEntry()!=Strider || !target->IsAlive()
             || !target->IsInCombat()) return false;
         auto s=encountergroup::VashjState(bot);
-        if (!s || s->phase!=2) return false;
+        if (!s || s->phase<2) return false;
         return s->OnDeck(target) && target->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED);
     }
 
@@ -1178,7 +1177,7 @@ namespace ai::vashj
             || enemy->GetEntry()!=Strider || !enemy->IsAlive() || !enemy->IsInCombat()
             || !bot->IsInMap(enemy) || !encountercombat::HasImprovedBlizzard(bot)) return false;
         auto s=encountergroup::VashjState(bot);
-        if (!s || s->phase!=2 || !s->SnowDuty(bot->GetGUIDLow()) || s->kites.empty()) return false;
+        if (!s || s->phase<2 || !s->SnowDuty(bot->GetGUIDLow()) || s->kites.empty()) return false;
         Creature* walker=s->Get(bot,s->Assignment(bot->GetGUIDLow())->strider);
         return walker && walker==enemy && !walker->GetCombatManager().IsInEvadeMode()
             && bot->CanAttack(walker) && !targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(walker));
@@ -1212,7 +1211,7 @@ namespace ai::vashj
     {
         if (!mage || mage->GetMapId()!=MapId || radius<=0.f) return nullptr;
         auto s=encountergroup::VashjState(mage);
-        if (!s || s->phase!=2 || !s->SnowDuty(mage->GetGUIDLow())) return nullptr;
+        if (!s || s->phase<2 || !s->SnowDuty(mage->GetGUIDLow())) return nullptr;
         auto* duty=s->Assignment(mage->GetGUIDLow());
         Creature* walker=duty ? s->Get(mage,duty->strider) : nullptr;
         Point p{};
@@ -1429,6 +1428,13 @@ namespace ai::vashj
             // buff Vashj. Finish it with the same guards and interceptors.
             if (s->phase==3)
             {
+                // The last generator can open during a chase. Ranged finish
+                // the oldest visible strider without bringing melee into Panic.
+                if (!melee && !PlayerbotAI::IsTank(bot) && !PlayerbotAI::IsHeal(bot))
+                    for (auto const& k:s->kites)
+                        if (auto* c=s->Get(bot,k.strider); c && c->IsAlive() && c->IsInCombat()
+                            && bot->CanAttack(c) && c->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true))
+                            return c;
                 if (auto* urgent=AssistWater(bot,*s,melee)) return urgent;
                 if (auto* water=WaterInReach(bot,*s,melee)) return water;
                 Creature* lowest=nullptr;
@@ -1606,18 +1612,6 @@ namespace ai::vashj
                 }
                 return bot->GetItemByEntry(Core)!=nullptr;
             }
-            return false;
-        }
-
-        bool LiveStrider(Player* bot,State const& s,uint32 now)
-        {
-            for (auto const& k:s.kites)
-                if (auto* c=s.Get(bot,k.strider); c && c->IsAlive()) return true;
-            // Cover a new spawn between scans. Elites and remaining water
-            // are handled across the phase change; do not miss the gap.
-            if (now!=s.scan)
-                if (Creature* lady=s.Get(bot,s.boss))
-                    return GetClosestCreatureWithEntry(lady,Strider,120.f)!=nullptr;
             return false;
         }
 
@@ -1951,11 +1945,6 @@ namespace ai::vashj
                 {
                     GameObject* goal=goals[i];
                     if (!goal->IsAtInteractDistance(bot) || !goal->CanUseNow(bot)) continue;
-                    if (active==1 && LiveStrider(bot,s,now))
-                    {
-                        if (urgent) break;
-                        return PlayerbotAI::IsTank(bot) || !Focus(bot,bot->GetPlayerbotAI()->IsMelee(bot));
-                    }
                     // Throw and Open use different slots on the same item.
                     // Leave form only for a usable generator, never to throw.
                     auto const* open=sSpellTemplate.LookupEntry<SpellEntry>(item->GetProto()->Spells[1].SpellId);
@@ -2753,6 +2742,13 @@ namespace ai::vashj
                                    : botmove::EscapeFromHazards(bot,hazards);
             if (result==botmove::HazardEscape::Moving || result==botmove::HazardEscape::Deferred) return true;
         }
+        if (!danger && !tank && !healer && !s.kites.empty())
+        {
+            auto* walker=s.Get(bot,s.Assignment(id)->strider);
+            if (s.SnowDuty(id) && SustainBlizzard(ai,s,walker)) return true;
+            if (id==s.reliefMage && s.kites.size()==1 && TakeSnow(ai,s,walker)) return true;
+            if (bot->getClass()==CLASS_SHAMAN && s.OnDeck(walker) && CoverChill(ai,walker)) return true;
+        }
         if (!danger && bot->IsNonMeleeSpellCasted(false)) return false;
         float angle=std::atan2(y-cy,x-cx), radius=std::hypot(x-cx,y-cy);
         Unit* focus=nullptr;
@@ -2816,7 +2812,8 @@ namespace ai::vashj
         else if (auto it=s.finalAngle.find(id); it!=s.finalAngle.end())
         {
             focus=healer ? nullptr : Focus(bot,false);
-            if (!danger && focus && IsElemental(focus)) return false;
+            if (!danger && focus && (IsElemental(focus) || (focus->GetEntry()==Strider
+                && bot->IsWithinDistInMap(focus,WaterRange(bot)) && bot->IsWithinLOSInMap(focus)))) return false;
             angle=it->second;
             radius=(healer || (bot->getClass()==CLASS_SHAMAN && GroundingAnchor(bot))) ? 22.f
                 : bot->getClass()==CLASS_HUNTER ? 28.f : 26.f;
@@ -2873,7 +2870,7 @@ namespace ai::vashj
         auto it=s->angle.find(id);
         if (s->phase==3 && (!bot->HasAura(ToxicSpores) || bot->HasAura(Entangle))
             && FreeFromSpores(ai)) return true;
-        if (s->phase==2 && !s->kites.empty() && !bot->GetItemByEntry(Core)
+        if ((s->phase==3 || (s->phase==2 && !bot->GetItemByEntry(Core))) && !s->kites.empty()
             && ai->CanMove() && !ai->IsJumping() && GiveWay(bot,*s))
         {
             s->Ready(bot,false);
