@@ -26,6 +26,8 @@
 #include "Spells/SpellAuras.h"
 #include "Server/WorldSession.h"
 #include "Server/WorldPacket.h"
+#include "Chat/Chat.h"
+#include "Groups/Group.h"
 #include "Entities/Pet.h"
 #include <algorithm>
 #include <cmath>
@@ -138,6 +140,43 @@ namespace ai::vashj
         uint32 batWindowAt=0;
         uint32 shieldAt=0, taintedDownAt=0, waveAt=0, eliteAt=0;
         unsigned finalCarrier=0;
+        uint32 countdownAt=0;
+        unsigned announced=0;
+
+        // Start three seconds before the planned opening. A late strider
+        // consumes part of the five-second margin, never skip the warning.
+        uint32 UntilFinalOpen(uint32 now) const
+        {
+            auto left=[now](uint32 start,uint32 limit) {
+                uint32 const elapsed=WorldTimer::getMSTimeDiff(start,now);
+                return elapsed<limit ? limit-elapsed : 0u;
+            };
+            uint32 const strider=left(shieldAt,62000u+4u*60000u-5000u);
+            return taintedDownAt ? std::min(strider,left(taintedDownAt,50000u-5000u)) : strider;
+        }
+
+        bool WaitForFinal(Player* holder,uint32 now)
+        {
+            if (!kites.empty() || (!announced && UntilFinalOpen(now)>3000u))
+            {
+                announced=0;
+                return true;
+            }
+            if (!announced) countdownAt=now;
+            uint32 const elapsed=WorldTimer::getMSTimeDiff(countdownAt,now);
+            if (elapsed>=3000u) return false;
+            unsigned const seconds=3u-elapsed/1000u;
+            if (seconds!=announced)
+            {
+                announced=seconds;
+                std::string const line="第四柱倒数 "+std::to_string(seconds)+" 秒，坦克准备接瓦斯琪！";
+                WorldPacket packet;
+                ChatHandler::BuildChatPacket(packet,CHAT_MSG_RAID,line.c_str(),LANG_UNIVERSAL,CHAT_TAG_NONE,
+                    holder->GetObjectGuid(),holder->GetName());
+                if (auto* group=holder->GetGroup()) group->BroadcastPacket(packet,true);
+            }
+            return true;
+        }
 
         bool OnDeck(Unit const* walker) const
         {
@@ -290,7 +329,7 @@ namespace ai::vashj
                 if (phase==2)
                 {
                     shieldAt=waveAt=eliteAt=now;
-                    taintedDownAt=finalCarrier=0;
+                    taintedDownAt=finalCarrier=announced=0;
                 }
                 sLog.outString("[VASHJ] phase=%u hp=%.1f",phase,lady->GetHealthPercent());
             }
@@ -2082,7 +2121,7 @@ namespace ai::vashj
                     // Commit the return leg only after the pickup tank actually has the item.
                     unsigned const previous=s.carrier;
                     s.previousCarrier=(id==s.firstSender && !s.relayGoal) ? 0 : previous;
-                    s.finalCarrier=0;
+                    s.finalCarrier=s.announced=0;
                     s.carrier=id;
                     s.blockedRelays.clear();
                     s.relayOption=0;
@@ -2129,19 +2168,18 @@ namespace ai::vashj
                 {
                     GameObject* goal=goals[i];
                     if (!goal->IsAtInteractDistance(bot) || !goal->CanUseNow(bot)) continue;
-                    // The next tainted spawn is 50s after the last kill.
-                    // Leave five seconds before whichever wave comes first.
-                    constexpr uint32 lead=5000u;
-                    bool const beforeDeadline=WorldTimer::getMSTimeDiff(s.shieldAt,now)<62000u+4u*60000u-lead
-                        && (!s.taintedDownAt || WorldTimer::getMSTimeDiff(s.taintedDownAt,now)<50000u-lead);
-                    // A late core can miss the deadline. Do not carry the
-                    // new strider into P3; open as soon as it dies.
-                    if (active==1 && (beforeDeadline || !s.kites.empty()))
+                    if (active==1 && s.WaitForFinal(bot,now))
                     {
+                        if (urgent && !s.announced)
+                        {
+                            s.finalCarrier=s.announced=0;
+                            if (bandage) return true;
+                            break;
+                        }
+                        s.finalCarrier=id;
                         if (bandage) return true;
-                        s.finalCarrier=urgent ? 0 : id;
-                        if (urgent) break;
-                        return PlayerbotAI::IsTank(bot) || !Focus(bot,bot->GetPlayerbotAI()->IsMelee(bot));
+                        // Do not start a new cast across the opening.
+                        return s.announced || PlayerbotAI::IsTank(bot) || !Focus(bot,bot->GetPlayerbotAI()->IsMelee(bot));
                     }
                     // Throw and Open use different slots on the same item.
                     // Leave form only for a usable generator, never to throw.
@@ -2331,6 +2369,9 @@ namespace ai::vashj
                     return true;
                 }
             }
+            // A fifth corpse must not send the pickup tank back downstairs.
+            if (s.finalCarrier && s.finalCarrier==s.carrier)
+                if (auto* holder=Member(bot,s.finalCarrier); holder && holder->GetItemByEntry(Core)) return false;
             Creature* dead=s.Get(bot,s.corpse);
             if (!dead || !dead->m_loot || dead->IsAlive()) return false;
             Player* runner=Member(bot,s.looter);
@@ -3497,6 +3538,29 @@ namespace ai::vashj
         }
         if (id==s->coreTank)
         {
+            // Once the last core is at the pillar, bring the stair tank
+            // back before threat resets. Keep both elite tanks on their adds.
+            if (s->finalCarrier && s->finalCarrier==s->carrier
+                && (s->announced || s->UntilFinalOpen(WorldTimer::getMSTime())<=8000u)
+                && !s->HoldingElite(bot,bot))
+            {
+                Player* holder=Member(bot,s->finalCarrier);
+                if (holder && holder->GetItemByEntry(Core))
+                {
+                    if (bot->CanReachWithMeleeAttack(boss) && bot->IsWithinLOSInMap(boss))
+                    {
+                        botmove::Hold(bot,MovementOwner::BossMechanic);
+                        botmove::Face(bot,boss);
+                        return true;
+                    }
+                    Point const post=Ring(boss->GetAngle(bot),3.f);
+                    if (ClearRelay(bot,*s,post) && !CrossesElite(bot,*s,post))
+                    {
+                        Advance(bot,post);
+                        return true;
+                    }
+                }
+            }
             if (id==s->looter)
                 if (auto* poison=s->Get(bot,s->tainted); poison && poison->IsAlive())
                 {
