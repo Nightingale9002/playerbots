@@ -1039,7 +1039,7 @@ namespace ai::encountercombat
                             }
                             break;
                         case CLASS_HUNTER:
-                            if ((p->HasSpell(27021) || p->HasSpell(27022))
+                            if (p->HasSpell(27021)
                                 && hasSpec("beast mastery", 0))
                                 spec = Source::BeastMastery;
                             break;

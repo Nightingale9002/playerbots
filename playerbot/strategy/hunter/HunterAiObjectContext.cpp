@@ -262,7 +262,6 @@ namespace ai
                 creators["concussive shot"] = [](PlayerbotAI* ai) { return new CastConcussiveShotAction(ai); };
                 creators["distracting shot"] = [](PlayerbotAI* ai) { return new CastDistractingShotAction(ai); };
                 creators["multi-shot"] = [](PlayerbotAI* ai) { return new CastMultiShotAction(ai); };
-                creators["volley"] = [](PlayerbotAI* ai) { return new CastVolleyAction(ai); };
                 creators["serpent sting"] = [](PlayerbotAI* ai) { return new CastSerpentStingAction(ai); };
                 creators["serpent sting on attacker"] = [](PlayerbotAI* ai) { return new CastSerpentStingOnAttackerAction(ai); };
                 creators["viper sting on attacker"] = [](PlayerbotAI* ai) { return new CastViperStingOnAttackerAction(ai); };

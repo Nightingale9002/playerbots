@@ -54,7 +54,7 @@ namespace ai
                 static AoeProfile const druidFeral{"swipe", "swipe", AoeCenter::Self, 0, nullptr, false};
                 static AoeProfile const druidCaster{"hurricane", "hurricane", AoeCenter::Target, 0, nullptr, false};
                 static AoeProfile const shaman{"chain lightning", "chain lightning", AoeCenter::Self, 0, nullptr, false};
-                static AoeProfile const hunter{"volley", "volley", AoeCenter::Target, 0, nullptr, false};
+                static AoeProfile const hunter{"multi-shot", "multi-shot", AoeCenter::Target, 0, nullptr, false};
                 static AoeProfile const warrior{"thunder clap", "whirlwind", AoeCenter::Self, 0, nullptr, false};
                 static AoeProfile const rogue{"blade flurry", "blade flurry", AoeCenter::Self, 0, nullptr, false};
                 static AoeProfile const paladin{"consecration", "consecration", AoeCenter::Self, 0, nullptr, false};

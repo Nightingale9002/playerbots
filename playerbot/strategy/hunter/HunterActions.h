@@ -56,9 +56,6 @@ public:
     BEGIN_RANGED_SPELL_ACTION(CastMultiShotAction, "multi-shot")
     END_SPELL_ACTION()
 
-    BEGIN_RANGED_SPELL_ACTION(CastVolleyAction, "volley")
-    END_SPELL_ACTION()
-
     BEGIN_RANGED_DEBUFF_ACTION(CastSerpentStingAction, "serpent sting")
         virtual bool isUseful();
     END_SPELL_ACTION()

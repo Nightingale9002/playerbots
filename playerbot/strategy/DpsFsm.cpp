@@ -2233,7 +2233,7 @@ namespace
     // [2026-11-23 站长口径] **AOE 口径 = "AOE 技能能打到的怪"**（替代"以 bot 为圆心 10/30 码"）。
     //   每个专精挑出它真正会放的那一发 AOE（TBC 法术名，`SpellId()` 解析 rank）：
     //     big=false  → 自身周围技（旋风/奥爆/奉献/冰环…），圆心 = bot
-    //     big=true   → 远程/落点技（暴风雪/烈焰风暴/种子/飓风/乱射…），圆心 = 当前击杀目标
+    //     big=true   → 远程/落点技（暴风雪/烈焰风暴/种子/飓风…），圆心 = 当前击杀目标
     //   半径一律取 DBC `spellradius`；解析不到才回落到旧值（10/30）。
 
 
@@ -2266,7 +2266,7 @@ namespace
         return radius > 0.0f ? radius + 1.5f : fallback;
     }
 
-    // 这一发 AOE 是"落点技"（暴风雪/烈焰风暴/种子/飓风/乱射）还是"自身周围技"
+    // 这一发 AOE 是"落点技"（暴风雪/烈焰风暴/种子/飓风）还是"自身周围技"
     //   （奥爆/奉献/旋风/神圣新星/横扫）。前者圆心=当前击杀目标，后者圆心=bot 自己。
     bool AoeUsesTargetCenter(PlayerbotAI* ai, Player* bot, BotMem* m, bool big)
     {
@@ -4431,13 +4431,12 @@ namespace
         return acted;
     }
 
-    // [2026-10-30 修] 地面目标技（暴风雪/烈焰风暴/飓风/箭雨/火雨）原来**不做任何校验**就直接
+    // [2026-10-30 修] 地面目标技（暴风雪/烈焰风暴/飓风/火雨）原来**不做任何校验**就直接
     //   交给 `PlayerbotAI::CastSpell(id, x, y, z)`：那一层只看"能不能排队"，里面 `Spell::SpellStart`
     //   的 CheckCast 失败时是**静默**的（不返回错误码）⇒ 状态机以为放出去了，整条优先级表
     //   就卡死在这一个技能上，后面的兜底技能永远轮不到。
     //   实测（5 个假人一堆）：平衡德进 Aoe 后 40 秒 **0 伤害**（全是"飓风"的幽灵施法：
     //   FSM 记账 46 次、真实施法 1 次），把 balance:aoe_pack 调高绕开 Aoe 分支立刻回到 1040 dps；
-    //   兽王猎同理（Aoe 里箭雨幽灵化 ⇒ 0~216 dps，绕开 Aoe 反而 471）。
     //   现在先跑一次完整的 CanCastSpell（射程/视线/资源/站姿/地形都算上，还带回结果码），
     //   失败就按资源类/其它类退避，并且**返回 false 让表里的下一个技能兜底**。
     bool TryCastAt(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* name, float x, float y, float z, Unit* center = nullptr)
@@ -5513,7 +5512,6 @@ namespace
                 CastFirst(ai, m, s, { "shoot" });
                 break;
             case State::Aoe:
-                if (canInstant && TryCastAt(ai, m, s, "volley", s.target->GetPositionX(), s.target->GetPositionY(), s.target->GetPositionZ(), s.target)) break;
                 if (canInstant && CastFirst(ai, m, s, { "multi-shot" })) break;
                 if (canSteady && CastFirst(ai, m, s, { "steady shot" })) break;
                 st = State::Weave;
@@ -8809,12 +8807,7 @@ namespace ai
 
             case State::Aoe:
                 CommandPetAttack(s);
-                // 箭雨未放出时直接进入含多重射击的单体循环。
-                if (!s.moving && TryCastAt(ai, m, s, "volley",
-                        s.target->GetPositionX(), s.target->GetPositionY(), s.target->GetPositionZ(), s.target))
-                    result = TickResult::Acted;
-                else
-                    result = TickHunterMaintain(ai, m, s);
+                result = TickHunterMaintain(ai, m, s);
                 break;
 
             case State::Burst:
@@ -25482,7 +25475,7 @@ namespace ai
                     return CastWaveArea(ai, m, s, center);
                 }
                 return ground("blizzard");
-            case CLASS_HUNTER: return ground("volley");
+            case CLASS_HUNTER: return s.multiReady && TryCast(ai, m, s, "multi-shot", center);
             case CLASS_WARLOCK:
                 if (encountercombat::gauntlet::Active(s.bot)) return CastWarlockPackSeed(ai, m, s);
                 return !dragonhawks && !s.moving && TryCast(ai, m, s, "seed of corruption", center);
@@ -25639,8 +25632,7 @@ namespace ai
                 return false;
             }
             case CLASS_HUNTER:
-                return (!s.moving && ground("volley"))
-                    || (s.multiReady && TryCast(ai, m, s, "multi-shot", s.target));
+                return s.multiReady && TryCast(ai, m, s, "multi-shot", s.target);
             case CLASS_WARLOCK:
                 // 多目标(铺腐蚀)由 TryMultiDotLayer() 负责；这里只做 AoE = 腐蚀之种。
                 return CastWarlockPackSeed(ai, m, s);
