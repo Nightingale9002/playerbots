@@ -730,7 +730,9 @@ namespace ai::the_eye_kaelthas
             // or another immediate hazard takes precedence over finishing it.
             if (bystander && !escaping && bot->IsNonMeleeSpellCasted(false,false,true)
                 && !PlayerbotAI::IsTank(bot) && !bot->GetPlayerbotAI()->IsMelee(bot)
-                && source->GetDistance(bot,false,DIST_CALC_NONE) > 14.f * 14.f
+                // The route buffer is not melee reach. A pass through the
+                // outer band must not cancel each new cast on the same player.
+                && !source->CanReachWithMeleeAttack(bot, hazard::HAZARD_MARGIN)
                 && !bot->HasAura(37018)
                 && (!fire || fire->GetDistance(bot,false,DIST_CALC_NONE) >= 37.f * 37.f)
                 && partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY()))
@@ -1219,10 +1221,15 @@ namespace ai::the_eye_kaelthas
             constexpr unsigned northPosts[] = {124, 105, 90, 75, 60, 45, 134, 155, 60, 55};
             constexpr unsigned rangedPosts[] = {124, 134, 117, 211};
             unsigned const* posts = !medic ? rangedPosts : north ? northPosts : southPosts;
-            for (unsigned i = 0; i < (north ? 10u : medic ? 8u : 4u); ++i)
+            // The engineer tank sidesteps Bomb across the pillar. Once the
+            // healer has line of sight, do not send them back to the far
+            // side after every dodge. Apply the same safety checks in place.
+            bool const keepNorth = north && !preparing && bot->movespline->Finalized();
+            int const count = north ? 10 : medic ? 8 : 4;
+            for (int i = keepNorth ? -1 : 0; i < count; ++i)
             {
-                unsigned const angle = posts[i];
-                auto post = spread::InnerRingPoint(center,i>=8 ? 48.f : 40.f,0.f,angle,360);
+                auto post = i < 0 ? spread::Point{bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()}
+                    : spread::InnerRingPoint(center,i>=8 ? 48.f : 40.f,0.f,posts[i],360);
                 if ((gaze && gaze->IsAlive() && gaze->GetDistance2d(post.x,post.y)<20.f)
                     || fire->GetDistance2d(post.x,post.y,DIST_CALC_NONE)<(clearance+0.6f)*(clearance+0.6f)) continue;
                 if (fear && (preparing || (Advisor(bot,Sanguinar) && RoarDue(bot)))
