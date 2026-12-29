@@ -1197,6 +1197,18 @@ bool AttackAction::CollectorHasLead(Player* collector, Unit* target)
     return threat > 0.f && threat >= OpeningThreatLead(target);
 }
 
+bool AttackAction::HasTankThreatRoom(Player* bot, Unit* target, unsigned extra)
+{
+    if (!bot || !target || !bot->GetPlayerbotAI()) return false;
+    double const tank = ThreatValue::GetTankThreat(bot->GetPlayerbotAI(), target);
+    if (!std::isfinite(tank) || tank <= 0.0 || tank < OpeningThreatLead(target)) return false;
+    if (!extra) return true;
+    double const mine = target->getThreatManager().getThreat(bot);
+    double const pending = InFlightThreat(bot, target);
+    return std::isfinite(mine) && mine >= 0.0 && std::isfinite(pending) && pending >= 0.0
+        && !CastThreatReachesCeiling(bot, mine + pending, extra, tank);
+}
+
 double AttackAction::ThreatMultiplier(Player* /*bot*/)
 {
     return dpsfsm::policy::TankThreatMultiplier();

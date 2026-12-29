@@ -31,6 +31,8 @@ namespace ai
         static bool IsEliteThreatTarget(Unit const* target);
         static bool CollectorHasLead(Player* collector, Unit* target);
         static bool RedirectingThreatToTank(Player* bot);
+        // Requires opening lead even when no additional headroom is requested.
+        static bool HasTankThreatRoom(Player* bot, Unit* target, unsigned extra);
         static double ThreatMultiplier(Player* bot);
         static double ThreatCeiling(Player* bot, double tankThreat);
         static bool WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target);
