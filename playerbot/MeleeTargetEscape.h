@@ -18,6 +18,10 @@
 namespace ai::meleeescape
 {
     constexpr float Clearance = 8.0f;
+    // Keep the original trigger and the shared 8-yard route checks. Only
+    // our preventive side-step aims farther out, so a small correction by
+    // the enemy does not immediately start a new movement.
+    constexpr float ExitClearance = Clearance + 2.0f;
 
     inline bool Pursuing(Player* bot, Unit* enemy)
     {
@@ -64,27 +68,27 @@ namespace ai::meleeescape
             && partypos::SlotHasLosTo(anchor,bot->GetMap(),point.x,point.y,point.z);
     }
 
-    inline float Radius(Player* bot, Unit* enemy)
+    inline float Radius(Player* bot, Unit* enemy, float gap = Clearance)
     {
         // Match Unit::GetDistance's default bounding-radius distance.
-        return Clearance + bot->GetObjectBoundingRadius() + enemy->GetObjectBoundingRadius();
+        return gap + bot->GetObjectBoundingRadius() + enemy->GetObjectBoundingRadius();
     }
 
-    inline bool ClearAt(Player* bot, std::vector<Unit*> const& threats, G3D::Vector3 const& point)
+    inline bool ClearAt(Player* bot, std::vector<Unit*> const& threats, G3D::Vector3 const& point, float gap = Clearance)
     {
         for (Unit* enemy : threats)
         {
             float const dx = point.x - enemy->GetPositionX(), dy = point.y - enemy->GetPositionY();
-            float const dz = point.z - enemy->GetPositionZ(), radius = Radius(bot, enemy);
+            float const dz = point.z - enemy->GetPositionZ(), radius = Radius(bot, enemy, gap);
             if (dx*dx + dy*dy + dz*dz < radius*radius) return false;
         }
         return true;
     }
 
     inline bool RouteClear(Player* bot, std::vector<Unit*> const& threats,
-        std::vector<G3D::Vector3> const& path)
+        std::vector<G3D::Vector3> const& path, float gap = Clearance)
     {
-        return path.size() >= 2 && ClearAt(bot, threats, path.back());
+        return path.size() >= 2 && ClearAt(bot, threats, path.back(), gap);
     }
 
     inline void Release(Player* bot, BotMeleeEscapeMovement& state)
@@ -117,7 +121,9 @@ namespace ai::meleeescape
         Unit* anchor = HealingAnchor(bot);
         std::vector<Unit*> threats;
         Unit* closest = nullptr;
-        float distance = Clearance;
+        bool const continuing = state.spline && state.spline == bot->movespline->GetId()
+            && !bot->movespline->Finalized() && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::MeleeEscape);
+        float distance = continuing ? ExitClearance : Clearance;
         for (Unit* enemy : bot->getAttackers())
             if (Pursuing(bot, enemy) && !fleerules::Ignored(bot, enemy))
             {
@@ -137,6 +143,13 @@ namespace ai::meleeescape
                 }
         if (!closest) { Release(bot, state); return false; }
         if (!ai->CanMove()) { Release(bot, state); return false; }
+
+        // Preserve a stationary cast until an actual melee threat can hit.
+        // Check every threat: the nearest one need not have the longest reach.
+        if (bot->movespline->Finalized() && bot->IsNonMeleeSpellCasted(false, false, true)
+            && std::none_of(threats.begin(), threats.end(),
+                [bot](Unit* enemy) { return enemy->CanReachWithMeleeAttack(bot); }))
+        { Release(bot, state); return false; }
 
         // Let an assigned Malacrass control land before ordinary melee clearance.
         // Survival and encounter movement keep their own earlier checks.
@@ -191,8 +204,7 @@ namespace ai::meleeescape
             return true;
         }
         // Revalidate from the current position, not a cached target position.
-        if (state.spline && state.spline == bot->movespline->GetId()
-            && motion.OwnsBotMovement(MovementOwner::MeleeEscape) && !bot->movespline->Finalized())
+        if (continuing)
         {
             bool complete = false;
             std::vector<pullback::Point> checked;
@@ -226,13 +238,13 @@ namespace ai::meleeescape
                 float const y = bot->GetPositionY()+step*std::sin(angle);
                 float z;
                 if (!partypos::TerrainOK(bot->GetMap(),bot->GetPositionZ(),x,y,z)
-                    || !ClearAt(bot, threats, {x,y,z}) || !HealingPositionUsable(bot, anchor, {x,y,z})) continue;
+                    || !ClearAt(bot, threats, {x,y,z}, ExitClearance) || !HealingPositionUsable(bot, anchor, {x,y,z})) continue;
                 bool complete = false;
                 std::vector<pullback::Point> checked;
                 if (!pullback::MoveAllowed(bot,x,y,z,&checked, false, nullptr, nullptr, &complete) || checked.size()<2) continue;
                 std::vector<G3D::Vector3> path;
                 for (auto const& point : checked) path.emplace_back(point.x,point.y,point.z);
-                if (!RouteClear(bot, threats, path)) continue;
+                if (!RouteClear(bot, threats, path, ExitClearance)) continue;
                 if (!pullback::ExecuteCheckedMove(bot, checked, complete)) return holdEscape();
                 if (!motion.OwnsBotMovement(MovementOwner::MeleeEscape) || bot->movespline->Finalized()) return holdEscape();
                 holdEscape();
@@ -241,7 +253,7 @@ namespace ai::meleeescape
                 if (!state.lastIssuedLog || WorldTimer::getMSTimeDiff(state.lastIssuedLog,now)>=1000)
                 {
                     state.lastIssuedLog=now?now:1;
-                    sLog.outError("[MELEE-ESCAPE] bot=%u enemy=%u gap=%.2f clearance=8.0 threats=%u",
+                    sLog.outError("[MELEE-ESCAPE] bot=%u enemy=%u gap=%.2f trigger=8.0 clearance=10.0 threats=%u",
                         bot->GetGUIDLow(),closest->GetGUIDLow(),distance,uint32(threats.size()));
                 }
                 return true;
