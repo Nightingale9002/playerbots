@@ -12,6 +12,7 @@
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "AI/ScriptDevAI/include/sc_grid_searchers.h"
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <tuple>
 
@@ -122,22 +123,14 @@ namespace ai::solarian
             return badge && badge->GetEntry() == 31113 && cloak && cloak->GetEntry() == 30831;
         }
 
-        bool Stack(Player* bot)
-        {
-            // Form the ranged stack before the first wave. Melee join when
-            // the boss vanishes, then resume melee as soon as she returns.
-            Creature* boss = Active(bot);
-            return boss && !boss->HasAura(Transform) && (!AllowsTarget(boss)
-                || (!PlayerbotAI::IsTank(bot) && !bot->GetPlayerbotAI()->IsMelee(bot)));
-        }
-
         bool BringingAgent(Player* bot)
         {
             bool followed = false;
             for (Unit* attacker : bot->getAttackers())
             {
                 if (!attacker || !attacker->IsAlive() || attacker->GetVictim() != bot) continue;
-                if (attacker->GetEntry() == Boss && attacker->HasAura(Transform)) return false;
+                if (attacker->GetEntry() == Boss && (attacker->HasAura(Transform)
+                    || (PlayerbotAI::IsTank(bot) && AllowsTarget(attacker)))) return false;
                 if (attacker->GetEntry() == Agent && !attacker->IsCrowdControlled()) followed = true;
             }
             return followed;
@@ -156,6 +149,51 @@ namespace ai::solarian
                     if (Player* tank = ref->getSource(); tanksplit::UsableTank(tank) && tank->IsInMap(bot)
                         && tank->GetObjectGuid() == group->GetMainTankGuid()) return tank == bot;
             return false;
+        }
+
+        enum class Seat { Free, Ranged, Gather, Collector };
+
+        Seat Stack(Player* bot, Creature* boss)
+        {
+            if (!boss || boss->HasAura(Transform)) return Seat::Free;
+            bool const tank = PlayerbotAI::IsTank(bot);
+            bool const split = !AllowsTarget(boss);
+            // Do not wait for an Agent to target the paladin before staging.
+            if (tank && bot->getClass() == CLASS_PALADIN && !HoldsBoss(bot, boss)
+                && (split || boss->GetVictim() != bot)) return Seat::Collector;
+            if (split) return Seat::Gather;
+            if (!tank && (PlayerbotAI::IsHeal(bot) || !bot->GetPlayerbotAI()->IsMelee(bot))) return Seat::Ranged;
+            return Seat::Free;
+        }
+
+        // The portals surround the room center. Keep a single stack near it,
+        // with the collector just inside and the Wrath lane clear to the east.
+        constexpr float StackX = 432.f, StackY = -368.f;
+
+        void ShootingPost(Player* bot, Creature* boss, float& x, float& y)
+        {
+            float const maximum = partypos::UsableCombatCenterRange(bot, boss, partypos::ROLE_RANGED, false);
+            float const minimum = bot->getClass() == CLASS_HUNTER
+                ? partypos::HunterMinimumShotCenterRange(bot, boss) : 0.f;
+            float const dx = x - boss->GetPositionX(), dy = y - boss->GetPositionY();
+            float const distance = std::hypot(dx, dy);
+            if (minimum > 0.f && distance < minimum + 2.f)
+            {
+                // Step back along the entrance side even if the boss is on the stack.
+                y = boss->GetPositionY() + minimum + 2.f;
+            }
+            else if (distance > maximum - 2.f && maximum > 2.f)
+            {
+                float const scale = (maximum - 2.f) / distance;
+                float const tx = boss->GetPositionX() + dx * scale;
+                float const ty = boss->GetPositionY() + dy * scale;
+                // Keep the entire arrival circle outside the Wrath handoff lane.
+                if (std::hypot(tx - PostX, ty - PostY) >= 10.f + bot->GetCombatReach())
+                {
+                    x = tx;
+                    y = ty;
+                }
+            }
         }
     }
 
@@ -192,7 +230,8 @@ namespace ai::solarian
 
     bool OwnsPost(Player* bot)
     {
-        return InFight(bot) && bot->GetPlayerbotAI() && (Post(bot) || bot->HasAura(Wrath) || BringingAgent(bot) || Stack(bot));
+        return InFight(bot) && bot->GetPlayerbotAI() && (Post(bot) || bot->HasAura(Wrath)
+            || BringingAgent(bot) || Stack(bot, Active(bot)) != Seat::Free);
     }
 
     bool Tick(PlayerbotAI* ai)
@@ -216,24 +255,47 @@ namespace ai::solarian
         bool const clear = !post && !carrier && bot->IsWithinDist2d(PostX, PostY, 8.f);
         // Agents chase random players. Bring their victims to the same side
         // of the room without dragging the Wrath pair or cutting off a heal.
-        bool const regroup = !post && !carrier && !clear && (BringingAgent(bot) || Stack(bot));
+        Creature* boss = !post && !carrier && !clear ? Active(bot) : nullptr;
+        Seat const seat = Stack(bot, boss);
+        bool const bringing = !post && !carrier && !clear && BringingAgent(bot);
+        bool const regroup = bringing || seat != Seat::Free;
         if (!post && !carrier && !clear && !regroup) return false;
         if (!post && !regroup && !Posts(bot).second) return false;
-        if (regroup && (bot->IsNonMeleeSpellCasted(false) || SoakPatient(bot))) return false;
-        float const x = post ? PostX : carrier ? PostX - 3.f : 432.f;
-        float const y = post ? PostY + (post == 1 ? -0.4f : 0.4f) : carrier ? PostY : -354.f;
-        if (!partypos::SafeFromHazards(bot, x, y)) return false;
-        if (partypos::ReachedPoint2d(bot, x, y, regroup ? 4.f : 0.45f))
+        // Auto Shot and wand repeat must not indefinitely block regrouping.
+        if (regroup && bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+        if (Player* patient = regroup ? SoakPatient(bot) : nullptr)
         {
-            if (!regroup && bot->IsMoving()) botmove::Stop(bot);
+            float const range = partypos::UsableCombatRange(bot, patient, partypos::ROLE_HEALER, false);
+            if (!bot->IsWithinDistInMap(patient, range) || !bot->IsWithinLOSInMap(patient, true)) return false;
+        }
+        bool const collect = seat == Seat::Collector;
+        float x = post ? PostX : carrier ? PostX - 3.f : StackX;
+        float y = post ? PostY + (post == 1 ? -0.4f : 0.4f) : carrier ? PostY : StackY;
+        if (collect) y -= 2.f;
+        else if (!bringing && seat == Seat::Gather && bot->getClass() == CLASS_HUNTER)
+            y += partypos::HunterMinimumShotCenterRange(bot, boss) + 3.f;
+        else if (!bringing && seat == Seat::Ranged && !PlayerbotAI::IsHeal(bot))
+            ShootingPost(bot, boss, x, y);
+        if (!partypos::SafeFromHazards(bot, x, y)) return false;
+        MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
+        float const tolerance = !regroup ? 0.45f : collect ? 1.f : 2.f;
+        if (partypos::ReachedPoint2d(bot, x, y, tolerance))
+        {
+            // Reserve movement only. Taunts, Consecration and attacks remain live.
+            if (regroup && (collect || seat == Seat::Gather || bringing)
+                && partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY()))
+                botmove::Hold(bot, MovementOwner::BossMechanic);
+            else if (!regroup && bot->IsMoving()) botmove::Stop(bot);
             return carrier || (post && ai->IsMelee(bot));
         }
+        float z;
+        if (!partypos::TerrainOK(bot->GetMap(), 21.f, x, y, z)) return false;
         char const* result = nullptr;
-        if (!encounterposition::MoveToPoint(bot, {x, y, 17.5f}, {}, nullptr, 0.45f, false, &result))
+        if (!encounterposition::MoveToPoint(bot, {x, y, z}, {}, nullptr, 0.45f, false, &result))
             return carrier || (post && ai->IsMelee(bot));
-        if ((!result || std::strcmp(result, "continuing") != 0) && bot->IsNonMeleeSpellCasted(false))
+        if ((!result || std::strcmp(result, "continuing") != 0) && bot->IsNonMeleeSpellCasted(false, false, true))
             bot->InterruptNonMeleeSpells(false);
-        return true;
+        return !collect;
     }
 
     bool AllowsTarget(Unit const* target)
