@@ -38,6 +38,7 @@ namespace ai::the_eye_kaelthas
         {
             uint32 instance, player;
             Wave wave;
+            uint32 roarAt = 0;
         };
 
         // Identity only. Never dereference a stored AI pointer.
@@ -87,10 +88,24 @@ namespace ai::the_eye_kaelthas
         data.rpos(0);
         ObjectGuid origin, caster;
         data >> origin.ReadAsPacked();
-        if (!origin.IsCreature() || origin.GetEntry() != 19622) return;
+        if (!origin.IsCreature() || (origin.GetEntry()!=19622 && origin.GetEntry()!=20060)) return;
         uint32 spell;
         data >> caster.ReadAsPacked() >> spell;
         if (origin != caster) return;
+
+        if (origin.GetEntry()==20060)
+        {
+            // Only a completed Bellowing Roar opens a melee window.
+            if (spell==44863 && opcode==SMSG_SPELL_GO && bot->IsInCombat())
+            {
+                std::lock_guard<std::mutex> lock(guard);
+                auto& phase = phases[owner];
+                if (phase.instance!=bot->GetInstanceId() || phase.player!=bot->GetGUIDLow())
+                    phase = {bot->GetInstanceId(),bot->GetGUIDLow(),Wave::Idle};
+                phase.roarAt = WorldTimer::getMSTime();
+            }
+            return;
+        }
 
         // Direct self-cast, no missile travel. Resurrection also ends focus
         // for observers who missed the P3 sound.
@@ -132,6 +147,18 @@ namespace ai::the_eye_kaelthas
             auto it = phases.find(bot->GetPlayerbotAI());
             return it != phases.end() && it->second.instance == bot->GetInstanceId()
                 && it->second.player == bot->GetGUIDLow() ? it->second.wave : Wave::Idle;
+        }
+
+        // Spell 44863 checks centres within 35 yd. The repeat is 30 s;
+        // leave six seconds for a melee player to clear the circle.
+        constexpr float RoarPost = 37.5f;
+        bool RoarDue(Player* bot)
+        {
+            std::lock_guard<std::mutex> lock(guard);
+            auto it = phases.find(bot->GetPlayerbotAI());
+            return it == phases.end() || it->second.instance != bot->GetInstanceId()
+                || it->second.player != bot->GetGUIDLow() || !it->second.roarAt
+                || WorldTimer::getMSTimeDiff(it->second.roarAt,WorldTimer::getMSTime()) >= 24000;
         }
 
         bool InWeapons(Player* bot) { return CurrentWave(bot) == Wave::Weapons; }
@@ -446,14 +473,20 @@ namespace ai::the_eye_kaelthas
             float const gap = distance(runner, boss);
             float const side = (boss.x-raid.x)*(runner.y-raid.y) - (boss.y-raid.y)*(runner.x-raid.x);
             std::vector<Turn> turns;
-            for (unsigned i = 0; i < 16; ++i)
+            // At resurrection the safe part of the ring may be cut off by
+            // Capernian. Rank short turns as well, before committing to the wall.
+            for (unsigned i = 0; i < (first ? 16u : 32u); ++i)
             {
-                float const angle = float(i) * 0.392699082f;
-                XY const end{raid.x + 24.f*std::cos(angle), raid.y + 24.f*std::sin(angle), 0.f};
+                float const angle = float(i % 16) * 0.392699082f;
+                bool const local = i >= 16;
+                XY const center = local ? runner : raid;
+                float const radius = local ? 12.f : 24.f;
+                XY const end{center.x + radius*std::cos(angle), center.y + radius*std::sin(angle), 0.f};
                 // If he is already inside either margin, allow only paths
                 // that open the gap. Never cut back through his melee range.
                 float const lead = distance(end, boss);
-                if (lead < 21.f || pullback::SegmentDistance(raid, boss, end) < std::min(reach, 16.f) - 0.1f
+                if (lead < (local ? std::min(21.f,gap+9.f) : 21.f)
+                    || pullback::SegmentDistance(raid, boss, end) < std::min(reach, 16.f) - 0.1f
                     || pullback::SegmentDistance(boss, runner, end) < std::min(gap, GazeClearance) - 0.1f) continue;
                 float const turn = (boss.x-raid.x)*(end.y-raid.y) - (boss.y-raid.y)*(end.x-raid.x);
                 // Approach the flank on the first gaze. On a switch, prefer
@@ -466,6 +499,12 @@ namespace ai::the_eye_kaelthas
                 if (lead - 0.8f*step < std::min(gap,14.f)) continue;
                 float score = step + std::abs(lead-26.f)*0.65f
                     + 2.f*std::max(0.f,closing) + 2.f*std::max(0.f,26.f-lead);
+                if (!first)
+                {
+                    // Preserve a turning lane along the north and south edges.
+                    score += 2.f*std::abs(distance(raid,end)-24.f)
+                        + 5.f*std::max(0.f,std::abs(end.y)-44.f);
+                }
                 if (std::abs(side) > 4.f*reach && side*turn < 0.f) score += 30.f;
                 for (XY const& member : members)
                     if (pullback::SegmentDistance(member, boss, end) < 12.f) score += 8.f;
@@ -557,6 +596,15 @@ namespace ai::the_eye_kaelthas
                 return encounterposition::MoveToPoint(bot,{end.x,end.y,end.z},safe,nullptr,0.7f);
             }
             auto turns = Turns(raid,boss,start,members,CurrentWave(bot)==Wave::Idle);
+            Creature* fear = Advisor(bot,Sanguinar);
+            if (fear && RoarDue(bot) && !bot->HasAura(6346))
+            {
+                // Prefer the side outside Roar, without vetoing the only
+                // remaining way out of melee after a close gaze switch.
+                std::stable_partition(turns.begin(),turns.end(),[&](Turn const& t) {
+                    return fear->GetDistance2d(t.end.x,t.end.y,DIST_CALC_NONE)>=RoarPost*RoarPost;
+                });
+            }
             for (auto const& turn : turns)
             {
                 if (fire)
@@ -627,6 +675,16 @@ namespace ai::the_eye_kaelthas
             if (approaching) hazards.push_back(ahead);
             botmove::HazardEscapeSearch search;
             search.owner = MovementOwner::BossMechanic;
+            // A short radial exit directly ahead of Thaladred remains in his
+            // lane. Prefer the nearer side of that lane for other players.
+            G3D::Vector3 side;
+            if (fire && approaching && blocks(ahead))
+            {
+                float const dx = ahead.x-area.x, dy = ahead.y-area.y;
+                float const sign = dx*(bot->GetPositionY()-area.y) >= dy*(bot->GetPositionX()-area.x) ? 1.f : -1.f;
+                side = G3D::Vector3(area.x-sign*dy,area.y+sign*dx,area.z);
+                search.towards = &side;
+            }
             if (fire)
             {
                 if (!holder) hazards.push_back(burn);
@@ -894,10 +952,14 @@ namespace ai::the_eye_kaelthas
                         spread::Point{755.f,-12.f,46.78f}, spread::Point{755.f,12.f,46.78f},
                         spread::Point{755.f,-18.f,46.78f}, spread::Point{755.f,18.f,46.78f},
                         spread::Point{755.f,-24.f,46.78f}, spread::Point{755.f,28.f,46.78f},
-                        spread::Point{736.f,2.f,46.78f}, spread::Point{725.f,18.f,46.78f}})
+                        spread::Point{736.f,2.f,46.78f}, spread::Point{725.f,18.f,46.78f},
+                        spread::Point{748.f,34.f,46.78f}, spread::Point{748.f,-34.f,46.78f},
+                        spread::Point{720.f,34.f,46.78f}, spread::Point{720.f,-34.f,46.78f},
+                        spread::Point{700.f,0.f,46.78f}, spread::Point{699.f,28.f,46.78f},
+                        spread::Point{699.f,-28.f,46.78f}})
                 {
                     if ((gaze && gaze->GetDistance2d(post.x,post.y,DIST_CALC_NONE)<22.f*22.f)
-                        || (fear && fear->GetDistance2d(post.x,post.y,DIST_CALC_NONE)<15.f*15.f)
+                        || (fear && fear->GetDistance2d(post.x,post.y,DIST_CALC_NONE)<RoarPost*RoarPost)
                         || (bomb && bomb->GetDistance2d(post.x,post.y,DIST_CALC_NONE)<15.f*15.f)
                         || fire->GetDistance2d(post.x,post.y,DIST_CALC_NONE)<(clearance+1.f)*(clearance+1.f)) continue;
                     return partypos::ReachedPoint2d(bot,post.x,post.y,1.f)
@@ -921,8 +983,9 @@ namespace ai::the_eye_kaelthas
                 auto post = spread::InnerRingPoint(center,i>=8 ? 48.f : 40.f,0.f,angle,360);
                 if ((gaze && gaze->IsAlive() && gaze->GetDistance2d(post.x,post.y)<20.f)
                     || fire->GetDistance2d(post.x,post.y,DIST_CALC_NONE)<(clearance+0.6f)*(clearance+0.6f)) continue;
-                if (preparing && ((fear && fear->GetDistance2d(post.x,post.y)<15.f)
-                    || (bomb && bomb->GetDistance2d(post.x,post.y)<15.f))) continue;
+                if (fear && (preparing || (Advisor(bot,Sanguinar) && RoarDue(bot)))
+                    && fear->GetDistance2d(post.x,post.y,DIST_CALC_NONE)<RoarPost*RoarPost) continue;
+                if (preparing && bomb && bomb->GetDistance2d(post.x,post.y)<15.f) continue;
                 if (medic)
                 {
                     auto const tank = preparing && north && bomb
@@ -1007,6 +1070,49 @@ namespace ai::the_eye_kaelthas
             search.owner = MovementOwner::BossMechanic;
             search.localDirections = true;
             return botmove::EscapeFromHazards(bot,hazards,{},search)==botmove::HazardEscape::Moving;
+        }
+
+        bool AvoidRoar(Player* bot, Advisors const& actors)
+        {
+            Creature* fear = actors.fear;
+            if (!fear || bot->HasAura(6346) || !RoarDue(bot) || fear->GetVictim()==bot
+                || (actors.gaze && actors.gaze->GetVictim()==bot)) return false;
+            if (PlayerbotAI::IsTank(bot) && Roster(bot,true).main==bot) return false;
+            float const x = bot->GetPositionX(), y = bot->GetPositionY();
+            float const range = fear->GetDistance2d(x,y,DIST_CALC_NONE);
+            if (range >= 36.f*36.f)
+            {
+                // Allow casts, but do not resume a chase into the circle.
+                if (!bot->movespline->Finalized())
+                {
+                    auto const end = bot->movespline->FinalDestination();
+                    if (fear->GetDistance2d(end.x,end.y,DIST_CALC_NONE)<36.f*36.f
+                        && partypos::SafeFromHazards(bot,x,y))
+                        botmove::Hold(bot,MovementOwner::BossMechanic);
+                }
+                else if (range < RoarPost*RoarPost)
+                    botmove::Reserve(bot,MovementOwner::BossMechanic);
+                return false;
+            }
+
+            spread::Point const center{fear->GetPositionX(),fear->GetPositionY(),fear->GetPositionZ()};
+            float const angle = std::atan2(y-center.y,x-center.x);
+            bool const holder = actors.fire && bot->getClass()==CLASS_WARLOCK && Roster(bot).fire==bot;
+            for (unsigned i : {0u,1u,15u,2u,14u,3u,13u,4u,12u})
+            {
+                auto const post = spread::InnerRingPoint(center,RoarPost,angle,i,16);
+                if (actors.gaze && pullback::SegmentDistance(
+                    {actors.gaze->GetPositionX(),actors.gaze->GetPositionY(),0.f},
+                    {x,y,0.f},{post.x,post.y,0.f}) < 20.f) continue;
+                if (actors.fire)
+                {
+                    float const d = actors.fire->GetDistance2d(post.x,post.y,DIST_CALC_NONE);
+                    float const inner = holder ? 12.f : FireClearance(bot,actors.fire);
+                    if (d < inner*inner || (holder && d>28.f*28.f)) continue;
+                }
+                if (TakePost(bot,post,0.6f,spread::RouteEnd::Advance)) return true;
+            }
+            return false;
         }
 
         spread::Point FearCenter(Player* bot)
@@ -1750,6 +1856,7 @@ namespace ai::the_eye_kaelthas
             if (tank && !tank->HasAura(fearWard) && !tank->HasAura(44863)
                 && ai->CanCastSpell(fearWard, tank, 0) && ai->CastSpell(fearWard, tank)) return true;
         }
+        if (early::AvoidRoar(bot,actors)) return true;
         if (!actors.fire) return false;
         Player* const holder = early::Roster(bot).fire;
         bool const fireTank = bot == holder;
