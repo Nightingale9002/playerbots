@@ -3375,23 +3375,36 @@ namespace ai::vashj
                     || (tank && (elite->GetVictim()==bot
                         || (id==s->collector && s->pickups[guid]==id)))
                     || !elite->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)) continue;
-                // A loose elite follows its victim through a sidestep. Bring
-                // it towards the assigned pickup instead of waiting for cleave.
-                if (!tank && s->phase==2 && elite->GetVictim()==bot
-                    && elite->GetDistance(bot)<=ChaseLead(elite,bot)+elite->GetCombinedCombatReach(bot,true))
+                // Move towards the pickup before the elite passes the tank.
+                // Cap each step on the victim's side of the projected approach.
+                bool const hunted=!tank && s->phase==2 && elite->GetVictim()==bot;
+                float const lead=hunted ? ChaseLead(elite,bot) : 0.f;
+                float const reach=bot->GetCombinedCombatReach(elite,true);
+                bool const urgent=hunted && elite->GetDistance(bot)<=lead+reach;
+                if (hunted && lead>0.f && (urgent || !bot->IsNonMeleeSpellCasted(false)))
                 {
                     auto const owner=s->pickups.find(guid);
                     Player* pickup=owner==s->pickups.end() ? nullptr : Member(bot,owner->second);
-                    if (pickup && pullback::SegmentDistance(XY(elite),XY(bot),XY(pickup))+.01f
-                        >=std::hypot(elite->GetPositionX()-bot->GetPositionX(),elite->GetPositionY()-bot->GetPositionY()))
+                    if (pickup && !pickup->CanReachWithMeleeAttack(elite))
                     {
-                        Point post{pickup->GetPositionX(),pickup->GetPositionY(),pickup->GetPositionZ()};
-                        if (!partypos::ReachedPoint2d(bot,post.x,post.y,1.6f)
-                            && ClearRelay(bot,*s,post) && !CrossesElite(bot,*s,post)
-                            && Advance(bot,post)) return EscapeStarted(bot,true);
+                        float const axis=bot->GetAngle(pickup);
+                        float const distance=std::hypot(pickup->GetPositionX()-bot->GetPositionX(),
+                            pickup->GetPositionY()-bot->GetPositionY());
+                        LanePoint const from=XY(bot),mob=XY(elite);
+                        float const space=std::min(lead+reach,std::hypot(mob.x-from.x,mob.y-from.y));
+                        for (float turn:{0.f,.8f,-.8f,1.4f,-1.4f})
+                        {
+                            float const step=std::min(lead,distance*std::cos(turn));
+                            Point p{from.x+step*std::cos(axis+turn),from.y+step*std::sin(axis+turn),bot->GetPositionZ()};
+                            if (partypos::ReachedPoint2d(bot,p.x,p.y,1.6f)
+                                || pullback::SegmentDistance(mob,from,{p.x,p.y,0.f})+.01f<space
+                                || !partypos::TerrainOK(bot->GetMap(),p.z+2.f,p.x,p.y,p.z)
+                                || !ClearRelay(bot,*s,p) || CrossesElite(bot,*s,p)) continue;
+                            if (Advance(bot,p)) return EscapeStarted(bot,true);
+                        }
                     }
                 }
-                if (!EliteUnsafe(bot,*s,elite,bot->GetPositionX(),bot->GetPositionY())) continue;
+                if (!urgent && !EliteUnsafe(bot,*s,elite,bot->GetPositionX(),bot->GetPositionY())) continue;
                 if (EliteLane(bot,*s,elite,bot->GetPositionX(),bot->GetPositionY()))
                 {
                     float const heading=elite->GetAngle(elite->GetVictim());
