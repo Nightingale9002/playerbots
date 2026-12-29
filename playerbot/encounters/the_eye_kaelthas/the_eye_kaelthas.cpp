@@ -5,6 +5,7 @@
 #include "Server/WorldPacket.h"
 #include "playerbot/PlayerbotAI.h"
 #include "playerbot/BotMovement.h"
+#include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/SpreadGeometry.h"
 #include "playerbot/BotHazardPath.h"
 #include "playerbot/strategy/values/HazardsValue.h"
@@ -75,7 +76,8 @@ namespace ai::the_eye_kaelthas
             auto const sound = packet.read<uint32>(0);
             if (sound == 11262)
                 EnterWave(bot, owner, Wave::Advisors);
-            else if (sound == 11256 || sound == 11263)
+            // The prince can engage while resurrected advisors are still fighting.
+            else if (sound == 11256)
                 Forget(owner);
             return;
         }
@@ -468,7 +470,9 @@ namespace ai::the_eye_kaelthas
             {
                 float const dx = (runner.x-boss.x)/gap, dy = (runner.y-boss.y)/gap;
                 float const away = std::clamp(24.f-gap,0.f,12.f);
-                for (float lateral : {-14.f,14.f})
+                // With little lead, keep enough outward velocity to outrun the gaze.
+                float const flank = !first && gap < GazeClearance ? 0.5f*away : 14.f;
+                for (float lateral : {-flank,flank})
                 {
                     XY const end{runner.x+away*dx-lateral*dy,runner.y+away*dy+lateral*dx,0.f};
                     float const clearance = pullback::SegmentDistance(raid,boss,end);
@@ -842,6 +846,8 @@ namespace ai::the_eye_kaelthas
             // The warlock's healers need their own lane before the first
             // fireball. The normal rally can be over 50 yd from the opener.
             bool const medic = FireMedic(bot) && team.fire;
+            // Match HealInWorkingRange, including the arrival tolerance.
+            float const healReach = medic ? dpsfsm::HealingTargetRange(bot) - 1.f : 0.f;
             if (preparing && !medic)
             {
                 // Pick the first rally lane clear of the actual bodies.
@@ -878,7 +884,7 @@ namespace ai::the_eye_kaelthas
                     auto const tank = preparing ? opener : spread::Point{team.fire->GetPositionX(),
                         team.fire->GetPositionY(),team.fire->GetPositionZ()};
                     if (!partypos::TerrainOK(bot->GetMap(),post.z+2.f,post.x,post.y,post.z)
-                        || std::hypot(post.x-tank.x,post.y-tank.y,post.z-tank.z)>39.f
+                        || std::hypot(post.x-tank.x,post.y-tank.y,post.z-tank.z)>healReach
                         || !bot->GetMap()->IsInLineOfSight(tank.x,tank.y,tank.z+team.fire->GetCollisionHeight(),
                             post.x,post.y,post.z+bot->GetCollisionHeight(),true)) continue;
                 }
@@ -1059,7 +1065,7 @@ namespace ai::the_eye_kaelthas
     {
         if (!bot || bot->GetMapId()!=550 || !bot->GetGroup()) return false;
         Creature* prince = Prince(bot);
-        return prince && !bot->CanAttack(prince) && early::CurrentWave(bot)==Wave::Advisors
+        return prince && early::CurrentWave(bot)==Wave::Advisors
             && early::ReturningFireTank(bot)==bot;
     }
 
@@ -1067,9 +1073,10 @@ namespace ai::the_eye_kaelthas
     {
         if (!healer || healer->GetMapId()!=550 || !healer->GetGroup()) return nullptr;
         Creature* prince = Prince(healer);
-        if (!prince || healer->CanAttack(prince)) return nullptr;
+        if (!prince) return nullptr;
         Wave const wave = early::CurrentWave(healer);
         if (wave == Wave::Advisors) return early::ReturningFireTank(healer);
+        if (healer->CanAttack(prince)) return nullptr;
         // P1 only. A fireball can still be in flight when the victim clears.
         if (early::Advisor(healer,early::Capernian)
             && early::Waiting(early::Stored(healer,early::Telonicus)))
@@ -1168,7 +1175,8 @@ namespace ai::the_eye_kaelthas
             case early::Telonicus:
             {
                 Creature* prince = Prince(bot);
-                return prince && !bot->CanAttack(prince) && (target->GetEntry()!=early::Capernian
+                return prince && (!bot->CanAttack(prince) || early::CurrentWave(bot)==Wave::Advisors)
+                    && (target->GetEntry()!=early::Capernian
                     || AllowsAdvisor(bot,target)) && early::Advisors(bot).Assigned(bot) == target;
             }
             default: return false;
@@ -1541,8 +1549,15 @@ namespace ai::the_eye_kaelthas
         if (!prince) return false;
         if (Item* staff = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND))
             if (staff->GetEntry() == 30313 && UseEquipped(ai, 30313, bot)) return true;
-        if (bot->CanAttack(prince)) return false;
+        bool const overlap = bot->CanAttack(prince);
+        if (overlap && early::CurrentWave(bot) != Wave::Advisors) return false;
         early::Advisors const actors(bot);
+        if (overlap)
+        {
+            if (!actors.Active()) { Forget(ai); return false; }
+            // Keep the main tank on the prince and leave phoenix pickup to LateTanks.
+            if (PlayerbotAI::IsTank(bot)) return false;
+        }
         if (!actors.Active())
         {
             Wave const wave = early::CurrentWave(bot);
@@ -1724,7 +1739,6 @@ namespace ai::the_eye_kaelthas
 
 #include "playerbot/EncounterCombat.h"
 #include "playerbot/PartyPositionCoordinator.h"
-#include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "Movement/MoveSpline.h"
 #include <cmath>
@@ -1873,11 +1887,14 @@ namespace ai::the_eye_kaelthas
         Creature* Pickup(Player* bot, Creature* boss, Player* main)
         {
             if (bot == main || !main || !PlayerbotAI::IsTank(bot)) return nullptr;
+            Player* engineerTank = early::CurrentWave(bot)==Wave::Advisors && early::Advisor(bot,early::Telonicus)
+                ? early::Roster(bot).second : nullptr;
+            if (bot == engineerTank) return nullptr;
             unsigned rank = 0;
             for (GroupReference* r = bot->GetGroup()->GetFirstMember(); r; r = r->next())
             {
                 Player* p = r->getSource();
-                if (Member(bot, p) && p != main && p->GetGUIDLow() < bot->GetGUIDLow()
+                if (Member(bot, p) && p != main && p != engineerTank && p->GetGUIDLow() < bot->GetGUIDLow()
                     && !p->HasCharmer() && PlayerbotAI::IsTank(p)) ++rank;
             }
             auto birds = Summons(bot, boss, false);
@@ -1898,8 +1915,11 @@ namespace ai::the_eye_kaelthas
         Creature* boss = late::Active(bot);
         if (!boss || !PlayerbotAI::IsTank(bot) || GravityFlight(bot)) return false;
         Player* main = MainTank(bot);
+        Creature* engineer = bot != main && early::CurrentWave(bot)==Wave::Advisors
+            ? early::Advisor(bot,early::Telonicus) : nullptr;
         if (main == bot && late::Exposed(bot, boss) && PossibleAttackTargetsValue::AllowsDamageTarget(boss, bot))
             targets.push_back(boss);
+        else if (engineer && early::Roster(bot).second == bot) targets.push_back(engineer);
         else if (Creature* bird = late::Pickup(bot, boss, main)) targets.push_back(bird);
         else return false;
         return true;
@@ -1912,7 +1932,11 @@ namespace ai::the_eye_kaelthas
         if (late::Exposed(bot, boss) && (Barrier(boss) || late::Pyro(boss))
             && PossibleAttackTargetsValue::AllowsDamageTarget(boss, bot)) return boss;
         auto adds = late::Summons(bot, boss, true);
-        return adds.empty() ? nullptr : adds.front();
+        if (!adds.empty()) return adds.front();
+        if (early::CurrentWave(bot) == Wave::Advisors && !PlayerbotAI::IsTank(bot))
+            if (Creature* target = early::Advisors(bot).Assigned(bot))
+                if (PossibleAttackTargetsValue::AllowsDamageTarget(target,bot)) return target;
+        return nullptr;
     }
 
     bool TickLate(PlayerbotAI* ai)
