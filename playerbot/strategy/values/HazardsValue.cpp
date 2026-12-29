@@ -1426,6 +1426,19 @@ namespace ai::botmove
             if (!IsGroundObstacle(bot, zone))
             {
                 needsOtherChecks |= HazardChecksRoute(zone);
+                // Include the current footprint during expansion. Keep the
+                // time-dependent check for motion beyond that circle. A bot
+                // already inside must retain the normal exit policy.
+                if (zone.kind == hazard::HazardKind::SelfAuraAoe
+                    && zone.warning.clock == hazard::WarningClock::None
+                    && !RouteHazardBlocks(bot, zone, start.x, start.y, start.z))
+                {
+                    Point center(zone.x, zone.y, zone.z);
+                    if (zone.spell == ai::zuljin::VortexAura)
+                        if (Unit* source = hazard::SourceUnit(bot, zone); source && source->GetEntry() == 24136)
+                            center = Point(source->GetPositionX(), source->GetPositionY(), source->GetPositionZ());
+                    obstacles.push_back({center, hazard::Reach(zone)});
+                }
                 continue;
             }
             if (zone.kind == hazard::HazardKind::IdleMobCircle)
@@ -1857,7 +1870,17 @@ namespace ai::botmove
         {
             std::vector<hazard::Hazard> nearby;
             pullback::AppendRouteObstacles(bot, &args.path, nearby);
-            if (!HazardPathSafe(bot, nearby, args.path)) return false;
+            if (!HazardPathSafe(bot, nearby, args.path))
+            {
+                // One fresh plan from the original feet with both corridors'
+                // obstacles. Never publish a path into a third unverified pack.
+                auto expanded = hazards;
+                expanded.insert(expanded.end(), nearby.begin(), nearby.end());
+                if (!RouteAroundHazards(bot, expanded, args.path)) return false;
+                nearby.clear();
+                pullback::AppendRouteObstacles(bot, &args.path, nearby);
+                if (!HazardPathSafe(bot, nearby, args.path)) return false;
+            }
         }
         args.pathOrigin=Movement::PathOrigin::Navmesh;
         args.pathPointIds.clear();args.pathCycleSize=0;args.cyclicPathStart=1;

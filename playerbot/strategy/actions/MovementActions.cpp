@@ -10,6 +10,7 @@
 #include <string>
 #include "MovementActions.h"
 #include "playerbot/BotMovement.h"
+#include "playerbot/PullbackSafety.h"
 #include "playerbot/strategy/TankSplit.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/EncounterSpreadRules.h"
@@ -1427,9 +1428,25 @@ bool MovementAction::MoveTo2(const WorldPosition& endPos, bool idle, bool react,
             sPlayerbotAIConfig.targetPosRecalcDistance, "request");
     if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
     if (!ai::movementplanning::Frame::Allowed()) return bot->IsMoving();
-    if (endPos.getMapId() == bot->GetMapId()
-        && !ai::pullback::MoveAllowed(bot, endPos.getX(), endPos.getY(), endPos.getZ()))
-        return false;
+    // A no-output MoveAllowed cannot return a detour. For ordinary combat
+    // movement check the goal here, then plan the actual clipped leg once in
+    // DispatchMovement, which requests and follows the checked alternative.
+    bool const sameMap = endPos.getMapId() == bot->GetMapId();
+    bool planAtDispatch = sameMap && bot->IsInCombat() && sPlayerbotAIConfig.combatMoveSafetyEnabled
+        && !bot->GetTransport() && !ai::pullback::AdmittedApproachTarget(bot);
+#ifndef MANGOSBOT_ZERO
+    if (bot->IsFreeFlying()) planAtDispatch = false;
+#endif
+    auto originalAllowed = [&]() {
+        return ai::pullback::MoveAllowed(bot, endPos.getX(), endPos.getY(), endPos.getZ());
+    };
+    if (planAtDispatch)
+    {
+        if (!ai::pullback::PositionSafe(bot, endPos.getX(), endPos.getY(), endPos.getZ())
+            || !hazard::SafeFromStoredHazardsAt(bot, endPos.getX(), endPos.getY(), endPos.getZ(), true))
+            return false;
+    }
+    else if (sameMap && !originalAllowed()) return false;
     if (!ai->CanMoveDuringFsmCast())
         return false;
     if (!endPos.isValid())
@@ -1511,7 +1528,7 @@ bool MovementAction::MoveTo2(const WorldPosition& endPos, bool idle, bool react,
     bool specialMovement = movePath.UpcommingSpecialMovement(startPos, sPlayerbotAIConfig.reactDistance,bot->GetTransport());
 
     if (specialMovement)
-        return HandleSpecialMovement(movePath);
+        return (!planAtDispatch || originalAllowed()) && HandleSpecialMovement(movePath);
     
     if (bot->GetTransport()) //Transports needed to be handled before now.
         return false;
@@ -1582,6 +1599,7 @@ bool MovementAction::MoveTo2(const WorldPosition& endPos, bool idle, bool react,
         WorldPosition teleportPosition = movePath.getBack();
         if (!ai->HasPlayerNearby(teleportPosition))
         {
+            if (planAtDispatch && !originalAllowed()) return false;
             time_t now = time(0);
             lastMove.nextTeleport = now + (time_t)MoveDelay(startPos.distance(teleportPosition));
             if (pendingCast && bot->GetCurrentSpell(CURRENT_GENERIC_SPELL) == pendingCast)
