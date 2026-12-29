@@ -9,6 +9,7 @@
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/strategy/values/LastMovementValue.h"
 #include "Groups/Group.h"
+#include "Spells/Spell.h"
 #include "Movement/BotGroundMovement.h"
 #include "Movement/MoveSpline.h"
 #include "MotionGenerators/PathFinder.h"
@@ -64,7 +65,8 @@ namespace
 
 
     bool EscapeDestinationSafe(Player* bot, Movement::PointsArray const& path,
-        std::list<HazardPosition> const& hazards, std::map<std::string, std::pair<uint32, std::string>>* failures = nullptr)
+        std::list<HazardPosition> const& hazards, std::map<std::string, std::pair<uint32, std::string>>* failures = nullptr,
+        bool* finishCast = nullptr)
     {
         float length = 0.0f;
         for (size_t i = 1; i < path.size(); ++i)
@@ -90,6 +92,7 @@ namespace
         if (!botmove::HazardPathSafe(bot, obstacles, path)) return reject("hazard-route");
         auto const& start = path.front();
         auto const& end = path.back();
+        uint32 earliest = std::numeric_limits<uint32>::max();
         for (HazardPosition const& hazard : hazards)
         {
             if (hazard.first.getMapId() != bot->GetMapId() || !hazard::Dodges(bot, hazard.info)) continue;
@@ -98,9 +101,22 @@ namespace
                 return reject("endpoint-hazard", &hazard, remaining);
             // The route must leave current hazards without crossing another;
             // the live warning clock additionally limits its travel time.
-            if (remaining && hazard::HazardBlocks(bot, hazard.info, start.x, start.y, start.z)
-                && !EscapeBeforeExplosion(bot, hazard, length))
+            if (!hazard::HazardBlocks(bot, hazard.info, start.x, start.y, start.z)) continue;
+            if (remaining && !EscapeBeforeExplosion(bot, hazard, length))
                 return reject("deadline", &hazard, remaining);
+            // Zero means active or unknown. Either vetoes waiting, even
+            // when a second overlapping warning still has plenty of time.
+            earliest = std::min(earliest, remaining);
+        }
+        if (finishCast && earliest && earliest != std::numeric_limits<uint32>::max()
+            && bot->movespline->Finalized() && !bot->IsMoving())
+        {
+            // Leave one second for the next AI update and replanning. The
+            // caller rechecks the live clocks and full path on every tick.
+            Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            if (cast && cast->getState() == SPELL_STATE_CASTING && cast->GetCastedTime()
+                && cast->GetCastedTime() + EscapeTravelTime(bot, length) + 1000.f < float(earliest))
+                *finishCast = true;
         }
         return true;
     }
@@ -563,10 +579,12 @@ bool MoveAwayFromHazard::Execute(Event& event)
                                 }
                                 // Navigation and candidate search consume warning
                                 // time. Revalidate against the live deadline.
-                                if (!gate(Destination, EscapeDestinationSafe(bot, path, hazards, traceEscape ? &pathFailures : nullptr)))
-                                {
+                                bool finishCast = false;
+                                if (!gate(Destination, EscapeDestinationSafe(bot, path, hazards,
+                                    traceEscape ? &pathFailures : nullptr, IsReaction() ? &finishCast : nullptr)))
                                     continue;
-                                }
+                                if (finishCast && !PlayerbotAI::IsTank(bot) && !ai->IsMelee(bot))
+                                    return true;
                                 splineBefore = bot->movespline->GetId();
                                 botmove::HazardRouteValidationScope validate(nativeGround ? bot : nullptr);
                                 if (!botmove::MoveAlongPath(bot, path))
