@@ -1,5 +1,6 @@
 #include "playerbot/encounters/alar/alar.h"
 #include "playerbot/BotMovement.h"
+#include "Entities/Pet.h"
 #include "playerbot/EncounterStateStore.h"
 #include "playerbot/MovementPlanningTick.h"
 #include "playerbot/PartyPositionCoordinator.h"
@@ -276,6 +277,18 @@ namespace ai::alar
                 {
                     bool const burning = !clear(bx, by, 0.f);
                     if (!displaced && !burning && open(bx, by) > 6) return;
+                    // Compare firing positions before committing to a side.
+                    // Do not pull toward players who already have to leave fire.
+                    std::vector<Player*> shooters;
+                    for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+                    {
+                        Player* p = ref->getSource();
+                        if (p && p->IsAlive() && p->IsInWorld() && p->IsInMap(bot) && !p->IsGameMaster()
+                            && !p->HasCharmer() && !PlayerbotAI::IsTank(p) && !PlayerbotAI::IsHeal(p)
+                            && p->GetPlayerbotAI() && !p->GetPlayerbotAI()->IsMelee(p)
+                            && clear(p->GetPositionX(), p->GetPositionY(), 1.f))
+                            shooters.push_back(p);
+                    }
                     float const bearing = std::atan2(bot->GetPositionY() - by, bot->GetPositionX() - bx);
                     float best = 1e9f;
                     for (float r : {8.f, 14.f, 20.f, 26.f})
@@ -289,8 +302,10 @@ namespace ai::alar
                             int const free = open(c.x, c.y);
                             float const offset = std::hypot(c.x - 333.f, c.y);
                             if (displaced && !burning && offset > radial - 5.f) continue;
-                            float const score = bot->GetDistance2d(t.x, t.y) + 2.f*(12 - free)
+                            float score = bot->GetDistance2d(t.x, t.y) + 2.f*(12 - free)
                                 + 3.f * std::max(0.f, offset - 10.f);
+                            for (Player* p : shooters)
+                                score += std::max(0.f, p->GetDistance2d(c.x, c.y) - 30.f - boss->GetCombatReach());
                             if (free < 8 || score >= best || !partypos::TerrainOK(bot->GetMap(), 0.f, c.x, c.y, c.z)
                                 || !partypos::TerrainOK(bot->GetMap(), 0.f, t.x, t.y, t.z) || !usable(c, t)) continue;
                             best = score;
@@ -654,6 +669,12 @@ namespace ai::alar
         // A ground pet chasing the flying boss reaches the gallery too
         // late to get back before Quills. Stay available for floor adds.
         Unit* enemy = target ? target : bot->GetVictim();
+        // The generic recall already handles the pet's current position.
+        // Once clear, don't immediately send it back into the same patch.
+        if (scene.stage == Stage::Ground && enemy && enemy->IsInMap(bot)
+            && (enemy == boss || enemy->GetEntry() == Ember) && !bot->GetPet()->GetVictim()
+            && !partypos::SafeFromHazards(bot, enemy->GetPositionX(), enemy->GetPositionY()))
+            return true;
         if (enemy && enemy->GetEntry() == Ember)
             return enemy->GetPositionZ() > 3.f || !MeleeWindow(enemy);
         return scene.stage == Stage::Platform;

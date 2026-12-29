@@ -1,6 +1,7 @@
 #pragma once
 
 #include "playerbot/EncounterGroupRuntime.h"
+#include "playerbot/encounters/alar/alar.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
 #include "Globals/ObjectAccessor.h"
 #include "Groups/Group.h"
@@ -192,6 +193,11 @@ namespace ai::tankorders
         bool const humanCouncilPull = (assignedTarget
             && encountergroup::HumanMainTankCouncilPull(bot, assignedTarget))
             || (planned && planned->isRealPlayer());
+        // Al'ar's assigned opener is on the upper gallery after ready check.
+        // Keep the floor raid's distance filter for every other candidate.
+        bool const galleryPull = kind == "pull" && planned && !humanCouncilPull
+            && assignedTarget && assignedTarget->GetEntry() == 19514 && bot->GetMapId() == 550
+            && !assignedTarget->IsInCombat() && alar::ReadyForCheck(planned, assignedTarget, false);
         std::lock_guard<std::mutex> lock(Mutex());
         Prune(now);
         Claim& claim = Claims()[groupId][requester->GetObjectGuid()];
@@ -235,7 +241,8 @@ namespace ai::tankorders
         {
             Player* tank = ref->getSource();
             if (!InContext(tank, groupId, bot->GetMapId(), bot->GetInstanceId())
-                || (!returnToRally && !tank->IsWithinDistInMap(requester, 60.0f))) continue;
+                || (!returnToRally && !(galleryPull && tank == planned)
+                    && !tank->IsWithinDistInMap(requester, 60.0f))) continue;
             if (!PlayerbotAI::IsTank(tank))
             {
                 if (groupOpening)

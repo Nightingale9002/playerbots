@@ -61,6 +61,45 @@ namespace
         return bot && !ai->IsTank(bot) && !ai->IsHeal(bot);
     }
 
+    // Al'ar always lands on platform one. Keep the pull order on its
+    // receiver, but let a ready raid member tag the patrol from their post.
+    bool TagAlarFromPost(Player* tank, Unit* target)
+    {
+        if (!tank->GetGroup() || alar::OpeningTank(tank, target) != tank) return false;
+        for (GroupReference* ref = tank->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* p = ref->getSource();
+            if (!p || p == tank || p->isRealPlayer() || !p->IsAlive() || !p->IsInWorld()
+                || !p->IsInMap(tank) || p->IsGameMaster() || p->HasCharmer() || p->IsInCombat()
+                || p->IsMoving() || p->IsNonMeleeSpellCasted(false, false, true)
+                || PlayerbotAI::IsHeal(p) || !p->CanAttack(target)) continue;
+            PlayerbotAI* helper = p->GetPlayerbotAI();
+            if (!helper || helper->SkillIssuedThisTick()) continue;
+            char const* tag = nullptr;
+            switch (p->getClass())
+            {
+                case CLASS_HUNTER: tag = "arcane shot"; break;
+                case CLASS_DRUID:
+                    if (PlayerbotAI::IsTank(p)) tag = "faerie fire (feral)";
+                    else if (!helper->IsMelee(p)) tag = "moonfire";
+                    else continue;
+                    break;
+                case CLASS_WARLOCK: tag = "curse of agony"; break;
+                case CLASS_PRIEST: tag = "shadow word: pain"; break;
+                case CLASS_MAGE: tag = "ice lance"; break;
+                default: continue;
+            }
+            float hi = 0.f, lo = 0.f;
+            if (!helper->GetSpellRange(tag, &hi, &lo, target)) continue;
+            float const d2 = p->GetDistance(target, true, DIST_CALC_NONE);
+            if (d2 > hi*hi || d2 < lo*lo || !p->IsWithinLOSInMap(target, true)
+                || !alar::ReadyForCheck(p, target, false)) continue;
+            if (!p->HasInArc(target)) sServerFacade.SetFacingTo(p, target);
+            if (helper->CanCastSpell(tag, target, 0) && helper->CastSpell(tag, target)) return true;
+        }
+        return false;
+    }
+
     bool NeedsPullPosition(PlayerbotAI* ai, PullStrategy* pull, Unit* target)
     {
         if (!target)
@@ -804,12 +843,16 @@ bool PullAction::Execute(Event& event)
             if (!preAction.empty())
                 return ExecutePullLeaf(ai, preAction, event);
         }
-        if (NeedsPullPosition(ai, strategy, target))
+        bool const outOfRange = NeedsPullPosition(ai, strategy, target);
+        bool const assisted = outOfRange && !melee && target->GetEntry() == 19514
+            && strategy->GetOpeningMode() == PullStrategy::OpeningMode::Ranged
+            && !strategy->WaitForOpeningControllers(target) && TagAlarFromPost(bot, target);
+        if (outOfRange && !assisted)
         {
             ReachPullAction reach(ai);
             return reach.Execute(event);
         }
-        if (strategy->WaitForOpeningControllers(target)) return false;
+        if (!outOfRange && strategy->WaitForOpeningControllers(target)) return false;
         if (melee && !bot->GetMotionMaster()->CanChangeMovement())
             return false;
 
@@ -822,7 +865,7 @@ bool PullAction::Execute(Event& event)
             Spell probe(bot, spellInfo, false);
             needsStop = GetSpellCastTime(spellInfo, bot, &probe) > 0 || IsChanneledSpell(spellInfo);
         }
-        if (bot->IsMoving() && needsStop)
+        if (!assisted && bot->IsMoving() && needsStop)
         {
             ai->StopMoving();
             if (bot->IsMoving())
@@ -850,9 +893,9 @@ bool PullAction::Execute(Event& event)
         }
         if (!bot->IsStandState())
             bot->SetStandState(UNIT_STAND_STATE_STAND);
-        if (!bot->HasInArc(target))
+        if (!assisted && !bot->HasInArc(target))
             sServerFacade.SetFacingTo(bot, target);
-        if (!ai->CastSpell(spell, target))
+        if (!assisted && !ai->CastSpell(spell, target))
         {
             // Explicit pull/push bypass the action wrapper below. Preserve the
             // same failure evidence here instead of silently retrying forever.
