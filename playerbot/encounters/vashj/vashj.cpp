@@ -51,7 +51,7 @@ namespace ai::vashj
         constexpr float GuardLaneRadius=30.f, GuardRadius=46.f;
         // Keep ordinary intercepts local across successive waters. This
         // still covers all 19 stair lanes before the inner ring at 27 yd.
-        constexpr float HunterPostRadius=16.f;
+        constexpr float HunterPostRadius=10.f;
         constexpr float Tau=6.2831853f;
         using Point = spread::Point;
 
@@ -61,9 +61,12 @@ namespace ai::vashj
         {
             float a=std::atan2(mob->GetPositionY()-Y,mob->GetPositionX()-X);
             if (a<0.f) a+=Tau;
-            // Each observed lane spans both sides of a cardinal axis.
-            // Split at the diagonals so a wave has one hunter per lane.
-            return size_t(a*Sectors/Tau+.5f)%Sectors;
+            // Split at the wall between the 350 and 34 degree stairs,
+            // then at the gaps between connected spawn lanes.
+            float const degrees=a*360.f/Tau;
+            if (degrees<16.f || degrees>=301.f) return 0;
+            if (degrees<132.f) return 1;
+            return degrees<225.f ? 2 : 3;
         }
 
         Point Ring(float angle, float radius)
@@ -494,12 +497,17 @@ namespace ai::vashj
             // Prefer an immediate shot, then the nearest available guard.
             Player* hunter=nullptr;
             bool canShoot=false;
+            unsigned const local=guards[Sector(mob)];
             for (unsigned id:guards)
             {
                 Player* guard=Member(bot,id);
                 if (!Available(guard)) continue;
                 bool const shot=inShot(guard);
-                if (!hunter || (shot!=canShoot ? shot : mob->GetDistance(guard)<mob->GetDistance(hunter)))
+                // A clear shot wins. Otherwise approach from the connected
+                // stair instead of dispatching a closer hunter across the wall.
+                if (!hunter || (shot!=canShoot ? shot :
+                    !shot && (id==local || hunter->GetGUIDLow()==local) ? id==local :
+                    mob->GetDistance(guard)<mob->GetDistance(hunter)))
                 {
                     hunter=guard;
                     canShoot=shot;
@@ -628,7 +636,7 @@ namespace ai::vashj
         }
 
         // Keep the outer guard lanes separate from the central elite stack.
-        constexpr float GuardDegrees[Sectors]={0.f,90.f,192.f,271.f};
+        constexpr float GuardDegrees[Sectors]={329.f,73.f,185.f,264.f};
 
         using LanePoint = pullback::Point;
 
@@ -814,6 +822,29 @@ namespace ai::vashj
         // Learned cleaves protect standing positions, but are intentionally
         // absent from global path obstacles. Check short central firing moves
         // against the live fronts without blocking a move out of a cleave.
+        // Cover only the upcoming leg of a moving elite. The tank receiving
+        // it must still be able to close, and a stationary flank stays open.
+        bool EliteLane(Player* bot,State const& s,Creature* elite,float x,float y)
+        {
+            Unit* victim=elite->GetVictim();
+            if (victim==bot) return false;
+            auto const it=s.pickups.find(elite->GetObjectGuid());
+            if (it!=s.pickups.end() && it->second==bot->GetGUIDLow()) return false;
+            float const lead=ChaseLead(elite,victim);
+            if (lead<=0.f) return false;
+            LanePoint const from=XY(elite);
+            float const angle=elite->GetAngle(victim);
+            float const dx=std::cos(angle),dy=std::sin(angle);
+            if ((x-from.x)*dx+(y-from.y)*dy<=0.f) return false;
+            return pullback::SegmentDistance({x,y,0.f},from,{from.x+lead*dx,from.y+lead*dy,0.f})
+                <bot->GetCombinedCombatReach(elite,true)+1.f;
+        }
+
+        bool EliteUnsafe(Player* bot,State const& s,Creature* elite,float x,float y)
+        {
+            return partypos::MeleeFrontUnsafe(bot,elite,x,y) || EliteLane(bot,s,elite,x,y);
+        }
+
         bool CrossesElite(Player* bot,State const& s,Point const& p)
         {
             float const x=bot->GetPositionX(),y=bot->GetPositionY();
@@ -823,10 +854,10 @@ namespace ai::vashj
                 if (!c || c->GetEntry()!=Elite || !c->IsAlive() || !c->GetVictim()
                     || (s.phase==2 && c->GetVictim()==bot && PlayerbotAI::IsTank(bot))
                     || !c->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)) continue;
-                if (partypos::MeleeFrontUnsafe(bot,c,p.x,p.y)) return true;
-                if (partypos::MeleeFrontUnsafe(bot,c,x,y)) continue;
+                if (EliteUnsafe(bot,s,c,p.x,p.y)) return true;
+                if (EliteUnsafe(bot,s,c,x,y)) continue;
                 for (float f:{.25f,.5f,.75f})
-                    if (partypos::MeleeFrontUnsafe(bot,c,x+(p.x-x)*f,y+(p.y-y)*f)) return true;
+                    if (EliteUnsafe(bot,s,c,x+(p.x-x)*f,y+(p.y-y)*f)) return true;
             }
             return false;
         }
@@ -928,10 +959,9 @@ namespace ai::vashj
 
         Point GuardHome(Player* bot,size_t slot)
         {
-            // Balance the weakest firing line across all 19 stair paths.
-            constexpr float angles[]={-3.f,84.f,192.f,273.f};
-            constexpr float radii[]={46.f,58.f,50.f,56.f};
-            Point home=Ring(angles[slot]*Tau/360.f,radii[slot]);
+            // Midpoint of each connected group of stairs, on the upper lip.
+            constexpr float radii[]={57.f,57.f,58.f,57.f};
+            Point home=Ring(GuardDegrees[slot]*Tau/360.f,radii[slot]);
             if (!partypos::TerrainOK(bot->GetMap(),Z+2.f,home.x,home.y,home.z))
                 home=Ring(Tau*GuardDegrees[slot]/360.f,58.f);
             return home;
@@ -941,10 +971,8 @@ namespace ai::vashj
         {
             Point const home=GuardHome(bot,slot);
             float const a=Tau*GuardDegrees[slot]/360.f;
-            float const step=slot==0 ? .5f : .44f;
-            // A lateral dodge must not also pull the hunter inward onto
-            // the incoming strider. Keep the north stair's tested exits.
-            float const outside=slot==0 ? GuardRadius : 58.f;
+            float const step=25.f*Tau/360.f;
+            float const outside=StairLip;
             Point const left=Ring(a-step,outside);
             Point const right=Ring(a+step,outside);
             float leftRoom=24.f*24.f,rightRoom=24.f*24.f;
@@ -2099,8 +2127,11 @@ namespace ai::vashj
                     // The next tainted spawn is 50s after the last kill.
                     // Leave five seconds before whichever wave comes first.
                     constexpr uint32 lead=5000u;
-                    if (active==1 && WorldTimer::getMSTimeDiff(s.shieldAt,now)<62000u+4u*60000u-lead
-                        && (!s.taintedDownAt || WorldTimer::getMSTimeDiff(s.taintedDownAt,now)<50000u-lead))
+                    bool const beforeDeadline=WorldTimer::getMSTimeDiff(s.shieldAt,now)<62000u+4u*60000u-lead
+                        && (!s.taintedDownAt || WorldTimer::getMSTimeDiff(s.taintedDownAt,now)<50000u-lead);
+                    // A late core can miss the deadline. Do not carry the
+                    // new strider into P3; open as soon as it dies.
+                    if (active==1 && (beforeDeadline || !s.kites.empty()))
                     {
                         if (bandage) return true;
                         s.finalCarrier=urgent ? 0 : id;
@@ -2395,7 +2426,37 @@ namespace ai::vashj
                     float const room=ChaseRoom(c,start);
                     if (room<nearest && room<StriderSpace(bot,c)) { nearest=room; danger=c; }
                 }
-            if (!danger) return false;
+            // Keep the chase chord outside the generators, not merely the
+            // player's endpoint. React to the live victim before melee range.
+            constexpr float inner=30.f;
+            LanePoint const center{X,Y,0.f};
+            if (!danger)
+            {
+                if (s.phase!=2) return false;
+                for (auto const& k:s.kites)
+                {
+                    auto* c=visible(k);
+                    if (!c || c->GetVictim()!=bot) continue;
+                    LanePoint const from=XY(c);
+                    float const edge=std::min(inner,std::hypot(from.x-X,from.y-Y));
+                    if (pullback::SegmentDistance(center,from,start)>=edge
+                        && std::hypot(start.x-X,start.y-Y)>=inner)
+                    {
+                        return false;
+                    }
+                    float const axis=std::atan2(from.y-Y,from.x-X);
+                    float const sign=(from.x-X)*(start.y-Y) >= (from.y-Y)*(start.x-X) ? 1.f : -1.f;
+                    for (float turn:{.75f,-.75f,.55f,-.55f})
+                    {
+                        Point p=Ring(axis+sign*turn,42.f);
+                        if (pullback::SegmentDistance(center,from,{p.x,p.y,0.f})+.01f<edge
+                            || !partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)
+                            || !ClearRelay(bot,s,p) || CrossesElite(bot,s,p)) continue;
+                        if (Advance(bot,p)) return EscapeStarted(bot,true);
+                    }
+                }
+                return false;
+            }
 
             float const away=danger->GetAngle(bot);
             Unit* victim=danger->GetVictim();
@@ -2447,7 +2508,9 @@ namespace ai::vashj
                     if (room<=nearest || (room<safe && room<=best)) continue;
                     float const drift=guard ? std::hypot(p.x-home.x,p.y-home.y) : 0.f;
                     float const miss=poison ? poison->GetDistance2d(p.x,p.y) : 0.f;
-                    float const score=std::hypot(p.x-start.x,p.y-start.y)*std::abs(std::cos(heading-axis))+drift+miss;
+                    float const cut=victim==bot && s.phase==2 ?
+                        std::max(0.f,inner-pullback::SegmentDistance(center,XY(danger),end)) : 0.f;
+                    float const score=std::hypot(p.x-start.x,p.y-start.y)*std::abs(std::cos(heading-axis))+drift+miss+cut*4.f;
                     bool const pullsAway=victim==bot && speed*std::cos(heading-away)>=closing;
                     if (best>=safe && !pullsAway && bestPullsAway) continue;
                     if (best>=safe && !poison && pullsAway==bestPullsAway && score>=cost) continue;
@@ -3106,6 +3169,19 @@ namespace ai::vashj
         }
         if (!danger && bot->IsNonMeleeSpellCasted(false)) return false;
         float angle=std::atan2(y-cy,x-cx), radius=std::hypot(x-cx,y-cy);
+        Player* patient=nullptr;
+        bool dedicated=false;
+        if (healer) HealDuty(bot,patient,dedicated);
+        // A healer who just escaped on another flank must not run back
+        // through Entangle for a seat. Release only our own return route;
+        // the healing layer may still move to reach a patient.
+        if (s.phase==3 && healer && spread && !danger && !charged
+            && radius<=(innerShaman ? 22.f : 25.f)
+            && (!patient || (bot->IsWithinDistInMap(patient,36.f) && bot->IsWithinLOSInMap(patient))))
+        {
+            if (bot->IsMoving()) botmove::StopOwned(bot,MovementOwner::BossMechanic);
+            return false;
+        }
         Unit* focus=nullptr;
         if (tank)
         {
@@ -3219,9 +3295,6 @@ namespace ai::vashj
             angle=std::atan2(y-cy,x-cx);
             radius=std::clamp(std::hypot(x-cx,y-cy),innerShaman ? 19.f : spread ? 22.f : 8.f,28.f);
         }
-        Player* patient=nullptr;
-        bool dedicated=false;
-        if (healer) HealDuty(bot,patient,dedicated);
         float const range=focus ? WaterRange(bot) : 0.f;
         float best=1e9f;
         Point goal{};
@@ -3287,7 +3360,21 @@ namespace ai::vashj
                     || (tank && (elite->GetVictim()==bot
                         || (id==s->collector && s->pickups[guid]==id)))
                     || !elite->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)
-                    || !partypos::MeleeFrontUnsafe(bot,elite,bot->GetPositionX(),bot->GetPositionY())) continue;
+                    || !EliteUnsafe(bot,*s,elite,bot->GetPositionX(),bot->GetPositionY())) continue;
+                if (EliteLane(bot,*s,elite,bot->GetPositionX(),bot->GetPositionY()))
+                {
+                    float const heading=elite->GetAngle(elite->GetVictim());
+                    float const side=std::sin(elite->GetAngle(bot)-heading)>=0.f ? 1.f : -1.f;
+                    for (float sign:{side,-side})
+                    {
+                        float const step=bot->GetCombinedCombatReach(elite,true)+2.f;
+                        Point p{bot->GetPositionX()-sign*step*std::sin(heading),
+                            bot->GetPositionY()+sign*step*std::cos(heading),bot->GetPositionZ()};
+                        if (!partypos::TerrainOK(bot->GetMap(),p.z+2.f,p.x,p.y,p.z)
+                            || CrossesElite(bot,*s,p) || !ClearRelay(bot,*s,p)) continue;
+                        if (Advance(bot,p)) return EscapeStarted(bot,true);
+                    }
+                }
                 float const away=elite->GetAngle(bot);
                 for (float turn:{0.f,.8f,-.8f,1.57f,-1.57f})
                 {
@@ -3736,9 +3823,9 @@ namespace ai::vashj
                 if (bot->IsMoving()) botmove::StopOwned(bot,MovementOwner::BossMechanic);
                 return false;
             }
-            // The lower north stair blocks the direct route from the guard.
-            // The upper landing already puts the tainted elemental in shot range.
-            float const radius=s->Guard(id) && Sector(mob)==0 ? 64.f : 73.f;
+            // The stair approach is connected to the matching post. Stop
+            // on the first frame with range and line of sight.
+            float const radius=73.f;
             Point p=Ring(std::atan2(mob->GetPositionY()-Y,mob->GetPositionX()-X),radius);
             if (!partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)) return false;
             // Hunters need a firing line, not an exact stop on the stair.
