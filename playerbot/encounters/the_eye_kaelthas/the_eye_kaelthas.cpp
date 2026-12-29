@@ -780,10 +780,14 @@ namespace ai::the_eye_kaelthas
             Creature* bomb = Stored(bot,Telonicus);
             if (bot == team.fire)
             {
-                if (!preparing && gaze && gaze->IsAlive() && gaze->GetDistance2d(FireCorner.x,FireCorner.y)<20.f)
+                // The two engineer tanks are 26 and 28 yd from her spawn.
+                // Be closer at the wake-up while remaining clear of Arcane Burst.
+                spread::Point const opener{780.8f,-27.f,48.73f};
+                if (!preparing && gaze && gaze->IsAlive() && gaze->GetDistance2d(opener.x,opener.y)<20.f)
                     return false;
-                return (preparing && partypos::ReachedPoint2d(bot,FireCorner.x,FireCorner.y,0.5f))
-                    || FirePost(bot,true);
+                if (partypos::ReachedPoint2d(bot,opener.x,opener.y,0.5f)) return preparing;
+                return !bot->IsNonMeleeSpellCasted(false)
+                    && TakePost(bot,opener,0.5f,spread::RouteEnd::Advance);
             }
             if (PlayerbotAI::IsTank(bot))
             {
@@ -820,6 +824,36 @@ namespace ai::the_eye_kaelthas
                 return TakePost(bot,post,0.6f,spread::RouteEnd::Advance);
             }
             return false;
+        }
+
+        // While disorient is suppressed the burning player can still move.
+        // Put the separation cost on that player, not on the entire raid.
+        bool LeaveGroupWithFire(Player* bot, Creature* gaze)
+        {
+            auto hazards = botmove::RouteHazards(bot);
+            auto avoid = [&](Unit* unit, float radius)
+            {
+                hazard::Hazard zone;
+                zone.kind = hazard::HazardKind::ScriptPoint;
+                zone.source = unit->GetObjectGuid();
+                zone.x = unit->GetPositionX();
+                zone.y = unit->GetPositionY();
+                zone.z = unit->GetPositionZ();
+                zone.radius = radius;
+                hazards.push_back(zone);
+            };
+            if (gaze) avoid(gaze,18.f);
+            for (auto* ref=bot->GetGroup()->GetFirstMember(); ref; ref=ref->next())
+            {
+                Player* p = ref->getSource();
+                if (!p || p==bot || !p->IsInWorld() || !p->IsInMap(bot) || !p->IsAlive()
+                    || p->IsGameMaster() || !bot->IsWithinDistInMap(p,30.f)) continue;
+                avoid(p,9.f);
+            }
+            botmove::HazardEscapeSearch search;
+            search.owner = MovementOwner::BossMechanic;
+            search.localDirections = true;
+            return botmove::EscapeFromHazards(bot,hazards,{},search)==botmove::HazardEscape::Moving;
         }
 
         spread::Point const FearCenter{730.f,-6.f,46.78f};
@@ -1090,7 +1124,13 @@ namespace ai::the_eye_kaelthas
         {
             auto const& spell = proto->Spells[i];
             if (!spell.SpellId || spell.SpellTrigger != ITEM_SPELLTRIGGER_ON_USE) continue;
-            if (!bot->IsSpellReady(spell.SpellId, proto) || bot->HasAura(spell.SpellId)) return false;
+            // A nearby staff's projected field is lost on splitting up.
+            // Only this wielder's own field counts as having used the item.
+            auto active = [&]() {
+                return entry == 30313 ? bot->GetSpellAuraHolder(spell.SpellId,bot->GetObjectGuid()) != nullptr
+                                      : bot->HasAura(spell.SpellId);
+            };
+            if (!bot->IsSpellReady(spell.SpellId, proto) || active()) return false;
             SpellCastTargets targets;
             targets.setUnitTarget(target);
             WorldPacket packet(CMSG_USE_ITEM, 24);
@@ -1098,7 +1138,7 @@ namespace ai::the_eye_kaelthas
             targets.write(packet);
             if (makeArrows) bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
             bot->GetSession()->HandleUseItemOpcode(packet);
-            return entry == 30318 ? bot->HasItemCount(30320, 1) : bot->HasAura(spell.SpellId);
+            return entry == 30318 ? bot->HasItemCount(30320, 1) : active();
         }
         return false;
     }
@@ -1472,6 +1512,8 @@ namespace ai::the_eye_kaelthas
                 && (bot->getClass() != CLASS_WARLOCK || bot != early::Roster(bot).fire);
             if (early::Evade(bot, actors.gaze, fixated ? 23.f : 18.f, backLine ? actors.fire : nullptr)) return true;
         }
+        if (bot->HasAura(37018) && early::CurrentWave(bot)==Wave::Advisors)
+            return early::LeaveGroupWithFire(bot,actors.gaze);
         if (actors.bomb && !actors.gaze && !actors.fear && !actors.fire
             && early::StageAtEngineer(bot,actors.bomb)) return true;
         if (actors.fear && !actors.gaze && !actors.bomb && early::Waiting(early::Stored(bot,early::Capernian)))
