@@ -522,7 +522,14 @@ namespace ai::the_eye_kaelthas
                 auto const end = bot->movespline->FinalDestination();
                 return encounterposition::MoveToPoint(bot,{end.x,end.y,end.z},safe,nullptr,0.7f);
             }
-            for (auto const& turn : Turns(raid,boss,start,members,CurrentWave(bot)==Wave::Idle))
+            auto turns = Turns(raid,boss,start,members,CurrentWave(bot)==Wave::Idle);
+            // Do not kite the gaze through the warlock's pickup lane.
+            if (Creature* fire = Advisor(bot,Capernian))
+                std::stable_partition(turns.begin(),turns.end(),[&](Turn const& turn)
+                {
+                    return pullback::SegmentDistance(point(fire),start,turn.end) >= 37.f;
+                });
+            for (auto const& turn : turns)
             {
                 ai::spread::Point goal{turn.end.x,turn.end.y,bot->GetPositionZ()};
                 if (!partypos::TerrainOK(bot->GetMap(),goal.z+2.f,goal.x,goal.y,goal.z)
@@ -568,6 +575,7 @@ namespace ai::the_eye_kaelthas
             // line into one Conflagration. Keep the escape outside the
             // caster when possible, then return to the ranged post.
             bool const urgent = blocks(area) || (approaching && blocks(ahead));
+            if (!urgent) return false;
             hazard::Hazard burn;
             if (fire)
             {
@@ -580,7 +588,6 @@ namespace ai::the_eye_kaelthas
                 // Include combat reach without exceeding the shared dodge cap.
                 burn.radius = hazard::MaxEscapeRange - hazard::HAZARD_MARGIN;
             }
-            if (!urgent && !(fire && blocks(burn))) return false;
             auto hazards = botmove::RouteHazards(bot);
             hazards.push_back(area);
             if (approaching) hazards.push_back(ahead);
@@ -602,7 +609,7 @@ namespace ai::the_eye_kaelthas
                         return false;
                     };
                 auto const result = botmove::EscapeFromHazards(bot, hazards, admits, search);
-                if (!urgent || result != botmove::HazardEscape::Blocked)
+                if (result != botmove::HazardEscape::Blocked)
                     return result == botmove::HazardEscape::Moving;
                 // Never strand a bystander in melee if only a short exit exists.
                 hazards.pop_back();
@@ -791,7 +798,13 @@ namespace ai::the_eye_kaelthas
                 spread::Point const opener{780.8f,-27.f,48.73f};
                 if (!preparing && gaze && gaze->IsAlive() && gaze->GetDistance2d(opener.x,opener.y)<20.f)
                     return false;
-                if (partypos::ReachedPoint2d(bot,opener.x,opener.y,0.5f)) return preparing;
+                if (partypos::ReachedPoint2d(bot,opener.x,opener.y,0.5f))
+                {
+                    // Let the warlock keep casting without following a regroup.
+                    if (partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY()))
+                        botmove::Hold(bot,MovementOwner::BossMechanic);
+                    return preparing;
+                }
                 return !bot->IsNonMeleeSpellCasted(false)
                     && TakePost(bot,opener,0.5f,spread::RouteEnd::Advance);
             }
@@ -812,12 +825,16 @@ namespace ai::the_eye_kaelthas
                 // The whole raid except the four pickups uses the same rally
                 // point. Pick the first lane clear of the actual bodies.
                 for (spread::Point const& post : {spread::Point{757.f,4.f,46.78f},
-                        spread::Point{754.f,-6.f,46.78f}, spread::Point{736.f,2.f,46.78f}})
+                        spread::Point{754.f,-6.f,46.78f},
+                        spread::Point{755.f,-12.f,46.78f}, spread::Point{755.f,12.f,46.78f},
+                        spread::Point{755.f,-18.f,46.78f}, spread::Point{755.f,18.f,46.78f},
+                        spread::Point{755.f,-24.f,46.78f}, spread::Point{755.f,24.f,46.78f},
+                        spread::Point{736.f,2.f,46.78f}, spread::Point{725.f,15.f,46.78f}})
                 {
-                    if ((gaze && gaze->GetDistance2d(post.x,post.y)<22.f)
-                        || (fear && fear->GetDistance2d(post.x,post.y)<15.f)
-                        || (bomb && bomb->GetDistance2d(post.x,post.y)<15.f)
-                        || fire->GetDistance2d(post.x,post.y)<37.f) continue;
+                    if ((gaze && gaze->GetDistance2d(post.x,post.y,DIST_CALC_NONE)<22.f*22.f)
+                        || (fear && fear->GetDistance2d(post.x,post.y,DIST_CALC_NONE)<15.f*15.f)
+                        || (bomb && bomb->GetDistance2d(post.x,post.y,DIST_CALC_NONE)<15.f*15.f)
+                        || fire->GetDistance2d(post.x,post.y,DIST_CALC_NONE)<37.f*37.f) continue;
                     return partypos::ReachedPoint2d(bot,post.x,post.y,1.f)
                         || TakePost(bot,post,1.f,spread::RouteEnd::Advance);
                 }
@@ -844,6 +861,44 @@ namespace ai::the_eye_kaelthas
                 return TakePost(bot,post,0.6f,spread::RouteEnd::Advance);
             }
             return false;
+        }
+
+        // 37018 can start on any nearby player, including the other tanks.
+        // The staff stops disorientation, not the initial splash or 37019.
+        bool ClearFireLane(Player* bot, Creature* fire, Creature* gaze)
+        {
+            if (OutsideConflagration(bot,fire)
+                && fire->GetDistance(bot,false,DIST_CALC_NONE) >= 37.f * 37.f)
+            {
+                // A normal chase or regroup must not walk back into the circle.
+                if (!bot->movespline->Finalized())
+                {
+                    auto const end = bot->movespline->FinalDestination();
+                    if (fire->GetDistance2d(end.x,end.y,DIST_CALC_NONE) < 37.f * 37.f
+                        && partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY()))
+                        botmove::Hold(bot,MovementOwner::BossMechanic);
+                }
+                return false;
+            }
+            if (!PlayerbotAI::IsHeal(bot))
+            {
+                if (bot->GetVictim()) bot->AttackStop();
+                if (bot->IsNonMeleeSpellCasted(false,false,true))
+                    bot->InterruptNonMeleeSpells(false);
+            }
+            // The public hazard radius is capped at 35 yd. Use a normal
+            // encounter post on the outer ring, relative to the live caster.
+            spread::Point const center{fire->GetPositionX(),fire->GetPositionY(),fire->GetPositionZ()};
+            float const bearing = std::clamp(std::atan2(center.y-bot->GetPositionY(),
+                center.x-bot->GetPositionX()),-1.f,1.f);
+            for (unsigned angle : {180u,155u,205u,130u,230u})
+            {
+                auto post = spread::InnerRingPoint(center,40.f,bearing,angle,360);
+                if (gaze && gaze->GetDistance2d(post.x,post.y)<20.f) continue;
+                if (TakePost(bot,post,0.6f,spread::RouteEnd::Advance)) return true;
+            }
+            // Wait for the next planning frame rather than restarting DPS inside.
+            return !PlayerbotAI::IsHeal(bot);
         }
 
         // While disorient is suppressed the burning player can still move.
@@ -1545,13 +1600,15 @@ namespace ai::the_eye_kaelthas
             if (bot->GetVictim() == actors.gaze && !AllowsAdvisor(bot, actors.gaze)) bot->AttackStop();
             if (fixated && early::Kite(bot, actors.gaze)) return true;
             // Even the next gaze target must already be outside melee reach.
-            bool const backLine = actors.fire && !fixated && !PlayerbotAI::IsTank(bot)
-                && (PlayerbotAI::IsHeal(bot) || !ai->IsMelee(bot))
+            bool const avoidFire = actors.fire && !fixated
                 && (bot->getClass() != CLASS_WARLOCK || bot != early::Roster(bot).fire);
-            if (early::Evade(bot, actors.gaze, fixated ? 23.f : 18.f, backLine ? actors.fire : nullptr)) return true;
+            if (early::Evade(bot, actors.gaze, fixated ? 23.f : 18.f, avoidFire ? actors.fire : nullptr)) return true;
         }
-        if (bot->HasAura(37018) && early::CurrentWave(bot)==Wave::Advisors)
-            return early::LeaveGroupWithFire(bot,actors.gaze);
+        if (bot->HasAura(37018) && early::CurrentWave(bot)==Wave::Advisors
+            && early::LeaveGroupWithFire(bot,actors.gaze)) return true;
+        if (actors.fire && early::CurrentWave(bot)==Wave::Advisors
+            && (bot->getClass()!=CLASS_WARLOCK || bot!=early::Roster(bot).fire)
+            && early::ClearFireLane(bot,actors.fire,actors.gaze)) return true;
         if (actors.bomb && !actors.gaze && !actors.fear && !actors.fire
             && early::StageAtEngineer(bot,actors.bomb)) return true;
         if (actors.fear && !actors.gaze && !actors.bomb && early::Waiting(early::Stored(bot,early::Capernian)))
