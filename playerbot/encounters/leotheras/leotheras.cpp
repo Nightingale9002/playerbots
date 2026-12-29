@@ -475,22 +475,25 @@ namespace ai::leotheras
 
         // On a one-second pursuit a runner 25 yd away can be hit only
         // along the current chase. Give that lane a planning frame of lead.
-        bool InSweep(Player* bot, Creature* boss)
+        float SpinRetreatRadius(Player* bot, Creature* boss)
         {
             float const x=bot->GetPositionX()-boss->GetPositionX();
             float const y=bot->GetPositionY()-boss->GetPositionY();
             float const reach=Sweep+bot->GetCombatReach();
             constexpr float oneSecond=15.f+Sweep;
             auto const range = encountercombat::PursuitRange(x*x+y*y, reach, oneSecond, 22.5f, false);
-            if (range != encountercombat::Pursuit::CheckLane)
-                return range == encountercombat::Pursuit::Escape;
+            if (range==encountercombat::Pursuit::Safe) return 0.f;
+            constexpr float longExit=33.f;
             Unit* victim=boss->GetVictim();
-            if (!victim) return false;
+            if (!victim) return range==encountercombat::Pursuit::Escape ? longExit : 0.f;
             // [2026-12-25 站长口径] 被追角色和被追角色附近的人一起远离 boss。
             float const victimRange=Sweep+5.f;
-            if (bot->GetDistance(victim,true,DIST_CALC_NONE)<=victimRange*victimRange) return true;
-            return encountercombat::InPursuitLane(x, y,
-                victim->GetPositionX()-boss->GetPositionX(), victim->GetPositionY()-boss->GetPositionY(), reach);
+            if (bot->GetDistance(victim,true,DIST_CALC_NONE)<=victimRange*victimRange
+                || encountercombat::InPursuitLane(x, y,
+                    victim->GetPositionX()-boss->GetPositionX(), victim->GetPositionY()-boss->GetPositionY(), reach))
+                return longExit;
+            // Off the current chase line, clear one turn without running to the far wall.
+            return range==encountercombat::Pursuit::Escape ? oneSecond : 0.f;
         }
 
         // Mind Blast can select a target within 20 yd and splash 15 yd.
@@ -643,7 +646,9 @@ namespace ai::leotheras
             hazard::Hazard zone;
             zone.kind=hazard::HazardKind::ScriptPoint;
             zone.x=source->GetPositionX(); zone.y=source->GetPositionY(); zone.z=source->GetPositionZ();
-            zone.radius=radius+bot->GetCombatReach();
+            // ScriptPoint adds HAZARD_MARGIN in Reach(). Exceeding the limit
+            // discards the entire zone, including a 33 yd retreat at 1.5 yd reach.
+            zone.radius=std::min(radius+bot->GetCombatReach(),hazard::MaxEscapeRange-hazard::HAZARD_MARGIN);
             hazards.push_back(zone);
         }
 
@@ -1514,7 +1519,8 @@ namespace ai::leotheras
             && TakeSector(ai,boss)) return true;
         // Healers also need one second of clearance when the next turn
         // changes direction. Beyond that, only the pursuit lane retreats.
-        bool const dodge=spinning && InSweep(bot,boss);
+        float const retreat=spinning ? SpinRetreatRadius(bot,boss) : 0.f;
+        bool const dodge=retreat>0.f;
         bool const outer=!spinning && tank!=bot && Humanoid(boss) && !PlayerbotAI::IsTank(bot)
             && (!melee || hold);
         // Keep a loose perimeter. A player with aggro must let the tank
@@ -1526,7 +1532,7 @@ namespace ai::leotheras
             {
                 // Do not send the interceptors on a 33 yd retreat they
                 // cannot finish before the next threat reset.
-                Avoid(hazards,bot,boss,PlayerbotAI::IsTank(bot) ? 12.f : 33.f);
+                Avoid(hazards,bot,boss,PlayerbotAI::IsTank(bot) ? 12.f : retreat);
             }
             else if (spinning) Avoid(hazards,bot,boss,Sweep);
             if (tank && tank!=bot) Avoid(hazards,bot,tank,ChaosRadius);
