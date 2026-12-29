@@ -12,6 +12,7 @@
 #include "playerbot/encounters/magtheridon/magtheridon.h"
 #include "playerbot/EncounterPullCountdown.h"
 #include "playerbot/encounters/alar/alar.h"
+#include "playerbot/encounters/void_reaver/void_reaver.h"
 #include "playerbot/encounters/the_eye_kaelthas/the_eye_kaelthas.h"
 #include "playerbot/encounters/solarian/solarian.h"
 #include "playerbot/encounters/hydross/hydross.h"
@@ -586,7 +587,25 @@ namespace ai::encountergroup
 
         bool AtEyePost(Player* member, Creature* boss, bool move)
         {
-            if (boss->GetEntry() == 19514) return alar::ReadyForCheck(member, boss, move);
+            auto& motion = *member->GetMotionMaster();
+            // A point move can temporarily cover a follow generator. Remove
+            // that order before staging so it cannot resume on arrival.
+            auto stop = [&]()
+            {
+                MotionMaster::MovementScope scope(motion, MovementOwner::BossMechanic);
+                return botmove::Stop(member);
+            };
+            if (move && motion.GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE && !stop()) return false;
+            auto arrived = [&]()
+            {
+                // Clear a remaining route before acknowledging the post. A
+                // distance-only check must never issue movement commands.
+                if (!move) return true;
+                auto const type = motion.GetCurrentMovementGeneratorType();
+                if (type == FOLLOW_MOTION_TYPE || type == POINT_MOTION_TYPE) return stop();
+                return type == IDLE_MOTION_TYPE && !member->IsMoving();
+            };
+            if (boss->GetEntry() == 19514) return alar::ReadyForCheck(member, boss, move) && arrived();
             bool const tank = PlayerbotAI::IsTank(member);
             // Stage on the entrance side, outside aggro. Combat posts take over on engagement.
             spread::Point post;
@@ -594,11 +613,12 @@ namespace ai::encountergroup
                 post = solarian::ArcaneGearFor(member) ? spread::Point{447.f,-335.f,15.67f}
                     : spread::Point{432.f,tank ? -339.f : -332.f,tank ? 16.57f : 15.51f};
             else
-                post = tank ? spread::Point{424.f,369.f,15.f}
-                    : spread::Point{424.f + 7.f * (int(member->GetSubGroup()) - 2),360.f,15.f};
+            {
+                post = void_reaver::OpeningPost(member, boss);
+                post.z += 3.f; // Project the raised rim from above.
+            }
             if (!partypos::SafeFromHazards(member, post.x, post.y)) return false;
-            if (partypos::ReachedPoint2d(member, post.x, post.y, 1.5f)) return true;
-            auto& motion = *member->GetMotionMaster();
+            if (partypos::ReachedPoint2d(member, post.x, post.y, 1.5f)) return arrived();
             if (move && movementplanning::Frame::Allowed() && member->GetPlayerbotAI()->CanMove()
                 && !member->IsNonMeleeSpellCasted(false, false, true) && !member->GetPlayerbotAI()->IsJumping()
                 && !(motion.OwnsBotMovement(MovementOwner::BossMechanic) && member->IsMoving())
@@ -649,7 +669,7 @@ namespace ai::encountergroup
                 refreshGear();
                 RaidSay(requester, selected->GetEntry() == 19514
                     ? "主坦一号台远程开怪，副坦二号台，余烬坦留在底层，远程和治疗下层接应。"
-                    : "坦克前排，其他队员按小队在入口侧就位。");
+                    : "坦克沿中轴接怪带到场心，近战贴首领，治疗和远程拉开至射程外沿躲奥术球。");
                 return;
             }
             if (selected)

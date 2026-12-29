@@ -474,7 +474,7 @@ namespace ai::alar
         Point const floor = bot == d.collector ? CollectorPost(0) : Support[SupportPost(bot, 0)];
         Point const& goal = upstairs ? PlatformPost(bot, platform) : floor;
         bool const final = !upstairs || &goal == Gallery + 3 * platform;
-        float const tolerance = upstairs && final ? 0.4f : 1.5f;
+        float const tolerance = upstairs && final ? botmove::MoveOptions{}.tolerance : 1.5f;
         if (final && partypos::ReachedPoint2d(bot, goal.x, goal.y, tolerance)
             && partypos::SafeFromHazards(bot, goal.x, goal.y)) return true;
         if (move && movementplanning::Frame::Allowed() && bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->CanMove()
@@ -718,7 +718,7 @@ namespace ai::alar
             if (bot->hasUnitState(UNIT_STAT_PROPELLED)) return true;
             bool const final = &goal == Gallery + 3 * post;
             if (bot == d.lead && scene.landed && final && ChargePerch(ai, bot, boss)) return true;
-            return Move(bot, goal, false, final ? 0.4f : 1.5f);
+            return Move(bot, goal, false, final ? botmove::MoveOptions{}.tolerance : 1.5f);
         }
 
         // Stay below the upper ring. Give the collector the normal pickup

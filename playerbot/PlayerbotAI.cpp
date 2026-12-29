@@ -3120,6 +3120,7 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
         ai->ResetAIInternalUpdateDelay();
         return;
     }
+    if (bot->GetMapId() == 550) ai::void_reaver::PositionRaid(ai);
     if (bot->GetMapId() == 550 && ai::solarian::Tick(ai))
     {
         if (bot->IsInCombat() && !ai->SkillIssuedThisTick()) dpsfsm::TickEmergencyRecovery(ai);

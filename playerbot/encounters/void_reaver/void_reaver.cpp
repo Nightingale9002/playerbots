@@ -2,6 +2,10 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/strategy/values/HazardsValue.h"
 #include "playerbot/EncounterCombat.h"
+#include "playerbot/BotMovement.h"
+#include "playerbot/EncounterStateStore.h"
+#include "playerbot/MovementPlanningTick.h"
+#include "playerbot/PartyPositionCoordinator.h"
 #include "Combat/HostileRefManager.h"
 #include "Combat/ThreatManager.h"
 #include "Groups/Group.h"
@@ -18,6 +22,11 @@ namespace ai::void_reaver
     {
         constexpr uint32 Eye = 550, Reaver = 19516, Missile = 34172, Impact = 34190;
         constexpr float Speed = 7.0f, Radius = 20.0f;
+
+        // Same center as the native leash. The dormant Reaver stands north
+        // of it and can detect a level 70 player before they reach center.
+        constexpr spread::Point Center{432.59f, 371.93f, 15.f};
+        struct Carry { uint32 moveAt = 0, logAt = 0; };
 
         struct Orb
         {
@@ -80,6 +89,82 @@ namespace ai::void_reaver
                 return enemy;
         }
         return nullptr;
+    }
+
+    spread::Point OpeningPost(Player* member, Unit* boss)
+    {
+        // Approach on the entrance side. Only advance across the aggro
+        // boundary once the designated pull has actually started.
+        // UnitAI::DetectOrAttack uses center distance without either combat reach.
+        float const safe = boss->GetAttackDistance(member) + 3.f;
+        float const front = std::min(Center.y, boss->GetPositionY() - safe);
+        if (PlayerbotAI::IsTank(member)) return {Center.x, front, Center.z};
+        bool const healer = PlayerbotAI::IsHeal(member);
+        if (!healer && member->GetPlayerbotAI()->IsMelee(member)) return {Center.x, front - 3.f, Center.z};
+
+        // Fan out by subgroup, leaving the middle lane for the pull.
+        float const side = 10.f * (int(member->GetSubGroup()) - 2);
+        float const range = partypos::UsableCombatCenterRange(member, boss,
+            healer ? partypos::ROLE_HEALER : partypos::ROLE_RANGED, false);
+        float const back = std::sqrt(std::max(0.f, (range - 2.f) * (range - 2.f) - side * side));
+        return {Center.x + side, std::min(front - 5.f, Center.y - back), Center.z};
+    }
+
+    void PositionRaid(PlayerbotAI* ai)
+    {
+        Player* bot = ai->GetBot();
+        if (!bot->IsInCombat() || !bot->IsAlive() || bot->HasCharmer() || !bot->GetGroup()
+            || !movementplanning::Frame::Allowed() || ai->IsJumping() || bot->IsFalling() || !ai->CanMove()) return;
+        Unit* boss = EngagedReaver(bot);
+        if (!boss || !boss->GetVictim() || !partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY())) return;
+        Unit* tank = boss->GetVictim();
+        bool const isTank = PlayerbotAI::IsTank(bot);
+        if (isTank && tank == bot && !partypos::ReachedPoint2d(boss, Center.x, Center.y, spread::BossCarryTolerance))
+        {
+            // Knock Away can change the holder. Only the current victim steers.
+            encounterposition::FixedBossPoint point;
+            point.boss = boss;
+            point.center = Center;
+            point.seat = {Center.x, Center.y - boss->GetCombinedCombatReach(bot, true), Center.z};
+            point.steerHazards = true;
+            if (!partypos::TerrainOK(bot->GetMap(), Center.z + 3.f, point.seat.x, point.seat.y, point.seat.z)
+                || !partypos::SafeFromHazards(bot, point.seat.x, point.seat.y)) return;
+            encounterstate::Key const key{reinterpret_cast<std::uintptr_t>(bot->GetMap()),
+                bot->GetInstanceId(), bot->GetGUIDLow()};
+            auto state = encounterstate::SharedStore<Carry>().Get(key, WorldTimer::getMSTime());
+            encounterposition::DriveBossToPoint(ai, bot, point, MovementOwner::BossMechanic, state->moveAt, state->logAt);
+            return;
+        }
+
+        bool const heal = PlayerbotAI::IsHeal(bot);
+        // Melee reach includes the Reaver's own 18 yd reach. Orb selection
+        // instead measures from the center, adding only the player's reach.
+        bool const inner = isTank || (!heal && ai->IsMelee(bot));
+        if (bot->IsNonMeleeSpellCasted(false, false, true)
+            || !tank->IsPlayer() || !PlayerbotAI::IsTank(static_cast<Player*>(tank))) return;
+        if (inner && (!bot->CanReachWithMeleeAttack(boss)
+            || bot->IsWithinDist3d(boss->GetPositionX(), boss->GetPositionY(), boss->GetPositionZ(), 17.f))) return;
+        Unit* anchor = heal ? tank : boss;
+        float const limit = inner ? 18.f : partypos::UsableCombatCenterRange(bot, anchor,
+            heal ? partypos::ROLE_HEALER : partypos::ROLE_RANGED, false);
+        float const distance = std::hypot(bot->GetPositionX() - anchor->GetPositionX(),
+            bot->GetPositionY() - anchor->GetPositionY());
+        if (!inner && distance >= limit - 4.f && distance <= limit - .5f && bot->IsWithinLOSInMap(anchor, true)) return;
+        // Keep the new bearing after an orb dodge instead of running back
+        // through the impact. Leave casts, survival and attack selection live.
+        float const bearing = anchor->GetAngle(bot);
+        MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
+        if (bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::BossMechanic) && bot->IsMoving()) return;
+        for (float turn : {0.f, .45f, -.45f, .9f, -.9f})
+        {
+            spread::Point p{anchor->GetPositionX() + (limit - 2.f) * std::cos(bearing + turn),
+                anchor->GetPositionY() + (limit - 2.f) * std::sin(bearing + turn), Center.z};
+            if (std::hypot(p.x - Center.x, p.y - Center.y) > 65.f
+                || !partypos::TerrainOK(bot->GetMap(), Center.z + 3.f, p.x, p.y, p.z)
+                || !partypos::SafeFromHazards(bot, p.x, p.y)
+                || !anchor->IsWithinLOS(p.x, p.y, p.z + bot->GetCollisionHeight())) continue;
+            if (encounterposition::MoveToPoint(bot, p, {}, anchor)) return;
+        }
     }
 
     Player* TankPatient(Player* healer)
