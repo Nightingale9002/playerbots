@@ -9,6 +9,7 @@
 #include "playerbot/encounters/leotheras/leotheras.h"
 #include "playerbot/encounters/maulgar/maulgar.h"
 #include "playerbot/encounters/vashj/vashj.h"
+#include "playerbot/encounters/the_eye_kaelthas/the_eye_kaelthas.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "playerbot/strategy/values/ThreatValues.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
@@ -127,7 +128,7 @@ namespace {
         return group ? Enemy(ai) : nullptr;
     }
 
-    bool BurstTarget(Player* bot, Unit* target)
+    bool BurstTarget(Player* bot, Unit* target, bool personal = false)
     {
         // An explicit burst veto also applies to shields, phoenixes and
         // scripted releases. Rescue, mana and manual actions use separate gates.
@@ -148,6 +149,7 @@ namespace {
         uint32 const map=target->GetMapId(), entry=target->GetEntry();
         Creature* creature=static_cast<Creature*>(target);
         if (map==vashj::MapId && vashj::FreeStriderDamage(bot,target)) return true;
+        if (personal && map==550 && the_eye_kaelthas::WeaponBurst(bot,target)) return true;
         if (bosshealing::IsBoss(creature)) return true;
         if (combatrank::IsTrashOverride(creature)) return false;
         // Formation registration includes trash and illusions. Keep scripted
@@ -369,7 +371,13 @@ bool AllowCast(Player* bot, SpellEntry const* spell, bool item, Unit* target)
         && leotheras::HoldThreatRelief(bot)) return false;
     if (skill.kind==policy::Kind::Resource || skill.kind==policy::Kind::MinorRelief) return true;
     Unit* enemy=offensive && bot->GetMap()->IsDungeon() ? BurstEnemy(ai,target,skill.group) : Enemy(ai,target);
-    if (offensive && !BurstTarget(bot,enemy)) return false;
+    // The tank needs threat at pickup, before a boss DPS sample exists.
+    // Keep explicit no-burst flags on both the healer and the tank's target.
+    if (!item && spell->Id==31884 && bot->GetMapId()==550)
+        if (Unit* mace=the_eye_kaelthas::WingsPickup(bot))
+            return !targetpolicy::IgnoresBurst(PossibleAttackTargetsValue::IgnoreModeOf(mace,true))
+                && (!enemy || !targetpolicy::IgnoresBurst(PossibleAttackTargetsValue::IgnoreModeOf(enemy,true)));
+    if (offensive && !BurstTarget(bot,enemy,!skill.group)) return false;
     if (enemy && enemy->GetTypeId()==TYPEID_PLAYER) return true;
     if (skill.kind==policy::Kind::MajorRelief || skill.kind==policy::Kind::Reset)
     {
@@ -447,7 +455,7 @@ bool AllowCast(Player* bot, SpellEntry const* spell, bool item, Unit* target)
 bool HasBurstCandidate(PlayerbotAI* ai, Unit* target)
 {
     Player* bot=ai->GetBot();
-    if (!BurstTarget(bot,target)) return false;
+    if (!BurstTarget(bot,target,true)) return false;
     std::vector<char const*> names;
     switch(bot->getClass())
     {

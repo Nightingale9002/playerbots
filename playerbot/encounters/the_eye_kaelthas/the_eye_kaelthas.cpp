@@ -147,6 +147,26 @@ namespace ai::the_eye_kaelthas
             return nullptr;
         }
 
+        // Zone combat links the whole pack, including a bow outside melee.
+        // Pick the healer and shield first. Do not split off to the bow.
+        uint32 WeaponFocus(Player* bot)
+        {
+            // After the shield, the remaining entries in descending order
+            // are staff, sword, blades, axe, then the isolated bow.
+            uint32 focus = 0;
+            for (auto& ref : bot->getHostileRefManager())
+            {
+                Unit* enemy = ref.getSource() ? ref.getSource()->getOwner() : nullptr;
+                if (!enemy || enemy->GetEntry()<21268 || enemy->GetEntry()>21274
+                    || !enemy->IsAlive() || !enemy->IsInWorld() || !enemy->IsInMap(bot)
+                    || !enemy->IsInCombat()) continue;
+                uint32 const id = enemy->GetEntry();
+                if (id == 21270) return id;
+                if (id == 21273 || (focus != 21273 && id > focus)) focus = id;
+            }
+            return focus;
+        }
+
         enum class Job { Main, OtherTank, FireTank, Melee, Ranged };
         struct Team
         {
@@ -242,7 +262,7 @@ namespace ai::the_eye_kaelthas
             bool const armed = hunter->HasAura(34477);
             if ((!armed && (!hunter->HasSpell(34477) || !hunter->IsSpellReady(34477)))
                 || hunter->HasGCD(nullptr) || ai->SkillIssuedThisTick()
-                || hunter->IsNonMeleeSpellCasted(false, false, true) || ActiveWeapon(hunter, 21270))
+                || hunter->IsNonMeleeSpellCasted(false, false, true) || WeaponFocus(hunter) != 21268)
                 return false;
 
             Unit* bow = ActiveWeapon(hunter, 21268);
@@ -511,8 +531,19 @@ namespace ai::the_eye_kaelthas
             return botmove::MoveTo(bot,post.x,post.y,post.z,{false,tolerance});
         }
 
-        // The seven weapons initially attack the closest enemy. Stage spare
-        // tanks during Telonicus, before the regular pickup scan can see them.
+        // Stay on the floor below the spawn arc. Keep the engineer's current
+        // victim in place until he falls, even after a change of tanks.
+        bool WeaponPost(Player* bot)
+        {
+            Team const team = Roster(bot);
+            if (!team.main || !team.second) return false;
+            spread::Point const post = bot == team.second ? spread::Point{787.f,11.f,48.73f}
+                                     : bot == team.main ? spread::Point{787.f,-13.f,48.73f}
+                                                        : spread::Point{778.86f,2.56f,48.73f};
+            return partypos::ReachedPoint2d(bot,post.x,post.y,0.7f) || TakePost(bot,post,0.7f);
+        }
+
+        // The seven weapons initially attack the closest enemy.
         bool StageAtEngineer(Player* bot, Creature* engineer)
         {
             bool const tank = PlayerbotAI::IsTank(bot);
@@ -537,15 +568,7 @@ namespace ai::the_eye_kaelthas
                     engineer->GetAngle(holder), 1, 2);
                 return TakePost(bot, rear, 0.5f);
             }
-            Team const team = Roster(bot);
-            Player* south = team.main == holder ? team.second : team.main;
-            if (!south) return false;
-            // Bow and daggers to the south, axe and sword in the middle.
-            // The engineer's tank remains beside the mace and staff.
-            spread::Point const post = bot == south ? spread::Point{787.f,-13.f,48.73f}
-                                                     : spread::Point{778.86f,2.56f,48.73f};
-            // Hold this post until the weapons appear instead of chasing Telonicus.
-            return partypos::ReachedPoint2d(bot,post.x,post.y,0.7f) || TakePost(bot,post,0.7f);
+            return WeaponPost(bot);
         }
 
         enum class Lane { Fire, Cast, Heal, Wait };
@@ -721,26 +744,26 @@ namespace ai::the_eye_kaelthas
         return true;
     }
 
+    Unit* WingsPickup(Player* bot)
+    {
+        if (!bot || bot->GetMapId()!=550 || bot->getClass()!=CLASS_PALADIN
+            || !PlayerbotAI::IsTank(bot) || !early::InWeapons(bot)) return nullptr;
+        Unit* mace = early::ActiveWeapon(bot,21270);
+        return mace && bot->IsWithinDistInMap(mace,12.f) && bot->CanAttack(mace) ? mace : nullptr;
+    }
+
     bool Priority(Player* bot, Unit* target)
     {
         if (!target || !bot || !bot->IsInWorld() || bot->GetMapId() != 550 || !target->IsInMap(bot)
             || !bot->IsInCombat() || !target->IsAlive() || !target->IsInCombat()) return false;
         switch (target->GetEntry())
         {
-            case 21270: return early::InWeapons(bot);
-            case 21274:
-                // Bring the staff down in time for the returning advisors.
-                // Hunters stay on the bow. Leave the melee pack to the tanks.
-                return (bot->getClass()==CLASS_MAGE || bot->getClass()==CLASS_WARLOCK
-                    || (bot->getClass()==CLASS_PRIEST && !PlayerbotAI::IsHeal(bot)))
-                    && early::InWeapons(bot) && !early::ActiveWeapon(bot, 21270);
-            case 21268:
-            {
-                // Keep hunters on the healer until it drops. Then let them
-                // finish the bow outside the pack while casters keep cleaving.
-                if (bot->getClass() != CLASS_HUNTER || !early::InWeapons(bot)) return false;
-                return !early::ActiveWeapon(bot, 21270);
-            }
+            case 21268: case 21269: case 21270: case 21271:
+            case 21272: case 21273: case 21274:
+                if (!early::InWeapons(bot)) return false;
+                // The tank split owns pickup. Damage dealers share the kill order.
+                if (PlayerbotAI::IsTank(bot)) return target->GetEntry() == 21270;
+                return target->GetEntry() == early::WeaponFocus(bot);
             case early::Thaladred:
             case early::Sanguinar:
             case early::Capernian:
@@ -753,15 +776,21 @@ namespace ai::the_eye_kaelthas
         }
     }
 
+    bool WeaponBurst(Player* bot, Unit* target)
+    {
+        return bot && target && target->GetEntry()>=21268 && target->GetEntry()<=21274
+            && !PlayerbotAI::IsTank(bot) && Priority(bot,target);
+    }
+
     Unit* WeaponCleaveFocus(Player* bot, std::function<Unit*()> const& priority)
     {
         // Shadow priests use the normal multi-DoT layer instead of area casts.
         if (!bot || bot->GetMapId() != 550 || !bot->IsInCombat() || bot->getClass() == CLASS_PRIEST
             || !early::InWeapons(bot))
             return nullptr;
-        // Preserve the normal single-target fallback and the hunters' bow job.
+        // Keep the single-target fallback on the same weapon as area damage.
         Unit* focus = priority();
-        if (!focus || (focus->GetEntry() != 21270 && focus->GetEntry() != 21274))
+        if (!focus || focus->GetEntry() < 21269 || focus->GetEntry() > 21274)
             return nullptr;
         return Priority(bot, focus) ? focus : nullptr;
     }
@@ -1037,7 +1066,22 @@ namespace ai::the_eye_kaelthas
     {
         Player* bot = ai ? ai->GetBot() : nullptr;
         if (!bot || !bot->IsInWorld() || bot->isRealPlayer() || !bot->IsAlive()) return false;
-        if (!bot->IsInCombat()) return early::Restore(bot);
+        // A combat resurrection can leave a tank out of combat until the
+        // weapons engage the zone. Rejoin during the engineer handoff.
+        if (!bot->IsInCombat())
+        {
+            if (bot->GetMapId()==550 && bot->GetGroup() && PlayerbotAI::IsTank(bot) && Prince(bot))
+            {
+                Creature* engineer = early::Stored(bot,early::Telonicus);
+                if (engineer && engineer->IsAlive() && (engineer->HasAura(29266)
+                    || early::Advisor(bot,early::Telonicus)) && early::CurrentWave(bot)==Wave::Idle)
+                {
+                    Creature* fire = early::Stored(bot,early::Capernian);
+                    if (fire && fire->HasAura(29266)) return early::WeaponPost(bot);
+                }
+            }
+            return early::Restore(bot);
+        }
         if (bot->GetMapId() != 550 || !bot->GetGroup()) return false;
         Creature* prince = Prince(bot);
         if (!prince) return false;
@@ -1054,7 +1098,20 @@ namespace ai::the_eye_kaelthas
                 && (bot->GetDistance2d(776.f, -0.7f) < 6.f || bot->GetDistance2d(781.f, 5.f) < 6.f))
                 return early::TakePost(bot, {769.f, bot->GetPositionY(), 48.73f}, 0.6f);
             Wave const wave = early::CurrentWave(bot);
-            if (wave == Wave::Idle) return early::PrepareAdvisor(bot,early::Next(bot));
+            if (wave == Wave::Idle)
+            {
+                Creature* engineer = early::Stored(bot,early::Telonicus);
+                if (engineer && engineer->HasAura(29266))
+                {
+                    // Recover a missed summon packet after a combat resurrection.
+                    if (early::WeaponFocus(bot))
+                        EnterWave(bot,ai,Wave::Weapons);
+                    else if (PlayerbotAI::IsTank(bot) && bot->getAttackers().empty())
+                        return early::WeaponPost(bot);
+                    return false;
+                }
+                return early::PrepareAdvisor(bot,early::Next(bot));
+            }
             if (wave == Wave::Advisors)
                 return early::EquipWeapons(ai, bot, true);
             // The weapons are summons, so the normal boss-only trigger misses
@@ -1063,14 +1120,14 @@ namespace ai::the_eye_kaelthas
             if (wave == Wave::Weapons && bot->getClass() == CLASS_PALADIN && PlayerbotAI::IsTank(bot)
                 && bot->HasSpell(wings) && bot->IsSpellReady(wings) && !bot->HasAura(wings)
                 && !bot->HasAura(25771) && !bot->HasGCD(nullptr) && !ai->SkillIssuedThisTick()
-                && !bot->IsNonMeleeSpellCasted(false) && early::ActiveWeapon(bot, 21270)
+                && !bot->IsNonMeleeSpellCasted(false) && WingsPickup(bot)
                 && ai->CastSpell(wings, bot, nullptr, false)) return true;
             // The bow can keep shooting outside Swipe range. Close only on
             // a mutual target, after the initial melee weapons are assigned.
             Unit* victim = bot->GetVictim();
             if (wave == Wave::Weapons && victim && victim->GetEntry() == 21268
                 && victim->GetVictim() == bot && PlayerbotAI::IsTank(bot)
-                && !bot->CanReachWithMeleeAttack(victim) && !early::ActiveWeapon(bot, 21270)
+                && !bot->CanReachWithMeleeAttack(victim) && early::WeaponFocus(bot) == 21268
                 && ai->CanMove())
             {
                 MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);

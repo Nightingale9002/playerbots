@@ -16,6 +16,8 @@ namespace ai::the_eye_kaelthas
     void Observe(Player* bot, WorldPacket const& packet);
     void Forget(PlayerbotAI* owner);
     void AppendHazards(Player* bot, std::list<HazardPosition>& hazards);
+    Unit* WingsPickup(Player* bot);
+    bool WeaponBurst(Player* bot, Unit* target);
     bool Priority(Player* bot, Unit* target);
     Unit* WeaponCleaveFocus(Player* bot, std::function<Unit*()> const& priority);
     Creature* Prince(Player* bot);
