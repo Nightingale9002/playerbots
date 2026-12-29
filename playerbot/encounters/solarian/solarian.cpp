@@ -238,6 +238,12 @@ namespace ai::solarian
             || target->GetVisibility() != VISIBILITY_OFF;
     }
 
+    bool ClearAgent(Player* bot, Unit* target)
+    {
+        return target && target->GetMapId() == Eye && target->GetEntry() == Agent
+            && InFight(bot) && partypos::EngagedByParty(bot, target);
+    }
+
     bool IsWave(Unit const* target)
     {
         return target && target->GetMapId() == Eye

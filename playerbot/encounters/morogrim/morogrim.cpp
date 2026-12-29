@@ -83,7 +83,6 @@ namespace ai::morogrim
         uint32 checked = 0;
         std::map<ObjectGuid, unsigned> side, incoming;
         encountercombat::waves::Pickups collected;
-        unsigned clearHealth = 0;
         uint32 lastSpawn=0, waveStart=0;
         std::vector<ObjectGuid> globules;
         bool returning[2]{}, trap[3]{}, shouted[2]{};
@@ -346,7 +345,6 @@ namespace ai::morogrim
                     && !targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(add))
                     && !tanksplit::SecuredByParty(member,add);
             });
-            if (!s.side.empty()) s.clearHealth=encountercombat::waves::ClearHealth(member);
             for (auto const& pair:s.side)
             {
                 Creature* add=boss->GetMap()->GetCreature(pair.first);
@@ -355,7 +353,7 @@ namespace ai::morogrim
                 bool const tanked=victim && victim->IsPlayer() &&
                     (victim->GetGUIDLow()==s.tank[0] || victim->GetGUIDLow()==s.tank[1]);
                 encountercombat::waves::ObservePickup(s.collected, add,
-                    tanked ? static_cast<Player*>(victim) : nullptr, s.clearHealth);
+                    tanked ? static_cast<Player*>(victim) : nullptr);
                 // A healer walking to Rear can intercept both lanes before
                 // Consecration. Keep the raid position until every add is held.
                 if (!tanked || !add->IsWithinDistInMap(victim,12.f)) s.packHeld=false;
@@ -449,7 +447,7 @@ namespace ai::morogrim
         {
             Player* player = victim && victim->IsPlayer() ? static_cast<Player*>(victim) : nullptr;
             encountercombat::waves::ObservePickup(s->collected, target,
-                player && s->Lane(player)>=0 ? player : nullptr, s->clearHealth);
+                player && s->Lane(player)>=0 ? player : nullptr);
         }
         auto const it = s->collected.find(guid);
         if (it == s->collected.end()) return {encountercombat::ThreatAction::Hold, true};

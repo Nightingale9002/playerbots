@@ -15,6 +15,7 @@ namespace ai::solarian
     bool Tick(PlayerbotAI* ai);
     Player* SoakPatient(Player* bot);
     bool AllowsTarget(Unit const* target);
+    bool ClearAgent(Player* bot, Unit* target);
     bool IsWave(Unit const* target);
     bool TankTargets(Player* bot, std::vector<Unit*>& targets);
     Unit* DamageFocus(Player* bot);

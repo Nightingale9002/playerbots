@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <cmath>
 #include <ctime>
 #include <functional>
@@ -41,7 +42,7 @@ namespace ai::encountercombat
     {
         struct CollectedAdd { unsigned tank; bool clear = false; };
         using Pickups = std::map<ObjectGuid, CollectedAdd>;
-        // Estimates use available damage dealers only, excluding the slow mage.
+        // Fixed baselines retained for the offline comparator.
         constexpr unsigned ClearCapacity(unsigned warlocks, unsigned mages,
             unsigned perWarlock = 5000, unsigned perMage = 1200)
         {
@@ -61,13 +62,72 @@ namespace ai::encountercombat
         {
             return {static_cast<unsigned>(capacity * 1ULL * (percent < 100 ? percent : 100) / 100), capacity};
         }
-        bool ReadyToClear(Player* bot, Unit* enemy, unsigned percent);
-        unsigned ClearHealth(Player* member);
-        void ObservePickup(Pickups& history, Unit* add, Player* collector, unsigned health);
+        // Only count time before melee contact, including the verified part of
+        // the current slow. Reserve one second and round DOWN to half seconds.
+        inline unsigned ChaseTicks(float gap, float speed, float freeSpeed, float slowSeconds)
+        {
+            if (!(gap > 0 && speed > 0 && freeSpeed > 0)) return 0;
+            float const slowed = std::min(gap / speed, slowSeconds);
+            float const arrival = slowed + std::max(0.f, gap - slowed * speed) / freeSpeed;
+            if (!(arrival > 1.f)) return 0;
+            return static_cast<unsigned>(std::min(5.f, arrival - 1.f) * 2.f);
+        }
+
+        struct ClearRoster
+        {
+            unsigned seedHits[10] = {};
+            unsigned fire = 0, arcane = 0, beast = 0, fury = 0;
+
+            // Same-caster, same-victim Seed GO -> explosion GO cumulative
+            // counts at 500 ms steps. Missing explosions contribute zero.
+            static constexpr unsigned SeedExpected(unsigned ms, unsigned attempts)
+            {
+                constexpr unsigned hits[] = {0,0,9,61,107,138,160,173,180,191,193};
+                unsigned const i = ms / 500;
+                unsigned const count = i >= 10 ? hits[10] * 500
+                    : hits[i] * 500 + (hits[i + 1] - hits[i]) * (ms % 500);
+                return 1612 * count / (500 * attempts);
+            }
+
+            constexpr void AddSeed(unsigned castMs, bool planted)
+            {
+                if (!castMs) return;
+                // A planted seed has already passed the cast-success check.
+                for (unsigned i = 0; i < 10; ++i)
+                {
+                    unsigned const end = (i + 1) * 500;
+                    if (planted) seedHits[i] += SeedExpected(end, 245);
+                    for (unsigned t = castMs; t < end; t += castMs)
+                        seedHits[i] += SeedExpected(end - t, 273);
+                }
+            }
+
+            // Cumulative damage per mob in [0, n * 500 ms). Odd ticks of
+            // whole-second combat-log curves use linear interpolation.
+            constexpr unsigned Damage(unsigned ticks) const
+            {
+                if (!ticks) return 0;
+                unsigned const i = ticks > 10 ? 9 : ticks - 1;
+                constexpr unsigned fireHits[]  = {153,306,331,356,392,428,661,894,927,961};
+                constexpr unsigned arcaneHits[] = {29,59,98,137,173,209,241,274,309,344};
+                constexpr unsigned beastHits[] = {0,0,33,66,96,126,147,168,190,213};
+                constexpr unsigned furyHits[]  = {210,420,420,420,420,420,420,420,420,420};
+                return seedHits[i] + fire * fireHits[i] + arcane * arcaneHits[i]
+                    + beast * beastHits[i] + fury * furyHits[i];
+            }
+
+            constexpr ClearWindow Window(unsigned ticks) const
+            {
+                return { Damage(ticks), ticks ? Damage(10) : 0u };
+            }
+        };
+
+        void ObservePickup(Pickups& history, Unit* add, Player* collector);
     }
+    bool TryChaseSlow(PlayerbotAI* ai, std::vector<Creature*> const& adds);
     bool TryPackSlow(PlayerbotAI* ai, std::vector<Creature*> const& adds,
         waves::Pickups const& collected);
-    bool TryBlizzardSlow(PlayerbotAI* ai, std::vector<Creature*> const& adds, float x, float y, float z, bool rankOne = false);
+    bool TryBlizzardSlow(PlayerbotAI* ai, std::vector<Creature*> const& adds, float x, float y, float z, bool rankOne = false, bool refreshChase = false);
 
     // Default alone falls through to ordinary targeting and threat rules.
     enum class Pickup { Default, Wait, Proceed };

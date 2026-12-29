@@ -102,6 +102,53 @@ namespace ai::encountercombat
         return gruul::EncounterInProgress(bot);
     }
 
+    static float SlowLeft(Unit* add, int32 slow)
+    {
+        float left = 0.f;
+        if (slow < 0)
+            for (Aura* aura : add->GetAurasByType(SPELL_AURA_MOD_DECREASE_SPEED))
+                if (aura && aura->GetModifier()->m_amount == slow)
+                {
+                    int32 const ms = aura->GetAuraDuration();
+                    if (ms < 0) return 6.f; // Longest modeled travel including the margin.
+                    left = std::max(left, ms * .001f);
+                }
+        return left;
+    }
+
+    // Place rank one ahead of a loose melee mob, before the next pulse is late.
+    // Keep the mob inside the radius and retain all normal cast/impact checks.
+    bool TryChaseSlow(PlayerbotAI* ai, std::vector<Creature*> const& adds)
+    {
+        Player* bot = ai->GetBot();
+        Creature* first = nullptr;
+        float nearest = 0.f;
+        for (Creature* add : adds)
+        {
+            Unit* victim = add->GetVictim();
+            if (!victim || !victim->IsPlayer() || !victim->IsAlive() || !add->IsMoving()
+                || add->hasUnitState(UNIT_STAT_ROOT) || add->GetCombatManager().IsInEvadeMode()
+                || targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(add))) continue;
+            Player* player = static_cast<Player*>(victim);
+            if (player->GetGroup() != bot->GetGroup() || PlayerbotAI::IsTank(player)
+                || (!PlayerbotAI::IsHeal(player) && !ai->IsRanged(player))) continue;
+            float const gap = add->GetDistance(player, false, DIST_CALC_COMBAT_REACH_WITH_MELEE);
+            if (gap > 10.f || (first && gap >= nearest)
+                || SlowLeft(add, add->GetMaxNegativeAuraModifier(SPELL_AURA_MOD_DECREASE_SPEED)) > 1.5f) continue;
+            first = add;
+            nearest = gap;
+        }
+        if (!first || (bot->GetMapId() != 534 && PackSlowMage(bot, first) != bot)) return false;
+        Unit* player = first->GetVictim();
+        float const dx = player->GetPositionX() - first->GetPositionX();
+        float const dy = player->GetPositionY() - first->GetPositionY();
+        float const advance = std::min(.5f, 5.f / std::max(1.f, std::hypot(dx, dy)));
+        float const x = first->GetPositionX() + advance * dx;
+        float const y = first->GetPositionY() + advance * dy;
+        float const z = first->GetPositionZ() + advance * (player->GetPositionZ() - first->GetPositionZ());
+        return TryBlizzardSlow(ai, {first}, x, y, z, true, true);
+    }
+
     unsigned CountUnslowed(std::vector<Creature*> const& adds, float x, float y, float z, float radius)
     {
         unsigned count = 0;
@@ -123,7 +170,7 @@ namespace ai::encountercombat
         return bot->HasOverrideScript(836) || bot->HasOverrideScript(988) || bot->HasOverrideScript(989);
     }
 
-    bool TryBlizzardSlow(PlayerbotAI* ai, std::vector<Creature*> const& adds, float x, float y, float z, bool rankOne)
+    bool TryBlizzardSlow(PlayerbotAI* ai, std::vector<Creature*> const& adds, float x, float y, float z, bool rankOne, bool refreshChase)
     {
         Player* bot = ai->GetBot();
         uint32 spellId = rankOne ? 10u : ai->GetAiObjectContext()->GetValue<uint32>("spell id", "blizzard")->Get();
@@ -143,9 +190,11 @@ namespace ai::encountercombat
         if (radius <= 0.0f)
             return false;
 
-        // A single loose add warrants a slow. Only the assigned kiter support
-        // refreshes through an existing chill to keep continuous coverage.
+        // An assigned mage can refresh on the chase line before chill expires.
         unsigned count = CountUnslowed(adds, x, y, z, radius);
+        if (!count && rankOne && refreshChase && adds.size() == 1
+            && adds.front()->GetDistance(x, y, z, DIST_CALC_NONE) <= radius * radius)
+            count = 1;
         if (!count && rankOne && adds.size() == 1 && vashj::AssignedBlizzardSlow(bot, adds.front())
             && !targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(adds.front()))
             && (adds.front()->GetDistance(x, y, z, DIST_CALC_NONE) <= radius * radius
@@ -234,6 +283,7 @@ namespace ai::encountercombat
 
         SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(10);
         if (!spell) return false;
+        if (TryChaseSlow(ai, adds)) return true;
         std::vector<Creature*> incoming, eligible, leaks;
         for (Creature* add : adds)
         {
@@ -931,48 +981,145 @@ namespace ai::encountercombat
             && morogrim::ManagesSummon(bot, static_cast<Creature*>(target));
     }
 
-    unsigned waves::ClearHealth(Player* member)
+    namespace
     {
-        Group* group = member ? member->GetGroup() : nullptr;
-        if (!group) return 0;
-        Player* const slow = member->GetMapId() == 534 ? hyjal::SlowMage(member) : PackSlowMage(member);
-        unsigned warlocks = 0, mages = 0;
-        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        // Cache caster eligibility only for this map update. A different pack
+        // can be in a different lane, out of range, or immune to a school.
+        waves::ClearRoster const& DamageRoster(Player* member, Unit* enemy)
         {
-            Player* player = ref->getSource();
-            if (!player || player == slow || !player->IsInWorld() || !player->IsAlive()
-                || !player->IsInMap(member) || player->IsGameMaster() || player->IsBeingTeleported()
-                || (player->getClass() != CLASS_WARLOCK && player->getClass() != CLASS_MAGE)
-                || PlayerbotAI::IsTank(player) || PlayerbotAI::IsHeal(player)) continue;
-            PlayerbotAI* ai = player->GetPlayerbotAI();
-            if (!player->isRealPlayer() && (!ai || !ai->HasStrategy("aoe", BotState::BOT_STATE_COMBAT))) continue;
-            if (player->getClass() == CLASS_WARLOCK && player->HasSpell(27243)) ++warlocks;
-            if (player->getClass() == CLASS_MAGE && (player->HasSpell(27086)
-                || player->HasSpell(10216) || player->HasSpell(27082))) ++mages;
+            enum class Source { Unused, Seed, Fire, Arcane, BeastMastery, Fury };
+            struct Cache
+            {
+                Map* map = nullptr;
+                uint32 group = 0, tick = 0;
+                struct Actor { ObjectGuid guid; Source source; unsigned castMs; };
+                std::vector<Actor> actors;
+                std::map<ObjectGuid, waves::ClearRoster> packs;
+            };
+            static thread_local Cache cache;
+            Map* map = member->GetMap();
+            Group* group = member->GetGroup();
+            uint32 const tick = map->GetCurrentMSTime();
+            if (cache.map != map || cache.group != group->GetId() || cache.tick != tick)
+            {
+                cache.map = map;
+                cache.group = group->GetId();
+                cache.tick = tick;
+                cache.actors.clear();
+                cache.packs.clear();
+                Player* slow = member->GetMapId() == 534 ? hyjal::SlowMage(member) : PackSlowMage(member);
+                for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                {
+                    Player* p = ref->getSource();
+                    if (!p || p == slow || !p->IsInWorld() || !p->IsAlive() || !p->IsInMap(member)
+                        || p->IsGameMaster() || p->IsBeingTeleported() || p->hasUnitState(UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL)
+                        || PlayerbotAI::IsTank(p) || PlayerbotAI::IsHeal(p)) continue;
+                    PlayerbotAI* ai = p->GetPlayerbotAI();
+                    if (!p->isRealPlayer() && (!ai || !ai->HasStrategy("aoe", BotState::BOT_STATE_COMBAT))) continue;
+                    Source spec = Source::Unused;
+                    auto const hasSpec = [&](char const* strategy, int tab)
+                    {
+                        return ai ? ai->HasStrategy(strategy, BotState::BOT_STATE_COMBAT)
+                                  : AiFactory::GetPlayerSpecTab(p) == tab;
+                    };
+                    switch (p->getClass())
+                    {
+                        case CLASS_WARLOCK:
+                            if (p->HasSpell(27243)) spec = Source::Seed; // Seed is shared by all three specs.
+                            break;
+                        case CLASS_MAGE:
+                            if (p->HasSpell(27086) || p->HasSpell(10216) || p->HasSpell(27082))
+                            {
+                                if (hasSpec("arcane", 0))
+                                    spec = Source::Arcane;
+                                else if (hasSpec("fire", 1))
+                                    spec = Source::Fire;
+                            }
+                            break;
+                        case CLASS_HUNTER:
+                            if ((p->HasSpell(27021) || p->HasSpell(27022))
+                                && hasSpec("beast mastery", 0))
+                                spec = Source::BeastMastery;
+                            break;
+                        case CLASS_WARRIOR:
+                            if ((p->HasSpell(1680) || p->HasSpell(25231))
+                                && hasSpec("fury", 1))
+                                spec = Source::Fury;
+                            break;
+                    }
+                    if (spec == Source::Unused) continue;
+                    unsigned castMs = 0;
+                    if (spec == Source::Seed)
+                    {
+                        auto const* info = sSpellTemplate.LookupEntry<SpellEntry>(27243);
+                        if (!info) continue;
+                        Spell probe(p, info, false);
+                        castMs = GetSpellCastTime(info, p, &probe, false);
+                    }
+                    cache.actors.push_back({p->GetObjectGuid(), spec, castMs});
+                }
+            }
+            auto const entry = cache.packs.try_emplace(enemy->GetObjectGuid());
+            auto& roster = entry.first->second;
+            if (!entry.second) return roster;
+            for (auto const& actor : cache.actors)
+            {
+                Player* p = map->GetPlayer(actor.guid);
+                if (!p || !p->IsAlive() || !p->IsWithinDistInMap(enemy, 35.f)) continue;
+                switch (actor.source)
+                {
+                    case Source::Seed:
+                        if (!enemy->IsImmuneToDamage(SPELL_SCHOOL_MASK_SHADOW))
+                            roster.AddSeed(actor.castMs, enemy->GetSpellAuraHolder(27243, actor.guid) != nullptr);
+                        break;
+                    case Source::Fire:
+                        if (!enemy->IsImmuneToDamage(SPELL_SCHOOL_MASK_FIRE)) ++roster.fire;
+                        break;
+                    case Source::Arcane:
+                        if (!enemy->IsImmuneToDamage(SPELL_SCHOOL_MASK_ARCANE)) ++roster.arcane;
+                        break;
+                    case Source::BeastMastery:
+                        if (!enemy->IsImmuneToDamage(SPELL_SCHOOL_MASK_NORMAL) && !p->CanReachWithMeleeAttack(enemy))
+                            ++roster.beast;
+                        break;
+                    case Source::Fury:
+                        if (!enemy->IsImmuneToDamage(SPELL_SCHOOL_MASK_NORMAL) && p->IsWithinDistInMap(enemy, 8.f))
+                            ++roster.fury;
+                        break;
+                    default: break;
+                }
+            }
+            return roster;
         }
-        return ClearCapacity(warlocks, mages);
+
+        bool ReadyToClear(Player* bot, Unit* enemy)
+        {
+            if (!bot->GetGroup() || !bot->GetPlayerbotAI() || !bot->IsInWorld() || !enemy->IsInWorld()
+                || !enemy->IsInMap(bot) || !enemy->IsAlive() || !enemy->IsInCombat()
+                || enemy->GetCombatManager().IsInEvadeMode() || PlayerbotAI::IsTank(bot)
+                || !enemy->GetHealth() || enemy->GetHealth() >= enemy->GetMaxHealth()
+                || targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(enemy))) return false;
+            Unit* victim = enemy->GetVictim();
+            if (!victim || !victim->IsPlayer()) return false;
+            Player* tank = static_cast<Player*>(victim);
+            if (tank->GetGroup() != bot->GetGroup() || !PlayerbotAI::IsTank(tank)
+                || !AttackAction::CollectorHasLead(tank, enemy)) return false;
+
+            // Unit::UpdateSpeed applies the strongest slow multiplicatively.
+            // Never credit the next Blizzard until its aura is actually present.
+            float const speed = enemy->GetSpeed(MOVE_RUN);
+            int32 const slow = enemy->GetMaxNegativeAuraModifier(SPELL_AURA_MOD_DECREASE_SPEED);
+            if (slow <= -100) return false;
+            float const gap = enemy->GetDistance(bot, false, DIST_CALC_COMBAT_REACH_WITH_MELEE);
+            unsigned const ticks = waves::ChaseTicks(gap, speed, speed * 100.f / (100 + slow), SlowLeft(enemy, slow));
+            if (!ticks) return false;
+            auto const window = DamageRoster(bot, enemy).Window(ticks);
+            unsigned const hp = enemy->GetHealth();
+            return window.Covers(hp) && AttackAction::HasTankThreatRoom(bot, enemy, window.RequiredLead(hp));
+        }
     }
 
-    bool waves::ReadyToClear(Player* bot, Unit* enemy, unsigned percent)
-    {
-        if (!bot || !enemy || !bot->GetGroup() || !bot->IsInWorld() || !enemy->IsInWorld()
-            || !enemy->IsInMap(bot) || !enemy->IsAlive() || !enemy->IsInCombat()
-            || !bot->GetPlayerbotAI() || PlayerbotAI::IsTank(bot)) return false;
-        // Share only the roster estimate. Recheck each victim on every admission,
-        // including a new arrival or a mob that has been healed since the last cast.
-        struct Budget { Map* map; uint32 group, tick; unsigned health; };
-        static thread_local Budget budget{};
-        Map* map = bot->GetMap();
-        uint32 const group = bot->GetGroup()->GetId(), tick = map->GetCurrentMSTime();
-        if (budget.map != map || budget.group != group || budget.tick != tick)
-            budget = {map, group, tick, ClearHealth(bot)};
-        auto const window = ClearThreshold(budget.health, percent);
-        unsigned const hp = enemy->GetHealth();
-        return hp && hp < enemy->GetMaxHealth() && window.Covers(hp)
-            && AttackAction::HasTankThreatRoom(bot, enemy, window.RequiredLead(hp));
-    }
-
-    void waves::ObservePickup(Pickups& history, Unit* add, Player* collector, unsigned health)
+    void waves::ObservePickup(Pickups& history, Unit* add, Player* collector)
     {
         auto const guid = add->GetObjectGuid();
         auto it = history.find(guid);
@@ -983,7 +1130,7 @@ namespace ai::encountercombat
         }
         CollectedAdd& pickup = it->second;
         if (pickup.clear) return;
-        if (ClearThreshold(health).Covers(add->GetHealth())) { pickup.clear = true; return; }
+        // Only a verified threat switch is sticky. Recompute the HP window per caster.
         Unit* victim = add->GetVictim();
         if (!victim || !victim->IsPlayer() || !victim->IsAlive()
             || add->HasAuraType(SPELL_AURA_MOD_TAUNT) || add->hasUnitState(UNIT_STAT_ROOT)) return;
@@ -1013,16 +1160,21 @@ namespace ai::encountercombat
     ThreatDecision waves::PackThreat(Player* bot, Unit* target)
     {
         if (!bot || !target || target->GetTypeId() != TYPEID_UNIT) return {};
-        if (hyjal::Invader(bot, target) && ReadyToClear(bot, target, 40))
-            return {ThreatAction::Allow, false};
+        // Explicit wave targets only. Leave the boss, priests, patrols and
+        // other encounters on their normal threat paths.
+        if (hyjal::Invader(bot, target) || solarian::ClearAgent(bot, target)
+            || (hydross::PriorityAdd(bot, target) && hydross::AllowsTarget(bot, target)))
+            return ReadyToClear(bot, target) ? ThreatDecision{ThreatAction::Allow, false} : ThreatDecision{};
         bool const fish = target->GetEntry() == morogrim::Lurker && bot->GetMapId() == morogrim::Map;
         bool const bird = IsHatchling(target) && bot->GetMapId() == 568;
         if ((!fish && !bird) || !target->IsAlive() || !target->IsInWorld() || !target->IsInMap(bot)
             || !target->IsInCombat() || target->GetCombatManager().IsInEvadeMode()
             || PlayerbotAI::IsTank(bot) || combatcontrol::IsImmuneToTaunt(target)) return {};
-        if (fish) return morogrim::PackThreat(bot, target);
-        if (!Active(bot) || !static_cast<Creature*>(target)->IsTemporarySummon()) return {};
-        return janalai::PackThreat(bot, target);
+        if (bird && (!Active(bot) || !static_cast<Creature*>(target)->IsTemporarySummon())) return {};
+        auto decision = fish ? morogrim::PackThreat(bot, target) : janalai::PackThreat(bot, target);
+        if (decision.control && !decision.Applies() && ReadyToClear(bot, target))
+            decision.action = ThreatAction::Allow;
+        return decision;
     }
 
     bool InPackExplosionRange(Player* bot, Unit* target)

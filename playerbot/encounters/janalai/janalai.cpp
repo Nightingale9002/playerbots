@@ -438,7 +438,7 @@ struct Holder
     bombgrid::State state;
     std::mutex mutex;
     encountercombat::waves::Pickups collected;
-    uint32 rosterTick = 0, clearHealth = 0;
+    uint32 rosterTick = 0;
     bool needsSlow = false;
     ObjectGuid collector;
     uint32 touched = 0;
@@ -490,7 +490,7 @@ encountercombat::ThreatDecision PackThreat(Player* bot, Unit* target)
     Unit* victim = target->GetVictim();
     Player* collector = victim && victim->IsPlayer() && victim->GetObjectGuid() == history->collector
         ? static_cast<Player*>(victim) : nullptr;
-    waves::ObservePickup(history->collected, target, collector, history->clearHealth);
+    waves::ObservePickup(history->collected, target, collector);
     auto const it = history->collected.find(target->GetObjectGuid());
     if (it == history->collected.end()) return {ThreatAction::Hold, true};
     return {it->second.clear ? ThreatAction::Allow : ThreatAction::Default, true};
@@ -530,11 +530,10 @@ std::vector<Creature*> Hatchlings(Player* bot) {
             history->rosterTick = tick;
             collector = bot->GetGroup() ? encountercombat::waves::Collector(bot) : nullptr;
             history->collector = collector ? collector->GetObjectGuid() : ObjectGuid();
-            history->clearHealth = encountercombat::waves::ClearHealth(bot);
         }
         else collector = bot->GetMap()->GetPlayer(history->collector);
         for (Creature* add : adds)
-            encountercombat::waves::ObservePickup(history->collected, add, collector, history->clearHealth);
+            encountercombat::waves::ObservePickup(history->collected, add, collector);
         return adds;
     }
 

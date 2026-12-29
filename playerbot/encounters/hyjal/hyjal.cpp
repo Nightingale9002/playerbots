@@ -147,6 +147,7 @@ namespace ai::hyjal
         if (bot->getClass() == CLASS_MAGE && !bot->IsNonMeleeSpellCasted(false) && SlowMage(bot) == bot)
         {
             auto adds = Approaching(bot);
+            if (encountercombat::TryChaseSlow(ai, adds)) return true;
             if (!adds.empty() && encountercombat::TryBlizzardSlow(ai, adds, Road.x, Road.y, Road.z, true))
                 return true;
         }
