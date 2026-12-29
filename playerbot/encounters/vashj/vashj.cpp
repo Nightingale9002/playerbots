@@ -36,7 +36,7 @@ namespace ai::vashj
 {
     namespace
     {
-        constexpr unsigned Enchanted=21958, Tainted=22009, Elite=22055, Strider=22056;
+        constexpr unsigned Enchanted=21958, Tainted=22009, Elite=22055, Strider=22056, Sporebat=22140;
         constexpr unsigned StaticCharge=38280, Barrier=38112, Core=31088;
         constexpr unsigned Grounding=8178, Persuasion=38511;
         constexpr unsigned Entangle=38316, Freedom=1044;
@@ -132,6 +132,7 @@ namespace ai::vashj
             bool onDeck=false;
         };
         std::vector<Kite> kites;
+        uint32 batWindowAt=0;
         uint32 shieldAt=0, taintedDownAt=0, waveAt=0, eliteAt=0;
         unsigned finalCarrier=0;
 
@@ -221,6 +222,14 @@ namespace ai::vashj
             return tank->getClass()==CLASS_DRUID ? 6795u : tank->getClass()==CLASS_PALADIN ? 31789u : 355u;
         }
 
+        bool HoldingElite(Player* bot,Player* tank) const
+        {
+            return std::any_of(nearby.begin(),nearby.end(),[&](ObjectGuid guid) {
+                auto* c=Get(bot,guid);
+                return c && c->IsAlive() && c->GetEntry()==Elite && c->GetVictim()==tank;
+            });
+        }
+
         Player* GroundedRelief(Player* bot,Creature* lady) const
         {
             for (unsigned id:tanks)
@@ -229,10 +238,7 @@ namespace ai::vashj
                 if (!p || p->isRealPlayer() || p->HasCharmer() || p->IsCrowdControlled() || !p->HasAura(Grounding)
                     || p->HasAura(StaticCharge) || p->HasAura(ToxicSpores) || !p->CanReachWithMeleeAttack(lady)
                     || !p->HasSpell(TauntSpell(p)) || !p->IsSpellReady(TauntSpell(p)) || !p->IsWithinLOSInMap(lady)) continue;
-                if (std::none_of(nearby.begin(),nearby.end(),[&](ObjectGuid guid) {
-                    auto* c=Get(bot,guid);
-                    return c && c->IsAlive() && c->GetEntry()==Elite && c->GetVictim()==p;
-                })) return p;
+                if (!HoldingElite(bot,p)) return p;
             }
             return nullptr;
         }
@@ -248,6 +254,21 @@ namespace ai::vashj
                             return id;
                     if (auto* next=GroundedRelief(bot,lady)) return next->GetGUIDLow();
                 }
+            // During the handoff the pull tank may still own an elite.
+            // Leave that pack in place and send a free bot to Vashj.
+            if (phase==3)
+            {
+                unsigned freeTank=0;
+                for (unsigned id:tanks)
+                {
+                    auto* p=Member(bot,id);
+                    if (!p || p->isRealPlayer() || p->HasCharmer() || p->IsCrowdControlled() || HoldingElite(bot,p)) continue;
+                    if (!freeTank) freeTank=id;
+                    if (auto* lady=Get(bot,boss); lady && p->CanReachWithMeleeAttack(lady)
+                        && p->IsSpellReady(TauntSpell(p)) && p->IsWithinLOSInMap(lady)) return id;
+                }
+                if (freeTank) return freeTank;
+            }
             for (unsigned id:{main,coreTank,collector})
                 if (auto* tank=Member(bot,id); tank && !tank->HasCharmer()) return id;
             return 0;
@@ -274,6 +295,8 @@ namespace ai::vashj
             CreatureList list;
             GetCreatureListWithEntryInGrid(list,lady,{Enchanted,Elite,Strider,Spores},120.f);
             if (phase==2) GetCreatureListWithEntryInGrid(list,lady,Tainted,120.f);
+            bool const bats=phase==3 && (!batWindowAt || WorldTimer::getMSTimeDiff(batWindowAt,now)<90000);
+            if (bats) GetCreatureListWithEntryInGrid(list,lady,Sporebat,120.f);
             nearby.clear();
             ObjectGuid found;
             for (Creature* c:list)
@@ -300,18 +323,9 @@ namespace ai::vashj
                     if (c->GetEntry()==Elite)
                     {
                         if (!pickups.count(c->GetObjectGuid())) eliteAt=now;
+                        if (phase==3) continue;
                         auto& pickup=pickups[c->GetObjectGuid()];
                         Player* pal=Member(bot,collector);
-                        if (phase==3)
-                        {
-                            // Keep the existing pack. The freed runner takes the
-                            // pickup bear's add as that bear reacquires Vashj.
-                            unsigned const mt=BossTank(bot);
-                            bool const keep=pal && collector!=mt && (c->GetVictim()==pal || pickup==collector);
-                            if (!keep && coreTank!=mt && Member(bot,coreTank)) pickup=coreTank;
-                            else pickup=pal && collector!=mt ? collector : mt;
-                            continue;
-                        }
                         // The pickup bear brings each new elite into melee. Once
                         // the collector takes over, a threat swing is his to fix.
                         Player* bear=Member(bot,interceptTank);
@@ -330,6 +344,29 @@ namespace ai::vashj
                             sLog.outString("[VASHJ] elite=%u owner=%u prior=%u",c->GetGUIDLow(),pickup,prior);
                     }
                 }
+            }
+            // Decide only after scanning the complete pack, independent of grid order.
+            if (phase==3)
+            {
+                // Start the hunters' window after the last living elite dies.
+                if (!batWindowAt && std::none_of(list.begin(),list.end(),[](Creature* c) {
+                    return c->GetEntry()==Elite && c->IsAlive();
+                })) batWindowAt=now;
+                unsigned const mt=BossTank(bot);
+                for (auto guid:nearby)
+                    if (auto* c=Get(bot,guid); c && c->GetEntry()==Elite)
+                    {
+                        unsigned& owner=pickups[guid];
+                        unsigned nextOwner=mt;
+                        for (unsigned id:tanks)
+                        {
+                            auto* p=Member(bot,id);
+                            if (!p || id==mt || p->HasCharmer()) continue;
+                            if (c->GetVictim()==p) { nextOwner=id; break; }
+                            if (!p->isRealPlayer() && (nextOwner==mt || id==owner)) nextOwner=id;
+                        }
+                        owner=nextOwner;
+                    }
             }
             ObjectGuid const coveredByRelief=kites.size()>1 ? kites.back().strider : ObjectGuid();
             kites.erase(std::remove_if(kites.begin(),kites.end(),[&](Kite const& k) {
@@ -1352,12 +1389,21 @@ namespace ai::vashj
             unsigned const mt=s->BossTank(bot);
             auto const slot=it-s->healers.begin();
             tank=slot<2 ? Member(bot,mt) : nullptr;
-            for (auto guid:s->nearby)
-                if (auto* c=s->Get(bot,guid); c && c->IsAlive() && c->GetEntry()==Elite)
-                {
-                    auto* addTank=Member(bot,slot==0 ? s->collector : slot==2 ? s->coreTank : 0);
-                    if (addTank && c->GetVictim()==addTank) { tank=addTank; break; }
-                }
+            // Slot 1 stays on Vashj. Follow actual elite victims, including a human tank.
+            if (slot==0 || slot==2)
+            {
+                Player* first=nullptr;
+                Player* second=nullptr;
+                for (unsigned id:s->tanks)
+                    if (auto* p=Member(bot,id); id!=mt && p && !p->HasCharmer() && s->HoldingElite(bot,p))
+                    {
+                        if (id==s->collector) first=p;
+                        else if (!second) second=p;
+                        else if (!first) first=p;
+                    }
+                if (slot==0 && first) tank=first;
+                if (slot==2) tank=second;
+            }
             dedicated=tank && tank->GetHealth()<tank->GetMaxHealth();
             return true;
         }
@@ -1472,11 +1518,9 @@ namespace ai::vashj
         }
         else
         {
-            // A loose P3 elite is a rescue target, not an area anchor.
-            if (s->phase==3) return nullptr;
             // A bear may still hold a second elite beside the collector.
             // Keep the ordinary same-tank pack when it is already available.
-            if ((s->HasDeckStrider() && bot->getClass()!=CLASS_WARLOCK)
+            if ((s->phase==2 && s->HasDeckStrider() && bot->getClass()!=CLASS_WARLOCK)
                 || !tanked(focus) || BurnElites(bot,focus)) return nullptr;
         }
         for (auto guid:s->nearby)
@@ -1505,14 +1549,36 @@ namespace ai::vashj
                             return c;
                 if (auto* urgent=AssistWater(bot,*s,melee)) return urgent;
                 if (auto* water=WaterInReach(bot,*s,melee)) return water;
-                // Keep single-target damage on Vashj while tanks hold the pack.
+                // Rescue a loose elite first, then finish the lowest-health held one.
                 Creature* lowest=nullptr;
+                bool loose=false;
                 for (auto guid:s->nearby)
                     if (auto* c=s->Get(bot,guid); c && c->GetEntry()==Elite && c->IsAlive()
-                        && bot->CanAttack(c) && c->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)
-                        && c->GetVictim() && !HeldByTank(bot,*s,c)
-                        && (!lowest || c->GetHealth()<lowest->GetHealth())) lowest=c;
+                        && bot->CanAttack(c) && c->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true))
+                    {
+                        bool const rescue=c->GetVictim() && !HeldByTank(bot,*s,c);
+                        if (!lowest || (rescue!=loose ? rescue : c->GetHealth()<lowest->GetHealth()))
+                        {
+                            lowest=c;
+                            loose=rescue;
+                        }
+                    }
                 if (lowest) return lowest;
+                // Shoot passing bats from the current post. Do not chase a fly-by.
+                if (!melee && bot->getClass()==CLASS_HUNTER && s->batWindowAt
+                    && WorldTimer::getMSTimeDiff(s->batWindowAt,WorldTimer::getMSTime())<90000)
+                {
+                    float const range=WaterRange(bot);
+                    for (auto guid:s->nearby)
+                        if (auto* c=s->Get(bot,guid); c && c->GetEntry()==Sporebat && c->IsAlive()
+                            && !bot->IsWithinDistInMap(c,5.f) && bot->IsWithinDistInMap(c,range)
+                            && bot->CanAttack(c) && c->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)
+                            && bot->IsWithinLOSInMap(c)
+                            && (!lowest || c->GetHealth()<lowest->GetHealth()
+                                || (c->GetHealth()==lowest->GetHealth() && c->GetGUIDLow()<lowest->GetGUIDLow())))
+                            lowest=c;
+                    if (lowest) return lowest;
+                }
             }
             return s->Get(bot,s->boss);
         }
@@ -2832,9 +2898,7 @@ namespace ai::vashj
             || ai->SkillIssuedThisTick() || bot->HasAura(StaticCharge) || bot->HasAura(ToxicSpores)) return false;
         uint32 const spell=State::TauntSpell(bot);
         if (!bot->HasSpell(spell) || !bot->IsSpellReady(spell)) return false;
-        for (auto guid:s.nearby)
-            if (auto* c=s.Get(bot,guid); c && c->IsAlive() && c->GetEntry()==Elite && c->GetVictim()==bot)
-                return false;
+        if (s.HoldingElite(bot,bot)) return false;
         auto taunt=[&](Unit* target) {
             return bot->CanAttack(target) && ai->CanCastSpell(spell,target,EFFECT_MASK_ALL)
                 && ai->CastSpell(spell,target);
@@ -3125,7 +3189,7 @@ namespace ai::vashj
             focus=healer ? nullptr : Focus(bot,false);
             // Once a ranged attacker has a safe firing position, retire the
             // previous return path and keep lower-priority moves from restarting it.
-            if (s.phase==3 && !danger && focus && focus->GetEntry()==Boss && !ai->IsMelee(bot)
+            if (s.phase==3 && !danger && focus && (focus->GetEntry()==Boss || focus->GetEntry()==Sporebat) && !ai->IsMelee(bot)
                 && (!innerShaman || radius<=22.f) && bot->IsWithinDistInMap(focus,WaterRange(bot))
                 && bot->IsWithinLOSInMap(focus))
             {
