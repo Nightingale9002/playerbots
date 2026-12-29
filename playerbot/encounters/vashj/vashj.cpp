@@ -128,7 +128,7 @@ namespace ai::vashj
             bool onDeck=false;
         };
         std::vector<Kite> kites;
-        uint32 waveAt=0, eliteAt=0;
+        uint32 shieldAt=0, waveAt=0, eliteAt=0;
 
         bool OnDeck(Unit const* walker) const
         {
@@ -258,7 +258,7 @@ namespace ai::vashj
             if (next!=phase)
             {
                 phase=next;
-                if (phase==2) waveAt=eliteAt=now;
+                if (phase==2) shieldAt=waveAt=eliteAt=now;
                 sLog.outString("[VASHJ] phase=%u hp=%.1f",phase,lady->GetHealthPercent());
             }
             if (phase==1) return;
@@ -1928,6 +1928,16 @@ namespace ai::vashj
                 {
                     GameObject* goal=goals[i];
                     if (!goal->IsAtInteractDistance(bot) || !goal->CanUseNow(bot)) continue;
+                    // First strider at ~62s, then one per minute. Time the last
+                    // pillar from the observed shield, not a rolling wave clock.
+                    // Leave five seconds for cast completion before wave five.
+                    // An early kill does not move this opening forward.
+                    constexpr uint32 lastOpenMs=62000u+4u*60000u-5000u;
+                    if (active==1 && WorldTimer::getMSTimeDiff(s.shieldAt,now)<lastOpenMs)
+                    {
+                        if (urgent) break;
+                        return PlayerbotAI::IsTank(bot) || !Focus(bot,bot->GetPlayerbotAI()->IsMelee(bot));
+                    }
                     // Throw and Open use different slots on the same item.
                     // Leave form only for a usable generator, never to throw.
                     auto const* open=sSpellTemplate.LookupEntry<SpellEntry>(item->GetProto()->Spells[1].SpellId);
