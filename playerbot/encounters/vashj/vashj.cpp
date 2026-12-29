@@ -138,21 +138,24 @@ namespace ai::vashj
         };
         std::vector<Kite> kites;
         uint32 batWindowAt=0;
-        uint32 shieldAt=0, taintedDownAt=0, waveAt=0, eliteAt=0;
+        uint32 shieldAt=0, waveAt=0, eliteAt=0;
         unsigned finalCarrier=0;
         uint32 countdownAt=0;
         unsigned announced=0;
 
-        // Start three seconds before the planned opening. A late strider
-        // consumes part of the five-second margin, never skip the warning.
+        bool FinalCoreReady(Player* bot) const
+        {
+            Player* holder=finalCarrier && finalCarrier==carrier ? Member(bot,finalCarrier) : nullptr;
+            return holder && holder->GetItemByEntry(Core);
+        }
+
+        // Aim five seconds before the fifth strider. Extra poison waves
+        // neither advance the countdown nor restart it.
         uint32 UntilFinalOpen(uint32 now) const
         {
-            auto left=[now](uint32 start,uint32 limit) {
-                uint32 const elapsed=WorldTimer::getMSTimeDiff(start,now);
-                return elapsed<limit ? limit-elapsed : 0u;
-            };
-            uint32 const strider=left(shieldAt,62000u+4u*60000u-5000u);
-            return taintedDownAt ? std::min(strider,left(taintedDownAt,50000u-5000u)) : strider;
+            constexpr uint32 openAt=62000u+4u*60000u-5000u;
+            uint32 const elapsed=WorldTimer::getMSTimeDiff(shieldAt,now);
+            return elapsed<openAt ? openAt-elapsed : 0u;
         }
 
         bool WaitForFinal(Player* holder,uint32 now)
@@ -329,14 +332,23 @@ namespace ai::vashj
                 if (phase==2)
                 {
                     shieldAt=waveAt=eliteAt=now;
-                    taintedDownAt=finalCarrier=announced=0;
+                    finalCarrier=announced=0;
                 }
                 sLog.outString("[VASHJ] phase=%u hp=%.1f",phase,lady->GetHealthPercent());
             }
             if (phase==1) return;
             CreatureList list;
             GetCreatureListWithEntryInGrid(list,lady,{Enchanted,Elite,Strider,Spores},120.f);
-            if (phase==2) GetCreatureListWithEntryInGrid(list,lady,Tainted,120.f);
+            if (phase==2 && !FinalCoreReady(bot))
+                GetCreatureListWithEntryInGrid(list,lady,Tainted,120.f);
+            else
+            {
+                // Drop the assignment as well as the assist target. If the
+                // last core is lost, the next scan can assign a new one.
+                tainted.Clear();
+                corpse.Clear();
+                looter=taintedHunter=taintedSupport=0;
+            }
             bool const bats=phase==3 && (!batWindowAt || WorldTimer::getMSTimeDiff(batWindowAt,now)<90000);
             if (bats) GetCreatureListWithEntryInGrid(list,lady,Sporebat,120.f);
             nearby.clear();
@@ -346,12 +358,7 @@ namespace ai::vashj
                 if (c->GetEntry()==Tainted)
                 {
                     if (c->IsAlive()) found=c->GetObjectGuid();
-                    else if (c->GetObjectGuid()==tainted && c->m_loot && corpse!=tainted)
-                    {
-                        // Record the first lootable frame, not the later pickup.
-                        taintedDownAt=now;
-                        corpse=tainted;
-                    }
+                    else if (c->GetObjectGuid()==tainted && c->m_loot) corpse=tainted;
                 }
                 if (c->IsAlive())
                 {
@@ -2370,8 +2377,7 @@ namespace ai::vashj
                 }
             }
             // A fifth corpse must not send the pickup tank back downstairs.
-            if (s.finalCarrier && s.finalCarrier==s.carrier)
-                if (auto* holder=Member(bot,s.finalCarrier); holder && holder->GetItemByEntry(Core)) return false;
+            if (s.FinalCoreReady(bot)) return false;
             Creature* dead=s.Get(bot,s.corpse);
             if (!dead || !dead->m_loot || dead->IsAlive()) return false;
             Player* runner=Member(bot,s.looter);
@@ -3540,25 +3546,21 @@ namespace ai::vashj
         {
             // Once the last core is at the pillar, bring the stair tank
             // back before threat resets. Keep both elite tanks on their adds.
-            if (s->finalCarrier && s->finalCarrier==s->carrier
+            if (s->FinalCoreReady(bot)
                 && (s->announced || s->UntilFinalOpen(WorldTimer::getMSTime())<=8000u)
                 && !s->HoldingElite(bot,bot))
             {
-                Player* holder=Member(bot,s->finalCarrier);
-                if (holder && holder->GetItemByEntry(Core))
+                if (bot->CanReachWithMeleeAttack(boss) && bot->IsWithinLOSInMap(boss))
                 {
-                    if (bot->CanReachWithMeleeAttack(boss) && bot->IsWithinLOSInMap(boss))
-                    {
-                        botmove::Hold(bot,MovementOwner::BossMechanic);
-                        botmove::Face(bot,boss);
-                        return true;
-                    }
-                    Point const post=Ring(boss->GetAngle(bot),3.f);
-                    if (ClearRelay(bot,*s,post) && !CrossesElite(bot,*s,post))
-                    {
-                        Advance(bot,post);
-                        return true;
-                    }
+                    botmove::Hold(bot,MovementOwner::BossMechanic);
+                    botmove::Face(bot,boss);
+                    return true;
+                }
+                Point const post=Ring(boss->GetAngle(bot),3.f);
+                if (ClearRelay(bot,*s,post) && !CrossesElite(bot,*s,post))
+                {
+                    Advance(bot,post);
+                    return true;
                 }
             }
             if (id==s->looter)
