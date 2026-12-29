@@ -297,6 +297,7 @@ namespace
         uint32 guid = 0;
         State state = State::Idle;
         Spec spec = Spec::Unknown;
+        ai::encountercombat::WavePost wavePost;
         ai::resources::Budget manaBudget;
         ai::resources::Window manaWindow = ai::resources::Window::Ordinary;
         bool savingMana = false;
@@ -3102,7 +3103,7 @@ namespace
                 if ((consecration && !targetadmission::AllowsConsecrationHit(bot, enemy))
                     || PossibleAttackTargetsValue::ProtectBreakableCC(enemy, bot)
                     || (!scenario && enemy != jumpTarget && !partypos::EngagedByParty(bot, enemy)
-                        && enemy->GetVictim() != bot))
+                        && !encountercombat::CommittedWaveTarget(bot, enemy) && enemy->GetVictim() != bot))
                 {
                     if (jumpTarget)
                         memory->controlledChains.emplace(spell->Id, jumpTarget->GetObjectGuid());
@@ -3134,7 +3135,7 @@ namespace
                 }
                 if (defensive && !partypos::EngagedByParty(bot, enemy) && enemy->GetVictim() != bot) return reject(4, enemy);
                 if (enemy == jumpTarget) openingTargetFound = true;
-                if (partypos::EngagedByParty(bot, enemy) || scenario)
+                if (partypos::EngagedByParty(bot, enemy) || scenario || encountercombat::CommittedWaveTarget(bot, enemy))
                 {
                     ++actualHits;
                     if (targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(enemy))) continue;
@@ -9728,7 +9729,7 @@ namespace ai
         if (std::count_if(blast.begin(), blast.end(), [&](Unit* unit)
             { return !targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(unit))
                 && (unit == primary || partypos::EngagedByParty(s.bot, unit)
-                    || dpsfsm::SkipEngine(s.bot->GetGUIDLow())); }) < 2)
+                    || encountercombat::CommittedWaveTarget(s.bot, unit) || dpsfsm::SkipEngine(s.bot->GetGUIDLow())); }) < 2)
             return false;
         if (std::any_of(blast.begin(), blast.end(), [](Unit* victim)
             { return encountercombat::waves::IsHatchling(victim); }) && !encountercombat::waves::AoeReady(s.bot, WaveEntries)) return false;
@@ -9739,7 +9740,8 @@ namespace ai
             if (!encountertactics::AllowsGroupDamage(s.bot, victim, groupTargets)
                 || !PossibleAttackTargetsValue::AllowsTarget(victim, s.bot)
                 || PossibleAttackTargetsValue::ProtectBreakableCC(victim, s.bot)
-                || (!dpsfsm::SkipEngine(s.bot->GetGUIDLow()) && !partypos::EngagedByParty(s.bot, victim)))
+                || (!dpsfsm::SkipEngine(s.bot->GetGUIDLow()) && !partypos::EngagedByParty(s.bot, victim)
+                    && !encountercombat::CommittedWaveTarget(s.bot, victim)))
             {
                 m->controlledChains.emplace(learnedSeedId, primary->GetObjectGuid());
                 return false;
@@ -27840,7 +27842,7 @@ namespace ai
             || enemy->GetCombatManager().IsInEvadeMode() || !enemy->CanHaveThreatList()
             || !member->CanAttack(enemy) || enemy->IsCrowdControlled()) return false;
         if (!enemy->IsInCombat() && PossibleAttackTargetsValue::PriorityRankOf(enemy) != 5) return false;
-        if (!ai::bosshealing::IsBoss(enemy) && !IsBossSummon(enemy)) return false;
+        if (!encountercombat::RaidPickupTarget(member, enemy)) return false;
         auto const pickup = encountercombat::PickupFor(member, enemy);
         if (pickup != encountercombat::Pickup::Default)
             return pickup == encountercombat::Pickup::Wait;
@@ -29113,6 +29115,7 @@ namespace ai
             if (UseBossManaPotion(ai, m, bot)) return true;
 
             // Encounter actions share this FSM decision and skill budget.
+            if (encountercombat::DefendWave(ai, m->wavePost)) return true;
             if (encountercombat::waves::TryAreaSlow(ai)) return true;
 
             auto const mechanic = MechanicPosition(ai, m, playerPullMovement);

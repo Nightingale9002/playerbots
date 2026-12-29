@@ -1,4 +1,5 @@
 #include "playerbot/CombatResourcePolicy.h"
+#include "playerbot/encounters/hyjal/hyjal.h"
 #include "playerbot/encounters/vashj/vashj.h"
 #include "playerbot/encounters/karathress/karathress.h"
 #include "playerbot/encounters/solarian/solarian.h"
@@ -288,6 +289,25 @@ namespace ai::encountercombat
     bool HealDuringPickup(Player* member, Creature* enemy)
     {
         return enemy && enemy->GetMapId() == vashj::MapId && vashj::HealDuringPickup(member, enemy);
+    }
+
+    // Only these pickup mechanics may pause unrelated casts across the raid.
+    // This is separate from opening ownership and per-target threat limits.
+    bool RaidPickupTarget(Player* member, Creature* enemy)
+    {
+        if (!member || !enemy || !enemy->IsInMap(member)) return false;
+        switch (enemy->GetMapId())
+        {
+            case 548:
+                return leotheras::IsBoss(enemy) || enemy->GetEntry() == 21216 // Hydross resets
+                    || lurker::GuardianRoute(enemy) != 0;
+            case 568:
+                return zuljin::HoldForThreatReset(member, enemy);
+            case 544:
+                return enemy->GetEntry() == 17257; // Magtheridon, not his channelers
+            default:
+                return false;
+        }
     }
 
     Pickup PickupFor(Player* member, Creature* enemy)
@@ -832,9 +852,20 @@ namespace ai::encountercombat
         return morogrim::Collecting(bot);
     }
 
+    bool DefendWave(PlayerbotAI* ai, WavePost& post)
+    {
+        return hyjal::Defend(ai, post);
+    }
+
+    bool CommittedWaveTarget(Player* bot, Unit* enemy)
+    {
+        return hyjal::Invader(bot, enemy);
+    }
+
     bool PreparingPack(Player* bot)
     {
-        return karathress::Collecting(bot) || hydross::CollectorWave(bot) || morogrim::Collecting(bot);
+        return karathress::Collecting(bot) || hydross::CollectorWave(bot) || morogrim::Collecting(bot)
+            || hyjal::Preparing(bot);
     }
 
     bool UsesCollectedPack(Player* bot)
@@ -954,6 +985,7 @@ namespace ai::encountercombat
     ThreatDecision waves::PackThreat(Player* bot, Unit* target)
     {
         if (!bot || !target || target->GetTypeId() != TYPEID_UNIT) return {};
+        if (hyjal::Invader(bot, target)) return {ThreatAction::Allow, false};
         bool const fish = target->GetEntry() == morogrim::Lurker && bot->GetMapId() == morogrim::Map;
         bool const bird = IsHatchling(target) && bot->GetMapId() == 568;
         if ((!fish && !bird) || !target->IsAlive() || !target->IsInWorld() || !target->IsInMap(bot)
@@ -1083,7 +1115,7 @@ namespace ai::encountercombat
     bool BypassesThreatControl(Player* bot, Unit* target)
     {
         if (target && target->GetMapId()==vashj::MapId && vashj::FreeStriderDamage(bot,target)) return true;
-        if (waves::ReleasedHatcher(bot, target)) return true;
+        if (hyjal::Invader(bot, target) || waves::ReleasedHatcher(bot, target)) return true;
         if (leotheras::Whirling(target) || leotheras::PersonalTarget(bot,target)) return true;
         if (akilzon::GauntletBurstTarget(bot, target) || nightbane::IgnoresThreat(bot, target)
             || encountertactics::IgnoresThreat(target)

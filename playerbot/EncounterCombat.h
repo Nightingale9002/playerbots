@@ -230,6 +230,14 @@ namespace ai::encountercombat
     Creature* LooseTarget(Player* bot);
     bool CollectingPack(Player* bot);
     bool PreparingPack(Player* bot);
+    struct WavePost
+    {
+        unsigned instance = 0, wave = 0;
+        bool field = false, arrived = false;
+    };
+    bool DefendWave(PlayerbotAI* ai, WavePost& post);
+    bool CommittedWaveTarget(Player* bot, Unit* enemy);
+    bool RaidPickupTarget(Player* member, Creature* enemy);
     bool UsesCollectedPack(Player* bot);
     bool HasRecoveryApproach(Player* bot);
     Creature* HealerRecoveryAdd(Player* bot, bool& inPosition);
