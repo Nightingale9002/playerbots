@@ -648,6 +648,11 @@ namespace ai::vashj
         bool ClearRelay(Player* receiver,State const& s,Point const& post);
         bool CrossesElite(Player* bot,State const& s,Point const& p);
 
+        bool HunterBelowLip(Player* bot)
+        {
+            return bot->getClass()==CLASS_HUNTER && bot->GetDistance2d(X,Y,DIST_CALC_NONE)>StairLip*StairLip;
+        }
+
         bool FieldPost(Player* bot,State const& s,Player* hunter,Point& post)
         {
             // The platform lip breaks healing LOS to the lower steps. Start
@@ -1498,7 +1503,8 @@ namespace ai::vashj
             float score=d;
             if ((central || (walker && !slowed && !melee)) && (d>29.f || !bot->IsWithinLOSInMap(c))) continue;
             if (c->GetEntry()==Elite && melee) score-=450.f;
-            else if (c->GetEntry()==Strider && !melee && guard && c==walker && slowed && d<30.f)
+            else if (c->GetEntry()==Strider && !melee && guard && c==walker && slowed && d<30.f
+                && !HunterBelowLip(bot))
                 score-=35.f;
             else if (c->GetEntry()==Elite && (!guard || d<28.f)) score+=guard ? 60.f : -15.f;
             else continue;
@@ -2240,12 +2246,15 @@ namespace ai::vashj
             // Prefer a diagonal that offsets its run speed, then minimize drift.
             float const speed=bot->GetSpeed(MOVE_RUN);
             float const closing=std::min(speed,danger->GetSpeed(MOVE_RUN));
+            bool const hunterPull=victim==bot && bot->getClass()==CLASS_HUNTER;
+            float const lip=std::max(StairLip,std::hypot(start.x-X,start.y-Y));
             bool bestPullsAway=false;
             for (float step:{6.f,12.f,safe})
             {
                 for (float angle:{axis+Tau*.25f,axis-Tau*.25f,away+1.25f,away-1.25f,away+.65f,away-.65f,away})
                 {
                     Point p{start.x+step*std::cos(angle),start.y+step*std::sin(angle),Z};
+                    if (hunterPull && std::hypot(p.x-X,p.y-Y)>lip) continue;
                     LanePoint const end{p.x,p.y,0.f};
                     float room=safe+step;
                     for (auto const& k:s.kites)
@@ -2429,24 +2438,43 @@ namespace ai::vashj
             return ai->CastSpell(spell,pick);
         }
 
-        bool CoverChill(PlayerbotAI* ai,Creature* walker)
+        // A free instant can protect someone already in the chase corridor
+        // even at the stair lip. This never authorizes normal damage early.
+        bool BridgeSlow(PlayerbotAI* ai,State& s)
         {
             Player* bot=ai->GetBot();
-            // Establish the first slow in reach without waiting for a pickup.
-            if (!walker || !walker->IsAlive() || !walker->IsInCombat()
-                || !bot->IsWithinDistInMap(walker,20.f) || !bot->IsSpellReady(25464)
-                || ai->SkillIssuedThisTick() || bot->HasGCD(nullptr) || bot->IsNonMeleeSpellCasted(false))
-                return false;
-            // Permafrost extends Blizzard chill. Layer the 8 s shock while
-            // in range, then let it run down before another shaman casts.
-            for (Aura* aura:walker->GetAurasByType(SPELL_AURA_MOD_DECREASE_SPEED))
+            if (ai->SkillIssuedThisTick() || bot->HasGCD(nullptr)
+                || bot->IsNonMeleeSpellCasted(false,false,true)) return false;
+            uint32 const spell=bot->getClass()==CLASS_SHAMAN ? 25464u :
+                bot->getClass()==CLASS_HUNTER && !bot->HasAura(34477) ? 5116u :
+                bot->getClass()==CLASS_MAGE ? 31589u :
+                bot->getClass()==CLASS_WARLOCK ? 18223u : 0u;
+            bool const ready=spell && bot->HasSpell(spell) && bot->IsSpellReady(spell);
+            bool const net=bot->GetSkillValue(SKILL_TAILORING)>=300;
+            if (!ready && !net) return false;
+            for (auto const& k:s.kites)
             {
-                int32 const left=aura->GetAuraDuration();
-                if (left<0 || left>1500) return false;
+                Creature* c=s.Get(bot,k.strider);
+                if (!c || !c->IsAlive() || !c->IsInCombat() || !c->GetVictim()
+                    || !c->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)
+                    || !bot->CanAttack(c) || c->HasAuraType(SPELL_AURA_MOD_STUN)
+                    || c->HasAuraType(SPELL_AURA_MOD_ROOT)) continue;
+                // A hunter below the lip must not start a pull down the stairs.
+                if (c->GetVictim()!=bot && HunterBelowLip(bot)) continue;
+                bool const urgent=ChaseRoom(c,XY(c->GetVictim()))<StriderClearance;
+                if (!urgent && !k.onDeck) continue;
+                bool covered=false;
+                for (Aura* aura:c->GetAurasByType(SPELL_AURA_MOD_DECREASE_SPEED))
+                    if (aura->GetAuraDuration()<0 || aura->GetAuraDuration()>1500) { covered=true; break; }
+                if (covered || !bot->IsWithinLOSInMap(c)) continue;
+                if (ready && bot->IsWithinDistInMap(c,spell==25464 ? 20.f : spell==5116 ? 35.f : 30.f))
+                {
+                    botmove::Face(bot,c);
+                    if (ai->CanCastSpell(spell,c,EFFECT_MASK_ALL) && ai->CastSpell(spell,c)) return true;
+                }
+                if (urgent && net && TailoringNet(ai).Throw(bot,c)) return true;
             }
-            if (!bot->CanAttack(walker) || !bot->IsWithinLOSInMap(walker)) return false;
-            botmove::Face(bot,walker);
-            return ai->CanCastSpell(25464,walker,EFFECT_MASK_ALL) && ai->CastSpell(25464,walker);
+            return false;
         }
 
         // The active channel owns its whole circle, regardless of other
@@ -2768,7 +2796,6 @@ namespace ai::vashj
             auto* walker=s.Get(bot,s.Assignment(id)->strider);
             if (s.SnowDuty(id) && SustainBlizzard(ai,s,walker)) return true;
             if (id==s.reliefMage && s.kites.size()==1 && TakeSnow(ai,s,walker)) return true;
-            if (bot->getClass()==CLASS_SHAMAN && s.OnDeck(walker) && CoverChill(ai,walker)) return true;
         }
         if (!danger && bot->IsNonMeleeSpellCasted(false)) return false;
         float angle=std::atan2(y-cy,x-cx), radius=std::hypot(x-cx,y-cy);
@@ -2835,9 +2862,16 @@ namespace ai::vashj
             focus=healer ? nullptr : Focus(bot,false);
             // Finish the remaining elites from a safe firing position before
             // spending the opening burst moving to a preferred spread angle.
-            if (!danger && focus && (IsElemental(focus) || ((focus->GetEntry()==Strider || (s.phase==3 && focus->GetEntry()==Elite))
+            if (!danger && focus && (IsElemental(focus) || (s.phase==3 && (focus->GetEntry()==Strider || focus->GetEntry()==Elite)
                 && bot->IsWithinDistInMap(focus,WaterRange(bot)) && bot->IsWithinLOSInMap(focus)))) return false;
-            angle=it->second;
+            if (s.phase==2 && !s.kites.empty())
+            {
+                // Stay on the firing side of the chase. Do not cross the
+                // arena to match a seat while the last strider is alive.
+                if (radius>=RootClearance+1.6f && radius<=29.f
+                    && (!focus || (bot->IsWithinDistInMap(focus,WaterRange(bot)) && bot->IsWithinLOSInMap(focus)))) return false;
+            }
+            else angle=it->second;
             radius=(healer || (bot->getClass()==CLASS_SHAMAN && GroundingAnchor(bot))) ? 22.f
                 : bot->getClass()==CLASS_HUNTER ? 28.f : 26.f;
             if (!danger && partypos::ReachedPoint2d(bot,cx+radius*std::cos(angle),cy+radius*std::sin(angle),3.f)
@@ -2865,6 +2899,7 @@ namespace ai::vashj
                 float const score=danger ? std::hypot(x-p.x,y-p.y) : radius*std::abs(turn)+std::abs(r-radius);
                 if (score>=best || (danger && partypos::ReachedPoint2d(bot,p.x,p.y,1.6f))
                     || poisoned(p.x,p.y) || (!tank && crowded(p.x,p.y))
+                    || (s.phase==2 && !ClearRelay(bot,s,p))
                     || (!tank && CrossesElite(bot,s,p))
                     || !partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)) continue;
                 if (!danger && patient && (patient->GetDistance2d(p.x,p.y)>36.f
@@ -2893,12 +2928,14 @@ namespace ai::vashj
         auto it=s->angle.find(id);
         if (s->phase==3 && (!bot->HasAura(ToxicSpores) || bot->HasAura(Entangle))
             && FreeFromSpores(ai)) return true;
+        bool const slowed=s->phase>=2 && !s->kites.empty() && !bot->GetItemByEntry(Core) && BridgeSlow(ai,*s);
         if ((s->phase==3 || (s->phase==2 && !bot->GetItemByEntry(Core))) && !s->kites.empty()
             && ai->CanMove() && !ai->IsJumping() && GiveWay(bot,*s))
         {
             s->Ready(bot,false);
             return true;
         }
+        if (slowed) return true;
         if (s->phase==2 && CoreDuty(bot,*s)) return true;
         if (tank && s->phase!=2 && CoverTank(ai,*s,boss)) return true;
         if (s->phase==2 && bot->GetItemByEntry(Core)) return false;
@@ -2990,7 +3027,7 @@ namespace ai::vashj
         // Leave the handoff clear before the next elite faces the raid.
         // Core duty and immediate escapes take precedence over normal posts.
         if (!tank && (healer || !ai->IsMelee(bot)) && !bot->IsNonMeleeSpellCasted(false)
-            && id!=s->relay && id!=s->looter && bot->GetDistance2d(X,Y,DIST_CALC_NONE)<EliteStackRadius)
+            && id!=s->relay && id!=s->looter && bot->GetDistance2d(X,Y,DIST_CALC_NONE)<EliteStackRadius*EliteStackRadius)
         {
             float const a=boss->GetAngle(bot);
             for (float offset:{0.f,.52f,-.52f,1.05f,-1.05f,1.57f,-1.57f})
@@ -3217,17 +3254,22 @@ namespace ai::vashj
         Unit* target=(!tank && !healer) ? Focus(bot,ai->IsMelee(bot)) : nullptr;
         // Stage during the final core hold. Never delay the opener or
         // withdraw the stair guards, interceptors or their field healers.
-        if (s->finalCarrier && s->finalCarrier==s->carrier && s->kites.empty()
+        if (s->finalCarrier && s->finalCarrier==s->carrier
             && !tank && s->finalAngle.count(id) && !s->Guard(id) && !s->Inner(id)
             && s->Available(bot) && !Chosen(*s,id) && !FieldPatient(bot,*s)
-            && (!target || target->GetEntry()==Elite))
+            && (s->kites.empty() || healer || (target && target->GetEntry()==Strider))
+            && (!target || !IsElemental(target)))
         {
             Player* holder=Member(bot,s->finalCarrier);
             Player* patient=nullptr;
             bool dedicated=false;
             if (holder && holder->GetItemByEntry(Core)
                 && (!healer || !HealDuty(bot,patient,dedicated) || !dedicated))
-                return FinalPost(ai,*s,false,healer);
+            {
+                if (FinalPost(ai,*s,false,healer)) return true;
+                if (healer || !target || (bot->IsWithinDistInMap(target,WaterRange(bot))
+                    && bot->IsWithinLOSInMap(target))) return false;
+            }
         }
         auto* duty=s->Assignment(id);
         Creature* walker=duty ? s->Get(bot,duty->strider) : nullptr;
@@ -3254,11 +3296,6 @@ namespace ai::vashj
         bool const water=target && target->GetEntry()==Enchanted;
         if (id==s->looter && target && target->GetEntry()==Tainted && ai->IsMelee(bot))
             return !bot->CanReachWithMeleeAttack(target) && RunToCore(bot,*s,target);
-        // Cover either approach without changing the raid's damage target.
-        if (bot->getClass()==CLASS_SHAMAN && !healer && !tank && !tainted
-            && (!target || (target->GetEntry()!=Tainted && !water)))
-            for (auto const& k:s->kites)
-                if (k.onDeck && CoverChill(ai,s->Get(bot,k.strider))) return true;
         // Spend only a free instant on platform water. Preserve the main target and movement.
         if (!water && !tainted && !tank && !healer && (!target || target->GetEntry()!=Tainted)
             && !ai->SkillIssuedThisTick() && !bot->HasGCD(nullptr) && !bot->IsNonMeleeSpellCasted(false,false,true))
@@ -3308,24 +3345,15 @@ namespace ai::vashj
             if ((!bot->IsWithinDistInMap(walker,reach) || !bot->IsWithinLOSInMap(walker))
                 && CloseStriderRange(bot,*s,walker,reach)) return true;
         }
-        // All four hunters normally have a corner. Slow from the post before
-        // returning to the outer wave; never leave the post to seek a shot.
-        if (bot->getClass()==CLASS_HUNTER && (!tainted || !tainted->IsAlive()) && !bot->HasAura(34477)
-            && bot->IsSpellReady(5116) && !bot->HasGCD(nullptr) && !bot->IsNonMeleeSpellCasted(false,false,true))
-            for (auto const& k:s->kites)
-            {
-                Creature* add=s->Get(bot,k.strider);
-                if (!k.onDeck || !add || !add->IsAlive() || !add->IsInCombat()
-                    || add->HasAuraType(SPELL_AURA_MOD_STUN) || !bot->IsWithinDistInMap(add,35.f)
-                    || !bot->IsWithinLOSInMap(add,true)) continue;
-                // Bridge a fading slow on the approach, before melee range.
-                bool covered=false;
-                for (Aura* aura:add->GetAurasByType(SPELL_AURA_MOD_DECREASE_SPEED))
-                    if (aura->GetAuraDuration()<0 || aura->GetAuraDuration()>1000) { covered=true; break; }
-                if (covered) continue;
-                botmove::Face(bot,add);
-                if (ai->CanCastSpell(5116,add,EFFECT_MASK_ALL) && ai->CastSpell(5116,add)) return true;
-            }
+        if (bot->getClass()==CLASS_HUNTER && std::any_of(s->kites.begin(),s->kites.end(),[&](auto const& k) {
+            auto* add=s->Get(bot,k.strider);
+            return add && add->IsAlive() && add->GetVictim()==bot;
+        }))
+        {
+            // GiveWay already ran. Do not resume a downhill guard route mid-chase.
+            botmove::Hold(bot,MovementOwner::BossMechanic);
+            return false;
+        }
         if (guard!=s->guards.end() && (!tainted || !tainted->IsAlive()))
         {
             bool sidestep;
@@ -3416,6 +3444,7 @@ namespace ai::vashj
             {
                 Creature* c=s->Get(bot,guid);
                 if (!c || !c->IsAlive() || c->GetEntry()!=Strider || !s->OnDeck(c) || c->HasAuraType(SPELL_AURA_MOD_STUN)) continue;
+                if (HunterBelowLip(bot) && c->GetVictim()!=bot) continue;
                 // Do not interrupt the Blizzard channel to cast a net.
                 if (!s->SnowDuty(id) && !healer && !tank && !bot->isRealPlayer()
                     && bot->GetSkillValue(SKILL_TAILORING)>=300 && !c->HasAuraType(SPELL_AURA_MOD_ROOT)
