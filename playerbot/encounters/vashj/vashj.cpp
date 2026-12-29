@@ -1105,11 +1105,23 @@ namespace ai::vashj
         }
     }
 
+    static bool HeldByTank(Player* bot, State const& s, Unit* enemy)
+    {
+        Unit* victim=enemy->GetVictim();
+        return victim && (s.phase!=3 || (victim->IsAlive() && !victim->HasCharmer()))
+            && std::any_of(s.tanks.begin(),s.tanks.end(),[&](unsigned id) { return Member(bot,id)==victim; });
+    }
+
     bool MaintainFocusDots(Player* bot, Unit* focus, Unit* other)
     {
-        if (!FreeStriderDamage(bot,focus)) return false;
+        if (!focus || (focus->GetEntry()!=Boss && !FreeStriderDamage(bot,focus))) return false;
         auto s=encountergroup::VashjState(bot);
-        if (!s || !s->Available(bot) || Chosen(*s,bot->GetGUIDLow())) return false;
+        if (!s) return false;
+        if (focus->GetEntry()==Boss)
+        {
+            if (s->phase!=3 || focus->GetObjectGuid()!=s->boss || bot->HasAura(StaticCharge)) return false;
+        }
+        else if (!s->Available(bot) || Chosen(*s,bot->GetGUIDLow())) return false;
         if (!other) return true;
         // Keep one secondary elite per caster. Never start a chain of
         // secondary DoTs before landing damage on the primary.
@@ -1118,9 +1130,7 @@ namespace ai::vashj
             if (auto* add=s->Get(bot,guid); add && add!=other && add->GetEntry()==Elite && add->IsAlive())
                 for (auto* aura:add->GetAurasByType(SPELL_AURA_PERIODIC_DAMAGE))
                     if (aura->GetCasterGuid()==bot->GetObjectGuid()) return false;
-        Unit* holder=other->GetVictim();
-        return other->GetEntry()==Elite && holder && std::any_of(s->tanks.begin(),s->tanks.end(),
-            [&](unsigned id) { return Member(bot,id)==holder; });
+        return other->GetEntry()==Elite && HeldByTank(bot,*s,other);
     }
 
     bool HealDuringPickup(Player* bot, Unit* enemy)
@@ -1395,7 +1405,7 @@ namespace ai::vashj
     {
         if (!target || target->GetEntry()!=Elite) return false;
         auto s=Active(bot);
-        if (!s || s->phase<2) return false;
+        if (!s || s->phase!=2) return false;
         // While the strider approaches, idle warlocks can seed the stack.
         // The shared area layer still admits each host and the full blast.
         if (s->HasDeckStrider()
@@ -1411,15 +1421,15 @@ namespace ai::vashj
 
     Unit* NearbyElite(Player* bot,Unit* focus)
     {
-        if (!focus || !focus->IsAlive() || (focus->GetEntry()!=Strider && focus->GetEntry()!=Elite)) return nullptr;
+        if (!focus || !focus->IsAlive() || (focus->GetEntry()!=Strider && focus->GetEntry()!=Elite && focus->GetEntry()!=Boss)) return nullptr;
         auto s=Active(bot);
         if (!s || s->phase<2 || (s->phase==2 && (!s->Available(bot) || Chosen(*s,bot->GetGUIDLow())))) return nullptr;
-        auto tanked=[&](Unit* enemy) {
-            return enemy->GetVictim() && std::any_of(s->tanks.begin(),s->tanks.end(),[&](unsigned id) {
-                return Member(bot,id)==enemy->GetVictim();
-            });
-        };
-        if (focus->GetEntry()==Strider)
+        auto tanked=[&](Unit* enemy) { return HeldByTank(bot,*s,enemy); };
+        if (focus->GetEntry()==Boss)
+        {
+            if (s->phase!=3 || focus->GetObjectGuid()!=s->boss || !tanked(focus)) return nullptr;
+        }
+        else if (focus->GetEntry()==Strider)
         {
             // Preserve the snow pair's single-cast threat forecast and the shaman's bolt.
             if (SnowCaster(bot,focus) || bot->getClass()==CLASS_SHAMAN) return nullptr;
@@ -1428,12 +1438,8 @@ namespace ai::vashj
         }
         else
         {
-            // In P3 even the last elite can be cleaved with Vashj. The
-            // common area layer still checks both targets and the full blast.
-            if (s->phase==3 && tanked(focus))
-                if (Creature* boss=s->Get(bot,s->boss); boss && boss->IsAlive() && tanked(boss)
-                    && bot->CanAttack(boss) && focus->IsWithinDistInMap(boss,8.f)
-                    && boss->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)) return boss;
+            // A loose P3 elite is a rescue target, not an area anchor.
+            if (s->phase==3) return nullptr;
             // A bear may still hold a second elite beside the collector.
             // Keep the ordinary same-tank pack when it is already available.
             if ((s->HasDeckStrider() && bot->getClass()!=CLASS_WARLOCK)
@@ -1465,10 +1471,12 @@ namespace ai::vashj
                             return c;
                 if (auto* urgent=AssistWater(bot,*s,melee)) return urgent;
                 if (auto* water=WaterInReach(bot,*s,melee)) return water;
+                // Keep single-target damage on Vashj while tanks hold the pack.
                 Creature* lowest=nullptr;
                 for (auto guid:s->nearby)
                     if (auto* c=s->Get(bot,guid); c && c->GetEntry()==Elite && c->IsAlive()
                         && bot->CanAttack(c) && c->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)
+                        && c->GetVictim() && !HeldByTank(bot,*s,c)
                         && (!lowest || c->GetHealth()<lowest->GetHealth())) lowest=c;
                 if (lowest) return lowest;
             }
@@ -2816,7 +2824,11 @@ namespace ai::vashj
         bool const addTank=tank && !mt;
         float const cx=spread || addTank ? boss->GetPositionX() : X;
         float const cy=spread || addTank ? boss->GetPositionY() : Y;
-        bool const close=s.phase==3 && spread && std::hypot(x-cx,y-cy)<RootClearance;
+        // Keep shamans inside grounding range without oscillating at the
+        // Entangle edge. Only retreat inside 17.4 yd, aim for 19 yd.
+        bool const innerShaman=s.phase==3 && spread && bot->getClass()==CLASS_SHAMAN;
+        float const clearance=innerShaman ? 17.4f : RootClearance;
+        bool const close=s.phase==3 && spread && std::hypot(x-cx,y-cy)<clearance;
         bool const pool=poisoned(x,y);
         bool const danger=pool || close || (!tank && crowded(x,y))
             || (mt && boss->GetVictim()==bot && poisoned(boss->GetPositionX(),boss->GetPositionY()));
@@ -2888,7 +2900,7 @@ namespace ai::vashj
             auto isolated=[&](float px,float py,float pz) {
                 return !crowded(px,py) && !poisoned(px,py) && !CrossesElite(bot,s,{px,py,pz});
             };
-            if (partypos::FindNearestCombatPosition(bot,boss,RootClearance+1.6f,38.f,
+            if (partypos::FindNearestCombatPosition(bot,boss,clearance+1.6f,38.f,
                 exit.x,exit.y,exit.z,false,false,false,false,false,isolated))
             {
                 return EscapeStarted(bot,Move(bot,exit,.5f));
@@ -2898,8 +2910,15 @@ namespace ai::vashj
         else if (auto it=s.finalAngle.find(id); it!=s.finalAngle.end())
         {
             focus=healer ? nullptr : Focus(bot,false);
-            // Finish the remaining elites from a safe firing position before
-            // spending the opening burst moving to a preferred spread angle.
+            // Once a ranged attacker has a safe firing position, retire the
+            // previous return path and keep lower-priority moves from restarting it.
+            if (s.phase==3 && !danger && focus && focus->GetEntry()==Boss && !ai->IsMelee(bot)
+                && radius<=(innerShaman ? 22.f : 29.f) && bot->IsWithinDistInMap(focus,WaterRange(bot))
+                && bot->IsWithinLOSInMap(focus))
+            {
+                botmove::Hold(bot,MovementOwner::BossMechanic);
+                return false;
+            }
             if (!danger && focus && (IsElemental(focus) || (s.phase==3 && (focus->GetEntry()==Strider || focus->GetEntry()==Elite)
                 && bot->IsWithinDistInMap(focus,WaterRange(bot)) && bot->IsWithinLOSInMap(focus)))) return false;
             if (s.phase==2 && !s.kites.empty())
@@ -2910,7 +2929,7 @@ namespace ai::vashj
                     && (!focus || (bot->IsWithinDistInMap(focus,WaterRange(bot)) && bot->IsWithinLOSInMap(focus)))) return false;
             }
             else angle=it->second;
-            radius=(healer || (bot->getClass()==CLASS_SHAMAN && GroundingAnchor(bot))) ? 22.f
+            radius=innerShaman ? 19.f : healer ? 22.f
                 : bot->getClass()==CLASS_HUNTER ? 28.f : 26.f;
             if (!danger && partypos::ReachedPoint2d(bot,cx+radius*std::cos(angle),cy+radius*std::sin(angle),3.f)
                 && (!focus || (bot->IsWithinDistInMap(focus,WaterRange(bot)) && bot->IsWithinLOSInMap(focus)))) return false;
@@ -2919,7 +2938,7 @@ namespace ai::vashj
         if (danger && !charged)
         {
             angle=std::atan2(y-cy,x-cx);
-            radius=std::clamp(std::hypot(x-cx,y-cy),spread ? 22.f : 8.f,28.f);
+            radius=std::clamp(std::hypot(x-cx,y-cy),innerShaman ? 19.f : spread ? 22.f : 8.f,28.f);
         }
         Player* patient=nullptr;
         bool dedicated=false;
@@ -2930,7 +2949,7 @@ namespace ai::vashj
         for (float turn:{0.f,.4f,-.4f,.8f,-.8f,1.2f,-1.2f,1.6f,-1.6f,2.f,-2.f,2.4f,-2.4f,2.8f,-2.8f,3.14f})
             for (float r:{radius,std::max(6.f,radius-6.f),std::min(29.f,radius+6.f)})
             {
-                if ((spread && r<RootClearance+1.6f) || (addTank && !danger && r>6.f)) continue;
+                if ((spread && r<clearance+1.6f) || (addTank && !danger && r>6.f)) continue;
                 Point p=Ring(angle+turn,r);
                 p.x+=cx-X;
                 p.y+=cy-Y;
