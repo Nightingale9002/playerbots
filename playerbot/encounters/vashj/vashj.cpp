@@ -2872,6 +2872,21 @@ namespace ai::vashj
                 return hazard::HazardBlocks(bot,zone,x,y,zone.z);
             });
         };
+        // Reject blocked endpoints before ranking them. Reuse the escape
+        // snapshot, and avoid a full route query when already in position.
+        std::vector<hazard::Hazard> hazards;
+        bool scanned=false;
+        auto routes=[&]() -> std::vector<hazard::Hazard> const& {
+            if (!scanned)
+            {
+                hazards=botmove::RouteHazards(bot);
+                scanned=true;
+            }
+            return hazards;
+        };
+        auto clear=[&](float px,float py,float pz) {
+            return !poisoned(px,py) && botmove::OutsideHazards(bot,routes(),G3D::Vector3(px,py,pz));
+        };
         bool const charged=bot->HasAura(StaticCharge);
         auto crowded=[&](float x,float y) {
             for (GroupReference* ref=bot->GetGroup()->GetFirstMember();ref;ref=ref->next())
@@ -2894,15 +2909,20 @@ namespace ai::vashj
         float const clearance=innerShaman ? 17.4f : RootClearance;
         bool const close=s.phase==3 && spread && std::hypot(x-cx,y-cy)<clearance;
         bool const pool=poisoned(x,y);
-        bool const danger=pool || close || (!mt && crowded(x,y))
+        // A charmed ally can leave hostile ground effects under a firing position.
+        std::list<hazard::Hazard> stored;
+        if (!pool && s.phase==3) hazard::BuildStoredHazards(bot,stored);
+        bool const floor=pool || std::any_of(stored.begin(),stored.end(),[&](hazard::Hazard const& zone) {
+            return zone.kind==hazard::HazardKind::GroundAoe && botmove::RouteHazardBlocks(bot,zone,x,y,bot->GetPositionZ());
+        });
+        bool const danger=floor || close || (!mt && crowded(x,y))
             || (mt && boss->GetVictim()==bot && poisoned(boss->GetPositionX(),boss->GetPositionY()));
-        if (pool || close)
+        if (floor || close)
         {
             // Keep an admitted escape instead of changing the goal every tick.
             // A blocked shortest exit must not consume every update at a mesh seam.
-            auto const hazards=botmove::RouteHazards(bot);
-            auto const result=pool ? botmove::EscapeFromHazards(bot,hazards,s.sporeBudget)
-                                   : botmove::EscapeFromHazards(bot,hazards);
+            auto const result=pool ? botmove::EscapeFromHazards(bot,routes(),s.sporeBudget)
+                                   : botmove::EscapeFromHazards(bot,routes());
             if (result==botmove::HazardEscape::Moving || result==botmove::HazardEscape::Deferred) return true;
         }
         if (!danger && !tank && !healer && !s.kites.empty())
@@ -2926,7 +2946,7 @@ namespace ai::vashj
                     return false;
                 }
                 auto isolated=[&](float px,float py,float pz) {
-                    return !crowded(px,py) && !poisoned(px,py) && !CrossesElite(bot,s,{px,py,pz});
+                    return !crowded(px,py) && clear(px,py,pz) && !CrossesElite(bot,s,{px,py,pz});
                 };
                 Point exit{};
                 if (partypos::FindNearestCombatPosition(bot,boss,10.f,15.f,
@@ -2982,7 +3002,7 @@ namespace ai::vashj
             // Entangle. Search from the carrier and check the route before moving.
             Point exit{};
             auto isolated=[&](float px,float py,float pz) {
-                return !crowded(px,py) && !poisoned(px,py) && !CrossesElite(bot,s,{px,py,pz});
+                return !crowded(px,py) && clear(px,py,pz) && !CrossesElite(bot,s,{px,py,pz});
             };
             if (partypos::FindNearestCombatPosition(bot,boss,clearance+1.6f,38.f,
                 exit.x,exit.y,exit.z,false,false,false,false,false,isolated))
@@ -2997,7 +3017,7 @@ namespace ai::vashj
             // Once a ranged attacker has a safe firing position, retire the
             // previous return path and keep lower-priority moves from restarting it.
             if (s.phase==3 && !danger && focus && focus->GetEntry()==Boss && !ai->IsMelee(bot)
-                && radius<=(innerShaman ? 22.f : 31.f) && bot->IsWithinDistInMap(focus,WaterRange(bot))
+                && (!innerShaman || radius<=22.f) && bot->IsWithinDistInMap(focus,WaterRange(bot))
                 && bot->IsWithinLOSInMap(focus))
             {
                 botmove::Hold(bot,MovementOwner::BossMechanic);
@@ -3012,7 +3032,9 @@ namespace ai::vashj
                 if (radius>=RootClearance+1.6f && radius<=29.f
                     && (!focus || (bot->IsWithinDistInMap(focus,WaterRange(bot)) && bot->IsWithinLOSInMap(focus)))) return false;
             }
-            else angle=it->second;
+            // After a dodge, regain range on this side. Assigned angles
+            // still govern the transition and healer coverage.
+            else if (s.phase!=3 || healer || ai->IsMelee(bot)) angle=it->second;
             radius=innerShaman ? 19.f : healer ? 22.f
                 : bot->getClass()==CLASS_HUNTER ? 30.f : 28.f;
             if (!danger && partypos::ReachedPoint2d(bot,cx+radius*std::cos(angle),cy+radius*std::sin(angle),3.f)
@@ -3039,10 +3061,10 @@ namespace ai::vashj
                 p.y+=cy-Y;
                 float const score=danger ? std::hypot(x-p.x,y-p.y) : radius*std::abs(turn)+std::abs(r-radius);
                 if (score>=best || (danger && partypos::ReachedPoint2d(bot,p.x,p.y,1.6f))
-                    || poisoned(p.x,p.y) || ((!tank || addTank) && crowded(p.x,p.y))
+                    || ((!tank || addTank) && crowded(p.x,p.y))
                     || (s.phase==2 && !ClearRelay(bot,s,p))
                     || (!tank && CrossesElite(bot,s,p))
-                    || !partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)) continue;
+                    || !partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z) || !clear(p.x,p.y,p.z)) continue;
                 if (!danger && patient && (patient->GetDistance2d(p.x,p.y)>36.f
                     || !patient->IsWithinLOS(p.x,p.y,p.z+bot->GetCollisionHeight()))) continue;
                 if (!danger && focus && (focus->GetDistance2d(p.x,p.y)>range
