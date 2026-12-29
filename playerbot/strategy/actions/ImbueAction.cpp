@@ -4,8 +4,74 @@
 #include "playerbot/PlayerbotAI.h"
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/ServerFacade.h"
+#include "playerbot/PartySupply.h"
+#include "playerbot/PlayerbotFactory.h"
+#include "playerbot/AiFactory.h"
+#include "playerbot/WeaponEnchantPolicy.h"
 
 using namespace ai;
+
+ItemPrototype const* ai::SelectWeaponConsumable(PlayerbotAI* ai, Item* weapon, bool useOil)
+{
+    Player* bot = ai ? ai->GetBot() : nullptr;
+    if (!bot || !weapon || !weapon->GetProto() || weapon->GetProto()->Class != ITEM_CLASS_WEAPON)
+        return nullptr;
+
+    if (Item* stocked = useOil ? ai->FindOilFor(weapon) : ai->FindStoneFor(weapon))
+    {
+        ItemPrototype const* proto = stocked->GetProto();
+        if (proto->ItemId != CONSUM_ID_ELEMENTAL_SHARPENING_STONE || bot->GetInstanceId() != 0)
+            return proto;
+    }
+    if (!ai->HasCheat(BotCheatMask::item) || bot->isRealPlayer())
+        return nullptr;
+
+    auto firstUsable = [bot](std::initializer_list<uint32> ids) -> ItemPrototype const*
+    {
+        for (uint32 id : ids)
+        {
+            if (id == CONSUM_ID_ELEMENTAL_SHARPENING_STONE && bot->GetInstanceId() == 0)
+                continue;
+            ItemPrototype const* proto = sObjectMgr.GetItemPrototype(id);
+            if (proto && bot->CanUseItem(proto) == EQUIP_ERR_OK)
+                return proto;
+        }
+        return nullptr;
+    };
+
+    auto const kind = weaponenchant::ForSpec(bot->getClass(), AiFactory::GetPlayerSpecTab(bot));
+    if (useOil)
+    {
+        if (kind == weaponenchant::Kind::WizardOil)
+            return firstUsable({CONSUM_ID_SUPERIOR_WIZARD_OIL, CONSUM_ID_BRILLIANT_WIZARD_OIL,
+                CONSUM_ID_WIZARD_OIL, CONSUM_ID_LESSER_WIZARD_OIL, CONSUM_ID_MINOR_WIZARD_OIL});
+        if (kind == weaponenchant::Kind::ManaOil)
+            return firstUsable({CONSUM_ID_SUPERIOR_MANA_OIL, CONSUM_ID_BRILLIANT_MANA_OIL,
+                CONSUM_ID_LESSER_MANA_OIL, CONSUM_ID_MINOR_MANA_OIL});
+        return nullptr;
+    }
+    if (kind != weaponenchant::Kind::Stone)
+        return nullptr;
+    switch (weapon->GetProto()->SubClass)
+    {
+        case ITEM_SUBCLASS_WEAPON_SWORD:
+        case ITEM_SUBCLASS_WEAPON_SWORD2:
+        case ITEM_SUBCLASS_WEAPON_AXE:
+        case ITEM_SUBCLASS_WEAPON_AXE2:
+        case ITEM_SUBCLASS_WEAPON_DAGGER:
+            return firstUsable({CONSUM_ID_ADAMANTITE_SHARPENING_STONE, CONSUM_ID_FEL_SHARPENING_STONE,
+                CONSUM_ID_ELEMENTAL_SHARPENING_STONE, CONSUM_ID_DENSE_SHARPENING_STONE,
+                CONSUM_ID_SOL_SHARPENING_STONE, CONSUM_ID_HEAVY_SHARPENING_STONE,
+                CONSUM_ID_COARSE_SHARPENING_STONE, CONSUM_ID_ROUGH_SHARPENING_STONE});
+        case ITEM_SUBCLASS_WEAPON_MACE:
+        case ITEM_SUBCLASS_WEAPON_MACE2:
+            return firstUsable({CONSUM_ID_ADAMANTITE_WEIGHTSTONE, CONSUM_ID_FEL_WEIGHTSTONE,
+                CONSUM_ID_DENSE_WEIGHTSTONE, CONSUM_ID_SOLID_WEIGHTSTONE,
+                CONSUM_ID_HEAVY_WEIGHTSTONE, 3240u, CONSUM_ID_ROUGH_WEIGHTSTONE});
+        default:
+            return nullptr;
+    }
+}
 
 bool ImbueWithStoneAction::Execute(Event& event)
 {
@@ -53,16 +119,10 @@ bool ImbueWithStoneAction::Execute(Event& event)
         Item* mainWeapon = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND);
         if (mainWeapon && mainWeapon->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT) == 0)
         {
-            Item* stone = ai->FindStoneFor(mainWeapon);
-            // Do not use Elemental Sharpening Stone outside instances
-            if (stone && stone->GetProto())
-            {
-                if (stone->GetProto()->DisplayInfoID == ELEMENTAL_SHARPENING_DISPLAYID && bot->GetInstanceId() == 0)
-                    stone = nullptr;
-            }
+            ItemPrototype const* stone = SelectWeaponConsumable(ai, mainWeapon, false);
 
             if (stone)
-                return UseItem(requester, stone->GetEntry(), mainWeapon);
+                return UseItem(requester, stone->ItemId, mainWeapon);
         }
     }
 
@@ -70,16 +130,10 @@ bool ImbueWithStoneAction::Execute(Event& event)
     Item* secondaryWeapon = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND);
     if (secondaryWeapon && secondaryWeapon->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT) == 0)
     {
-        Item* stone = ai->FindStoneFor(secondaryWeapon);
-        // Do not use Elemental Sharpening Stone outside instances
-        if (stone && stone->GetProto())
-        {
-            if (stone->GetProto()->DisplayInfoID == ELEMENTAL_SHARPENING_DISPLAYID && bot->GetInstanceId() == 0)
-                stone = nullptr;
-        }
+        ItemPrototype const* stone = SelectWeaponConsumable(ai, secondaryWeapon, false);
 
         if (stone)
-            return UseItem(requester, stone->GetEntry(), secondaryWeapon);
+            return UseItem(requester, stone->ItemId, secondaryWeapon);
     }
 
     return false;
@@ -119,12 +173,7 @@ bool ImbueWithStoneAction::isUseful()
     Item* secondaryWeapon = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND);
     if (secondaryWeapon && secondaryWeapon->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT) == 0)
     {
-        Item* stone = ai->FindStoneFor(secondaryWeapon);
-        if (stone && stone->GetProto())
-        {
-            if (stone->GetProto()->DisplayInfoID == ELEMENTAL_SHARPENING_DISPLAYID && bot->GetInstanceId() == 0)
-                stone = nullptr;
-        }
+        ItemPrototype const* stone = SelectWeaponConsumable(ai, secondaryWeapon, false);
 
         if (stone)
             return true;
@@ -136,12 +185,7 @@ bool ImbueWithStoneAction::isUseful()
         Item* mainWeapon = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND);
         if (mainWeapon && mainWeapon->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT) == 0)
         {
-            Item* stone = ai->FindStoneFor(mainWeapon);
-            if (stone && stone->GetProto())
-            {
-                if (stone->GetProto()->DisplayInfoID == ELEMENTAL_SHARPENING_DISPLAYID && bot->GetInstanceId() == 0)
-                    stone = nullptr;
-            }
+            ItemPrototype const* stone = SelectWeaponConsumable(ai, mainWeapon, false);
 
             if (stone)
                 return true;
@@ -169,10 +213,10 @@ bool ImbueWithOilAction::Execute(Event& event)
     Item* weapon = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND);
     if (weapon && weapon->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT) == 0)
     {
-        Item* oil = ai->FindOilFor(weapon);
+        ItemPrototype const* oil = SelectWeaponConsumable(ai, weapon, true);
         if (oil)
         {
-            return UseItem(requester, oil->GetEntry(), weapon);
+            return UseItem(requester, oil->ItemId, weapon);
         }
     }
 
@@ -187,7 +231,7 @@ bool ImbueWithOilAction::isUseful()
     Item* weapon = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND);
     if (weapon && weapon->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT) == 0)
     {
-        if (ai->FindOilFor(weapon))
+        if (SelectWeaponConsumable(ai, weapon, true))
         {
             return true;
         }
@@ -214,6 +258,13 @@ bool TryEmergencyAction::Execute(Event& event)
             SetDuration(sPlayerbotAIConfig.globalCoolDown);
             return true;
         }
+        UseBandageAction fallback(ai);
+        if (ai->HasCheat(BotCheatMask::item) && fallback.isUseful() && fallback.isPossible()
+            && partysupply::UseSupplyItemAction(ai).Use(fallback.GetItemId()))
+        {
+            SetDuration(sPlayerbotAIConfig.globalCoolDown);
+            return true;
+        }
     }
 
     // Else loop over the list of health consumable to pick one
@@ -228,5 +279,5 @@ bool TryEmergencyAction::Execute(Event& event)
         }
     }
 
-    return false;
+    return ai->HasCheat(BotCheatMask::item) && partysupply::TryEmergencyConsumable(ai);
 }

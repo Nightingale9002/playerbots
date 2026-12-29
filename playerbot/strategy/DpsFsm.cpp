@@ -1,4 +1,5 @@
 #include "playerbot/CombatResourcePolicy.h"
+#include "Common.h"
 #include "playerbot/EncounterCombat.h"
 #include "playerbot/BotCombatRank.h"
 #include "playerbot/EncounterPullCountdown.h"
@@ -69,6 +70,7 @@
 #include "playerbot/SpellTargetAdmission.h"
 #include "playerbot/CombatControl.h"
 #include "playerbot/PartySupply.h"
+#include "playerbot/strategy/actions/ImbueAction.h"
 #include "playerbot/HealCastEstimate.h"
 #include "playerbot/PaladinBossRecoveryPolicy.h"
 #include "playerbot/DebuffRecovery.h"
@@ -22102,18 +22104,15 @@ namespace ai
             Item* const imbueMainhand = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND);
             if (imbueMainhand && imbueMainhand->GetProto()->Class == ITEM_CLASS_WEAPON)
             {
-                Item* selected = nullptr;
-                if (weaponKind == ai::weaponenchant::Kind::Stone)
-                    selected = ai->FindStoneFor(imbueMainhand);
-                else
-                    selected = ai->FindOilFor(imbueMainhand);
+                ItemPrototype const* selected = ai::SelectWeaponConsumable(ai, imbueMainhand,
+                    weaponKind != ai::weaponenchant::Kind::Stone);
 
                 bool matches = imbueMainhand->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT) != 0;
                 // Oils must match the selected specialization, including when an old stone occupies TEMP.
                 if (selected && weaponKind != ai::weaponenchant::Kind::Stone)
                 {
                     matches = false;
-                    for (auto const& spell : selected->GetProto()->Spells)
+                    for (auto const& spell : selected->Spells)
                         if (spell.SpellId && tempEnchantIs(imbueMainhand, spell.SpellId)) matches = true;
                 }
                 if (matches)
@@ -22125,9 +22124,8 @@ namespace ai
                     auto* const windfuryTotem = ai->GetAiObjectContext()->GetValue<bool>("has totem", "windfury totem");
                     if (weaponKind == ai::weaponenchant::Kind::Stone && windfuryTotem && windfuryTotem->Get())
                         prepLog("weapon enchant", "windfury totem");
-                    else
+                    else if (partysupply::UseSupplyItemAction(ai).UseOnItem(selected->ItemId, imbueMainhand))
                     {
-                        ai->ImbueItem(selected, uint8(EQUIPMENT_SLOT_MAINHAND));
                         prepLog("weapon enchant", nullptr);
                         return TickResult::Acted;
                     }

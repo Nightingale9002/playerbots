@@ -661,6 +661,12 @@ namespace ai { namespace partysupply
     {
     public:
         explicit UseSupplyItemAction(PlayerbotAI* ai) : UseAction(ai, "emergency consumable") {}
+        bool UseOnItem(uint32 itemId, Item* target)
+        {
+            MakeVerbose(false);
+            return UseItem(nullptr, itemId, target);
+        }
+
         bool Use(uint32 itemId)
         {
             MakeVerbose(false);

@@ -6,6 +6,7 @@
 
 namespace ai
 {
+   ItemPrototype const* SelectWeaponConsumable(PlayerbotAI* ai, Item* weapon, bool useOil);
    class ImbueWithStoneAction : public UseAction
    {
    public:

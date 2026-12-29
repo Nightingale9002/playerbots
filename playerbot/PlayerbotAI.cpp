@@ -2729,6 +2729,13 @@ void PlayerbotAI::ObservePacketEvents()
     masterOutgoingPacketHandlers.Handle(helper);
 }
 
+static bool CanUseRepairBotCheat(PlayerbotAI const* ai, Player* bot)
+{
+    ItemPrototype const* proto = sObjectMgr.GetItemPrototype(18232);
+    return ai && ai->HasCheat(BotCheatMask::item) && proto && bot->CanUseItem(proto) == EQUIP_ERR_OK
+        && proto->Spells[0].SpellId > 0 && bot->IsSpellReady(proto->Spells[0].SpellId, proto);
+}
+
 static Item* FindUsableRepairBotItem(Player* bot)
 {
     if (!bot)
@@ -2737,7 +2744,9 @@ static Item* FindUsableRepairBotItem(Player* bot)
     for (uint32 itemId : itemIds)
         if (Item* item = bot->GetItemByEntry(itemId))
             if (bot->CanUseItem(item, false) == EQUIP_ERR_OK)
-                return item;
+                if (auto const* proto = item->GetProto(); proto && proto->Spells[0].SpellId > 0
+                    && bot->IsSpellReady(proto->Spells[0].SpellId, proto))
+                    return item;
     return nullptr;
 }
 
@@ -2994,7 +3003,7 @@ bool PlayerbotAI::PrepareDecision(uint32 elapsed, bool minimal)
         Player* requester = bot->GetMap()->GetPlayer(m_manualRepairBotOwner);
         Item* repairItem = FindUsableRepairBotItem(bot);
         if (time(nullptr) >= m_manualRepairBotUntil || !bot->IsAlive() || IsRealPlayer()
-            || (!repairItem && !HasCheat(BotCheatMask::item))
+            || (!repairItem && !CanUseRepairBotCheat(this, bot))
             || bot->GetMapId() != m_manualRepairBotMap
             || bot->GetInstanceId() != m_manualRepairBotInstance
             || bot->IsBeingTeleported() || !requester || !requester->IsAlive()
@@ -3019,25 +3028,13 @@ bool PlayerbotAI::PrepareDecision(uint32 elapsed, bool minimal)
                 }
                 else
                 {
-                    // Command-specific item cheat: use the normal 74A deployment spell
-                    // without creating, consuming, or trading a synthetic bag item.
-                    ItemPrototype const* proto = sObjectMgr.GetItemPrototype(18232);
-                    uint32 spellId = 0;
-                    if (proto)
-                        for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
-                            if (proto->Spells[i].SpellId > 0 && proto->Spells[i].SpellTrigger == ITEM_SPELLTRIGGER_ON_USE)
-                            {
-                                spellId = uint32(proto->Spells[i].SpellId);
-                                break;
-                            }
-
-                    if (!spellId || bot->CastSpell(bot, spellId, TRIGGERED_OLD_TRIGGERED) != SPELL_CAST_OK)
+                    if (!partysupply::UseSupplyItemAction(this).Use(18232))
                     {
                         TellPlayer(requester, "这次没能放出修理机器人。");
                         return false;
                     }
-                    sLog.outString("[BOT-MANUAL-REPAIR] %s item=18232 requester=%s mode=item_cheat spell=%u",
-                        bot->GetName(), requester->GetName(), spellId);
+                    sLog.outString("[BOT-MANUAL-REPAIR] %s item=18232 requester=%s mode=item_cheat",
+                        bot->GetName(), requester->GetName());
                 }
                 TellPlayer(requester, "修理机器人已原地放置。");
                 return false;
@@ -3685,7 +3682,7 @@ static bool CanHandleRepairBotRequest(Player* bot, Player* requester)
         && requester->IsInWorld() && requester->IsAlive() && bot->GetGroup()
         && bot->GetGroup() == requester->GetGroup() && bot->IsInMap(requester)
         && bot->IsWithinDistInMap(requester, 30.0f)
-        && (FindUsableRepairBotItem(bot) || ai->HasCheat(BotCheatMask::item));
+        && (FindUsableRepairBotItem(bot) || CanUseRepairBotCheat(ai, bot));
 }
 
 static bool BetterRepairBotExists(Player* bot, Player* requester)

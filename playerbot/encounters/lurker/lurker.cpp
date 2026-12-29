@@ -2,6 +2,7 @@
 #include "playerbot/BotMovement.h"
 #include "playerbot/EncounterReadyPlan.h"
 #include "playerbot/EncounterGroupRuntime.h"
+#include "playerbot/PartySupply.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
@@ -374,12 +375,7 @@ namespace ai::lurker
         if (bot->GetSkillValue(SKILL_FISHING)<castSkill)
         {
             if (main->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT)) return false;
-            Item* bait=Supply(bot,lure);
-            if (!bait || bot->CanUseItem(bait)!=EQUIP_ERR_OK) return false;
-            SpellCastTargets targets;
-            targets.setItemTarget(main);
-            bot->CastItemUseSpell(bait,targets,0,0);
-            return true;
+            return partysupply::UseSupplyItemAction(bot->GetPlayerbotAI()).UseOnItem(lure,main);
         }
         bot->SetFacingToObject(pool);
         bot->CastSpell(bot,spell,TRIGGERED_NONE);
