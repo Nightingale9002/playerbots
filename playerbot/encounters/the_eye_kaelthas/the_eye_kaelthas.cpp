@@ -1279,8 +1279,11 @@ namespace ai::the_eye_kaelthas
             || !bot || bot->GetMapId() != 550 || !bot->GetGroup()
             || early::Advisor(bot, target->GetEntry()) != target) return nullptr;
         Creature* prince = Prince(bot);
-        if (!prince || bot->CanAttack(prince)) return nullptr;
-        return target->GetEntry() == early::Sanguinar ? early::Roster(bot, true).main : early::Roster(bot).fire;
+        if (!prince) return nullptr;
+        // The main tank switches to the prince. Capernian keeps her own
+        // threat table and her warlock until she actually dies.
+        if (target->GetEntry()==early::Capernian) return early::Roster(bot).fire;
+        return bot->CanAttack(prince) ? nullptr : early::Roster(bot,true).main;
     }
 
     void AppendHazards(Player* bot, std::list<HazardPosition>& hazards)
