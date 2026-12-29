@@ -13,7 +13,8 @@ namespace ai::magtheridon
 {
     constexpr uint32 MapId = 544;
     void ReadyCheck(Player* leader, std::vector<encountergroup::ReadyMember> const& roster,
-        void (*whisper)(Player*, unsigned, std::string const&));
+        void (*whisper)(Player*, unsigned, std::string const&),
+        std::string (*memberName)(Player*, unsigned));
     bool ReadyForCheck(Player* player);
     bool HasPrepullPost(Player* player);
     bool Handles(Unit const* target);

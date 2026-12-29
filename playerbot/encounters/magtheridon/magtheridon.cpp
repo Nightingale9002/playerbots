@@ -2081,7 +2081,8 @@ namespace ai::magtheridon
     }
 
     void ReadyCheck(Player* leader, std::vector<encountergroup::ReadyMember> const& roster,
-        void (*whisper)(Player*, unsigned, std::string const&))
+        void (*whisper)(Player*, unsigned, std::string const&),
+        std::string (*memberName)(Player*, unsigned))
     {
         if (!Eligible(leader) || InProgress(leader)) return;
         Raid next;
@@ -2093,11 +2094,23 @@ namespace ai::magtheridon
         }
         auto name = [&](uint32 guid)
         {
-            Player* member = Member(leader, guid);
-            return member ? std::string(member->GetName()) : std::string("<offline>");
+            return guid ? memberName(leader, guid) : std::string("缺人");
         };
         next.notify = whisper;
         Announce(leader, "全员进门，生命和法力达到95%后等倒数。主坦接门口导魔者，两名副坦各接一侧。优先打断黑暗治愈。");
+        char const* const posts[] = {"门口主坦", "左侧副坦", "右侧副坦"};
+        for (unsigned i = 0; i < next.tanks.size(); ++i)
+        {
+            std::string line = std::string(posts[i]) + " " + name(next.tanks[i]);
+            for (Duty const& duty : next.duties)
+            {
+                if (duty.healTank == next.tanks[i]) line += "，主刷 " + name(duty.guid);
+                if (duty.hunter >= 0 && next.tanks[duty.hunter + 1] == next.tanks[i])
+                    line += "，误导 " + name(duty.guid);
+            }
+            Announce(leader, line + "。");
+        }
+        Announce(leader, "黑暗治愈打断 " + name(next.wardens[0]) + "、" + name(next.wardens[1]) + "。");
         unsigned manual = 0, vacancies = 0;
         for (Cube const& cube : next.cubes)
             for (uint32 guid : cube.users)
@@ -2106,6 +2119,21 @@ namespace ai::magtheridon
                 if (!user) ++vacancies;
                 else if (user->human) ++manual;
             }
+        for (unsigned turn = 0; turn < 2; ++turn)
+        {
+            std::string line = turn ? "第二组魔方" : "第一组魔方";
+            for (Cube const& cube : next.cubes)
+            {
+                std::string const post = "　" + CubePlace(cube) + " " + name(cube.users[turn]);
+                if (line.size() + post.size() > 240)
+                {
+                    Announce(leader, line);
+                    line = turn ? "第二组魔方" : "第一组魔方";
+                }
+                line += post;
+            }
+            Announce(leader, line);
+        }
         Announce(leader, vacancies ? "魔方轮班还缺" + std::to_string(vacancies) + "人，请团长补齐。"
             : manual ? "魔方分两组轮流点，已密语通知需要点击的队员。未收到提示请勿点击。"
                      : "魔方由两组机器人轮流引导，真人无需点击。");
