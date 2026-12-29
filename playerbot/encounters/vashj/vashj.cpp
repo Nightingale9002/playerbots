@@ -2482,12 +2482,19 @@ namespace ai::vashj
             float const closing=std::min(speed,danger->GetSpeed(MOVE_RUN));
             float const limit=DeckLimit(bot);
             bool bestPullsAway=false,bestShot=false;
+            // A straight sprint wins the speed test but runs out of deck.
+            // Score lateral exits around the same ring as the initial pull.
+            bool const kite=s.phase==2 && victim==bot;
+            float const radial=std::atan2(start.y-Y,start.x-X);
+            bool bestRing=false;
             float const reach=poison ? WaterRange(bot) : 0.f;
             for (float step:{6.f,12.f,safe})
             {
-                for (float angle:{axis+Tau*.25f,axis-Tau*.25f,away+1.25f,away-1.25f,away+.65f,away-.65f,away})
+                float const angles[]={axis+Tau*.25f,axis-Tau*.25f,away+1.25f,away-1.25f,away+.65f,away-.65f,away};
+                for (unsigned i=0;i<(kite ? 9u : 7u);++i)
                 {
-                    Point p{start.x+step*std::cos(angle),start.y+step*std::sin(angle),Z};
+                    Point p=i<7 ? Point{start.x+step*std::cos(angles[i]),start.y+step*std::sin(angles[i]),Z}
+                        : Ring(radial+(i==7 ? step : -step)/42.f,42.f);
                     if (!InsideDeck(limit,p.x,p.y))
                     {
                         // At the lip even a tangent overshoots. Keep its lateral component.
@@ -2517,8 +2524,10 @@ namespace ai::vashj
                         std::max(0.f,inner-pullback::SegmentDistance(center,XY(danger),end)) : 0.f;
                     float const score=std::hypot(p.x-start.x,p.y-start.y)*std::abs(std::cos(heading-axis))+drift+miss+cut*4.f;
                     bool const pullsAway=victim==bot && speed*std::cos(heading-away)>=closing;
-                    if (best>=safe && !pullsAway && bestPullsAway) continue;
-                    if (best>=safe && !poison && pullsAway==bestPullsAway && score>=cost) continue;
+                    bool const ring=kite && room>=safe && cut<.01f && std::hypot(p.x-X,p.y-Y)<=GuardRadius;
+                    if (best>=safe && bestRing && !ring) continue;
+                    if (best>=safe && bestRing==ring && !pullsAway && bestPullsAway) continue;
+                    if (best>=safe && bestRing==ring && !poison && pullsAway==bestPullsAway && score>=cost) continue;
                     if (!partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)
                         || CrossesElite(bot,s,p)
                         || std::any_of(pools.begin(),pools.end(),[&](hazard::Hazard const& zone) {
@@ -2526,8 +2535,9 @@ namespace ai::vashj
                         })) continue;
                     // Among equally safe escapes keep a usable shot down the stairs.
                     bool const shot=poison && WaterLine(bot,poison,p,reach);
-                    if (best>=safe && poison && pullsAway==bestPullsAway
+                    if (best>=safe && bestRing==ring && poison && pullsAway==bestPullsAway
                         && (shot!=bestShot ? !shot : score>=cost)) continue;
+                    bestRing=ring;
                     bestShot=shot;
                     goal=p;
                     best=room;
@@ -3589,41 +3599,47 @@ namespace ai::vashj
                 if (!melee) return Approach(bot,c,2.f) || ai->SkillIssuedThisTick();
                 return ai->SkillIssuedThisTick(); // Allow the normal melee rotation at contact.
             }
-            // Keep the usual stack if both the destination and the pull
-            // are clear. A rooted carrier cannot step out of a cleave.
+            // Prefer the inner stack, but keep a local post on either
+            // side of the generators until the route back is clear.
             float stackTolerance=EliteStackRadius;
-            if (Player* carrier=Member(bot,s->carrier); carrier && carrier!=bot && carrier->GetItemByEntry(Core)
-                && holding)
+            if (holding)
             {
-                stackTolerance=4.f;
-                float const away=std::atan2(Y-carrier->GetPositionY(),X-carrier->GetPositionX());
-                if (carrier->GetDistance2d(stack.x,stack.y)<18.f) stack=Ring(away,18.f);
+                Player* carrier=Member(bot,s->carrier);
+                if (carrier==bot || (carrier && !carrier->GetItemByEntry(Core))) carrier=nullptr;
+                if (carrier) stackTolerance=4.f;
+                auto clear=[&](Point const& p) {
+                    if (!ClearRelay(bot,*s,p) || CrossesElite(bot,*s,p)) return false;
+                    if (!carrier) return true;
+                    if (carrier->GetDistance2d(p.x,p.y)<14.f) return false;
+                    for (auto guid:s->nearby)
+                        if (auto* c=s->Get(bot,guid); c && c->IsAlive() && c->GetEntry()==Elite && c->GetVictim()==bot)
+                            if (pullback::SegmentDistance(XY(carrier),XY(c),{p.x,p.y,0.f})
+                                <std::min(14.f,carrier->GetDistance2d(c->GetPositionX(),c->GetPositionY()))-.1f) return false;
+                    return true;
+                };
+                Point const here{bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()};
+                if (partypos::ReachedPoint2d(bot,X,Y,EliteStackRadius) && clear(here))
+                    stack=here;
+                else if (!clear(stack))
                 {
-                    auto clear=[&](Point const& p) {
-                        if (carrier->GetDistance2d(p.x,p.y)<14.f) return false;
-                        for (auto guid:s->nearby)
-                            if (auto* c=s->Get(bot,guid); c && c->IsAlive() && c->GetEntry()==Elite && c->GetVictim()==bot)
-                                if (pullback::SegmentDistance(XY(carrier),XY(c),{p.x,p.y,0.f})
-                                    <std::min(14.f,carrier->GetDistance2d(c->GetPositionX(),c->GetPositionY()))-.1f) return false;
-                        return true;
-                    };
-                    Point const here{bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()};
-                    if (partypos::ReachedPoint2d(bot,X,Y,EliteStackRadius) && clear(here))
+                    stackTolerance=1.6f;
+                    if (partypos::ReachedPoint2d(bot,X,Y,GuardRadius) && clear(here))
                         stack=here;
-                    else if (!clear(stack))
+                    else
                     {
-                        float const side=carrier->GetAngle(bot);
-                        for (float turn:{1.f,-1.f,.6f,-.6f,0.f})
-                        {
-                            Point p{carrier->GetPositionX()+16.f*std::cos(side+turn),
-                                carrier->GetPositionY()+16.f*std::sin(side+turn),Z};
-                            if (std::hypot(p.x-X,p.y-Y)>PlatformRadius || !clear(p)
-                                || !partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)
-                                || !ClearRelay(bot,*s,p)) continue;
-                            stack=p;
-                            break;
-                        }
-                        if (!clear(stack))
+                        float const axis=std::atan2(here.y-Y,here.x-X);
+                        float best=0.f;
+                        for (float radius:{18.f,27.f,36.f,GuardRadius})
+                            for (float turn:{0.f,.6f,-.6f,1.2f,-1.2f})
+                            {
+                                Point p=Ring(axis+turn,radius);
+                                float const travel=std::hypot(p.x-here.x,p.y-here.y);
+                                if ((best>0.f && travel>=best) || !partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)
+                                    || !clear(p)) continue;
+                                best=travel;
+                                stack=p;
+                            }
+                        if (best<=0.f)
                         {
                             botmove::StopOwned(bot,MovementOwner::BossMechanic);
                             return false;
