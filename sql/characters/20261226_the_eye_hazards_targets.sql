@@ -26,4 +26,5 @@ VALUES
     (18925, 0, 4, 'the_eye', 'Solarium Agent: random initial threat'),
     (18806, 5, 4, 'the_eye', 'Solarium Priest: Great Heal'),
     (20064, 0, 4, 'the_eye', 'Thaladred: gaze resets threat'),
+    (21268, 0, 4, 'the_eye', 'Netherstrand Longbow: threat resets at close range'),
     (21364, 5, 13, 'the_eye', 'Kael Phoenix Egg: stop rebirth');
