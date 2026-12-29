@@ -208,7 +208,19 @@ namespace ai::the_eye_kaelthas
         // AttackClosestEnemy. The engineer's tank already covers the mace.
         bool WeaponPickup(Player* bot, std::vector<Unit*>& targets)
         {
-            if (!InWeapons(bot) || !ActiveWeapon(bot, 21270)) return false;
+            if (!InWeapons(bot)) return false;
+            if (!ActiveWeapon(bot, 21270))
+            {
+                // Keep the pack together. Once only the bow is attacking
+                // this tank, build threat on it instead of another tank's add.
+                Unit* bow = ActiveWeapon(bot, 21268);
+                if (!bow || bow->GetVictim() != bot || !bot->CanAttack(bow)) return false;
+                for (Unit* attacker : bot->getAttackers())
+                    if (attacker != bow && attacker->IsAlive() && attacker->GetVictim() == bot)
+                        return false;
+                targets.push_back(bow);
+                return true;
+            }
             Team const team = Roster(bot);
             if (!team.main || !team.second || bot == team.second) return false;
             bool const south = bot == team.main;
