@@ -259,6 +259,28 @@ namespace ai::the_eye_kaelthas
                 if (!team.SplitWeapons() && tanksplit::HeldByPeer(bot,weapon)) continue;
                 targets.push_back(weapon);
             }
+            // Keep the pickup order until every assigned weapon is on the
+            // paladin. Once collected, spend swings and Judgement where the
+            // lead is smallest, without chasing the staff out of the pack.
+            if (team.SplitWeapons() && bot == team.pack && targets.size() > 1)
+            {
+                auto weakest = targets.end();
+                float margin = 0.f;
+                for (auto it = targets.begin(); it != targets.end(); ++it)
+                {
+                    Unit* weapon = *it;
+                    if (weapon->GetVictim() != bot) return true;
+                    if (!bot->CanReachWithMeleeAttack(weapon)) continue;
+                    float const lead = tanksplit::ThreatLead(*weapon, *bot);
+                    if (weakest == targets.end() || lead < margin)
+                    {
+                        weakest = it;
+                        margin = lead;
+                    }
+                }
+                if (weakest != targets.end() && weakest != targets.begin())
+                    std::rotate(targets.begin(), weakest, weakest + 1);
+            }
             return true;
         }
 
