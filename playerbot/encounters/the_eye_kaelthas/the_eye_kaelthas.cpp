@@ -387,6 +387,13 @@ namespace ai::the_eye_kaelthas
             return fire->GetDistance(bot,true,DIST_CALC_COMBAT_REACH) > 30.5f;
         }
 
+        // 37018 uses both combat reaches. A large hunter can be selected
+        // at 38.55 yd even with Capernian standing still.
+        float FireClearance(Player* bot, Creature* fire)
+        {
+            return std::max(37.f,30.5f + fire->GetCombinedCombatReach(bot,false));
+        }
+
         bool LongShot(Player* bot)
         {
             if (!bot->GetPlayerbotAI() || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot)
@@ -491,13 +498,13 @@ namespace ai::the_eye_kaelthas
 
         // A gaze switch must not carry Capernian across the raid. Her tank
         // runs around her, while everybody else stays on the outside.
-        bool FireRoute(Creature* fire, bool holder, XY start, Movement::PointsArray const& path)
+        bool FireRoute(Player* bot, Creature* fire, bool holder, XY start, Movement::PointsArray const& path)
         {
             if (!fire) return true;
             if (path.empty()) return false;
             XY const center{fire->GetPositionX(),fire->GetPositionY(),0.f};
             auto range = [&](XY p) { return std::hypot(p.x-center.x,p.y-center.y); };
-            float const inner = holder ? 12.f : 37.f;
+            float const inner = holder ? 12.f : FireClearance(bot,fire);
             float const outer = std::max(28.f,range(start));
             float const margin = std::min(inner,range(start))-0.1f;
             for (auto const& p : path)
@@ -537,7 +544,7 @@ namespace ai::the_eye_kaelthas
                 for (size_t i = 1; i < path.size(); ++i)
                     if (pullback::SegmentDistance(boss,{path[i-1].x,path[i-1].y,0.f},
                         {path[i].x,path[i].y,0.f}) < margin) return false;
-                return FireRoute(fire,holder,start,path);
+                return FireRoute(bot,fire,holder,start,path);
             };
             auto& motion = *bot->GetMotionMaster();
             MotionMaster::MovementScope scope(motion,MovementOwner::BossMechanic);
@@ -555,7 +562,8 @@ namespace ai::the_eye_kaelthas
                 if (fire)
                 {
                     float const d = fire->GetDistance2d(turn.end.x,turn.end.y,DIST_CALC_NONE);
-                    if (holder ? (d<12.f*12.f || d>28.f*28.f) : d<37.f*37.f) continue;
+                    float const inner = holder ? 12.f : FireClearance(bot,fire);
+                    if (d<inner*inner || (holder && d>28.f*28.f)) continue;
                 }
                 ai::spread::Point goal{turn.end.x,turn.end.y,bot->GetPositionZ()};
                 if (!partypos::TerrainOK(bot->GetMap(),goal.z+2.f,goal.x,goal.y,goal.z)
@@ -626,7 +634,7 @@ namespace ai::the_eye_kaelthas
                 Team const team = healer ? Roster(bot,true) : Team{};
                 auto admits = [&](Movement::PointsArray const& path)
                 {
-                    if (!FireRoute(fire,holder,{bot->GetPositionX(),bot->GetPositionY(),0.f},path)) return false;
+                    if (!FireRoute(bot,fire,holder,{bot->GetPositionX(),bot->GetPositionY(),0.f},path)) return false;
                     if (!healer) return true;
                     auto const& end = path.back();
                     for (Player* tank : {team.main, team.second, team.fire})
@@ -723,11 +731,13 @@ namespace ai::the_eye_kaelthas
             Unit* victim = engineer->GetVictim();
             if (tank && victim == bot && CurrentWave(bot) == Wave::Idle)
             {
-                // Leave the cast to hazard escape. After GO the hit list is
-                // fixed. Return to the opener instead of kiting out of range.
+                // His spawn is inside Capernian's resurrection cast range.
+                // Walk north only while he follows in melee. During a bomb
+                // let normal hazard escape own movement, then resume.
                 Spell* cast = engineer->GetCurrentSpell(CURRENT_GENERIC_SPELL);
                 if (cast && cast->m_spellInfo->Id == 37036) return false;
-                return TakePost(bot, EngineerTankPost(engineer), 0.5f);
+                if (!engineer->CanReachWithMeleeAttack(bot, 1.f)) return false;
+                return TakePost(bot, {781.f,37.f,46.8f}, 1.f, spread::RouteEnd::Advance);
             }
             if (!bot->getAttackers().empty()) return false;
             if (!tank && (PlayerbotAI::IsHeal(bot) || !bot->GetPlayerbotAI()->IsMelee(bot))) return false;
@@ -875,20 +885,21 @@ namespace ai::the_eye_kaelthas
             bool const north = medic && patient != team.fire;
             // Match HealInWorkingRange, including the arrival tolerance.
             float const healReach = medic ? dpsfsm::HealingTargetRange(bot) - 1.f : 0.f;
+            float const clearance = FireClearance(bot,fire);
             if (preparing && !medic)
             {
                 // Pick the first rally lane clear of the actual bodies.
-                for (spread::Point const& post : {spread::Point{757.f,4.f,46.78f},
-                        spread::Point{754.f,-6.f,46.78f},
+                for (spread::Point const& post : {spread::Point{756.f,4.f,46.78f},
+                        spread::Point{752.f,-6.f,46.78f},
                         spread::Point{755.f,-12.f,46.78f}, spread::Point{755.f,12.f,46.78f},
                         spread::Point{755.f,-18.f,46.78f}, spread::Point{755.f,18.f,46.78f},
-                        spread::Point{755.f,-24.f,46.78f}, spread::Point{755.f,24.f,46.78f},
-                        spread::Point{736.f,2.f,46.78f}, spread::Point{725.f,15.f,46.78f}})
+                        spread::Point{755.f,-24.f,46.78f}, spread::Point{755.f,28.f,46.78f},
+                        spread::Point{736.f,2.f,46.78f}, spread::Point{725.f,18.f,46.78f}})
                 {
                     if ((gaze && gaze->GetDistance2d(post.x,post.y,DIST_CALC_NONE)<22.f*22.f)
                         || (fear && fear->GetDistance2d(post.x,post.y,DIST_CALC_NONE)<15.f*15.f)
                         || (bomb && bomb->GetDistance2d(post.x,post.y,DIST_CALC_NONE)<15.f*15.f)
-                        || fire->GetDistance2d(post.x,post.y,DIST_CALC_NONE)<37.f*37.f) continue;
+                        || fire->GetDistance2d(post.x,post.y,DIST_CALC_NONE)<(clearance+1.f)*(clearance+1.f)) continue;
                     return partypos::ReachedPoint2d(bot,post.x,post.y,1.f)
                         || TakePost(bot,post,1.f,spread::RouteEnd::Advance);
                 }
@@ -909,7 +920,7 @@ namespace ai::the_eye_kaelthas
                 unsigned const angle = posts[i];
                 auto post = spread::InnerRingPoint(center,i>=8 ? 48.f : 40.f,0.f,angle,360);
                 if ((gaze && gaze->IsAlive() && gaze->GetDistance2d(post.x,post.y)<20.f)
-                    || fire->GetDistance2d(post.x,post.y)<37.f) continue;
+                    || fire->GetDistance2d(post.x,post.y,DIST_CALC_NONE)<(clearance+0.6f)*(clearance+0.6f)) continue;
                 if (preparing && ((fear && fear->GetDistance2d(post.x,post.y)<15.f)
                     || (bomb && bomb->GetDistance2d(post.x,post.y)<15.f))) continue;
                 if (medic)
@@ -934,14 +945,14 @@ namespace ai::the_eye_kaelthas
         // The staff stops disorientation, not the initial splash or 37019.
         bool ClearFireLane(Player* bot, Creature* fire, Creature* gaze)
         {
-            if (OutsideConflagration(bot,fire)
-                && fire->GetDistance(bot,false,DIST_CALC_NONE) >= 37.f * 37.f)
+            float const clearance = FireClearance(bot,fire);
+            if (fire->GetDistance(bot,false,DIST_CALC_NONE) >= clearance * clearance)
             {
                 // A normal chase or regroup must not walk back into the circle.
                 if (!bot->movespline->Finalized())
                 {
                     auto const end = bot->movespline->FinalDestination();
-                    if (fire->GetDistance2d(end.x,end.y,DIST_CALC_NONE) < 37.f * 37.f
+                    if (fire->GetDistance2d(end.x,end.y,DIST_CALC_NONE) < clearance * clearance
                         && partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY()))
                         botmove::Hold(bot,MovementOwner::BossMechanic);
                 }
