@@ -449,6 +449,11 @@ namespace ai::the_eye_kaelthas
                 if (job == Job::OtherTank && !fear && (!bomb || bomb->GetVictim() != bot)) return nullptr;
                 if (job == Job::Main && !fear && t.second && bomb && bomb->GetVictim() == t.second)
                     return nullptr;
+                // Only melee unable to hit Thaladred can chip the secured
+                // baron. Save the kill for the raid and leave before Roar.
+                if (gaze && job == Job::Melee && fear && t.main && fear->GetVictim()==t.main
+                    && gaze->GetVictim()!=bot && fear->GetHealthPercent()>30.f && !RoarDue(bot))
+                    return fear;
                 switch (Focus(job, gaze, fear, fire, bomb))
                 {
                     case Thaladred: return gaze->GetVictim() == bot ? nullptr : gaze;
@@ -728,13 +733,15 @@ namespace ai::the_eye_kaelthas
             return nullptr;
         }
 
-        bool TakePost(Player* bot, spread::Point post, float tolerance, spread::RouteEnd end = spread::RouteEnd::Exact)
+        bool TakePost(Player* bot, spread::Point post, float tolerance,
+            spread::RouteEnd end = spread::RouteEnd::Exact,
+            std::function<bool(Movement::PointsArray const&)> const& admit = {})
         {
             if (partypos::ReachedPoint2d(bot,post.x,post.y,tolerance)) return false;
             if (!partypos::TerrainOK(bot->GetMap(),post.z+2.f,post.x,post.y,post.z)
                 || !partypos::SafeFromHazards(bot,post.x,post.y)) return false;
             MotionMaster::MovementScope scope(*bot->GetMotionMaster(),MovementOwner::BossMechanic);
-            return encounterposition::MoveToPoint(bot,post,{},nullptr,tolerance,false,nullptr,end);
+            return encounterposition::MoveToPoint(bot,post,admit,nullptr,tolerance,false,nullptr,end);
         }
 
         spread::Point const PackPost{786.f,2.5f,48.73f};
@@ -1012,6 +1019,44 @@ namespace ai::the_eye_kaelthas
 
         // 37018 can start on any nearby player, including the other tanks.
         // The staff stops disorientation, not the initial splash or 37019.
+        // Keep the baron on the stair flank. A radial exit from Capernian
+        // can otherwise pull him straight into the ranged group.
+        bool TankFlank(Player* bot, Advisors const& actors)
+        {
+            if (actors.gaze && actors.gaze->GetVictim()==bot) return false;
+            spread::Point post{748.f,28.f,46.78f};
+            if (actors.fear)
+            {
+                if (actors.fear->GetVictim()!=bot || Roster(bot,true).main!=bot) return false;
+            }
+            else
+            {
+                // Free the main tank for the prince while the off-tank
+                // keeps the engineer. Approach along the outside of 37018.
+                if (actors.gaze || bot!=Roster(bot).main || (actors.bomb && actors.bomb->GetVictim()==bot))
+                    return false;
+                post = actors.fire ? spread::Point{787.f,28.f,48.73f} : PackPost;
+            }
+            if (partypos::ReachedPoint2d(bot,post.x,post.y,1.f)) return false;
+            XY const start{bot->GetPositionX(),bot->GetPositionY(),0.f};
+            auto safe = [&](Movement::PointsArray const& path)
+            {
+                if (actors.gaze)
+                {
+                    XY const gaze{actors.gaze->GetPositionX(),actors.gaze->GetPositionY(),0.f};
+                    XY last = start;
+                    for (auto const& p : path)
+                    {
+                        XY const next{p.x,p.y,0.f};
+                        if (pullback::SegmentDistance(gaze,last,next)<20.f) return false;
+                        last = next;
+                    }
+                }
+                return FireRoute(bot,actors.fire,false,start,path);
+            };
+            return TakePost(bot,post,1.f,spread::RouteEnd::Advance,safe);
+        }
+
         bool ClearFireLane(Player* bot, Creature* fire, Creature* gaze)
         {
             float const clearance = FireClearance(bot,fire);
@@ -1818,6 +1863,8 @@ namespace ai::the_eye_kaelthas
         }
         if (bot->HasAura(37018) && early::CurrentWave(bot)==Wave::Advisors
             && early::LeaveGroupWithFire(bot,actors.gaze)) return true;
+        if (!overlap && PlayerbotAI::IsTank(bot) && early::CurrentWave(bot)==Wave::Advisors
+            && early::TankFlank(bot,actors)) return true;
         if (actors.fire && early::CurrentWave(bot)==Wave::Advisors
             && (bot->getClass()!=CLASS_WARLOCK || bot!=early::Roster(bot).fire)
             && early::ClearFireLane(bot,actors.fire,actors.gaze)) return true;
