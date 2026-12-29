@@ -117,6 +117,9 @@ namespace ai::vashj
         std::vector<unsigned> tanks, healers, ranged, melee;
         std::map<unsigned,float> angle, finalAngle;
         botmove::HazardEscapeBudget sporeBudget;
+        unsigned poolTank=0;
+        Point poolCenter{}, poolSeat{};
+        uint32 carryAt=0, carryLogAt=0;
         std::vector<ObjectGuid> nearby;
         ObjectGuid corpse, tainted;
         unsigned collector=0, interceptTank=0, coreTank=0, slowMage=0, reliefMage=0, taintedHunter=0, taintedSupport=0;
@@ -2925,6 +2928,112 @@ namespace ai::vashj
                                    : botmove::EscapeFromHazards(bot,routes());
             if (result==botmove::HazardEscape::Moving || result==botmove::HazardEscape::Deferred) return true;
         }
+        if (s.phase==3 && mt && boss->GetVictim()==bot && !floor)
+        {
+            // Once clear, hold the fight where it is. Never tow her back
+            // through a pool just to restore the initial tank bearing.
+            float const bx=boss->GetPositionX(),by=boss->GetPositionY();
+            // Sample the shaman and caster rings. Off-deck samples are not
+            // firing positions and do not count as poison at the current site.
+            auto lanes=[&](float cx,float cy,unsigned& toxic) {
+                unsigned free=0;
+                toxic=0;
+                for (unsigned i=0;i<16;++i)
+                {
+                    float const a=Tau*i/16.f,dx=std::cos(a),dy=std::sin(a);
+                    for (float r:{19.f,28.f})
+                    {
+                        float const px=cx+r*dx,py=cy+r*dy;
+                        if (!InsideDeck(StairLip,px,py)) continue;
+                        if (poisoned(px,py)) ++toxic;
+                        else ++free;
+                    }
+                }
+                return free;
+            };
+            // Relocate a dry boss only when at least one third of the on-deck
+            // samples are flooded and a move restores four or more positions.
+            unsigned toxic=0;
+            unsigned const open=pools.empty() ? 0 : lanes(bx,by,toxic);
+            bool const wet=poisoned(bx,by);
+            if (!wet && (!toxic || 3*toxic<open+toxic))
+            {
+                if (s.poolTank==id) botmove::StopOwned(bot,MovementOwner::BossMechanic);
+                s.poolTank=0;
+                return false;
+            }
+            auto safePull=[&](Point const& center,Point const& seat) {
+                if (!InsideDeck(StairLip,seat.x,seat.y) || !InsideDeck(StairLip,center.x,center.y)
+                    || !clear(center.x,center.y,center.z) || !clear(seat.x,seat.y,seat.z)
+                    || crowded(seat.x,seat.y)) return false;
+                for (auto const& zone:pools)
+                    if (std::hypot(center.x-zone.x,center.y-zone.y)<=hazard::Reach(zone)+spread::BossCarryTolerance)
+                        return false;
+                return true;
+            };
+            auto covered=[&](Point const& seat) {
+                for (unsigned h:s.healers)
+                    if (Player* p=Member(bot,h); p && !p->HasCharmer() && p->GetDistance2d(seat.x,seat.y)<=36.f
+                        && p->IsWithinLOS(seat.x,seat.y,seat.z+bot->GetCollisionHeight())) return true;
+                return false;
+            };
+            unsigned blocked=0;
+            if (s.poolTank!=id || !safePull(s.poolCenter,s.poolSeat)
+                || (!wet && (!covered(s.poolSeat) || lanes(s.poolCenter.x,s.poolCenter.y,blocked)<open+4)))
+            {
+                s.poolTank=0;
+                struct Shooter { float x,y,range; };
+                std::vector<Shooter> shooters;
+                for (unsigned who:s.ranged)
+                    if (Player* p=Member(bot,who); p && !p->HasCharmer() && p->GetPlayerbotAI()
+                        && !poisoned(p->GetPositionX(),p->GetPositionY()))
+                        shooters.push_back({p->GetPositionX(),p->GetPositionY(),WaterRange(p)});
+                float const bearing=std::atan2(y-by,x-bx);
+                float const reach=boss->GetCombinedCombatReach(bot,true);
+                // Prefer healer coverage first, then avoid losing firing positions.
+                int quality=-1;
+                float best=1e9f;
+                for (float distance:{6.f,10.f,16.f,24.f,32.f,GuardRadius})
+                {
+                    for (unsigned n=0;n<16;++n)
+                    {
+                        float const a=bearing+Tau*n/16.f,dx=std::cos(a),dy=std::sin(a);
+                        Point c{bx+distance*dx,by+distance*dy,Z};
+                        Point t{c.x+reach*dx,c.y+reach*dy,Z};
+                        float cost=std::hypot(t.x-x,t.y-y);
+                        if (!InsideDeck(StairLip,t.x,t.y) || (quality==3 && cost>=best)) continue;
+                        unsigned const free=lanes(c.x,c.y,blocked);
+                        if (!wet && free<open+4) continue;
+                        cost+=2.f*(32-free);
+                        for (auto const& p:shooters)
+                            if (std::hypot(c.x-p.x,c.y-p.y)>p.range) cost+=2.f;
+                        if (quality==3 && cost>=best) continue;
+                        if (!partypos::TerrainOK(bot->GetMap(),Z+2.f,c.x,c.y,c.z)
+                            || !partypos::TerrainOK(bot->GetMap(),Z+2.f,t.x,t.y,t.z)
+                            || !safePull(c,t)) continue;
+                        bool const support=covered(t);
+                        if (!support && !wet) continue;
+                        int const rank=(support ? 2 : 0)+(free>=open ? 1 : 0);
+                        if (rank<quality || (rank==quality && cost>=best)) continue;
+                        quality=rank;
+                        s.poolTank=id;
+                        s.poolCenter=c;
+                        s.poolSeat=t;
+                        best=cost;
+                    }
+                    if (quality==3 && best<=distance) break;
+                }
+            }
+            if (!s.poolTank) return false;
+            encounterposition::FixedBossPoint point;
+            point.boss=boss;
+            point.center=s.poolCenter;
+            point.seat=s.poolSeat;
+            point.requireThreatLead=false;
+            point.steerHazards=true;
+            encounterposition::DriveBossToPoint(ai,bot,point,MovementOwner::BossMechanic,s.carryAt,s.carryLogAt);
+            return false;
+        }
         if (!danger && !tank && !healer && !s.kites.empty())
         {
             auto* walker=s.Get(bot,s.Assignment(id)->strider);
@@ -3310,9 +3419,11 @@ namespace ai::vashj
             }
             // Keep the usual stack if both the destination and the pull
             // are clear. A rooted carrier cannot step out of a cleave.
+            float stackTolerance=EliteStackRadius;
             if (Player* carrier=Member(bot,s->carrier); carrier && carrier!=bot && carrier->GetItemByEntry(Core)
                 && holding)
             {
+                stackTolerance=4.f;
                 float const away=std::atan2(Y-carrier->GetPositionY(),X-carrier->GetPositionX());
                 if (carrier->GetDistance2d(stack.x,stack.y)<18.f) stack=Ring(away,18.f);
                 {
@@ -3324,7 +3435,10 @@ namespace ai::vashj
                                     <std::min(14.f,carrier->GetDistance2d(c->GetPositionX(),c->GetPositionY()))-.1f) return false;
                         return true;
                     };
-                    if (!clear(stack))
+                    Point const here{bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()};
+                    if (partypos::ReachedPoint2d(bot,X,Y,EliteStackRadius) && clear(here))
+                        stack=here;
+                    else if (!clear(stack))
                     {
                         float const side=carrier->GetAngle(bot);
                         for (float turn:{1.f,-1.f,.6f,-.6f,0.f})
@@ -3345,9 +3459,9 @@ namespace ai::vashj
                     }
                 }
             }
-            if (holding && !partypos::ReachedPoint2d(bot,stack.x,stack.y,4.f))
+            if (holding && !partypos::ReachedPoint2d(bot,stack.x,stack.y,stackTolerance))
             {
-                if (Move(bot,stack,4.f)) dpsfsm::TickTankMovingInstants(ai,true);
+                if (Move(bot,stack,stackTolerance)) dpsfsm::TickTankMovingInstants(ai,true);
                 return true;
             }
             // Random entrance. Stage centrally near the next wave,
