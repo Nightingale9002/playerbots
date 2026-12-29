@@ -499,10 +499,18 @@ namespace ai::alar
 
     namespace
     {
+        // The collector works below the gallery. A stationary Ember above
+        // the raid can hit downwards, but the tank cannot hit back from
+        // underneath. Reconsider it as soon as it descends or is in reach.
+        bool OnCollectorFloor(Player* tank, Unit* add)
+        {
+            return add->GetPositionZ() <= 3.f || tank->CanReachWithMeleeAttack(add);
+        }
+
         bool Loose(Player* tank, Unit* add)
         {
             return add->IsAlive() && add->IsInCombat() && add->IsInMap(tank) && tank->CanAttack(add)
-                && !Secured(tank, add) && partypos::EngagedByParty(tank, add);
+                && OnCollectorFloor(tank, add) && !Secured(tank, add) && partypos::EngagedByParty(tank, add);
         }
 
         bool NeedsPickup(Player* bot)
@@ -578,13 +586,15 @@ namespace ai::alar
                 || (scene.stage != Stage::Ground && scene.stage != Stage::Platform)) return nullptr;
             bool const melee = bot->GetPlayerbotAI()->IsMelee(bot);
             if (!melee && bot->getClass() != CLASS_HUNTER) return nullptr;
-            Player* tank = Assign(bot, boss, scene).collector;
-            if (!tank) return nullptr;
+            Duty const duty = Assign(bot, boss, scene);
+            Player* tank = duty.collector;
+            // Keep finishers off the moving pack during the post-Quills handoff.
+            if (!tank || duty.bridge) return nullptr;
             Unit* focus = nullptr;
             for (Unit* add : tank->getAttackers())
             {
                 if (add->GetEntry() != Ember || !add->IsAlive() || !add->IsInMap(bot)
-                    || !bot->CanAttack(add) || !Secured(tank, add)) continue;
+                    || !bot->CanAttack(add) || !OnCollectorFloor(tank, add) || !Secured(tank, add)) continue;
                 if (!focus || std::make_pair(add->GetHealth(), add->GetGUIDLow())
                     < std::make_pair(focus->GetHealth(), focus->GetGUIDLow())) focus = add;
             }
@@ -646,7 +656,8 @@ namespace ai::alar
             bot->AttackStop();
         Unit* const carried = bot->GetVictim();
         if (carried && carried->GetEntry() == Ember
-            && (tank ? (d.collector != bot || scene.stage == Stage::Retreat || Secured(bot, carried))
+            && (tank ? (d.collector != bot || scene.stage == Stage::Retreat
+                       || !OnCollectorFloor(bot, carried) || Secured(bot, carried))
                      : carried != Focus(bot, boss, scene)))
             bot->AttackStop();
         if (!partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY()))
@@ -726,10 +737,11 @@ namespace ai::alar
         if (bot->GetPositionZ() > 3.f) return Move(bot, Floor[scene.platform], true);
         if (bot == d.collector)
         {
-            if (d.bridge && bot->getAttackers().empty() && !NeedsPickup(bot))
-                Move(bot, Floor[scene.platform], false);
-            else
-                StageCollector(bot, scene);
+            // Secured Embers can follow. A loose one still takes priority.
+            // Cover the landing from below only until the bear reaches melee.
+            if (d.bridge && !NeedsPickup(bot))
+                return Move(bot, Floor[scene.platform], false);
+            StageCollector(bot, scene);
             return false;
         }
         if (EmberFocus(bot)) return false;
@@ -757,7 +769,8 @@ namespace ai::alar
         }
         Duty const d = Assign(bot, boss, scene);
         if (target == boss) return bot == d.lead && CanEngage(bot, boss, scene);
-        return bot == d.collector && (!Secured(bot, target) || (MeleeWindow(target) && !HoldConsecration(bot)));
+        return bot == d.collector && OnCollectorFloor(bot, target)
+            && (!Secured(bot, target) || (!d.bridge && MeleeWindow(target) && !HoldConsecration(bot)));
     }
 
     bool FreeRangedDamage(Player* bot, Unit* target)
