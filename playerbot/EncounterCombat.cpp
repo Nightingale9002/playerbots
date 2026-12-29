@@ -926,7 +926,7 @@ namespace ai::encountercombat
     {
         Group* group = member ? member->GetGroup() : nullptr;
         if (!group) return 0;
-        Player* const slow = PackSlowMage(member);
+        Player* const slow = member->GetMapId() == 534 ? hyjal::SlowMage(member) : PackSlowMage(member);
         unsigned health = 0;
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
@@ -985,7 +985,8 @@ namespace ai::encountercombat
     ThreatDecision waves::PackThreat(Player* bot, Unit* target)
     {
         if (!bot || !target || target->GetTypeId() != TYPEID_UNIT) return {};
-        if (hyjal::Invader(bot, target)) return {ThreatAction::Allow, false};
+        if (hyjal::Invader(bot, target) && hyjal::ReadyToClear(bot, target))
+            return {ThreatAction::Allow, false};
         bool const fish = target->GetEntry() == morogrim::Lurker && bot->GetMapId() == morogrim::Map;
         bool const bird = IsHatchling(target) && bot->GetMapId() == 568;
         if ((!fish && !bird) || !target->IsAlive() || !target->IsInWorld() || !target->IsInMap(bot)
@@ -1115,7 +1116,7 @@ namespace ai::encountercombat
     bool BypassesThreatControl(Player* bot, Unit* target)
     {
         if (target && target->GetMapId()==vashj::MapId && vashj::FreeStriderDamage(bot,target)) return true;
-        if (hyjal::Invader(bot, target) || waves::ReleasedHatcher(bot, target)) return true;
+        if (waves::ReleasedHatcher(bot, target)) return true;
         if (leotheras::Whirling(target) || leotheras::PersonalTarget(bot,target)) return true;
         if (akilzon::GauntletBurstTarget(bot, target) || nightbane::IgnoresThreat(bot, target)
             || encountertactics::IgnoresThreat(target)

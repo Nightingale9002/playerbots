@@ -131,7 +131,7 @@ namespace ai { namespace targetadmission {
 
     bool AllowsConsecrationHit(Player* bot, Unit* target)
     {
-        return (partypos::EngagedByParty(bot, target) || encountercombat::CommittedWaveTarget(bot, target))
+        return (partypos::EngagedByParty(bot, target) || (PlayerbotAI::IsTank(bot) && encountercombat::CommittedWaveTarget(bot, target)))
             && !PossibleAttackTargetsValue::IsCcMarked(target, bot)
             && !PossibleAttackTargetsValue::ProtectBreakableCC(target, bot);
     }
@@ -504,7 +504,10 @@ namespace ai { namespace targetadmission {
                 && spell->Effect[0] == SPELL_EFFECT_DISPEL
                 && CharmDispelTarget(bot, caster, spell, target))) return false;
         if (damage && !direct && (bot->getClass() == CLASS_HUNTER || AttackAction::IsDamageArea(spell))
-            && !partypos::EngagedByParty(bot, target) && !encountercombat::CommittedWaveTarget(bot, target)) return false;
+            && !partypos::EngagedByParty(bot, target)
+            && !(encountercombat::CommittedWaveTarget(bot, target)
+                && (spell->Id == 10 || spell->Id == 42208
+                    || (sSpellMgr.GetFirstSpellInChain(spell->Id) == 26573 && PlayerbotAI::IsTank(bot))))) return false;
         bool const assignedControl = AssignedControl(bot, caster, spell, target);
         bool const longControl = partycontrol::IsLongControl(spell);
         bool const emergencyFear = IsEmergencyFear(spell);

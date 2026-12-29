@@ -5,6 +5,7 @@
 #include "playerbot/BotMovement.h"
 #include "playerbot/strategy/AiObjectContext.h"
 #include "playerbot/strategy/DpsFsm.h"
+#include "playerbot/strategy/values/ThreatValues.h"
 #include "Entities/DynamicObject.h"
 #include "Spells/SpellMgr.h"
 #include "AI/ScriptDevAI/include/sc_grid_searchers.h"
@@ -18,10 +19,10 @@ namespace ai::hyjal
         struct Post { float x, y, z; };
         constexpr Post Road{4985.50f, -1715.35f, 1336.68f};
         constexpr Post Inside{4987.83f, -1717.23f, 1335.89f};
-        constexpr Post Rear{4995.61f, -1723.51f, 1332.86f};
+        constexpr Post Rear{4999.50f, -1726.65f, 1331.30f};
         // Both points see the road and each other, behind the same gate post.
         constexpr Post Corner{4999.89f, -1710.26f, 1334.57f};
-        constexpr Post Cover{5005.51f, -1709.66f, 1333.31f};
+        constexpr Post Cover{5011.51f, -1709.66f, 1334.84f};
 
         bool Alliance(Player* bot)
         {
@@ -44,20 +45,6 @@ namespace ai::hyjal
             MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
             botmove::Reserve(bot, MovementOwner::BossMechanic);
             return botmove::MoveTo(bot, point.x, point.y, point.z);
-        }
-
-        bool SlowMage(Player* bot)
-        {
-            if (bot->getClass() != CLASS_MAGE || !encountercombat::HasImprovedBlizzard(bot)) return false;
-            for (GroupReference* it = bot->GetGroup()->GetFirstMember(); it; it = it->next())
-            {
-                Player* p = it->getSource();
-                if (p && p->GetGUIDLow() < bot->GetGUIDLow() && p->getClass() == CLASS_MAGE
-                    && p->IsAlive() && p->IsInWorld() && p->IsInMap(bot) && p->GetPlayerbotAI()
-                    && p->IsWithinDist3d(Road.x, Road.y, Road.z, 35.f)
-                    && encountercombat::HasImprovedBlizzard(p)) return false;
-            }
-            return true;
         }
 
         std::vector<Creature*> Approaching(Player* bot)
@@ -91,6 +78,35 @@ namespace ai::hyjal
                 return false;
             default: return false;
         }
+    }
+
+    Player* SlowMage(Player* bot)
+    {
+        Player* chosen = nullptr;
+        for (GroupReference* it = bot->GetGroup()->GetFirstMember(); it; it = it->next())
+        {
+            Player* p = it->getSource();
+            if (p && p->getClass() == CLASS_MAGE && (!chosen || p->GetGUIDLow() < chosen->GetGUIDLow())
+                && p->IsAlive() && p->IsInWorld() && p->IsInMap(bot) && p->GetPlayerbotAI()
+                && p->IsWithinDist3d(Road.x, Road.y, Road.z, 35.f)
+                && encountercombat::HasImprovedBlizzard(p)) chosen = p;
+        }
+        return chosen;
+    }
+
+    bool ReadyToClear(Player* bot, Unit* enemy)
+    {
+        if (!enemy->IsInCombat() || !bot->GetPlayerbotAI() || PlayerbotAI::IsTank(bot)) return false;
+        // Share only the roster estimate. Recheck each victim on every admission,
+        // including a new arrival or a mob that has been healed since the last cast.
+        struct Budget { Map* map; uint32 group, tick; unsigned health; };
+        static thread_local Budget budget{};
+        Map* map = bot->GetMap();
+        uint32 const group = bot->GetGroup()->GetId(), tick = map->GetCurrentMSTime();
+        if (budget.map != map || budget.group != group || budget.tick != tick)
+            budget = {map, group, tick, encountercombat::waves::ClearHealth(bot)};
+        return enemy->GetHealth() <= budget.health
+            && ThreatValue::GetTankThreat(bot->GetPlayerbotAI(), enemy) > 0.f;
     }
 
     bool Preparing(Player* bot)
@@ -135,20 +151,16 @@ namespace ai::hyjal
             }
         }
 
-        bool const front = tank || (ai->IsMelee(bot) && !PlayerbotAI::IsHeal(bot));
-        Post const& dest = caster ? (front ? Corner : Cover) : (front ? Inside : Rear);
-        if (!post.arrived)
-        {
-            if (!At(bot, dest)) return Move(ai, dest);
-            post.arrived = true;
-        }
-        // Once gathered, leave melee, rescue and triage free to follow actual targets.
-        if (!bot->IsInCombat())
-        {
-            if (!At(bot, dest)) return Move(ai, dest);
-            botmove::Hold(bot, MovementOwner::BossMechanic);
-        }
-        if (SlowMage(bot) && !bot->IsNonMeleeSpellCasted(false))
+        // Assemble behind the tanks. Melee may close after contact, while
+        // tanks and the back line keep their posts during the wave.
+        bool const melee = !tank && ai->IsMelee(bot) && !PlayerbotAI::IsHeal(bot);
+        if (melee && post.arrived && bot->IsInCombat()) return false;
+        Post const& dest = caster ? (tank ? Corner : Cover) : (tank ? Inside : Rear);
+        if (!partypos::ReachedPoint2d(bot, dest.x, dest.y, post.arrived ? 3.f : 1.5f))
+            return Move(ai, dest);
+        post.arrived = true;
+        botmove::Hold(bot, MovementOwner::BossMechanic);
+        if (bot->getClass() == CLASS_MAGE && !bot->IsNonMeleeSpellCasted(false) && SlowMage(bot) == bot)
         {
             auto adds = Approaching(bot);
             if (!adds.empty() && encountercombat::TryBlizzardSlow(ai, adds, Road.x, Road.y, Road.z, true))

@@ -3100,10 +3100,12 @@ namespace
                 // center on the same wave. Do not vote it away by majority.
                 if (!scenario && !defensive && !utilitySlow
                     && encountercombat::waves::PackThreat(bot, enemy).Holds()) return reject(3, enemy);
+                bool const gateUtility = encountercombat::CommittedWaveTarget(bot, enemy)
+                    && (utilitySlow || (consecration && PlayerbotAI::IsTank(bot)));
                 if ((consecration && !targetadmission::AllowsConsecrationHit(bot, enemy))
                     || PossibleAttackTargetsValue::ProtectBreakableCC(enemy, bot)
                     || (!scenario && enemy != jumpTarget && !partypos::EngagedByParty(bot, enemy)
-                        && !encountercombat::CommittedWaveTarget(bot, enemy) && enemy->GetVictim() != bot))
+                        && !gateUtility && enemy->GetVictim() != bot))
                 {
                     if (jumpTarget)
                         memory->controlledChains.emplace(spell->Id, jumpTarget->GetObjectGuid());
@@ -3135,7 +3137,7 @@ namespace
                 }
                 if (defensive && !partypos::EngagedByParty(bot, enemy) && enemy->GetVictim() != bot) return reject(4, enemy);
                 if (enemy == jumpTarget) openingTargetFound = true;
-                if (partypos::EngagedByParty(bot, enemy) || scenario || encountercombat::CommittedWaveTarget(bot, enemy))
+                if (partypos::EngagedByParty(bot, enemy) || scenario || gateUtility)
                 {
                     ++actualHits;
                     if (targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(enemy))) continue;
@@ -9729,7 +9731,7 @@ namespace ai
         if (std::count_if(blast.begin(), blast.end(), [&](Unit* unit)
             { return !targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(unit))
                 && (unit == primary || partypos::EngagedByParty(s.bot, unit)
-                    || encountercombat::CommittedWaveTarget(s.bot, unit) || dpsfsm::SkipEngine(s.bot->GetGUIDLow())); }) < 2)
+                    || dpsfsm::SkipEngine(s.bot->GetGUIDLow())); }) < 2)
             return false;
         if (std::any_of(blast.begin(), blast.end(), [](Unit* victim)
             { return encountercombat::waves::IsHatchling(victim); }) && !encountercombat::waves::AoeReady(s.bot, WaveEntries)) return false;
@@ -9740,8 +9742,7 @@ namespace ai
             if (!encountertactics::AllowsGroupDamage(s.bot, victim, groupTargets)
                 || !PossibleAttackTargetsValue::AllowsTarget(victim, s.bot)
                 || PossibleAttackTargetsValue::ProtectBreakableCC(victim, s.bot)
-                || (!dpsfsm::SkipEngine(s.bot->GetGUIDLow()) && !partypos::EngagedByParty(s.bot, victim)
-                    && !encountercombat::CommittedWaveTarget(s.bot, victim)))
+                || (!dpsfsm::SkipEngine(s.bot->GetGUIDLow()) && !partypos::EngagedByParty(s.bot, victim)))
             {
                 m->controlledChains.emplace(learnedSeedId, primary->GetObjectGuid());
                 return false;

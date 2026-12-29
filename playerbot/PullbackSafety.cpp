@@ -1,4 +1,5 @@
 #include "playerbot/playerbot.h"
+#include "playerbot/EncounterCombat.h"
 #include "playerbot/PullbackSafety.h"
 #include "playerbot/strategy/TankSplit.h"
 #include "playerbot/PartyControl.h"
@@ -461,6 +462,10 @@ namespace ai { namespace pullback
 
     static bool ScheduledApproach(Player* bot, Unit* unit)
     {
+        // An incoming defense wave already has a route through our gate.
+        // Permit the approach only, retaining marks, roots and breakable CC.
+        if (encountercombat::CommittedWaveTarget(bot, unit))
+            return PermittedIdleHostile(bot, unit, true);
         if (!akilzon::GauntletPermitsApproach(bot, unit)) return false;
         // A released follower may traverse the scheduled pull without permission to attack it.
         bool const following = akilzon::GauntletRideOf(bot) == akilzon::GauntletRide::Riding
