@@ -5,7 +5,6 @@
 #include "Server/WorldPacket.h"
 #include "playerbot/PlayerbotAI.h"
 #include "playerbot/BotMovement.h"
-#include "playerbot/HunterMisdirection.h"
 #include "playerbot/SpreadGeometry.h"
 #include "playerbot/BotHazardPath.h"
 #include "playerbot/strategy/values/HazardsValue.h"
@@ -173,6 +172,16 @@ namespace ai::the_eye_kaelthas
             Player* main = nullptr;
             Player* second = nullptr;
             Player* fire = nullptr;
+            Player* mace = nullptr;
+            Player* axe = nullptr;
+            Player* pack = nullptr;
+
+            bool SplitWeapons() const { return mace && axe && pack; }
+            Player* WeaponTank(uint32 entry) const
+            {
+                if (!SplitWeapons() || entry<21269 || entry>21274) return nullptr;
+                return entry==21270 ? mace : entry==21269 ? axe : pack;
+            }
         };
 
         Team Roster(Player* bot, bool coverRoar = false)
@@ -196,6 +205,17 @@ namespace ai::the_eye_kaelthas
                 }
                 if (tank)
                 {
+                    if (p->getClass()==CLASS_DRUID && !p->HasCharmer())
+                    {
+                        if (earlier(p,team.mace))
+                        {
+                            team.axe = team.mace;
+                            team.mace = p;
+                        }
+                        else if (earlier(p,team.axe)) team.axe = p;
+                    }
+                    if (p->getClass()==CLASS_PALADIN && !p->HasCharmer() && earlier(p,team.pack))
+                        team.pack = p;
                     if (p->GetObjectGuid() == mainGuid || ((!team.main || team.main->GetObjectGuid() != mainGuid)
                         && earlier(p, team.main)))
                     {
@@ -224,59 +244,21 @@ namespace ai::the_eye_kaelthas
             return team;
         }
 
-        // Preserve the engineer staging split when healing threat beats
-        // AttackClosestEnemy. The engineer's tank already covers the mace.
+        // The bow blinks and shoots. Never put it in a tank's pickup or
+        // rescue list, including when a death breaks the three-tank split.
         bool WeaponPickup(Player* bot, std::vector<Unit*>& targets)
         {
             if (!InWeapons(bot)) return false;
-            if (!ActiveWeapon(bot, 21270))
-            {
-                // Keep the pack together. Once only the bow is attacking
-                // this tank, build threat on it instead of another tank's add.
-                Unit* bow = ActiveWeapon(bot, 21268);
-                if (!bow || bow->GetVictim() != bot || !bot->CanAttack(bow)) return false;
-                for (Unit* attacker : bot->getAttackers())
-                    if (attacker != bow && attacker->IsAlive() && attacker->GetVictim() == bot)
-                        return false;
-                targets.push_back(bow);
-                return true;
-            }
             Team const team = Roster(bot);
-            if (!team.main || !team.second || bot == team.second) return false;
-            bool const south = bot == team.main;
-            for (uint32 entry : {south ? 21271u : 21269u, south ? 21273u : 21272u})
+            for (uint32 id : {21270u,21269u,21273u,21272u,21271u,21274u})
             {
-                Unit* weapon = ActiveWeapon(bot, entry);
-                if (!weapon || !bot->CanAttack(weapon) || tanksplit::HeldByPeer(bot, weapon)
-                    || tanksplit::HasSecuredMob(*weapon, *bot, tanksplit::ThreatLead(*weapon, *bot)))
-                    continue;
+                if (team.SplitWeapons() && team.WeaponTank(id)!=bot) continue;
+                Unit* weapon = ActiveWeapon(bot,id);
+                if (!weapon || !bot->CanAttack(weapon)) continue;
+                if (!team.SplitWeapons() && tanksplit::HeldByPeer(bot,weapon)) continue;
                 targets.push_back(weapon);
             }
-            return !targets.empty();
-        }
-
-        // Only the tank actually holding the bow can receive its threat.
-        // Keep regular target selection available on cooldown or out of range.
-        bool RedirectBow(PlayerbotAI* ai, Player* hunter)
-        {
-            bool const armed = hunter->HasAura(34477);
-            if ((!armed && (!hunter->HasSpell(34477) || !hunter->IsSpellReady(34477)))
-                || hunter->HasGCD(nullptr) || ai->SkillIssuedThisTick()
-                || hunter->IsNonMeleeSpellCasted(false, false, true) || WeaponFocus(hunter) != 21268)
-                return false;
-
-            Unit* bow = ActiveWeapon(hunter, 21268);
-            if (!bow || bow->IsIgnoringMisdirection() || !hunter->CanAttack(bow)) return false;
-            Player* tank = dynamic_cast<Player*>(bow->GetVictim());
-            if (!tank || !tank->IsAlive() || tank->HasCharmer() || !tank->IsInMap(hunter)
-                || tank->GetGroup() != hunter->GetGroup() || !PlayerbotAI::IsTank(tank)
-                || !hunter->IsWithinDistInMap(bow, 35.f) || hunter->IsWithinDistInMap(bow, 5.f)
-                || !hunter->IsWithinLOSInMap(bow, true))
-                return false;
-            if (armed) return misdirection::Shoot(ai, tank, bow);
-            return hunter->IsWithinDistInMap(tank, 30.f) && hunter->IsWithinLOSInMap(tank)
-                && !tanksplit::HasSecuredMob(*bow, *tank, tanksplit::ThreatLead(*bow, *tank))
-                && ai->CastSpell(34477, tank, nullptr, false);
+            return true;
         }
 
         Player* ReturningFireTank(Player* bot)
@@ -537,7 +519,15 @@ namespace ai::the_eye_kaelthas
         {
             Team const team = Roster(bot);
             if (!team.main || !team.second) return false;
-            spread::Point const post = bot == team.second ? spread::Point{787.f,11.f,48.73f}
+            spread::Point post{};
+            if (team.SplitWeapons())
+            {
+                if (bot==team.mace) post = {778.5f,13.5f,48.73f};
+                else if (bot==team.axe) post = {771.f,-1.f,48.73f};
+                else if (bot==team.pack) post = {786.f,2.5f,48.73f};
+                else return false;
+            }
+            else post = bot == team.second ? spread::Point{787.f,11.f,48.73f}
                                      : bot == team.main ? spread::Point{787.f,-13.f,48.73f}
                                                         : spread::Point{778.86f,2.56f,48.73f};
             return partypos::ReachedPoint2d(bot,post.x,post.y,0.7f) || TakePost(bot,post,0.7f);
@@ -596,6 +586,11 @@ namespace ai::the_eye_kaelthas
             if (next->GetEntry()!=Capernian)
             {
                 Player* owner = next->GetEntry()==Telonicus && team.second ? team.second : team.main;
+                // Capernian is down. Use Telonicus's introduction for both
+                // idle bears, without moving the engineer's opener.
+                if (next->GetEntry()==Telonicus && bot!=owner && team.SplitWeapons()
+                    && (bot==team.mace || bot==team.axe) && bot->getAttackers().empty())
+                    return WeaponPost(bot);
                 // Gaze can leave the raid outside the next target's scan range.
                 // Close the gap during the introduction, keeping the tank closest.
                 if (bot!=owner && next->GetEntry()==Sanguinar && !bot->IsWithinDistInMap(next,32.f))
@@ -642,6 +637,11 @@ namespace ai::the_eye_kaelthas
 
     Player* AdvisorTank(Player* bot, Unit* target)
     {
+        // Use the same assignment for the opener, tank threat and rescues.
+        if (target && target->GetEntry()>=21269 && target->GetEntry()<=21274
+            && bot && bot->GetMapId()==550 && target->IsInMap(bot) && target->IsAlive()
+            && target->IsInCombat() && early::InWeapons(bot))
+            return early::Roster(bot).WeaponTank(target->GetEntry());
         if (!target || (target->GetEntry() != early::Capernian && target->GetEntry() != early::Sanguinar)
             || !bot || bot->GetMapId() != 550 || !bot->GetGroup()
             || early::Advisor(bot, target->GetEntry()) != target) return nullptr;
@@ -723,6 +723,8 @@ namespace ai::the_eye_kaelthas
     bool AllowsAdvisor(Player* bot, Unit* target)
     {
         if (!bot || !target || bot->GetMapId() != 550 || target->GetTypeId() != TYPEID_UNIT) return true;
+        if (target->GetEntry()==21268 && PlayerbotAI::IsTank(bot) && early::InWeapons(bot))
+            return early::WeaponFocus(bot)==21268;
         if (target->GetEntry() == early::Thaladred)
             return target->GetVictim() != bot && (!bot->GetPlayerbotAI()
                 || (!PlayerbotAI::IsTank(bot) && !bot->GetPlayerbotAI()->IsMelee(bot)));
@@ -748,8 +750,11 @@ namespace ai::the_eye_kaelthas
     {
         if (!bot || bot->GetMapId()!=550 || bot->getClass()!=CLASS_PALADIN
             || !PlayerbotAI::IsTank(bot) || !early::InWeapons(bot)) return nullptr;
-        Unit* mace = early::ActiveWeapon(bot,21270);
-        return mace && bot->IsWithinDistInMap(mace,12.f) && bot->CanAttack(mace) ? mace : nullptr;
+        early::Team const team = early::Roster(bot);
+        if (team.SplitWeapons() && team.pack != bot) return nullptr;
+        Unit* weapon = early::ActiveWeapon(bot,21270);
+        if (weapon && team.SplitWeapons()) weapon = early::ActiveWeapon(bot,21273);
+        return weapon && bot->IsWithinDistInMap(weapon,12.f) && bot->CanAttack(weapon) ? weapon : nullptr;
     }
 
     bool Priority(Player* bot, Unit* target)
@@ -762,7 +767,12 @@ namespace ai::the_eye_kaelthas
             case 21272: case 21273: case 21274:
                 if (!early::InWeapons(bot)) return false;
                 // The tank split owns pickup. Damage dealers share the kill order.
-                if (PlayerbotAI::IsTank(bot)) return target->GetEntry() == 21270;
+                if (PlayerbotAI::IsTank(bot))
+                {
+                    auto const team = early::Roster(bot);
+                    if (!team.SplitWeapons()) return target->GetEntry()==21270;
+                    return bot==team.WeaponTank(target->GetEntry());
+                }
                 return target->GetEntry() == early::WeaponFocus(bot);
             case early::Thaladred:
             case early::Sanguinar:
@@ -1089,14 +1099,8 @@ namespace ai::the_eye_kaelthas
             if (staff->GetEntry() == 30313 && UseEquipped(ai, 30313, bot)) return true;
         if (bot->CanAttack(prince)) return false;
         early::Advisors const actors(bot);
-        // During Summon Weapons leave the central axe and sword to the
-        // staged tank. Both acquire the closest enemy before ordinary pickup.
         if (!actors.Active())
         {
-            Spell* summon = prince->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-            if (summon && summon->m_spellInfo->Id == 36976 && !PlayerbotAI::IsTank(bot)
-                && (bot->GetDistance2d(776.f, -0.7f) < 6.f || bot->GetDistance2d(781.f, 5.f) < 6.f))
-                return early::TakePost(bot, {769.f, bot->GetPositionY(), 48.73f}, 0.6f);
             Wave const wave = early::CurrentWave(bot);
             if (wave == Wave::Idle)
             {
@@ -1106,8 +1110,21 @@ namespace ai::the_eye_kaelthas
                     // Recover a missed summon packet after a combat resurrection.
                     if (early::WeaponFocus(bot))
                         EnterWave(bot,ai,Wave::Weapons);
-                    else if (PlayerbotAI::IsTank(bot) && bot->getAttackers().empty())
-                        return early::WeaponPost(bot);
+                    else if (bot->getAttackers().empty())
+                    {
+                        if (PlayerbotAI::IsTank(bot)) return early::WeaponPost(bot);
+                        // Clear the nearest-enemy pickup lanes after Telonicus
+                        // falls. Use the near side of the platform, not the stairs.
+                        float const x = bot->GetPositionX(), y = bot->GetPositionY();
+                        if (x>768.f && x<813.f && std::abs(y)<39.f
+                            && !bot->IsNonMeleeSpellCasted(false))
+                        {
+                            spread::Point const post = x<791.f
+                                ? spread::Point{767.5f,std::clamp(y,-12.f,12.f),48.73f}
+                                : spread::Point{813.5f,std::clamp(y,-3.f,5.f),48.73f};
+                            return early::TakePost(bot,post,0.6f);
+                        }
+                    }
                     return false;
                 }
                 return early::PrepareAdvisor(bot,early::Next(bot));
@@ -1122,20 +1139,8 @@ namespace ai::the_eye_kaelthas
                 && !bot->HasAura(25771) && !bot->HasGCD(nullptr) && !ai->SkillIssuedThisTick()
                 && !bot->IsNonMeleeSpellCasted(false) && WingsPickup(bot)
                 && ai->CastSpell(wings, bot, nullptr, false)) return true;
-            // The bow can keep shooting outside Swipe range. Close only on
-            // a mutual target, after the initial melee weapons are assigned.
             Unit* victim = bot->GetVictim();
-            if (wave == Wave::Weapons && victim && victim->GetEntry() == 21268
-                && victim->GetVictim() == bot && PlayerbotAI::IsTank(bot)
-                && !bot->CanReachWithMeleeAttack(victim) && early::WeaponFocus(bot) == 21268
-                && ai->CanMove())
-            {
-                MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
-                if (botmove::MoveTo(bot, victim, 2.f)) return true;
-            }
             if (early::EquipWeapons(ai, bot)) return true;
-            if (wave == Wave::Weapons && bot->getClass() == CLASS_HUNTER && early::RedirectBow(ai, bot))
-                return true;
 
             // Shield Bash picks a nearby caster even when a tank holds the
             // Bulwark. Leave melee range before planting another Seed.
