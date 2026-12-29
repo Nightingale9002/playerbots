@@ -672,8 +672,12 @@ namespace ai::the_eye_kaelthas
                 if (partypos::ReachedPoint2d(bot,goal.x,goal.y,1.f))
                     return botmove::Hold(bot,MovementOwner::BossMechanic);
                 if (!botmove::Reserve(bot,MovementOwner::BossMechanic)) break;
-                if (bot->IsNonMeleeSpellCasted(false,false,true)) bot->InterruptNonMeleeSpells(false);
-                if (encounterposition::MoveToPoint(bot,goal,safe,nullptr,0.7f)) return true;
+                if (encounterposition::MoveToPoint(bot,goal,safe,nullptr,0.7f))
+                {
+                    if (!bot->movespline->Finalized() && bot->IsNonMeleeSpellCasted(false,false,true))
+                        bot->InterruptNonMeleeSpells(false);
+                    return true;
+                }
                 if (!movementplanning::Frame::Allowed()) break;
             }
             return false;
@@ -702,15 +706,33 @@ namespace ai::the_eye_kaelthas
                 ahead.y += dy*scale;
                 ahead.radius = 16.f + bot->GetObjectBoundingRadius();
             }
-            auto blocks = [&](hazard::Hazard const& zone)
+            // Bystanders start later than the endpoint required of a dodge.
+            // The projected lane moves with Thaladred, so reusing its edge
+            // for both decisions makes the raid step every planning frame.
+            bool const bystander = source->GetEntry() == Thaladred && source->GetVictim()
+                && source->GetVictim() != bot && !holder;
+            auto blocks = [&](hazard::Hazard zone, float inset = 0.f)
             {
+                zone.radius -= inset;
                 return hazard::HazardBlocks(bot,zone,bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
             };
             // After resurrection a gaze escape can funnel the whole back
             // line into one Conflagration. Keep the escape outside the
             // caster when possible, then return to the ranged post.
-            bool const urgent = blocks(area) || (approaching && blocks(ahead));
-            if (!urgent) return false;
+            bool const escaping = bystander && !bot->movespline->Finalized()
+                && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::BossMechanic);
+            float const inset = bystander && !escaping ? 4.f : 0.f;
+            if (!blocks(area,inset) && !(approaching && blocks(ahead,inset))) return false;
+            // Let a running ranged cast finish before acting on a prediction.
+            // Recheck each update: actual close contact, a gaze switch, fire
+            // or another immediate hazard takes precedence over finishing it.
+            if (bystander && !escaping && bot->IsNonMeleeSpellCasted(false,false,true)
+                && !PlayerbotAI::IsTank(bot) && !bot->GetPlayerbotAI()->IsMelee(bot)
+                && source->GetDistance(bot,false,DIST_CALC_NONE) > 14.f * 14.f
+                && !bot->HasAura(37018)
+                && (!fire || fire->GetDistance(bot,false,DIST_CALC_NONE) >= 37.f * 37.f)
+                && partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY()))
+                return true;
             hazard::Hazard burn;
             if (fire)
             {
@@ -864,8 +886,10 @@ namespace ai::the_eye_kaelthas
                 return FireRoute(bot,fire,false,start,path);
             };
             if (!botmove::Reserve(bot,MovementOwner::BossMechanic)) return false;
-            if (bot->IsNonMeleeSpellCasted(false,false,true)) bot->InterruptNonMeleeSpells(false);
-            return TakePost(bot,{post.x,post.y,46.78f},0.7f,spread::RouteEnd::Advance,safe);
+            bool const moved = TakePost(bot,{post.x,post.y,46.78f},0.7f,spread::RouteEnd::Advance,safe);
+            if (moved && !bot->movespline->Finalized() && bot->IsNonMeleeSpellCasted(false,false,true))
+                bot->InterruptNonMeleeSpells(false);
+            return moved;
         }
 
         spread::Point const PackPost{786.f,2.5f,48.73f};
