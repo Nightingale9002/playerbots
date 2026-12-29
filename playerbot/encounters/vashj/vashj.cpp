@@ -1334,7 +1334,7 @@ namespace ai::vashj
         auto s=Active(bot);
         if (!s) return false;
         unsigned const id=bot->GetGUIDLow();
-        return s->angle.count(id) || (s->phase==2 && id==s->coreTank) || bot->HasAura(StaticCharge)
+        return (s->phase!=1 && s->angle.count(id)) || (s->phase==2 && id==s->coreTank) || bot->HasAura(StaticCharge)
             || (s->phase==2 && (id==s->relay || id==s->looter || bot->GetItemByEntry(Core)));
     }
 
@@ -3159,28 +3159,8 @@ namespace ai::vashj
                 else if (seal && bot->IsSpellReady(seal) && ai->CanCastSpell(seal,bot,EFFECT_MASK_ALL)
                     && ai->CastSpell(seal,bot)) return true;
             }
-            if (it==s->angle.end() || bot->IsNonMeleeSpellCasted(false)) return false;
-            if (healer)
-                if (Player* main=Member(bot,s->main); main && main->GetHealthPercent()<90.f
-                    && bot->IsWithinDistInMap(main,36.f) && bot->IsWithinLOSInMap(main)) return false;
-            Point p=Ring(it->second,healer ? 15.f : 24.f);
-            // The pull can leave Vashj well off centre. Keep the assigned
-            // spread, clipping only unreachable P1 firing posts to cast range.
-            if (s->phase==1 && !healer)
-            {
-                float const dx=p.x-boss->GetPositionX(), dy=p.y-boss->GetPositionY();
-                float const range=std::hypot(dx,dy);
-                float const limit=bot->getClass()==CLASS_PRIEST
-                    ? partypos::MaxSpellRange(ai,{"mind flay"},24.f) : 30.f;
-                if (range>limit)
-                {
-                    p.x=boss->GetPositionX()+dx*limit/range;
-                    p.y=boss->GetPositionY()+dy*limit/range;
-                }
-            }
-            // The ranged ring crosses the raised platform edge.
-            if (!healer && !partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)) return false;
-            return Move(bot,p);
+            // P1 has no assigned firing ring. Keep normal range and healing movement.
+            return false;
         }
         Point dodge{};
         if (LightningPost(bot,boss,*s,dodge))
