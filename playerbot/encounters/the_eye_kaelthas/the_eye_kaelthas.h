@@ -19,7 +19,7 @@ namespace ai::the_eye_kaelthas
     Unit* WingsPickup(Player* bot);
     bool WeaponBurst(Player* bot, Unit* target);
     bool Priority(Player* bot, Unit* target);
-    Unit* WeaponCleaveFocus(Player* bot, std::function<Unit*()> const& priority);
+    Unit* WeaponDamageFocus(Player* bot, std::function<Unit*()> const& priority, bool& areaFirst);
     Creature* Prince(Player* bot);
     Player* MainTank(Player* bot);
     Player* AdvisorTank(Player* bot, Unit* target);

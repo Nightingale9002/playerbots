@@ -148,7 +148,7 @@ namespace ai::the_eye_kaelthas
         }
 
         // Zone combat links the whole pack, including a bow outside melee.
-        // Pick the healer and shield first. Do not split off to the bow.
+        // Pack order for tanks and for damage after the bow dies.
         uint32 WeaponFocus(Player* bot)
         {
             // After the shield, the remaining entries in descending order
@@ -378,6 +378,7 @@ namespace ai::the_eye_kaelthas
         // Gaze can change to any player. Stay on the near side of the raid,
         // steering the chase along short chords rather than across the stack.
         using XY = pullback::Point;
+        constexpr float GazeClearance = 16.f;
         struct Turn { XY end; float score; };
 
         std::vector<Turn> Turns(XY raid, XY boss, XY runner, std::vector<XY> const& members)
@@ -395,7 +396,7 @@ namespace ai::the_eye_kaelthas
                 // that open the gap. Never cut back through his melee range.
                 float const lead = distance(end, boss);
                 if (lead < 21.f || pullback::SegmentDistance(raid, boss, end) < std::min(reach, 16.f) - 0.1f
-                    || pullback::SegmentDistance(boss, runner, end) < std::min(gap, 14.f) - 0.1f) continue;
+                    || pullback::SegmentDistance(boss, runner, end) < std::min(gap, GazeClearance) - 0.1f) continue;
                 float const turn = (boss.x-raid.x)*(end.y-raid.y) - (boss.y-raid.y)*(end.x-raid.x);
                 // Approach the flank on the first gaze. On a switch, prefer
                 // a tangent over spending the new runner's head start.
@@ -450,7 +451,7 @@ namespace ai::the_eye_kaelthas
             raid.x = 2.f * std::round(raid.x / (2.f * members.size()));
             raid.y = 2.f * std::round(raid.y / (2.f * members.size()));
             XY const boss = point(gaze), start = point(bot);
-            float const margin = std::min(14.f,std::hypot(boss.x-start.x,boss.y-start.y)) - 0.1f;
+            float const margin = std::min(GazeClearance,std::hypot(boss.x-start.x,boss.y-start.y)) - 0.1f;
             auto safe = [&](Movement::PointsArray const& path)
             {
                 for (size_t i = 1; i < path.size(); ++i)
@@ -841,11 +842,9 @@ namespace ai::the_eye_kaelthas
                     if (!team.SplitWeapons()) return target->GetEntry()==21270;
                     return bot==team.WeaponTank(target->GetEntry());
                 }
-                // Keep one hunter on the Infuser until it dies. The others
-                // work on the bow while casters cleave the packed weapons.
-                if (bot->getClass()==CLASS_HUNTER && early::ActiveWeapon(bot,21268)
-                    && (early::Shooters(bot).mace!=bot || !early::ActiveWeapon(bot,21270)))
-                    return target->GetEntry()==21268;
+                // Single-target damage starts on the bow. The Infuser's
+                // assigned hunter can still refresh Aimed Shot off target.
+                if (early::ActiveWeapon(bot,21268)) return target->GetEntry()==21268;
                 return target->GetEntry() == early::WeaponFocus(bot);
             case early::Thaladred:
             case early::Sanguinar:
@@ -865,17 +864,36 @@ namespace ai::the_eye_kaelthas
             && !PlayerbotAI::IsTank(bot) && Priority(bot,target);
     }
 
-    Unit* WeaponCleaveFocus(Player* bot, std::function<Unit*()> const& priority)
+    Unit* WeaponDamageFocus(Player* bot, std::function<Unit*()> const& priority, bool& areaFirst)
     {
-        // Shadow priests use the normal multi-DoT layer instead of area casts.
-        if (!bot || bot->GetMapId() != 550 || !bot->IsInCombat() || bot->getClass() == CLASS_PRIEST
-            || !early::InWeapons(bot))
+        if (!bot || bot->GetMapId() != 550 || !bot->IsInCombat() || !early::InWeapons(bot))
             return nullptr;
-        // Keep the single-target fallback on the same weapon as area damage.
         Unit* focus = priority();
-        if (!focus || focus->GetEntry() < 21269 || focus->GetEntry() > 21274)
+        if (!focus || focus->GetEntry() < 21268 || focus->GetEntry() > 21274 || !Priority(bot, focus))
             return nullptr;
-        return Priority(bot, focus) ? focus : nullptr;
+        if (focus->GetEntry() != 21268)
+        {
+            // Restore the normal multi-DoT layer for shadow priests.
+            if (bot->getClass() == CLASS_PRIEST) return nullptr;
+            areaFirst = true;
+            return focus;
+        }
+
+        // Keep the bow as the fallback even when an area cast fails its
+        // per-target threat or range check. Never count the bow in the pack.
+        areaFirst = false;
+        if (bot->getClass() == CLASS_MAGE || bot->getClass() == CLASS_WARLOCK)
+        {
+            unsigned secured = 0;
+            for (uint32 id = 21269; id <= 21274; ++id)
+                if (Unit* weapon = early::ActiveWeapon(bot, id))
+                    if (tanksplit::SecuredByParty(bot, weapon) && ++secured == 3)
+                    {
+                        areaFirst = true;
+                        break;
+                    }
+        }
+        return focus;
     }
 
     // Only a real equipped, usable item may provide a weapon ability. Spell
