@@ -239,6 +239,7 @@ namespace ai { namespace spread {
             {532u, 16524u, 29953u, 1000u}, // fireball: final second
             {532u, 16524u, 29954u, 1000u}, // frostbolt: final second
             {532u, 16524u, 29955u, 0u},    // arcane missiles: initial cast only
+            {550u, 19622u, 36819u, 0u, true}, // Kael: interrupt Pyroblast as soon as Shock Barrier falls.
             {568u, 24239u, 43428u, 0u, true}, // Malacrass: stolen Frostbolt
         };
         count = sizeof(rules) / sizeof(rules[0]);
