@@ -16,6 +16,7 @@ namespace ai::hyjal
     namespace
     {
         struct Post { float x, y, z; };
+        constexpr float PostTolerance = 1.5f;
         constexpr Post Road{4985.50f, -1715.35f, 1336.68f};
         constexpr Post Inside{4987.83f, -1717.23f, 1335.89f};
         constexpr Post Rear{4999.50f, -1726.65f, 1331.30f};
@@ -34,7 +35,7 @@ namespace ai::hyjal
 
         bool At(WorldObject* bot, Post const& point)
         {
-            return partypos::ReachedPoint2d(bot, point.x, point.y, 1.5f);
+            return partypos::ReachedPoint2d(bot, point.x, point.y, PostTolerance);
         }
 
         bool Move(PlayerbotAI* ai, Post const& point)
@@ -43,7 +44,9 @@ namespace ai::hyjal
             if (ai->IsJumping() || !ai->CanMove() || bot->IsNonMeleeSpellCasted(false)) return false;
             MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
             botmove::Reserve(bot, MovementOwner::BossMechanic);
-            return botmove::MoveTo(bot, point.x, point.y, point.z);
+            // The approach may use several safe legs. Only the actual post counts as arrival.
+            return encounterposition::MoveToPoint(bot, {point.x, point.y, point.z}, {},
+                nullptr, PostTolerance, false, nullptr, spread::RouteEnd::Advance);
         }
 
         std::vector<Creature*> Approaching(Player* bot)
@@ -140,7 +143,7 @@ namespace ai::hyjal
         bool const melee = !tank && ai->IsMelee(bot) && !PlayerbotAI::IsHeal(bot);
         if (melee && post.arrived && bot->IsInCombat()) return false;
         Post const& dest = caster ? (tank ? Corner : Cover) : (tank ? Inside : Rear);
-        if (!partypos::ReachedPoint2d(bot, dest.x, dest.y, post.arrived ? 3.f : 1.5f))
+        if (!partypos::ReachedPoint2d(bot, dest.x, dest.y, post.arrived ? 3.f : PostTolerance))
             return Move(ai, dest);
         post.arrived = true;
         botmove::Hold(bot, MovementOwner::BossMechanic);
