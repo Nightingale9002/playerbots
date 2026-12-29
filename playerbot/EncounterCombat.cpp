@@ -461,7 +461,7 @@ namespace ai::encountercombat
 
     bool RecallPet(Player* bot, Unit* target)
     {
-        if (leotheras::RecallPet(bot, target) || zuljin::RecallPet(bot, target)) return true;
+        if (leotheras::RecallPet(bot, target) || zuljin::RecallPet(bot, target) || alar::RecallPet(bot, target)) return true;
         if (!bot || !bot->IsInCombat()) return false;
         Pet* pet = bot->GetPet();
         if (!pet || !pet->IsAlive() || !pet->IsInWorld() || !pet->IsInMap(bot)) return false;

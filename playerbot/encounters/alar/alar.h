@@ -12,6 +12,7 @@ namespace ai::alar
     bool ReadyForCheck(Player* bot, Unit* target, bool move);
     bool WisdomCollector(Player* bot);
     bool HoldConsecration(Player* bot);
+    bool RecallPet(Player* bot, Unit* target);
     bool MeleeWindow(Unit* ember);
     Unit* EmberFocus(Player* bot);
     bool Tick(PlayerbotAI* ai);

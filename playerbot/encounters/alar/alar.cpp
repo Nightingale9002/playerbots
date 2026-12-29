@@ -21,6 +21,10 @@ namespace ai::alar
         // Upper lip and lower fire team. The inner posts are inside the ring
         // of 24 quill impacts (radius 92 around 333.218,-0.5324, splash 35).
         constexpr Point Lip[] = {{335.5f,59,18}, {388.2f,32,20}, {389,-32.5f,20}, {333.5f,-60.5f,18}};
+        // The phase-one death blast (34341) hits within 8 yd. Stay in
+        // melee on the same ledge, outside that blast, before the last hit.
+        constexpr Point BlastPost[] = {{335.5f,71,19.04f}, {400.2f,32,19.94f},
+            {401,-32.5f,19.94f}, {333.5f,-72.5f,18.96f}};
         // Upper gallery bends outwards between the perches. Give the shared
         // planner a nearby post on the same walkable ledge, not a chord
         // through the lower room. Each adjacent navmesh leg is under 37 yd.
@@ -187,7 +191,8 @@ namespace ai::alar
                 auto holder = std::find(tanks.begin(), tanks.end(), boss->GetVictim());
                 auto rankClean = [&](Player* p)
                 {
-                    return std::make_tuple(p->HasAura(Melt), p == d.collector, boss->GetDistance(p));
+                    // A tank still on the gallery cannot relieve the floor tank.
+                    return std::make_tuple(p->GetPositionZ() > 3.f, p->HasAura(Melt), p == d.collector, boss->GetDistance(p));
                 };
                 auto clean = std::min_element(tanks.begin(), tanks.end(),
                     [&](Player* a, Player* b) { return rankClean(a) < rankClean(b); });
@@ -617,6 +622,22 @@ namespace ai::alar
         return add && PossibleAttackTargetsValue::AllowsDamageTarget(add, bot) ? add : nullptr;
     }
 
+    bool RecallPet(Player* bot, Unit* target)
+    {
+        if (!bot || bot->GetMapId() != Eye || !bot->GetPet() || !bot->IsInCombat()) return false;
+        Creature* boss = Active(bot);
+        if (!boss) return false;
+        Scene const scene = Observe(boss);
+        if (scene.stage == Stage::Retreat || scene.stage == Stage::Rebirth || scene.stage == Stage::Diving)
+            return true;
+        // A ground pet chasing the flying boss reaches the gallery too
+        // late to get back before Quills. Stay available for floor adds.
+        Unit* enemy = target ? target : bot->GetVictim();
+        if (enemy && enemy->GetEntry() == Ember)
+            return enemy->GetPositionZ() > 3.f || !MeleeWindow(enemy);
+        return scene.stage == Stage::Platform;
+    }
+
     bool HoldConsecration(Player* bot)
     {
         if (!WisdomCollector(bot)) return false;
@@ -728,6 +749,12 @@ namespace ai::alar
             Point const& goal = PlatformPost(bot, post);
             if (bot->hasUnitState(UNIT_STAT_PROPELLED)) return true;
             bool const final = &goal == Gallery + 3 * post;
+            if (bot == d.lead && scene.landed && final && boss->GetHealthPercent() <= 4.f
+                && bot->CanReachWithMeleeAttack(boss))
+            {
+                Move(bot, BlastPost[post], false, 1.f);
+                return false;
+            }
             if (bot == d.lead && scene.landed && final && ChargePerch(ai, bot, boss)) return true;
             return Move(bot, goal, false, final ? botmove::MoveOptions{}.tolerance : 1.5f);
         }
