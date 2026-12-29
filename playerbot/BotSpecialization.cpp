@@ -1779,6 +1779,9 @@ namespace
 bool IsFixedGearUpdateTemporarilyBlocked(Player const* bot)
 {
     return !bot->IsAlive() || bot->IsInCombat() || bot->IsTaxiFlying() ||
+        // Spirit of Redemption leaves the priest alive and out of combat,
+        // but Player::CanEquipItem still forbids equipment changes.
+        bot->HasAuraType(SPELL_AURA_SPIRIT_OF_REDEMPTION) ||
         bot->IsBeingTeleported() || bot->IsNonMeleeSpellCasted(false);
 }
 
