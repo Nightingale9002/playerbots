@@ -51,6 +51,17 @@ namespace
     }
 }
 
+bool ai::healing::UseMarkedHealRange(Player* bot, Unit* patient)
+{
+    // Let the assigned paladins use their learned spell range while their
+    // patient is moving. HealInWorkingRange still checks range and line of sight.
+    if (bot && bot->GetMapId()==550 && patient && patient->IsPlayer()
+        && patient->IsAlive() && patient->GetHealth()<patient->GetMaxHealth()
+        && bot->IsInMap(patient) && EyeTankPatient(bot)==patient)
+        return the_eye_kaelthas::AdvisorPatient(bot)==patient;
+    return morogrim::UseMarkedHealRange(bot,patient);
+}
+
 ai::healing::Strategy ai::healing::For(Player* bot)
 {
     Player* patient=nullptr;

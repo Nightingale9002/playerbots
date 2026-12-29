@@ -56,6 +56,7 @@ namespace ai::morogrim
     bool HealDuty(Player* bot, Player*& tank, bool& pressure, bool& dedicated);
 uint32 WaveStart(Player* bot);
 bool Engaged(Player* bot);
+    bool UseMarkedHealRange(Player* bot, Unit* patient);
     encountercombat::ThreatDecision PackThreat(Player* bot, Unit* target);
 bool Tick(PlayerbotAI* ai);
     Creature* DamageFocus(Player* bot, bool& areaReady);

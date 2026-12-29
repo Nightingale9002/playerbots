@@ -471,7 +471,7 @@ namespace ai::the_eye_kaelthas
                 float const dx = (runner.x-boss.x)/gap, dy = (runner.y-boss.y)/gap;
                 float const away = std::clamp(24.f-gap,0.f,12.f);
                 // With little lead, keep enough outward velocity to outrun the gaze.
-                float const flank = !first && gap < GazeClearance ? 0.5f*away : 14.f;
+                float const flank = gap < GazeClearance ? 0.5f*away : 14.f;
                 for (float lateral : {-flank,flank})
                 {
                     XY const end{runner.x+away*dx-lateral*dy,runner.y+away*dy+lateral*dx,0.f};
@@ -806,6 +806,31 @@ namespace ai::the_eye_kaelthas
             return bot->getClass()==CLASS_PALADIN && PlayerbotAI::IsHeal(bot);
         }
 
+        // The north tank can be a full room away from the south pickup.
+        // Keep the first holy paladin on fire; the second follows the engineer.
+        Player* ReturnPatient(Player* healer, Team const& team, bool preparing = false)
+        {
+            Creature* fire = Stored(healer,Capernian);
+            Player* const fireTank = fire && fire->IsAlive() ? team.fire : nullptr;
+            Creature* engineer = preparing ? Stored(healer,Telonicus) : Advisor(healer,Telonicus);
+            if (!engineer || !team.second) return fireTank;
+            Player* tank = team.second;
+            if (Unit* victim = engineer->GetVictim(); victim && victim->IsPlayer())
+            {
+                Player* p = static_cast<Player*>(victim);
+                if (p->GetGroup()==healer->GetGroup() && p->IsAlive() && PlayerbotAI::IsTank(p)) tank=p;
+            }
+            if (!fireTank) return tank;
+            for (auto* ref=healer->GetGroup()->GetFirstMember(); ref; ref=ref->next())
+            {
+                Player* p = ref->getSource();
+                if (p && p->GetGUIDLow()<healer->GetGUIDLow() && p->GetPlayerbotAI() && !p->isRealPlayer()
+                    && p->IsAlive() && p->IsInWorld() && p->IsInMap(healer) && !p->IsGameMaster()
+                    && !p->HasCharmer() && !p->IsBeingTeleported() && FireMedic(p)) return tank;
+            }
+            return fireTank;
+        }
+
         // Use the actual four bodies during the resurrection speech. Once
         // awake, don't chase a moving gaze with the entire ranged formation.
         bool ReturnPost(Player* bot, Creature* fire, bool preparing)
@@ -845,7 +870,9 @@ namespace ai::the_eye_kaelthas
 
             // The warlock's healers need their own lane before the first
             // fireball. The normal rally can be over 50 yd from the opener.
-            bool const medic = FireMedic(bot) && team.fire;
+            Player* patient = FireMedic(bot) ? ReturnPatient(bot,team,preparing) : nullptr;
+            bool const medic = patient != nullptr;
+            bool const north = medic && patient != team.fire;
             // Match HealInWorkingRange, including the arrival tolerance.
             float const healReach = medic ? dpsfsm::HealingTargetRange(bot) - 1.f : 0.f;
             if (preparing && !medic)
@@ -872,21 +899,30 @@ namespace ai::the_eye_kaelthas
             spread::Point const center{fire->GetPositionX(),fire->GetPositionY(),fire->GetPositionZ()};
             // Approach the engineer from the north, with a separate southern
             // lane for the healers of the isolated warlock.
-            for (unsigned angle : {medic ? 211u : 124u, medic ? 201u : 134u, medic ? 240u : 117u, medic ? 185u : 211u})
+            // The northern pillar blocks the 40 yd arc to the far engineer tank.
+            constexpr unsigned southPosts[] = {211, 240, 260, 280, 300, 320, 201, 185};
+            constexpr unsigned northPosts[] = {124, 105, 90, 75, 60, 45, 134, 155, 60, 55};
+            constexpr unsigned rangedPosts[] = {124, 134, 117, 211};
+            unsigned const* posts = !medic ? rangedPosts : north ? northPosts : southPosts;
+            for (unsigned i = 0; i < (north ? 10u : medic ? 8u : 4u); ++i)
             {
-                auto post = spread::InnerRingPoint(center,40.f,0.f,angle,360);
+                unsigned const angle = posts[i];
+                auto post = spread::InnerRingPoint(center,i>=8 ? 48.f : 40.f,0.f,angle,360);
                 if ((gaze && gaze->IsAlive() && gaze->GetDistance2d(post.x,post.y)<20.f)
                     || fire->GetDistance2d(post.x,post.y)<37.f) continue;
                 if (preparing && ((fear && fear->GetDistance2d(post.x,post.y)<15.f)
                     || (bomb && bomb->GetDistance2d(post.x,post.y)<15.f))) continue;
                 if (medic)
                 {
-                    auto const tank = preparing ? opener : spread::Point{team.fire->GetPositionX(),
-                        team.fire->GetPositionY(),team.fire->GetPositionZ()};
+                    auto const tank = preparing && north && bomb
+                        ? spread::Point{bomb->GetPositionX()+3.5f,bomb->GetPositionY(),bomb->GetPositionZ()}
+                        : preparing ? opener : spread::Point{patient->GetPositionX(),
+                        patient->GetPositionY(),patient->GetPositionZ()};
                     if (!partypos::TerrainOK(bot->GetMap(),post.z+2.f,post.x,post.y,post.z)
                         || std::hypot(post.x-tank.x,post.y-tank.y,post.z-tank.z)>healReach
-                        || !bot->GetMap()->IsInLineOfSight(tank.x,tank.y,tank.z+team.fire->GetCollisionHeight(),
-                            post.x,post.y,post.z+bot->GetCollisionHeight(),true)) continue;
+                        || !bot->GetMap()->IsInLineOfSight(tank.x,tank.y,tank.z+patient->GetCollisionHeight(),
+                            post.x,post.y,post.z+bot->GetCollisionHeight(),true)
+                        || !partypos::SafeFromHazards(bot,post.x,post.y)) continue;
                 }
                 if (partypos::ReachedPoint2d(bot,post.x,post.y,0.6f)) return preparing;
                 return TakePost(bot,post,0.6f,spread::RouteEnd::Advance);
@@ -1075,7 +1111,7 @@ namespace ai::the_eye_kaelthas
         Creature* prince = Prince(healer);
         if (!prince) return nullptr;
         Wave const wave = early::CurrentWave(healer);
-        if (wave == Wave::Advisors) return early::ReturningFireTank(healer);
+        if (wave == Wave::Advisors) return early::ReturnPatient(healer,early::Roster(healer,true));
         if (healer->CanAttack(prince)) return nullptr;
         // P1 only. A fireball can still be in flight when the victim clears.
         if (early::Advisor(healer,early::Capernian)

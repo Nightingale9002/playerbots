@@ -881,7 +881,7 @@ namespace ai::morogrim
     }
 }
 
-bool ai::healing::UseMarkedHealRange(Player* bot, Unit* patient)
+bool ai::morogrim::UseMarkedHealRange(Player* bot, Unit* patient)
 {
     // The third grave is within direct heal range from the raid posts,
     // but outside the usual working distance for several healers.
