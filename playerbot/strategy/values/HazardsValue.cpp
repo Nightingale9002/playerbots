@@ -1193,7 +1193,7 @@ namespace ai::botmove
     static bool CheckRoute(Player* bot,std::vector<hazard::Hazard> const& hazards,Movement::PointsArray const& path,RouteRefusal& refusal)
     {
         IdleSight sight(bot);
-        if(path.empty() || !malacrass::HallPathAllowed(bot,path))return false;
+        if(path.empty() || !malacrass::HallPathAllowed(bot,path) || !vashj::DeckPathAllowed(bot,path))return false;
         // Keep native exit paths when a hazard appeared under the actor. The
         // obstacle-aware search can also choose a new route if this exit fails.
         if (!OutsideHazards(bot, hazards, path.front()))
@@ -1331,6 +1331,7 @@ namespace ai::botmove
             if (route.empty()) return fail("empty");
             refusal={nullptr,route.back()};
             if (!complete && (route.back() - end).length() > 1.f) return fail("endpoint-error");
+            if (!vashj::DeckPathAllowed(bot,route)) return fail("vashj-deck-route");
             if (!nightbane::RouteAllowed(bot, route)) return fail("nightbane");
             if ((refusal.zone=BlockingZone(bot,hazards,route.back()))) return fail("projected-destination");
             // A detour can expose a different pack. Recheck its actual points
@@ -1367,6 +1368,7 @@ namespace ai::botmove
         RouteRefusal refusal{nullptr,path.back()};
         auto fail=[&](char const* reason) { return refusal.Report(bot,reason,path.front(),path.back()); };
         if (malacrass::HallActive(bot) && !malacrass::InHall(path.back().x, path.back().y)) return fail("hall");
+        if (!vashj::InsideDeck(vashj::DeckLimit(bot),path.back().x,path.back().y)) return fail("vashj-deck");
         if (!nightbane::RouteAllowed(bot,path)) return fail("nightbane");
         if ((refusal.zone=BlockingZone(bot,hazards,path.back()))) return fail("destination");
         // Only damaging/aggro hazards constrain intermediate native legs. LOS,

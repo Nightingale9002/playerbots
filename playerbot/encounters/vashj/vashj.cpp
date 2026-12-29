@@ -423,7 +423,8 @@ namespace ai::vashj
                 float best=1000.f;
                 if (Creature* poison=Get(bot,found))
                     for (unsigned id:runners)
-                        if (Player* p=Member(bot,id);Available(p) && p->getClass()!=CLASS_HUNTER)
+                        if (Player* p=Member(bot,id);Available(p) && p->getClass()!=CLASS_HUNTER
+                            && (id==coreTank || InsideDeck(StairLip,poison->GetPositionX(),poison->GetPositionY())))
                         {
                             // Compare arrival times. A ready rank 3 Sprint
                             // covers an opposite stair before the poison fades.
@@ -676,7 +677,7 @@ namespace ai::vashj
                 float const r=hunter->GetDistance2d(X,Y);
                 for (float gap:{32.f,26.f,20.f})
                 {
-                    Point p=Ring(a,std::max(RaidRadius,r-gap));
+                    Point p=Ring(a,std::clamp(r-gap,RaidRadius,StairLip));
                     if (!partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)
                         || !hunter->IsWithinLOS(p.x,p.y,p.z+bot->GetCollisionHeight())) continue;
                     if (ClearRelay(bot,s,p) && !CrossesElite(bot,s,p)) { post=p; return true; }
@@ -926,9 +927,8 @@ namespace ai::vashj
             return leftRoom>rightRoom ? left : right;
         }
 
-        // Split the stairs between the two melee. Work from the outside
-        // in and leave platform runners to the fixed ranged interceptors.
-        Creature* StairWater(Player* bot,State const& s,size_t side)
+        // Split the deck. Below the lip the hunters own the stairs.
+        Creature* DeckWater(Player* bot,State const& s,size_t side)
         {
             Creature* pick=nullptr;
             float best=0.f;
@@ -936,9 +936,10 @@ namespace ai::vashj
             {
                 Creature* c=s.Get(bot,guid);
                 if (!c || !c->IsAlive() || c->GetEntry()!=Enchanted || !bot->CanAttack(c)
-                    || c->GetDistance2d(X,Y)<=PlatformRadius) continue;
+                    || !c->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)
+                    || !InsideDeck(StairLip,c->GetPositionX(),c->GetPositionY())) continue;
                 if (s.melee.size()>1 && Sector(c)/2!=side) continue;
-                float const distance=bot->GetDistance(c);
+                float const distance=bot->GetDistance(c)+(c->GetDistance2d(X,Y)>PlatformRadius ? 2.f*StairLip : 0.f);
                 if (!pick || distance<best) { pick=c; best=distance; }
             }
             return pick;
@@ -963,6 +964,7 @@ namespace ai::vashj
                 Creature* c=s.Get(bot,guid);
                 if (!c || !c->IsAlive() || !IsElemental(c)) continue;
                 bool const poison=c->GetEntry()==Tainted;
+                if (melee && !pickup && !InsideDeck(StairLip,c->GetPositionX(),c->GetPositionY())) continue;
                 if (poison && instantOnly) continue;
                 float const r=c->GetDistance2d(X,Y);
                 if (!poison && r>best) continue;
@@ -1234,6 +1236,30 @@ namespace ai::vashj
         return nullptr;
     }
 
+    float DeckLimit(Player* bot)
+    {
+        if (!bot || bot->GetMapId()!=MapId || !bot->IsInCombat()) return 0.f;
+        auto s=encountergroup::VashjState(bot);
+        if (!s || bot->GetGUIDLow()==s->coreTank) return 0.f;
+        auto* lady=s->Get(bot,s->boss);
+        if (!lady || !lady->IsAlive() || !lady->IsInCombat() || lady->GetCombatManager().IsInEvadeMode()) return 0.f;
+        if (bot->getClass()==CLASS_HUNTER)
+        {
+            bool pursued=false;
+            for (auto const& k:s->kites)
+                if (auto* c=s->Get(bot,k.strider); c && c->IsAlive() && c->GetVictim()==bot)
+                { pursued=true; break; }
+            if (!pursued) return 0.f;
+        }
+        // Forced movement may start outside. Permit recovery without going deeper.
+        return std::max(StairLip,std::hypot(bot->GetPositionX()-X,bot->GetPositionY()-Y));
+    }
+
+    bool InsideDeck(float limit,float x,float y)
+    {
+        return limit<=0.f || std::hypot(x-X,y-Y)<=limit+.001f;
+    }
+
     bool Shielded(Player* bot)
     {
         auto s=Active(bot);
@@ -1462,7 +1488,8 @@ namespace ai::vashj
         {
             auto const slot=std::find(s->melee.begin(),s->melee.end(),bot->GetGUIDLow());
             if (slot!=s->melee.end() && slot-s->melee.begin()<2)
-                return StairWater(bot,*s,size_t(slot-s->melee.begin()));
+                if (auto* add=DeckWater(bot,*s,size_t(slot-s->melee.begin()))) return add;
+            // No water in this half: continue to the nearest elite.
         }
         // A guard can still finish a reachable platform leak in its sector.
         // Keep its assignment for the next tick and never chase a distant water.
@@ -1502,7 +1529,11 @@ namespace ai::vashj
             float d=bot->GetDistance(c);
             float score=d;
             if ((central || (walker && !slowed && !melee)) && (d>29.f || !bot->IsWithinLOSInMap(c))) continue;
-            if (c->GetEntry()==Elite && melee) score-=450.f;
+            if (c->GetEntry()==Elite && melee)
+            {
+                if (!InsideDeck(StairLip,c->GetPositionX(),c->GetPositionY())) continue;
+                score-=450.f;
+            }
             else if (c->GetEntry()==Strider && !melee && guard && c==walker && slowed && d<30.f
                 && !HunterBelowLip(bot))
                 score-=35.f;
@@ -1620,6 +1651,7 @@ namespace ai::vashj
 
         bool ClearRelay(Player* receiver,State const& s,Point const& post)
         {
+            if (!InsideDeck(DeckLimit(receiver),post.x,post.y)) return false;
             // The landing can be safe on the stairs while the run from the
             // centre crosses Panic. Recheck the remaining leg as it moves.
             LanePoint const start=XY(receiver),end{post.x,post.y,0.f};
@@ -2246,15 +2278,21 @@ namespace ai::vashj
             // Prefer a diagonal that offsets its run speed, then minimize drift.
             float const speed=bot->GetSpeed(MOVE_RUN);
             float const closing=std::min(speed,danger->GetSpeed(MOVE_RUN));
-            bool const hunterPull=victim==bot && bot->getClass()==CLASS_HUNTER;
-            float const lip=std::max(StairLip,std::hypot(start.x-X,start.y-Y));
+            float const limit=DeckLimit(bot);
             bool bestPullsAway=false;
             for (float step:{6.f,12.f,safe})
             {
                 for (float angle:{axis+Tau*.25f,axis-Tau*.25f,away+1.25f,away-1.25f,away+.65f,away-.65f,away})
                 {
                     Point p{start.x+step*std::cos(angle),start.y+step*std::sin(angle),Z};
-                    if (hunterPull && std::hypot(p.x-X,p.y-Y)>lip) continue;
+                    if (!InsideDeck(limit,p.x,p.y))
+                    {
+                        // At the lip even a tangent overshoots. Keep its lateral component.
+                        float const a=std::atan2(p.y-Y,p.x-X);
+                        p=Ring(a,StairLip);
+                        if (partypos::ReachedPoint2d(bot,p.x,p.y,1.6f)) continue;
+                    }
+                    float const heading=std::atan2(p.y-start.y,p.x-start.x);
                     LanePoint const end{p.x,p.y,0.f};
                     float room=safe+step;
                     for (auto const& k:s.kites)
@@ -2272,8 +2310,8 @@ namespace ai::vashj
                     if (room<=nearest || (room<safe && room<=best)) continue;
                     float const drift=guard ? std::hypot(p.x-home.x,p.y-home.y) : 0.f;
                     float const miss=poison ? poison->GetDistance2d(p.x,p.y) : 0.f;
-                    float const score=step*std::abs(std::cos(angle-axis))+drift+miss;
-                    bool const pullsAway=victim==bot && speed*std::cos(angle-away)>=closing;
+                    float const score=std::hypot(p.x-start.x,p.y-start.y)*std::abs(std::cos(heading-axis))+drift+miss;
+                    bool const pullsAway=victim==bot && speed*std::cos(heading-away)>=closing;
                     if (best>=safe && (pullsAway==bestPullsAway ? score>=cost : !pullsAway)) continue;
                     if (!partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)
                         || CrossesElite(bot,s,p)
