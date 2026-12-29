@@ -377,6 +377,10 @@ bool AllowCast(Player* bot, SpellEntry const* spell, bool item, Unit* target)
         if (Unit* mace=the_eye_kaelthas::WingsPickup(bot))
             return !targetpolicy::IgnoresBurst(PossibleAttackTargetsValue::IgnoreModeOf(mace,true))
                 && (!enemy || !targetpolicy::IgnoresBurst(PossibleAttackTargetsValue::IgnoreModeOf(enemy,true)));
+    // A posted hunter uses The Beast Within for Panic immunity on the stairs.
+    // The short-lived elemental cannot pass the normal boss burst budget.
+    if (!item && spell->Id==19574 && bot->GetMapId()==vashj::MapId && vashj::GuardingTainted(bot,enemy))
+        return !targetpolicy::IgnoresBurst(PossibleAttackTargetsValue::IgnoreModeOf(enemy,true));
     if (offensive && !BurstTarget(bot,enemy,!skill.group)) return false;
     if (enemy && enemy->GetTypeId()==TYPEID_PLAYER) return true;
     if (skill.kind==policy::Kind::MajorRelief || skill.kind==policy::Kind::Reset)

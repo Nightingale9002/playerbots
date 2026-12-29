@@ -32,6 +32,7 @@ namespace ai::vashj
     bool SnowCaster(Player* bot, Unit* target);
     bool FreeStriderDamage(Player* bot, Unit* target);
     bool IsElemental(Unit const* target);
+    bool GuardingTainted(Player* bot, Unit const* target);
     bool GuardCorruption(Player* bot, Unit const* water);
     Creature* IncomingSnow(Player* mage,float x,float y,float z,float radius);
     bool AssignedBlizzardSlow(Player* bot, Unit const* enemy);

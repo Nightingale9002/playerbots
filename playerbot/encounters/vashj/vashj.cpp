@@ -1161,6 +1161,15 @@ namespace ai::vashj
         return id==s->slowMage || id==s->reliefMage;
     }
 
+    bool GuardingTainted(Player* bot,Unit const* target)
+    {
+        if (!bot || bot->getClass()!=CLASS_HUNTER || !bot->HasSpell(34692)
+            || !target || target->GetEntry()!=Tainted || !target->IsAlive()) return false;
+        auto s=encountergroup::VashjState(bot);
+        return s && s->phase==2 && s->taintedHunter==bot->GetGUIDLow()
+            && s->tainted==target->GetObjectGuid();
+    }
+
     bool FreeStriderDamage(Player* bot,Unit* target)
     {
         // Normal damage, secondary DoTs and burst share the live slow.
@@ -1888,7 +1897,7 @@ namespace ai::vashj
                     offer(go,other,at,0,priority,left);
                 }
             };
-            if (id==s.firstSender) consider(s.guards[Sector(bot)],SectorGuard);
+            if (id==s.firstSender && !s.previousCarrier) consider(s.guards[Sector(bot)],SectorGuard);
             for (unsigned who:s.melee) consider(who,Melee);
             if (s.coreTank) consider(s.coreTank,Pickup);
             for (unsigned who:s.ranged)
