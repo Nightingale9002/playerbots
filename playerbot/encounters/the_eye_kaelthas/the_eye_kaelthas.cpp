@@ -763,6 +763,65 @@ namespace ai::the_eye_kaelthas
             return TakePost(bot,spread::InnerRingPoint(center,radius,0.f,angle,360),0.5f,spread::RouteEnd::Advance);
         }
 
+        // Conflagration still deals damage through the staff's disorient
+        // immunity. Keep the holy paladins assigned by EyeTankPatient in range.
+        bool FireMedic(Player* bot)
+        {
+            return bot->getClass()==CLASS_PALADIN && PlayerbotAI::IsHeal(bot);
+        }
+
+        // Use the actual four bodies during the resurrection speech. Once
+        // awake, don't chase a moving gaze with the entire ranged formation.
+        bool ReturnPost(Player* bot, Creature* fire, bool preparing)
+        {
+            Team const team = Roster(bot,true);
+            Creature* gaze = Stored(bot,Thaladred);
+            Creature* fear = Stored(bot,Sanguinar);
+            Creature* bomb = Stored(bot,Telonicus);
+            if (bot == team.fire)
+            {
+                if (!preparing && gaze && gaze->IsAlive() && gaze->GetDistance2d(FireCorner.x,FireCorner.y)<20.f)
+                    return false;
+                return (preparing && partypos::ReachedPoint2d(bot,FireCorner.x,FireCorner.y,0.5f))
+                    || FirePost(bot,true);
+            }
+            if (PlayerbotAI::IsTank(bot))
+            {
+                // A gaze has no tank. The spare tank backs up the engineer
+                // outside bomb range without competing for the opener.
+                Creature* boss = bot == team.main ? fear : bomb;
+                if (!preparing || !boss) return false;
+                float const offset = bot == team.main ? -3.5f : bot == team.second ? 3.5f : -11.f;
+                spread::Point post{boss->GetPositionX()+offset,boss->GetPositionY(),boss->GetPositionZ()};
+                return partypos::ReachedPoint2d(bot,post.x,post.y,0.7f)
+                    || TakePost(bot,post,0.7f,spread::RouteEnd::Advance);
+            }
+
+            bool const medic = FireMedic(bot);
+            if (!preparing && bot->IsNonMeleeSpellCasted(false)) return false;
+            spread::Point center{};
+            fire->GetRespawnCoord(center.x,center.y,center.z);
+            // Approach the engineer from the north, with a separate southern
+            // lane for the healers of the isolated warlock.
+            for (unsigned angle : {medic ? 211u : 124u, medic ? 201u : 134u, medic ? 240u : 117u, medic ? 185u : 211u})
+            {
+                auto post = spread::InnerRingPoint(center,40.f,0.f,angle,360);
+                if ((gaze && gaze->IsAlive() && gaze->GetDistance2d(post.x,post.y)<20.f)
+                    || (preparing && ((fear && fear->GetDistance2d(post.x,post.y)<14.f)
+                        || (bomb && bomb->GetDistance2d(post.x,post.y)<14.f)))
+                    || fire->GetDistance2d(post.x,post.y)<37.f) continue;
+                if (medic && !preparing && team.fire)
+                {
+                    if (!partypos::TerrainOK(bot->GetMap(),post.z+2.f,post.x,post.y,post.z)
+                        || team.fire->GetDistance(post.x,post.y,post.z)>39.f
+                        || !team.fire->IsWithinLOS(post.x,post.y,post.z+bot->GetCollisionHeight())) continue;
+                }
+                if (partypos::ReachedPoint2d(bot,post.x,post.y,0.6f)) return preparing;
+                return TakePost(bot,post,0.6f,spread::RouteEnd::Advance);
+            }
+            return false;
+        }
+
         spread::Point const FearCenter{730.f,-6.f,46.78f};
 
         bool PrepareAdvisor(Player* bot, Creature* next)
@@ -1359,13 +1418,9 @@ namespace ai::the_eye_kaelthas
             if (wave == Wave::Advisors)
             {
                 if (early::EquipWeapons(ai, bot, true)) return true;
-                // Clear the pickup lane before the advisors wake up.
-                if (!early::WeaponFocus(bot) && early::Stored(bot,early::Capernian))
-                {
-                    if (bot->getClass()==CLASS_WARLOCK && early::ReturningFireTank(bot)==bot)
-                        return early::FirePost(bot,true);
-                    if (early::LongShot(bot)) return early::FirePost(bot,false);
-                }
+                if (!early::WeaponFocus(bot))
+                    if (Creature* fire = early::Stored(bot,early::Capernian))
+                        if (fire->IsAlive()) return early::ReturnPost(bot,fire,true);
                 return false;
             }
             // The weapons are summons, so the normal boss-only trigger misses
@@ -1460,10 +1515,8 @@ namespace ai::the_eye_kaelthas
         else if (early::CurrentWave(bot)==Wave::Advisors && (!actors.gaze || actors.gaze->GetVictim()!=bot))
         {
             // A live gaze takes precedence over returning to the group.
-            auto const& post = fireTank ? early::FireCorner : early::FireGroup;
-            if ((fireTank || early::LongShot(bot)) && (!actors.gaze
-                || actors.gaze->GetDistance2d(post.x,post.y) > 20.f)
-                && early::FirePost(bot,fireTank)) return true;
+            if ((fireTank || early::LongShot(bot) || early::FireMedic(bot))
+                && early::ReturnPost(bot,actors.fire,false)) return true;
         }
         // 36970 hits within 10 yd. Keep the ranged tank out of the burst.
         if (early::Evade(bot, actors.fire, 10.f)) return true;
