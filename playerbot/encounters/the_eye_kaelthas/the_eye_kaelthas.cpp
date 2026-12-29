@@ -15,6 +15,7 @@
 #include "Loot/LootMgr.h"
 #include "Server/WorldSession.h"
 #include "Spells/Spell.h"
+#include "Spells/SpellAuras.h"
 #include "playerbot/MovementPlanningTick.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/PullbackSafety.h"
@@ -260,6 +261,73 @@ namespace ai::the_eye_kaelthas
             }
             return true;
         }
+
+        // Righteous Defense selects up to three of the friendly target's
+        // attackers. Never take the bears' assignments or chase the bow.
+        bool CoverBow(PlayerbotAI* ai, Player* bot)
+        {
+            constexpr uint32 defense = 31789;
+            if (!PlayerbotAI::IsTank(bot) || !bot->HasSpell(defense) || !bot->IsSpellReady(defense)
+                || bot->HasGCD(nullptr) || bot->IsNonMeleeSpellCasted(false) || ai->SkillIssuedThisTick())
+                return false;
+            Unit* bow = ActiveWeapon(bot,21268);
+            Unit* ally = bow ? bow->GetVictim() : nullptr;
+            if (!ally || ally==bot || !ally->IsPlayer() || !ally->IsAlive() || !ally->IsInMap(bot)
+                || static_cast<Player*>(ally)->GetGroup()!=bot->GetGroup() || !bot->IsFriend(ally)
+                || bow->IsInRange(bot,0.f,8.f,true,true)) return false;
+            auto const& attackers = ally->getAttackers();
+            if (attackers.empty() || attackers.size()>3 || !attackers.count(bow)) return false;
+            for (Unit* attacker : attackers)
+                if (attacker!=bow && (attacker->GetEntry()<21271 || attacker->GetEntry()>21274)) return false;
+            // Keep the initial pickup of the pack ahead of ranged cover.
+            for (uint32 id : {21271u,21272u,21273u,21274u})
+                if (Unit* packed = ActiveWeapon(bot,id))
+                    if (packed->GetVictim()!=bot) return false;
+            return ai->CanCastSpell(defense,ally,0) && ai->CastSpell(defense,ally,nullptr,false);
+        }
+
+        constexpr uint32 AimedShot = 27065;
+        struct Marksmen
+        {
+            Player* mace = nullptr;
+            Player* bow = nullptr;
+        };
+
+        Marksmen Shooters(Player* bot)
+        {
+            Marksmen pair;
+            for (auto* ref=bot->GetGroup()->GetFirstMember(); ref; ref=ref->next())
+            {
+                Player* p = ref->getSource();
+                if (!p || p->getClass()!=CLASS_HUNTER || !p->IsAlive() || !p->IsInWorld()
+                    || !p->IsInMap(bot) || p->isRealPlayer() || p->HasCharmer() || !p->HasSpell(AimedShot)) continue;
+                if (!pair.mace || p->GetGUIDLow()<pair.mace->GetGUIDLow())
+                {
+                    pair.bow = pair.mace;
+                    pair.mace = p;
+                }
+                else if (!pair.bow || p->GetGUIDLow()<pair.bow->GetGUIDLow()) pair.bow = p;
+            }
+            return pair;
+        }
+
+        // One living hunter per healing-reduction debuff. The others retain
+        // their normal rotation. Never move a hunter for a special shot.
+        bool WeaponAimedShot(PlayerbotAI* ai, Player* bot)
+        {
+            if (!bot->HasSpell(AimedShot) || !bot->IsSpellReady(AimedShot) || bot->HasGCD(nullptr)
+                || ai->SkillIssuedThisTick() || bot->IsMoving() || bot->IsNonMeleeSpellCasted(false,false,true))
+                return false;
+            auto const pair = Shooters(bot);
+            if (bot!=pair.mace && bot!=pair.bow) return false;
+            Unit* target = bot==pair.mace ? ActiveWeapon(bot,21270) : ActiveWeapon(bot,21268);
+            if (!target && !pair.bow) target = ActiveWeapon(bot,21268);
+            if (!target || !bot->CanAttack(target)) return false;
+            if (auto* debuff = target->GetSpellAuraHolder(AimedShot))
+                if (debuff->GetAuraDuration()>3000) return false;
+            return ai->CanCastSpell(AimedShot,target,0) && ai->CastSpell(AimedShot,target,nullptr,false);
+        }
+
 
         Player* ReturningFireTank(Player* bot)
         {
@@ -766,13 +834,18 @@ namespace ai::the_eye_kaelthas
             case 21268: case 21269: case 21270: case 21271:
             case 21272: case 21273: case 21274:
                 if (!early::InWeapons(bot)) return false;
-                // The tank split owns pickup. Damage dealers share the kill order.
+                // Keep the bow out of tank pickup even when its victim needs cover.
                 if (PlayerbotAI::IsTank(bot))
                 {
                     auto const team = early::Roster(bot);
                     if (!team.SplitWeapons()) return target->GetEntry()==21270;
                     return bot==team.WeaponTank(target->GetEntry());
                 }
+                // Keep one hunter on the Infuser until it dies. The others
+                // work on the bow while casters cleave the packed weapons.
+                if (bot->getClass()==CLASS_HUNTER && early::ActiveWeapon(bot,21268)
+                    && (early::Shooters(bot).mace!=bot || !early::ActiveWeapon(bot,21270)))
+                    return target->GetEntry()==21268;
                 return target->GetEntry() == early::WeaponFocus(bot);
             case early::Thaladred:
             case early::Sanguinar:
@@ -1141,6 +1214,11 @@ namespace ai::the_eye_kaelthas
                 && ai->CastSpell(wings, bot, nullptr, false)) return true;
             Unit* victim = bot->GetVictim();
             if (early::EquipWeapons(ai, bot)) return true;
+            if (wave == Wave::Weapons)
+            {
+                if (bot->getClass()==CLASS_PALADIN && early::CoverBow(ai,bot)) return true;
+                if (bot->getClass()==CLASS_HUNTER && early::WeaponAimedShot(ai,bot)) return true;
+            }
 
             // Shield Bash picks a nearby caster even when a tank holds the
             // Bulwark. Leave melee range before planting another Seed.
