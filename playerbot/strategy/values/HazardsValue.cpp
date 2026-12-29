@@ -1190,6 +1190,47 @@ namespace ai::botmove
         return true;
     }
 
+    // A continuous floor effect can surround its victim with overlapping
+    // circles. Preserve every unrelated obstacle, including incoming impacts.
+    // Use the same XY radii as HazardBlocks for planning and admission.
+    enum class FloorZone : uint8 { Ignore, Separate, Connected };
+    static std::vector<FloorZone> ExitField(Player* bot,std::vector<hazard::Hazard> const& hazards,Point const& start)
+    {
+        auto persistent=[](hazard::Hazard const& zone) {
+            return zone.kind==hazard::HazardKind::GroundAoe && !zone.impactAtMs
+                && zone.warning.clock==hazard::WarningClock::None && HazardChecksRoute(zone);
+        };
+        // Most requests start outside. Only expand a field from an active contact.
+        auto seed=std::find_if(hazards.begin(),hazards.end(),[&](hazard::Hazard const& zone) {
+            return persistent(zone) && RouteHazardBlocks(bot,zone,start.x,start.y,start.z);
+        });
+        if (seed==hazards.end()) return {};
+        auto const now=time(nullptr);
+        std::vector<FloorZone> inside(hazards.size());
+        std::vector<size_t> connected{size_t(seed-hazards.begin())};
+        for (size_t i=0;i<hazards.size();++i)
+        {
+            auto const& zone=hazards[i];
+            if (persistent(zone) && (!zone.expiresAt || now<=time_t(zone.expiresAt)) && hazard::Dodges(bot,zone))
+                inside[i]=FloorZone::Separate;
+        }
+        inside[connected.front()]=FloorZone::Connected;
+        for (size_t k=0;k<connected.size();++k)
+        {
+            auto const& a=hazards[connected[k]];
+            for (size_t i=0;i<hazards.size();++i)
+            {
+                if (inside[i]!=FloorZone::Separate) continue;
+                auto const& b=hazards[i];
+                float const dx=a.x-b.x, dy=a.y-b.y, r=hazard::Reach(a)+hazard::Reach(b);
+                if (dx*dx+dy*dy>r*r) continue;
+                inside[i]=FloorZone::Connected;
+                connected.push_back(i);
+            }
+        }
+        return inside;
+    }
+
     static bool CheckRoute(Player* bot,std::vector<hazard::Hazard> const& hazards,Movement::PointsArray const& path,RouteRefusal& refusal)
     {
         IdleSight sight(bot);
@@ -1200,11 +1241,14 @@ namespace ai::botmove
         {
             if (!OutsideHazards(bot, hazards, path.back())) return false;
             // Exiting one hazard must not enter an idle pack or another missile's landing circle.
-            for (auto const& zone : hazards)
+            auto const field=ExitField(bot,hazards,path.front());
+            for (size_t i=0;i<hazards.size();++i)
             {
+                auto const& zone=hazards[i];
+                bool const separate=!field.empty() && field[i]==FloorZone::Separate;
                 bool const missile = zone.impactAtMs && hazard::Dodges(bot, zone)
                     && !RouteHazardBlocks(bot, zone, path.front().x, path.front().y, path.front().z);
-                if ((missile || zone.kind == hazard::HazardKind::IdleMobCircle)
+                if ((separate || missile || zone.kind == hazard::HazardKind::IdleMobCircle)
                     && !ClearsGroundObstacle(bot, zone, path, &refusal.probe))
                     return refusal.Blocked(zone,refusal.probe);
             }
@@ -1274,7 +1318,7 @@ namespace ai::botmove
 
     static bool FindGroundRouteImpl(Player* bot, std::vector<hazard::Hazard> const& hazards,
         Point const& start, Point const& end, Movement::PointsArray& path, bool* complete, bool* needsWaypointDetour,
-        Movement::PointsArray const* original = nullptr, bool escapingSpores = false)
+        Movement::PointsArray const* original = nullptr)
     {
         IdleSight sight(bot);
         path.clear();
@@ -1286,20 +1330,18 @@ namespace ai::botmove
         std::vector<hazard::Hazard const*> idle;
         std::vector<PathFinder::Obstacle> obstacles;
         bool needsOtherChecks = false;
+        auto const field=ExitField(bot,hazards,start);
         auto const now = time(nullptr);
-        for (auto const& zone : hazards)
+        for (size_t i=0;i<hazards.size();++i)
         {
+            if (!field.empty() && field[i]==FloorZone::Connected) continue;
+            auto const& zone=hazards[i];
             if (!hazard::Dodges(bot, zone) || (zone.expiresAt && now > time_t(zone.expiresAt))) continue;
             if (!IsGroundObstacle(bot, zone))
             {
                 needsOtherChecks |= HazardChecksRoute(zone);
                 continue;
             }
-            // Inside overlapping Vashj pools a solid obstacle ring can trap
-            // the player. Only the escape leg may cross spores. Both the
-            // requested exit and its actual navmesh endpoint must be clear.
-            if (escapingSpores && zone.kind==hazard::HazardKind::GroundAoe
-                && zone.spell==ai::vashj::ToxicSpores) continue;
             if (zone.kind == hazard::HazardKind::IdleMobCircle)
                 idle.push_back(&zone);
             else
@@ -1566,8 +1608,7 @@ namespace ai::botmove
             Movement::PointsArray path;
             bool complete=true;
             bool const found = nativeObstacles && !nightbane::MainTank(bot)
-                ? FindGroundRouteImpl(bot, hazards, start, end, path, budget ? &complete : nullptr,
-                    nullptr, nullptr, spores && budget)
+                ? FindGroundRoute(bot, hazards, start, end, path, budget ? &complete : nullptr)
                 : NativeHazardLeg(bot, start, end, path, budget ? &complete : nullptr);
             if(found && path.size()>=2
                 && (!complete || (path.back()-end).length()<=1.0f)
