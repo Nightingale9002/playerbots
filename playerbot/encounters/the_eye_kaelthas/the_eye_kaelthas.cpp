@@ -1707,6 +1707,24 @@ namespace ai::the_eye_kaelthas
         if (actors.fire && early::CurrentWave(bot)==Wave::Advisors
             && (bot->getClass()!=CLASS_WARLOCK || bot!=early::Roster(bot).fire)
             && early::ClearFireLane(bot,actors.fire,actors.gaze)) return true;
+        // Thaladred can reverse direction on every gaze. End an old ranged
+        // approach as soon as this firing position works, before it carries
+        // the shooter down his return lane. Let the rotation fire this tick.
+        if (actors.gaze && early::CurrentWave(bot)==Wave::Advisors
+            && actors.gaze->GetVictim()!=bot && !bot->movespline->Finalized()
+            && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Combat)
+            && !PlayerbotAI::IsHeal(bot) && !PlayerbotAI::IsTank(bot) && !ai->IsMelee(bot)
+            && actors.Assigned(bot)==actors.gaze)
+        {
+            auto const end = bot->movespline->FinalDestination();
+            float const gap = actors.gaze->GetDistance(bot,false,DIST_CALC_NONE);
+            if (gap > 20.f*20.f && actors.gaze->GetDistance2d(end.x,end.y,DIST_CALC_NONE) < gap
+                && bot->GetDistance(actors.gaze,true,DIST_CALC_COMBAT_REACH)
+                    <= partypos::RangedRotationRange(bot,0.f)
+                && bot->IsWithinLOSInMap(actors.gaze,true)
+                && partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY()))
+                botmove::Hold(bot,MovementOwner::BossMechanic);
+        }
         if (actors.bomb && !actors.gaze && !actors.fear && !actors.fire
             && early::StageAtEngineer(bot,actors.bomb)) return true;
         if (actors.fear && !actors.gaze && !actors.bomb && early::Waiting(early::Stored(bot,early::Capernian)))
