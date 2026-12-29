@@ -3,6 +3,7 @@
 #include "playerbot/EncounterCombat.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/BotMovement.h"
+#include "playerbot/PullbackSafety.h"
 #include "playerbot/strategy/AiObjectContext.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "Entities/DynamicObject.h"
@@ -36,6 +37,13 @@ namespace ai::hyjal
         bool At(WorldObject* bot, Post const& point)
         {
             return partypos::ReachedPoint2d(bot, point.x, point.y, PostTolerance);
+        }
+
+        // Do not reserve movement or hold a post covered by an abomination.
+        // Keep the wave state so we can return once the hazard moves away.
+        bool SafePost(Player* bot, Post const& point)
+        {
+            return hazard::SafeFromStoredHazardsAt(bot, point.x, point.y, point.z, true);
         }
 
         bool Move(PlayerbotAI* ai, Post const& point)
@@ -120,6 +128,7 @@ namespace ai::hyjal
         bool const collector = tank && bot->getClass() == CLASS_PALADIN;
         if (collector && !post.field)
         {
+            if (!SafePost(bot, Road)) return false;
             if (!At(bot, Road)) return Move(ai, Road);
             botmove::Hold(bot, MovementOwner::BossMechanic);
             uint32 const id = ai->GetAiObjectContext()->GetValue<uint32>("spell id", "consecration")->Get();
@@ -143,6 +152,7 @@ namespace ai::hyjal
         bool const melee = !tank && ai->IsMelee(bot) && !PlayerbotAI::IsHeal(bot);
         if (melee && post.arrived && bot->IsInCombat()) return false;
         Post const& dest = caster ? (tank ? Corner : Cover) : (tank ? Inside : Rear);
+        if (!SafePost(bot, dest)) return false;
         if (!partypos::ReachedPoint2d(bot, dest.x, dest.y, post.arrived ? 3.f : PostTolerance))
             return Move(ai, dest);
         post.arrived = true;
