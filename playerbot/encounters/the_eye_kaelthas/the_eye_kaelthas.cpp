@@ -370,8 +370,12 @@ namespace ai::the_eye_kaelthas
             if (job == Job::Main) return fear ? Sanguinar : bomb ? Telonicus : 0;
             if (job == Job::OtherTank) return bomb ? Telonicus : 0;
             if (job == Job::FireTank && fire) return Capernian;
-            if (job == Job::Melee) return bomb ? Telonicus : fear ? Sanguinar : 0;
-            return gaze ? Thaladred : bomb ? Telonicus : fear ? Sanguinar : fire ? Capernian : 0;
+            // A pickup is not a raid kill order. Never send melee into gaze
+            // or Arcane Burst and never release the engineer early.
+            if (gaze) return job == Job::Melee ? 0 : Thaladred;
+            if (fear) return Sanguinar;
+            if (fire) return job == Job::Melee ? 0 : Capernian;
+            return bomb ? Telonicus : 0;
         }
 
         // After resurrection the back line can stay outside 37018.
@@ -409,13 +413,9 @@ namespace ai::the_eye_kaelthas
                 if (job == Job::OtherTank && !fear && (!bomb || bomb->GetVictim() != bot)) return nullptr;
                 if (job == Job::Main && !fear && t.second && bomb && bomb->GetVictim() == t.second)
                     return nullptr;
-                // The warlock holds the isolated caster. Long-range players
-                // can kill her without moving the rest of the raid into range.
-                if (fire && job == Job::Ranged && !gaze
-                    && LongShot(bot) && OutsideConflagration(bot,fire)) return fire;
-                switch (Focus(job, gaze && gaze->GetVictim() != bot, fear, fire, bomb))
+                switch (Focus(job, gaze, fear, fire, bomb))
                 {
-                    case Thaladred: return gaze;
+                    case Thaladred: return gaze->GetVictim() == bot ? nullptr : gaze;
                     case Sanguinar: return fear;
                     case Capernian: return fire;
                     case Telonicus: return bomb;
@@ -1018,7 +1018,15 @@ namespace ai::the_eye_kaelthas
         if (!bot || !target || bot->GetMapId() != 550 || target->GetTypeId() != TYPEID_UNIT) return true;
         if (target->GetEntry()==21268 && PlayerbotAI::IsTank(bot) && early::InWeapons(bot))
             return early::WeaponFocus(bot)==21268;
-        if (target->GetEntry() == early::Thaladred)
+        // Ordinary target selection can fall back to another advisor when
+        // the focus is out of range. Keep that fallback on the same kill step.
+        uint32 const entry = target->GetEntry();
+        if ((entry == early::Thaladred || entry == early::Sanguinar
+                || entry == early::Capernian || entry == early::Telonicus)
+            && bot->GetPlayerbotAI() && !PlayerbotAI::IsTank(bot)
+            && early::CurrentWave(bot) == Wave::Advisors
+            && early::Advisors(bot).Assigned(bot) != target) return false;
+        if (entry == early::Thaladred)
             return target->GetVictim() != bot && (!bot->GetPlayerbotAI()
                 || (!PlayerbotAI::IsTank(bot) && !bot->GetPlayerbotAI()->IsMelee(bot)));
         if (target->GetEntry() == early::Sanguinar && PlayerbotAI::IsTank(bot))
@@ -1587,7 +1595,7 @@ namespace ai::the_eye_kaelthas
         else if (early::CurrentWave(bot)==Wave::Advisors && (!actors.gaze || actors.gaze->GetVictim()!=bot))
         {
             // A live gaze takes precedence over returning to the group.
-            if ((fireTank || (!actors.gaze && early::LongShot(bot)) || early::FireMedic(bot))
+            if ((fireTank || (!actors.gaze && !actors.fear && early::LongShot(bot)) || early::FireMedic(bot))
                 && early::ReturnPost(bot,actors.fire,false)) return true;
         }
         // 36970 hits within 10 yd. Keep the ranged tank out of the burst.
