@@ -15851,7 +15851,10 @@ namespace ai
         {
             if (actualRange) *actualRange = defaultRange;
             if (bot->IsWithinDistInMap(patient, defaultRange)) return true;
-            if (!healing::UseMarkedHealRange(bot, patient)) return false;
+            // Inner Demon victims cannot close the gap while fighting their own target.
+            if (!healing::UseMarkedHealRange(bot, patient)
+                && !(patient->GetTypeId() == TYPEID_PLAYER
+                    && encountercombat::Isolated(static_cast<Player*>(patient)))) return false;
         }
         float const range = tankpullhealer::Range(bot, patient);
         if (actualRange) *actualRange = range;

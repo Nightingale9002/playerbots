@@ -205,6 +205,7 @@ namespace ai::leotheras
             uint32 released=0;
             std::map<uint32,Sector> destinations;
             botmove::HazardEscapeBudget departures;
+            partypos::CombatPositionSweep casterApproach;
         };
 
         // Map the full ring onto open bearings. Map 548 Detour rays from
@@ -627,8 +628,21 @@ namespace ai::leotheras
             if (melee ? !bot->CanReachWithMeleeAttack(enemy)
                 : (!bot->IsWithinDistInMap(enemy,25.f) || !bot->IsWithinLOSInMap(enemy,true)))
             {
-                if (ai->CanMove() && !ai->IsJumping())
-                    botmove::MoveTo(bot,enemy,melee ? 1.f : 15.f);
+                if (!ai->CanMove() || ai->IsJumping()) return false;
+                if (!melee && (enemy->GetEntry()==Leo || enemy->GetEntry()==Shadow))
+                {
+                    // A radial offset at the demon's Z can miss the sloping floor.
+                    // Search for a reachable casting point and keep the accepted route.
+                    if (!bot->movespline->Finalized() && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::BossMechanic))
+                        return false;
+                    auto state=OpeningFor(bot,true);
+                    float x,y,z;
+                    if (state->departures.Take(bot->GetGUIDLow(),WorldTimer::tickTime())
+                        && partypos::FindNearestCombatPosition(bot,enemy,15.f,24.f,x,y,z,
+                            false,true,false,false,false,{},&state->casterApproach))
+                        botmove::MoveTo(bot,x,y,z);
+                }
+                else botmove::MoveTo(bot,enemy,melee ? 1.f : 15.f);
                 return false;
             }
             botmove::Hold(bot,MovementOwner::BossMechanic);
@@ -1634,7 +1648,7 @@ namespace ai::leotheras
             && !PlayerbotAI::IsTank(bot) && bot->CanAttack(boss);
         bool const close=preload || resume || (outer && hunter && boss->GetVictim()!=bot);
         float const limit=preload ? 30.f : close ? 35.f : 40.f;
-        if (!spinning && (close || recover || (demon==boss && !healer && !DemonEnding(boss)))
+        if (!spinning && (close || recover || (demon==boss && tank!=bot && !healer && !DemonEnding(boss)))
             && !bot->IsWithinDistInMap(boss,limit) && !bot->IsNonMeleeSpellCasted(false,false,true))
         {
             MotionMaster::MovementScope scope(*bot->GetMotionMaster(),MovementOwner::BossMechanic);
