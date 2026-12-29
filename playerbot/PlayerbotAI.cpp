@@ -2729,6 +2729,18 @@ void PlayerbotAI::ObservePacketEvents()
     masterOutgoingPacketHandlers.Handle(helper);
 }
 
+static Item* FindUsableRepairBotItem(Player* bot)
+{
+    if (!bot)
+        return nullptr;
+    uint32 const itemIds[] = {18232, 34113}; // Field Repair Bot 74A / 110G
+    for (uint32 itemId : itemIds)
+        if (Item* item = bot->GetItemByEntry(itemId))
+            if (bot->CanUseItem(item, false) == EQUIP_ERR_OK)
+                return item;
+    return nullptr;
+}
+
 bool PlayerbotAI::PrepareDecision(uint32 elapsed, bool minimal)
 {
     if (bot->IsBeingTeleported() || !bot->IsInWorld())
@@ -2980,10 +2992,10 @@ bool PlayerbotAI::PrepareDecision(uint32 elapsed, bool minimal)
     if (m_manualRepairBotUntil)
     {
         Player* requester = bot->GetMap()->GetPlayer(m_manualRepairBotOwner);
-        Item* repairItem = bot->GetItemByEntry(18232);
-        if (!repairItem) repairItem = bot->GetItemByEntry(34121);
+        Item* repairItem = FindUsableRepairBotItem(bot);
         if (time(nullptr) >= m_manualRepairBotUntil || !bot->IsAlive() || IsRealPlayer()
-            || !repairItem || bot->GetMapId() != m_manualRepairBotMap
+            || (!repairItem && !HasCheat(BotCheatMask::item))
+            || bot->GetMapId() != m_manualRepairBotMap
             || bot->GetInstanceId() != m_manualRepairBotInstance
             || bot->IsBeingTeleported() || !requester || !requester->IsAlive()
             || !requester->isRealPlayer() || !bot->GetGroup() || bot->GetGroup() != requester->GetGroup()
@@ -2996,12 +3008,37 @@ bool PlayerbotAI::PrepareDecision(uint32 elapsed, bool minimal)
                 Unmount();
             else
             {
-                SpellCastTargets targets;
-                targets.setUnitTarget(bot);
-                bot->CastItemUseSpell(repairItem, targets, 0, 0);
                 m_manualRepairBotUntil = 0;
-                sLog.outString("[BOT-MANUAL-REPAIR] %s item=%u requester=%s",
-                    bot->GetName(), repairItem->GetEntry(), requester->GetName());
+                if (repairItem)
+                {
+                    SpellCastTargets targets;
+                    targets.setUnitTarget(bot);
+                    bot->CastItemUseSpell(repairItem, targets, 0, 0);
+                    sLog.outString("[BOT-MANUAL-REPAIR] %s item=%u requester=%s",
+                        bot->GetName(), repairItem->GetEntry(), requester->GetName());
+                }
+                else
+                {
+                    // Command-specific item cheat: use the normal 74A deployment spell
+                    // without creating, consuming, or trading a synthetic bag item.
+                    ItemPrototype const* proto = sObjectMgr.GetItemPrototype(18232);
+                    uint32 spellId = 0;
+                    if (proto)
+                        for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
+                            if (proto->Spells[i].SpellId > 0 && proto->Spells[i].SpellTrigger == ITEM_SPELLTRIGGER_ON_USE)
+                            {
+                                spellId = uint32(proto->Spells[i].SpellId);
+                                break;
+                            }
+
+                    if (!spellId || bot->CastSpell(bot, spellId, TRIGGERED_OLD_TRIGGERED) != SPELL_CAST_OK)
+                    {
+                        TellPlayer(requester, "这次没能放出修理机器人。");
+                        return false;
+                    }
+                    sLog.outString("[BOT-MANUAL-REPAIR] %s item=18232 requester=%s mode=item_cheat spell=%u",
+                        bot->GetName(), requester->GetName(), spellId);
+                }
                 TellPlayer(requester, "修理机器人已原地放置。");
                 return false;
             }
@@ -3639,26 +3676,44 @@ static bool CloserPortalMageExists(Player* bot, Player* requester)
 }
 
 // [2026-12-24 站长口径] “修理机器人”是聊天词：让最近的可安放成员在原地使用
-// 工程学修理机器人（74A 型 18232 / 110G 型 34121）。只让一人响应。
-static bool HasRepairBotItem(Player* bot)
+// 工程学修理机器人（74A 型 18232 / 110G 型 34113）。只让一人响应。
+static bool CanHandleRepairBotRequest(Player* bot, Player* requester)
 {
-    return bot && (bot->GetItemByEntry(18232) || bot->GetItemByEntry(34121));
+    auto* ai = bot ? bot->GetPlayerbotAI() : nullptr;
+    return ai && !ai->IsRealPlayer() && bot->IsInWorld() && bot->IsAlive()
+        && !bot->IsBeingTeleported() && requester && requester->isRealPlayer()
+        && requester->IsInWorld() && requester->IsAlive() && bot->GetGroup()
+        && bot->GetGroup() == requester->GetGroup() && bot->IsInMap(requester)
+        && bot->IsWithinDistInMap(requester, 30.0f)
+        && (FindUsableRepairBotItem(bot) || ai->HasCheat(BotCheatMask::item));
 }
 
-static bool CloserRepairBotExists(Player* bot, Player* requester)
+static bool BetterRepairBotExists(Player* bot, Player* requester)
 {
-    if (!bot || !requester || !requester->GetGroup()) return false;
     float const mine = bot->GetDistance(requester);
+    bool const mineHasItem = FindUsableRepairBotItem(bot) != nullptr;
     for (GroupReference* ref = requester->GetGroup()->GetFirstMember(); ref; ref = ref->next())
     {
         Player* mate = ref->getSource();
-        if (!mate || mate == bot || !mate->IsInWorld() || !mate->IsAlive()
-            || mate->IsBeingTeleported() || !mate->GetPlayerbotAI()
-            || !HasRepairBotItem(mate)) continue;
-        if (mate->GetMapId() != bot->GetMapId() || mate->GetInstanceId() != bot->GetInstanceId()) continue;
-        if (mate->IsInCombat() || !mate->IsWithinDistInMap(requester, 30.0f)) continue;
+        if (mate == bot || !CanHandleRepairBotRequest(mate, requester))
+            continue;
+        // Use the same ranking for every candidate, including those that must wait
+        // for combat to end. Otherwise both a fighting and idle Bot can queue it.
+        if (mate->IsInCombat() != bot->IsInCombat())
+        {
+            if (!mate->IsInCombat())
+                return true;
+            continue;
+        }
+        bool const otherHasItem = FindUsableRepairBotItem(mate) != nullptr;
+        if (otherHasItem != mineHasItem)
+        {
+            if (otherHasItem)
+                return true;
+            continue;
+        }
         float const other = mate->GetDistance(requester);
-        if (other < mine - 0.01f || (std::fabs(other - mine) <= 0.01f && mate->GetGUIDLow() < bot->GetGUIDLow()))
+        if (other < mine || (other == mine && mate->GetGUIDLow() < bot->GetGUIDLow()))
             return true;
     }
     return false;
@@ -3742,11 +3797,7 @@ void PlayerbotAI::HandleCommand(uint32 type, const std::string& text, Player& fr
             || type == CHAT_MSG_RAID_WARNING || type == CHAT_MSG_SAY || type == CHAT_MSG_YELL
             || type == CHAT_MSG_WHISPER))
     {
-        if (!IsRealPlayer() && bot->IsAlive() && bot->IsInWorld() && !bot->IsBeingTeleported()
-            && HasRepairBotItem(bot) && fromPlayer.isRealPlayer() && fromPlayer.IsAlive()
-            && fromPlayer.IsInWorld() && bot->GetGroup() && bot->GetGroup() == fromPlayer.GetGroup()
-            && bot->IsInMap(&fromPlayer) && bot->IsWithinDistInMap(&fromPlayer, 30.0f)
-            && !CloserRepairBotExists(bot, &fromPlayer))
+        if (CanHandleRepairBotRequest(bot, &fromPlayer) && !BetterRepairBotExists(bot, &fromPlayer))
         {
             m_manualRepairBotUntil = time(nullptr) + 120;
             m_manualRepairBotOwner = fromPlayer.GetObjectGuid();
