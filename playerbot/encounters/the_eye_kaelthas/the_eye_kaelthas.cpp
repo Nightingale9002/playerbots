@@ -768,6 +768,15 @@ namespace ai::the_eye_kaelthas
     }
 
     Creature* Prince(Player* bot) { return early::Actor(bot, 19622); }
+
+    bool SkipHealPrediction(Creature const* boss)
+    {
+        // Kael clears threat when he becomes attackable after the advisors.
+        // The later transition below half health also makes him untargetable.
+        return boss && boss->GetEntry() == 19622 && boss->GetMapId() == 550
+            && boss->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_UNINTERACTIBLE)
+            && boss->GetHealth() == boss->GetMaxHealth();
+    }
     Player* MainTank(Player* bot) { return early::Roster(bot).main; }
 
     Player* AdvisorTank(Player* bot, Unit* target)
@@ -787,13 +796,12 @@ namespace ai::the_eye_kaelthas
 
     void AppendHazards(Player* bot, std::list<HazardPosition>& hazards)
     {
-        // The cast fixes a ground destination. Moving the target alone does
-        // not protect the other players there. The hit list closes at GO.
+        // Both the first duel and the revived engineer lock the ground point
+        // at cast start. The tank and nearby players must leave before GO.
         if (!bot->IsInCombat()) return;
         Creature* engineer = early::Advisor(bot, early::Telonicus);
         Spell* cast = engineer ? engineer->GetCurrentSpell(CURRENT_GENERIC_SPELL) : nullptr;
-        if (!cast || cast->m_spellInfo->Id != 37036 || !(cast->m_targets.m_targetMask & TARGET_FLAG_DEST_LOCATION)
-            || early::CurrentWave(bot) != Wave::Advisors) return;
+        if (!cast || cast->m_spellInfo->Id != 37036 || !(cast->m_targets.m_targetMask & TARGET_FLAG_DEST_LOCATION)) return;
 
         HazardPosition bomb;
         cast->m_targets.getDestination(bomb.info.x, bomb.info.y, bomb.info.z);

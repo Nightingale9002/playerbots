@@ -1,6 +1,7 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/encounters/delrissa/delrissa.h"
 #include "playerbot/encounters/leotheras/leotheras.h"
+#include "playerbot/encounters/the_eye_kaelthas/the_eye_kaelthas.h"
 #include "playerbot/encounters/vashj/vashj.h"
 #include "playerbot/BossHealingThreat.h"
 
@@ -44,7 +45,7 @@ namespace ai::bosshealing
 
             // Skip the shield and post-reset boss prediction. Native healing
             // threat is still distributed, and other enemies keep their gates.
-            if (vashj::SkipHealPrediction(bot, boss)) continue;
+            if (the_eye_kaelthas::SkipHealPrediction(boss) || vashj::SkipHealPrediction(bot, boss)) continue;
 
             float tankThreat = 0.0f;
             bool hasTank = false;
