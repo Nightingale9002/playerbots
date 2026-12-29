@@ -1064,25 +1064,8 @@ namespace ai::vashj
         // Register active pools even before the first party member steps inside.
         auto s=encountergroup::VashjState(bot);
         if (!s) return;
-        if (s->phase==3)
-        {
-            AppendSporePools(bot,*s,out);
-            // Entangle affects nearby players, not the boss. Keep its radius
-            // out of ranged and healer paths even between casts.
-            if (s->finalAngle.count(bot->GetGUIDLow()))
-                if (Creature* boss=s->Get(bot,s->boss); boss && boss->IsAlive() && boss->IsInCombat())
-                {
-                    hazard::Hazard zone;
-                    zone.kind=hazard::HazardKind::ScriptPoint;
-                    zone.source=boss->GetObjectGuid();
-                    zone.spell=Entangle;
-                    zone.x=boss->GetPositionX();
-                    zone.y=boss->GetPositionY();
-                    zone.z=boss->GetPositionZ();
-                    zone.radius=RootClearance-hazard::HAZARD_MARGIN;
-                    out.push_back(zone);
-                }
-        }
+        // Entangle influences the resting position, never route admission.
+        if (s->phase==3) AppendSporePools(bot,*s,out);
         else if (s->phase!=2) return;
         for (auto const& k:s->kites)
         {
@@ -2222,11 +2205,16 @@ namespace ai::vashj
             bool const guard=slot!=s.guards.end();
             Point const home=guard ? GuardHome(bot,slot-s.guards.begin()) : Point{};
             Creature* poison=guard && Chosen(s,id) ? s.Get(bot,s.tainted) : nullptr;
+            std::vector<hazard::Hazard> pools;
+            if (s.phase==3) AppendSporePools(bot,s,pools);
             Point goal{};
             float best=nearest;
             float cost=0.f;
-            // Clear the chase sideways. Beyond the safety boundary, more
-            // separation is not worth running the length of the platform.
+            // Pure lateral steps rotate with a pursuing strider and lose ground.
+            // Prefer a diagonal that offsets its run speed, then minimize drift.
+            float const speed=bot->GetSpeed(MOVE_RUN);
+            float const closing=std::min(speed,danger->GetSpeed(MOVE_RUN));
+            bool bestPullsAway=false;
             for (float step:{6.f,12.f,safe})
             {
                 for (float angle:{axis+Tau*.25f,axis-Tau*.25f,away+1.25f,away-1.25f,away+.65f,away-.65f,away})
@@ -2250,11 +2238,17 @@ namespace ai::vashj
                     float const drift=guard ? std::hypot(p.x-home.x,p.y-home.y) : 0.f;
                     float const miss=poison ? poison->GetDistance2d(p.x,p.y) : 0.f;
                     float const score=step*std::abs(std::cos(angle-axis))+drift+miss;
-                    if ((best>=safe && score>=cost) || !partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)
-                        || CrossesElite(bot,s,p)) continue;
+                    bool const pullsAway=victim==bot && speed*std::cos(angle-away)>=closing;
+                    if (best>=safe && (pullsAway==bestPullsAway ? score>=cost : !pullsAway)) continue;
+                    if (!partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)
+                        || CrossesElite(bot,s,p)
+                        || std::any_of(pools.begin(),pools.end(),[&](hazard::Hazard const& zone) {
+                            return hazard::HazardBlocks(bot,zone,p.x,p.y,p.z);
+                        })) continue;
                     goal=p;
                     best=room;
                     cost=score;
+                    bestPullsAway=pullsAway;
                 }
             }
             if (best<=nearest) return false;
