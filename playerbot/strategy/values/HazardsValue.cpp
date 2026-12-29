@@ -1274,7 +1274,7 @@ namespace ai::botmove
 
     static bool FindGroundRouteImpl(Player* bot, std::vector<hazard::Hazard> const& hazards,
         Point const& start, Point const& end, Movement::PointsArray& path, bool* complete, bool* needsWaypointDetour,
-        Movement::PointsArray const* original = nullptr)
+        Movement::PointsArray const* original = nullptr, bool escapingSpores = false)
     {
         IdleSight sight(bot);
         path.clear();
@@ -1295,6 +1295,11 @@ namespace ai::botmove
                 needsOtherChecks |= HazardChecksRoute(zone);
                 continue;
             }
+            // Inside overlapping Vashj pools a solid obstacle ring can trap
+            // the player. Only the escape leg may cross spores. Both the
+            // requested exit and its actual navmesh endpoint must be clear.
+            if (escapingSpores && zone.kind==hazard::HazardKind::GroundAoe
+                && zone.spell==ai::vashj::ToxicSpores) continue;
             if (zone.kind == hazard::HazardKind::IdleMobCircle)
                 idle.push_back(&zone);
             else
@@ -1561,7 +1566,8 @@ namespace ai::botmove
             Movement::PointsArray path;
             bool complete=true;
             bool const found = nativeObstacles && !nightbane::MainTank(bot)
-                ? FindGroundRoute(bot, hazards, start, end, path, budget ? &complete : nullptr)
+                ? FindGroundRouteImpl(bot, hazards, start, end, path, budget ? &complete : nullptr,
+                    nullptr, nullptr, spores && budget)
                 : NativeHazardLeg(bot, start, end, path, budget ? &complete : nullptr);
             if(found && path.size()>=2
                 && (!complete || (path.back()-end).length()<=1.0f)
