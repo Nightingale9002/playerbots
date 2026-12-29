@@ -1438,7 +1438,9 @@ namespace ai::leotheras
         }
         MotionMaster::MovementScope scope(motion,MovementOwner::BossMechanic);
         char const* failure=nullptr;
-        if (!encounterposition::MoveToPoint(member,goal,{},nullptr,1.f,false,&failure))
+        // The far side of the opening arc can require more than one path.
+        // Keep the assigned point until ReachedPoint2d confirms arrival.
+        if (!encounterposition::MoveToPoint(member,goal,{},nullptr,1.f,false,&failure,spread::RouteEnd::Advance))
             blocked(failure);
         return false;
     }
