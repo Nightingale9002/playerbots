@@ -13718,8 +13718,17 @@ namespace ai
             return State::Prep;
         if (s.power < float(TP(m, "recover_power", 10.0)))
             return State::Recover;
-        if (RangedDistance(s) > partypos::RangedRotationRange(s.bot, float(TP(m, "range_caster", 30.0))))
-            return State::Approach;
+        float const distance = RangedDistance(s);
+        if (distance > partypos::RangedRotationRange(s.bot, float(TP(m, "range_caster", 30.0))))
+        {
+            // Mind Flay sets the positioning range. A mechanic may hold us
+            // farther out while the normal DoTs and Mind Blast still reach.
+            if (s.moving || threat == ThreatLevel::Wait
+                || distance > partypos::MaxSpellRange(ai,
+                    {"vampiric touch", "shadow word: pain", "mind blast"}, 0.f))
+                return State::Approach;
+            return State::Maintain;
+        }
         if (AoeCount30(s, m) >= AoEPack(m))
             return State::Aoe;
         if (!m->savingMana && (s.targetHp <= BurstHp(m) || ai::combatcooldowns::HasBurstCandidate(s.bot->GetPlayerbotAI(), s.target))
