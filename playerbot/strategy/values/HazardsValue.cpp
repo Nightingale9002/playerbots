@@ -374,7 +374,9 @@ namespace hazard
         uint8 const roles = value.dodgeRoles ? value.dodgeRoles : uint8(DODGE_ALL);
         if (value.kind == HazardKind::GroundAoe && value.spell == 34133 && bot && bot->GetMapId() == 550
             && ai::alar::MeleeWindow(SourceUnit(bot, value)))
-            return roles & ~DODGE_MELEE;
+            // Ember Blast only fires on death. Kiting a healthy Ember here
+            // overrides the handoff and leads its victim away from the collector.
+            return 0;
         if (value.kind == HazardKind::EnemyBuffGround)
         {
             WorldObject* source = bot && bot->IsInWorld() ? (value.source.IsDynamicObject()

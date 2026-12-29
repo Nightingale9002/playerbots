@@ -623,7 +623,9 @@ namespace ai::alar
                 || (scene.stage != Stage::Ground && scene.stage != Stage::Platform)) return nullptr;
             bool const melee = bot->GetPlayerbotAI()->IsMelee(bot);
             bool const support = !melee && bot->getClass() != CLASS_HUNTER;
-            if (support && scene.stage != Stage::Ground) return nullptr;
+            // Shadow Word: Pain and Vampiric Touch can finish an Ember long
+            // after the low-health collector has called a damage stop.
+            if (support && (scene.stage != Stage::Ground || bot->getClass() == CLASS_PRIEST)) return nullptr;
             Duty const duty = Assign(bot, boss, scene);
             Player* tank = duty.collector;
             // Keep finishers off the moving pack during the post-Quills handoff.
