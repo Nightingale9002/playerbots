@@ -149,7 +149,7 @@ namespace ai::the_eye_kaelthas
 
         // Zone combat links the whole pack, including a bow outside melee.
         // Pack order for tanks and for damage after the bow dies.
-        uint32 WeaponFocus(Player* bot)
+        uint32 WeaponFocus(Player* bot, bool avoidSpikes = false)
         {
             // After the shield, the remaining entries in descending order
             // are staff, sword, blades, axe, then the isolated bow.
@@ -162,7 +162,13 @@ namespace ai::the_eye_kaelthas
                     || !enemy->IsInCombat()) continue;
                 uint32 const id = enemy->GetEntry();
                 if (id == 21270) return id;
-                if (id == 21273 || (focus != 21273 && id > focus)) focus = id;
+                // Fast melee swings repeatedly trigger the shield's 37016.
+                // Ranged keep it as their first target after the mace.
+                if (avoidSpikes)
+                {
+                    if (!focus || (id != 21273 && (focus == 21273 || id > focus))) focus = id;
+                }
+                else if (id == 21273 || (focus != 21273 && id > focus)) focus = id;
             }
             return focus;
         }
@@ -405,7 +411,7 @@ namespace ai::the_eye_kaelthas
                     return nullptr;
                 // The warlock holds the isolated caster. Long-range players
                 // can kill her without moving the rest of the raid into range.
-                if (fire && job == Job::Ranged && (!gaze || gaze->GetVictim() != bot)
+                if (fire && job == Job::Ranged && !gaze
                     && LongShot(bot) && OutsideConflagration(bot,fire)) return fire;
                 switch (Focus(job, gaze && gaze->GetVictim() != bot, fear, fire, bomb))
                 {
@@ -801,8 +807,24 @@ namespace ai::the_eye_kaelthas
                     || TakePost(bot,post,0.7f,spread::RouteEnd::Advance);
             }
 
+            if (preparing)
+            {
+                // The whole raid except the four pickups uses the same rally
+                // point. Pick the first lane clear of the actual bodies.
+                for (spread::Point const& post : {spread::Point{757.f,4.f,46.78f},
+                        spread::Point{754.f,-6.f,46.78f}, spread::Point{736.f,2.f,46.78f}})
+                {
+                    if ((gaze && gaze->GetDistance2d(post.x,post.y)<22.f)
+                        || (fear && fear->GetDistance2d(post.x,post.y)<15.f)
+                        || (bomb && bomb->GetDistance2d(post.x,post.y)<15.f)
+                        || fire->GetDistance2d(post.x,post.y)<37.f) continue;
+                    return partypos::ReachedPoint2d(bot,post.x,post.y,1.f)
+                        || TakePost(bot,post,1.f,spread::RouteEnd::Advance);
+                }
+                return false;
+            }
             bool const medic = FireMedic(bot);
-            if (!preparing && bot->IsNonMeleeSpellCasted(false)) return false;
+            if (bot->IsNonMeleeSpellCasted(false)) return false;
             spread::Point center{};
             fire->GetRespawnCoord(center.x,center.y,center.z);
             // Approach the engineer from the north, with a separate southern
@@ -811,16 +833,14 @@ namespace ai::the_eye_kaelthas
             {
                 auto post = spread::InnerRingPoint(center,40.f,0.f,angle,360);
                 if ((gaze && gaze->IsAlive() && gaze->GetDistance2d(post.x,post.y)<20.f)
-                    || (preparing && ((fear && fear->GetDistance2d(post.x,post.y)<14.f)
-                        || (bomb && bomb->GetDistance2d(post.x,post.y)<14.f)))
                     || fire->GetDistance2d(post.x,post.y)<37.f) continue;
-                if (medic && !preparing && team.fire)
+                if (medic && team.fire)
                 {
                     if (!partypos::TerrainOK(bot->GetMap(),post.z+2.f,post.x,post.y,post.z)
                         || team.fire->GetDistance(post.x,post.y,post.z)>39.f
                         || !team.fire->IsWithinLOS(post.x,post.y,post.z+bot->GetCollisionHeight())) continue;
                 }
-                if (partypos::ReachedPoint2d(bot,post.x,post.y,0.6f)) return preparing;
+                if (partypos::ReachedPoint2d(bot,post.x,post.y,0.6f)) return false;
                 return TakePost(bot,post,0.6f,spread::RouteEnd::Advance);
             }
             return false;
@@ -856,7 +876,15 @@ namespace ai::the_eye_kaelthas
             return botmove::EscapeFromHazards(bot,hazards,{},search)==botmove::HazardEscape::Moving;
         }
 
-        spread::Point const FearCenter{730.f,-6.f,46.78f};
+        spread::Point FearCenter(Player* bot)
+        {
+            // Keep the resurrection pickup out of Thaladred's escape lane.
+            // His actual feign-death point varies with the final gaze.
+            spread::Point const center{730.f,-6.f,46.78f};
+            Creature* gaze = Stored(bot, Thaladred);
+            if (!gaze || gaze->GetDistance2d(center.x, center.y) >= 32.f) return center;
+            return {737.f, gaze->GetPositionY() < 0.f ? 30.f : -30.f, 46.78f};
+        }
 
         bool PrepareAdvisor(Player* bot, Creature* next)
         {
@@ -873,7 +901,7 @@ namespace ai::the_eye_kaelthas
                     return WeaponPost(bot);
                 // Keep the tremor group's tank closest, on the line to midfield.
                 if (next->GetEntry()==Sanguinar)
-                    return TakePost(bot,bot==owner ? spread::Point{758.f,-16.f,46.78f} : FearCenter,
+                    return TakePost(bot,bot==owner ? spread::Point{758.f,-16.f,46.78f} : FearCenter(bot),
                         1.f,spread::RouteEnd::Advance);
                 if (bot!=owner) return Evade(bot,next,14.f);
                 if (next->GetEntry()==Telonicus)
@@ -1045,7 +1073,7 @@ namespace ai::the_eye_kaelthas
                 // Single-target damage starts on the bow. The Infuser's
                 // assigned hunter can still refresh Aimed Shot off target.
                 if (early::ActiveWeapon(bot,21268)) return target->GetEntry()==21268;
-                return target->GetEntry() == early::WeaponFocus(bot);
+                return target->GetEntry() == early::WeaponFocus(bot, bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot));
             case early::Thaladred:
             case early::Sanguinar:
             case early::Capernian:
@@ -1163,6 +1191,8 @@ namespace ai::the_eye_kaelthas
         {
             if (tank)
             {
+                // A bear can project its own field after splitting from the casters.
+                if (cls == CLASS_DRUID) return item == 30313 ? EQUIPMENT_SLOT_MAINHAND : uint8(NULL_SLOT);
                 if (cls != CLASS_WARRIOR && cls != CLASS_PALADIN) return NULL_SLOT;
                 if (item == 30314) return EQUIPMENT_SLOT_OFFHAND;
                 return item == 30311 ? EQUIPMENT_SLOT_MAINHAND : uint8(NULL_SLOT);
@@ -1519,7 +1549,7 @@ namespace ai::the_eye_kaelthas
         if (actors.fear && !actors.gaze && !actors.bomb && early::Waiting(early::Stored(bot,early::Capernian)))
         {
             if (actors.fear->GetVictim()==bot && PlayerbotAI::IsTank(bot)
-                && early::TakePost(bot,early::FearCenter,1.f,spread::RouteEnd::Advance)) return true;
+                && early::TakePost(bot,early::FearCenter(bot),1.f,spread::RouteEnd::Advance)) return true;
             if (bot->getClass()==CLASS_WARLOCK && early::Roster(bot).fire==bot)
                 return early::FirePost(bot,true);
         }
@@ -1557,7 +1587,7 @@ namespace ai::the_eye_kaelthas
         else if (early::CurrentWave(bot)==Wave::Advisors && (!actors.gaze || actors.gaze->GetVictim()!=bot))
         {
             // A live gaze takes precedence over returning to the group.
-            if ((fireTank || early::LongShot(bot) || early::FireMedic(bot))
+            if ((fireTank || (!actors.gaze && early::LongShot(bot)) || early::FireMedic(bot))
                 && early::ReturnPost(bot,actors.fire,false)) return true;
         }
         // 36970 hits within 10 yd. Keep the ranged tank out of the burst.
