@@ -2922,6 +2922,22 @@ namespace ai::vashj
                     return true;
                 }
             }
+            // The relief paladin can be in melee without an offensive victim.
+            // Keep Wisdom on the engaged boss across the P1 tank swaps.
+            if (s->phase==1 && id==s->collector && boss->GetVictim() && bot->CanReachWithMeleeAttack(boss)
+                && !bot->HasAura(StaticCharge) && !paladinaura::JudgementUp(boss,true)
+                && !ai->SkillIssuedThisTick() && !bot->HasGCD(nullptr) && !bot->IsNonMeleeSpellCasted(false)
+                && bot->IsSpellReady(20271))
+            {
+                uint32 const seal=ai->GetAiObjectContext()->GetValue<uint32>("spell id","seal of wisdom")->Get();
+                if (seal && bot->HasAura(seal))
+                {
+                    botmove::Face(bot,boss);
+                    if (ai->CanCastSpell(20271,boss,EFFECT_MASK_ALL) && ai->CastSpell(20271,boss)) return true;
+                }
+                else if (seal && bot->IsSpellReady(seal) && ai->CanCastSpell(seal,bot,EFFECT_MASK_ALL)
+                    && ai->CastSpell(seal,bot)) return true;
+            }
             if (it==s->angle.end() || bot->IsNonMeleeSpellCasted(false)) return false;
             if (healer)
                 if (Player* main=Member(bot,s->main); main && main->GetHealthPercent()<90.f
