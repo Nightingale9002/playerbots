@@ -2830,7 +2830,7 @@ namespace ai::vashj
         float const clearance=innerShaman ? 17.4f : RootClearance;
         bool const close=s.phase==3 && spread && std::hypot(x-cx,y-cy)<clearance;
         bool const pool=poisoned(x,y);
-        bool const danger=pool || close || (!tank && crowded(x,y))
+        bool const danger=pool || close || (!mt && crowded(x,y))
             || (mt && boss->GetVictim()==bot && poisoned(boss->GetPositionX(),boss->GetPositionY()));
         if (pool || close)
         {
@@ -2852,12 +2852,32 @@ namespace ai::vashj
         Unit* focus=nullptr;
         if (tank)
         {
+            // An off-tank must not return through the raid while carrying
+            // Static Charge. Prefer the middle ring even when fleeing a neighbour.
+            if (addTank && (charged || crowded(x,y)))
+            {
+                if (charged && !danger && radius>=10.f && radius<=15.f)
+                {
+                    botmove::Hold(bot,MovementOwner::BossMechanic);
+                    return false;
+                }
+                auto isolated=[&](float px,float py,float pz) {
+                    return !crowded(px,py) && !poisoned(px,py) && !CrossesElite(bot,s,{px,py,pz});
+                };
+                Point exit{};
+                if (partypos::FindNearestCombatPosition(bot,boss,10.f,15.f,
+                    exit.x,exit.y,exit.z,false,false,false,false,false,isolated))
+                    return EscapeStarted(bot,Move(bot,exit,.5f));
+                if (charged && !danger) return false;
+            }
             // Pick up loose adds before bringing them to the live boss position.
             if (!danger)
             {
                 std::vector<Unit*> targets;
                 TankTargets(bot,targets);
-                if (targets.empty()) return false;
+                // Stay available for an immediate taunt after leaving a pool.
+                if (targets.empty() && addTank && bot->CanReachWithMeleeAttack(boss))
+                    return false;
                 for (Unit* c:targets)
                     if (c->GetVictim()!=bot)
                     {
@@ -2913,7 +2933,7 @@ namespace ai::vashj
             // Once a ranged attacker has a safe firing position, retire the
             // previous return path and keep lower-priority moves from restarting it.
             if (s.phase==3 && !danger && focus && focus->GetEntry()==Boss && !ai->IsMelee(bot)
-                && radius<=(innerShaman ? 22.f : 29.f) && bot->IsWithinDistInMap(focus,WaterRange(bot))
+                && radius<=(innerShaman ? 22.f : 31.f) && bot->IsWithinDistInMap(focus,WaterRange(bot))
                 && bot->IsWithinLOSInMap(focus))
             {
                 botmove::Hold(bot,MovementOwner::BossMechanic);
@@ -2930,7 +2950,7 @@ namespace ai::vashj
             }
             else angle=it->second;
             radius=innerShaman ? 19.f : healer ? 22.f
-                : bot->getClass()==CLASS_HUNTER ? 28.f : 26.f;
+                : bot->getClass()==CLASS_HUNTER ? 30.f : 28.f;
             if (!danger && partypos::ReachedPoint2d(bot,cx+radius*std::cos(angle),cy+radius*std::sin(angle),3.f)
                 && (!focus || (bot->IsWithinDistInMap(focus,WaterRange(bot)) && bot->IsWithinLOSInMap(focus)))) return false;
         }
@@ -2955,7 +2975,7 @@ namespace ai::vashj
                 p.y+=cy-Y;
                 float const score=danger ? std::hypot(x-p.x,y-p.y) : radius*std::abs(turn)+std::abs(r-radius);
                 if (score>=best || (danger && partypos::ReachedPoint2d(bot,p.x,p.y,1.6f))
-                    || poisoned(p.x,p.y) || (!tank && crowded(p.x,p.y))
+                    || poisoned(p.x,p.y) || ((!tank || addTank) && crowded(p.x,p.y))
                     || (s.phase==2 && !ClearRelay(bot,s,p))
                     || (!tank && CrossesElite(bot,s,p))
                     || !partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)) continue;
