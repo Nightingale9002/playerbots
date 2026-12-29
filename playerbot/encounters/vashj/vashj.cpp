@@ -45,6 +45,7 @@ namespace ai::vashj
         constexpr unsigned Panic=38258;
         constexpr float X=29.83f, Y=-923.27f, Z=42.9f;
         constexpr float PlatformRadius=27.f;
+        constexpr float EliteStackRadius=10.f, RaidRadius=12.f;
         // Map 548: top of the stairs, outside the inner water interception ring.
         constexpr float StairLip=58.f;
         constexpr float GuardLaneRadius=30.f, GuardRadius=46.f;
@@ -129,6 +130,7 @@ namespace ai::vashj
         };
         std::vector<Kite> kites;
         uint32 shieldAt=0, waveAt=0, eliteAt=0;
+        unsigned finalCarrier=0;
 
         bool OnDeck(Unit const* walker) const
         {
@@ -642,13 +644,14 @@ namespace ai::vashj
             // The platform lip breaks healing LOS to the lower steps. Start
             // towards the visible tainted spawn before the first poison tick.
             Unit* aim=hunter;
-            if (Chosen(s,hunter->GetGUIDLow()))
+            bool const cover=s.ChaseHealer(bot->GetGUIDLow());
+            bool const chasing=!cover && Chosen(s,hunter->GetGUIDLow());
+            if (chasing)
                 if (auto* mob=s.Get(bot,s.tainted);mob && mob->IsAlive()) aim=mob;
             float const a=std::atan2(aim->GetPositionY()-Y,aim->GetPositionX()-X);
-            bool const chasing=Chosen(s,hunter->GetGUIDLow());
             // For a stationary wounded guard, close only the missing range.
             // Stay on the inner side of the chase whenever LOS permits.
-            if (!chasing && (PlayerbotAI::IsTank(hunter)
+            if (!chasing && (cover || PlayerbotAI::IsTank(hunter)
                 || (s.Guard(hunter->GetGUIDLow()) && hunter->GetHealth()<hunter->GetMaxHealth())))
             {
                 if (bot->IsWithinDistInMap(hunter,35.f) && bot->IsWithinLOSInMap(hunter))
@@ -659,7 +662,7 @@ namespace ai::vashj
                 float const r=hunter->GetDistance2d(X,Y);
                 for (float gap:{32.f,26.f,20.f})
                 {
-                    Point p=Ring(a,std::max(0.f,r-gap));
+                    Point p=Ring(a,std::max(RaidRadius,r-gap));
                     if (!partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)
                         || !hunter->IsWithinLOS(p.x,p.y,p.z+bot->GetCollisionHeight())) continue;
                     if (ClearRelay(bot,s,p) && !CrossesElite(bot,s,p)) { post=p; return true; }
@@ -690,8 +693,10 @@ namespace ai::vashj
                 if (HealDuty(bot,patient,dedicated) && patient && patient->IsAlive()
                     && FieldPost(bot,s,patient,field)) return field;
             }
-            // Cover the whole inner ring, even opposite the raid.
-            if (s.ChaseHealer(id)) return Ring(Tau*.5f,2.f);
+            // Keep healing the chase from this side until range or LOS is lost.
+            if (s.ChaseHealer(id))
+                if (Player* runner=Kiter(bot); runner && runner!=bot && FieldPost(bot,s,runner,field))
+                    return field;
             // The four guard posts are out of healing range from centre.
             // Keep the first three healers on tanks and kite coverage. The
             // next four can cover their matching guard even on a sidestep.
@@ -706,7 +711,7 @@ namespace ai::vashj
                         if (auto* c=s.Get(bot,k.strider); c && c->IsAlive()
                             && c->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)
                             && ChaseRoom(c,{home.x,home.y,0.f})<StriderClearance)
-                            return Ring(a,9.f);
+                            return {bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()};
                     return home;
                 }
             // The two interceptors cover opposite sides of the platform.
@@ -799,7 +804,7 @@ namespace ai::vashj
                     std::pair<unsigned,float> best{~0u,0.f};
                     for (float a:{Tau*.25f,-Tau*.25f})
                     {
-                        Point const side=Ring(a,6.f);
+                        Point const side=Ring(a,PlayerbotAI::IsTank(marked) ? 6.f : RaidRadius);
                         if (s.lightningTarget==s.collector && !tankExit(marked,side)) continue;
                         unsigned hits=CrossesElite(marked,s,side) ? 26u : 0u;
                         for (GroupReference* ref=bot->GetGroup()->GetFirstMember();ref;ref=ref->next())
@@ -845,7 +850,7 @@ namespace ai::vashj
             }
             if (!unsafe(bot->GetPositionX(),bot->GetPositionY())) return false;
             for (auto const& exit:quagmirran::SprayExits(bot->GetPositionX()-x,bot->GetPositionY()-y,
-                facing,bearing,cone,radius,false,collector,6.f,14.f))
+                facing,bearing,cone,radius,false,collector,collector ? 6.f : RaidRadius,14.f))
             {
                 post={x+exit.x,y+exit.y,Z};
                 if (!partypos::TerrainOK(bot->GetMap(),bot->GetPositionZ()+2.f,post.x,post.y,post.z)) continue;
@@ -1627,7 +1632,8 @@ namespace ai::vashj
             bool found=false;
             auto consider=[&](float angle,float radius,float limit) {
                 Point p{walker->GetPositionX()+radius*std::cos(angle),walker->GetPositionY()+radius*std::sin(angle),Z};
-                if (std::hypot(p.x-X,p.y-Y)>limit) return;
+                float const centre=std::hypot(p.x-X,p.y-Y);
+                if (centre<RaidRadius || centre>limit) return;
                 float const d=bot->GetDistance2d(p.x,p.y,DIST_CALC_NONE);
                 if ((found && d>=travel) || partypos::ReachedPoint2d(bot,p.x,p.y,1.6f)
                     || !partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)
@@ -1887,6 +1893,7 @@ namespace ai::vashj
                     // Commit the return leg only after the pickup tank actually has the item.
                     unsigned const previous=s.carrier;
                     s.previousCarrier=(id==s.firstSender && !s.relayGoal) ? 0 : previous;
+                    s.finalCarrier=0;
                     s.carrier=id;
                     s.blockedRelays.clear();
                     s.relayOption=0;
@@ -1935,6 +1942,7 @@ namespace ai::vashj
                     constexpr uint32 lastOpenMs=62000u+4u*60000u-5000u;
                     if (active==1 && WorldTimer::getMSTimeDiff(s.shieldAt,now)<lastOpenMs)
                     {
+                        s.finalCarrier=urgent ? 0 : id;
                         if (urgent) break;
                         return PlayerbotAI::IsTank(bot) || !Focus(bot,bot->GetPlayerbotAI()->IsMelee(bot));
                     }
@@ -2655,7 +2663,8 @@ namespace ai::vashj
         bool dedicated=false;
         HealDuty(bot,patient,dedicated);
         auto safe=[&](float x,float y,float z) {
-            return (!patient || (patient->GetDistance2d(x,y)<=35.f
+            return std::hypot(x-X,y-Y)>=EliteStackRadius
+                && (!patient || (patient->GetDistance2d(x,y)<=35.f
                 && patient->IsWithinLOS(x,y,z+bot->GetCollisionHeight()))) && SafeRelay(bot,*s,{x,y,z});
         };
         Point post{};
@@ -2733,7 +2742,7 @@ namespace ai::vashj
         bool const addTank=tank && !mt;
         float const cx=spread || addTank ? boss->GetPositionX() : X;
         float const cy=spread || addTank ? boss->GetPositionY() : Y;
-        bool const close=spread && std::hypot(x-cx,y-cy)<RootClearance;
+        bool const close=s.phase==3 && spread && std::hypot(x-cx,y-cy)<RootClearance;
         bool const pool=poisoned(x,y);
         bool const danger=pool || close || (!tank && crowded(x,y))
             || (mt && boss->GetVictim()==bot && poisoned(boss->GetPositionX(),boss->GetPositionY()));
@@ -2816,7 +2825,9 @@ namespace ai::vashj
         else if (auto it=s.finalAngle.find(id); it!=s.finalAngle.end())
         {
             focus=healer ? nullptr : Focus(bot,false);
-            if (!danger && focus && (IsElemental(focus) || (focus->GetEntry()==Strider
+            // Finish the remaining elites from a safe firing position before
+            // spending the opening burst moving to a preferred spread angle.
+            if (!danger && focus && (IsElemental(focus) || ((focus->GetEntry()==Strider || (s.phase==3 && focus->GetEntry()==Elite))
                 && bot->IsWithinDistInMap(focus,WaterRange(bot)) && bot->IsWithinLOSInMap(focus)))) return false;
             angle=it->second;
             radius=(healer || (bot->getClass()==CLASS_SHAMAN && GroundingAnchor(bot))) ? 22.f
@@ -2967,6 +2978,20 @@ namespace ai::vashj
         {
             if (partypos::ReachedPoint2d(bot,dodge.x,dodge.y,.6f)) return false;
             return EscapeStarted(bot,Move(bot,dodge,.6f));
+        }
+        // Leave the handoff clear before the next elite faces the raid.
+        // Core duty and immediate escapes take precedence over normal posts.
+        if (!tank && (healer || !ai->IsMelee(bot)) && !bot->IsNonMeleeSpellCasted(false)
+            && id!=s->relay && id!=s->looter && bot->GetDistance2d(X,Y,DIST_CALC_NONE)<EliteStackRadius)
+        {
+            float const a=boss->GetAngle(bot);
+            for (float offset:{0.f,.52f,-.52f,1.05f,-1.05f,1.57f,-1.57f})
+            {
+                Point p=Ring(a+offset,RaidRadius);
+                if (!partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)
+                    || CrossesElite(bot,*s,p) || !ClearRelay(bot,*s,p)) continue;
+                return Advance(bot,p);
+            }
         }
         // On phase entry the raid can still be at the door. Only the inner
         // team needs to come in; release positioning as soon as pickups begin.
@@ -3182,6 +3207,20 @@ namespace ai::vashj
         }
         auto guard=std::find(s->guards.begin(),s->guards.end(),id);
         Unit* target=(!tank && !healer) ? Focus(bot,ai->IsMelee(bot)) : nullptr;
+        // Stage during the final core hold. Never delay the opener or
+        // withdraw the stair guards, interceptors or their field healers.
+        if (s->finalCarrier && s->finalCarrier==s->carrier && s->kites.empty()
+            && !tank && s->finalAngle.count(id) && !s->Guard(id) && !s->Inner(id)
+            && s->Available(bot) && !Chosen(*s,id) && !FieldPatient(bot,*s)
+            && (!target || target->GetEntry()==Elite))
+        {
+            Player* holder=Member(bot,s->finalCarrier);
+            Player* patient=nullptr;
+            bool dedicated=false;
+            if (holder && holder->GetItemByEntry(Core)
+                && (!healer || !HealDuty(bot,patient,dedicated) || !dedicated))
+                return FinalPost(ai,*s,false,healer);
+        }
         auto* duty=s->Assignment(id);
         Creature* walker=duty ? s->Get(bot,duty->strider) : nullptr;
         // On first sight send the closer prepared mage, even outside cast
