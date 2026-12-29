@@ -3538,7 +3538,8 @@ namespace partypos
         }
 
         uint32 groupId = group->GetId();
-        if (!danger || ai::encountercombat::OwnsFormation(leader, danger))
+        if (!danger || ai::encountercombat::SuspendOrdinaryFormation(leader)
+            || ai::encountercombat::OwnsFormation(leader, danger))
         {
             std::scoped_lock lock(PlanMutex());
             Plans().erase(groupId);
@@ -3866,6 +3867,8 @@ namespace partypos
                 float const currentZ = member->GetPositionZ();
                 float const usableRange = UsableCombatCenterRange(member, danger, role);
                 float const minimum = useSpellReach ? RoleMinDistance(role, danger->GetEntry()) : 0.0f;
+                constexpr float searchRadius = 15.f;
+                std::function<bool(float,float)> checkIdle;
                 auto usable = [&](float px, float py, float& pz) -> bool
                 {
                     if (keepTankSpace && !OutsideTacticalTankSpace(tank, formation, tactics.separation, px, py))
@@ -3896,7 +3899,11 @@ namespace partypos
                                 return false;
                         }
                     }
-                    return SafeFromIdleHostiles(leader, px, py, hostiles)
+                    // Keep the cheap single-point path when already in position.
+                    // Only the fallback ring sweep shares a local obstacle set.
+                    if (!checkIdle && (px != currentX || py != currentY))
+                        checkIdle = ai::pullback::FormationPositionCheck(leader, hostiles, currentX, currentY, searchRadius);
+                    return (checkIdle ? checkIdle(px, py) : SafeFromIdleHostiles(leader, px, py, hostiles))
                         && SafeFromHazards(member, px, py)
                         && TerrainOK(map, currentZ, px, py, pz)
                         && withinWorkingRange(px, py, pz)
@@ -3913,7 +3920,7 @@ namespace partypos
                     bool found = false;
                     // Concentric samples make movement distance the primary cost.
                     // Check every direction at a radius before considering a farther one.
-                    for (float radius = 0.75f; radius <= 15.0f && !found; radius += 0.75f)
+                    for (float radius = 0.75f; radius <= searchRadius && !found; radius += 0.75f)
                         for (int direction = 0; direction < 24; ++direction)
                         {
                             float const angle = float(direction) * 6.2831853f / 24.0f;

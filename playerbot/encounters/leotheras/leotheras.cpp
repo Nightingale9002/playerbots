@@ -1216,11 +1216,16 @@ namespace ai::leotheras
         return enemy && enemy->GetEntry()==Leo && enemy->GetMapId()==MapId && enemy->HasAura(Spin);
     }
 
+    bool WhirlwindActive(Player* member)
+    {
+        return Whirling(Active(member));
+    }
+
     bool HoldThreatRelief(Player* bot)
     {
         // Fixates ignore threat. A Fade cast here can restore its pre-reset
         // reduction just as the tank starts building a new lead.
-        return Whirling(Active(bot));
+        return WhirlwindActive(bot);
     }
 
     bool Whispered(Player* bot)

@@ -407,6 +407,13 @@ namespace ai::encountercombat
             && !partypos::SafeFromHazards(bot, enemy->GetPositionX(), enemy->GetPositionY());
     }
 
+    bool SuspendOrdinaryFormation(Player* leader)
+    {
+        // The fixate window is raid-wide, even if the planner currently
+        // selected the demon instead of the spinning humanoid.
+        return leotheras::WhirlwindActive(leader);
+    }
+
     bool HoldThreatRelief(Player* bot)
     {
         return leotheras::HoldThreatRelief(bot);

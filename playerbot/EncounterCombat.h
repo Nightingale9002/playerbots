@@ -69,6 +69,7 @@ namespace ai::encountercombat
 
     bool EntranceReady(Player* bot, Unit* boss);
     bool OwnsFormation(Player* bot, Unit* boss);
+    bool SuspendOrdinaryFormation(Player* leader);
     bool OwnsPosition(Player* bot);
     bool UsesWorkingPositionSweep(Player const* bot);
 

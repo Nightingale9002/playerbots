@@ -156,6 +156,9 @@ namespace ai { namespace pullback
     void HoldDpsPosition(PlayerbotAI* ai);
     // Local to one synchronous candidate enumeration. Never retain across updates.
     std::function<bool(float,float)> IdlePositionCheck(Player* bot, std::list<Unit*> const& nearby);
+    // Use only during one member's synchronous formation search within radius.
+    std::function<bool(float,float)> FormationPositionCheck(Player* leader, std::list<Unit*> const& nearby,
+        float centerX, float centerY, float radius);
     bool PositionSafe(Player* bot, float x, float y, float z, FailureDetails* failure = nullptr);
     bool CombatPositionDiagnosticDue(Player* bot, bool consume = false);
     // In live combat, validate requested/actual endpoints against nearby idle hostiles.

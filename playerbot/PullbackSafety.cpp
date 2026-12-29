@@ -47,11 +47,14 @@ namespace ai { namespace pullback
         float Distance(Point a, Point b) { return SegmentDistance(a, b, b); }
         // Bounds only discard distant probes. Visibility is from the creature
         // (including its projected patrol) to the proposed player position.
-        bool Detects(Player* bot, Point p, Obstacle const& obstacle, FailureDetails* failure)
+        bool Detects(Player* bot, Point p, Obstacle const& obstacle, FailureDetails* failure, float scanRange = 0.f)
         {
             if (obstacle.points.empty() || Outside(p, obstacle)) return false;
             Creature* mob = bot->GetMap()->GetCreature(ObjectGuid(obstacle.sourceGuid));
             if (!mob || !mob->AI()) return false;
+            // A patrol swept into range must still pass the original query
+            // around this probe, using the creature's current location.
+            if (scanRange > 0.f && !mob->IsWithinDist3d(p.x, p.y, p.z, scanRange)) return false;
             G3D::Vector3 const candidate(p.x, p.y, p.z);
             auto sees = [&](Point observer)
             {
@@ -79,10 +82,11 @@ namespace ai { namespace pullback
             return false;
         }
 
-        bool IdleClear(Player* bot, Point p, std::vector<Obstacle> const& obstacles, FailureDetails* failure = nullptr)
+        bool IdleClear(Player* bot, Point p, std::vector<Obstacle> const& obstacles, FailureDetails* failure = nullptr,
+            float scanRange = 0.f)
         {
             for (auto const& obstacle : obstacles)
-                if (Detects(bot, p, obstacle, failure)) return false;
+                if (Detects(bot, p, obstacle, failure, scanRange)) return false;
             return true;
         }
 
@@ -306,8 +310,10 @@ namespace ai { namespace pullback
             return true;
         }
 
+        constexpr float PositionScanRange = 45.f;
         std::vector<Obstacle> LiveObstacles(Player* bot, Movement::PointsArray const* path = nullptr,
-            Unit* permittedIdleTarget = nullptr, bool navigation = false, Point const* destination = nullptr)
+            Unit* permittedIdleTarget = nullptr, bool navigation = false, Point const* destination = nullptr,
+            float searchRadius = 0.f)
         {
             std::vector<Obstacle> obstacles;
             PlayerbotAI* ai = bot ? bot->GetPlayerbotAI() : nullptr;
@@ -344,7 +350,7 @@ namespace ai { namespace pullback
                 }
             };
             std::set<ObjectGuid> seen;
-            float const range = navigation ? 80.f : 45.f;
+            float const range = navigation ? 80.f : PositionScanRange + searchRadius;
             auto scan = [&](Point center)
             {
                 std::list<Unit*> units;
@@ -555,6 +561,31 @@ namespace ai { namespace pullback
         Point const point{x,y,z};
         return EncounterBoundsAllow(bot,x,y,z,failure)
             && IdleClear(bot, point, LiveObstacles(bot, nullptr, nullptr, false, &point), failure);
+    }
+
+    std::function<bool(float,float)> FormationPositionCheck(Player* leader, std::list<Unit*> const& nearby,
+        float centerX, float centerY, float radius)
+    {
+        // Match SafeFromIdleHostiles: the member anchors the search, the
+        // leader supplies the original aggro rules and probe height.
+        float const z = leader->GetPositionZ();
+        Point const center{centerX, centerY, z};
+        // Pad only the broad phase for float rounding at large map coordinates.
+        auto obstacles = LiveObstacles(leader, nullptr, nullptr, false, &center, radius + 0.01f);
+        std::vector<hazard::Hazard> idle;
+        for (Unit* unit : nearby)
+        {
+            hazard::Hazard h;
+            if (hazard::IdleMobHazard(leader, unit, h)) idle.push_back(h);
+        }
+        return [leader, z, obstacles = std::move(obstacles), idle = std::move(idle)](float x, float y)
+        {
+            if (!EncounterBoundsAllow(leader, x, y, z, nullptr)) return false;
+            if (!IdleClear(leader, {x,y,z}, obstacles, nullptr, PositionScanRange)) return false;
+            for (auto const& h : idle)
+                if (hazard::HazardBlocks(leader, h, x, y, z)) return false;
+            return true;
+        };
     }
 
     std::function<bool(float,float)> IdlePositionCheck(Player* bot, std::list<Unit*> const& nearby)

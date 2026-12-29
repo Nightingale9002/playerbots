@@ -32,6 +32,7 @@ namespace ai::leotheras
     Creature* TankPickupBoss(Player* bot);
     bool Tick(PlayerbotAI* ai);
     bool Whirling(Unit* enemy);
+    bool WhirlwindActive(Player* member);
     bool HoldThreatRelief(Player* bot);
     bool PreloadDot(Player* bot, Unit* boss, unsigned firstRank);
     bool RecallPet(Player* bot, Unit* target=nullptr);
