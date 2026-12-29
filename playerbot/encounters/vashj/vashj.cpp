@@ -1814,10 +1814,13 @@ namespace ai::vashj
             Point best{};
             float travel=0.f;
             bool found=false;
+            LanePoint const origin=XY(walker);
+            float const edge=std::min(GuardLaneRadius,std::hypot(origin.x-X,origin.y-Y));
             auto consider=[&](float angle,float radius,float limit) {
                 Point p{walker->GetPositionX()+radius*std::cos(angle),walker->GetPositionY()+radius*std::sin(angle),Z};
                 float const centre=std::hypot(p.x-X,p.y-Y);
-                if (centre<RaidRadius || centre>limit) return;
+                if (centre<GuardLaneRadius+2.f || centre>limit) return;
+                if (pullback::SegmentDistance({X,Y,0.f},origin,{p.x,p.y,0.f})+.01f<edge) return;
                 float const d=bot->GetDistance2d(p.x,p.y,DIST_CALC_NONE);
                 if ((found && d>=travel) || partypos::ReachedPoint2d(bot,p.x,p.y,1.6f)
                     || !partypos::TerrainOK(bot->GetMap(),Z+2.f,p.x,p.y,p.z)
@@ -1838,9 +1841,11 @@ namespace ai::vashj
                         for (float radius:{gap,22.f})
                             consider(axis+side*offset,radius,GuardRadius-5.f);
             }
-            // A shorter inside shot is valid if it clears the same chase lane.
-            for (float angle:{toward,toward+.52f,toward-.52f,inward,inward+.52f,inward-.52f})
-                consider(angle,gap,PlatformRadius);
+            // A ranged attacker may take aggro on the very next hit.
+            // Keep the entire prospective chase outside the generators.
+            for (float angle:{toward,toward+.52f,toward-.52f,inward,inward+.52f,inward-.52f,
+                    inward+1.05f,inward-1.05f,inward+Tau*.25f,inward-Tau*.25f,inward+2.09f,inward-2.09f})
+                consider(angle,gap,StairLip);
             if (found) return Advance(bot,best);
             // The stair is visible before it is in range. Approach from a flank
             // outside the chase, without sending the raid down to the guards.
@@ -2428,7 +2433,7 @@ namespace ai::vashj
                 }
             // Keep the chase chord outside the generators, not merely the
             // player's endpoint. React to the live victim before melee range.
-            constexpr float inner=30.f;
+            constexpr float inner=GuardLaneRadius;
             LanePoint const center{X,Y,0.f};
             if (!danger)
             {
@@ -3359,8 +3364,24 @@ namespace ai::vashj
                 if (!elite || elite->GetEntry()!=Elite || !elite->IsAlive() || !elite->GetVictim()
                     || (tank && (elite->GetVictim()==bot
                         || (id==s->collector && s->pickups[guid]==id)))
-                    || !elite->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)
-                    || !EliteUnsafe(bot,*s,elite,bot->GetPositionX(),bot->GetPositionY())) continue;
+                    || !elite->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)) continue;
+                // A loose elite follows its victim through a sidestep. Bring
+                // it towards the assigned pickup instead of waiting for cleave.
+                if (!tank && s->phase==2 && elite->GetVictim()==bot
+                    && elite->GetDistance(bot)<=ChaseLead(elite,bot)+elite->GetCombinedCombatReach(bot,true))
+                {
+                    auto const owner=s->pickups.find(guid);
+                    Player* pickup=owner==s->pickups.end() ? nullptr : Member(bot,owner->second);
+                    if (pickup && pullback::SegmentDistance(XY(elite),XY(bot),XY(pickup))+.01f
+                        >=std::hypot(elite->GetPositionX()-bot->GetPositionX(),elite->GetPositionY()-bot->GetPositionY()))
+                    {
+                        Point post{pickup->GetPositionX(),pickup->GetPositionY(),pickup->GetPositionZ()};
+                        if (!partypos::ReachedPoint2d(bot,post.x,post.y,1.6f)
+                            && ClearRelay(bot,*s,post) && !CrossesElite(bot,*s,post)
+                            && Advance(bot,post)) return EscapeStarted(bot,true);
+                    }
+                }
+                if (!EliteUnsafe(bot,*s,elite,bot->GetPositionX(),bot->GetPositionY())) continue;
                 if (EliteLane(bot,*s,elite,bot->GetPositionX(),bot->GetPositionY()))
                 {
                     float const heading=elite->GetAngle(elite->GetVictim());
@@ -3742,6 +3763,13 @@ namespace ai::vashj
             botmove::Hold(bot,MovementOwner::BossMechanic);
             return false;
         }
+        // Take a flank before drawing threat. Do not interrupt a shot or
+        // displace guards, interceptors, relay players or the Blizzard caster.
+        if (walker && target==walker && walker->IsAlive() && !tank && !healer && !ai->IsMelee(bot)
+            && guard==s->guards.end() && !s->Inner(id) && !tainted && s->Available(bot)
+            && bot->GetDistance2d(X,Y)<GuardLaneRadius && walker->IsVisibleForOrDetect(bot,bot->GetCamera().GetBody(),true)
+            && ai->CanMove() && !bot->IsNonMeleeSpellCasted(false)
+            && CloseStriderRange(bot,*s,walker,partypos::RangedRotationRange(bot,30.f))) return true;
         // Move during the first slow setup, but leave damage admission to Focus.
         if (walker && walker->IsAlive() && walker->IsInCombat()
             && !tank && !healer && !ai->IsMelee(bot) && guard==s->guards.end() && !s->Inner(id)
