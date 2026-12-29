@@ -233,7 +233,12 @@ namespace ai::alar
                 CreatureList fires;
                 GetCreatureListWithEntryInGrid(fires, boss, 20602, 65.f);
                 fires.remove_if([](Creature* p) { return !p->IsAlive() || !p->HasAura(35380); });
-                if (fires.empty()) { s.moving = false; return; }
+                // A dive or charge can strand the boss beyond the firing
+                // line without leaving fire underneath him. Pull back once
+                // the tank has contact, then keep the chosen safe seat.
+                float const radial = std::hypot(boss->GetPositionX() - 333.f, boss->GetPositionY());
+                bool const displaced = radial > 18.f && bot->CanReachWithMeleeAttack(boss);
+                if (fires.empty() && !displaced && !s.moving) return;
                 auto clear = [&](float x, float y, float margin)
                 {
                     for (Creature* fire : fires)
@@ -270,7 +275,7 @@ namespace ai::alar
                 if (!s.moving)
                 {
                     bool const burning = !clear(bx, by, 0.f);
-                    if (!burning && open(bx, by) > 6) return;
+                    if (!displaced && !burning && open(bx, by) > 6) return;
                     float const bearing = std::atan2(bot->GetPositionY() - by, bot->GetPositionX() - bx);
                     float best = 1e9f;
                     for (float r : {8.f, 14.f, 20.f, 26.f})
@@ -282,7 +287,10 @@ namespace ai::alar
                             Point t{c.x + reach*dx, c.y + reach*dy, EmberPost.z};
                             if (std::hypot(t.x - 333.f, t.y) > 48.f || std::hypot(c.x - 333.f, c.y) > 48.f) continue;
                             int const free = open(c.x, c.y);
-                            float score = bot->GetDistance2d(t.x, t.y) + 2.f*(12 - free);
+                            float const offset = std::hypot(c.x - 333.f, c.y);
+                            if (displaced && !burning && offset > radial - 5.f) continue;
+                            float const score = bot->GetDistance2d(t.x, t.y) + 2.f*(12 - free)
+                                + 3.f * std::max(0.f, offset - 10.f);
                             if (free < 8 || score >= best || !partypos::TerrainOK(bot->GetMap(), 0.f, c.x, c.y, c.z)
                                 || !partypos::TerrainOK(bot->GetMap(), 0.f, t.x, t.y, t.z) || !usable(c, t)) continue;
                             best = score;
@@ -290,7 +298,7 @@ namespace ai::alar
                             s.seat = t;
                             s.moving = true;
                         }
-                        if (best <= r) break;
+                        if (!displaced && best <= r) break;
                     }
                 }
             }
@@ -607,6 +615,9 @@ namespace ai::alar
                     < std::make_pair(focus->GetHealth(), focus->GetGUIDLow())) focus = add;
             }
             if (!focus || (melee && !MeleeWindow(focus))) return nullptr;
+            // Let melee work the healthy Ember. Hunters stay on Al'ar until
+            // the melee team withdraws, then finish from outside the blast.
+            if (bot->getClass() == CLASS_HUNTER && MeleeWindow(focus)) return nullptr;
             // A second wave is overlapping the first. Help from the firing
             // line, without dragging casters into the pack or away from Al'ar.
             if (support && (pressure < 3 || !bot->IsWithinDistInMap(focus, 30.f)
@@ -783,6 +794,17 @@ namespace ai::alar
         }
         if (EmberFocus(bot)) return false;
         if (bot->GetVictim() && bot->GetVictim()->GetEntry() == Ember) return false;
+        // Losing the threat margin pauses damage, not the melee post.
+        // Quills, low-health blast zones and other hazards take precedence.
+        if (!tank && ai->IsMelee(bot) && !PlayerbotAI::IsHeal(bot))
+        {
+            Duty const post = Assign(bot, boss, scene);
+            if (post.collector && !post.bridge)
+                for (Unit* ember : post.collector->getAttackers())
+                    if (MeleeWindow(ember) && ember->GetVictim() == post.collector
+                        && OnCollectorFloor(post.collector, ember) && bot->CanReachWithMeleeAttack(ember))
+                        return false;
+        }
         // Creature melee reach ignores vertical separation. The drop points
         // are directly under the perches, so keep the raid at the inner posts.
         Move(bot, Support[SupportPost(bot, scene.platform)], false);
