@@ -3007,6 +3007,8 @@ namespace
         bot->ApplySpellMod(spell->Id, SPELLMOD_RADIUS, radius, false);
         bool const needsBlizzardSlow = checkPack && bot->getClass() == CLASS_MAGE
             && sSpellMgr.GetFirstSpellInChain(spell->Id) == 10;
+        // Includes the rank-one utility slow and all damage ranks.
+        if (needsBlizzardSlow && encountercombat::PreferFlamestrike(bot)) return false;
         bool const utilitySlow = spell->Id == 10 || spell->Id == 42208;
         bool waveChecked = false;
         SpellEntry const* blizzardSlow = nullptr;
@@ -11244,7 +11246,7 @@ namespace ai
         if (!m->aoeLogDone)
         {
             m->aoeLogDone = true;
-            sLog.outError("[DPSFSM-AOE] %s spec=fire threat=%s inmelee=%d flamestrike rank7=%u rank6=%u alternate=%d pack30=%d dist=%.1f",
+            sLog.outError("[DPSFSM-AOE] %s threat=%s inmelee=%d flamestrike rank7=%u rank6=%u alternate=%d pack30=%d dist=%.1f",
                 s.bot->GetName(), ThreatLevelName(threat), inMelee ? 1 : 0, fsTop, fsLow,
                 alternate ? 1 : 0, s.pack30, s.dist);
         }
@@ -25544,7 +25546,8 @@ namespace ai
                 //   两次实际成功后才打魔爆，不回退暴风雪。
                 if (encountercombat::airphase::Airborne(s.bot) || encountercombat::IsPackSeedTarget(s.bot, s.target))
                     return CastWaveArea(ai, m, s, s.target);
-                if (m->spec == Spec::Fire)
+                // Use the existing alternating ranks and full footprint checks.
+                if (m->spec == Spec::Fire || encountercombat::PreferFlamestrike(s.bot))
                     return TickFireAoe(ai, m, s, EvalThreat(m, s)) == TickResult::Acted;
                 if (melee && TryCast(ai, m, s, "arcane explosion", nullptr)) return true;
                 if (m->spec != Spec::Frost) return ground("blizzard");

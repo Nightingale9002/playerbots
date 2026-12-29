@@ -885,9 +885,14 @@ namespace ai::the_eye_kaelthas
             && !PlayerbotAI::IsTank(bot) && Priority(bot,target);
     }
 
+    bool WeaponsActive(Player* bot)
+    {
+        return bot && bot->GetMapId() == 550 && bot->IsInCombat() && early::InWeapons(bot);
+    }
+
     Unit* WeaponDamageFocus(Player* bot, std::function<Unit*()> const& priority, bool& areaFirst)
     {
-        if (!bot || bot->GetMapId() != 550 || !bot->IsInCombat() || !early::InWeapons(bot))
+        if (!WeaponsActive(bot))
             return nullptr;
         Unit* focus = priority();
         if (!focus || focus->GetEntry() < 21268 || focus->GetEntry() > 21274 || !Priority(bot, focus))

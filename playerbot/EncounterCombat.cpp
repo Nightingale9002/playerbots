@@ -161,6 +161,11 @@ namespace ai::encountercombat
         return true;
     }
 
+    bool PreferFlamestrike(Player* bot)
+    {
+        return the_eye_kaelthas::WeaponsActive(bot);
+    }
+
     bool ManagesPackSlow(Player* bot)
     {
         return bot && bot->getClass() == CLASS_MAGE && (waves::Active(bot) || morogrim::Engaged(bot));
