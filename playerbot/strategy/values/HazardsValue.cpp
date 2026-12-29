@@ -38,6 +38,7 @@
 #include "Grids/GridNotifiers.h"
 #include "Grids/GridNotifiersImpl.h"
 #include "Grids/CellImpl.h"
+#include "playerbot/EncounterPointGrid.h"
 #include <array>
 #include <algorithm>
 #include <cmath>
@@ -970,6 +971,55 @@ namespace ai::botmove
             else if(!finder.IsPathComplete())return false;
             path=finder.getPath();return true;
         }
+        // Relative offsets are identical for every runner. Order once, then
+        // skip the disk that cannot possibly contain an exit from all pools.
+        Movement::PointsArray SporeGrid(Player* bot,std::vector<hazard::Hazard> const& hazards,uint32 cursor)
+        {
+            IdleSight::Screen screen;
+            static auto const offsets=[] {
+                Movement::PointsArray points;
+                for (int x=-48;x<=48;x+=3)
+                    for (int y=-48;y<=48;y+=3)
+                        if ((x || y) && x*x+y*y<=48*48) points.emplace_back(float(x),float(y),0.f);
+                std::sort(points.begin(),points.end(),[](Point const& a,Point const& b) {
+                    return a.squaredLength()<b.squaredLength();
+                });
+                return points;
+            }();
+            Point const start(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
+            std::vector<pointgrid::Circle> pools;
+            float const limit=vashj::DeckLimit(bot);
+            float depth=0.f;
+            auto const now=time(nullptr);
+            for (auto const& zone:hazards)
+            {
+                if (zone.kind!=hazard::HazardKind::GroundAoe || zone.spell!=vashj::ToxicSpores
+                    || (zone.expiresAt && now>time_t(zone.expiresAt)) || !hazard::Dodges(bot,zone)) continue;
+                float const dx=zone.x-start.x,dy=zone.y-start.y,r=hazard::Reach(zone);
+                pools.push_back({dx,dy,r});
+                depth=std::max(depth,r-std::sqrt(dx*dx+dy*dy));
+            }
+            auto it=std::lower_bound(offsets.begin(),offsets.end(),depth*depth,
+                [](Point const& p,float d){return p.squaredLength()<d;});
+            Movement::PointsArray nodes;
+            for (;it!=offsets.end();++it)
+            {
+                if (std::any_of(pools.begin(),pools.end(),[&](pointgrid::Circle const& c) {
+                    float const dx=it->x-c.x,dy=it->y-c.y;
+                    return dx*dx+dy*dy<=c.radius*c.radius;
+                })) continue;
+                Point p=start+*it;
+                if ((limit>0.f && !vashj::InsideDeck(limit,p.x,p.y))
+                    || !partypos::TerrainOK(bot->GetMap(),start.z,p.x,p.y,p.z)
+                    || !OutsideHazards(bot,hazards,p)) continue;
+                nodes.push_back(p);
+                // The shared budget attempts one route. Keep the next slot so
+                // a rejected path resumes at its neighbour instead of wrapping.
+                if (nodes.size()>size_t(cursor)+1) break;
+            }
+            return nodes;
+        }
+
         Movement::PointsArray LocalHazardWaypoints(Player* bot,std::vector<hazard::Hazard> const& hazards, bool spores=false)
         {
             IdleSight::Screen screen;
@@ -1523,7 +1573,9 @@ namespace ai::botmove
                 return zone.kind==hazard::HazardKind::GroundAoe && zone.spell==ai::vashj::ToxicSpores
                     && RouteHazardBlocks(bot,zone,start.x,start.y,start.z);
             });
+        bool const sporeGrid=spores && budget && !search.towards;
         auto nodes=nightbane::MainTank(bot)?nightbane::NavigationPoints(bot)
+            :sporeGrid ? SporeGrid(bot,hazards,cached.searchCursor)
             :(search.localDirections || spores) ? LocalHazardWaypoints(bot,hazards,spores) : HazardWaypoints(bot,hazards);
         hazard::Hazard const* current=nullptr;
         if(search.towards)
@@ -1548,7 +1600,7 @@ namespace ai::botmove
             float const dx = p.x - start.x, dy = p.y - start.y;
             return std::lround((dx * dx + dy * dy) / (stride * stride));
         };
-        bool const orderedSearch=nightbane::OrderEscapePoints(bot,nodes);
+        bool const orderedSearch=sporeGrid || nightbane::OrderEscapePoints(bot,nodes);
         if(!orderedSearch)
             std::sort(nodes.begin(),nodes.end(),[&](Point const& a,Point const& b)
             {
