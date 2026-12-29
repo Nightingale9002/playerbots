@@ -18,7 +18,6 @@ namespace ai::kargath
     void UpdateTankPosition(PlayerbotAI* ai);
     bool Active(Player const* bot);
     std::optional<bossarena::Arena> Bounds(Player const* bot);
-    std::optional<bossarena::Arena> OccupiedBounds(Player const* bot);
     Unit* ActiveBoss(Player const* bot);
     void ReleaseBladeDanceChase(PlayerbotAI* ai);
     bool TryBladeDanceProtection(PlayerbotAI* ai);

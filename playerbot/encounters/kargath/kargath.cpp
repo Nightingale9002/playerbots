@@ -10,6 +10,7 @@
 #include "AI/ScriptDevAI/include/sc_instance.h"
 #include "AI/ScriptDevAI/scripts/outland/hellfire_citadel/shattered_halls/shattered_halls.h"
 #include "playerbot/EncounterSpread.h"
+#include <Detour/Include/DetourCommon.h>
 
 namespace ai::kargath
 {
@@ -49,17 +50,42 @@ namespace ai::kargath
         return instance && instance->GetData(TYPE_BLADEFIST) == IN_PROGRESS;
     }
 
-    std::optional<bossarena::Arena> Bounds(Player const* bot)
+    static bool OnPlatform(float x, float y)
     {
-        return Active(bot) ? bossarena::Get(MapId, BossId) : std::nullopt;
+        // Connected walkable rim from 5403132.mmtile. Close only the two
+        // corridor mouths, joining their jambs. Detour still checks every leg.
+        static constexpr float rim[] = {
+            209.599945f, 0.f, -89.600098f, 210.133270f, 0.f, -90.933441f,
+            206.933273f, 0.f, -96.000092f, 205.866608f, 0.f, -99.466766f,
+            204.533279f, 0.f, -100.533447f, 204.266602f, 0.f, -102.400116f,
+            206.666611f, 0.f, -104.800110f, 205.866608f, 0.f, -102.133423f,
+            206.133270f, 0.f, -101.333435f, 206.666611f, 0.f, -101.600098f,
+            207.999939f, 0.f, -106.400085f, 213.333267f, 0.f, -106.666779f,
+            216.266602f, 0.f, -106.666779f, 228.266602f, 0.f, -107.733429f,
+            234.666595f, 0.f, -107.200104f, 239.733261f, 0.f, -106.666779f,
+            251.733261f, 0.f, -105.600098f, 252.266602f, 0.f, -101.066772f,
+            250.133255f, 0.f, -96.266785f, 248.799927f, 0.f, -90.400116f,
+            249.066589f, 0.f, -78.666779f, 249.066589f, 0.f, -75.733429f,
+            250.133255f, 0.f, -70.933441f, 253.333267f, 0.f, -67.733459f,
+            251.733261f, 0.f, -64.000122f, 250.933258f, 0.f, -61.866791f,
+            234.666595f, 0.f, -61.866791f, 213.333267f, 0.f, -61.866791f,
+            208.266602f, 0.f, -61.866791f, 207.999939f, 0.f, -64.000122f,
+            207.199936f, 0.f, -68.266785f, 210.133270f, 0.f, -77.066772f,
+            209.599945f, 0.f, -78.400116f,
+        };
+        // The common interior does not need the rim crossing test.
+        if (x >= 210.14f && x <= 248.79f && y >= -105.59f && y <= -61.88f) return true;
+        float const p[] = {x, 0.f, y};
+        return dtPointInPolygon(p, rim, int(sizeof(rim) / (3 * sizeof(float))));
     }
 
-    std::optional<bossarena::Arena> OccupiedBounds(Player const* bot)
+    std::optional<bossarena::Arena> Bounds(Player const* bot)
     {
-        auto const bounds = Bounds(bot);
-        if (bounds && bounds->hasBounds && bossarena::Inside(*bounds, bot->GetPositionX(), bot->GetPositionY()))
-            return bounds;
-        return std::nullopt;
+        if (!Active(bot)) return std::nullopt;
+        bossarena::Arena room;
+        room.hasBounds = true;
+        room.footprint = OnPlatform;
+        return room;
     }
 
     Unit* ActiveBoss(Player const* bot)
@@ -172,8 +198,7 @@ namespace ai::kargath
         bool const assassin = target->GetEntry() == 17695 || target->GetEntry() == 20580;
         if (assassin && !target->IsInCombat())
         {
-            auto const room = bossarena::Get(MapId, BossId);
-            if (room && bossarena::Inside(*room, bot->GetPositionX(), bot->GetPositionY()))
+            if (OnPlatform(bot->GetPositionX(), bot->GetPositionY()))
                 return false;
         }
 
@@ -217,8 +242,7 @@ namespace ai::kargath
         if (!bounds || !bounds->hasBounds) return false;
 
         float const px = bot->GetPositionX(), py = bot->GetPositionY();
-        float const distance = bossarena::Dist2d(px, py, bounds->bx, bounds->by);
-        if (distance <= bounds->brad || !ai->CanMove()) return false;
+        if (bossarena::Inside(*bounds, px, py) || !ai->CanMove()) return false;
 
         auto& motion = *bot->GetMotionMaster();
         MotionMaster::MovementScope scope(motion, MovementOwner::Arena);
@@ -226,10 +250,10 @@ namespace ai::kargath
         if (motion.OwnsBotMovement(MovementOwner::Arena)) return true;
         if (ai->IsResurrectingPartyMember() || ai->IsCurrentHealUseful()) return false;
 
-        // Enter at the nearby edge with enough room for the regular combat positioning.
-        float const fraction = std::max(0.0f, bounds->brad - 4.0f) / distance;
-        float x = bounds->bx + (px - bounds->bx) * fraction;
-        float y = bounds->by + (py - bounds->by) * fraction;
+        // Prefer the assigned slot. Otherwise step four yards past the
+        // nearest entrance into the clear interior instead of aiming at a circle.
+        float x = std::clamp(px, 209.60f + 4.f, 248.80f - 4.f);
+        float y = std::clamp(py, -105.60f + 4.f, -61.87f - 4.f);
         float z = bot->GetPositionZ();
         ai::spread::Point seat;
         ai::spread::Profile profile;
@@ -242,14 +266,14 @@ namespace ai::kargath
         else
             bot->UpdateAllowedPositionZ(x, y, z);
         std::vector<ai::pullback::Point> checked;
-        if (!ai::pullback::MoveAllowed(bot, x, y, z, &checked) || checked.size() < 2
-            || !bossarena::Inside(*bounds, checked.back().x, checked.back().y)) return false;
+        bool complete = false;
+        if (!ai::pullback::MoveAllowed(bot, x, y, z, &checked, false, nullptr, nullptr, &complete)
+            || checked.size() < 2 || !bossarena::Inside(*bounds, checked.back().x, checked.back().y)) return false;
 
+        if (bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL)) return false;
+        if (Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL); cast && !cast->CanBeInterrupted()) return false;
+        if (!ai::pullback::ExecuteCheckedMove(bot, checked, complete)) return false;
         ai->InterruptSpell(false, true);
-        if (bot->IsNonMeleeSpellCasted(false, false, true)) return false;
-        Movement::PointsArray path;
-        for (auto const& point : checked) path.emplace_back(point.x, point.y, point.z);
-        motion.MovePath(path, FORCED_MOVEMENT_RUN, false, false);
         return motion.OwnsBotMovement(MovementOwner::Arena);
     }
 
@@ -271,7 +295,7 @@ namespace ai::kargath
         // Keep the boss between the tank's melee position and the reinforcement corridor.
         float x, y, z;
         TankPoint(bot, boss, x, y, z);
-        if (bossarena::Dist2d(bot->GetPositionX(), bot->GetPositionY(), x, y) <= 0.75f)
+        if (partypos::ReachedPoint2d(bot, x, y, 0.75f))
         {
             if (motion.HoldBotPosition(MovementOwner::Arena))
             {

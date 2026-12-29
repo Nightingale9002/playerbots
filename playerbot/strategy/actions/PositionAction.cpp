@@ -772,22 +772,19 @@ bool ReturnToPullPositionAction::Execute(Event& event)
     PullStrategy* pull = PullStrategy::Get(ai);
     Unit* target = pull ? pull->GetTarget() : nullptr;
     PositionEntry point = AI_VALUE(PositionMap&, "position")["pull"];
-    if (!target || !point.isSet() || bot->GetDistance(point.x, point.y, point.z) <= ai->GetRange("follow"))
+    if (!target || !point.isSet() || partypos::ReachedPoint2d(bot, point.x, point.y, ai->GetRange("follow")))
         return false;
 
     MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Pullback);
     if (!ai->CanMove() || !bot->GetMotionMaster()->CanChangeMovement())
         return false;
-    PathFinder path(bot);
-    if (!path.calculate(point.x, point.y, point.z) || !path.IsPathExecutable() || !path.IsPathComplete())
-        return false;
-    auto const& points = path.getPath();
-    if (points.size() < 2 || (points.back() - G3D::Vector3(point.x, point.y, point.z)).squaredLength() > 1.0f)
-        return false;
     std::vector<ai::pullback::Point> route;
-    for (auto const& node : points)
-        route.push_back({node.x, node.y, node.z});
-    if (!ai::pullback::MoveAllowed(bot, point.x, point.y, point.z))
+    bool complete = false;
+    if (!ai::pullback::MoveAllowed(bot, point.x, point.y, point.z, &route, false, nullptr, nullptr, &complete)
+        || !complete || route.size() < 2)
+        return false;
+    auto const& end = route.back();
+    if (G3D::Vector3(end.x - point.x, end.y - point.y, end.z - point.z).squaredLength() > 1.0f)
         return false;
     return ai::pullback::MoveFacingEnemy(bot, route, target, false, Movement::PathOrigin::Navmesh, true);
 }

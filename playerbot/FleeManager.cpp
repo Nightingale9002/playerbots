@@ -11,7 +11,7 @@
 
 using namespace ai;
 
-bool FleeManager::CalculatePursuitPath(PlayerbotAI* ai, Unit* source, std::vector<G3D::Vector3>& path)
+bool FleeManager::CalculatePursuitPath(PlayerbotAI* ai, Unit* source, std::vector<ai::pullback::Point>& path, bool& complete)
 {
     path.clear();
     if (!ai || !source)
@@ -49,7 +49,7 @@ bool FleeManager::CalculatePursuitPath(PlayerbotAI* ai, Unit* source, std::vecto
             if (bounds.tank && !partypos::SlotHasLosTo(bounds.tank, bot->GetMap(), x, y, z)) continue;
             if (!bounds.tank && source->GetDistance(x, y, z) < sourceDistance+1.0f) continue;
             std::vector<pullback::Point> checked;
-            if (!pullback::MoveAllowed(bot, x, y, z, &checked) || checked.size() < 2) continue;
+            if (!pullback::MoveAllowed(bot, x, y, z, &checked, false, nullptr, nullptr, &complete) || checked.size() < 2) continue;
             // Admit the actual destination; native navigation owns intermediate points.
             auto const& end = checked.back();
             if (viewed && !fleerules::KeepsView(bot, viewed, end.x, end.y, end.z)) continue;
@@ -62,7 +62,7 @@ bool FleeManager::CalculatePursuitPath(PlayerbotAI* ai, Unit* source, std::vecto
                         < std::hypot(bx-enemy->GetPositionX(),by-enemy->GetPositionY())) bounded=false;
                 }
             if (!bounded) continue;
-            for (auto const& point : checked) path.emplace_back(point.x, point.y, point.z);
+            path.swap(checked);
             return true;
         }
     return false;

@@ -467,6 +467,7 @@ bool MoveAwayFromHazard::Execute(Event& event)
                 float const distance = hazardRadius + escapeThreshold;
                 bool const nativeGround = UsesNativeGroundEscape(bot, closestHazard->info, wallBoss);
                 bool const hall = nativeGround && malacrass::HallActive(bot);
+                auto const room = ai::pullback::MovementRoom(bot);
                 // Group escapes use the short shared budget window so they can
                 // make progress between ordinary movement planning frames.
                 if (!hall && (nativeGround ? !TakeGroundEscapeProbe(bot) : !movementplanning::Frame::Allowed())) return true;
@@ -499,7 +500,7 @@ bool MoveAwayFromHazard::Execute(Event& event)
                         + WorldPosition(0, radius * cos(angle), radius * sin(angle), 0.0f);
                     if (rear && !partypos::IsBehindTarget(rearTarget, point.getX(), point.getY())) continue;
                     if (flank && !rear && partypos::ReachedPoint2d(bot, point.getX(), point.getY(), 0.5f)) continue;
-                    if (hall && !malacrass::InHall(point.getX(), point.getY())) continue;
+                    if (!room.Allows(point.getX(), point.getY())) continue;
                     float ground;
                     bool const onFloor = partypos::TerrainOK(bot->GetMap(), origin.getZ(), point.getX(), point.getY(), ground);
                     if (onFloor) point.setZ(ground);
@@ -524,8 +525,9 @@ bool MoveAwayFromHazard::Execute(Event& event)
                         else
                         {
                             PathFinder finder(bot);
+                            room.Apply(finder);
                             calculated = finder.calculate(point.getX(), point.getY(), point.getZ());
-                            complete = calculated && !(finder.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE));
+                            complete = calculated && finder.IsPathExecutable() && finder.IsPathComplete();
                             if (complete)
                             {
                                 path = finder.getPath();
@@ -543,8 +545,8 @@ bool MoveAwayFromHazard::Execute(Event& event)
                                 if (ai->HasStrategy("debug move", BotState::BOT_STATE_COMBAT))
                                     bot->SummonCreature(15631, path.back().x, path.back().y, path.back().z, 0.0f, TEMPSPAWN_TIMED_DESPAWN, 5000.0f);
 
-                                if (IsReaction()) bot->InterruptNonMeleeSpells(false);
-                                if (!gate(FsmCastMove, ai->CanMoveDuringFsmCast()))
+                                // Emergency escape can preempt a cast, but only once the route is live.
+                                if (!gate(FsmCastMove, IsReaction() || ai->CanMoveDuringFsmCast()))
                                 {
                                     failureStage = "fsmcastmove";
                                     return false;
@@ -565,16 +567,17 @@ bool MoveAwayFromHazard::Execute(Event& event)
                                 {
                                     continue;
                                 }
-                                if (traceEscape) splineBefore = bot->movespline->GetId();
+                                splineBefore = bot->movespline->GetId();
                                 botmove::HazardRouteValidationScope validate(nativeGround ? bot : nullptr);
                                 if (!botmove::MoveAlongPath(bot, path))
                                 { failureStage = "movepath-no-spline"; return false; }
-                                if (traceEscape) splineAfter = bot->movespline->GetId();
-                                if (!gate(MovePath, !bot->movespline->Finalized()))
+                                splineAfter = bot->movespline->GetId();
+                                if (!gate(MovePath, splineAfter != splineBefore && !bot->movespline->Finalized()))
                                 {
                                     failureStage = "movepath-no-spline";
                                     return false;
                                 }
+                                if (IsReaction()) bot->InterruptNonMeleeSpells(false);
                                 if (nativeGround) nextDirection = 0;
                                 lastMove.hazardEscapeSpline = bot->movespline->GetId();
                                 lastMove.hazardEscapeAuraSource.Clear();
@@ -633,7 +636,7 @@ bool MoveAwayFromHazard::isPossible()
         return false;
 
     auto const hazards = GroundEscapeHazards(ai);
-    // Reactions can stop a cast before Execute. Sample the live spline without
+    // Reactions can stop movement before Execute. Sample the live spline without
     // relocating the bot, then use the same coverage and exemptions as Execute.
     if (!bot->GetTransport() && !bot->movespline->Finalized())
     {

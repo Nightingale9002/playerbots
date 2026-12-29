@@ -1,5 +1,6 @@
 #include "playerbot/encounters/ikiss/ikiss.h"
-#include "playerbot/BotMovementPrimitives.h"
+#include "playerbot/BotMovement.h"
+#include <cstring>
 
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/PullbackSafety.h"
@@ -111,28 +112,6 @@ namespace ai::ikiss
                     return true;
             }
             return false;
-        }
-
-        void MoveTo(PlayerbotAI* ai, Point const& p)
-        {
-            Player* bot = ai->GetBot();
-            if (!bot)
-                return;
-            MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
-            if (!bot->GetMotionMaster()->CanChangeMovement())
-                return;
-            std::vector<ai::pullback::Point> checked;
-            if (!ai::pullback::MoveAllowed(bot, p.x, p.y, p.z, &checked) || checked.empty())
-                return;
-            if (checked.size() >= 2)
-            {
-                Movement::PointsArray path;
-                for (auto const& pt : checked)
-                    path.emplace_back(pt.x, pt.y, pt.z);
-                ai::botmove::MovePathTo(bot, path);
-            }
-            else
-                ai::botmove::MovePointTo(bot, p.x, p.y, p.z);
         }
 
         // 把一个候选点推到柱子外面：如果 F 到候选之间被挡，就顺着方向挪到撞击点外侧。
@@ -288,16 +267,16 @@ namespace ai::ikiss
 
         // 每 400ms 或机制状态切换时重算一次可见性
         bool const refresh = (now - st.lastCheck) >= 400 || explosion != st.hiding;
-        auto pickSlot = [&](bool wantVisible, Point const& from) -> Point const*
+        auto pickSlot = [&](Point const* skip) -> Point const*
         {
             Point const* best = nullptr;
             float bestDist = -1.f;
             for (auto const& slot : pillar.slots)
             {
-                bool const visible = VisibleTo(boss, slot);
-                if (visible != wantVisible)
+                if ((skip && slot.x == skip->x && slot.y == skip->y)
+                    || VisibleTo(boss, slot) == explosion || !partypos::SafeFromHazards(bot, slot.x, slot.y))
                     continue;
-                float const d = Dist2d(from, slot);
+                float const d = Dist2d(me, slot);
                 if (bestDist < 0.f || d < bestDist)
                 {
                     bestDist = d;
@@ -307,40 +286,37 @@ namespace ai::ikiss
             return best;
         };
 
-        if (refresh)
+        if (refresh || !st.hasStand || (!explosion && !VisibleTo(boss, me)))
         {
             st.lastCheck = now;
             st.hiding = explosion;
-            if (explosion)
-            {
-                if (Point const* hide = pickSlot(false, me))
-                    st.stand = *hide;        // 临时把目标记在 stand，读完后再选可见点
-            }
-            else
-            {
-                if (Point const* vis = pickSlot(true, me))
-                    st.stand = *vis;
-            }
-            st.hasStand = true;
-        }
-
-        // 自己站的位置已经卡住视线（Boss 闪现等）→ 临时找一次可见槽
-        if (!explosion && !VisibleTo(boss, me))
-        {
-            if (Point const* vis = pickSlot(true, me))
-                st.stand = *vis;
+            Point const* slot = pickSlot(nullptr);
+            st.hasStand = slot != nullptr;
+            if (slot) st.stand = *slot;
         }
 
         bool moved = false;
-        if (st.hasStand && (now - st.lastMove) >= 800)
+        if (st.hasStand && (now - st.lastMove) >= 800
+            && !partypos::ReachedPoint2d(bot, st.stand.x, st.stand.y, 1.2f))
         {
-            Point const target = st.stand;
-            bool const needMove = Dist2d(me, target) > 1.2f;
-            if (needMove && Walkable(bot, target))
+            MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
+            for (unsigned attempt = 0; attempt < 2; ++attempt)
             {
-                MoveTo(ai, target);
+                char const* reason = nullptr;
+                auto const& p = st.stand;
+                moved = encounterposition::MoveToPoint(bot, {p.x, p.y, p.z}, {}, nullptr, 1.2f,
+                    false, &reason, spread::RouteEnd::Exact, nullptr, false);
+                if (!moved && reason && (std::strcmp(reason, "movement-owner") == 0
+                    || std::strcmp(reason, "planning-deferred") == 0)) break;
                 st.lastMove = now;
-                moved = true;
+                if (moved || attempt || !reason || (std::strcmp(reason, "hazard-route") != 0
+                    && std::strcmp(reason, "hazard-endpoint") != 0 && std::strcmp(reason, "navmesh") != 0))
+                    break;
+                // Only a rejected route merits another slot on this pillar.
+                Point const* next = pickSlot(&p);
+                if (!next) break;
+                st.stand = *next;
+                if (partypos::ReachedPoint2d(bot, next->x, next->y, 1.2f)) break;
             }
         }
 

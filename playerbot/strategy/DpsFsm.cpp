@@ -14,6 +14,7 @@
 #include "playerbot/strategy/triggers/PullTriggers.h"
 #include "playerbot/strategy/paladin/PaladinActions.h"
 #include "playerbot/BotMovement.h"
+#include "playerbot/PullbackSafety.h"
 #include "playerbot/BotMovementPrimitives.h"   // 公共移动框架 ai::botmove
 #include "Server/DBCStores.h"   // [2026-11-23] AOE 半径取 spellradius.dbc（sSpellRadiusStore）
 #include "playerbot/playerbot.h"
@@ -8400,6 +8401,15 @@ namespace ai
             || (m->hunterRangeMoveAt && WorldTimer::getMSTimeDiff(m->hunterRangeMoveAt, now) < retry))
             return bot->IsMoving();
         m->hunterRangeMoveAt = now ? now : 1;
+        auto stepTo = [&](float x, float y, float z, char const* reason)
+        {
+            std::vector<ai::pullback::Point> route;
+            bool complete = false;
+            if (!ai::pullback::MoveAllowed(bot, x, y, z, &route, false, nullptr, nullptr, &complete)
+                || !ai::pullback::ExecuteCheckedMove(bot, route, complete)) return false;
+            behavoraudit::Note(bot, behavoraudit::Kind::Move, "hunter-range", reason, "");
+            return true;
+        };
         auto const hostiles = MovementAction::GetNearbyCombatHostiles(ai);
         float const cx = bot->GetPositionX(), cy = bot->GetPositionY(), cz = bot->GetPositionZ();
         float const margin = std::min(0.75f, (maximum - minimum) * 0.25f);
@@ -8436,14 +8446,10 @@ namespace ai
                                 cy + (y - cy) * fraction, cz + (z - cz) * fraction), 0.0f, target))
                         { routeSafe = false; break; }
                     }
-                    if (!routeSafe || !ai::pullback::MoveAllowed(bot, x, y, z)) continue;
+                    if (!routeSafe) continue;
                     // [2026-11-17] 临时安全点持位：猎人距离修正同样不得拉离安全临时槽
                     if (!partypos::TcMayMoveTo(bot, x, y, z)) return false;
-                    bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
-                    bot->clearUnitState(UNIT_STAT_FOLLOW | UNIT_STAT_CHASE);
-                    behavoraudit::Note(bot, behavoraudit::Kind::Move, "hunter-range", "min/max-range", "");
-                    ai::botmove::MovePointTo(bot, x, y, z);
-                    return true;
+                    if (stepTo(x, y, z, "min/max-range")) return true;
                 }
             }
         }
@@ -8457,14 +8463,8 @@ namespace ai
             if (partypos::FindCombatPositionAroundTarget(bot, target, minimum, maximum, ax, ay, az,
                     admittedPullTarget, true, false, false, false, nullptr, stablePosition, aroundSweep)
                 && partypos::TcMayMoveTo(bot, ax, ay, az)
-                && ai::pullback::MoveAllowed(bot, ax, ay, az))
-            {
-                bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
-                bot->clearUnitState(UNIT_STAT_FOLLOW | UNIT_STAT_CHASE);
-                behavoraudit::Note(bot, behavoraudit::Kind::Move, "hunter-range", "los-around-target", "");
-                ai::botmove::MovePointTo(bot, ax, ay, az);
+                && stepTo(ax, ay, az, "los-around-target"))
                 return true;
-            }
         }
         if (aroundSweep->Pending()) return bot->IsMoving();
         // Keep the direct approach inside the shooting interval as well.
@@ -8489,14 +8489,8 @@ namespace ai
                     && MovementAction::IsCombatMovePointSafe(ai, hostiles,
                         WorldPosition(bot->GetMapId(), x, y, z), 0.0f, target)
                     && partypos::TcMayMoveTo(bot, x, y, z)
-                    && ai::pullback::MoveAllowed(bot, x, y, z))
-                {
-                    bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
-                    bot->clearUnitState(UNIT_STAT_FOLLOW | UNIT_STAT_CHASE);
-                    behavoraudit::Note(bot, behavoraudit::Kind::Move, "hunter-range", "los-walkup", "");
-                    ai::botmove::MovePointTo(bot, x, y, z);
+                    && stepTo(x, y, z, "los-walkup"))
                     return true;
-                }
             }
         }
         return false;
@@ -27525,7 +27519,6 @@ namespace ai
             escape.StopObsoleteAuraEscape();
             if (!partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY()))
             {
-                bot->InterruptNonMeleeSpells(false);
                 escape.SetReaction(true);
                 Event escapeEvent;
                 if (escape.isPossible()) escape.Execute(escapeEvent);
@@ -29266,10 +29259,14 @@ namespace ai
                 bool const combatTarget = target && target->IsAlive() && target->IsInWorld()
                     && target->IsInMap(bot) && (bot->IsInCombat() || partypos::EngagedByParty(bot, target));
                 bool const hunter = bot->getClass() == CLASS_HUNTER;
+                uint32 const rangeSpline = hunter ? bot->movespline->GetId() : 0;
                 if (combatTarget && (hunter ? HunterCorrectRange(ai, m, bot, target)
                     : CorrectOffensivePosition(ai, m, bot, target)))
                 {
-                    if (hunter) bot->InterruptNonMeleeSpells(false);
+                    // A retry or an unchanged point request may own this tick without starting a route.
+                    if (hunter && !bot->movespline->Finalized() && bot->movespline->GetId() != rangeSpline
+                        && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Combat))
+                        bot->InterruptNonMeleeSpells(false);
                     m->holdThisTick = true;
                     return true;
                 }

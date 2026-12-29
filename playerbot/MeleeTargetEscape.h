@@ -158,14 +158,11 @@ namespace ai::meleeescape
             if (bounds.tank && bounds.Distance(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()) <= bounds.radius)
             { Release(bot, state); return false; }
         }
-        bool const preventive = healer && !pursuer;
         auto holdEscape = [&]()
         {
-            // An attacker chasing us owns the cast gate even while retrying.
-            // Clearing a tanked enemy is preventive. Keep healing until an
-            // actual escape starts, including frames with no route or budget.
-            if (preventive && (!motion.OwnsBotMovement(MovementOwner::MeleeEscape)
-                || bot->movespline->Finalized())) return false;
+            // A request for clearance does not own a cast until the spline is moving.
+            if (!motion.OwnsBotMovement(MovementOwner::MeleeEscape)
+                || bot->movespline->Finalized()) return false;
             if (bot->IsNonMeleeSpellCasted(false, false, true))
                 bot->InterruptNonMeleeSpells(false);
             state.map = bot->GetMapId(); state.instance = bot->GetInstanceId();
@@ -178,11 +175,15 @@ namespace ai::meleeescape
         // than repeatedly moving the melee-clearance circle farther outward.
         if (pursuer)
         {
-            std::vector<G3D::Vector3> path;
-            if (!FleeManager::CalculatePursuitPath(ai, pursuer, path))
+            std::vector<pullback::Point> checked;
+            bool complete = false;
+            if (!FleeManager::CalculatePursuitPath(ai, pursuer, checked, complete))
             { Release(bot, state); return holdEscape(); }
             uint32 const previousSpline = bot->movespline->GetId();
-            motion.MovePath(path, FORCED_MOVEMENT_RUN, false, false);
+            if (!pullback::ExecuteCheckedMove(bot, checked, complete)) return holdEscape();
+            holdEscape();
+            std::vector<G3D::Vector3> path;
+            for (auto const& point : checked) path.emplace_back(point.x,point.y,point.z);
             if (!motion.OwnsBotMovement(MovementOwner::MeleeEscape) || bot->movespline->Finalized()) return holdEscape();
             state.map=bot->GetMapId(); state.instance=bot->GetInstanceId();
             state.spline=bot->movespline->GetId(); state.path=std::move(path);
@@ -193,9 +194,10 @@ namespace ai::meleeescape
         if (state.spline && state.spline == bot->movespline->GetId()
             && motion.OwnsBotMovement(MovementOwner::MeleeEscape) && !bot->movespline->Finalized())
         {
+            bool complete = false;
             std::vector<pullback::Point> checked;
             auto const& end = state.path.back();
-            if (pullback::MoveAllowed(bot, end.x, end.y, end.z, &checked) && checked.size() >= 2)
+            if (pullback::MoveAllowed(bot, end.x, end.y, end.z, &checked, false, nullptr, nullptr, &complete) && checked.size() >= 2)
             {
                 std::vector<G3D::Vector3> path;
                 for (auto const& point : checked) path.emplace_back(point.x, point.y, point.z);
@@ -204,7 +206,7 @@ namespace ai::meleeescape
                     // Execute the path just checked, rather than assuming that a
                     // newly checked route validates our old spline. MotionMaster
                     // deduplicates an unchanged destination/path request.
-                    motion.MovePath(path, FORCED_MOVEMENT_RUN, false, false);
+                    if (!pullback::ExecuteCheckedMove(bot, checked, complete)) return holdEscape();
                     if (!motion.OwnsBotMovement(MovementOwner::MeleeEscape) || bot->movespline->Finalized()) return holdEscape();
                     state.spline=bot->movespline->GetId(); state.path=std::move(path);
                     motion.ReserveBotMovement(MovementOwner::MeleeEscape);
@@ -225,12 +227,13 @@ namespace ai::meleeescape
                 float z;
                 if (!partypos::TerrainOK(bot->GetMap(),bot->GetPositionZ(),x,y,z)
                     || !ClearAt(bot, threats, {x,y,z}) || !HealingPositionUsable(bot, anchor, {x,y,z})) continue;
+                bool complete = false;
                 std::vector<pullback::Point> checked;
-                if (!pullback::MoveAllowed(bot,x,y,z,&checked) || checked.size()<2) continue;
+                if (!pullback::MoveAllowed(bot,x,y,z,&checked, false, nullptr, nullptr, &complete) || checked.size()<2) continue;
                 std::vector<G3D::Vector3> path;
                 for (auto const& point : checked) path.emplace_back(point.x,point.y,point.z);
                 if (!RouteClear(bot, threats, path)) continue;
-                motion.MovePath(path, FORCED_MOVEMENT_RUN, false, false);
+                if (!pullback::ExecuteCheckedMove(bot, checked, complete)) return holdEscape();
                 if (!motion.OwnsBotMovement(MovementOwner::MeleeEscape) || bot->movespline->Finalized()) return holdEscape();
                 holdEscape();
                 state.spline=bot->movespline->GetId(); state.path=std::move(path);

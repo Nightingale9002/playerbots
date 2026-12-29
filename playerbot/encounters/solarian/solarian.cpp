@@ -12,6 +12,7 @@
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "AI/ScriptDevAI/include/sc_grid_searchers.h"
 #include <algorithm>
+#include <cstring>
 #include <tuple>
 
 namespace ai::solarian
@@ -227,8 +228,11 @@ namespace ai::solarian
             if (!regroup && bot->IsMoving()) botmove::Stop(bot);
             return carrier || (post && ai->IsMelee(bot));
         }
-        if (bot->IsNonMeleeSpellCasted(false)) bot->InterruptNonMeleeSpells(false);
-        botmove::MoveTo(bot, x, y, 17.5f, {false, 0.45f});
+        char const* result = nullptr;
+        if (!encounterposition::MoveToPoint(bot, {x, y, 17.5f}, {}, nullptr, 0.45f, false, &result))
+            return carrier || (post && ai->IsMelee(bot));
+        if ((!result || std::strcmp(result, "continuing") != 0) && bot->IsNonMeleeSpellCasted(false))
+            bot->InterruptNonMeleeSpells(false);
         return true;
     }
 

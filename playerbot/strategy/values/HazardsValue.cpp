@@ -966,6 +966,7 @@ namespace ai::botmove
             bool* complete=nullptr)
         {
             PathFinder finder(bot,true);
+            pullback::MovementRoom(bot).Apply(finder);
             if(!finder.calculate(start,end,false) || !finder.IsPathExecutable())return false;
             if(complete)*complete=finder.IsPathComplete();
             else if(!finder.IsPathComplete())return false;
@@ -988,7 +989,7 @@ namespace ai::botmove
             }();
             Point const start(bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ());
             std::vector<pointgrid::Circle> pools;
-            float const limit=vashj::DeckLimit(bot);
+            auto const room=pullback::MovementRoom(bot);
             float depth=0.f;
             unsigned covering=0;
             auto const now=time(nullptr);
@@ -1022,7 +1023,7 @@ namespace ai::botmove
             };
             auto add=[&](Point const& d) {
                 Point p=start+d;
-                if ((limit>0.f && !vashj::InsideDeck(limit,p.x,p.y))
+                if (!room.Allows(p.x,p.y)
                     || !partypos::TerrainOK(bot->GetMap(),start.z,p.x,p.y,p.z)
                     || !OutsideHazards(bot,hazards,p)) return;
                 nodes.push_back(p);
@@ -1320,7 +1321,7 @@ namespace ai::botmove
     static bool CheckRoute(Player* bot,std::vector<hazard::Hazard> const& hazards,Movement::PointsArray const& path,RouteRefusal& refusal)
     {
         IdleSight sight(bot);
-        if(path.empty() || !malacrass::HallPathAllowed(bot,path) || !vashj::DeckPathAllowed(bot,path))return false;
+        if(path.empty() || !pullback::MovementRoom(bot).AllowsPath(path))return false;
         // Keep native exit paths when a hazard appeared under the actor. The
         // obstacle-aware search can also choose a new route if this exit fails.
         if (!OutsideHazards(bot, hazards, path.front()))
@@ -1410,6 +1411,9 @@ namespace ai::botmove
         path.clear();
         if (complete) *complete = false;
         if (needsWaypointDetour) *needsWaypointDetour = false;
+        auto const room = pullback::MovementRoom(bot);
+        if (!room.Allows(end.x, end.y))
+            return RouteRefusal{nullptr,end}.Report(bot,room.pointFailure,start,end);
         // Detour still handles ordinary XY circles. Defer idle circles until
         // there is an actual route with terrain heights. Never cast rays from
         // Detour's grid or grant clearance based on the request chord.
@@ -1470,6 +1474,7 @@ namespace ai::botmove
         for (unsigned attempt = 0; attempt != 2; ++attempt)
         {
             PathFinder finder(bot, true);
+            room.Apply(finder);
             if (!finder.CalculateAvoiding(start, end, obstacles)) return fail("navmesh");
             if (!finder.IsPathExecutable()) return fail("unexecutable");
             if (!complete && !finder.IsPathComplete()) return fail("incomplete");
@@ -1477,7 +1482,7 @@ namespace ai::botmove
             if (route.empty()) return fail("empty");
             refusal={nullptr,route.back()};
             if (!complete && (route.back() - end).length() > 1.f) return fail("endpoint-error");
-            if (!vashj::DeckPathAllowed(bot,route)) return fail("vashj-deck-route");
+            if (!room.AllowsPath(route)) return fail(room.pathFailure);
             if (!nightbane::RouteAllowed(bot, route)) return fail("nightbane");
             if ((refusal.zone=BlockingZone(bot,hazards,route.back()))) return fail("projected-destination");
             // A detour can expose a different pack. Recheck its actual points
@@ -1513,8 +1518,8 @@ namespace ai::botmove
         if(path.size()<2)return false;
         RouteRefusal refusal{nullptr,path.back()};
         auto fail=[&](char const* reason) { return refusal.Report(bot,reason,path.front(),path.back()); };
-        if (malacrass::HallActive(bot) && !malacrass::InHall(path.back().x, path.back().y)) return fail("hall");
-        if (!vashj::InsideDeck(vashj::DeckLimit(bot),path.back().x,path.back().y)) return fail("vashj-deck");
+        auto const room = pullback::MovementRoom(bot);
+        if (!room.Allows(path.back().x, path.back().y)) return fail(room.pointFailure);
         if (!nightbane::RouteAllowed(bot,path)) return fail("nightbane");
         if ((refusal.zone=BlockingZone(bot,hazards,path.back()))) return fail("destination");
         // Only damaging/aggro hazards constrain intermediate native legs. LOS,
@@ -1522,7 +1527,7 @@ namespace ai::botmove
         std::vector<hazard::Hazard> routeHazards;
         for(auto const& zone:hazards)if(HazardChecksRoute(zone))routeHazards.push_back(zone);
         if(CheckRoute(bot,routeHazards,path,refusal))return true;
-        bool const nativeObstacles = !query && UsesGroundObstacles(bot, routeHazards);
+        bool const nativeObstacles = !query && (UsesGroundObstacles(bot, routeHazards) || !room.AllowsPath(path));
         if (nativeObstacles)
         {
             Point const start = path.front(), end = path.back();
@@ -1544,7 +1549,8 @@ namespace ai::botmove
         // then generated by the native navmesh and rechecked as a full polyline.
         Movement::PointsArray nodes{path.front(),path.back()};
         auto waypoints=HazardWaypoints(bot,routeHazards);
-        nodes.insert(nodes.end(),waypoints.begin(),waypoints.end());
+        for (auto const& waypoint : waypoints)
+            if (room.Allows(waypoint.x, waypoint.y)) nodes.push_back(waypoint);
         std::set<std::pair<size_t,size_t>> blocked;
         for(unsigned attempt=0;attempt<3;++attempt)
         {
@@ -1649,6 +1655,11 @@ namespace ai::botmove
             float const dx = p.x - start.x, dy = p.y - start.y;
             return std::lround((dx * dx + dy * dy) / (stride * stride));
         };
+        auto const room = pullback::MovementRoom(bot);
+        if (room.contains && !sporeGrid)
+            nodes.erase(std::remove_if(nodes.begin(), nodes.end(), [&](Point const& p) {
+                return !room.Allows(p.x, p.y);
+            }), nodes.end());
         bool const orderedSearch=sporeGrid || nightbane::OrderEscapePoints(bot,nodes);
         if(!orderedSearch)
             std::sort(nodes.begin(),nodes.end(),[&](Point const& a,Point const& b)

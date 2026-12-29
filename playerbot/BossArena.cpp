@@ -1,9 +1,26 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/encounters/kargath/kargath.h"
 #include "playerbot/BossArena.h"
+#include "AI/ScriptDevAI/include/sc_common.h"
+#include "AI/ScriptDevAI/scripts/eastern_kingdoms/karazhan/karazhan.h"
 
 namespace bossarena
 {
+    std::optional<Arena> OccupiedBounds(Player const* bot)
+    {
+        if (!bot || !bot->IsInWorld()) return std::nullopt;
+        auto bounds = ai::kargath::Bounds(bot);
+        if (bot->GetMapId() == 532)
+        {
+            auto const* instance = bot->GetMap()->GetInstanceData();
+            if (instance && instance->GetData(TYPE_MAIDEN) == IN_PROGRESS)
+                bounds = Get(bot->GetMapId(), 16457);
+        }
+        if (bounds && bounds->hasBounds && Inside(*bounds, bot->GetPositionX(), bot->GetPositionY()))
+            return bounds;
+        return std::nullopt;
+    }
+
     void Tick(PlayerbotAI* ai)
     {
         if (!ai)
@@ -19,11 +36,9 @@ namespace bossarena
         auto move = [&](float x, float y, float z)
         {
             std::vector<ai::pullback::Point> checked;
-            if (!ai::pullback::MoveAllowed(bot, x, y, z, &checked)) return;
-            Movement::PointsArray path;
-            for (auto const& point : checked) path.emplace_back(point.x, point.y, point.z);
-            if (path.size() >= 2) ai::botmove::MovePathTo(bot, path);
-            else ai::botmove::MovePointTo(bot, x, y, z);
+            bool complete = false;
+            if (ai::pullback::MoveAllowed(bot, x, y, z, &checked, false, nullptr, nullptr, &complete))
+                ai::pullback::ExecuteCheckedMove(bot, checked, complete);
         };
         Unit* victim = bot->GetVictim();
         if (!victim)

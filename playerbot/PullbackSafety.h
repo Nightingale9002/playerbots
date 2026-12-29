@@ -9,6 +9,7 @@
 #include <map>
 #include <vector>
 
+class PathFinder;
 class Player;
 class Unit;
 class PlayerbotAI;
@@ -159,6 +160,33 @@ namespace ai { namespace pullback
     // Use only during one member's synchronous formation search within radius.
     std::function<bool(float,float)> FormationPositionCheck(Player* leader, std::list<Unit*> const& nearby,
         float centerX, float centerY, float radius);
+    // Immutable snapshot for one path search. No encounter lookups inside
+    // the navigation loop. A doorway approach may start outside the room.
+    struct RoomLimit
+    {
+        float startX = 0.f, startY = 0.f;
+        char const* pointFailure = nullptr;
+        char const* pathFailure = nullptr;
+        std::function<bool(float, float)> contains;
+        std::function<bool(float, float, float, float)> step;
+        bool Allows(float x, float y) const { return !contains || contains(x, y); }
+        template<class Points> bool AllowsPath(Points const& path) const
+        {
+            if (!step) return true;
+            if (path.empty() || !Allows(path.back().x, path.back().y)) return false;
+            float x = startX, y = startY;
+            for (auto const& p : path)
+            {
+                if (!step(x, y, p.x, p.y)) return false;
+                x = p.x;
+                y = p.y;
+            }
+            return true;
+        }
+        void Apply(PathFinder& finder) const;
+    };
+    RoomLimit MovementRoom(Player* bot);
+
     bool PositionSafe(Player* bot, float x, float y, float z, FailureDetails* failure = nullptr);
     bool CombatPositionDiagnosticDue(Player* bot, bool consume = false);
     // In live combat, validate requested/actual endpoints against nearby idle hostiles.
@@ -170,6 +198,10 @@ namespace ai { namespace pullback
     bool MoveAllowed(Player* bot, float x, float y, float z, std::vector<Point>* checkedPath = nullptr,
         bool ignoreIdleAdds = false, Unit* permittedIdleTarget = nullptr, FailureDetails* failure = nullptr,
         bool* complete = nullptr);
+    // Recheck an existing route against the requested and actual endpoints.
+    // On success use this path, including any admitted detour, with the caller's own gates.
+    bool ExecuteCheckedMove(Player* bot, std::vector<Point> const& route, bool complete);
+    bool AdmitExistingRoute(Player* bot, float x, float y, float z, Movement::PointsArray& path);
     // A null output validates only the supplied polyline. A nonempty detour
     // replaces that polyline and must pass the caller's own admission checks.
     bool PathAllowed(Player* bot, std::vector<Point> const& path, Movement::PointsArray* detour = nullptr);

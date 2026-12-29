@@ -425,16 +425,12 @@ namespace ai { namespace pullback
 
             auto zones = LiveRouteHazards(bot);
             AppendCircles(obstacles, zones, &original);
-            if (!botmove::UsesGroundObstacles(bot, zones)) return false;
+            if (!botmove::UsesGroundObstacles(bot, zones) && MovementRoom(bot).AllowsPath(original)) return false;
             Movement::PointsArray candidate;
             G3D::Vector3 const start(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
             if (!botmove::FindGroundRoute(bot, zones, start, end, candidate) || candidate.size() < 2)
                 return false;
-            if (!vashj::DeckPathAllowed(bot, candidate)) return false;
-            if (!malacrass::HallPathAllowed(bot, candidate)) return false;
-            if (!janalai::FirewallPathSafe(bot, candidate)) return false;
-            auto const bounds = kargath::OccupiedBounds(bot);
-            if (bounds && !bossarena::Inside(*bounds, candidate.back().x, candidate.back().y)) return false;
+            if (!MovementRoom(bot).AllowsPath(candidate) || !janalai::FirewallPathSafe(bot, candidate)) return false;
 
             // A bend can enter a different pack's search area. Rescan the new
             // polyline, not just the units visible from the rejected one.
@@ -543,6 +539,40 @@ namespace ai { namespace pullback
         if (consume) logged = now ? now : 1;
         return true;
     }
+    void RoomLimit::Apply(PathFinder& finder) const
+    {
+        finder.SetGroundStepAllowed(step);
+    }
+
+    RoomLimit MovementRoom(Player* bot)
+    {
+        if (!bot) return {};
+        auto bounded = [bot](char const* pointFailure, char const* pathFailure, auto contains) -> RoomLimit {
+            return {bot->GetPositionX(), bot->GetPositionY(), pointFailure, pathFailure, contains,
+                [contains](float, float, float x, float y) { return contains(x, y); }};
+        };
+        if (float const radius = vashj::DeckLimit(bot); radius > 0.f)
+            return bounded("vashj-deck", "vashj-deck-route",
+                [radius](float x, float y) { return vashj::InsideDeck(radius, x, y); });
+        if (malacrass::HallActive(bot))
+        {
+            // Before entry neither axis may stray farther towards the pillars.
+            return {bot->GetPositionX(), bot->GetPositionY(), "malacrass-hall", "malacrass-hall-route",
+                malacrass::InHall, [](float x, float y, float nx, float ny) {
+                    return nx >= std::min(x, malacrass::HallLeft) && nx <= std::max(x, malacrass::HallRight)
+                        && ny >= std::min(y, malacrass::HallFront) && ny <= std::max(y, malacrass::HallEntrance);
+                }};
+        }
+        if (auto arena = bossarena::OccupiedBounds(bot))
+        {
+            if (arena->footprint)
+                return bounded("arena-endpoint", "arena-route", arena->footprint);
+            return bounded("arena-endpoint", "arena-route",
+                [a = *arena](float x, float y) { return bossarena::Inside(a, x, y); });
+        }
+        return {};
+    }
+
     static bool EncounterBoundsAllow(Player* bot, float x, float y, float z, FailureDetails* failure)
     {
         auto fail = [&](char const* reason)
@@ -551,13 +581,9 @@ namespace ai { namespace pullback
             { failure->reason = reason; failure->probe = {x, y, z}; }
             return false;
         };
-        if (!vashj::InsideDeck(vashj::DeckLimit(bot),x,y)) return fail("vashj-deck");
+        auto const room = MovementRoom(bot);
+        if (!room.Allows(x, y)) return fail(room.pointFailure);
         if (!janalai::FirewallPointSafe(bot, x, y)) return fail("janalai-firewall");
-        if (malacrass::HallActive(bot) && !malacrass::InHall(x, y)) return fail("malacrass-hall");
-        auto const bounds = kargath::OccupiedBounds(bot);
-        if (bounds && !bossarena::Inside(*bounds, x, y))
-            return fail("arena-endpoint");
-
         return true;
     }
 
@@ -618,8 +644,8 @@ namespace ai { namespace pullback
             return EncounterBoundsAllow(bot,x,y,z,nullptr) && IdleClear(bot,{x,y,z},obstacles);
         };
     }
-    bool MoveAllowed(Player* bot, float x, float y, float z, std::vector<Point>* checkedPath, bool ignoreIdleAdds,
-        Unit* permittedIdleTarget, FailureDetails* failure, bool* complete)
+    static bool CheckMove(Player* bot, float x, float y, float z, std::vector<Point>* checkedPath, bool ignoreIdleAdds,
+        Unit* permittedIdleTarget, FailureDetails* failure, bool* complete, Movement::PointsArray* supplied)
     {
         if (complete) *complete = false;
         if (checkedPath) checkedPath->clear();
@@ -635,26 +661,37 @@ namespace ai { namespace pullback
         bool const gauntletAdvance = akilzon::GauntletTankAdvance(bot);
         bool const gauntletRanged = akilzon::GauntletRangedPosition(bot);
         bool const janalaiActive = janalai::ActiveInstance(bot) != nullptr;
-        if (!vashj::InsideDeck(vashj::DeckLimit(bot),x,y)) return fail("vashj-deck");
+        auto const room = MovementRoom(bot);
+        if (!room.Allows(x, y)) return fail(room.pointFailure);
         if (!janalai::FirewallPointSafe(bot, x, y)) return fail("janalai-firewall");
-        if (malacrass::HallActive(bot) && !malacrass::InHall(x, y)) return fail("malacrass-hall");
-        auto const bounds = kargath::OccupiedBounds(bot);
-        if (bounds && !bossarena::Inside(*bounds, x, y)) return fail("arena-endpoint");
         // A requested route must contain checked points even before this bot enters combat.
-        if (!checkedPath && !janalaiActive && !gauntletAdvance && !gauntletRanged && !ignoreIdleAdds && !permittedIdleTarget && !approachTarget && !bounds && !kargath::Active(bot)
+        if (!supplied && !checkedPath && !janalaiActive && !gauntletAdvance && !gauntletRanged && !ignoreIdleAdds && !permittedIdleTarget && !approachTarget && !room.step && !kargath::Active(bot)
             && (!bot || !bot->IsInWorld() || !bot->IsInCombat()
                 || !sPlayerbotAIConfig.combatMoveSafetyEnabled)) return true;
-        PathFinder finder(bot);
-        if (!finder.calculate(x, y, z)
-            || !finder.IsPathExecutable())
-            return fail("navmesh");
-        auto path = finder.getPath();
+        Movement::PointsArray generated;
+        auto& path = supplied ? *supplied : generated;
+        bool reached = false;
+        if (!supplied)
+        {
+            PathFinder finder(bot);
+            room.Apply(finder);
+            if (!finder.calculate(x, y, z) || !finder.IsPathExecutable())
+                return fail("navmesh");
+            generated = finder.getPath();
+            reached = finder.IsPathComplete();
+        }
         if (path.empty()) return fail("empty-path");
-        if (!vashj::DeckPathAllowed(bot, path)) return fail("vashj-deck-route");
-        if (!malacrass::HallPathAllowed(bot, path)) return fail("malacrass-hall-route");
+        if (!room.AllowsPath(path))
+        {
+            // A stored route can outlive entry into the room. Rebuild from the
+            // current position, never accept an outside endpoint or stale bend.
+            Movement::PointsArray alternate;
+            if (!supplied || !room.Allows(path.back().x, path.back().y)
+                || !TryGroundDetour(bot, path, {}, ignoreIdleAdds, permittedIdleTarget, alternate))
+                return fail(room.pathFailure);
+            path.swap(alternate);
+        }
         if (!janalai::FirewallPathSafe(bot, path)) return fail("janalai-firewall-route");
-        if (bounds && !bossarena::Inside(*bounds, path.back().x, path.back().y))
-            return fail("arena-route");
         botmove::IdleSight sight(bot);
         std::vector<Obstacle> obstacles;
         bool safe = true;
@@ -678,28 +715,61 @@ namespace ai { namespace pullback
         if (!safe || !LiveHazardRouteSafe(bot, path, failure))
         {
             Movement::PointsArray alternate;
-            if (!checkedPath || !TryGroundDetour(bot, path, obstacles, ignoreIdleAdds, permittedIdleTarget, alternate))
+            if ((!supplied && !checkedPath) || !TryGroundDetour(bot, path, obstacles, ignoreIdleAdds, permittedIdleTarget, alternate))
                 return fail(safe ? "hazard-route" : "route");
             path.swap(alternate);
             if (failure) *failure = FailureDetails();
         }
         if (checkedPath)
             for (auto const& point : path) checkedPath->push_back({point.x, point.y, point.z});
-        if (complete) *complete = finder.IsPathComplete();
+        if (complete) *complete = reached;
         return true;
+    }
+    bool MoveAllowed(Player* bot, float x, float y, float z, std::vector<Point>* checkedPath, bool ignoreIdleAdds,
+        Unit* permittedIdleTarget, FailureDetails* failure, bool* complete)
+    {
+        return CheckMove(bot, x, y, z, checkedPath, ignoreIdleAdds, permittedIdleTarget, failure, complete, nullptr);
+    }
+    bool ExecuteCheckedMove(Player* bot, std::vector<Point> const& route, bool complete)
+    {
+        if (!bot || route.size() < 2) return false;
+        auto& motion = *bot->GetMotionMaster();
+        if (!motion.CanChangeMovement()) return false;
+        // Preserve a matching active route, including all remaining bends.
+        auto const& move = *bot->movespline;
+        if (!move.Finalized() && move.HasNavmeshPath() && move.IsPathComplete() == complete
+            && motion.GetCurrentMovementGeneratorType() == IDLE_MOTION_TYPE
+            && motion.OwnsBotMovement(motion.RequestedBotMovementOwner()))
+        {
+            auto const& spline = move._Spline();
+            int32 i = move.GetRawPathIndex();
+            if (spline.last() - i == int32(route.size() - 1)
+                && std::equal(route.begin() + 1, route.end(), spline.getPoints().begin() + i + 1,
+                    [](Point const& p, G3D::Vector3 const& q) { return p.x == q.x && p.y == q.y && p.z == q.z; }))
+                return true;
+        }
+        Movement::PointsArray points;
+        points.reserve(route.size());
+        for (auto const& p : route) points.emplace_back(p.x, p.y, p.z);
+        botmove::PathOptions options;
+        options.complete = complete;
+        return botmove::ExecutePath(bot, points, options);
+    }
+
+    bool AdmitExistingRoute(Player* bot, float x, float y, float z, Movement::PointsArray& path)
+    {
+        return bot && path.size() >= 2 && CheckMove(bot, x, y, z, nullptr, false, nullptr, nullptr, nullptr, &path);
     }
     bool PathAllowed(Player* bot, std::vector<Point> const& points, Movement::PointsArray* detour)
     {
         if (detour) detour->clear();
         if (!bot || points.size() < 2) return false;
-        if (!vashj::DeckPathAllowed(bot, points)) return false;
-        if (!malacrass::HallPathAllowed(bot, points)) return false;
         if (!janalai::FirewallPathSafe(bot, points)) return false;
-        auto const bounds = kargath::OccupiedBounds(bot);
-        if (bounds && !bossarena::Inside(*bounds, points.back().x, points.back().y))
-            return false;
+        auto const room = MovementRoom(bot);
+        if (!room.Allows(points.back().x, points.back().y)) return false;
+        bool const inRoom = room.AllowsPath(points);
         Unit* const approachTarget = AdmittedApproachTarget(bot);
-        if (!approachTarget && (!bot->IsInCombat() || !sPlayerbotAIConfig.combatMoveSafetyEnabled)) return true;
+        if (inRoom && !approachTarget && (!bot->IsInCombat() || !sPlayerbotAIConfig.combatMoveSafetyEnabled)) return true;
         Movement::PointsArray path;
         for (Point const& p : points) path.emplace_back(p.x, p.y, p.z);
         path.front() = G3D::Vector3(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
@@ -708,7 +778,7 @@ namespace ai { namespace pullback
         auto const& end = path.back();
         FailureDetails failure;
         bool const allowed = IdleClear(bot, {end.x, end.y, end.z}, obstacles, &failure)
-            && (RouteSafe(bot, path, obstacles, &failure)
+            && ((inRoom && RouteSafe(bot, path, obstacles, &failure))
                 || (detour && TryGroundDetour(bot, path, obstacles, false, nullptr, *detour)));
         if (!allowed && bot->GetMapId() == 532 && std::getenv("BOT_KARA_AUDIT"))
         {
@@ -731,17 +801,14 @@ namespace ai { namespace pullback
     {
         if (detour) detour->clear();
         if (!bot || points.size() < 2) return false;
-        if (!vashj::DeckPathAllowed(bot, points)) return false;
-        if (!malacrass::HallPathAllowed(bot, points)) return false;
         if (!janalai::FirewallPathSafe(bot, points)) return false;
-        // An explicit player return admits idle packs, like combat pull/push.
-        // Its caller supplies the complete native navmesh route.
-        auto const bounds = kargath::OccupiedBounds(bot);
-        if (bounds && !bossarena::Inside(*bounds, points.back().x, points.back().y)) return false;
+        auto const room = MovementRoom(bot);
+        if (!room.Allows(points.back().x, points.back().y)) return false;
+        bool const inRoom = room.AllowsPath(points);
         Movement::PointsArray path;
         for (Point const& point : points) path.emplace_back(point.x, point.y, point.z);
         path.front() = G3D::Vector3(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
-        return LiveHazardRouteSafe(bot, path)
+        return (inRoom && LiveHazardRouteSafe(bot, path))
             || (detour && TryGroundDetour(bot, path, {}, true, nullptr, *detour));
     }
     bool MoveFacingEnemy(Player* tank, std::vector<Point> const& points, Unit* preferred, bool lateral,

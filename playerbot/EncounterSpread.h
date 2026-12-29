@@ -4,6 +4,7 @@
 #include "playerbot/EncounterGroup.h"
 #include "playerbot/GroundPacking.h"
 #include "playerbot/BossArena.h"
+#include "playerbot/PullbackSafety.h"
 #include "playerbot/SlotDistribution.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/CastAvoidance.h"
@@ -117,6 +118,7 @@ namespace ai { namespace spread {
     {
         if (complete) *complete = false;
         PathFinder finder(member);
+        pullback::MovementRoom(member).Apply(finder);
         // Let the core supply the reachable endpoint, including partial paths.
         // Failed-path shortcuts are not navmesh routes.
         if (!finder.calculate(p.x,p.y,p.z)

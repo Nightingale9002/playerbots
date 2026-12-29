@@ -43,14 +43,6 @@ namespace ai::vashj
     // Zero means the current assignment permits the stairs.
     float DeckLimit(Player* bot);
     bool InsideDeck(float limit,float x,float y);
-    template<class Points> bool DeckPathAllowed(Player* bot,Points const& path)
-    {
-        float const limit=DeckLimit(bot);
-        if (limit>0.f)
-            for (auto const& point:path)
-                if (!InsideDeck(limit,point.x,point.y)) return false;
-        return true;
-    }
     bool Shielded(Player* bot);
 }
 namespace ai::encountergroup { std::shared_ptr<vashj::State> VashjState(Player* bot); }

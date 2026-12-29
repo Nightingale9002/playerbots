@@ -1296,23 +1296,15 @@ bool MovementAction::DispatchMovement(TravelPath movePath, bool generatePath)
             if (point.getMapId() != bot->GetMapId()) return false;
         WorldPosition const end = movePath.getBack();
         std::vector<ai::pullback::Point> checkedPath;
-        if (!ai::pullback::MoveAllowed(bot, end.getX(), end.getY(), end.getZ(), &checkedPath))
+        bool complete = false;
+        if (!ai::pullback::MoveAllowed(bot, end.getX(), end.getY(), end.getZ(), &checkedPath, false, nullptr, nullptr, &complete))
             return false;
         if (!checkedPath.empty())
         {
-            if (checkedPath.size() < 2) return false;
-            std::vector<G3D::Vector3> points;
+            if (!ai::pullback::ExecuteCheckedMove(bot, checkedPath, complete)) return false;
             std::vector<WorldPosition> path;
             for (auto const& point : checkedPath)
-            {
-                points.emplace_back(point.x, point.y, point.z);
                 path.emplace_back(bot->GetMapId(), point.x, point.y, point.z);
-            }
-#ifndef MANGOSBOT_TWO
-            mm.MovePath(points, FORCED_MOVEMENT_RUN, false, false);
-#else
-            mm.MovePath(points, FORCED_MOVEMENT_RUN, false);
-#endif
             WaitForReach(WorldPosition().getPathLength(path));
             return true;
         }
@@ -2564,8 +2556,9 @@ bool MovementAction::Flee(Unit *target, bool respectFleeRules)
         auto& motion = *bot->GetMotionMaster();
         MotionMaster::MovementScope owner(motion, MovementOwner::MeleeEscape);
         if (!motion.CanChangeMovement()) return false;
-        std::vector<G3D::Vector3> path;
-        if (!FleeManager::CalculatePursuitPath(ai, target, path))
+        std::vector<ai::pullback::Point> path;
+        bool complete = false;
+        if (!FleeManager::CalculatePursuitPath(ai, target, path, complete))
         {
             auto& last = AI_VALUE(LastMovement&, "last movement");
             if (last.aiFleeSpline == bot->movespline->GetId())
@@ -2575,9 +2568,9 @@ bool MovementAction::Flee(Unit *target, bool respectFleeRules)
         }
         if (!path.empty())
             eleaudit::Point(bot, "pursuit", path.back().x, path.back().y, path.back().z, -1.0f, "request");
-        bot->InterruptNonMeleeSpells(false);
-        motion.MovePath(path, FORCED_MOVEMENT_RUN, false, false);
-        if (!motion.OwnsBotMovement(MovementOwner::MeleeEscape) || bot->movespline->Finalized()) return false;
+        if (!ai::pullback::ExecuteCheckedMove(bot, path, complete)
+            || !motion.OwnsBotMovement(MovementOwner::MeleeEscape) || bot->movespline->Finalized()) return false;
+        if (previousSpline != bot->movespline->GetId()) bot->InterruptNonMeleeSpells(false);
         fleerules::Track(ai, target, previousSpline);
         AI_VALUE(LastMovement&, "last movement").lastFlee = time(0);
         return true;

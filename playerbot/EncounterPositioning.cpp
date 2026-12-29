@@ -95,6 +95,16 @@ namespace ai
 {
     namespace encounterposition
     {
+        static bool AdmitSeatRoute(Player* bot, float x, float y, float z, Movement::PointsArray& path)
+        {
+            if (path.size() < 2) return false;
+            auto const end = path.back();
+            if (!ai::pullback::AdmitExistingRoute(bot, x, y, z, path)) return false;
+            // A detour may project to a different endpoint. Keep the seat's own hazard gate.
+            return (end.x == path.back().x && end.y == path.back().y)
+                || partypos::SafeFromHazards(bot, path.back().x, path.back().y);
+        }
+
         inline std::vector<ai::pullback::Point> BossCarryStep(Movement::PointsArray const& path)
         {
             std::vector<ai::pullback::Point> points;
@@ -229,7 +239,7 @@ namespace ai
                 if (!Route(bot, candidate, path, cost, profile.geometry.arrivalTolerance, &failure,
                         ai::spread::RouteEnd::Advance, nullptr, true)) return false;
                 auto const endpoint=path.back();
-                if (!ai::pullback::MoveAllowed(bot,endpoint.x,endpoint.y,endpoint.z))
+                if (!AdmitSeatRoute(bot,endpoint.x,endpoint.y,endpoint.z,path))
                 { failure="pullback-denied"; return false; }
                 step=BossCarryStep(path);
                 if (!ai::pullback::PathAllowed(bot,step))
@@ -601,6 +611,7 @@ namespace ai
             search->last = now ? now : 1;
 
             PathFinder probe(bot, true);
+            ai::pullback::MovementRoom(bot).Apply(probe);
             if (probe.calculate(goal.x, goal.y, goal.z, false) && probe.IsPathExecutable()) return false;
 
             // Probe a bounded fan without moving. Try the goal, then the compass
@@ -723,7 +734,9 @@ namespace ai
                 && saved.pointRouteEnd == uint8(end) && saved.pointRouteTarget == relative
                 && std::hypot(request.x-saved.pointRouteX, request.y-saved.pointRouteY) <= 0.25f
                 && std::fabs(request.z-saved.pointRouteZ) <= 0.25f;
-            bool const unchanged = continueRequest && saved.pointHazards.Unchanged(bot, hazards);
+            // Entry and role changes can tighten the room without a new hazard.
+            bool const unchanged = continueRequest && saved.pointHazards.Unchanged(bot, hazards)
+                && !ai::pullback::MovementRoom(bot).step;
             if (unchanged && !pathAdmit && motion.CanChangeMovement())
             { if (failure) *failure = "continuing"; return true; }
             if (!motion.CanChangeMovement()) return reject("movement-owner");
@@ -2311,7 +2324,39 @@ namespace ai
                     && partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY()))
                     return ZulAmanGround(bot, boss, bot->GetPositionX(), bot->GetPositionY(),
                         bot->GetPositionZ(), out);
-                return true;
+                // The phase plan owns the seat, not a reservation through a moving vortex.
+                // Keep temporary corrections inside the same drift and firing range.
+                auto const hazards = hazard::CurrentHazards(bot);
+                if (botmove::OutsideHazards(bot, hazards, {out.x, out.y, out.z})) return true;
+                auto same = [&](zuljin::WallSeat const& p) { return p.x == out.x && p.y == out.y; };
+                if (std::any_of(std::begin(zuljin::WallSeats), std::end(zuljin::WallSeats), same)
+                    || std::any_of(std::begin(zuljin::EagleEntries), std::end(zuljin::EagleEntries), same))
+                {
+                    // Leave room for the adjacent player to drift as well.
+                    float const spacing = 2.0f * zuljin::VortexRadius() + 1.0f + drift;
+                    for (bool alongX : {true, false})
+                    {
+                        float const x = out.x + (alongX ? std::copysign(drift, boss->GetPositionX() - out.x) : 0.f);
+                        float const y = out.y + (alongX ? 0.f : std::copysign(drift, boss->GetPositionY() - out.y));
+                        if (zuljin::AtFireGateCenter(x, y)
+                            || std::hypot(x - boss->GetPositionX(), y - boss->GetPositionY()) > range
+                            || std::any_of(plan.slots.begin(), plan.slots.end(), [&](auto const& other)
+                                { return other.first != seat->first
+                                    && std::hypot(x - other.second.x, y - other.second.y) < spacing; }))
+                            continue;
+                        partypos::Slot candidate;
+                        if (!ZulAmanGround(bot, boss, x, y, out.z, candidate)
+                            || !botmove::OutsideHazards(bot, hazards, {x, y, candidate.z})
+                            || !boss->IsWithinLOS(x, y, candidate.z + bot->GetCollisionHeight(), true)) continue;
+                        out = candidate;
+                        return true;
+                    }
+                }
+                // Keep a safe landing while the wind passes. Escape owns an unsafe one.
+                return bot->movespline->Finalized()
+                    && !zuljin::AtFireGateCenter(bot->GetPositionX(), bot->GetPositionY())
+                    && botmove::OutsideHazards(bot, hazards, {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()})
+                    && ZulAmanGround(bot, boss, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), out);
             }
 
             inline float BearChargeDistance(instance_zulaman::BearCharge const& charge,
@@ -2838,7 +2883,7 @@ namespace ai
                 ? ai::spread::Route(bot,destination,path,cost,profile.geometry.arrivalTolerance,&routeFailure)
                 : ai::spread::PreparedRoute(bot,destination,path,cost,&routeFailure);
             if (!routed) {trace(routeFailure);return false;}
-            if (!ai::pullback::MoveAllowed(bot,destination.x,destination.y,destination.z)) {trace("pullback-denied");return false;}
+            if (!AdmitSeatRoute(bot,destination.x,destination.y,destination.z,path)) {trace("pullback-denied");return false;}
             trace("launch");
             adjustAt = now ? now : 1;
             if (!bot->GetMotionMaster()->CanChangeMovement()) return false;

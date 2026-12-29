@@ -49,26 +49,6 @@ struct Plan
 
     bool HallSlot(Player* bot, Creature* boss, partypos::Slot& out);
 
-    // A convex hall keeps every segment inside once the pull has entered.
-    // Allow an approach from the doorway or a return after forced movement.
-    template<class Points>
-    bool HallPathAllowed(Player* bot, Points const& path)
-    {
-        if (!HallActive(bot)) return true;
-        if (path.empty() || !InHall(path.back().x, path.back().y)) return false;
-        float x = bot->GetPositionX(), y = bot->GetPositionY();
-        for (auto const& point : path)
-        {
-            // Before entry neither axis may stray farther towards the pillars.
-            if (point.x < std::min(x, HallLeft) || point.x > std::max(x, HallRight)
-                || point.y < std::min(y, HallFront) || point.y > std::max(y, HallEntrance))
-                return false;
-            x = point.x;
-            y = point.y;
-        }
-        return true;
-    }
-
     int AuraRemaining(Unit* target, uint32 spell, int* maximum = nullptr);
     bool ControlEligible(delrissa::Slot const& slot, Creature* target);
     bool IsSmallAdd(Creature* creature, Creature* boss);

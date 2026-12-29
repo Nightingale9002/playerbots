@@ -11,6 +11,8 @@ namespace ai
         MoveAwayFromHazard(PlayerbotAI* ai, std::string name = "move away from hazard") : MovementAction(ai, name) {}
         bool Execute(Event& event) override;
         bool isPossible() override;
+        // Execute interrupts only after the escape spline starts.
+        bool ShouldReactionInterruptCast() const override { return false; }
         void StopObsoleteAuraEscape();
         bool AvoidPatrol(uint32& lastScan);
 
