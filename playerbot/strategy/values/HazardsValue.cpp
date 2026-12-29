@@ -395,7 +395,10 @@ namespace hazard
         if (source->GetMapId() == 585 && source->GetEntry() == 24674 && value.spell == 44197)
             return roles & ~DODGE_TANK;
 
-        if (source->IsCreature() && source->GetVictim() == bot && PlayerbotAI::IsTank(bot))
+        // A mobile damage aura follows the pack during pickup and tank swaps.
+        // All tanks can enter it. Keep separate route obstacles (fire pillars,
+        // strider fear) and stationary emitters subject to their own rules.
+        if (source->IsCreature() && PlayerbotAI::IsTank(bot) && !ai::botmove::IsGroundObstacle(bot, value))
         {
             if (!source->hasUnitState(UNIT_STAT_NO_COMBAT_MOVEMENT))
                 return roles & ~DODGE_TANK;
@@ -405,7 +408,7 @@ namespace hazard
             // remains a stationary source.
             for (MovementGenerator const* movement : *source->GetMotionMaster())
                 if (movement->GetMovementGeneratorType() == CHASE_MOTION_TYPE
-                    && static_cast<ChaseMovementGenerator const*>(movement)->GetCurrentTarget() == bot)
+                    && static_cast<ChaseMovementGenerator const*>(movement)->GetCurrentTarget())
                     return roles & ~DODGE_TANK;
         }
         return roles;
