@@ -185,6 +185,7 @@ namespace ai { namespace pullback
         {
             return primary && unit && !unit->IsInCombat() && (unit == primary
                 || (unit->IsWithinDistInMap(primary,unit->GetAttackDistance(bot))
+                    && !partypos::IsBossLike(unit)
                     && PermittedIdleHostile(bot,unit,true)));
         }
         // Only inspect the current native spline. Never infer another waypoint
@@ -368,7 +369,8 @@ namespace ai { namespace pullback
                     // member retains its own control/protection/attack admission gate.
                     if (unit == opening || ScreensOpener(bot,manual,unit)) continue;
                     if ((unit == permitted || (pack
-                        && bot->GetMap()->GetSpawnManager().GetGroupIdForObject(unit->GetObjectGuid()) == pack))
+                        && bot->GetMap()->GetSpawnManager().GetGroupIdForObject(unit->GetObjectGuid()) == pack
+                        && !partypos::IsBossLike(unit)))
                         && PermittedIdleHostile(bot, unit)) continue;
                     // Only this stage's explicitly scheduled native pairs are
                     // intended pulls. Other idle enemies remain obstacles.
@@ -529,6 +531,8 @@ namespace ai { namespace pullback
             target = ai->GetUnit(ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Get());
         if (!PermittedIdleHostile(bot, target) || AttackAction::ShouldControlThreat(ai, bot, target)
             || dpsfsm::WaitingForPreparation(ai, target)) return nullptr;
+        // A cached DPS target is not an order to pull a reset boss.
+        if (bot->GetMap()->IsDungeon() && !target->IsInCombat() && partypos::IsBossLike(target)) return nullptr;
         return target;
     }
     bool CombatPositionDiagnosticDue(Player* bot, bool consume)
