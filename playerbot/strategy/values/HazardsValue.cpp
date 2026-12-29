@@ -1,4 +1,5 @@
 #include "playerbot/encounters/nightbane/nightbane.h"
+#include "playerbot/encounters/alar/alar.h"
 #include "playerbot/SharedDamagePositioning.h"
 
 #include "playerbot/playerbot.h"
@@ -371,6 +372,9 @@ namespace hazard
     uint8 EffectiveDodgeRoles(Player* bot, Hazard const& value)
     {
         uint8 const roles = value.dodgeRoles ? value.dodgeRoles : uint8(DODGE_ALL);
+        if (value.kind == HazardKind::GroundAoe && value.spell == 34133 && bot && bot->GetMapId() == 550
+            && ai::alar::MeleeWindow(SourceUnit(bot, value)))
+            return roles & ~DODGE_MELEE;
         if (value.kind == HazardKind::EnemyBuffGround)
         {
             WorldObject* source = bot && bot->IsInWorld() ? (value.source.IsDynamicObject()

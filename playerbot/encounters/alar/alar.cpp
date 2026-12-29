@@ -66,6 +66,14 @@ namespace ai::alar
         constexpr Point EmberRebirth{334,-29,-2.63f};
         constexpr Point Pickup{314,-1,-2.63f}, Outside{305,-1,-2.63f};
 
+        Point CollectorPost(unsigned platform)
+        {
+            Point const& line = Support[platform];
+            float const dx = EmberPost.x - line.x, dy = EmberPost.y - line.y;
+            float const scale = 21.f / std::hypot(dx, dy);
+            return {line.x + dx * scale, line.y + dy * scale, EmberPost.z};
+        }
+
         Creature* Active(Player* bot)
         {
             if (!bot || bot->GetMapId() != Eye || !bot->GetGroup() || !bot->IsInWorld()
@@ -463,8 +471,8 @@ namespace ai::alar
         if (!d.lead) return false;
         bool const upstairs = bot == d.lead || bot == d.next;
         unsigned const platform = bot == d.next ? 1u : 0u;
-        Point const& goal = upstairs ? PlatformPost(bot, platform)
-            : bot == d.collector ? EmberPost : Support[SupportPost(bot, 0)];
+        Point const floor = bot == d.collector ? CollectorPost(0) : Support[SupportPost(bot, 0)];
+        Point const& goal = upstairs ? PlatformPost(bot, platform) : floor;
         bool const final = !upstairs || &goal == Gallery + 3 * platform;
         float const tolerance = upstairs && final ? 0.4f : 1.5f;
         if (final && partypos::ReachedPoint2d(bot, goal.x, goal.y, tolerance)
@@ -483,15 +491,135 @@ namespace ai::alar
         return boss && Assign(bot, boss, Observe(boss)).collector == bot;
     }
 
+    bool MeleeWindow(Unit* ember)
+    {
+        // Leave time to clear the 15-yard blast before the ranged finish.
+        return ember && ember->GetEntry() == Ember && ember->IsAlive() && ember->GetHealthPercent() > 35.f;
+    }
+
+    namespace
+    {
+        bool Loose(Player* tank, Unit* add)
+        {
+            return add->IsAlive() && add->IsInCombat() && add->IsInMap(tank) && tank->CanAttack(add)
+                && !Secured(tank, add) && partypos::EngagedByParty(tank, add);
+        }
+
+        bool NeedsPickup(Player* bot)
+        {
+            CreatureList adds;
+            GetCreatureListWithEntryInGrid(adds, bot, Ember, 90.f);
+            for (Creature* add : adds)
+                if (Loose(bot, add)) return true;
+            return false;
+        }
+
+        // Keep healers within Righteous Defense range but outside Ember Blast.
+        // On the ground the firing line follows the raid, not the room center.
+        void StageCollector(Player* bot, Scene scene)
+        {
+            if (NeedsPickup(bot)) return;
+            if (scene.stage == Stage::Platform)
+            {
+                Move(bot, CollectorPost(scene.platform), false, 2.f);
+                return;
+            }
+            std::vector<Player*> line;
+            float x = 0.f, y = 0.f;
+            for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* p = ref->getSource();
+                if (!p || p == bot || !p->IsAlive() || !p->IsInWorld() || !p->IsInMap(bot)
+                    || p->HasCharmer() || p->IsGameMaster() || p->IsBeingTeleported()
+                    || p->GetPositionZ() > 3.f || PlayerbotAI::IsTank(p)
+                    || (!PlayerbotAI::IsHeal(p) && (!p->GetPlayerbotAI() || p->GetPlayerbotAI()->IsMelee(p)))) continue;
+                line.push_back(p);
+                x += p->GetPositionX();
+                y += p->GetPositionY();
+            }
+            if (line.empty()) return;
+            x /= line.size();
+            y /= line.size();
+            auto score = [&](Point const& point)
+            {
+                float cost = bot->GetDistance2d(point.x, point.y);
+                bool covered = false;
+                for (Player* p : line)
+                {
+                    float const dist = p->GetDistance2d(point.x, point.y);
+                    if (dist < 17.f) cost += 12.f * (17.f - dist);
+                    if (!PlayerbotAI::IsHeal(p)) continue;
+                    if (dist > 27.f) cost += 2.f * (dist - 27.f);
+                    else if (!covered && p->IsWithinLOS(point.x, point.y, point.z + bot->GetCollisionHeight()))
+                        covered = true;
+                }
+                return covered ? cost : 1.e6f;
+            };
+            Point pick{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+            float best = score(pick);
+            if (best <= 0.f) return;
+            for (unsigned i = 0; i < 12; ++i)
+            {
+                float const angle = i * (6.2831853f / 12);
+                Point test{x + 21.f * std::cos(angle), y + 21.f * std::sin(angle), EmberPost.z};
+                if (std::hypot(test.x - 333.218f, test.y + .5324f) > 48.f) continue;
+                float const cost = score(test);
+                if (cost >= best || !partypos::TerrainOK(bot->GetMap(), 0.f, test.x, test.y, test.z)
+                    || !partypos::SafeFromHazards(bot, test.x, test.y)) continue;
+                best = cost;
+                pick = test;
+            }
+            if (!partypos::ReachedPoint2d(bot, pick.x, pick.y, 2.f)) Move(bot, pick, false, 2.f);
+        }
+
+        Unit* Focus(Player* bot, Creature* boss, Scene scene)
+        {
+            if (!bot->GetPlayerbotAI() || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot)
+                || (scene.stage != Stage::Ground && scene.stage != Stage::Platform)) return nullptr;
+            bool const melee = bot->GetPlayerbotAI()->IsMelee(bot);
+            if (!melee && bot->getClass() != CLASS_HUNTER) return nullptr;
+            Player* tank = Assign(bot, boss, scene).collector;
+            if (!tank) return nullptr;
+            Unit* focus = nullptr;
+            for (Unit* add : tank->getAttackers())
+            {
+                if (add->GetEntry() != Ember || !add->IsAlive() || !add->IsInMap(bot)
+                    || !bot->CanAttack(add) || !Secured(tank, add)) continue;
+                if (!focus || std::make_pair(add->GetHealth(), add->GetGUIDLow())
+                    < std::make_pair(focus->GetHealth(), focus->GetGUIDLow())) focus = add;
+            }
+            if (!focus || (melee && !MeleeWindow(focus))) return nullptr;
+            // All finishers select the same Ember. Hold the last shots if
+            // a player has not yet cleared the blast radius.
+            if (focus->GetHealthPercent() <= 20.f)
+                for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+                    if (Player* p = ref->getSource(); p && p != tank && p->IsAlive() && p->IsInWorld()
+                        && p->IsInMap(bot) && !p->IsGameMaster() && focus->GetDistance2d(p->GetPositionX(), p->GetPositionY()) < 15.f)
+                        return nullptr;
+            return focus;
+        }
+    }
+
+    Unit* EmberFocus(Player* bot)
+    {
+        Creature* boss = Active(bot);
+        Unit* add = boss ? Focus(bot, boss, Observe(boss)) : nullptr;
+        return add && PossibleAttackTargetsValue::AllowsDamageTarget(add, bot) ? add : nullptr;
+    }
+
     bool HoldConsecration(Player* bot)
     {
         if (!WisdomCollector(bot)) return false;
-        // Do not refresh a ground effect over a secured Ember while picking
-        // up another. Existing ticks and reflected damage resolve normally.
-        for (Unit* add : bot->getAttackers())
-            if (add->GetEntry() == Ember && add->IsAlive() && bot->IsWithinDistInMap(add, 8.f)
-                && Secured(bot, add)) return true;
-        return false;
+        CreatureList adds;
+        GetCreatureListWithEntryInGrid(adds, bot, Ember, 12.f);
+        bool pickup = false;
+        for (Unit* add : adds)
+        {
+            if (!add->IsAlive() || !add->IsInCombat()) continue;
+            if (!MeleeWindow(add)) return true;
+            if (Loose(bot, add)) pickup = true;
+        }
+        return !pickup;
     }
 
     bool OwnsPost(Player* bot)
@@ -499,7 +627,9 @@ namespace ai::alar
         Creature* boss = Active(bot);
         if (!boss) return false;
         if (boss->getStandState() == UNIT_STAND_STATE_DEAD) return true;
-        return boss->HasAura(Flight) && (!bot->GetVictim() || bot->GetVictim()->GetEntry() != Ember);
+        if (!boss->HasAura(Flight) || EmberFocus(bot)) return false;
+        if (Assign(bot, boss, Observe(boss)).collector == bot && NeedsPickup(bot)) return false;
+        return !bot->GetVictim() || bot->GetVictim()->GetEntry() != Ember;
     }
 
     bool Tick(PlayerbotAI* ai)
@@ -516,7 +646,8 @@ namespace ai::alar
             bot->AttackStop();
         Unit* const carried = bot->GetVictim();
         if (carried && carried->GetEntry() == Ember
-            && (d.collector != bot || scene.stage == Stage::Retreat || Secured(bot, carried)))
+            && (tank ? (d.collector != bot || scene.stage == Stage::Retreat || Secured(bot, carried))
+                     : carried != Focus(bot, boss, scene)))
             bot->AttackStop();
         if (!partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY()))
             return false;
@@ -551,14 +682,9 @@ namespace ai::alar
                     (d.lead->GetPositionY() + d.collector->GetPositionY()) * 0.5f, EmberPost.z};
                 Move(bot, middle, false);
             }
-            // The southern post is only for Rebirth. Once grounded, regroup
-            // near the healers after each pickup or Dive Bomb escape. Leave
-            // movement free for a loose Ember and for ordinary fire avoidance.
-            if (bot == d.collector && bot->getClass() == CLASS_PALADIN
-                && (!carried || (carried->GetEntry() == Ember && carried->GetVictim() == bot))
-                && !ai->IsJumping() && !bot->IsFalling() && !bot->hasUnitState(UNIT_STAT_PROPELLED)
-                && !partypos::ReachedPoint2d(bot, EmberPost.x, EmberPost.y, 4.f))
-                Move(bot, EmberPost, false);
+            if (bot == d.collector && !ai->IsJumping() && !bot->IsFalling()
+                && !bot->hasUnitState(UNIT_STAT_PROPELLED))
+                StageCollector(bot, scene);
             // The off tank must be close enough for a melee taunt when Melt
             // lands. Leave charge recovery and fire avoidance to normal combat.
             if (tank && bot != d.lead && bot != d.collector && !bot->CanReachWithMeleeAttack(boss)
@@ -600,24 +726,13 @@ namespace ai::alar
         if (bot->GetPositionZ() > 3.f) return Move(bot, Floor[scene.platform], true);
         if (bot == d.collector)
         {
-            // Bridge the long ascent after Quills from the safe lower floor.
-            // Only escort secured Embers. Release movement for new pickups
-            // and go back to the center as soon as the platform tank connects.
-            if (d.bridge
-                && (!carried || (carried->GetEntry() == Ember && Secured(bot, carried)))
-                && std::all_of(bot->getAttackers().begin(), bot->getAttackers().end(),
-                    [&](Unit* u) { return u == boss || (u->GetEntry() == Ember && Secured(bot, u)); }))
-            {
+            if (d.bridge && bot->getAttackers().empty() && !NeedsPickup(bot))
                 Move(bot, Floor[scene.platform], false);
-                return false;
-            }
-            // Once an Ember is secured, bring it away from the fire team.
-            // An unclaimed add still gets normal tank pickup and movement.
-            if ((carried && carried->GetEntry() == Ember && carried->GetVictim() == bot)
-                || (!carried && boss->GetVictim() == bot))
-                Move(bot, EmberPost, false);
+            else
+                StageCollector(bot, scene);
             return false;
         }
+        if (EmberFocus(bot)) return false;
         if (bot->GetVictim() && bot->GetVictim()->GetEntry() == Ember) return false;
         // Creature melee reach ignores vertical separation. The drop points
         // are directly under the perches, so keep the raid at the inner posts.
@@ -636,14 +751,13 @@ namespace ai::alar
         if (target->GetEntry() == Ember && scene.stage == Stage::Retreat) return false;
         if (!PlayerbotAI::IsTank(bot))
         {
-            // Keep DPS on Al'ar. Detonating the held pack at Rebirth
-            // knocks the collector out of reach of the next Dive Bomb adds.
-            if (target->GetEntry() == Ember) return false;
+            if (target->GetEntry() == Ember) return target == Focus(bot, boss, scene);
             return target != boss || scene.stage != Stage::Platform || !bot->GetPlayerbotAI()
                 || !bot->GetPlayerbotAI()->IsMelee(bot) || PlayerbotAI::IsHeal(bot);
         }
         Duty const d = Assign(bot, boss, scene);
-        return target == boss ? bot == d.lead && CanEngage(bot, boss, scene) : bot == d.collector && !Secured(bot, target);
+        if (target == boss) return bot == d.lead && CanEngage(bot, boss, scene);
+        return bot == d.collector && (!Secured(bot, target) || (MeleeWindow(target) && !HoldConsecration(bot)));
     }
 
     bool FreeRangedDamage(Player* bot, Unit* target)
@@ -680,10 +794,14 @@ namespace ai::alar
             CreatureList embers;
             GetCreatureListWithEntryInGrid(embers, bot, Ember, 90.f);
             for (Creature* add : embers)
-                if (add->IsAlive() && add->IsInCombat() && bot->CanAttack(add)
-                    && partypos::EngagedByParty(bot, add) && PossibleAttackTargetsValue::AllowsDamageTarget(add, bot))
+                if (Loose(bot, add) && PossibleAttackTargetsValue::AllowsDamageTarget(add, bot))
                     targets.push_back(add);
-            auto rank = [bot](Unit* u) { return std::make_tuple(u->GetVictim() == bot, bot->GetDistance(u), u->GetGUIDLow()); };
+            auto rank = [bot](Unit* u)
+            {
+                Unit* v = u->GetVictim();
+                bool const healer = v && v->IsPlayer() && PlayerbotAI::IsHeal(static_cast<Player*>(v));
+                return std::make_tuple(v == bot, !healer, bot->GetDistance(u), u->GetGUIDLow());
+            };
             std::sort(targets.begin(), targets.end(), [&](Unit* a, Unit* b) { return rank(a) < rank(b); });
         }
         return true;

@@ -683,6 +683,8 @@ namespace ai::encountercombat
         Player* bot = ai->GetBot();
         if (bot && bot->GetMapId() == 550)
         {
+            if (Unit* ember = alar::EmberFocus(bot))
+                return {ember, FocusMode::Single};
             if (Unit* late = the_eye_kaelthas::LateDamage(bot))
             {
                 Unit* marked = priority();
