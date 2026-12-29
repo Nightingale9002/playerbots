@@ -560,15 +560,20 @@ namespace ai::alar
                 Move(bot, CollectorPost(scene.platform), false, 2.f);
                 return;
             }
-            std::vector<Player*> line;
+            std::vector<Player*> line, bossTanks;
             float x = 0.f, y = 0.f;
             for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             {
                 Player* p = ref->getSource();
                 if (!p || p == bot || !p->IsAlive() || !p->IsInWorld() || !p->IsInMap(bot)
                     || p->HasCharmer() || p->IsGameMaster() || p->IsBeingTeleported()
-                    || p->GetPositionZ() > 3.f || PlayerbotAI::IsTank(p)
-                    || (!PlayerbotAI::IsHeal(p) && (!p->GetPlayerbotAI() || p->GetPlayerbotAI()->IsMelee(p)))) continue;
+                    || p->GetPositionZ() > 3.f) continue;
+                if (PlayerbotAI::IsTank(p))
+                {
+                    bossTanks.push_back(p);
+                    continue;
+                }
+                if (!PlayerbotAI::IsHeal(p) && (!p->GetPlayerbotAI() || p->GetPlayerbotAI()->IsMelee(p))) continue;
                 line.push_back(p);
                 x += p->GetPositionX();
                 y += p->GetPositionY();
@@ -579,6 +584,10 @@ namespace ai::alar
             auto score = [&](Point const& point)
             {
                 float cost = bot->GetDistance2d(point.x, point.y);
+                // Keep both the current tank and the next Melt replacement
+                // clear of a 15 yd blast, allowing for the trailing Ember.
+                for (Player* tank : bossTanks)
+                    cost += 12.f * std::max(0.f, 21.f - tank->GetDistance2d(point.x, point.y));
                 bool covered = false;
                 for (Player* p : line)
                 {
@@ -640,13 +649,20 @@ namespace ai::alar
             // Leave room for the death blast and incoming swings. Stop
             // direct damage before the last volley is already in flight.
             if (!MeleeWindow(focus) && tank->GetHealth() < 11000u) return nullptr;
-            // All finishers select the same Ember. Hold the last shots if
-            // a player has not yet cleared the blast radius.
-            if (focus->GetHealthPercent() <= 20.f)
+            // Reserve the last casts while a boss tank is still close.
+            // Projectiles from the prior volley can land after target swaps.
+            bool const finishing = focus->GetHealthPercent() <= 20.f;
+            if (finishing || (scene.stage == Stage::Ground && focus->GetHealthPercent() <= 50.f))
                 for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-                    if (Player* p = ref->getSource(); p && p != tank && p->IsAlive() && p->IsInWorld()
-                        && p->IsInMap(bot) && !p->IsGameMaster() && focus->GetDistance2d(p->GetPositionX(), p->GetPositionY()) < 15.f)
+                {
+                    Player* p = ref->getSource();
+                    if (!p || p == tank || !p->IsAlive() || !p->IsInWorld() || !p->IsInMap(bot)
+                        || p->IsGameMaster()) continue;
+                    bool const bossTank = scene.stage == Stage::Ground && PlayerbotAI::IsTank(p);
+                    if ((finishing || bossTank)
+                        && focus->GetDistance2d(p->GetPositionX(), p->GetPositionY()) < (bossTank ? 18.f : 15.f))
                         return nullptr;
+                }
             return focus;
         }
     }
@@ -743,6 +759,25 @@ namespace ai::alar
                         low = &foot;
                 return Move(bot, *low, true, 1.5f, low);
             }
+            // If the collector was knocked across the floor, close from
+            // both sides until the healer is in Righteous Defense range.
+            if (!tank && PlayerbotAI::IsHeal(bot) && !bot->IsFalling() && !ai->IsJumping()
+                && !bot->hasUnitState(UNIT_STAT_PROPELLED) && !bot->IsNonMeleeSpellCasted(false))
+                for (Unit* add : bot->getAttackers())
+                    if (add->GetEntry() == Ember && add->GetVictim() == bot && add->IsAlive())
+                    {
+                        Player* collector = cover ? d.collector : Assign(bot, boss, scene).collector;
+                        if (collector && collector->getClass() == CLASS_PALADIN
+                            && collector->GetPositionZ() <= 3.f && !collector->IsFalling()
+                            && !collector->hasUnitState(UNIT_STAT_PROPELLED)
+                            && !bot->IsWithinDistInMap(collector, 32.f))
+                        {
+                            MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
+                            if (botmove::Reserve(bot, MovementOwner::BossMechanic))
+                                return botmove::MoveTo(bot, collector, 23.f);
+                        }
+                        break;
+                    }
             if (bot == d.lead) ClearFire(ai, bot, boss);
             // After a dive, the two tanks can be on opposite sides of the
             // raid. Regain range on both before the next heal without
