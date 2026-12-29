@@ -684,7 +684,14 @@ namespace ai::encountergroup
                 // distance-only check must never issue movement commands.
                 if (!move) return true;
                 auto const type = motion.GetCurrentMovementGeneratorType();
-                if (type == FOLLOW_MOTION_TYPE || type == POINT_MOTION_TYPE) return stop();
+                if (type == FOLLOW_MOTION_TYPE || type == POINT_MOTION_TYPE)
+                {
+                    // Stop updates the spline position. It can be outside the
+                    // post even though the pre-stop position passed. Recheck
+                    // on the next ready tick before sending a final reply.
+                    stop();
+                    return false;
+                }
                 return type == IDLE_MOTION_TYPE && !member->IsMoving();
             };
             if (boss->GetEntry() == 19514) return alar::ReadyForCheck(member, boss, move) && arrived();
