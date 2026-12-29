@@ -582,6 +582,27 @@ namespace ai::the_eye_kaelthas
             return botmove::MoveTo(bot,post.x,post.y,post.z,{false,tolerance});
         }
 
+        spread::Point const PackPost{786.f,2.5f,48.73f};
+
+        // Chasing the ranged staff drags the melee pack away from the axe.
+        // Reserve movement only. At the post the tank must keep attacking,
+        // casting Consecration and using ranged rescue on loose weapons.
+        void KeepPackTogether(Player* bot)
+        {
+            if (!PlayerbotAI::IsTank(bot) || !ActiveWeapon(bot,21269)) return;
+            Team const team = Roster(bot);
+            if (!team.SplitWeapons() || team.pack != bot) return;
+            unsigned held = 0;
+            for (uint32 id : {21271u,21272u,21273u})
+                if (Unit* weapon = ActiveWeapon(bot,id))
+                    if (weapon->GetVictim() == bot) ++held;
+            if (held < 2) return;
+            if (!partypos::ReachedPoint2d(bot,PackPost.x,PackPost.y,1.5f))
+                TakePost(bot,PackPost,1.5f);
+            else if (partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY()))
+                botmove::Hold(bot,MovementOwner::BossMechanic);
+        }
+
         // Stay on the floor below the spawn arc. Keep the engineer's current
         // victim in place until he falls, even after a change of tanks.
         bool WeaponPost(Player* bot)
@@ -593,7 +614,7 @@ namespace ai::the_eye_kaelthas
             {
                 if (bot==team.mace) post = {778.5f,13.5f,48.73f};
                 else if (bot==team.axe) post = {771.f,-1.f,48.73f};
-                else if (bot==team.pack) post = {786.f,2.5f,48.73f};
+                else if (bot==team.pack) post = PackPost;
                 else return false;
             }
             else post = bot == team.second ? spread::Point{787.f,11.f,48.73f}
@@ -1234,7 +1255,11 @@ namespace ai::the_eye_kaelthas
             if (early::EquipWeapons(ai, bot)) return true;
             if (wave == Wave::Weapons)
             {
-                if (bot->getClass()==CLASS_PALADIN && early::CoverBow(ai,bot)) return true;
+                if (bot->getClass()==CLASS_PALADIN)
+                {
+                    early::KeepPackTogether(bot);
+                    if (early::CoverBow(ai,bot)) return true;
+                }
                 if (bot->getClass()==CLASS_HUNTER && early::WeaponAimedShot(ai,bot)) return true;
             }
 
