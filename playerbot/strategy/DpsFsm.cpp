@@ -8285,35 +8285,13 @@ namespace ai
         m->hunterRangeMoveAt = now ? now : 1;
         float x, y, z;
         // [2026-11-17 站长口径] 查找顺序由 `FindNearestCombatPosition()` 内部负责：
-        //   原地 → 沿 mmap 路径由近到远 → 绕目标四周。仍然找不到才走上去（下一段）。
-        bool found = partypos::FindNearestCombatPosition(bot, target, minimum, maximum, x, y, z,
-            false, !melee, false, false, false, stablePosition, sweep);
-        if (!found && sweep->Pending()) return bot->IsMoving();
-        if (!found)
-        {
-            if (!formation.rangedAnchors.empty() || m->renewalRange > 0.0f) return false;
-            // 最后一级：连路径上和目标四周都没有可用点 ⇒ 直接朝目标挪到"够得着"的内侧。
-            float const reach = bot->GetCombinedCombatReach(target, true);
-            float const want = (reach > 1.0f) ? reach * 0.8f : 2.0f;
-            float const tx = bot->GetPositionX() - target->GetPositionX();
-            float const ty = bot->GetPositionY() - target->GetPositionY();
-            float const len = sqrtf(tx * tx + ty * ty);
-            if (len < 0.05f)
-                return false;
-            x = target->GetPositionX() + tx / len * want;
-            y = target->GetPositionY() + ty / len * want;
-            z = target->GetPositionZ();
-            bot->UpdateGroundPositionZ(x, y, z);
-            if (partypos::EpochBreathUnsafe(target, x, y)
-                || partypos::MeleeFrontUnsafe(bot, target, x, y)
-                || !partypos::SafeFromHazards(bot, x, y)
-                || !partypos::PathSafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), x, y, z)
-                || !MovementAction::IsCombatMovePointSafe(ai, WorldPosition(bot->GetMapId(), x, y, z), 0.0f, target))
-                return false;
-            found = true;
-        }
-        if (!found)
-            return false;
+        //   原地 → 沿 mmap 路径由近到远 → 绕目标四周。
+        // Melee already returned through GetBehind. If the ranged sweep
+        // has no legal point, do not run into melee to satisfy a minimum
+        // range. Allow the damage layer to try another cast or target.
+        if (!partypos::FindNearestCombatPosition(bot, target, minimum, maximum, x, y, z,
+            false, true, false, false, false, stablePosition, sweep))
+            return sweep->Pending() && bot->IsMoving();
         if (partypos::ReachedPoint2d(bot, x, y, 0.5f)) return false;
 
         if (!ai::pullback::MoveAllowed(bot, x, y, z)) return false;
