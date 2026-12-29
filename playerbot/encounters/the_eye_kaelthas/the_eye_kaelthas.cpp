@@ -753,6 +753,19 @@ namespace ai::the_eye_kaelthas
         }
     }
 
+    Unit* WeaponCleaveFocus(Player* bot, std::function<Unit*()> const& priority)
+    {
+        // Shadow priests use the normal multi-DoT layer instead of area casts.
+        if (!bot || bot->GetMapId() != 550 || !bot->IsInCombat() || bot->getClass() == CLASS_PRIEST
+            || !early::InWeapons(bot))
+            return nullptr;
+        // Preserve the normal single-target fallback and the hunters' bow job.
+        Unit* focus = priority();
+        if (!focus || (focus->GetEntry() != 21270 && focus->GetEntry() != 21274))
+            return nullptr;
+        return Priority(bot, focus) ? focus : nullptr;
+    }
+
     // Only a real equipped, usable item may provide a weapon ability. Spell
     // indices are the original item slots (the staff's use is not slot zero).
     bool UseEquipped(PlayerbotAI* ai, unsigned entry, Unit* target)
@@ -1044,6 +1057,14 @@ namespace ai::the_eye_kaelthas
             if (wave == Wave::Idle) return early::PrepareAdvisor(bot,early::Next(bot));
             if (wave == Wave::Advisors)
                 return early::EquipWeapons(ai, bot, true);
+            // The weapons are summons, so the normal boss-only trigger misses
+            // this pickup. Use the first available global while the mace lives.
+            constexpr uint32 wings = 31884;
+            if (wave == Wave::Weapons && bot->getClass() == CLASS_PALADIN && PlayerbotAI::IsTank(bot)
+                && bot->HasSpell(wings) && bot->IsSpellReady(wings) && !bot->HasAura(wings)
+                && !bot->HasAura(25771) && !bot->HasGCD(nullptr) && !ai->SkillIssuedThisTick()
+                && !bot->IsNonMeleeSpellCasted(false) && early::ActiveWeapon(bot, 21270)
+                && ai->CastSpell(wings, bot, nullptr, false)) return true;
             // The bow can keep shooting outside Swipe range. Close only on
             // a mutual target, after the initial melee weapons are assigned.
             Unit* victim = bot->GetVictim();
@@ -1119,7 +1140,19 @@ namespace ai::the_eye_kaelthas
             && early::PrepareAdvisor(bot,actors.fire)) return true;
         // 36970 hits within 10 yd. Keep the ranged tank out of the burst.
         if (early::Evade(bot, actors.fire, 10.f)) return true;
-        if (bot != early::Roster(bot).fire || bot->IsNonMeleeSpellCasted(false)) return false;
+        if (bot != early::Roster(bot).fire) return false;
+        if (early::CurrentWave(bot) == Wave::Advisors && bot->CanAttack(actors.fire))
+        {
+            // Periodic combat facing uses the current target even mid-cast.
+            // Do not turn back to a weapon while tanking Capernian at range.
+            Unit* old = bot->GetVictim();
+            if (old && old->GetEntry() >= 21268 && old->GetEntry() <= 21274)
+                bot->AttackStop();
+            auto* focus = ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target");
+            if (focus->Get() != actors.fire->GetObjectGuid())
+                focus->Set(actors.fire->GetObjectGuid());
+        }
+        if (bot->IsNonMeleeSpellCasted(false)) return false;
         if (!bot->IsWithinDistInMap(actors.fire, 28.f))
         {
             MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);

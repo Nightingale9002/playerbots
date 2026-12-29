@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <list>
 #include <vector>
 
@@ -16,6 +17,7 @@ namespace ai::the_eye_kaelthas
     void Forget(PlayerbotAI* owner);
     void AppendHazards(Player* bot, std::list<HazardPosition>& hazards);
     bool Priority(Player* bot, Unit* target);
+    Unit* WeaponCleaveFocus(Player* bot, std::function<Unit*()> const& priority);
     Creature* Prince(Player* bot);
     Player* MainTank(Player* bot);
     Player* AdvisorTank(Player* bot, Unit* target);

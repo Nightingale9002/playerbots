@@ -609,6 +609,10 @@ namespace ai::encountercombat
                     return {marked, FocusMode::Single};
                 return {late, FocusMode::Single};
             }
+            if (Unit* weapon = the_eye_kaelthas::WeaponCleaveFocus(bot, priority))
+                if (!PossibleAttackTargetsValue::IsPlayerSkullMarked(weapon, bot)
+                    && PossibleAttackTargetsValue::AllowsDamageTarget(weapon, bot))
+                    return {weapon, FocusMode::AreaFirst};
             if (Unit* agent = solarian::DamageFocus(bot))
             {
                 // Keep the priest as the single-target fallback while agents remain.
