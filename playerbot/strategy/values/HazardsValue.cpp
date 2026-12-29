@@ -970,7 +970,7 @@ namespace ai::botmove
             else if(!finder.IsPathComplete())return false;
             path=finder.getPath();return true;
         }
-        Movement::PointsArray LocalHazardWaypoints(Player* bot,std::vector<hazard::Hazard> const& hazards)
+        Movement::PointsArray LocalHazardWaypoints(Player* bot,std::vector<hazard::Hazard> const& hazards, bool spores=false)
         {
             IdleSight::Screen screen;
             if(nightbane::MainTank(bot))
@@ -988,7 +988,10 @@ namespace ai::botmove
             if(!std::isfinite(speed) || speed<=0.0f)return nodes;
             // Stacked Eagle winds can cover both short rings on the arena
             // side of a wall. Keep the same path-query budget and ordering.
-            unsigned rings = 2;
+            // A full spore pool can cover both short rings. Search from the
+            // player outwards rather than sampling every pool in the room.
+            unsigned rings = spores ? 6u : 2u;
+            unsigned const directions = spores ? 12u : 16u;
             bool const eagle = bot->GetMapId() == 568 && ai::zuljin::Eagle(bot);
             if (eagle)
             {
@@ -1003,10 +1006,10 @@ namespace ai::botmove
                     }
             }
             for(unsigned step=1;step<=rings;++step)
-                for(unsigned i=0;i<16;++i)
+                for(unsigned i=0;i<directions;++i)
                 {
-                    float const angle=float(i)*2.0f*M_PI_F/16.0f;
-                    float const distance=speed*0.5f*float(step);
+                    float const angle=float(i)*2.0f*M_PI_F/float(directions);
+                    float const distance=(spores ? 4.f : speed*0.5f)*float(step);
                     Point point(bot->GetPositionX()+distance*std::cos(angle),
                         bot->GetPositionY()+distance*std::sin(angle),bot->GetPositionZ());
                     if (!partypos::TerrainOK(bot->GetMap(), point.z, point.x, point.y, point.z)) continue;
@@ -1466,8 +1469,13 @@ namespace ai::botmove
         if(!motion.CanChangeMovement() || !bot->GetPlayerbotAI()->CanMove())return settled(HazardEscape::Blocked);
         if(budget ? !budget->Take(bot->GetGUIDLow(),WorldTimer::tickTime()) : !movementplanning::Frame::Allowed())
             return HazardEscape::Deferred;
+        bool const spores = bot->GetMapId()==ai::vashj::MapId &&
+            std::any_of(hazards.begin(),hazards.end(),[&](auto const& zone) {
+                return zone.kind==hazard::HazardKind::GroundAoe && zone.spell==ai::vashj::ToxicSpores
+                    && RouteHazardBlocks(bot,zone,start.x,start.y,start.z);
+            });
         auto nodes=nightbane::MainTank(bot)?nightbane::NavigationPoints(bot)
-            :search.localDirections?LocalHazardWaypoints(bot,hazards):HazardWaypoints(bot,hazards);
+            :(search.localDirections || spores) ? LocalHazardWaypoints(bot,hazards,spores) : HazardWaypoints(bot,hazards);
         hazard::Hazard const* current=nullptr;
         if(search.towards)
             for(auto const& zone:hazards)
