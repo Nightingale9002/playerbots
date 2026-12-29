@@ -368,6 +368,18 @@ namespace ai::the_eye_kaelthas
             return gaze ? Thaladred : bomb ? Telonicus : fear ? Sanguinar : fire ? Capernian : 0;
         }
 
+        constexpr float FireRange = 35.6f;
+
+        bool LongShot(Player* bot)
+        {
+            if (!bot->GetPlayerbotAI() || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot)
+                || bot->GetPlayerbotAI()->IsMelee(bot)) return false;
+            float const range = bot->getClass() == CLASS_PRIEST
+                ? partypos::MaxSpellRange(bot->GetPlayerbotAI(), {"mind blast", "shadow word: pain"}, 0.f)
+                : partypos::RangedRotationRange(bot, 0.f);
+            return range >= 35.f;
+        }
+
         struct Advisors
         {
             Creature *gaze, *fear, *fire, *bomb;
@@ -386,6 +398,10 @@ namespace ai::the_eye_kaelthas
                 if (job == Job::OtherTank && !fear && (!bomb || bomb->GetVictim() != bot)) return nullptr;
                 if (job == Job::Main && !fear && t.second && bomb && bomb->GetVictim() == t.second)
                     return nullptr;
+                // The warlock holds the isolated caster. Long-range players
+                // can kill her without moving the rest of the raid into range.
+                if (fire && job == Job::Ranged && (!gaze || gaze->GetVictim() != bot)
+                    && LongShot(bot)) return fire;
                 switch (Focus(job, gaze && gaze->GetVictim() != bot, fear, fire, bomb))
                 {
                     case Thaladred: return gaze;
@@ -545,7 +561,9 @@ namespace ai::the_eye_kaelthas
                 burn.x = fire->GetPositionX();
                 burn.y = fire->GetPositionY();
                 burn.z = fire->GetPositionZ();
-                burn.radius = 30.f + bot->GetObjectBoundingRadius();
+                // A 30 yd cast selected a player 32.5 yd from her center.
+                // Include combat reach without exceeding the shared dodge cap.
+                burn.radius = hazard::MaxEscapeRange - hazard::HAZARD_MARGIN;
             }
             if (!urgent && !(fire && blocks(burn))) return false;
             auto hazards = botmove::RouteHazards(bot);
@@ -645,13 +663,29 @@ namespace ai::the_eye_kaelthas
             return partypos::ReachedPoint2d(bot,post.x,post.y,0.7f) || TakePost(bot,post,0.7f);
         }
 
+        spread::Point EngineerTankPost(Creature* engineer)
+        {
+            spread::Point post{};
+            engineer->GetRespawnCoord(post.x,post.y,post.z);
+            post.x -= 4.1f;
+            return post;
+        }
+
         // The seven weapons initially attack the closest enemy.
         bool StageAtEngineer(Player* bot, Creature* engineer)
         {
             bool const tank = PlayerbotAI::IsTank(bot);
+            Unit* victim = engineer->GetVictim();
+            if (tank && victim == bot && CurrentWave(bot) == Wave::Idle)
+            {
+                // Leave the cast to hazard escape. After GO the hit list is
+                // fixed. Return to the opener instead of kiting out of range.
+                Spell* cast = engineer->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+                if (cast && cast->m_spellInfo->Id == 37036) return false;
+                return TakePost(bot, EngineerTankPost(engineer), 0.5f);
+            }
             if (!bot->getAttackers().empty()) return false;
             if (!tank && (PlayerbotAI::IsHeal(bot) || !bot->GetPlayerbotAI()->IsMelee(bot))) return false;
-            Unit* victim = engineer->GetVictim();
             if (!victim || victim == bot || !victim->IsPlayer()) return false;
             Player* holder = static_cast<Player*>(victim);
             if (!holder->IsAlive() || holder->GetGroup() != bot->GetGroup()
@@ -687,12 +721,15 @@ namespace ai::the_eye_kaelthas
             if (lane==Lane::Fire) return {center.x-16.f,center.y,center.z};
             // Leave both ends of the pull lane open. Idle melee wait on
             // the engineer side, away from the path and the ranged arc.
-            if (lane==Lane::Cast)
-                return spread::InnerRingPoint(center,26.5f,0.f,rank<6 ? 6-rank : rank+3,15);
-            if (lane==Lane::Heal)
+            if (lane==Lane::Cast || lane==Lane::Heal)
             {
-                constexpr unsigned slots[] = {18,15,12,9,30,23,20};
-                return spread::InnerRingPoint(center,38.f,0.f,rank<7 ? slots[rank] : 26+2*(rank-7),36);
+                // Interleave the two rings. Leave the southern steps and
+                // the initial approach clear, with healers covering the pull.
+                constexpr unsigned slots[] = {21,22,1,2,4,5,6,8,9,11,14,16,23,0,13,15,20,3,7,10,12};
+                bool const heal = lane == Lane::Heal;
+                constexpr unsigned count = sizeof(slots) / sizeof(slots[0]);
+                unsigned const slot = rank < count ? slots[heal ? count-1-rank : rank] : 17+rank-count;
+                return spread::InnerRingPoint(center,heal ? 38.f : FireRange,0.f,slot,24);
             }
             return {774.f+7.f*rank,16.f,48.73f};
         }
@@ -716,7 +753,7 @@ namespace ai::the_eye_kaelthas
                     return TakePost(bot,{center.x-24.f,center.y,center.z},1.f);
                 if (bot!=owner) return Evade(bot,next,14.f);
                 if (next->GetEntry()==Telonicus)
-                    return TakePost(bot,{center.x-4.1f,center.y,center.z},0.5f);
+                    return TakePost(bot,EngineerTankPost(next),0.5f);
                 return TakePost(bot,{center.x-2.5f,center.y,center.z},1.f);
             }
             auto lane = [&](Player* p)
@@ -771,9 +808,14 @@ namespace ai::the_eye_kaelthas
 
     bool SkipHealPrediction(Creature const* boss)
     {
+        if (!boss || boss->GetMapId() != 550) return false;
+        // Thaladred resets threat and grants his gaze target one million
+        // threat. The raid has no assigned tank building a lead on him.
+        if (boss->GetEntry() == early::Thaladred) return true;
+
         // Kael clears threat when he becomes attackable after the advisors.
         // The later transition below half health also makes him untargetable.
-        return boss && boss->GetEntry() == 19622 && boss->GetMapId() == 550
+        return boss->GetEntry() == 19622
             && boss->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_UNINTERACTIBLE)
             && boss->GetHealth() == boss->GetMaxHealth();
     }
@@ -874,7 +916,8 @@ namespace ai::the_eye_kaelthas
         if (target->GetEntry() == early::Sanguinar && PlayerbotAI::IsTank(bot))
             if (Player* owner = AdvisorTank(bot, target)) return owner == bot;
         if (target->GetEntry() != early::Capernian) return true;
-        return !bot->GetPlayerbotAI() || !bot->GetPlayerbotAI()->IsMelee(bot);
+        return !bot->GetPlayerbotAI() || early::LongShot(bot)
+            || (bot->getClass() == CLASS_WARLOCK && early::Roster(bot).fire == bot);
     }
 
     bool TankTargets(Player* bot, std::vector<Unit*>& targets)
@@ -1325,13 +1368,13 @@ namespace ai::the_eye_kaelthas
             if (wave == Wave::Advisors)
             {
                 if (early::EquipWeapons(ai, bot, true)) return true;
-                // Approach the actual body from the raid side while the
+                // Approach the actual body from the entrance side while the
                 // advisors are waking. Do not chase a live caster here.
                 if (bot->getClass()==CLASS_WARLOCK && early::ReturningFireTank(bot)==bot)
                 {
                     Creature* fire = early::Stored(bot,early::Capernian);
                     if (fire && fire->GetPositionX()<=early::FireLine && !early::WeaponFocus(bot))
-                        return early::TakePost(bot,{fire->GetPositionX()+18.f,fire->GetPositionY(),
+                        return early::TakePost(bot,{fire->GetPositionX()-18.f,fire->GetPositionY(),
                             fire->GetPositionZ()},1.f,spread::RouteEnd::Advance);
                 }
                 return false;
@@ -1414,6 +1457,18 @@ namespace ai::the_eye_kaelthas
         // P1 only. Once Telonicus has activated these lanes no longer apply.
         if (early::Waiting(early::Stored(bot,early::Telonicus))
             && early::PrepareAdvisor(bot,actors.fire)) return true;
+        if (early::CurrentWave(bot) == Wave::Advisors && !PlayerbotAI::IsTank(bot)
+            && !ai->IsMelee(bot) && bot != early::Roster(bot).fire)
+        {
+            if (!actors.gaze && early::Evade(bot, actors.fire, 33.f)) return true;
+            if (early::LongShot(bot) && (!actors.gaze || actors.gaze->GetVictim() != bot)
+                && !bot->IsNonMeleeSpellCasted(false) && bot->GetDistance(actors.fire) > early::FireRange)
+            {
+                spread::Point const center{actors.fire->GetPositionX(),actors.fire->GetPositionY(),actors.fire->GetPositionZ()};
+                auto const post = spread::InnerRingPoint(center, early::FireRange, actors.fire->GetAngle(bot), 0, 1);
+                if (early::TakePost(bot, post, 0.5f, spread::RouteEnd::Advance)) return true;
+            }
+        }
         // 36970 hits within 10 yd. Keep the ranged tank out of the burst.
         if (early::Evade(bot, actors.fire, 10.f)) return true;
         if (bot != early::Roster(bot).fire) return false;
