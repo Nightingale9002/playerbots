@@ -3177,9 +3177,9 @@ namespace
         return false;
     }
 
-    static bool TankMovingSpellAllowed(Player* bot, SpellEntry const* spell)
+    static bool MovingSpellAllowed(Player* bot, SpellEntry const* spell)
     {
-        if (!Mem(bot->GetGUIDLow())->tankMovingInstants) return true;
+        if (!Mem(bot->GetGUIDLow())->tankMovingInstants && !ai::combatmovement::EscapePending(bot)) return true;
         if (!spell || IsChanneledSpell(spell)) return false;
         Spell probe(bot, spell, false);
         return GetSpellCastTime(spell, bot, &probe) == 0;
@@ -3253,7 +3253,7 @@ namespace
             && !ai::interrupts::AllowsSpellUse(bot->GetPlayerbotAI(), id, target)) return traceResult(SPELL_FAILED_NOT_READY, "interrupt-reservation");
         if (id == 33206 && !AllowsRescueSuppression(bot, target)) return SPELL_FAILED_BAD_TARGETS;
         SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
-        if (!TankMovingSpellAllowed(bot, spell)) return traceResult(SPELL_FAILED_MOVING, "moving");
+        if (!MovingSpellAllowed(bot, spell)) return traceResult(SPELL_FAILED_MOVING, "moving");
         // This path starts the native cast directly, outside PlayerbotAI::CastSpellBody.
         if (spell && !bot->isRealPlayer() && encountercombat::HoldSpellForMana(bot,target,spell))
             return traceResult(SPELL_FAILED_NO_POWER, "leotheras-inner-mana");
@@ -3376,7 +3376,7 @@ namespace
         if (s.damageSpellFailures && !s.aoeLayer && m->areaAttempted && AttackAction::IsDamageArea(info))
             return rejected("single-after-area");
         if (s.bot->HasGCD(info)) return rejected("gcd");
-        if (!TankMovingSpellAllowed(s.bot, info)) return rejected("tank-moving");
+        if (!MovingSpellAllowed(s.bot, info)) return rejected("moving");
         bool threatRejected;
         if (!ai::bossburst::CheckCast(s.bot, info, nullptr, tgt, 0, threatRejected))
         {
@@ -3474,7 +3474,13 @@ namespace
                 if (s.bot->hasUnitState(UNIT_STAT_PROPELLED) || s.bot->GetMotionMaster()->IsBotKnockback()
                     || s.bot->IsFalling() || ai->IsJumping())
                     return rejected("airborne");
-                s.bot->GetMotionMaster()->Clear(false);
+                // A combat cast can settle its own chase, never discard
+                // movement flags belonging to a higher-priority spline.
+                MotionMaster& motion = *s.bot->GetMotionMaster();
+                MotionMaster::MovementScope castOwner(motion, MovementOwner::Combat);
+                if (!s.bot->movespline->Finalized() && !motion.CanChangeMovement())
+                    return rejected("movement-owner");
+                motion.Clear(false);
                 s.bot->clearUnitState(UNIT_STAT_CHASE | UNIT_STAT_FOLLOW | UNIT_STAT_CHASE_MOVE | UNIT_STAT_FOLLOW_MOVE);
                 ai->StopMoving();
                 if (!s.bot->IsStandState()) s.bot->SetStandState(UNIT_STAND_STATE_STAND);

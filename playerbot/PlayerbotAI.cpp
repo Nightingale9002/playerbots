@@ -7486,6 +7486,12 @@ bool PreparationActionListener::Before(Action* action, const Event& event)
     return !ai || !action || !ai::dpsfsm::DeferEngineFormAction(ai, action->getName());
 }
 
+static bool NeedsStationaryCast(Player* bot, SpellEntry const* info, Spell* spell)
+{
+    return GetSpellCastTime(info, bot, spell, false) > 0
+        || (IsChanneledSpell(info) && GetSpellDuration(info) > 0);
+}
+
 bool PlayerbotAI::CastSpell(std::string name, Unit* target, Item* itemTarget, bool waitForSpell, uint32* outSpellDuration)
 {
     MotionMaster::MovementScope spellMovement(*bot->GetMotionMaster(), MovementOwner::Combat, true);
@@ -7685,7 +7691,13 @@ bool PlayerbotAI::CastSpellBody(uint32 spellId, Unit* target, Item* itemTarget, 
     }
 
     // Fail the cast if the bot is moving and the spell is a casting/channeled spell
-    if (sServerFacade.isMoving(bot) && ((GetSpellCastTime(pSpellInfo, bot, spell) > 0) || (IsChanneledSpell(pSpellInfo) && (GetSpellDuration(pSpellInfo) > 0))))
+    bool const stationaryCast = NeedsStationaryCast(bot, pSpellInfo, spell);
+    if (stationaryCast && ai::combatmovement::EscapePending(bot))
+    {
+        spell->cancel();
+        return false;
+    }
+    if (stationaryCast && sServerFacade.isMoving(bot))
     {
         // always fail when jumping
         if (IsJumping() || bot->IsFalling())
@@ -7899,7 +7911,13 @@ bool PlayerbotAI::CastSpell(uint32 spellId, GameObject* goTarget, Item* itemTarg
     }
 
     // Fail the cast if the bot is moving and the spell is a casting/channeled spell
-    if (sServerFacade.isMoving(bot) && ((GetSpellCastTime(pSpellInfo, bot, spell) > 0) || (IsChanneledSpell(pSpellInfo) && (GetSpellDuration(pSpellInfo) > 0))))
+    bool const stationaryCast = NeedsStationaryCast(bot, pSpellInfo, spell);
+    if (stationaryCast && ai::combatmovement::EscapePending(bot))
+    {
+        spell->cancel();
+        return false;
+    }
+    if (stationaryCast && sServerFacade.isMoving(bot))
     {
         // always fail when jumping
         if (IsJumping() || bot->IsFalling())
@@ -8048,7 +8066,13 @@ bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* ite
     }
 
     // Fail the cast if the bot is moving and the spell is a casting/channeled spell
-    if (sServerFacade.isMoving(bot) && ((GetSpellCastTime(pSpellInfo, bot, spell) > 0) || (IsChanneledSpell(pSpellInfo) && (GetSpellDuration(pSpellInfo) > 0))))
+    bool const stationaryCast = NeedsStationaryCast(bot, pSpellInfo, spell);
+    if (stationaryCast && ai::combatmovement::EscapePending(bot))
+    {
+        spell->cancel();
+        return false;
+    }
+    if (stationaryCast && sServerFacade.isMoving(bot))
     {
         // always fail when jumping
         if (IsJumping() || bot->IsFalling())

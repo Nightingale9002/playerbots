@@ -1605,12 +1605,15 @@ namespace ai::botmove
     {
         IdleSight sight(bot);
         if(!bot)return HazardEscape::NotNeeded;
-        auto& cached=combatmovement::StateOf(bot).escapeHazards;
+        auto& movement = combatmovement::StateOf(bot);
+        auto& cached = movement.escapeHazards;
         auto& motion=*bot->GetMotionMaster();
         MotionMaster::MovementScope owner(motion,search.owner);
         auto settled=[&](HazardEscape result)
         {
-            if(budget){budget->Release(bot->GetGUIDLow());cached.searchCursor=0;}
+            if (result == HazardEscape::Moving || result == HazardEscape::Deferred)
+                movement.escapeCastTick = WorldTimer::tickTime();
+            if(budget && result != HazardEscape::Deferred){budget->Release(bot->GetGUIDLow());cached.searchCursor=0;}
             return result;
         };
         if(!bot->movespline->Finalized() && motion.OwnsBotMovement(search.owner))
@@ -1629,7 +1632,7 @@ namespace ai::botmove
         if(OutsideHazards(bot,hazards,start))return settled(HazardEscape::NotNeeded);
         if(!motion.CanChangeMovement() || !bot->GetPlayerbotAI()->CanMove())return settled(HazardEscape::Blocked);
         if(budget ? !budget->Take(bot->GetGUIDLow(),WorldTimer::tickTime()) : !movementplanning::Frame::Allowed())
-            return HazardEscape::Deferred;
+            return settled(HazardEscape::Deferred);
         bool const spores = bot->GetMapId()==ai::vashj::MapId &&
             std::any_of(hazards.begin(),hazards.end(),[&](auto const& zone) {
                 return zone.kind==hazard::HazardKind::GroundAoe && zone.spell==ai::vashj::ToxicSpores
@@ -1770,7 +1773,7 @@ namespace ai::botmove
                         jump.emplace_back(landing.getX(),landing.getY(),z);
                         return HazardPathSafe(bot,hazards,jump) && (!admits || admits(jump));
                     }))return settled(HazardEscape::Moving);
-                return cached.searchCursor?HazardEscape::Deferred:HazardEscape::Blocked;
+                return cached.searchCursor ? settled(HazardEscape::Deferred) : HazardEscape::Blocked;
             }
         }
         return HazardEscape::Blocked;

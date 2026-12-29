@@ -57,6 +57,10 @@ namespace ai::combatmovement
         uint8 pointRouteEnd = 0;
         ObjectGuid pointRouteFace, pointRouteTarget;
         botmove::HazardPathCache pointHazards, escapeHazards;
+        // A dodge can be due before this bot's next path-planning frame.
+        // Suppress new stationary casts for this update only, never cancel a
+        // running cast on a deferred or rejected movement request.
+        uint32 escapeCastTick = 0;
         uint32 threatHolds = 0;
         uint32 threatLogAt = 0;
         // Preserve the resume threshold for each enemy while considering other targets.
@@ -80,5 +84,11 @@ namespace ai::combatmovement
         BotState& st = s[bot];
         st.lastSeenAt = now;
         return st;
+    }
+
+    inline bool EscapePending(Player* bot)
+    {
+        uint32 const tick = WorldTimer::tickTime();
+        return tick && StateOf(bot).escapeCastTick == tick;
     }
 }
