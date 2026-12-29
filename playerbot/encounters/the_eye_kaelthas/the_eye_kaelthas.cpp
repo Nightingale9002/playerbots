@@ -619,8 +619,10 @@ namespace ai::the_eye_kaelthas
             // Stay on the clear flank until the chase closes. Running on
             // every update pulls a distant gaze all the way to the wall.
             Creature* fear = Advisor(bot,Sanguinar);
-            bool const watchRoar = fear && RoarDue(bot) && !bot->HasAura(6346);
-            if (!holder && (!watchRoar || fear->GetDistance2d(start.x,start.y,DIST_CALC_NONE)>=RoarPost*RoarPost)
+            bool const carryingBaron = fear && fear->GetVictim()==bot;
+            float const flankClearance = std::min(outside,carryingBaron ? RoarPost : GazeClearance);
+            bool const watchRoar = fear && !carryingBaron && RoarDue(bot) && !bot->HasAura(6346);
+            if (!holder && !carryingBaron && (!watchRoar || fear->GetDistance2d(start.x,start.y,DIST_CALC_NONE)>=RoarPost*RoarPost)
                 && gap>26.f && outside>=20.f && pullback::SegmentDistance(raid,boss,start)>=18.f
                 && (!fire || OutsideConflagration(bot,fire))
                 && partypos::SafeFromHazards(bot,start.x,start.y))
@@ -636,7 +638,7 @@ namespace ai::the_eye_kaelthas
                     if (pullback::SegmentDistance(boss,{path[i-1].x,path[i-1].y,0.f},
                         {path[i].x,path[i].y,0.f}) < margin
                         || (!holder && pullback::SegmentDistance(raid,{path[i-1].x,path[i-1].y,0.f},
-                            {path[i].x,path[i].y,0.f}) < std::min(outside,16.f)-0.1f)) return false;
+                            {path[i].x,path[i].y,0.f}) < flankClearance-0.1f)) return false;
                 return FireRoute(bot,fire,holder,start,path);
             };
             auto& motion = *bot->GetMotionMaster();
@@ -826,6 +828,17 @@ namespace ai::the_eye_kaelthas
             return step==-1 ? -count : step+1;
         }
 
+        // Match Turns' chase allowance (5.5 yd/s versus 7 yd/s).
+        // After a knockback, a previously safe post can now be behind
+        // the runner with respect to Thaladred, even across open floor.
+        bool CanReachPostAhead(XY start, XY boss, XY post)
+        {
+            float const run = std::hypot(post.x-start.x, post.y-start.y);
+            float const gap = std::hypot(boss.x-start.x, boss.y-start.y);
+            return std::hypot(boss.x-post.x, boss.y-post.y) - 0.8f*run
+                >= std::min(gap, GazeClearance) - 0.1f;
+        }
+
         int JoinLoop(XY start, XY boss)
         {
             auto gap = [](XY a, XY b) { return std::hypot(a.x-b.x,a.y-b.y); };
@@ -837,7 +850,8 @@ namespace ai::the_eye_kaelthas
             {
                 XY const p = GazeLoop[i-1];
                 float const run = gap(start,p);
-                if (pullback::SegmentDistance(boss,start,p)<std::min(lead,14.f)-0.1f
+                if (!CanReachPostAhead(start,boss,p)
+                    || pullback::SegmentDistance(boss,start,p)<std::min(lead,14.f)-0.1f
                     || pullback::SegmentDistance(Rally,start,p)<std::min(14.f,gap(start,Rally))-0.1f
                     || pullback::SegmentDistance(Rally,boss,p)<lane-0.1f) continue;
                 for (int step : {i,-i})
@@ -866,12 +880,20 @@ namespace ai::the_eye_kaelthas
                     || it->second.player!=bot->GetGUIDLow() || it->second.wave!=Wave::Advisors) return false;
                 auto& route = it->second.gazeStep;
                 if (!fixated) { route=0; return false; }
+                if (route && !CanReachPostAhead(start,boss,GazeLoop[std::abs(route)-1]))
+                    route=0;
                 if (!route) route=JoinLoop(start,boss);
-                if (!route) return false;
-                XY const p = GazeLoop[std::abs(route)-1];
-                if (partypos::ReachedPoint2d(bot,p.x,p.y,3.f)) route=NextPost(route);
+                if (route)
+                {
+                    XY const p = GazeLoop[std::abs(route)-1];
+                    if (partypos::ReachedPoint2d(bot,p.x,p.y,3.f)) route=NextPost(route);
+                    if (!CanReachPostAhead(start,boss,GazeLoop[std::abs(route)-1])) route=0;
+                }
                 step=route;
             }
+            // Outside the circuit use the existing flank turn until a safe
+            // entry opens. Never call Kite while holding the phase mutex.
+            if (!step) return Kite(bot,gaze,fire,false);
             XY const post = GazeLoop[std::abs(step)-1];
             float const margin = std::min(14.f,std::hypot(start.x-boss.x,start.y-boss.y))-0.1f;
             auto safe = [&](Movement::PointsArray const& path)
@@ -1302,7 +1324,8 @@ namespace ai::the_eye_kaelthas
             bool const backLine = actors.gaze && !PlayerbotAI::IsTank(bot)
                 && !bot->GetPlayerbotAI()->IsMelee(bot) && !PlayerbotAI::IsHeal(bot)
                 && (!actors.fire || bot->getClass()!=CLASS_WARLOCK || Roster(bot).fire!=bot);
-            if (!fear || bot->HasAura(6346) || (!backLine && !RoarDue(bot)) || fear->GetVictim()==bot
+            bool const due = fear && RoarDue(bot);
+            if (!fear || bot->HasAura(6346) || (!backLine && !due) || fear->GetVictim()==bot
                 || (actors.gaze && actors.gaze->GetVictim()==bot)) return false;
             if (PlayerbotAI::IsTank(bot) && Roster(bot,true).main==bot) return false;
             float const x = bot->GetPositionX(), y = bot->GetPositionY();
@@ -1322,6 +1345,9 @@ namespace ai::the_eye_kaelthas
                 return false;
             }
 
+            // Between roars this is only a positioning correction. Let the
+            // current cast land before following the moving fear boundary.
+            if (!due && bot->IsNonMeleeSpellCasted(false,false,true)) return false;
             spread::Point const center{fear->GetPositionX(),fear->GetPositionY(),fear->GetPositionZ()};
             float const angle = backLine ? std::atan2(Rally.y-center.y,Rally.x-center.x)
                 : std::atan2(y-center.y,x-center.x);
@@ -2044,10 +2070,14 @@ namespace ai::the_eye_kaelthas
             {
                 // A tank already holding a second advisor is outside the
                 // loop. Do not run towards Thaladred or drag that advisor
-                // through the raid. Evade locally only when he closes.
+                // through the raid. Use the outer flank instead.
                 bool const tanking = PlayerbotAI::IsTank(bot) && ((actors.fear && actors.fear->GetVictim()==bot)
                     || (actors.bomb && actors.bomb->GetVictim()==bot));
                 if (early::RunLoop(bot,actors.gaze,actors.fire,fixated && !tanking)) return true;
+                // A stationary tank was moving only to the edge of the
+                // emergency circle. Start a full flank turn before contact.
+                if (fixated && tanking && actors.gaze->GetDistance(bot,false,DIST_CALC_NONE)<=35.f*35.f
+                    && early::Kite(bot,actors.gaze,actors.fire,false)) return true;
             }
             else if (fixated && (!holder || actors.gaze->GetDistance(bot,false,DIST_CALC_NONE) <= 35.f*35.f)
                 && early::Kite(bot,actors.gaze,actors.fire,holder)) return true;
