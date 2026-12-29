@@ -368,8 +368,8 @@ namespace ai::the_eye_kaelthas
             return gaze ? Thaladred : bomb ? Telonicus : fear ? Sanguinar : fire ? Capernian : 0;
         }
 
-        // Match the core's range check for 37018. Only the isolated
-        // warlock tank stays inside the caster's chase distance.
+        // After resurrection the back line can stay outside 37018.
+        // On the first appearance use separate posts within cast range.
         bool OutsideConflagration(Player* bot, Unit* fire)
         {
             return fire->GetDistance(bot,true,DIST_CALC_COMBAT_REACH) > 30.5f;
@@ -424,7 +424,7 @@ namespace ai::the_eye_kaelthas
         constexpr float GazeClearance = 16.f;
         struct Turn { XY end; float score; };
 
-        std::vector<Turn> Turns(XY raid, XY boss, XY runner, std::vector<XY> const& members)
+        std::vector<Turn> Turns(XY raid, XY boss, XY runner, std::vector<XY> const& members, bool first)
         {
             auto distance = [](XY a, XY b) { return std::hypot(a.x-b.x, a.y-b.y); };
             float const reach = distance(raid, boss);
@@ -471,6 +471,10 @@ namespace ai::the_eye_kaelthas
                     turns.push_back({end,score});
                 }
             }
+            // Bias safe turns toward the entrance flank before resurrection.
+            if (first)
+                for (auto& turn : turns)
+                    turn.score += 0.75f * distance(turn.end,{696.f,16.f,0.f});
             std::sort(turns.begin(),turns.end(),[](Turn const& a,Turn const& b){return a.score < b.score;});
             return turns;
         }
@@ -512,7 +516,7 @@ namespace ai::the_eye_kaelthas
                 auto const end = bot->movespline->FinalDestination();
                 return encounterposition::MoveToPoint(bot,{end.x,end.y,end.z},safe,nullptr,0.7f);
             }
-            for (auto const& turn : Turns(raid,boss,start,members))
+            for (auto const& turn : Turns(raid,boss,start,members,CurrentWave(bot)==Wave::Idle))
             {
                 ai::spread::Point goal{turn.end.x,turn.end.y,bot->GetPositionZ()};
                 if (!partypos::TerrainOK(bot->GetMap(),goal.z+2.f,goal.x,goal.y,goal.z)
@@ -724,6 +728,43 @@ namespace ai::the_eye_kaelthas
             return TakePost(bot,tank ? FireCorner : FireGroup,0.5f,spread::RouteEnd::Advance);
         }
 
+        // Reserve the opener for the warlock. Once Capernian is active,
+        // spread around her spawn, not her victim or the moving raid.
+        // Preserve the slots of dead members so one death never moves a row.
+        bool FirstFirePost(Player* bot, Creature* fire, Player* tank)
+        {
+            if (bot == tank) return FirePost(bot,true);
+            enum class Lane { Ranged, Heal, Melee };
+            auto lane = [](Player* p)
+            {
+                if (PlayerbotAI::IsHeal(p)) return Lane::Heal;
+                if (PlayerbotAI::IsTank(p) || p->GetPlayerbotAI()->IsMelee(p)) return Lane::Melee;
+                return Lane::Ranged;
+            };
+            Lane const role = lane(bot);
+            if (role == Lane::Heal && bot->IsNonMeleeSpellCasted(false)) return false;
+            unsigned slot = 0;
+            for (auto* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* p = ref->getSource();
+                if (!p || p == tank || p == bot || !p->IsInWorld() || !p->IsInMap(bot)
+                    || !p->GetPlayerbotAI() || p->isRealPlayer()) continue;
+                Lane const other = lane(p);
+                if (other < role || (other == role && p->GetGUIDLow() < bot->GetGUIDLow())) ++slot;
+            }
+            // Two damage arcs, a healing arc covering the corner, and a
+            // reserve arc for melee. Adjacent posts clear the 8 yd splash.
+            spread::Point center{};
+            fire->GetRespawnCoord(center.x,center.y,center.z);
+            constexpr unsigned healAngles[] = {102,116,130,157,171,185,201};
+            float const radius = slot < 6 ? 20.f : slot < 12 ? 30.f : slot < 19 ? 42.f : 54.f;
+            unsigned const angle = slot < 6 ? 70 + 30*slot : slot < 12 ? 75 + 19*(slot-6)
+                : slot < 19 ? healAngles[slot-12] : 134 + 14*(slot-19);
+            return TakePost(bot,spread::InnerRingPoint(center,radius,0.f,angle,360),0.5f,spread::RouteEnd::Advance);
+        }
+
+        spread::Point const FearCenter{730.f,-6.f,46.78f};
+
         bool PrepareAdvisor(Player* bot, Creature* next)
         {
             if (!next) return false;
@@ -737,10 +778,10 @@ namespace ai::the_eye_kaelthas
                 if (next->GetEntry()==Telonicus && bot!=owner && team.SplitWeapons()
                     && (bot==team.mace || bot==team.axe) && bot->getAttackers().empty())
                     return WeaponPost(bot);
-                // Gaze can leave the raid outside the next target's scan range.
-                // Close the gap during the introduction, keeping the tank closest.
-                if (bot!=owner && next->GetEntry()==Sanguinar && !bot->IsWithinDistInMap(next,32.f))
-                    return TakePost(bot,{center.x-24.f,center.y,center.z},1.f);
+                // Keep the tremor group's tank closest, on the line to midfield.
+                if (next->GetEntry()==Sanguinar)
+                    return TakePost(bot,bot==owner ? spread::Point{758.f,-16.f,46.78f} : FearCenter,
+                        1.f,spread::RouteEnd::Advance);
                 if (bot!=owner) return Evade(bot,next,14.f);
                 if (next->GetEntry()==Telonicus)
                     return TakePost(bot,EngineerTankPost(next),0.5f);
@@ -862,6 +903,9 @@ namespace ai::the_eye_kaelthas
         if (target->GetEntry() == early::Sanguinar && PlayerbotAI::IsTank(bot))
             if (Player* owner = AdvisorTank(bot, target)) return owner == bot;
         if (target->GetEntry() != early::Capernian) return true;
+        if (early::Waiting(early::Stored(bot,early::Telonicus)))
+            return !bot->GetPlayerbotAI() || (!PlayerbotAI::IsTank(bot)
+                && !PlayerbotAI::IsHeal(bot) && !bot->GetPlayerbotAI()->IsMelee(bot));
         return !bot->GetPlayerbotAI() || (early::LongShot(bot) && early::OutsideConflagration(bot,target))
             || (bot->getClass() == CLASS_WARLOCK && early::Roster(bot).fire == bot);
     }
@@ -1375,12 +1419,12 @@ namespace ai::the_eye_kaelthas
         }
         if (actors.bomb && !actors.gaze && !actors.fear && !actors.fire
             && early::StageAtEngineer(bot,actors.bomb)) return true;
-        // Close long approaches during Sanguinar while the next advisor is idle.
-        if (actors.fear && !actors.gaze && !actors.bomb && bot->getClass()==CLASS_WARLOCK)
+        if (actors.fear && !actors.gaze && !actors.bomb && early::Waiting(early::Stored(bot,early::Capernian)))
         {
-            Creature* fire = early::Stored(bot,early::Capernian);
-            if (early::Waiting(fire) && !bot->IsWithinDistInMap(fire,34.f) && early::Roster(bot).fire==bot)
-                return early::PrepareAdvisor(bot,fire);
+            if (actors.fear->GetVictim()==bot && PlayerbotAI::IsTank(bot)
+                && early::TakePost(bot,early::FearCenter,1.f,spread::RouteEnd::Advance)) return true;
+            if (bot->getClass()==CLASS_WARLOCK && early::Roster(bot).fire==bot)
+                return early::FirePost(bot,true);
         }
         // Late kills retain their personal loot. Once the advisors rise,
         // never pull a player away from their assigned target to fetch it.
@@ -1399,17 +1443,19 @@ namespace ai::the_eye_kaelthas
                 && ai->CanCastSpell(fearWard, tank, 0) && ai->CastSpell(fearWard, tank)) return true;
         }
         if (!actors.fire) return false;
-        bool const fireTank = bot == early::Roster(bot).fire;
-        if (!fireTank && !early::OutsideConflagration(bot,actors.fire))
+        Player* const holder = early::Roster(bot).fire;
+        bool const fireTank = bot == holder;
+        bool const firstFire = early::Waiting(early::Stored(bot,early::Telonicus));
+        if (!firstFire && !fireTank && !early::OutsideConflagration(bot,actors.fire))
         {
             if (bot->GetVictim()==actors.fire) bot->AttackStop();
             Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
             if (cast && cast->m_targets.getUnitTargetGuid()==actors.fire->GetObjectGuid())
                 bot->InterruptSpell(CURRENT_GENERIC_SPELL,false);
         }
-        if (early::Waiting(early::Stored(bot,early::Telonicus)))
+        if (firstFire)
         {
-            if (early::FirePost(bot,fireTank)) return true;
+            if (early::FirstFirePost(bot,actors.fire,holder)) return true;
         }
         else if (early::CurrentWave(bot)==Wave::Advisors && (!actors.gaze || actors.gaze->GetVictim()!=bot))
         {
