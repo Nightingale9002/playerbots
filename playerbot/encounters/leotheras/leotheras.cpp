@@ -758,6 +758,16 @@ namespace ai::leotheras
             switch (cls)
             {
                 case CLASS_PRIEST:
+                    // Absorb the opening swings and the first Shadow Bolt without
+                    // spending the five-Smite reserve or delaying a finishing cast.
+                    if (enemy->GetHealthPercent()>75.f && !bot->HasAura(6788))
+                    {
+                        uint32 const id=ai->GetAiObjectContext()->GetValue<uint32>("spell id","power word: shield")->Get();
+                        auto const* shield=id ? sSpellTemplate.LookupEntry<SpellEntry>(id) : nullptr;
+                        if (shield && !bot->HasAura(id)
+                            && bot->GetPower(POWER_MANA)>=2000u+Spell::CalculatePowerCost(shield,bot)
+                            && cast("power word: shield",bot)) break;
+                    }
                     // Demon Alignment amplifies Holy by 65% and reduces Shadow by 20%.
                     if (strike("smite") || strike("mind blast") || strike("mind flay")) break;
                     // Fill mana gaps without restarting the wand's first shot.
@@ -774,6 +784,9 @@ namespace ai::leotheras
                     {
                         uint32 const seal=ai->GetAiObjectContext()->GetValue<uint32>("spell id","seal of righteousness")->Get();
                         if (seal && !bot->HasAura(seal)) cast("seal of righteousness",bot);
+                        // Fill an otherwise idle tank GCD with reactive Holy damage.
+                        else if (PlayerbotAI::IsTank(bot) && enemy->GetVictim()==bot
+                            && bot->GetPower(POWER_MANA)>2000u) cast("holy shield",bot);
                     }
                     break;
                 case CLASS_DRUID:
@@ -1227,9 +1240,19 @@ namespace ai::leotheras
         return Humanoid(target);
     }
 
+    // Inner Demon::JustDied clears the whisper only on a personal kill.
+    // Leave the last quarter to the owner, including when a pet is already attacking.
+    static bool OwnerFinishesInner(Player* bot, Unit* target)
+    {
+        return PersonalTarget(bot,target) && target->GetHealthPercent()<=25.f;
+    }
+
     bool RecallPet(Player* bot, Unit* target)
     {
-        if (!bot || !bot->GetPet() || bot->GetMapId()!=MapId || Whispered(bot)) return false;
+        if (!bot || !bot->GetPet() || bot->GetMapId()!=MapId) return false;
+        if (Whispered(bot))
+            return OwnerFinishesInner(bot,target) || OwnerFinishesInner(bot,bot->GetPet()->GetVictim())
+                || OwnerFinishesInner(bot,bot->GetVictim());
         if (IsBinder(target) || IsBinder(bot->GetVictim()) || IsBinder(bot->GetPet()->GetVictim())) return true;
         Creature* boss=Active(bot);
         if (!boss) return false;
@@ -1337,7 +1360,8 @@ namespace ai::leotheras
         // [2026-12-24 站长口径] 猎人心魔期间自己的宠物也要帮忙打；
         // 否则 Inner 只放行本人施法者，宠物选怪被拒而一直站在首领旁。
         if (target->GetEntry()==Inner)
-            return (caster==bot || caster==bot->GetPet()) && PersonalTarget(bot,target);
+            return (caster==bot || (caster==bot->GetPet() && !OwnerFinishesInner(bot,target)))
+                && PersonalTarget(bot,target);
         if (target->GetEntry()!=Leo && target->GetEntry()!=Shadow) return true;
         if (Whispered(bot)) return false;
         if (target->GetEntry()==Shadow) return DemonTank(bot,target)==bot;
@@ -1584,6 +1608,17 @@ namespace ai::leotheras
         if (demon==boss && tank==bot) FormClock(bot,boss);
         bool const preload=!demon && !dodge && Preloading(bot,boss);
         if (preload && Preload(ai,boss)) return true;
+        // During demon form the assigned warlock bypasses the normal mana
+        // rotation. Refill between casts before the reset, never while tanking.
+        if (preload && !spinning && boss->GetVictim()!=bot && bot->getAttackers().empty()
+            && bot->GetPowerPercent(POWER_MANA)<80.f && bot->GetHealthPercent()>=90.f
+            && !ai->SkillIssuedThisTick() && !bot->HasGCD(nullptr)
+            && !bot->IsNonMeleeSpellCasted(false,false,true))
+        {
+            uint32 left=0;
+            if (Remaining(boss,Forecast::Form,left) && left>3000u && ai->CastSpell("life tap",bot))
+                return true;
+        }
         if (DemonEnding(boss) && !PlayerbotAI::IsTank(bot) && !PlayerbotAI::IsHeal(bot))
         {
             dpsfsm::SuspendOffense(bot);

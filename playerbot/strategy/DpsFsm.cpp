@@ -26297,9 +26297,9 @@ namespace ai
     }
 
     // 返回 true = 本 tick 由 HealCore 接管（包括 Decline：治疗者也要占住施法闸）。
-    // After a trap, the tank may still be covered while a ranged member is
+    // A trap or personal duel may leave a player
     // outside every healer's selection range. Only the closest escort moves.
-    static Player* UncoveredVolleyMember(Player* bot, Player* tank)
+    static Player* UncoveredRaidMember(Player* bot, Player* tank, bool duel)
     {
         auto const reachable = [](Player* healer, Player* member)
         {
@@ -26310,20 +26310,32 @@ namespace ai
             Player* member = ref->getSource();
             if (!member || member == bot || member == tank || !member->IsAlive() || !member->IsInWorld()
                 || !member->IsInMap(bot) || !member->IsInCombat() || member->IsGameMaster()
-                || member->HasCharmer() || reachable(bot, member)) continue;
+                || member->HasCharmer() || (duel && (!encountercombat::Isolated(member)
+                    || member->GetHealth() == member->GetMaxHealth()))
+                || (reachable(bot, member) && (!duel || bot->IsWithinLOSInMap(member, true)))) continue;
+            float const mine = duel ? bot->GetDistance(member) : 0.f;
             bool covered = false;
             for (GroupReference* peer = bot->GetGroup()->GetFirstMember(); peer; peer = peer->next())
             {
                 Player* other = peer->getSource();
                 if (!other || other == bot || !other->IsAlive() || !other->IsInWorld()
                     || !other->IsInMap(bot) || other->HasCharmer() || !PlayerbotAI::IsHeal(other)) continue;
+                // Marked healers (including the patient) are busy fighting their own demons.
+                if (duel && encountercombat::Isolated(other)) continue;
                 if (reachable(other, member) && other->IsWithinLOSInMap(member, true))
                 {
                     covered = true;
                     break;
                 }
+                if (!duel || !tankpullhealer::Eligible(other, member)) continue;
+                float const theirs = other->GetDistance(member);
+                if (theirs < mine || (theirs == mine && other->GetGUIDLow() < bot->GetGUIDLow()))
+                {
+                    covered = true;
+                    break;
+                }
             }
-            if (!covered && tankpullhealer::Select(member, tank).healer == bot) return member;
+            if (!covered && (duel || tankpullhealer::Select(member, tank).healer == bot)) return member;
         }
         return nullptr;
     }
@@ -26392,7 +26404,10 @@ namespace ai
             && !partypos::MeleeFrontUnsafe(bot, tank->GetVictim(), bot->GetPositionX(), bot->GetPositionY())
             && bot->IsWithinLOSInMap(tank, true))
         {
-            Player* member = m->betweenSpiritBolts && !pull.puller ? UncoveredVolleyMember(bot, tank) : nullptr;
+            bool const duel = special && bot->GetMapId() == 548 && encountercombat::HasFireResistanceDuty(special)
+                && !encountercombat::Isolated(bot);
+            Player* member = (m->betweenSpiritBolts || duel) && !pull.puller
+                ? UncoveredRaidMember(bot, tank, duel) : nullptr;
             if (!member)
             {
                 m->workingPositionSweep = {};
@@ -30209,6 +30224,7 @@ namespace ai
         } restore{m, previous};
         if (encountercombat::Isolated(bot))
         {
+            if (encountercombat::RecallPet(bot)) RecallPetToFollow(bot);
             if (UseBossManaPotion(ai, m, bot)) return true;
             return encountercombat::TickIsolated(ai);
         }
