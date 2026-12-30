@@ -483,6 +483,29 @@ namespace ai::the_eye_kaelthas
         constexpr float GazeClearance = 16.f;
         struct Turn { XY end; float score; };
 
+        // Evaluate Thaladred's approach, not the runner's destination.
+        // Limit the look-ahead to one turn: a distant fixation may switch
+        // before he gets anywhere near the runner.
+        struct GazeLane
+        {
+            float nearest, outer;
+
+            bool InRange() const { return nearest>=18.f && outer<=35.f; }
+            float Loss() const
+            {
+                return 12.f*std::max(0.f,18.f-nearest) + 6.f*std::max(0.f,outer-32.f);
+            }
+        };
+
+        GazeLane Approach(XY raid, XY boss, XY target)
+        {
+            float const length = std::hypot(target.x-boss.x,target.y-boss.y);
+            float const scale = length>24.f ? 24.f/length : 1.f;
+            XY const ahead{boss.x+scale*(target.x-boss.x),boss.y+scale*(target.y-boss.y),0.f};
+            return {pullback::SegmentDistance(raid,boss,ahead),
+                std::hypot(ahead.x-raid.x,ahead.y-raid.y)};
+        }
+
         std::vector<Turn> Turns(XY raid, XY boss, XY runner, std::vector<XY> const& members, bool first)
         {
             auto distance = [](XY a, XY b) { return std::hypot(a.x-b.x, a.y-b.y); };
@@ -567,6 +590,7 @@ namespace ai::the_eye_kaelthas
                 turn.score += 8.f*std::max(0.f,20.f-edge)
                     + 12.f*std::max(0.f,std::min(20.f,reach)-lane);
                 if (lane < std::min(reach,16.f)-0.1f) turn.score += 200.f;
+                if (!first) turn.score += Approach(raid,boss,turn.end).Loss();
             }
             // Bias safe turns toward the entrance flank before resurrection.
             if (first)
@@ -633,6 +657,7 @@ namespace ai::the_eye_kaelthas
             bool const watchRoar = fear && !carryingBaron && RoarDue(bot) && !bot->HasAura(6346);
             if (!holder && !carryingBaron && (!watchRoar || fear->GetDistance2d(start.x,start.y,DIST_CALC_NONE)>=RoarPost*RoarPost)
                 && gap>26.f && outside>=20.f && pullback::SegmentDistance(raid,boss,start)>=18.f
+                && (CurrentWave(bot)!=Wave::Advisors || Approach(raid,boss,start).InRange())
                 && (!fire || OutsideConflagration(bot,fire))
                 && partypos::SafeFromHazards(bot,start.x,start.y))
             {
@@ -892,7 +917,7 @@ namespace ai::the_eye_kaelthas
                     // Prefer an entry that still has a lead after the turn.
                     float const room = std::min(gap(boss,p)-0.8f*run,
                         gap(boss,next)-0.8f*(run+gap(p,next)));
-                    float const score = run + 6.f*std::max(0.f,16.f-room)
+                    float const score = run + Approach(Rally,boss,p).Loss() + 6.f*std::max(0.f,16.f-room)
                         + 3.f*std::max(0.f,16.f-pullback::SegmentDistance(Rally,boss,p));
                     if (!entry || score<best) { best=score; entry=step; }
                 }
@@ -913,6 +938,17 @@ namespace ai::the_eye_kaelthas
                     center = {fear->GetPositionX(),fear->GetPositionY(),0.f};
                     roar = &center;
                 }
+            // If his current line already runs past the firing group,
+            // keep casting. Do not start a circuit just because of a gaze.
+            bool const running = fixated && !bot->movespline->Finalized()
+                && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::BossMechanic);
+            bool const hold = fixated && std::hypot(start.x-boss.x,start.y-boss.y)>(running ? 35.f : 26.f)
+                && Approach(Rally,boss,start).InRange()
+                && (!roar || ClearOfRoar(start,start,roar))
+                && (!fire || OutsideConflagration(bot,fire))
+                && partypos::SafeFromHazards(bot,start.x,start.y);
+            if (hold && running)
+                botmove::Hold(bot,MovementOwner::BossMechanic);
             auto allowed = [&](int n)
             {
                 XY const p = GazeLoop[std::abs(n)-1];
@@ -925,7 +961,7 @@ namespace ai::the_eye_kaelthas
                 if (it==phases.end() || it->second.instance!=bot->GetInstanceId()
                     || it->second.player!=bot->GetGUIDLow() || it->second.wave!=Wave::Advisors) return false;
                 auto& route = it->second.gazeStep;
-                if (!fixated) { route=0; return false; }
+                if (!fixated || hold) { route=0; return false; }
                 if (route && !allowed(route)) route=0;
                 if (!route) route=JoinLoop(start,boss,roar);
                 if (route)
@@ -1227,13 +1263,7 @@ namespace ai::the_eye_kaelthas
             float const clearance = FireClearance(bot,fire);
             if (preparing && !medic)
             {
-                // When Thaladred fell near the dais, start on the near side
-                // of the loop. Stay at the rally if it already gives range.
                 spread::Point const entry{728.f,-12.f,46.78f};
-                float const range = gaze ? gaze->GetDistance2d(Rally.x,Rally.y,DIST_CALC_NONE) : 0.f;
-                bool const approach = gaze && range>40.f*40.f
-                    && gaze->GetDistance2d(entry.x,entry.y,DIST_CALC_NONE)<range
-                    && gaze->IsWithinLOS(entry.x,entry.y,entry.z+bot->GetCollisionHeight());
                 spread::Point const posts[] = {entry, {Rally.x,Rally.y,46.78f},
                         spread::Point{707.f,10.f,46.78f}, spread::Point{711.f,-18.f,46.78f},
                         spread::Point{719.f,-6.f,46.78f},
@@ -1248,17 +1278,28 @@ namespace ai::the_eye_kaelthas
                         spread::Point{720.f,34.f,46.78f}, spread::Point{720.f,-34.f,46.78f},
                         spread::Point{700.f,0.f,46.78f}, spread::Point{699.f,28.f,46.78f},
                         spread::Point{699.f,-28.f,46.78f}};
-                for (size_t i = approach ? 0 : 1; i < std::size(posts); ++i)
+                // A single preferred opening can be inside the baron's
+                // roar. Check the other safe posts before settling out of
+                // range. Keep the firing group as close to the loop as possible.
+                spread::Point const* best = nullptr;
+                float bestOffset = 0.f;
+                for (auto const& post : posts)
                 {
-                    auto const& post = posts[i];
                     if ((gaze && gaze->GetDistance2d(post.x,post.y,DIST_CALC_NONE)<22.f*22.f)
                         || (fear && fear->GetDistance2d(post.x,post.y,DIST_CALC_NONE)<RoarPost*RoarPost)
                         || (bomb && bomb->GetDistance2d(post.x,post.y,DIST_CALC_NONE)<15.f*15.f)
                         || fire->GetDistance2d(post.x,post.y,DIST_CALC_NONE)<(clearance+1.f)*(clearance+1.f)) continue;
-                    return partypos::ReachedPoint2d(bot,post.x,post.y,1.f)
-                        || TakePost(bot,post,1.f,spread::RouteEnd::Advance);
+                    float const offset = std::hypot(post.x-Rally.x,post.y-Rally.y);
+                    float const distance = gaze ? std::sqrt(gaze->GetDistance2d(post.x,post.y,DIST_CALC_NONE)) : 0.f;
+                    float const score = offset + 4.f*std::max(0.f,distance-31.f);
+                    if (best && score>=bestOffset) continue;
+                    if (gaze && !gaze->IsWithinLOS(post.x,post.y,post.z+bot->GetCollisionHeight())) continue;
+                    best = &post;
+                    bestOffset = score;
+                    if (score==0.f) break;
                 }
-                return false;
+                return best && (partypos::ReachedPoint2d(bot,best->x,best->y,1.f)
+                    || TakePost(bot,*best,1.f,spread::RouteEnd::Advance));
             }
             if (bot->IsNonMeleeSpellCasted(false)) return false;
             // A shift during pickup can put the spawn ring inside 37018.
