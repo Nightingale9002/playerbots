@@ -18,6 +18,10 @@ namespace ai
 {
     namespace encounterposition
     {
+        // Short-lived candidate predicate for one offensive position search.
+        using PositionFilter = std::function<bool(float, float, float)>;
+        PositionFilter DpsKnockbackFilter(PlayerbotAI* ai, Unit* target);
+
         // Position ownership suppresses competing movement. Tick consumption
         // also pauses the rotation. Support actions can be admitted separately.
         struct Result

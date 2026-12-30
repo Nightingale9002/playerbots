@@ -16,6 +16,7 @@
 #include "playerbot/encounters/zuljin/zuljin.h"
 #include "playerbot/SharedDamagePositioning.h"
 #include "playerbot/BotMovement.h"
+#include "playerbot/strategy/actions/MovementActions.h"
 #include "MotionGenerators/MoveMap.h"
 #include "MotionGenerators/MoveMapSharedDefines.h"
 #include "playerbot/BotHazardPath.h"
@@ -308,6 +309,7 @@ namespace ai
         {
             Creature* source;
             float horizontal, vertical, distance;
+            uint32 effect;
         };
 
         static float KnockbackDistance(Player* member, Creature* source, SpellEntry const* spell,
@@ -325,7 +327,7 @@ namespace ai
                     auto const landing = Movement::TraceKnockbackLanding(0, 0, 0, 0, horizontal, vertical,
                         [](Movement::KnockbackLanding const&, Movement::KnockbackLanding const&) { return 1.0f; });
                     float const distance = std::hypot(landing.x, landing.y);
-                    if (pushes && distance > 0.f) pushes->push_back({source, horizontal, vertical, distance});
+                    if (pushes && distance > 0.f) pushes->push_back({source, horizontal, vertical, distance, i});
                     room = std::max(room, distance);
                 }
             return room;
@@ -359,6 +361,132 @@ namespace ai
             if (!hit.blocked) return false;
             lane.back() = G3D::Vector3(hit.x, hit.y, seat.z);
             return clear();
+        }
+
+        struct DpsKnockback
+        {
+            PackKnockback push;
+            Unit* center;
+            float minimum, maximum, cone;
+
+            bool Covers(ai::spread::Point const& point) const
+            {
+                float const dx = point.x - center->GetPositionX(), dy = point.y - center->GetPositionY();
+                float const dz = point.z - center->GetPositionZ();
+                float const square = dx * dx + dy * dy + dz * dz;
+                if (square < minimum * minimum || square > maximum * maximum) return false;
+                if (!cone) return true;
+                float const facing = center->GetOrientation();
+                float const dot = dx * std::cos(facing) + dy * std::sin(facing);
+                return (cone < 0.f ? -dot : dot) >= std::hypot(dx, dy) * std::cos(std::abs(cone) * 0.5f);
+            }
+        };
+
+        static void AddDpsKnockback(Player* bot, PackKnockback const& push, SpellEntry const* spell,
+            CreatureSpellListTargeting const* targeting, std::vector<DpsKnockback>& result)
+        {
+            Creature* source = push.source;
+            uint32 const i = push.effect;
+            uint32 const a = spell->EffectImplicitTargetA[i], b = spell->EffectImplicitTargetB[i];
+            auto mode = [&](uint32 id) { return a == id || b == id; };
+            auto const* range = sSpellRangeStore.LookupEntry(spell->rangeIndex);
+            bool const attackSelection = targeting && targeting->Type == SPELL_LIST_TARGETING_ATTACK;
+            Spell* cast = source->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            Unit* selected = cast && cast->m_spellInfo == spell ? cast->m_targets.getUnitTarget() : nullptr;
+            if (mode(TARGET_UNIT_ENEMY) || mode(TARGET_UNIT))
+            {
+                // Never apply a victim-only punt to everybody near the tank.
+                if (selected && selected != bot) return;
+                if (!selected && !attackSelection && source->GetVictim() != bot) return;
+                if (!range) return;
+                float const reach = source->GetCombinedCombatReach(bot, true, 0.f);
+                float const extra = source->GetCombatReach() + bot->GetCombatReach();
+                float minimum = GetSpellMinRange(range);
+                if (minimum > 0.f) minimum += (range->Flags & SPELL_RANGE_FLAG_RANGED) ? reach : extra;
+                if (attackSelection && (targeting->Param3 & SELECT_FLAG_NOT_IN_MELEE_RANGE))
+                    minimum = std::max(minimum, reach);
+                float const maximum = (range->Flags & SPELL_RANGE_FLAG_MELEE) ? reach : GetSpellMaxRange(range) + extra;
+                result.push_back({push, source, minimum, maximum, 0.f});
+                return;
+            }
+            Unit* center = source;
+            float cone = 0.f;
+            if (mode(TARGET_ENUM_UNITS_ENEMY_AOE_AT_DEST_LOC))
+                center = selected ? selected : source->GetVictim();
+            else if (mode(TARGET_ENUM_UNITS_ENEMY_IN_CONE_24) || mode(TARGET_ENUM_UNITS_ENEMY_IN_CONE_54))
+            {
+                // A random-target cone may turn to face us before its cast.
+                if (!attackSelection || selected)
+                {
+                    auto const* data = sSpellCones.LookupEntry<SpellCone>(sSpellMgr.GetFirstSpellInChain(spell->Id));
+                    cone = data ? G3D::toRadians(data->coneAngle) : M_PI_F / 3.f;
+                }
+            }
+            else if (!mode(TARGET_ENUM_UNITS_ENEMY_AOE_AT_SRC_LOC)) return;
+            float const radius = spell->EffectRadiusIndex[i]
+                ? GetSpellRadius(sSpellRadiusStore.LookupEntry(spell->EffectRadiusIndex[i])) : GetSpellMaxRange(range);
+            if (center && radius > 0.f) result.push_back({push, center, 0.f, radius, cone});
+        }
+
+        PositionFilter DpsKnockbackFilter(PlayerbotAI* ai, Unit* target)
+        {
+            Player* bot = ai ? ai->GetBot() : nullptr;
+            if (!bot || !target || !bot->IsInCombat() || !bot->GetGroup() || !bot->GetMap()->IsDungeon()
+                || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot) || partypos::IsBossLike(target)) return {};
+
+            std::vector<DpsKnockback> risks;
+            std::vector<PackKnockback> pushes;
+            auto collect = [&](Creature* mob)
+            {
+                if (!mob || !mob->IsAlive() || !mob->IsInMap(bot) || !mob->IsInCombat()
+                    || !bot->CanAttack(mob)) return;
+                auto const& list = mob->GetSpellList();
+                if (list.Disabled) return;
+                for (auto const& entry : list.Spells)
+                {
+                    if (entry.second.DisabledForAI) continue;
+                    auto const* spell = sSpellTemplate.LookupEntry<SpellEntry>(entry.second.SpellId);
+                    pushes.clear();
+                    KnockbackDistance(bot, mob, spell, &pushes);
+                    if (!pushes.empty() && partycontrol::HasTankSeparationControl(mob)) return;
+                    for (auto const& push : pushes)
+                        AddDpsKnockback(bot, push, spell, entry.second.Target, risks);
+                }
+            };
+            collect(dynamic_cast<Creature*>(target));
+            for (ObjectGuid guid : ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>("attackers")->Get())
+            {
+                if (guid == target->GetObjectGuid()) continue;
+                Creature* other = ai->GetCreature(guid);
+                if (!other || !other->IsAlive() || !other->IsInCombat() || !other->IsInMap(bot)) continue;
+                if (partypos::IsBossLike(other)) return {};
+                collect(other);
+            }
+            if (risks.empty()) return {};
+            std::vector<botmove::IdleObserver> observers;
+            for (auto const& nearby : MovementAction::GetNearbyCombatHostiles(ai))
+            {
+                Unit* unit = nearby.unit;
+                if (!unit || !unit->IsAlive() || !unit->IsInMap(bot) || unit->IsInCombat() || unit->GetVictim()
+                    || !bot->IsEnemy(unit) || !bot->CanAttack(unit) || !unit->CanAttackOnSight(bot)
+                    || unit->GetCombatManager().IsInEvadeMode() || !pullback::NeedsAggroClearance(unit)
+                    || partycontrol::HasTankSeparationControl(unit)) continue;
+                observers.emplace_back(bot, unit, G3D::Vector3(unit->GetPositionX(), unit->GetPositionY(),
+                    unit->GetPositionZ()), nearby.aggroRadius);
+            }
+            if (observers.empty()) return {};
+            return [bot, risks = std::move(risks), observers = std::move(observers)](float x, float y, float z)
+            {
+                ai::spread::Point const point{x, y, z};
+                for (auto const& risk : risks)
+                {
+                    Creature* mob = risk.push.source;
+                    if (risk.Covers(point) && !KnockbackLaneClear(bot, risk.push, point,
+                        mob->GetPositionX(), mob->GetPositionY(), observers)
+                        && mob->IsWithinLOS(x, y, z + bot->GetCollisionHeight(), true)) return false;
+                }
+                return true;
+            };
         }
 
         // Global tank rule: move the held pack, not merely the tank's feet,

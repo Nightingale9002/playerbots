@@ -4974,6 +4974,7 @@ namespace
         bool const preferBehind = skillRequiresBack
             || (s.target->GetVictim() != s.bot && ai::dpsfsm::NeedsBehind(s.bot));
         std::list<Unit*> const hostiles = partypos::ScanHostiles(s.bot, 15.0f);
+        auto const knockback = encounterposition::DpsKnockbackFilter(ai, s.target);
         auto safeFacing = [&](float x, float y) -> bool
         {
             if ((preferBehind && !partypos::IsBehindTarget(s.target, x, y))
@@ -4982,14 +4983,16 @@ namespace
                 if (enemy != s.target && partypos::MeleeFrontUnsafe(s.bot, enemy, x, y)) return false;
             return true;
         };
-        if (safeFacing(s.bot->GetPositionX(), s.bot->GetPositionY())) return false;
+        if (safeFacing(s.bot->GetPositionX(), s.bot->GetPositionY())
+            && (!knockback || knockback(s.bot->GetPositionX(), s.bot->GetPositionY(), s.bot->GetPositionZ()))) return false;
         float const maximum = s.bot->GetCombinedCombatReach(s.target, true) * 0.9f;
         if (!s.bot->GetTransport() && !s.bot->movespline->Finalized())
         {
             G3D::Vector3 const end = s.bot->movespline->FinalDestination();
             float ground = s.bot->GetPositionZ();
             if (partypos::Dist2d(end.x, end.y, s.target->GetPositionX(), s.target->GetPositionY()) <= maximum
-                && safeFacing(end.x, end.y) && partypos::SafeFromHazards(s.bot, end.x, end.y)
+                && safeFacing(end.x, end.y) && (!knockback || knockback(end.x, end.y, end.z))
+                && partypos::SafeFromHazards(s.bot, end.x, end.y)
                 && partypos::TerrainOK(s.bot->GetMap(), s.bot->GetPositionZ(), end.x, end.y, ground)
                 && fabsf(ground - end.z) <= 0.75f
                 && partypos::SlotHasLosTo(s.target, s.bot->GetMap(), end.x, end.y, end.z)
@@ -5000,7 +5003,7 @@ namespace
         }
         float x, y, z;
         if (!ai->CanMove() || !partypos::FindNearestCombatPosition(s.bot, s.target, 0.0f, maximum,
-            x, y, z, preferBehind, false, false, false, false, {}, &m->rearSweep)) return false;
+            x, y, z, preferBehind, false, false, false, false, knockback, &m->rearSweep)) return false;
         if (partypos::ReachedPoint2d(s.bot, x, y, 0.5f)) return false;
         if (!ai::pullback::MoveAllowed(s.bot, x, y, z)) return false;
         ai::botmove::MovePointTo(s.bot, x, y, z);
@@ -8126,14 +8129,16 @@ namespace ai
     }
 
     bool MoveIntoAttackRange(PlayerbotAI* ai, BotMem* m, Player* bot, Unit* target,
-        float minimum, float maximum, encountertactics::FormationGeometry const& formation = {}, float clearance = 0.0f)
+        float minimum, float maximum, encountertactics::FormationGeometry const& formation = {}, float clearance = 0.0f,
+        encounterposition::PositionFilter const& knockback = {})
     {
         float const distanceSq = bot->GetDistance(target, true, DIST_CALC_NONE);
         auto const stablePosition = [&](float x, float y, float z)
         {
             return formation.AllowsRangedPosition(bot->GetMap(), x, y, z, clearance, minimum, maximum)
                 && (m->renewalRange <= 0.0f || encountertactics::InRangeOfAnchor(
-                    bot->GetMap(), x, y, z, m->renewalAnchor, 0.0f, m->renewalRange));
+                    bot->GetMap(), x, y, z, m->renewalAnchor, 0.0f, m->renewalRange))
+                && (!knockback || knockback(x, y, z));
         };
         if (distanceSq >= minimum * minimum && distanceSq <= maximum * maximum
             && stablePosition(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ())
@@ -8223,13 +8228,15 @@ namespace ai
         bool const melee = ai->IsMelee(bot);
         auto const formation = melee ? encountertactics::FormationGeometry{} : encountertactics::FormationFor(bot, target);
         float const clearance = melee ? 0.0f : encountertactics::FormationMeleeClearance(bot, target);
+        auto const knockback = melee ? encounterposition::PositionFilter{} : encounterposition::DpsKnockbackFilter(ai, target);
         if (formation.rangedAnchors.empty() && encountertactics::UsesDirectRangeRecovery(bot, target))
         {
             float const reach = melee ? bot->GetCombinedCombatReach(target, true)
                 : partypos::RangedRotationRange(bot, 30.0f) + bot->GetCombatReach() + target->GetCombatReach();
             float const centerSq = bot->GetDistance(target, true, DIST_CALC_NONE);
             if (!melee || centerSq > reach * reach || !bot->IsWithinLOSInMap(target, true))
-                return MoveIntoAttackRange(ai, m, bot, target, 0.0f, reach);
+                return MoveIntoAttackRange(ai, m, bot, target, 0.0f, reach, {}, 0.0f,
+                    melee ? encounterposition::DpsKnockbackFilter(ai, target) : knockback);
         }
         float minimum = 0.0f;
         float maximum = bot->GetCombinedCombatReach(target, true);
@@ -8244,7 +8251,8 @@ namespace ai
         {
             return formation.AllowsRangedPosition(bot->GetMap(), x, y, z, clearance, minimum, maximum)
                 && (m->renewalRange <= 0.0f || encountertactics::InRangeOfAnchor(
-                    bot->GetMap(), x, y, z, m->renewalAnchor, 0.0f, m->renewalRange));
+                    bot->GetMap(), x, y, z, m->renewalAnchor, 0.0f, m->renewalRange))
+                && (!knockback || knockback(x, y, z));
         };
         bool const reposition = !stablePosition(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ())
             || (minimum > 0.0f
@@ -8260,7 +8268,8 @@ namespace ai
         if (!inRange || !bot->IsWithinLOSInMap(target, true))
         {
             m->offensivePositionSweep = {};
-            return MoveIntoAttackRange(ai, m, bot, target, minimum, maximum, formation, clearance);
+            return MoveIntoAttackRange(ai, m, bot, target, minimum, maximum, formation, clearance,
+                melee ? encounterposition::DpsKnockbackFilter(ai, target) : knockback);
         }
         if (melee)
         {
@@ -8334,15 +8343,17 @@ namespace ai
             *aroundSweep = {};
             return false;
         }
+        auto const knockback = encounterposition::DpsKnockbackFilter(ai, target);
         if (encountertactics::UsesDirectRangeRecovery(bot, target))
         {
             *aroundSweep = {};
-            return MoveIntoAttackRange(ai, m, bot, target, minimum, maximum, formation, clearance);
+            return MoveIntoAttackRange(ai, m, bot, target, minimum, maximum, formation, clearance, knockback);
         }
         bool const inMeleeFront = partypos::MeleeFrontUnsafe(bot, target, bot->GetPositionX(), bot->GetPositionY());
         auto const stablePosition = [&](float x, float y, float z)
         {
-            return formation.AllowsRangedPosition(bot->GetMap(), x, y, z, clearance, shotMinimum, maximum);
+            return formation.AllowsRangedPosition(bot->GetMap(), x, y, z, clearance, shotMinimum, maximum)
+                && (!knockback || knockback(x, y, z));
         };
         bool const staysInRange = stablePosition(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
         if (coneOwns && staysInRange && distanceSq >= minimum * minimum && !inMeleeFront)
@@ -8354,7 +8365,7 @@ namespace ai
         if (distanceSq > maximum * maximum || !bot->IsWithinLOSInMap(target, true))
         {
             *aroundSweep = {};
-            return MoveIntoAttackRange(ai, m, bot, target, minimum, maximum, formation, clearance);
+            return MoveIntoAttackRange(ai, m, bot, target, minimum, maximum, formation, clearance, knockback);
         }
         if (staysInRange && !inMeleeFront && distanceSq >= minimum * minimum && distanceSq <= maximum * maximum
             && bot->IsWithinLOSInMap(target, true))
