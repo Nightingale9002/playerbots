@@ -2554,11 +2554,20 @@ namespace ai::the_eye_kaelthas
         }
         // Wand auto-repeat must yield to both Life Tap and Searing Pain.
         if (bot->IsNonMeleeSpellCasted(false,false,true)) return false;
-        // This tank casts outside the normal rotation. Refill between casts
-        // once Capernian is on us, without delaying the initial pickup.
-        if (actors.fire->GetVictim() == bot && bot->GetPowerPercent(POWER_MANA) < 25.f
-            && bot->GetHealthPercent() >= 90.f && !bot->HasGCD(nullptr)
-            && !ai->SkillIssuedThisTick() && ai->CastSpell("life tap",bot)) return true;
+        // Prefer the pickup when affordable. Losing aggro must never prevent
+        // the tap needed to pay for the next Searing Pain.
+        if (bot->GetPowerPercent(POWER_MANA) < 25.f && bot->GetHealthPercent() >= 90.f
+            && !bot->HasGCD(nullptr) && !ai->SkillIssuedThisTick())
+        {
+            bool refill = actors.fire->GetVictim() == bot;
+            if (!refill)
+            {
+                uint32 const id = ai->GetAiObjectContext()->GetValue<uint32>("spell id","searing pain")->Get();
+                auto const* pain = id ? sSpellTemplate.LookupEntry<SpellEntry>(id) : nullptr;
+                refill = pain && bot->GetPower(POWER_MANA) < Spell::CalculatePowerCost(pain,bot);
+            }
+            if (refill && ai->CastSpell("life tap",bot)) return true;
+        }
         return ai->CastSpell("searing pain", actors.fire);
     }
 }
