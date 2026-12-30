@@ -299,9 +299,10 @@ static constexpr uint8 HydrossCollectorTab = 6;
 static constexpr uint8 WarlockFireTab = 3;
 // Preserve the original specialization for weapons and all unchanged slots.
 static constexpr uint8 SolarianFirstTab = 7;
+static constexpr uint8 SolarianTankTab = 10;
 static bool ArcaneSet(unsigned tab)
 {
-    return tab >= SolarianFirstTab && tab < SolarianFirstTab + 3u;
+    return (tab >= SolarianFirstTab && tab < SolarianFirstTab + 3u) || tab == SolarianTankTab;
 }
 
 static bool IsResistanceTab(unsigned classId, unsigned tab)
@@ -405,9 +406,9 @@ static bool HasResistanceEnchant(Item const* item, uint8 slot, uint8 tab, uint8 
 
 static uint8 FixedEquipmentTab(Player* bot, BotSpecialization const& spec)
 {
-    if (spec.role == Damage && spec.talentTab < 3 && bot->IsInWorld()
+    if ((spec.role == Tank || (spec.role == Damage && spec.talentTab < 3)) && bot->IsInWorld()
         && bot->GetMapId() == 550 && FixedBotGearPhase(bot) == 1 && ai::solarian::ArcaneGearFor(bot))
-        return uint8(SolarianFirstTab + spec.talentTab);
+        return spec.role == Tank ? SolarianTankTab : uint8(SolarianFirstTab + spec.talentTab);
     if (spec.classId == CLASS_WARLOCK && FixedBotGearPhase(bot) == 1
         && ai::encountercombat::HasFireResistanceDuty(bot)) return WarlockFireTab;
     ai::encountergroup::Plan ready;
@@ -1439,7 +1440,10 @@ std::optional<FixedGearLoadout> FindFixedGearLoadout(unsigned phase, unsigned cl
     bool const arcane = phase == 1 && ArcaneSet(tab);
     bool const collector = classId == CLASS_PALADIN && tab == HydrossCollectorTab;
     bool const resistance = classId == CLASS_DRUID && (tab == HydrossFrostTab || tab == HydrossNatureTab);
-    auto const found = fixedGearDb.loadouts.find(FixedGearCacheKey(phase, classId, arcane ? tab - SolarianFirstTab : collector ? 1 : resistance ? 3 : tab));
+    unsigned const normalTankTab = classId == CLASS_DRUID ? 3 : classId == CLASS_PALADIN ? 1 : 2;
+    unsigned const baseTab = arcane ? (tab == SolarianTankTab ? normalTankTab : tab - SolarianFirstTab)
+                                    : collector ? 1 : resistance ? 3 : tab;
+    auto const found = fixedGearDb.loadouts.find(FixedGearCacheKey(phase, classId, baseTab));
     if (found == fixedGearDb.loadouts.end()) return std::nullopt;
     FixedGearLoadout loadout = found->second;
     if (!resistance && !collector && !arcane) return loadout;

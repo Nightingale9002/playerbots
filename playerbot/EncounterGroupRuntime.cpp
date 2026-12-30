@@ -1473,6 +1473,7 @@ namespace ai::encountergroup
     }
     bool AllowsTarget(Player* bot,Unit* target)
     {
+        if (solarian::AssignedTank(bot, target)) return true;
         std::lock_guard<std::mutex> lock(mutex);
         Runtime const* state=Current(bot);if(!state || !target || target->GetTypeId()!=TYPEID_UNIT)return true;
         uint32 const entry=FocusEntry(state->plan,bot->GetGUIDLow());
@@ -1486,6 +1487,7 @@ namespace ai::encountergroup
         if(morogrim::Owner(bot,target))return true;
         if(GuardianOwner(bot,target))return true;
         if(magtheridon::AssignedTank(bot,target))return true;
+        if(solarian::AssignedTank(bot,target))return true;
         if(alar::CombatTank(bot,target))return true;
         if(the_eye_kaelthas::AdvisorTank(bot,target))return true;
         if(hydross::AssignedBossTank(bot,target))return true;
@@ -1505,6 +1507,7 @@ namespace ai::encountergroup
         if(Player* assigned=morogrim::Owner(bot,target))return assigned;
         if(Player* assigned=GuardianOwner(bot,target))return assigned;
         if(Player* assigned=magtheridon::AssignedTank(bot,target))return assigned;
+        if(Player* assigned=solarian::AssignedTank(bot,target))return assigned;
         if(Player* assigned=alar::CombatTank(bot,target))return assigned;
         if(Player* assigned=the_eye_kaelthas::AdvisorTank(bot,target))return assigned;
         if(Player* assigned=hydross::AssignedBossTank(bot,target))return assigned;
@@ -1537,6 +1540,7 @@ namespace ai::encountergroup
         if(Player* assigned=morogrim::Owner(bot,target))return assigned==bot;
         if(Player* assigned=GuardianOwner(bot,target))return assigned==bot;
         if(Player* assigned=magtheridon::AssignedTank(bot,target))return assigned==bot;
+        if(Player* assigned=solarian::AssignedTank(bot,target))return assigned==bot;
         if(Player* assigned=alar::CombatTank(bot,target))return assigned==bot;
         if(Player* assigned=the_eye_kaelthas::AdvisorTank(bot,target))return assigned==bot;
         if(Player* assigned=hydross::AssignedBossTank(bot,target))return assigned==bot;

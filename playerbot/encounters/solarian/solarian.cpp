@@ -67,34 +67,56 @@ namespace ai::solarian
 
         bool Equipped(Player* bot);
 
+        bool Available(Player* p, Player* bot)
+        {
+            return p && p->GetPlayerbotAI() && !p->isRealPlayer() && !p->IsGameMaster()
+                && p->IsInMap(bot) && InRoom(p) && p->IsAlive() && !p->HasCharmer()
+                && !p->IsBeingTeleported();
+        }
+
+        Player* Collector(Player* bot, bool fighting)
+        {
+            Pair tanks;
+            for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* p = ref->getSource();
+                if (!Available(p, bot) || !PlayerbotAI::IsTank(p) || (fighting && Equipped(p))) continue;
+                unsigned const rank = p->getClass() == CLASS_PALADIN ? 0u
+                    : p->GetObjectGuid() == bot->GetGroup()->GetMainTankGuid() ? 1u : 2u;
+                tanks.Add(p, rank);
+            }
+            return tanks.first;
+        }
+
         Pair Posts(Player* bot, Pair* healers = nullptr)
         {
             bool const fighting = InFight(bot);
+            Player* const collector = fighting ? nullptr : Collector(bot, false);
             Pair receivers;
             for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             {
                 Player* p = ref->getSource();
-                if (!p || !p->GetPlayerbotAI() || p->IsGameMaster() || !p->IsInMap(bot)) continue;
-                if (p->isRealPlayer()) continue;
-                if (fighting && (!p->IsAlive() || !p->IsInWorld() || p->HasCharmer() || p->IsBeingTeleported())) continue;
+                if (!Available(p, bot)) continue;
                 if (healers && PlayerbotAI::IsHeal(p))
                     healers->Add(p, p->getClass() == CLASS_PALADIN ? 0u : 1u);
-                // In combat only the actual wearers can receive a handoff.
-                // A disconnect cannot promote a player in ordinary gear.
+                bool const tank = PlayerbotAI::IsTank(p);
+                // In combat the advertised pair may shrink, but never picks
+                // up a bot that did not equip the resistance set.
                 if (fighting)
                 {
                     if (!Equipped(p)) continue;
                 }
                 else
                 {
-                    if (p->GetObjectGuid() == bot->GetGroup()->GetMainTankGuid() || PlayerbotAI::IsTank(p)
-                        || PlayerbotAI::IsHeal(p) || !playerbot::UsesFixedBotGear(p)
+                    if (p == collector || PlayerbotAI::IsHeal(p) || !playerbot::UsesFixedBotGear(p)
                         || playerbot::FixedBotGearPhase(p) != 1) continue;
                     auto const* spec = playerbot::GearSpecialization(p);
-                    if (!spec || spec->role != playerbot::Damage || spec->talentTab >= 3) continue;
+                    if (!spec || (tank ? spec->role != playerbot::Tank
+                                       : spec->role != playerbot::Damage || spec->talentTab >= 3)) continue;
                 }
-                unsigned const rank = p->getClass() == CLASS_MAGE ? 0 : p->getClass() == CLASS_WARLOCK ? 1
-                    : p->getClass() == CLASS_PALADIN ? 2 : p->GetPlayerbotAI()->IsMelee(p) ? 4 : 3;
+                unsigned const rank = tank ? 0u : p->getClass() == CLASS_MAGE ? 1u
+                    : p->getClass() == CLASS_WARLOCK ? 2u : p->getClass() == CLASS_PALADIN ? 3u
+                    : p->GetPlayerbotAI()->IsMelee(p) ? 5u : 4u;
                 receivers.Add(p, rank);
             }
             return receivers;
@@ -137,21 +159,6 @@ namespace ai::solarian
             return followed;
         }
 
-        bool HoldsBoss(Player* bot, Creature* boss)
-        {
-            if (encountergroup::HasAssignedOwner(bot, boss))
-                return encountergroup::Owner(bot, boss) == bot;
-            if (Player* owner = tanksplit::PullOwner(bot, boss)) return owner == bot;
-            Unit* victim = boss->GetVictim();
-            if (victim && victim->IsPlayer() && tanksplit::UsableTank(static_cast<Player*>(victim)))
-                return victim == bot;
-            if (Group* group = bot->GetGroup())
-                for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-                    if (Player* tank = ref->getSource(); tanksplit::UsableTank(tank) && tank->IsInMap(bot)
-                        && tank->GetObjectGuid() == group->GetMainTankGuid()) return tank == bot;
-            return false;
-        }
-
         enum class Seat { Free, Ranged, Gather, Collector };
 
         Seat Stack(Player* bot, Creature* boss)
@@ -161,12 +168,11 @@ namespace ai::solarian
             bool const split = !AllowsTarget(boss);
             // Stage during the five-second split warning. Release the post
             // on reappearance unless a live Agent still needs collecting.
-            if (tank && bot->getClass() == CLASS_PALADIN && !HoldsBoss(bot, boss))
+            if (tank && bot == Collector(bot, true))
             {
                 if (split) return Seat::Collector;
-                if (boss->GetVictim() != bot)
-                    if (Creature* add = GetClosestCreatureWithEntry(bot, Agent, RoomRadius))
-                        if (partypos::EngagedByParty(bot, add)) return Seat::Collector;
+                if (Creature* add = GetClosestCreatureWithEntry(bot, Agent, RoomRadius))
+                    if (partypos::EngagedByParty(bot, add)) return Seat::Collector;
             }
             if (split) return Seat::Gather;
             if (!tank && (PlayerbotAI::IsHeal(bot) || !bot->GetPlayerbotAI()->IsMelee(bot))) return Seat::Ranged;
@@ -209,13 +215,15 @@ namespace ai::solarian
         if (!InRoom(scope)) return {};
         Pair healers;
         Pair const posts = Posts(scope, &healers);
-        if (!posts.second || !healers.second) return "大星术师需要两名奥抗输出和两名专职治疗，请检查阵容。";
+        if (!posts.second || !healers.second) return "大星术师需要两名奥抗接应和两名专职治疗，请检查阵容。";
         auto label = [](Player* p)
         {
             auto const* spec = playerbot::GearSpecialization(p);
             return std::to_string(1 + p->GetSubGroup()) + "队" + (spec ? spec->name : "队员");
         };
-        return "奥抗一号 " + label(posts.first) + " 由" + label(healers.first) + "主刷，二号 "
+        Player* const collector = Collector(scope, InFight(scope));
+        if (!collector) return "大星术师缺少接怪及虚空行者坦克，请检查阵容。";
+        return "接怪和虚空行者：" + label(collector) + "。奥抗一号 " + label(posts.first) + " 由" + label(healers.first) + "主刷，二号 "
             + label(posts.second) + " 由" + label(healers.second) + "主刷。";
     }
 
@@ -278,7 +286,7 @@ namespace ai::solarian
                 || bot->IsNonMeleeSpellCasted(false, false, true)
                 || !partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY())) return false;
             std::vector<Unit*> targets;
-            if (!SelectTankTargets(bot, boss, targets) || targets.front() != boss) return false;
+            if (!SelectTankTargets(bot, boss, targets) || targets.empty() || targets.front() != boss) return false;
             MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
             if (botmove::Reserve(bot, MovementOwner::BossMechanic))
                 botmove::MoveTo(bot, boss, bot->GetCombinedCombatReach(boss, true) * 0.7f);
@@ -340,15 +348,26 @@ namespace ai::solarian
             && (target->GetEntry() == Agent || target->GetEntry() == Priest);
     }
 
+    Player* AssignedTank(Player* bot, Unit* target)
+    {
+        if (!target || !bot || target->GetMapId() != Eye
+            || (target->GetEntry() != Boss && target->GetEntry() != Agent && target->GetEntry() != Priest)
+            || !InFight(bot) || !target->IsInMap(bot) || !partypos::EngagedByParty(bot, target)) return nullptr;
+        return Collector(bot, true);
+    }
+
     bool TankTargets(Player* bot, std::vector<Unit*>& targets)
     {
         Creature* boss = Active(bot);
-        return boss && SelectTankTargets(bot, boss, targets);
+        return boss && InFight(bot) && SelectTankTargets(bot, boss, targets);
     }
 
     static bool SelectTankTargets(Player* bot, Creature* boss, std::vector<Unit*>& targets)
     {
-        if (AllowsTarget(boss) && HoldsBoss(bot, boss) && PossibleAttackTargetsValue::AllowsTarget(boss, bot))
+        // The normal-geared collector handles both waves and the Voidwalker.
+        // An empty owned assignment keeps resistance tanks out of generic taunts.
+        if (bot != Collector(bot, true)) return true;
+        if (boss->HasAura(Transform) && AllowsTarget(boss) && PossibleAttackTargetsValue::AllowsTarget(boss, bot))
         {
             targets.push_back(boss);
             return true;
@@ -357,16 +376,12 @@ namespace ai::solarian
         CreatureList wave;
         GetCreatureListWithEntryInGrid(wave, bot, {Agent, Priest}, RoomRadius);
         for (Creature* add : wave)
-            if (partypos::EngagedByParty(bot, add) && PossibleAttackTargetsValue::AllowsTarget(add, bot)
-                && tanksplit::Decide(bot, add).take)
+            if (partypos::EngagedByParty(bot, add) && PossibleAttackTargetsValue::AllowsTarget(add, bot))
                 targets.push_back(add);
         if (targets.empty())
         {
-            // The opening assignment controls pickup. Idle tanks can assist
-            // once contact is established and their wave targets are gone.
-            if (!AllowsTarget(boss) || !boss->GetVictim() || !tanksplit::AllowsPullAttack(bot, boss)
-                || !PossibleAttackTargetsValue::AllowsTarget(boss, bot)) return false;
-            targets.push_back(boss);
+            if (AllowsTarget(boss) && PossibleAttackTargetsValue::AllowsTarget(boss, bot))
+                targets.push_back(boss);
             return true;
         }
 

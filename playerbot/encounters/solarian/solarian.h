@@ -17,6 +17,7 @@ namespace ai::solarian
     bool AllowsTarget(Unit const* target);
     bool ClearAgent(Player* bot, Unit* target);
     bool IsWave(Unit const* target);
+    Player* AssignedTank(Player* bot, Unit* target);
     bool TankTargets(Player* bot, std::vector<Unit*>& targets);
     Unit* DamageFocus(Player* bot);
     Aura* MissilePulse(Unit* patient);
