@@ -4,11 +4,15 @@
 #include <initializer_list>
 
 class Player;
+class PlayerbotAI;
 class Unit;
 
 namespace ai::dpsfsm { enum class Spec; }
 namespace ai::resources
 {
+    // For assigned ranged tanks that bypass the normal warlock rotation.
+    bool TryTankLifeTap(PlayerbotAI* ai, Unit* enemy);
+
     // Urgent bypasses economy for normal attacks, never grants cooldown permission.
     enum class Window { Ordinary, Conserve, Urgent, Burn };
     enum class Role { Any, Tank, Healer, Damage };

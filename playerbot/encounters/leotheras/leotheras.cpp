@@ -1,6 +1,7 @@
 #include "playerbot/encounters/leotheras/leotheras.h"
 #include "playerbot/EncounterSpread.h"
 #include "playerbot/EncounterCombat.h"
+#include "playerbot/CombatResourcePolicy.h"
 #include "playerbot/BotMovement.h"
 #include "playerbot/PartySupply.h"
 #include "playerbot/HunterMisdirection.h"
@@ -1628,7 +1629,7 @@ namespace ai::leotheras
         bool const preload=!demon && !dodge && Preloading(bot,boss);
         if (preload && Preload(ai,boss)) return true;
         // During demon form the assigned warlock bypasses the normal mana
-        // rotation. Refill between casts before the reset, never while tanking.
+        // rotation. Top off before the reset, then use the shared low-mana rule.
         if (preload && !spinning && boss->GetVictim()!=bot && bot->getAttackers().empty()
             && bot->GetPowerPercent(POWER_MANA)<80.f && bot->GetHealthPercent()>=90.f
             && !ai->SkillIssuedThisTick() && !bot->HasGCD(nullptr)
@@ -1673,6 +1674,7 @@ namespace ai::leotheras
                 if (bot->HasAura(id)) bot->RemoveAurasDueToSpell(id);
             bool const ready=(!spinning || (bot->IsWithinDistInMap(demon,25.f) && bot->IsWithinLOSInMap(demon,true)))
                 && Prepare(ai,demon,false);
+            if (ready && resources::TryTankLifeTap(ai,demon)) return true;
             bool const cast=ready && ai->CastSpell("searing pain",demon);
             if (std::getenv("PB_TACTIC_TRACE"))
             {
