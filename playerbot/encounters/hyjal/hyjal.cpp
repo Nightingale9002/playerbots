@@ -3,6 +3,7 @@
 #include "playerbot/EncounterCombat.h"
 #include "playerbot/EncounterPositioning.h"
 #include "playerbot/EncounterStateStore.h"
+#include "playerbot/HunterMisdirection.h"
 #include <algorithm>
 #include <cmath>
 #include <iterator>
@@ -410,11 +411,16 @@ namespace ai::hyjal
 
         struct Drop { Post const* spot = nullptr; uint32 at = 0; };
 
-        bool DropInfernal(PlayerbotAI* ai, Player* bot, Creature* boss)
+        Player* InfernoTarget(Creature* boss)
         {
             Spell* cast = boss->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-            bool const marked = cast && cast->m_spellInfo->Id == 31299
-                && cast->m_targets.getUnitTargetGuid() == bot->GetObjectGuid();
+            return cast && cast->m_spellInfo->Id == 31299
+                ? boss->GetMap()->GetPlayer(cast->m_targets.getUnitTargetGuid()) : nullptr;
+        }
+
+        bool DropInfernal(PlayerbotAI* ai, Player* bot, Creature* boss)
+        {
+            bool const marked = InfernoTarget(boss) == bot;
             uint32 const now = WorldTimer::getMSTime();
             encounterstate::Key const key{reinterpret_cast<std::uintptr_t>(bot->GetMap()),
                 bot->GetInstanceId(), bot->GetGUIDLow()};
@@ -446,10 +452,9 @@ namespace ai::hyjal
                 return true;
             };
             if (drop->spot && run(*drop->spot)) return true;
-            // Only the assigned receiver, already at the pull point, can
-            // safely share this side of the field. Protect everyone en route.
+            // Beyond the burn radius plus margin, prefer a short pickup over
+            // running farther out for extra empty space.
             Player* const receiver = Assign(bot).fire;
-            Player* const ready = receiver && At(receiver, FireSeat) ? receiver : nullptr;
             std::vector<std::pair<float, Post const*>> choices;
             for (Post const& point : Drops)
             {
@@ -459,15 +464,122 @@ namespace ai::hyjal
                 for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
                 {
                     Player* p = ref->getSource();
-                    if (p && p != bot && p != ready && p->IsAlive() && p->IsInWorld() && p->IsInMap(bot) && !p->IsGameMaster())
+                    if (p && p != bot && p->IsAlive() && p->IsInWorld() && p->IsInMap(bot) && !p->IsGameMaster())
                         space = std::min(space, p->GetDistance2d(point.x, point.y));
                 }
-                choices.emplace_back(space - travel * .1f - .04f * std::hypot(point.x - Fire.x, point.y - Fire.y), &point);
+                float const pickup = receiver ? receiver->GetDistance2d(point.x, point.y)
+                    : std::hypot(point.x - Fire.x, point.y - Fire.y);
+                float const score = space < 12.f ? space - 100.f : -pickup - .25f * travel;
+                choices.emplace_back(score, &point);
             }
             std::sort(choices.begin(), choices.end(), [](auto const& a, auto const& b) { return a.first > b.first; });
             for (auto const& choice : choices)
                 if (run(*choice.second)) return true;
             return false;
+        }
+
+        // Meet the marked player from the inside. 31302 stuns within 10 yd
+        // 1.5 s after spawn. Use the sampled raid floor and stay outside it.
+        void Intercept(PlayerbotAI* ai, float x, float y)
+        {
+            Player* bot = ai->GetBot();
+            Post const* best = nullptr;
+            float cost = 0.f;
+            auto consider = [&](Post const& p)
+            {
+                float const gap = std::hypot(p.x - x, p.y - y);
+                // Allow both players their normal arrival tolerance.
+                if (gap < 10.f + 2.f * PostTolerance + 1.f) return;
+                float const score = gap + .35f * bot->GetDistance2d(p.x, p.y);
+                if ((!best || score < cost) && SafePost(bot, p))
+                {
+                    best = &p;
+                    cost = score;
+                }
+            };
+            consider(Center);
+            for (Post const& p : Healers) consider(p);
+            for (Post const& p : Ranged) consider(p);
+            if (!best) return;
+            if (At(bot, *best)) botmove::Hold(bot, MovementOwner::BossMechanic);
+            else Move(ai, *best);
+        }
+
+        void WaitForInfernal(PlayerbotAI* ai, Player* bot, Creature* boss)
+        {
+            if (bot->GetVictim() == boss) bot->AttackStop();
+            // Enrage costs armor. Pool its 20 rage only while free of attackers.
+            if (bot->getClass() == CLASS_DRUID && bot->getAttackers().empty()
+                && (bot->GetShapeshiftForm() == FORM_BEAR || bot->GetShapeshiftForm() == FORM_DIREBEAR)
+                && bot->GetPower(POWER_RAGE) < 200 && bot->HasSpell(5229) && bot->IsSpellReady(5229)
+                && !bot->HasAura(5229) && !ai->SkillIssuedThisTick())
+                ai->CastSpell(5229, bot, nullptr, false);
+
+            Player* marked = InfernoTarget(boss);
+            if (marked && marked != bot && marked->GetGroup() == bot->GetGroup())
+            {
+                uint32 const now = WorldTimer::getMSTime();
+                auto drop = encounterstate::SharedStore<Drop>().Find({reinterpret_cast<std::uintptr_t>(bot->GetMap()),
+                    bot->GetInstanceId(), marked->GetGUIDLow()}, now);
+                if (drop && drop->spot && WorldTimer::getMSTimeDiff(drop->at, now) <= 4000)
+                    Intercept(ai, drop->spot->x, drop->spot->y);
+                else Intercept(ai, marked->GetPositionX(), marked->GetPositionY());
+            }
+            else if (SafePost(bot, Center))
+            {
+                if (At(bot, Center)) botmove::Hold(bot, MovementOwner::BossMechanic);
+                else Move(ai, Center);
+            }
+        }
+
+        struct Redirect { ObjectGuid hunter; };
+
+        bool RedirectInfernal(PlayerbotAI* ai, Player* bot, Unit* add, Player* tank)
+        {
+            if (!tank || tank->HasCharmer() || add->IsIgnoringMisdirection()
+                || !bot->HasSpell(34477) || !PossibleAttackTargetsValue::AllowsDamageTarget(add, bot)) return false;
+            auto claim = encounterstate::SharedStore<Redirect>().Get({reinterpret_cast<std::uintptr_t>(bot->GetMap()),
+                bot->GetInstanceId(), add->GetGUIDLow()}, WorldTimer::getMSTime());
+            if (claim->hunter && claim->hunter != bot->GetObjectGuid()) return false;
+            bool const armed = bot->HasAura(34477);
+            if (armed && bot->getHostileRefManager().GetThreatRedirectionTarget() != tank) return false;
+            if (!armed && (claim->hunter || add->GetVictim() == tank || !bot->IsSpellReady(34477))) return false;
+            float const minimum = partypos::HunterMinimumShotCenterRange(bot, add);
+            if (bot->GetDistance(add, true, DIST_CALC_NONE) < minimum * minimum) return false;
+            bool const needTank = !armed && (!bot->IsWithinDistInMap(tank, 30.f) || !bot->IsWithinLOSInMap(tank));
+            if (needTank || !bot->IsWithinDistInMap(add, partypos::RangedRotationRange(bot, 35.f))
+                || !bot->IsWithinLOSInMap(add, true))
+            {
+                // Normal damage cannot close range while waiting for the
+                // opening threat lead. Only the nearest ready hunter steps up.
+                if (!ai->CanMove() || ai->IsJumping() || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+                auto rank = [&](Player* p)
+                {
+                    return std::make_pair(std::max(p->GetDistance(add), p->GetDistance(tank)), p->GetGUIDLow());
+                };
+                if (!armed)
+                    for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+                    {
+                        Player* p = ref->getSource();
+                        if (p && p != bot && p->getClass() == CLASS_HUNTER && p->IsAlive() && p->IsInWorld()
+                            && p->IsInMap(bot) && !p->isRealPlayer() && !p->IsStunned() && !p->HasCharmer()
+                            && p->HasSpell(34477) && p->IsSpellReady(34477) && !p->HasAura(34477)
+                            && p->GetDistance(add, true, DIST_CALC_NONE) >= minimum * minimum && rank(p) < rank(bot))
+                            return false;
+                    }
+                MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
+                botmove::Reserve(bot, MovementOwner::BossMechanic);
+                return botmove::MoveTo(bot, needTank ? tank : add, 22.f);
+            }
+            if (armed) return bot->HasGCD(nullptr) || misdirection::Shoot(ai, tank, add);
+            if (bot->HasGCD(nullptr) || ai->SkillIssuedThisTick() || bot->IsNonMeleeSpellCasted(false, false, true)
+                || !ai->CanCastSpell(34477, tank, 0)) return false;
+            // Only a successful cast claims the add. Other hunters keep their
+            // two-minute cooldown for later summons.
+            bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+            if (!ai->CastSpell(34477, tank, nullptr, false)) return false;
+            claim->hunter = bot->GetObjectGuid();
+            return true;
         }
 
         bool BossPosition(PlayerbotAI* ai)
@@ -486,13 +598,26 @@ namespace ai::hyjal
                 {
                     std::vector<Unit*> adds;
                     Infernals(bot, boss, adds);
-                    if (!adds.empty()) Place(ai, adds.front(), Fire, FireSeat);
-                    else if (boss->GetVictim() != bot && SafePost(bot, FireSeat))
+                    if (boss->GetVictim() == bot) return false;
+                    if (adds.empty())
                     {
-                        if (bot->GetVictim() == boss) bot->AttackStop();
-                        if (At(bot, FireSeat)) botmove::Hold(bot, MovementOwner::BossMechanic);
-                        else Move(ai, FireSeat);
+                        WaitForInfernal(ai, bot, boss);
+                        // Leave form recovery to the tank FSM.
+                        return bot->getClass() != CLASS_DRUID || bot->GetShapeshiftForm() == FORM_BEAR
+                            || bot->GetShapeshiftForm() == FORM_DIREBEAR;
+                    }
+                    Unit* add = adds.front();
+                    if (add->AI() && add->AI()->GetCombatScriptStatus())
+                    {
+                        Intercept(ai, add->GetPositionX(), add->GetPositionY());
                         return true;
+                    }
+                    if (add->GetVictim() == bot) Place(ai, add, Fire, FireSeat);
+                    else if (!bot->CanReachWithMeleeAttack(add) && ai->CanMove() && !ai->IsJumping())
+                    {
+                        MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
+                        botmove::Reserve(bot, MovementOwner::BossMechanic);
+                        botmove::MoveTo(bot, add, 2.f);
                     }
                 }
                 // Taking aggro and driving an already secured mob share the ordinary tank rotation.
@@ -500,6 +625,19 @@ namespace ai::hyjal
             }
             bool const heal = PlayerbotAI::IsHeal(bot);
             if (!heal && ai->IsMelee(bot)) return false;
+            if (!heal && boss->GetEntry() == NPC_ANETHERON)
+            {
+                std::vector<Unit*> adds;
+                Infernals(bot, boss, adds);
+                if (!adds.empty())
+                {
+                    if (bot->getClass() == CLASS_HUNTER && RedirectInfernal(ai, bot, adds.front(), Assign(bot).fire))
+                        return true;
+                    // Let the single-target rotation close range instead of
+                    // pulling the shooter back to a seat across the clearing.
+                    return false;
+                }
+            }
             Post const* seat = RaidSeat(bot, heal);
             if (!seat || !SafePost(bot, *seat)) return false;
             if (heal)
@@ -626,6 +764,42 @@ namespace ai::hyjal
         return chosen;
     }
 
+    bool ReserveRedirect(Player* bot)
+    {
+        if (!ActiveEncounter(bot) || bot->getClass() != CLASS_HUNTER
+            || bot->GetMap()->GetInstanceData()->GetData(TYPE_WINTERCHILL) != DONE || !Assign(bot).fire)
+            return false;
+        // Three redirects cover a 120 s cooldown at 50-55 s intervals.
+        // Spare hunters retain their ordinary opening redirect to the MT.
+        unsigned earlier = 0;
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* p = ref->getSource();
+            if (p && p->getClass() == CLASS_HUNTER && p->GetGUIDLow() < bot->GetGUIDLow()
+                && p->IsAlive() && p->IsInWorld() && p->IsInMap(bot) && !p->isRealPlayer()
+                && p->HasSpell(34477) && ++earlier == 3) return false;
+        }
+        return true;
+    }
+
+    Unit* InfernalFocus(PlayerbotAI* ai)
+    {
+        Player* bot = ai->GetBot();
+        if (!ActiveEncounter(bot) || bot->GetMap()->GetInstanceData()->GetData(TYPE_WINTERCHILL) != DONE
+            || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot)) return nullptr;
+        Creature* boss = Boss(bot);
+        if (!boss) return nullptr;
+        std::vector<Unit*> adds;
+        Infernals(bot, boss, adds);
+        Unit* best = nullptr;
+        for (Unit* add : adds)
+            if ((!best || add->GetHealth() < best->GetHealth())
+                && PossibleAttackTargetsValue::AllowsDamageTarget(add, bot)
+                && !AttackAction::WaitingForTankThreat(ai, bot, add))
+                best = add;
+        return best;
+    }
+
     bool FireGearFor(Player* bot)
     {
         return bot && bot->IsInWorld() && bot->GetMapId() == 534 && bot->GetGroup()
@@ -645,8 +819,8 @@ namespace ai::hyjal
         if (PlayerbotAI::IsTank(bot))
         {
             Tanks const tanks = Assign(bot);
+            // The free fire bear stages centrally until the marked player is known.
             if (bot == tanks.main) seat = &MainSeat;
-            else if (bot == tanks.fire) seat = &FireSeat;
         }
         else if (PlayerbotAI::IsHeal(bot) || !ai->IsMelee(bot))
             seat = RaidSeat(bot, PlayerbotAI::IsHeal(bot));

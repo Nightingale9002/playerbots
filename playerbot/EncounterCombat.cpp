@@ -119,7 +119,7 @@ namespace ai::encountercombat
 
     bool OwnsMisdirection(Player* bot)
     {
-        return vashj::Shielded(bot) || karathress::OwnsRedirect(bot) || gruul::OwnsMisdirection(bot)
+        return hyjal::ReserveRedirect(bot) || vashj::Shielded(bot) || karathress::OwnsRedirect(bot) || gruul::OwnsMisdirection(bot)
             || council::OwnsRedirect(bot) || magtheridon::HasPrepullPost(bot);
     }
 
@@ -707,6 +707,9 @@ namespace ai::encountercombat
     DamagePlan DamageTargets(PlayerbotAI* ai, bool melee, std::function<Unit*()> const& priority)
     {
         Player* bot = ai->GetBot();
+        if (bot && bot->GetMapId() == 534 && !melee)
+            if (Unit* add = hyjal::InfernalFocus(ai))
+                return {add, FocusMode::Single};
         if (bot && bot->GetMapId() == 550)
         {
             if (Unit* ember = alar::EmberFocus(bot))

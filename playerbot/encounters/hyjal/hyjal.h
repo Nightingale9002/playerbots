@@ -15,6 +15,8 @@ namespace ai::hyjal
     Player* Owner(Player* bot, Unit* enemy, bool* canAssist = nullptr);
     bool TankTargets(Player* bot, std::vector<Unit*>& targets);
     bool Preparing(Player* bot);
+    bool ReserveRedirect(Player* bot);
+    Unit* InfernalFocus(PlayerbotAI* ai);
     bool FireGearFor(Player* bot);
     bool StageForBoss(PlayerbotAI* ai);
     bool IdleRebirth(Player* bot);
