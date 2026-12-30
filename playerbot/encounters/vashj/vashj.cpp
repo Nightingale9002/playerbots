@@ -379,7 +379,12 @@ namespace ai::vashj
                         // the collector takes over, a threat swing is his to fix.
                         Player* bear=Member(bot,interceptTank);
                         unsigned const prior=pickup;
-                        if (!Member(bot,pickup))
+                        // A human tank cannot execute the bot intercept order.
+                        // Give the collector the assignment before melee range.
+                        if (pal && !pal->isRealPlayer() && bear && bear->isRealPlayer()
+                            && (!Member(bot,pickup) || pickup==interceptTank))
+                            pickup=collector;
+                        else if (!Member(bot,pickup))
                         {
                             pickup=bear ? interceptTank : pal ? collector : 0;
                             if (!pickup)
