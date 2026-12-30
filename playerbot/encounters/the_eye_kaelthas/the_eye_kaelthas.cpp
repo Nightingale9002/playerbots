@@ -5,6 +5,7 @@
 #include "Server/WorldPacket.h"
 #include "playerbot/PlayerbotAI.h"
 #include "playerbot/BotMovement.h"
+#include "playerbot/strategy/actions/AttackAction.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/SpreadGeometry.h"
 #include "playerbot/BotHazardPath.h"
@@ -1163,6 +1164,33 @@ namespace ai::the_eye_kaelthas
             spread::Point const opener{780.8f,-27.f,48.73f};
             if (bot == team.fire)
             {
+                // The opener only wins first contact. If she walks towards
+                // a healer it can end up inside her 10 yd Arcane Burst.
+                if (!preparing && (fire->GetVictim()==bot
+                    || fire->GetDistance2d(opener.x,opener.y,DIST_CALC_NONE)<15.f*15.f))
+                {
+                    float const gap = fire->GetDistance(bot,false,DIST_CALC_NONE);
+                    if (gap>=15.f*15.f && gap<=30.f*30.f && bot->IsWithinLOSInMap(fire,true))
+                    {
+                        if (!bot->movespline->Finalized()
+                            && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::BossMechanic)
+                            && partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY()))
+                            botmove::Hold(bot,MovementOwner::BossMechanic);
+                        return false;
+                    }
+                    // Leave immediate danger to Evade below. Otherwise finish
+                    // the current cast and aim well inside the firing band.
+                    if (gap<11.f*11.f || bot->IsNonMeleeSpellCasted(false)) return false;
+                    spread::Point const center{fire->GetPositionX(),fire->GetPositionY(),fire->GetPositionZ()};
+                    float const bearing = std::atan2(bot->GetPositionY()-center.y,bot->GetPositionX()-center.x);
+                    for (unsigned angle : {0u,25u,335u,50u,310u})
+                    {
+                        auto post = spread::InnerRingPoint(center,22.f,bearing,angle,360);
+                        if (gaze && gaze->IsAlive() && gaze->GetDistance2d(post.x,post.y)<20.f) continue;
+                        if (TakePost(bot,post,0.5f,spread::RouteEnd::Advance)) return true;
+                    }
+                    return false;
+                }
                 // The two engineer tanks are 26 and 28 yd from her spawn.
                 // Be closer at the wake-up while remaining clear of Arcane Burst.
                 if (!preparing && gaze && gaze->IsAlive() && gaze->GetDistance2d(opener.x,opener.y)<20.f)
@@ -1242,12 +1270,11 @@ namespace ai::the_eye_kaelthas
             constexpr unsigned northPosts[] = {124, 105, 90, 75, 60, 45, 134, 155, 60, 55};
             constexpr unsigned rangedPosts[] = {124, 134, 117, 211};
             unsigned const* posts = !medic ? rangedPosts : north ? northPosts : southPosts;
-            // The engineer tank sidesteps Bomb across the pillar. Once the
-            // healer has line of sight, do not send them back to the far
-            // side after every dodge. Apply the same safety checks in place.
-            bool const keepNorth = north && !preparing && bot->movespline->Finalized();
+            // Both tanks can be displaced. Keep a safe healing position
+            // with range and line of sight instead of chasing a moving ring.
+            bool const keepMedic = medic && !preparing && bot->movespline->Finalized();
             int const count = north ? 10 : medic ? 8 : 4;
-            for (int i = keepNorth ? -1 : 0; i < count; ++i)
+            for (int i = keepMedic ? -1 : 0; i < count; ++i)
             {
                 auto post = i < 0 ? spread::Point{bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()}
                     : spread::InnerRingPoint(center,i>=8 ? 48.f : 40.f,0.f,posts[i],360);
@@ -2191,7 +2218,10 @@ namespace ai::the_eye_kaelthas
             && early::StageAtEngineer(bot,actors.bomb)) return true;
         if (actors.fear && !actors.gaze && !actors.bomb && early::Waiting(early::Stored(bot,early::Capernian)))
         {
-            if (actors.fear->GetVictim()==bot && PlayerbotAI::IsTank(bot)
+            // The first fix on the nearest tank can disappear on a single
+            // heal. Keep attacking until the tank has the normal opening
+            // lead before pulling the baron towards his resurrection post.
+            if (PlayerbotAI::IsTank(bot) && AttackAction::CollectorHasLead(bot,actors.fear)
                 && early::TakePost(bot,early::FearCenter(bot),1.f,spread::RouteEnd::Advance)) return true;
             if (bot->getClass()==CLASS_WARLOCK && early::Roster(bot).fire==bot)
                 return early::FirePost(bot,true);
@@ -2257,7 +2287,6 @@ namespace ai::the_eye_kaelthas
 }
 
 #include "playerbot/EncounterCombat.h"
-#include "playerbot/strategy/actions/AttackAction.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "Movement/MoveSpline.h"
