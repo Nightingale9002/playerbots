@@ -7,6 +7,7 @@
 #include <cmath>
 #include <iterator>
 #include <tuple>
+#include "playerbot/PartyControl.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/BotMovement.h"
 #include "playerbot/PullbackSafety.h"
@@ -14,6 +15,7 @@
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/strategy/TankSplit.h"
+#include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "Entities/DynamicObject.h"
 #include "Spells/SpellMgr.h"
 #include "AI/ScriptDevAI/include/sc_grid_searchers.h"
@@ -31,6 +33,9 @@ namespace ai::hyjal
         constexpr Post Road{4987.36f, -1719.42f, 1335.72f};
         constexpr Post Inside{4987.66f, -1722.23f, 1335.34f};
         constexpr Post Corner{4981.02f, -1740.00f, 1332.63f};
+        // Follow the blacksmith side into camp without crossing the back line.
+        constexpr Post PullNear{4985.66f, -1750.17f, 1331.33f};
+        constexpr Post PullDeep{4999.51f, -1760.07f, 1329.95f};
         constexpr Post Rear{4998.34f, -1742.42f, 1330.87f};
 
         bool Alliance(Player* bot)
@@ -115,6 +120,45 @@ namespace ai::hyjal
         {
             bool const second = bot->GetMap()->GetInstanceData()->GetData(TYPE_WINTERCHILL) == DONE;
             return second ? wave >= 3 : wave == 4 || wave == 5 || wave >= 7;
+        }
+
+        Post const* TankPost(Player* bot, bool caster)
+        {
+            if (!caster) return &Inside;
+            if (!bot->IsInCombat()) return &Corner;
+
+            // A sheep next to the corner must not pull the tanks back onto it
+            // after the common CC planner has moved the pack. All tanks use
+            // the first clear post, including bears taking over abominations.
+            CreatureList nearby;
+            GetCreatureListWithEntryInGrid(nearby, bot, NPC_NECRO, 55.f);
+            bool corner = true, nearClear = true, deepClear = true, pending = false;
+            for (Creature* c : nearby)
+            {
+                if (!Invader(bot, c)) continue;
+                if (!PossibleAttackTargetsValue::ShouldKeepCrowdControlDistance(c, bot))
+                {
+                    if (!pending && PossibleAttackTargetsValue::IsCcMarked(c, bot))
+                        pending = partycontrol::PendingLongControl(bot, bot, c);
+                    continue;
+                }
+                // Allow for the melee pack stopping short of the tank. Actual
+                // splash admission still checks each target and its hitbox.
+                float const gap = 15.f + ATTACK_DISTANCE + PostTolerance + c->GetCombatReach();
+                auto clear = [&](Post const& p)
+                {
+                    return std::hypot(c->GetPositionX() - p.x, c->GetPositionY() - p.y) >= gap;
+                };
+                corner &= clear(Corner);
+                nearClear &= clear(PullNear);
+                deepClear &= clear(PullDeep);
+            }
+            if (corner) return &Corner;
+            // Do not drag a second marked target out of a cast in flight.
+            if (pending) return nullptr;
+            if (nearClear) return &PullNear;
+            // If all posts overlap CC, yield to the common separation planner.
+            return deepClear ? &PullDeep : nullptr;
         }
 
         struct Tanks { Player* main = nullptr; Player* fire = nullptr; };
@@ -680,7 +724,8 @@ namespace ai::hyjal
         if (!Alliance(bot)) return nullptr;
         unsigned const wave = bot->GetMap()->GetVariableManager().GetVariable(WORLD_STATE_MOUNT_HYJAL_WAVES);
         if (!wave || wave > 8) return nullptr;
-        return ShareAbomination(bot, CasterWave(bot, wave) ? Corner : Inside);
+        Post const* post = TankPost(bot, CasterWave(bot, wave));
+        return post ? ShareAbomination(bot, *post) : nullptr;
     }
 
     Player* Owner(Player* bot, Unit* enemy, bool* canAssist)
@@ -777,7 +822,9 @@ namespace ai::hyjal
         // tanks and the back line keep their posts during the wave.
         bool const melee = !tank && ai->IsMelee(bot) && !PlayerbotAI::IsHeal(bot);
         if (melee && post.arrived && bot->IsInCombat()) return false;
-        Post dest = tank ? (caster ? Corner : Inside) : Rear;
+        Post const* station = tank ? TankPost(bot, caster) : &Rear;
+        if (!station) return false;
+        Post dest = *station;
         bool const healer = !tank && PlayerbotAI::IsHeal(bot);
         if (caster && healer && bot->IsInCombat())
         {
