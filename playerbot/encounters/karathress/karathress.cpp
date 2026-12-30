@@ -56,6 +56,7 @@ namespace ai::karathress
     {
         std::map<unsigned, ObjectGuid> actors;
         unsigned tank[3]{};
+        std::vector<unsigned> reserves;
         std::vector<unsigned> healers;
         std::map<unsigned,unsigned> hunters;
         std::map<unsigned,unsigned> ranged;
@@ -84,7 +85,32 @@ namespace ai::karathress
         Player* Tank(Player* bot, Duty duty) const
         {
             Player* p = bot->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER, tank[duty]));
-            return p && p->IsAlive() && p->IsInWorld() && p->GetGroup() == bot->GetGroup() ? p : nullptr;
+            return p && p->IsAlive() && p->IsInWorld() && !p->HasCharmer()
+                && !p->IsBeingTeleported() && p->GetGroup() == bot->GetGroup() ? p : nullptr;
+        }
+
+        // Share a single live assignment with target selection, posts and healing.
+        // Never take a tank away from a living guard, or reclaim a filled post on resurrection.
+        void CoverVacancies(Player* bot)
+        {
+            for (Duty duty : {Main, Storm, Caster})
+            {
+                if (Tank(bot,duty) || !Actor(bot,duty == Main ? Boss : duty == Storm ? Shaman : Priest)) continue;
+                for (unsigned id : reserves)
+                {
+                    if (id == tank[Main] || (id == tank[Storm] && Actor(bot,Shaman))
+                        || (id == tank[Caster] && Actor(bot,Priest))) continue;
+                    Player* p = bot->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,id));
+                    if (!p || !p->IsAlive() || !p->IsInWorld() || p->GetGroup() != bot->GetGroup()
+                        || p->HasCharmer() || p->IsBeingTeleported() || !p->GetPlayerbotAI()
+                        || p->isRealPlayer() || !PlayerbotAI::IsTank(p)) continue;
+                    if (tank[Storm] == id) tank[Storm] = 0;
+                    if (tank[Caster] == id) tank[Caster] = 0;
+                    tank[duty] = id;
+                    received[duty] = false;
+                    break;
+                }
+            }
         }
 
         // Cache only the summoned identities. Victims, threat and kill order are live.
@@ -94,6 +120,7 @@ namespace ai::karathress
             if (!engagedAt) engagedAt = now;
             if (checked && WorldTimer::getMSTimeDiff(checked,now) < 200) return;
             checked = now;
+            if (boss->IsInCombat()) CoverVacancies(bot);
             CreatureList nearby;
             if (auto* hunter = Actor(bot,Hunter))
                 if (auto* companion = hunter->GetPet())
@@ -134,6 +161,8 @@ namespace ai::karathress
                     && (r.member.classId == CLASS_PALADIN) == paladin)
                     s->tank[next++] = r.member.guid;
         if (!s->tank[Caster]) return {};
+        for (auto const& r : roster)
+            if (r.member.tank && !r.human) s->reserves.push_back(r.member.guid);
         // Keep chain heals and the holy priest available for Water Bolt Volley.
         for (bool raid : {false,true})
             for (auto const& r : roster)

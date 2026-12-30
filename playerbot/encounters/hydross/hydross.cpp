@@ -114,8 +114,41 @@ namespace ai::hydross
         {
             if (useReady)
             {
-                Tanks const ready = LockedTanks(bot);
-                if (ready.ice && ready.nature && ready.adds) return ready;
+                Tanks ready = LockedTanks(bot);
+                if (ready.ice && ready.nature)
+                {
+                    // A missing collector must never reshuffle the two resistance sets.
+                    auto able = [](Player* p) {
+                        return p && p->IsInWorld() && p->IsAlive() && !p->HasCharmer() && !p->IsBeingTeleported();
+                    };
+                    if (able(ready.adds)) return ready;
+                    if (Engaged(EncounterBoss(bot)))
+                    {
+                        ready.adds = nullptr;
+                        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+                        {
+                            Player* p = ref->getSource();
+                            if (!able(p) || p == ready.ice || p == ready.nature || !p->IsInMap(bot)
+                                || !InArena(p) || !p->GetPlayerbotAI() || p->isRealPlayer() || !PlayerbotAI::IsTank(p)) continue;
+                            auto priority = [](Player* p) {
+                                return std::make_pair(p->getClass() != CLASS_PALADIN, p->GetGUIDLow());
+                            };
+                            if (!ready.adds || priority(p) < priority(ready.adds)) ready.adds = p;
+                        }
+                        // Keep the new collector when the original tank is revived.
+                        if (ready.adds)
+                        {
+                            std::lock_guard<std::mutex> lock(readyMutex);
+                            auto it = readyByGroup.find(bot->GetGroup()->GetId());
+                            if (it != readyByGroup.end() && it->second.instance == bot->GetInstanceId()
+                                && it->second.ice == ready.ice->GetObjectGuid()
+                                && it->second.nature == ready.nature->GetObjectGuid())
+                                it->second.adds = ready.adds->GetObjectGuid();
+                        }
+                        return ready;
+                    }
+                    if (ready.adds) return ready;
+                }
             }
             std::vector<Player*> candidates;
             for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
