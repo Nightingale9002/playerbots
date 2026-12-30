@@ -406,11 +406,23 @@ namespace ai::alar
             if (descend && bot->GetPositionZ() > 3.f)
             {
                 Point const& low = jumpPost ? *jumpPost : NearestFloor(bot);
-                if (botmove::JumpTo(bot, low.x, low.y, low.z, false,
-                    [bot](WorldPosition const& p, std::vector<WorldPosition> const&)
-                    {
-                        return p.getZ() < bot->GetPositionZ() - 2.f && partypos::SafeFromHazards(bot, p.getX(), p.getY());
-                    })) return true;
+                auto tryDrop = [bot](Point const& aim)
+                {
+                    return botmove::JumpTo(bot, aim.x, aim.y, aim.z, false,
+                        [bot](WorldPosition const& p, std::vector<WorldPosition> const&)
+                        {
+                            return p.getZ() < bot->GetPositionZ() - 2.f && partypos::SafeFromHazards(bot, p.getX(), p.getY());
+                        });
+                };
+                if (tryDrop(low)) return true;
+                // Under the gallery the nearest direction can hit the ceiling.
+                // During ground recovery also try the adjacent same-side post.
+                if (jumpPost)
+                {
+                    unsigned const side = bot->GetPositionY() < 0.f ? 2u : 1u;
+                    Point const& adjacent = jumpPost == &Floor[side] ? Floor[side == 1 ? 0 : 3] : Floor[side];
+                    if (tryDrop(adjacent)) return true;
+                }
             }
             char const* failure = nullptr;
             bool const moving = encounterposition::MoveToPoint(bot, goal, {}, nullptr, tolerance, false,
