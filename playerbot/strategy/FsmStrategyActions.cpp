@@ -1,5 +1,3 @@
-#include "playerbot/encounters/hyjal/hyjal.h"
-#include "playerbot/encounters/the_eye_kaelthas/the_eye_kaelthas.h"
 #include "playerbot/encounters/curator/curator.h"
 #include "playerbot/playerbot.h"
 #include "FsmStrategyActions.h"
@@ -247,7 +245,7 @@ bool ai::dpsfsm::detail::TickRegisteredActions(PlayerbotAI* ai, StrategyActionPh
                 || (!rule.resurrection && PlayerbotAI::IsHeal(bot))) continue;
             // Only explicitly released bears may leave tank form for Rebirth.
             if (rule.resurrection && PlayerbotAI::IsTank(bot)
-                && !ai::hyjal::IdleRebirth(bot) && !ai::the_eye_kaelthas::IdleRebirth(bot)) continue;
+                && !CastRebirthAction::TankReady(bot)) continue;
             Action* action = primaryEngine->aiObjectContext->GetAction(rule.action);
             if (!action || !primaryEngine->IsRestrictedSupportAction(action, rule.relevance)) continue;
             Trigger* trigger = primaryEngine->aiObjectContext->GetTrigger(rule.trigger);
@@ -319,7 +317,7 @@ bool ai::dpsfsm::detail::TickRegisteredActions(PlayerbotAI* ai, StrategyActionPh
                     && IsFsmSupportAction(parent) && dynamic_cast<CastCasterFormAction*>(action)
                     && bot->getClass() == CLASS_DRUID
                     && (!ai->IsTank(bot) || (parent->getName() == "rebirth"
-                        && (ai::hyjal::IdleRebirth(bot) || ai::the_eye_kaelthas::IdleRebirth(bot))))
+                        && CastRebirthAction::TankReady(bot)))
                     && !HasPendingEmergencyHeal(ai);
                 if ((encounteradds::PolicyBoss(ai->GetBot()) || ai::curator::FocusTarget(ai->GetBot()))
                     && !preparation && !engine->IsRestrictedSupportAction(action,candidate.relevance))
