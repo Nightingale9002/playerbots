@@ -5,6 +5,7 @@
 #include "Server/WorldPacket.h"
 #include "playerbot/PlayerbotAI.h"
 #include "playerbot/BotMovement.h"
+#include "playerbot/HunterMisdirection.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/SpreadGeometry.h"
@@ -44,6 +45,7 @@ namespace ai::the_eye_kaelthas
             int gazeStep = 0;
             bool weaponsSeen = false;
             uint32 raisedAt = 0;
+            bool baronShot = false;
         };
 
         // Identity only. Never dereference a stored AI pointer.
@@ -1189,6 +1191,47 @@ namespace ai::the_eye_kaelthas
             return !active && it->second.weaponsSeen;
         }
 
+        // Keep one shooter in range of both the body and the tremor-covered
+        // tank. An armed hunter retains the assignment after starting the CD.
+        bool BaronHunter(Player* bot, Player* tank)
+        {
+            if (!tank || bot->getClass()!=CLASS_HUNTER) return false;
+            Player* first = nullptr;
+            for (auto* ref=bot->GetGroup()->GetFirstMember(); ref; ref=ref->next())
+            {
+                Player* p=ref->getSource();
+                if (!p || p->getClass()!=CLASS_HUNTER || !p->IsAlive() || !p->IsInMap(bot)
+                    || !p->GetPlayerbotAI() || p->isRealPlayer() || p->HasCharmer() || !p->HasSpell(34477)) continue;
+                if (p->HasAura(34477))
+                {
+                    if (p->getHostileRefManager().GetThreatRedirectionTarget()==tank) return p==bot;
+                    continue;
+                }
+                if (p->IsSpellReady(34477) && (!first || p->GetGUIDLow()<first->GetGUIDLow())) first=p;
+            }
+            return first==bot;
+        }
+
+        bool OpenBaron(PlayerbotAI* ai, Creature* fear)
+        {
+            Player* bot=ai->GetBot();
+            if (bot->getClass()!=CLASS_HUNTER || !bot->HasAura(34477)) return false;
+            {
+                std::lock_guard<std::mutex> lock(guard);
+                auto it=phases.find(ai);
+                if (it==phases.end() || it->second.instance!=bot->GetInstanceId()
+                    || it->second.player!=bot->GetGUIDLow() || it->second.baronShot || !it->second.raisedAt
+                    || WorldTimer::getMSTimeDiff(it->second.raisedAt,WorldTimer::getMSTime())>=6000) return false;
+            }
+            Player* tank=Roster(bot,true).main;
+            if (!tank || fear->getThreatManager().getThreat(tank)>=1500.f
+                || !misdirection::Shoot(ai,tank,fear)) return false;
+            std::lock_guard<std::mutex> lock(guard);
+            auto it=phases.find(ai);
+            if (it!=phases.end()) it->second.baronShot=true;
+            return true;
+        }
+
         // Stage against the four actual bodies before resurrection. Once
         // awake, don't chase a moving gaze with the entire ranged formation.
         bool ReturnPost(Player* bot, Creature* fire, bool preparing)
@@ -1283,12 +1326,21 @@ namespace ai::the_eye_kaelthas
                 // range. Keep the firing group as close to the loop as possible.
                 spread::Point const* best = nullptr;
                 float bestOffset = 0.f;
+                bool const redirect = fear && BaronHunter(bot,team.main);
+                spread::Point const* shot = nullptr;
                 for (auto const& post : posts)
                 {
                     if ((gaze && gaze->GetDistance2d(post.x,post.y,DIST_CALC_NONE)<22.f*22.f)
-                        || (fear && fear->GetDistance2d(post.x,post.y,DIST_CALC_NONE)<RoarPost*RoarPost)
                         || (bomb && bomb->GetDistance2d(post.x,post.y,DIST_CALC_NONE)<15.f*15.f)
                         || fire->GetDistance2d(post.x,post.y,DIST_CALC_NONE)<(clearance+1.f)*(clearance+1.f)) continue;
+                    float const gap2=fear ? fear->GetDistance2d(post.x,post.y,DIST_CALC_NONE) : 0.f;
+                    if (fear && gap2<RoarPost*RoarPost)
+                    {
+                        if (redirect && !shot && gap2>=18.f*18.f && gap2<=26.f*26.f
+                            && fear->IsWithinLOS(post.x,post.y,post.z+bot->GetCollisionHeight())
+                            && partypos::SafeFromHazards(bot,post.x,post.y)) shot=&post;
+                        continue;
+                    }
                     float const offset = std::hypot(post.x-Rally.x,post.y-Rally.y);
                     float const distance = gaze ? std::sqrt(gaze->GetDistance2d(post.x,post.y,DIST_CALC_NONE)) : 0.f;
                     float const score = offset + 4.f*std::max(0.f,distance-31.f);
@@ -1296,7 +1348,19 @@ namespace ai::the_eye_kaelthas
                     if (gaze && !gaze->IsWithinLOS(post.x,post.y,post.z+bot->GetCollisionHeight())) continue;
                     best = &post;
                     bestOffset = score;
-                    if (score==0.f) break;
+                    if (score==0.f && !redirect) break;
+                }
+                if (shot)
+                {
+                    if (!partypos::ReachedPoint2d(bot,shot->x,shot->y,1.f))
+                        return TakePost(bot,*shot,1.f,spread::RouteEnd::Advance);
+                    // Wait for the resurrection cast, not the last weapon.
+                    if (CurrentWave(bot)==Wave::Advisors && !bot->HasAura(34477)
+                        && !bot->HasGCD(nullptr) && !bot->IsNonMeleeSpellCasted(false)
+                        && team.main->IsWithinDistInMap(fear,6.f) && bot->IsWithinDistInMap(team.main,30.f)
+                        && bot->IsWithinLOSInMap(team.main) && !bot->GetPlayerbotAI()->SkillIssuedThisTick())
+                        bot->GetPlayerbotAI()->CastSpell(34477,team.main,nullptr,false);
+                    return true;
                 }
                 return best && (partypos::ReachedPoint2d(bot,best->x,best->y,1.f)
                     || TakePost(bot,*best,1.f,spread::RouteEnd::Advance));
@@ -2274,6 +2338,8 @@ namespace ai::the_eye_kaelthas
             && early::EquipWeapons(ai, bot, true)) return true;
         if (actors.fear && early::CurrentWave(bot) == Wave::Advisors
             && early::WardBaronTank(ai, bot, false)) return true;
+        if (!overlap && actors.fear && actors.gaze && actors.gaze->GetVictim()!=bot
+            && early::OpenBaron(ai,actors.fear)) return true;
         if (early::AvoidRoar(bot,actors)) return true;
         if (!actors.fire) return false;
         Player* const holder = early::Roster(bot).fire;
