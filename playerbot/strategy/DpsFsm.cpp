@@ -62,6 +62,7 @@
 #include "playerbot/strategy/paladin/PaladinAuraPolicy.h"
 #include "playerbot/WeaponEnchantPolicy.h"
 #include "playerbot/strategy/warlock/WarlockAuraPolicy.h"
+#include "playerbot/encounters/alar/alar.h"
 #include "playerbot/strategy/RaidDebuffPolicy.h"
 #include "MotionGenerators/MovementGenerator.h"
 #include "playerbot/CreatureThreatRules.h"
@@ -9987,7 +9988,8 @@ namespace ai
     bool WarlockDestructionUsesFire(PlayerbotAI* ai, BotMem* m, Snapshot const& s)
     {
         // 同一套毁灭天赋按团队配置选择填充，准备宠物也使用同一方向。
-        return m->spec == Spec::Destruction && warlockaura::TeamPrefersFire(s.bot)
+        return m->spec == Spec::Destruction && !alar::PreferShadow(s.bot)
+            && warlockaura::TeamPrefersFire(s.bot)
             && SpellId(ai, s.bot, m, "incinerate", false);
     }
 

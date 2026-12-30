@@ -2,6 +2,7 @@
 #include "playerbot/BotMovement.h"
 #include "playerbot/SpreadGeometry.h"
 #include "Entities/Pet.h"
+#include "Spells/Spell.h"
 #include "playerbot/EncounterStateStore.h"
 #include "playerbot/MovementPlanningTick.h"
 #include "playerbot/PartyPositionCoordinator.h"
@@ -136,7 +137,11 @@ namespace ai::alar
         {
             // Flight is applied on aggro and removed by RemoveAllAurasOnDeath.
             // Diving also goes to the high centre, but never has Flight.
-            if (boss->getStandState() == UNIT_STAND_STATE_DEAD) return {Stage::Rebirth};
+            // The script stands up before Rebirth actually hits.
+            Spell* cast = boss->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            if (boss->getStandState() == UNIT_STAND_STATE_DEAD
+                || (cast && cast->m_spellInfo->Id == 34342 && cast->getState() != SPELL_STATE_FINISHED))
+                return {Stage::Rebirth};
             if (!boss->HasAura(Flight))
                 return {boss->HasAura(Dive) || boss->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_UNINTERACTIBLE)
                     ? Stage::Diving : Stage::Ground};
@@ -360,6 +365,14 @@ namespace ai::alar
             encounterposition::DriveBossToPoint(ai, bot, point, MovementOwner::BossMechanic, s.moveAt, s.logAt);
         }
 
+        bool QuillShot(Player* bot, Creature* boss, Scene scene)
+        {
+            return scene.stage == Stage::Retreat && boss->HasAura(Quills)
+                && !PlayerbotAI::IsTank(bot) && !PlayerbotAI::IsHeal(bot)
+                && bot->GetPlayerbotAI() && !bot->GetPlayerbotAI()->IsMelee(bot)
+                && bot->GetPositionZ() <= 3.f;
+        }
+
         bool Ready(Scene scene)
         {
             return scene.stage == Stage::Ground || (scene.stage == Stage::Platform && scene.landed);
@@ -542,6 +555,18 @@ namespace ai::alar
         return Assign(bot, static_cast<Creature*>(target), Scene{Stage::Platform}).lead;
     }
 
+    bool PreferShadow(Player* bot)
+    {
+        // Match the ready-check room before the first attack and keep the
+        // same sacrifice through platform changes, dives and Ember swaps.
+        if (!bot || bot->GetMapId() != Eye || !bot->IsInWorld() || !bot->GetGroup()) return false;
+        if (bot->IsInCombat()) return Active(bot) != nullptr;
+        if (!bot->IsWithinDist2d(333.f, 0.f, 90.f)) return false;
+        auto* instance = dynamic_cast<ScriptedInstance*>(bot->GetInstanceData());
+        Creature* boss = instance ? instance->GetSingleCreatureFromStorage(Alar, true) : nullptr;
+        return boss && boss->IsAlive();
+    }
+
     bool ReadyForCheck(Player* bot, Unit* target, bool move)
     {
         if (!bot || !bot->GetGroup() || !target || target->GetEntry() != Alar || !target->IsCreature()
@@ -703,13 +728,18 @@ namespace ai::alar
 
         Unit* Focus(Player* bot, Creature* boss, Scene scene)
         {
+            bool const quills = QuillShot(bot, boss, scene);
+            bool const dive = scene.stage == Stage::Diving && boss->GetPositionZ() > 3.f;
+            bool const spare = quills || dive;
             if (!bot->GetPlayerbotAI() || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot)
-                || (scene.stage != Stage::Ground && scene.stage != Stage::Platform)) return nullptr;
+                || (!spare && scene.stage != Stage::Ground && scene.stage != Stage::Platform)) return nullptr;
             bool const melee = bot->GetPlayerbotAI()->IsMelee(bot);
+            if (spare && (melee || bot->GetPositionZ() > 3.f
+                || !partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY()))) return nullptr;
             bool const support = !melee && bot->getClass() != CLASS_HUNTER;
             // Shadow Word: Pain and Vampiric Touch can finish an Ember long
             // after the low-health collector has called a damage stop.
-            if (support && (scene.stage != Stage::Ground || bot->getClass() == CLASS_PRIEST)) return nullptr;
+            if (support && ((!spare && scene.stage != Stage::Ground) || bot->getClass() == CLASS_PRIEST)) return nullptr;
             Duty const duty = Assign(bot, boss, scene);
             Player* tank = duty.collector;
             // Keep finishers off the moving pack during the post-Quills handoff.
@@ -727,10 +757,17 @@ namespace ai::alar
             if (!focus || (melee && !MeleeWindow(focus))) return nullptr;
             // Let melee work the healthy Ember. Hunters stay on Al'ar until
             // the melee team withdraws, then finish from outside the blast.
-            if (bot->getClass() == CLASS_HUNTER && MeleeWindow(focus)) return nullptr;
+            if (spare)
+            {
+                // No pursuit. Avoid detonating an Ember during Quills.
+                if ((quills && focus->GetHealthPercent() <= 50.f)
+                    || !bot->IsWithinDistInMap(focus, 30.f) || !bot->IsWithinLOSInMap(focus, true)
+                    || focus->GetDistance2d(bot->GetPositionX(), bot->GetPositionY()) < 16.f) return nullptr;
+            }
+            else if (bot->getClass() == CLASS_HUNTER && MeleeWindow(focus)) return nullptr;
             // A second wave is overlapping the first. Help from the firing
             // line, without dragging casters into the pack or away from Al'ar.
-            if (support && (pressure < 3 || !bot->IsWithinDistInMap(focus, 30.f)
+            if (support && !spare && (pressure < 3 || !bot->IsWithinDistInMap(focus, 30.f)
                 || !bot->IsWithinLOSInMap(focus, true))) return nullptr;
             // Leave room for the death blast and incoming swings. Stop
             // direct damage before the last volley is already in flight.
@@ -738,13 +775,17 @@ namespace ai::alar
             // Reserve the last casts while a boss tank is still close.
             // Projectiles from the prior volley can land after target swaps.
             bool const finishing = focus->GetHealthPercent() <= 20.f;
-            if (finishing || (scene.stage == Stage::Ground && focus->GetHealthPercent() <= 50.f))
+            if (finishing || ((dive || scene.stage == Stage::Ground) && focus->GetHealthPercent() <= 50.f))
                 for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
                 {
                     Player* p = ref->getSource();
                     if (!p || p == tank || !p->IsAlive() || !p->IsInWorld() || !p->IsInMap(bot)
                         || p->IsGameMaster()) continue;
-                    bool const bossTank = scene.stage == Stage::Ground && PlayerbotAI::IsTank(p);
+                    if (finishing)
+                        if (Pet* pet = p->GetPet(); pet && pet->IsAlive() && pet->IsInMap(bot)
+                            && focus->GetDistance2d(pet->GetPositionX(), pet->GetPositionY()) < 15.f)
+                            return nullptr;
+                    bool const bossTank = (dive || scene.stage == Stage::Ground) && PlayerbotAI::IsTank(p);
                     if ((finishing || bossTank)
                         && focus->GetDistance2d(p->GetPositionX(), p->GetPositionY()) < (bossTank ? 18.f : 15.f))
                         return nullptr;
@@ -766,7 +807,14 @@ namespace ai::alar
         Creature* boss = Active(bot);
         if (!boss) return false;
         Scene const scene = Observe(boss);
-        if (scene.stage == Stage::Retreat || scene.stage == Stage::Rebirth || scene.stage == Stage::Diving)
+        Unit* const current = bot->GetPet()->GetVictim();
+        if (current && current->GetEntry() == Ember && current->GetHealthPercent() <= 50.f) return true;
+        Unit* const intended = target ? target : bot->GetVictim();
+        if (intended && intended->GetEntry() == Ember && intended->GetHealthPercent() <= 50.f) return true;
+        if (scene.stage == Stage::Retreat || scene.stage == Stage::Diving)
+            return !intended || intended->GetEntry() != Ember || intended != Focus(bot, boss, scene)
+                || !partypos::SafeFromHazards(bot, intended->GetPositionX(), intended->GetPositionY());
+        if (scene.stage == Stage::Rebirth)
             return true;
         // A ground pet chasing the flying boss reaches the gallery too
         // late to get back before Quills. Stay available for floor adds.
@@ -816,7 +864,7 @@ namespace ai::alar
         bool const tank = PlayerbotAI::IsTank(bot);
         bool const cover = scene.stage == Stage::Ground && !tank && PlayerbotAI::IsHeal(bot);
         Duty const d = tank || cover ? Assign(bot, boss, scene) : Duty{};
-        if (bot->GetVictim() == boss && (!Ready(scene) || (tank && (d.lead != bot || !CanEngage(bot, boss, scene)))))
+        if (bot->GetVictim() == boss && ((!Ready(scene) && !QuillShot(bot, boss, scene)) || (tank && (d.lead != bot || !CanEngage(bot, boss, scene)))))
             bot->AttackStop();
         Unit* const carried = bot->GetVictim();
         if (carried && carried->GetEntry() == Ember
@@ -955,9 +1003,21 @@ namespace ai::alar
         }
         if (ai->IsJumping()) return true;
         if (scene.stage == Stage::Rebirth)
-            return Move(bot, RebirthPost(bot, d.lead, d.collector), true);
+        {
+            Move(bot, RebirthPost(bot, d.lead, d.collector), true);
+            return true;
+        }
         if (scene.stage == Stage::Retreat)
         {
+            if (QuillShot(bot, boss, scene))
+            {
+                if (EmberFocus(bot) || bot->IsNonMeleeSpellCasted(false)) return false;
+                // Close only the horizontal gap during the high hover.
+                Point const centre{boss->GetPositionX(), boss->GetPositionY(), Outside.z};
+                if (!partypos::ReachedPoint2d(bot, centre.x, centre.y, 5.f))
+                    return Move(bot, centre, false, 5.f);
+                return false;
+            }
             // The two possible landings after Quills are 0 and 3. Stage each
             // tank on its own safe side until a real destination is visible.
             if (bot == d.collector && (!carried || (carried->GetEntry() == Ember && Secured(bot, carried))))
@@ -1037,9 +1097,9 @@ namespace ai::alar
         Creature* boss = Active(bot);
         if (!boss) return true;
         Scene const scene = Observe(boss);
-        if (target == boss && !Ready(scene)) return false;
+        if (target == boss && !Ready(scene) && !QuillShot(bot, boss, scene)) return false;
         // A dying Ember can knock its tank across the room into the quill ring.
-        if (target->GetEntry() == Ember && scene.stage == Stage::Retreat) return false;
+        if (target->GetEntry() == Ember && scene.stage == Stage::Retreat && PlayerbotAI::IsTank(bot)) return false;
         if (!PlayerbotAI::IsTank(bot))
         {
             if (target->GetEntry() == Ember) return target == Focus(bot, boss, scene);
@@ -1058,7 +1118,7 @@ namespace ai::alar
         // The opening pickup, attack admission and elite AoE gates still apply.
         return target && target->GetEntry() == Alar && target->GetMapId() == Eye
             && target->HasAura(Flight) && Active(bot) == target
-            && Ready(Observe(static_cast<Creature*>(target)))
+            && (Ready(Observe(static_cast<Creature*>(target))) || target->HasAura(Quills))
             && !PlayerbotAI::IsTank(bot) && !target->CanReachWithMeleeAttack(bot);
     }
 

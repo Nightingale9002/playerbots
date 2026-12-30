@@ -9,6 +9,7 @@ namespace ai::alar
 {
     Player* CombatTank(Player* bot, Unit* target);
     Player* OpeningTank(Player* bot, Unit* target);
+    bool PreferShadow(Player* bot);
     bool ReadyForCheck(Player* bot, Unit* target, bool move);
     bool WisdomCollector(Player* bot);
     bool HoldConsecration(Player* bot);
