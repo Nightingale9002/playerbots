@@ -1,4 +1,5 @@
 #pragma once
+#include "playerbot/EncounterCombat.h"
 #include "playerbot/encounters/hyjal/hyjal.h"
 #include "playerbot/encounters/the_eye_kaelthas/the_eye_kaelthas.h"
 #include "playerbot/strategy/actions/GenericActions.h"
@@ -91,7 +92,6 @@ namespace ai
 		CastRebirthAction(PlayerbotAI* ai) : CastSpellTargetAction(ai, "rebirth", "revive targets") {}
         std::string GetReachActionName() override { return "reach party member to heal"; }
         std::string GetTargetName() override { return "party member to resurrect"; }
-        static bool TankReady(Player* player);
 
         // [2026-12-05 站长口径] 非 boss 战斗不用战复：小怪/野外战斗里把复生的 CD 留给 boss。
         //   脱战复活与 boss 战保持原样；判据是 `DpsFsm.cpp → InBossFight()`。
@@ -102,7 +102,7 @@ namespace ai
             {
                 if (PlayerbotAI::IsTank(bot))
                 {
-                    if (!TankReady(bot)) return false;
+                    if (!ai::encountercombat::TankReadyForRebirth(bot)) return false;
                 }
                 else if (!ai::dpsfsm::InBossFight(bot) && !ai::hyjal::IdleRebirth(bot)
                     && !ai::the_eye_kaelthas::IdleRebirth(bot))

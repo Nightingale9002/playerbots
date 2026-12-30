@@ -17,6 +17,7 @@ namespace ai::vashj
     struct State;
     std::shared_ptr<State> Bind(Creature* boss, unsigned main, std::vector<encountergroup::ReadyMember> const& roster);
     bool Tick(PlayerbotAI* ai);
+    bool HasTankDuty(Player* bot);
     bool OwnsPost(Player* bot);
     bool HealDuty(Player* bot, Player*& tank, bool& dedicated);
     Player* GroundingAnchor(Player* bot);

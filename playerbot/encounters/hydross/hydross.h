@@ -31,6 +31,7 @@ namespace ai::hydross
     double DamageWindowSeconds(Player* bot, Unit* target);
     Player* HealingAnchor(Player* member);
     Player* AssignedBossTank(Player* bot, Unit* target, Player** scheduled = nullptr);
+    bool HasTankDuty(Player* bot);
     bool IsCollector(Player* bot);
     bool HasFormation(Unit const* target);
     encountertactics::FormationGeometry FormationFor(Player* bot, Unit* target);

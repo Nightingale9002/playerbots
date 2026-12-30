@@ -539,6 +539,13 @@ namespace ai::hydross
         return ActiveTank(tanks, boss);
     }
 
+    bool HasTankDuty(Player* bot)
+    {
+        if (!Engaged(EncounterBoss(bot))) return false;
+        Tanks const tanks = AssignTanks(bot);
+        return bot == tanks.ice || bot == tanks.nature || bot == tanks.adds;
+    }
+
     bool IsCollector(Player* bot)
     {
         return bot && bot->getClass() == CLASS_PALADIN && EncounterBoss(bot) && AssignTanks(bot).adds == bot;

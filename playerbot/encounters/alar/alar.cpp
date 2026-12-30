@@ -677,6 +677,14 @@ namespace ai::alar
         return false;
     }
 
+    bool HasTankDuty(Player* bot)
+    {
+        Creature* boss = Active(bot);
+        if (!boss) return false;
+        Duty const d = Assign(bot, boss, Observe(boss));
+        return bot == d.lead || bot == d.next || bot == d.collector;
+    }
+
     bool WisdomCollector(Player* bot)
     {
         if (!bot || bot->getClass() != CLASS_PALADIN || !PlayerbotAI::IsTank(bot)) return false;

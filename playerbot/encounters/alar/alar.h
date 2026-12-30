@@ -15,6 +15,7 @@ namespace ai::alar
     Player* OpeningTank(Player* bot, Unit* target);
     bool PreferShadow(Player* bot);
     bool ReadyForCheck(Player* bot, Unit* target, bool move);
+    bool HasTankDuty(Player* bot);
     bool WisdomCollector(Player* bot);
     bool HoldConsecration(Player* bot);
     bool RecallPet(Player* bot, Unit* target);

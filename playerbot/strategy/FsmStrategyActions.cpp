@@ -1,6 +1,7 @@
 #include "playerbot/encounters/curator/curator.h"
 #include "playerbot/playerbot.h"
 #include "FsmStrategyActions.h"
+#include "playerbot/EncounterCombat.h"
 #include "FsmSupportRules.h"
 #include "Engine.h"
 #include "ReactionEngine.h"
@@ -243,14 +244,14 @@ bool ai::dpsfsm::detail::TickRegisteredActions(PlayerbotAI* ai, StrategyActionPh
         {
             if (rule.playerClass != bot->getClass()
                 || (!rule.resurrection && PlayerbotAI::IsHeal(bot))) continue;
-            // Only explicitly released bears may leave tank form for Rebirth.
-            if (rule.resurrection && PlayerbotAI::IsTank(bot)
-                && !CastRebirthAction::TankReady(bot)) continue;
             Action* action = primaryEngine->aiObjectContext->GetAction(rule.action);
             if (!action || !primaryEngine->IsRestrictedSupportAction(action, rule.relevance)) continue;
             Trigger* trigger = primaryEngine->aiObjectContext->GetTrigger(rule.trigger);
             Event const event = observe(primaryEngine, trigger);
             if (!event) continue;
+            // Resolve live tank duties only when there is a resurrection request.
+            if (rule.resurrection && PlayerbotAI::IsTank(bot)
+                && !encountercombat::TankReadyForRebirth(bot)) continue;
             if (primaryEngine->IsRestrictedSupportAction(action, rule.relevance))
                 candidates.push_back({rule.trigger, "fsm::support", rule.action, trigger, event,
                     rule.relevance, false, primaryEngine, false});
@@ -317,7 +318,7 @@ bool ai::dpsfsm::detail::TickRegisteredActions(PlayerbotAI* ai, StrategyActionPh
                     && IsFsmSupportAction(parent) && dynamic_cast<CastCasterFormAction*>(action)
                     && bot->getClass() == CLASS_DRUID
                     && (!ai->IsTank(bot) || (parent->getName() == "rebirth"
-                        && CastRebirthAction::TankReady(bot)))
+                        && encountercombat::TankReadyForRebirth(bot)))
                     && !HasPendingEmergencyHeal(ai);
                 if ((encounteradds::PolicyBoss(ai->GetBot()) || ai::curator::FocusTarget(ai->GetBot()))
                     && !preparation && !engine->IsRestrictedSupportAction(action,candidate.relevance))

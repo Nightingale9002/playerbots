@@ -117,6 +117,51 @@ namespace ai::encountercombat
         return janalai::CollectorRecovering(bot);
     }
 
+    bool TankReadyForRebirth(Player* bot)
+    {
+        if (!bot || bot->getClass() != CLASS_DRUID || !bot->IsAlive() || !bot->IsInWorld()
+            || !bot->GetGroup() || bot->HasCharmer() || bot->IsBeingTeleported()
+            || !bot->getAttackers().empty()) return false;
+
+        // AttackStop during a targeted cast does not release the threat victim.
+        for (auto& ref : bot->getHostileRefManager())
+            if (auto* threat = ref.getSource(); threat && threat->getCurrentVictim() == &ref)
+                return false;
+
+        // These encounters also define when resurrection is possible between waves.
+        if (hyjal::HoldingGate(bot)) return hyjal::IdleRebirth(bot);
+        if (the_eye_kaelthas::Prince(bot)) return the_eye_kaelthas::IdleRebirth(bot);
+        if (!dpsfsm::InBossFight(bot) || bot->GetGroup()->GetMainTankGuid() == bot->GetObjectGuid()
+            || encountergroup::IsAssignedTank(bot, bot)) return false;
+
+        // Reserve future handoffs even when the add or the next boss form is absent.
+        if (hydross::HasTankDuty(bot) || alar::HasTankDuty(bot) || vashj::HasTankDuty(bot)
+            || solarian::OwnsPost(bot) || void_reaver::SharedBoss(bot)) return false;
+        lurker::Post post{};
+        Creature* boss = nullptr;
+        if (lurker::SubmergedPost(bot, post, boss) && post.pickup) return false;
+        if (janalai::ActiveInstance(bot))
+        {
+            auto const tanks = janalai::AssignTanks(bot);
+            if (bot == tanks.main || bot == tanks.adds) return false;
+        }
+        if (bot->GetMapId() == malacrass::MapId)
+        {
+            auto const plan = malacrass::Current(bot);
+            if (plan.active && (bot->GetObjectGuid() == plan.bossTank || bot->GetObjectGuid() == plan.coverTank))
+                return false;
+        }
+
+        // Include live pickup orders and dynamically assigned owners, not assist targets.
+        for (auto& ref : bot->getHostileRefManager())
+        {
+            Unit* enemy = ref.getSource() ? ref.getSource()->getOwner() : nullptr;
+            if (enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot)
+                && enemy->IsInCombat() && encountergroup::IsOwner(bot, enemy)) return false;
+        }
+        return true;
+    }
+
     bool OwnsMisdirection(Player* bot)
     {
         return hyjal::ReserveRedirect(bot) || vashj::Shielded(bot) || karathress::OwnsRedirect(bot) || gruul::OwnsMisdirection(bot)

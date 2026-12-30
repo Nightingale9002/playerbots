@@ -1469,6 +1469,28 @@ namespace ai::vashj
         return s && s->phase>=2 && enemy->GetObjectGuid()==s->boss;
     }
 
+    bool HasTankDuty(Player* bot)
+    {
+        auto s = Active(bot);
+        if (!s) return false;
+        unsigned const id = bot->GetGUIDLow();
+        if (bot->HasAura(StaticCharge)) return true;
+        if (s->phase == 2)
+        {
+            if (id == s->collector || id == s->interceptTank || id == s->coreTank
+                || id == s->looter || id == s->relay || id == s->carrier || bot->GetItemByEntry(Core))
+                return true;
+        }
+        else if (s->BossTank(bot) == id) return true;
+
+        // A pending elite pickup is a duty. Merely assisting on Vashj is not.
+        for (auto const& pickup : s->pickups)
+            if (pickup.second == id)
+                if (auto* add = s->Get(bot, pickup.first); add && add->IsAlive() && add->GetEntry() == Elite)
+                    return true;
+        return false;
+    }
+
     bool OwnsPost(Player* bot)
     {
         auto s=Active(bot);

@@ -146,6 +146,7 @@ namespace ai::encountercombat
     ThreatDecision ThreatFor(Player* bot, Unit* target);
     bool TankThreat(Player* bot, Unit* target, unsigned rank, float& threat);
     bool AllowsTaunt(Player* bot, Unit* target);
+    bool TankReadyForRebirth(Player* bot);
     bool OwnsMisdirection(Player* bot);
 
     bool EntranceReady(Player* bot, Unit* boss);
