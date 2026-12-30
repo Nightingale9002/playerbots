@@ -369,6 +369,7 @@ namespace ai
         // Ordinary tank instants while a manual movement command owns the update.
         bool TickTankMovingInstants(PlayerbotAI* ai, bool encounterCarry = false);
         bool TickTankGather(PlayerbotAI* ai);
+        bool TryBearPickupCharge(PlayerbotAI* ai, Unit* target);
         // Instant self/party rescue while an encounter retains movement ownership.
         bool TickEmergencyInstants(PlayerbotAI* ai);
         // Heal-only dispatch while an encounter keeps a stationary position.

@@ -26971,6 +26971,27 @@ namespace ai
         return TickTankMovingInstants(ai, m, bot);
     }
 
+    // Encounter timing can precede the ordinary tank rotation. Use the
+    // same pickup admission as a tank regaining a boss after a threat reset.
+    bool TryBearPickupCharge(PlayerbotAI* ai, Unit* target)
+    {
+        Player* bot = ai ? ai->GetBot() : nullptr;
+        if (!bot || !target || bot->getClass() != CLASS_DRUID || !TankIsBearForm(bot)
+            || !bot->IsAlive() || !bot->IsInWorld() || bot->IsStunned() || !ai->CanMove()
+            || ai->IsJumping() || ai->SkillIssuedThisTick() || !bot->CanAttack(target)
+            || !tanksplit::AllowsPullAttack(bot, target)) return false;
+        BotMem* m = Mem(bot->GetGUIDLow());
+        if (m->spec == Spec::Unknown) m->spec = DetectSpec(ai);
+        Snapshot pickup;
+        pickup.bot = bot;
+        pickup.target = target;
+        pickup.targetHp = target->GetHealthPercent();
+        pickup.selfHp = bot->GetHealthPercent();
+        pickup.dist = bot->GetDistance(target);
+        pickup.rage = int32(bot->GetPower(POWER_RAGE));
+        return TankChargeOpener(ai, m, pickup, target, true);
+    }
+
     bool TickTankGather(PlayerbotAI* ai)
     {
         Player* bot = ai->GetBot();

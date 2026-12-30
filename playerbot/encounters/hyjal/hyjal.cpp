@@ -508,10 +508,11 @@ namespace ai::hyjal
         void WaitForInfernal(PlayerbotAI* ai, Player* bot, Creature* boss)
         {
             if (bot->GetVictim() == boss) bot->AttackStop();
-            // Enrage costs armor. Pool its 20 rage only while free of attackers.
+            // Reserve 5 rage for Feral Charge and 20 for Mangle. Enrage
+            // costs armor, so use it only while free of attackers.
             if (bot->getClass() == CLASS_DRUID && bot->getAttackers().empty()
                 && (bot->GetShapeshiftForm() == FORM_BEAR || bot->GetShapeshiftForm() == FORM_DIREBEAR)
-                && bot->GetPower(POWER_RAGE) < 200 && bot->HasSpell(5229) && bot->IsSpellReady(5229)
+                && bot->GetPower(POWER_RAGE) < 250 && bot->HasSpell(5229) && bot->IsSpellReady(5229)
                 && !bot->HasAura(5229) && !ai->SkillIssuedThisTick())
                 ai->CastSpell(5229, bot, nullptr, false);
 
@@ -532,14 +533,23 @@ namespace ai::hyjal
             }
         }
 
-        struct Redirect { ObjectGuid hunter; };
+        struct InfernalDuty
+        {
+            ObjectGuid hunter;
+            bool contacted = false;
+        };
+
+        auto Duty(Unit* add)
+        {
+            return encounterstate::SharedStore<InfernalDuty>().Get({reinterpret_cast<std::uintptr_t>(add->GetMap()),
+                add->GetInstanceId(), add->GetGUIDLow()}, WorldTimer::getMSTime());
+        }
 
         bool RedirectInfernal(PlayerbotAI* ai, Player* bot, Unit* add, Player* tank)
         {
             if (!tank || tank->HasCharmer() || add->IsIgnoringMisdirection()
                 || !bot->HasSpell(34477) || !PossibleAttackTargetsValue::AllowsDamageTarget(add, bot)) return false;
-            auto claim = encounterstate::SharedStore<Redirect>().Get({reinterpret_cast<std::uintptr_t>(bot->GetMap()),
-                bot->GetInstanceId(), add->GetGUIDLow()}, WorldTimer::getMSTime());
+            auto claim = Duty(add);
             if (claim->hunter && claim->hunter != bot->GetObjectGuid()) return false;
             bool const armed = bot->HasAura(34477);
             if (armed && bot->getHostileRefManager().GetThreatRedirectionTarget() != tank) return false;
@@ -612,8 +622,21 @@ namespace ai::hyjal
                         Intercept(ai, add->GetPositionX(), add->GetPositionY());
                         return true;
                     }
+                    // The core releases combat script control and fires 31302
+                    // in one callback. Charge only afterwards, even if a hunter
+                    // has already redirected the add. Never charge back during carry.
+                    if (bot->hasUnitState(UNIT_STAT_PROPELLED)
+                        || bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == EFFECT_MOTION_TYPE) return true;
+                    bool const melee = bot->CanReachWithMeleeAttack(add);
+                    auto duty = Duty(add);
+                    if (melee) duty->contacted = true;
+                    if (!duty->contacted && dpsfsm::TryBearPickupCharge(ai, add))
+                    {
+                        duty->contacted = true;
+                        return true;
+                    }
                     if (add->GetVictim() == bot) Place(ai, add, Fire, FireSeat);
-                    else if (!bot->CanReachWithMeleeAttack(add) && ai->CanMove() && !ai->IsJumping())
+                    else if (!melee && ai->CanMove() && !ai->IsJumping())
                     {
                         MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
                         botmove::Reserve(bot, MovementOwner::BossMechanic);
