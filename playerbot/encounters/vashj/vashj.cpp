@@ -3073,6 +3073,17 @@ namespace ai::vashj
         return false;
     }
 
+    static bool ChargeCrowded(Player* bot,bool charged,float x,float y,float distance)
+    {
+        for (GroupReference* ref=bot->GetGroup()->GetFirstMember();ref;ref=ref->next())
+        {
+            Player* p=ref->getSource();
+            if (p && p!=bot && p->IsAlive() && p->IsInMap(bot) && !p->IsGameMaster()
+                && (charged || p->HasAura(StaticCharge)) && p->GetDistance2d(x,y)<distance) return true;
+        }
+        return false;
+    }
+
     static bool FinalPost(PlayerbotAI* ai,State& s,bool tank,bool healer)
     {
         Player* bot=ai->GetBot();
@@ -3102,13 +3113,7 @@ namespace ai::vashj
         };
         bool const charged=bot->HasAura(StaticCharge);
         auto crowded=[&](float x,float y) {
-            for (GroupReference* ref=bot->GetGroup()->GetFirstMember();ref;ref=ref->next())
-            {
-                Player* p=ref->getSource();
-                if (p && p!=bot && p->IsAlive() && p->IsInMap(bot) && !p->IsGameMaster()
-                    && (charged || p->HasAura(StaticCharge)) && p->GetDistance2d(x,y)<10.f) return true;
-            }
-            return false;
+            return ChargeCrowded(bot,charged,x,y,10.f);
         };
         float const x=bot->GetPositionX(),y=bot->GetPositionY();
         bool const mt=tank && id==s.BossTank(bot);
@@ -3499,7 +3504,24 @@ namespace ai::vashj
             }
         if (!ai->CanMove() || ai->IsJumping()) return false;
         if (s->phase==3) return FinalPost(ai,*s,tank,healer);
-        if (bot->HasAura(StaticCharge) && boss->GetVictim()!=bot)
+        if (s->phase==1 && bot->HasAura(StaticCharge) && boss->GetVictim()!=bot)
+        {
+            // Separate from players, even when the carrier is already on the outer ring.
+            if (!ChargeCrowded(bot,true,bot->GetPositionX(),bot->GetPositionY(),10.f))
+            {
+                botmove::Hold(bot,MovementOwner::BossMechanic);
+                return !healer && ai->IsMelee(bot);
+            }
+            Point exit{};
+            auto isolated=[&](float px,float py,float) {
+                return InsideDeck(StairLip,px,py) && !ChargeCrowded(bot,true,px,py,12.f);
+            };
+            if (partypos::FindNearestCombatPosition(bot,boss,8.f,38.f,
+                exit.x,exit.y,exit.z,false,false,false,false,false,isolated))
+                return EscapeStarted(bot,Move(bot,exit,.5f));
+            return false;
+        }
+        if (s->phase==2 && bot->HasAura(StaticCharge) && boss->GetVictim()!=bot)
         {
             float angle=std::atan2(bot->GetPositionY()-Y,bot->GetPositionX()-X);
             if (Move(bot,Ring(angle,38.f))) return true;
