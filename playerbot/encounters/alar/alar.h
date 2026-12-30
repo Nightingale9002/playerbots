@@ -16,6 +16,7 @@ namespace ai::alar
     bool RecallPet(Player* bot, Unit* target);
     bool MeleeWindow(Unit* ember);
     Unit* EmberFocus(Player* bot);
+    Unit* PetEmber(Player* bot);
     bool Tick(PlayerbotAI* ai);
     bool OwnsPost(Player* bot);
     bool TankTargets(Player* bot, std::vector<Unit*>& targets, Unit*& handoff);

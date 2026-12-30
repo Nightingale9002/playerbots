@@ -736,7 +736,18 @@ namespace ai::alar
             bool const melee = bot->GetPlayerbotAI()->IsMelee(bot);
             if (spare && (melee || bot->GetPositionZ() > 3.f
                 || !partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY()))) return nullptr;
-            bool const support = !melee && bot->getClass() != CLASS_HUNTER;
+            bool const hunter = bot->getClass() == CLASS_HUNTER;
+            auto canShoot = [bot](Unit* target)
+            {
+                float maximum = 0.f, minimum = 0.f;
+                if (!bot->GetPlayerbotAI()->GetSpellRange("auto shot", &maximum, &minimum, target)) return false;
+                float const d2 = bot->GetDistance(target, true, DIST_CALC_NONE);
+                return d2 >= minimum * minimum && d2 <= maximum * maximum
+                    && bot->CanAttack(target) && bot->IsWithinLOSInMap(target, true);
+            };
+            // Switching is a range/LOS decision, never a cooldown or health threshold.
+            if (hunter && (Ready(scene) || quills) && canShoot(boss)) return nullptr;
+            bool const support = !melee && !hunter;
             // Shadow Word: Pain and Vampiric Touch can finish an Ember long
             // after the low-health collector has called a damage stop.
             if (support && ((!spare && scene.stage != Stage::Ground) || bot->getClass() == CLASS_PRIEST)) return nullptr;
@@ -750,13 +761,12 @@ namespace ai::alar
             {
                 if (add->GetEntry() != Ember || !add->IsAlive() || !add->IsInMap(bot)
                     || !bot->CanAttack(add) || !OnCollectorFloor(tank, add) || !Secured(tank, add)) continue;
+                if (hunter && !canShoot(add)) continue;
                 ++pressure;
                 if (!focus || std::make_pair(add->GetHealth(), add->GetGUIDLow())
                     < std::make_pair(focus->GetHealth(), focus->GetGUIDLow())) focus = add;
             }
-            if (!focus || (melee && !MeleeWindow(focus))) return nullptr;
-            // Let melee work the healthy Ember. Hunters stay on Al'ar until
-            // the melee team withdraws, then finish from outside the blast.
+            if (!focus || (!hunter && melee && !MeleeWindow(focus))) return nullptr;
             if (spare)
             {
                 // No pursuit. Avoid detonating an Ember during Quills.
@@ -764,7 +774,6 @@ namespace ai::alar
                     || !bot->IsWithinDistInMap(focus, 30.f) || !bot->IsWithinLOSInMap(focus, true)
                     || focus->GetDistance2d(bot->GetPositionX(), bot->GetPositionY()) < 16.f) return nullptr;
             }
-            else if (bot->getClass() == CLASS_HUNTER && MeleeWindow(focus)) return nullptr;
             // A second wave is overlapping the first. Help from the firing
             // line, without dragging casters into the pack or away from Al'ar.
             if (support && !spare && (pressure < 3 || !bot->IsWithinDistInMap(focus, 30.f)
@@ -801,6 +810,29 @@ namespace ai::alar
         return add && PossibleAttackTargetsValue::AllowsDamageTarget(add, bot) ? add : nullptr;
     }
 
+    Unit* PetEmber(Player* bot)
+    {
+        if (!bot || bot->GetMapId() != Eye || bot->getClass() != CLASS_HUNTER || !bot->GetPet()) return nullptr;
+        Creature* boss = Active(bot);
+        if (!boss) return nullptr;
+        Scene const scene = Observe(boss);
+        if (scene.stage != Stage::Platform) return nullptr;
+        Duty const duty = Assign(bot, boss, scene);
+        Player* tank = duty.collector;
+        if (!tank || duty.bridge) return nullptr;
+        Unit* best = nullptr;
+        for (Unit* add : tank->getAttackers())
+        {
+            if (add->GetEntry() != Ember || !add->IsAlive() || !add->IsInMap(bot)
+                || add->GetPositionZ() > 3.f || add->GetHealthPercent() <= 50.f
+                || !bot->GetPet()->CanAttack(add) || !Secured(tank, add)
+                || !partypos::SafeFromHazards(bot, add->GetPositionX(), add->GetPositionY())) continue;
+            if (!best || std::make_pair(add->GetHealth(), add->GetGUIDLow())
+                < std::make_pair(best->GetHealth(), best->GetGUIDLow())) best = add;
+        }
+        return best;
+    }
+
     bool RecallPet(Player* bot, Unit* target)
     {
         if (!bot || bot->GetMapId() != Eye || !bot->GetPet() || !bot->IsInCombat()) return false;
@@ -809,6 +841,11 @@ namespace ai::alar
         Scene const scene = Observe(boss);
         Unit* const current = bot->GetPet()->GetVictim();
         if (current && current->GetEntry() == Ember && current->GetHealthPercent() <= 50.f) return true;
+        if (scene.stage == Stage::Platform && bot->getClass() == CLASS_HUNTER)
+        {
+            Unit* add = target ? target : current;
+            return !add || add->GetEntry() != Ember || add != PetEmber(bot);
+        }
         Unit* const intended = target ? target : bot->GetVictim();
         if (intended && intended->GetEntry() == Ember && intended->GetHealthPercent() <= 50.f) return true;
         if (scene.stage == Stage::Retreat || scene.stage == Stage::Diving)

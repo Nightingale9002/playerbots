@@ -1577,7 +1577,8 @@ namespace ai::targetadmission
     bool EncounterSpell::AllowsHostileEffect(bool damage, bool taunt) const
     {
         if ((taunt || (damage && direct)) && bot && bot->GetMapId() == 550
-            && !alar::AllowsTarget(bot, target)) return false;
+            && !alar::AllowsTarget(bot, target)
+            && !(caster && caster == bot->GetPet() && target && target == alar::PetEmber(bot))) return false;
         // Assignment governs intentional attacks and taunts. Native tank splash
         // may clip another assigned guard, and redirected shots feed the pickup tank.
         if (direct && (damage || taunt) && vashj::HoldBoss(bot,target)) return false;

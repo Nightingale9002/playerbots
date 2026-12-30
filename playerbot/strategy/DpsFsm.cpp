@@ -3804,7 +3804,8 @@ namespace
     bool PetEscapeActive(Player* bot, Unit* target = nullptr)
     {
         if (!bot || !bot->IsInCombat() || !bot->GetPet()) return false;
-        if (ai::encountercombat::RecallPet(bot)) return true;
+        if (ai::encountercombat::RecallPet(bot, bot->GetMapId() == 550 && bot->getClass() == CLASS_HUNTER
+            && target && target->GetEntry() == 19551 ? target : nullptr)) return true;
         // During Energy Storm the hunter can be kiting a vortex while the
         // pet is safe at the boss. Preserve an existing melee attack only.
         Pet* pet = bot->GetPet();
@@ -3895,8 +3896,11 @@ namespace
     //   "旧的先吃掉 10 秒窗口、守卫那行永远打不出来"（实测第一次跑就是这样）。
     bool CommandPetAttack(Snapshot& s, bool allowLog = true)
     {
-        if (!s.bot || !s.bot->IsInWorld() || !PossibleAttackTargetsValue::AllowsTarget(s.target, s.bot))
-            return false;
+        if (!s.bot || !s.bot->IsInWorld()) return false;
+        Unit* const ember = alar::PetEmber(s.bot);
+        Unit* const target = ember ? ember : s.target;
+        if (ember ? !targetadmission::AllowsAttack(s.bot->GetPet(), ember)
+                  : !PossibleAttackTargetsValue::AllowsTarget(target, s.bot)) return false;
 
         Pet* pet = s.bot->GetPet();
         bool const present = PetPresent(s);
@@ -3906,26 +3910,26 @@ namespace
             Unit* petVictim = present ? pet->GetVictim() : nullptr;
             float petDist = -1.0f;
             bool chasing = false;
-            if (present && s.target && s.target->IsInWorld() && s.target->GetMap() == pet->GetMap())
+            if (present && target && target->IsInWorld() && target->GetMap() == pet->GetMap())
             {
-                petDist = pet->GetDistance(s.target);
+                petDist = pet->GetDistance(target);
                 chasing = PetIsChasing(pet);
             }
             sLog.outError("[DPSFSM-PET] %s pet=%s ai=%s victim=%s cmd=%s chasing=%d dist=%.1f tgt=%s",
                 s.bot->GetName(), present ? "有" : "无", PetAiName(pet),
                 petVictim ? petVictim->GetName() : "-", PetCommandName(pet), chasing ? 1 : 0, petDist,
-                s.target ? s.target->GetName() : "-");
+                target ? target->GetName() : "-");
         }
 
-        if (!present || !s.target)
+        if (!present || !target)
             return false;
-        if (!s.target->IsInWorld() || !s.target->IsAlive() || s.target->GetMap() != pet->GetMap())
+        if (!target->IsInWorld() || !target->IsAlive() || target->GetMap() != pet->GetMap())
             return false;
 
         // [2026-12-11 站长口径] 宠物自己脚下有危险时，`RecallPetWhileEscaping()` 发的召回
         //   不能被同轮后面的普通输出重新下令覆盖（以前 Follow 立刻被 Chase 顶掉，宠物留在危险区）。
         //   这里在唯一的下令入口拒发，并保持跟随；直到同一份危险快照判定宠物已脱险才恢复咬。
-        if (PetEscapeActive(s.bot, s.target))
+        if (PetEscapeActive(s.bot, target))
         {
             RecallPetToFollow(s.bot);
             return false;
@@ -3935,15 +3939,15 @@ namespace
         //   `GetCombinedCombatReach(target, true)`（= 双方体积，和 CanReachWithMeleeAttack 同一口径）。
         //   法系宠物（水元素/小鬼）由 PetAI 的 m_meleeEnabled=false 标记，它们要保持距离，
         //   绝不能补 MoveChase（默认 dist=0 会把它拽进近战）⇒ 只有近战宠物才走补追那段。
-        float const meleeReach = pet->GetCombinedCombatReach(s.target, true);
-        bool const tooFar = pet->GetDistance(s.target) > meleeReach + 1.0f;
+        float const meleeReach = pet->GetCombinedCombatReach(target, true);
+        bool const tooFar = pet->GetDistance(target) > meleeReach + 1.0f;
         bool const meleePet = pet->AI() ? pet->AI()->IsMeleeEnabled() : true;
 
         // 已经在咬这个目标：正常情况下无需下令，宠物事务算处理完。
         //   [2026-10-31 修] **但**"GetVictim()==target 却停在 17 码外"正是实测的故障态：
         //   追击一旦被打断（跟随/施法/选 AI 错误）就再也没人重发 ⇒ 整场 25 dps 平砍都没有。
         //   所以近战宠物在这个状态下也要补一次追击（每 tick 判一次，追上后就不再调用）。
-        if (pet->GetVictim() == s.target)
+        if (pet->GetVictim() == target)
         {
             if (tooFar && meleePet)
             {
@@ -3955,9 +3959,9 @@ namespace
                 bool const splineDone = !pet->movespline || pet->movespline->Finalized();
                 bool const stuck = PetStuckLongEnough(s.bot->GetGUIDLow(), pet->IsMoving() || !splineDone);
                 if (stuck)
-                    StraightApproachPet(pet, s.target, meleeReach);
+                    StraightApproachPet(pet, target, meleeReach);
                 else if (pet->GetMotionMaster()->GetCurrentMovementGeneratorType() != CHASE_MOTION_TYPE)
-                    pet->GetMotionMaster()->MoveChase(s.target);
+                    pet->GetMotionMaster()->MoveChase(target);
             }
             else
                 ResetPetStuck(s.bot->GetGUIDLow());   // 已经贴上目标 ⇒ 清掉卡宠计时
@@ -3983,7 +3987,7 @@ namespace
             WorldPacket petData(CMSG_PET_ACTION);
             petData << pet->GetObjectGuid();
             petData << command;
-            petData << s.target->GetObjectGuid();
+            petData << target->GetObjectGuid();
             s.bot->GetSession()->HandlePetAction(petData);
             ResetPetStuck(s.bot->GetGUIDLow());
             return true;
@@ -4001,9 +4005,9 @@ namespace
         // 换目标 / 掉队：走 PetAI::AttackStart（它按宠物类型自己选近战还是远程，并开始追击）。
         //   裸 Unit::Attack 也可以，但会把"远程宠物该不该冲上去"这种判断留给调用方。
         if (pet->AI())
-            pet->AI()->AttackStart(s.target);
+            pet->AI()->AttackStart(target);
         else
-            pet->Attack(s.target, false);
+            pet->Attack(target, false);
 
         // AttackStart → UnitAI::HandleMovementOnAttackStart 只在"真的从没目标变成有目标"时发一次追击。
         //   刚下令这一 tick 不动直线兜底：先让它按寻路走（下一 tick GetVictim() 已经是这个目标，
