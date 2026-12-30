@@ -495,6 +495,27 @@ namespace ai::vashj
                     }
                 if (runners.empty()) runners=inner;
             }
+            // Keep a living guard's sector during temporary mechanics. Replace
+            // a lost guard only from uncommitted ranged, never the core team.
+            for (unsigned& slot:guards)
+            {
+                if (Member(bot,slot)) continue;
+                for (unsigned id:ranged)
+                {
+                    if (Guard(id) || Inner(id) || id==slowMage || id==reliefMage || id==carrier
+                        || id==taintedHunter || id==taintedSupport || id==lightningTarget
+                        || std::find(runners.begin(),runners.end(),id)!=runners.end()) continue;
+                    Player* p=Member(bot,id);
+                    if (!Available(p) || !p->GetPlayerbotAI() || p->isRealPlayer() || p->HasCharmer()
+                        || p->IsBeingTeleported() || PlayerbotAI::IsTank(p) || PlayerbotAI::IsHeal(p)) continue;
+                    if (std::any_of(kites.begin(),kites.end(),[&](Kite const& k) {
+                        Creature* walker=Get(bot,k.strider);
+                        return walker && walker->GetVictim()==p;
+                    })) continue;
+                    slot=id;
+                    break;
+                }
+            }
             if (!found)
             {
                 taintedHunter=taintedSupport=0;

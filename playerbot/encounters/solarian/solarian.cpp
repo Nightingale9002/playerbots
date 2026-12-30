@@ -76,6 +76,7 @@ namespace ai::solarian
                 Player* p = ref->getSource();
                 if (!p || !p->GetPlayerbotAI() || p->IsGameMaster() || !p->IsInMap(bot)) continue;
                 if (p->isRealPlayer()) continue;
+                if (fighting && (!p->IsAlive() || !p->IsInWorld() || p->HasCharmer() || p->IsBeingTeleported())) continue;
                 if (healers && PlayerbotAI::IsHeal(p))
                     healers->Add(p, p->getClass() == CLASS_PALADIN ? 0u : 1u);
                 // In combat only the actual wearers can receive a handoff.
@@ -103,7 +104,7 @@ namespace ai::solarian
         {
             if (!bot->GetPlayerbotAI() || bot->isRealPlayer() || (InFight(bot) && !Equipped(bot))) return 0;
             Pair const pair = Posts(bot);
-            if (!pair.second) return 0;
+            if (!pair.second && !InFight(bot)) return 0;
             return bot == pair.first ? 1 : bot == pair.second ? 2 : 0;
         }
 
@@ -228,7 +229,6 @@ namespace ai::solarian
         if (!InFight(bot) || !PlayerbotAI::IsHeal(bot)) return nullptr;
         Pair healers;
         Pair const pair = Posts(bot, &healers);
-        if (!pair.second) return nullptr;
         Player* p = bot == healers.first ? pair.first : bot == healers.second ? pair.second : nullptr;
         // Free both healers for Missiles until the first handoff and between chains.
         return p && p->IsAlive() && (p->HasAura(Wrath) || p->HasAura(33044) || MissilePulse(p)) ? p : nullptr;
@@ -284,7 +284,7 @@ namespace ai::solarian
                 botmove::MoveTo(bot, boss, bot->GetCombinedCombatReach(boss, true) * 0.7f);
             return false;
         }
-        if (!post && !regroup && !Posts(bot).second) return false;
+        if (!post && !regroup && !Posts(bot).first) return false;
         // Auto Shot and wand repeat must not indefinitely block regrouping.
         if (regroup && bot->IsNonMeleeSpellCasted(false, false, true)) return false;
         if (Player* patient = regroup ? SoakPatient(bot) : nullptr)
