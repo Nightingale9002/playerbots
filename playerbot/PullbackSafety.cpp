@@ -11,6 +11,7 @@
 #include "playerbot/CombatMovementState.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/BossArena.h"
+#include "playerbot/encounters/the_eye_kaelthas/the_eye_kaelthas.h"
 #include "playerbot/encounters/kargath/kargath.h"
 #include "playerbot/TargetCastAdmission.h"
 #include "playerbot/strategy/DpsFsm.h"
@@ -558,6 +559,17 @@ namespace ai { namespace pullback
         if (float const radius = vashj::DeckLimit(bot); radius > 0.f)
             return bounded("vashj-deck", "vashj-deck-route",
                 [radius](float x, float y) { return vashj::InsideDeck(radius, x, y); });
+        // Keep the ground tank out of the two pillar lanes. Outside the lane
+        // allow inward steps after knockbacks without constraining phoenix pickup.
+        if (bot->GetMapId() == 550 && bot->IsInCombat() && bot->GetGroup()
+            && PlayerbotAI::IsTank(bot) && !the_eye_kaelthas::GravityFlight(bot))
+            if (Creature* boss = the_eye_kaelthas::Prince(bot); boss && boss->GetVictim() == bot
+                && bot->CanAttack(boss) && (!boss->AI() || !boss->AI()->GetCombatScriptStatus()))
+            {
+                return {bot->GetPositionX(), bot->GetPositionY(), "kael-lane", "kael-lane-route",
+                    [](float, float y) { return std::abs(y) <= 20.f; },
+                    [](float, float y, float, float ny) { return std::abs(ny) <= std::max(20.f, std::abs(y)); }};
+            }
         if (malacrass::HallActive(bot))
         {
             // Before entry neither axis may stray farther towards the pillars.

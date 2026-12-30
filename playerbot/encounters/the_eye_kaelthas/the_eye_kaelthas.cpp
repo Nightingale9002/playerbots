@@ -1740,10 +1740,10 @@ namespace ai::the_eye_kaelthas
     Player* MainTank(Player* bot)
     {
         // A revived opener must not send the tank currently holding the prince
-        // off to collect a phoenix. Ignore transient targets and advisor tanks.
+        // off to collect a phoenix. A target swap by the tank cannot release this duty.
         if (bot && bot->GetGroup() && bot->IsInCombat())
-            if (Creature* boss = Prince(bot); boss && !early::Advisor(bot,early::Telonicus))
-                if (Unit* victim = boss->GetVictim(); victim && victim->IsPlayer() && victim->GetVictim() == boss)
+            if (Creature* boss = Prince(bot); boss && !boss->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_UNINTERACTIBLE))
+                if (Unit* victim = boss->GetVictim(); victim && victim->IsPlayer())
                 {
                     Player* holder = static_cast<Player*>(victim);
                     if (holder->GetGroup() == bot->GetGroup() && holder->IsAlive() && !holder->HasCharmer()
@@ -2810,7 +2810,9 @@ namespace ai::the_eye_kaelthas
     {
         Creature* boss = late::Active(bot);
         if (!boss) return nullptr;
-        if (late::Exposed(bot, boss) && (Barrier(boss) || late::Pyro(boss))
+        bool const melee = bot->GetPlayerbotAI() && !PlayerbotAI::IsTank(bot)
+            && !PlayerbotAI::IsHeal(bot) && bot->GetPlayerbotAI()->IsMelee(bot);
+        if (late::Exposed(bot, boss) && (melee || Barrier(boss) || late::Pyro(boss))
             && PossibleAttackTargetsValue::AllowsDamageTarget(boss, bot)) return boss;
         // The collector keeps the phoenix. Only an exposed egg warrants a swap.
         if (PlayerbotAI::IsTank(bot)) return nullptr;
@@ -2829,6 +2831,13 @@ namespace ai::the_eye_kaelthas
         Player* bot = ai->GetBot();
         Creature* boss = late::Active(bot);
         if (!boss || GravityFlight(bot) || !bot->CanReactInCombat()) return false;
+        Spell* cast = boss->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        if (cast && cast->m_spellInfo->Id == 36805 && cast->getState() == SPELL_STATE_CASTING
+            && late::Exposed(bot, boss) && !Barrier(boss))
+        {
+            std::vector<Unit*> casts{boss};
+            if (dpsfsm::TickInterrupt(ai, &casts)) return true;
+        }
         if (Spell* pyro = late::Pyro(boss))
         {
             // 36481 lasts four seconds. The gravity barrier alone is not a pyro.
