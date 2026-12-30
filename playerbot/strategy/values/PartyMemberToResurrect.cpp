@@ -1,5 +1,6 @@
 
 #include "playerbot/playerbot.h"
+#include "playerbot/encounters/the_eye_kaelthas/the_eye_kaelthas.h"
 #include "PartyMemberToResurrect.h"
 
 #include "playerbot/ServerFacade.h"
@@ -61,6 +62,19 @@ ObjectGuid PartyMemberToResurrect::Calculate()
     if (Unit* human = FindPartyMember(humans))
         return human->GetObjectGuid();
     FindDeadPlayer bots(ai, this, false);
+    // Keep manual targets and real players first. Only reorder eligible
+    // corpses during the live encounter, without bypassing reach or pending casts.
+    if (bot->getClass()==CLASS_DRUID && bot->IsInCombat() && bot->GetGroup()
+        && the_eye_kaelthas::Prince(bot))
+    {
+        for (GroupReference* ref=bot->GetGroup()->GetFirstMember(); ref; ref=ref->next())
+        {
+            Player* p=ref->getSource();
+            if (p && !p->IsAlive() && Check(p) && the_eye_kaelthas::PriorityRevival(p)
+                && !p->GetUInt32Value(PLAYER_SELF_RES_SPELL) && bots.Check(p))
+                return p->GetObjectGuid();
+        }
+    }
     Unit* target = FindPartyMember(bots);
     return target ? target->GetObjectGuid() : ObjectGuid();
 }

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstring>
 #include <vector>
+#include "playerbot/encounters/the_eye_kaelthas/the_eye_kaelthas.h"
 #include "playerbot/PlayerbotFactory.h"
 #include "playerbot/HealingThreatPause.h"
 #include "playerbot/strategy/DpsFsm.h"
@@ -294,7 +295,8 @@ namespace ai { namespace partysupply
             if (!member || !member->IsAlive() || !member->IsInWorld()
                 || !bot->IsInMap(member) || !bot->IsWithinDistInMap(member, 30.0f)) continue;
             if (dedicated && member!=dedicated) continue;
-            bool const preferred=dedicated || encountercombat::HasFireResistanceDuty(member);
+            bool const preferred=dedicated || encountercombat::HasFireResistanceDuty(member)
+                || the_eye_kaelthas::PriorityRevival(member);
             if ((reserved && !preferred) || !bot->IsWithinLOSInMap(member)) continue;
             auto const rank = encountercombat::SoulstonePriority(
                 preferred, member == bot, SoulstoneBound(member),

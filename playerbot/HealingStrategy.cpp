@@ -30,8 +30,9 @@ namespace
 {
     Player* EyeTankPatient(Player* healer)
     {
-        if (healer->getClass()!=CLASS_PALADIN || !healer->GetGroup() || !healer->IsInCombat()
-            || !PlayerbotAI::IsHeal(healer)) return nullptr;
+        if (!healer->GetGroup() || !healer->IsInCombat() || !PlayerbotAI::IsHeal(healer)) return nullptr;
+        if (healer->getClass()!=CLASS_PALADIN)
+            return ai::the_eye_kaelthas::AdvisorPatient(healer);
         Player* holder = ai::void_reaver::TankPatient(healer);
         if (!holder) holder = ai::the_eye_kaelthas::AdvisorPatient(healer);
         if (!holder) return nullptr;

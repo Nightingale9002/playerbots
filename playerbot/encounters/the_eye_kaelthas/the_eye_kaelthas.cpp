@@ -226,6 +226,13 @@ namespace ai::the_eye_kaelthas
             Player* axe = nullptr;
             Player* pack = nullptr;
 
+            Player* EngineerTank(Creature* engineer, bool mainBusy) const
+            {
+                if (!engineer) return nullptr;
+                if (!mainBusy && main && engineer->GetVictim() == main) return main;
+                return second ? second : mainBusy ? nullptr : main;
+            }
+
             bool SplitWeapons() const { return mace && axe && pack; }
             Player* WeaponTank(uint32 entry) const
             {
@@ -245,7 +252,8 @@ namespace ai::the_eye_kaelthas
             for (auto* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             {
                 Player* p = ref->getSource();
-                if (!p || !p->IsAlive() || !p->IsInMap(bot) || !p->IsInWorld()) continue;
+                if (!p || !p->IsAlive() || !p->IsInMap(bot) || !p->IsInWorld()
+                    || p->HasCharmer() || p->IsBeingTeleported() || p->IsGameMaster()) continue;
                 bool const tank = p->GetObjectGuid() == mainGuid || PlayerbotAI::IsTank(p);
                 if (coverRoar && p->GetSubGroup() < tanks.size())
                 {
@@ -255,7 +263,7 @@ namespace ai::the_eye_kaelthas
                 }
                 if (tank)
                 {
-                    if (p->getClass()==CLASS_DRUID && !p->HasCharmer())
+                    if (p->getClass()==CLASS_DRUID)
                     {
                         if (earlier(p,team.mace))
                         {
@@ -264,7 +272,7 @@ namespace ai::the_eye_kaelthas
                         }
                         else if (earlier(p,team.axe)) team.axe = p;
                     }
-                    if (p->getClass()==CLASS_PALADIN && !p->HasCharmer() && earlier(p,team.pack))
+                    if (p->getClass()==CLASS_PALADIN && earlier(p,team.pack))
                         team.pack = p;
                     if (p->GetObjectGuid() == mainGuid || ((!team.main || team.main->GetObjectGuid() != mainGuid)
                         && earlier(p, team.main)))
@@ -460,6 +468,11 @@ namespace ai::the_eye_kaelthas
                 if (fear && bot != t.main && bot != t.second && PlayerbotAI::IsTank(bot)) return nullptr;
                 Job job = bot == t.main ? Job::Main : bot == t.second ? Job::OtherTank :
                     bot == t.fire ? Job::FireTank : melee ? Job::Melee : Job::Ranged;
+                if (bomb && PlayerbotAI::IsTank(bot) && CurrentWave(bot)==Wave::Advisors)
+                {
+                    if (fear && bot==t.main) return fear;
+                    return bot==t.EngineerTank(bomb, fear!=nullptr) ? bomb : nullptr;
+                }
                 if (job == Job::OtherTank && !fear && (!bomb || bomb->GetVictim() != bot)) return nullptr;
                 if (job == Job::Main && !fear && t.second && bomb && bomb->GetVictim() == t.second)
                     return nullptr;
@@ -624,6 +637,25 @@ namespace ai::the_eye_kaelthas
                 && fire->IsWithinLOS(start.x,start.y,path.back().z+1.5f)));
         }
 
+        // Keep the runner visible to Thaladred and in at least one live
+        // healer's working range. Emergency hazard escape remains independent.
+        bool GazeCovered(Player* bot, Creature* gaze, float x, float y, float z)
+        {
+            if (!partypos::SlotHasLosTo(gaze,bot->GetMap(),x,y,z)) return false;
+            bool hasHealer = false;
+            for (auto* ref=bot->GetGroup()->GetFirstMember(); ref; ref=ref->next())
+            {
+                Player* p = ref->getSource();
+                if (!p || p==bot || !p->IsAlive() || !p->IsInWorld() || !p->IsInMap(bot)
+                    || p->IsGameMaster() || p->IsBeingTeleported() || p->HasCharmer() || !PlayerbotAI::IsHeal(p)) continue;
+                hasHealer = true;
+                float const reach = p->GetPlayerbotAI() && !p->isRealPlayer() ? dpsfsm::HealingTargetRange(p) : 35.f;
+                if (std::hypot(x-p->GetPositionX(),y-p->GetPositionY(),z-p->GetPositionZ())<=reach
+                    && p->IsWithinLOS(x,y,z+bot->GetCollisionHeight())) return true;
+            }
+            return !hasHealer;
+        }
+
         bool Kite(Player* bot, Creature* gaze, Creature* fire, bool holder)
         {
             auto point = [](Unit* u) { return XY{u->GetPositionX(),u->GetPositionY(),0.f}; };
@@ -661,7 +693,8 @@ namespace ai::the_eye_kaelthas
                 && gap>26.f && outside>=20.f && pullback::SegmentDistance(raid,boss,start)>=18.f
                 && (CurrentWave(bot)!=Wave::Advisors || Approach(raid,boss,start).InRange())
                 && (!fire || OutsideConflagration(bot,fire))
-                && partypos::SafeFromHazards(bot,start.x,start.y))
+                && partypos::SafeFromHazards(bot,start.x,start.y)
+                && GazeCovered(bot,gaze,start.x,start.y,bot->GetPositionZ()))
             {
                 if (!bot->movespline->Finalized()) botmove::Hold(bot,MovementOwner::BossMechanic);
                 else botmove::Reserve(bot,MovementOwner::BossMechanic);
@@ -675,7 +708,8 @@ namespace ai::the_eye_kaelthas
                         {path[i].x,path[i].y,0.f}) < margin
                         || (!holder && pullback::SegmentDistance(raid,{path[i-1].x,path[i-1].y,0.f},
                             {path[i].x,path[i].y,0.f}) < flankClearance-0.1f)) return false;
-                return FireRoute(bot,fire,holder,start,path);
+                return !path.empty() && FireRoute(bot,fire,holder,start,path)
+                    && GazeCovered(bot,gaze,path.back().x,path.back().y,path.back().z);
             };
             auto& motion = *bot->GetMotionMaster();
             MotionMaster::MovementScope scope(motion,MovementOwner::BossMechanic);
@@ -706,7 +740,8 @@ namespace ai::the_eye_kaelthas
                 }
                 ai::spread::Point goal{turn.end.x,turn.end.y,bot->GetPositionZ()};
                 if (!partypos::TerrainOK(bot->GetMap(),goal.z+2.f,goal.x,goal.y,goal.z)
-                    || !partypos::SafeFromHazards(bot,goal.x,goal.y)) continue;
+                    || !partypos::SafeFromHazards(bot,goal.x,goal.y)
+                    || !GazeCovered(bot,gaze,goal.x,goal.y,goal.z)) continue;
                 if (partypos::ReachedPoint2d(bot,goal.x,goal.y,1.f))
                     return botmove::Hold(bot,MovementOwner::BossMechanic);
                 if (!botmove::Reserve(bot,MovementOwner::BossMechanic)) break;
@@ -948,7 +983,8 @@ namespace ai::the_eye_kaelthas
                 && Approach(Rally,boss,start).InRange()
                 && (!roar || ClearOfRoar(start,start,roar))
                 && (!fire || OutsideConflagration(bot,fire))
-                && partypos::SafeFromHazards(bot,start.x,start.y);
+                && partypos::SafeFromHazards(bot,start.x,start.y)
+                && GazeCovered(bot,gaze,start.x,start.y,bot->GetPositionZ());
             if (hold && running)
                 botmove::Hold(bot,MovementOwner::BossMechanic);
             auto allowed = [&](int n)
@@ -978,6 +1014,7 @@ namespace ai::the_eye_kaelthas
             // entry opens. Never call Kite while holding the phase mutex.
             if (!step) return Kite(bot,gaze,fire,false);
             XY const post = GazeLoop[std::abs(step)-1];
+            if (!GazeCovered(bot,gaze,post.x,post.y,46.78f)) return Kite(bot,gaze,fire,false);
             float const margin = std::min(14.f,std::hypot(start.x-boss.x,start.y-boss.y))-0.1f;
             auto safe = [&](Movement::PointsArray const& path)
             {
@@ -990,7 +1027,8 @@ namespace ai::the_eye_kaelthas
                             < std::min(36.f,std::hypot(start.x-roar->x,start.y-roar->y))-0.1f)) return false;
                     last=next;
                 }
-                return FireRoute(bot,fire,false,start,path);
+                return !path.empty() && FireRoute(bot,fire,false,start,path)
+                    && GazeCovered(bot,gaze,last.x,last.y,path.back().z);
             };
             if (!botmove::Reserve(bot,MovementOwner::BossMechanic)) return false;
             bool const moved = TakePost(bot,{post.x,post.y,46.78f},0.7f,spread::RouteEnd::Advance,safe);
@@ -1048,21 +1086,34 @@ namespace ai::the_eye_kaelthas
             return post;
         }
 
+        // Telonicus switches back to ranged mode outside melee + 3 yd.
+        // Face him and advance the pull only after he catches up.
+        bool LeadEngineer(Player* bot, Creature* engineer)
+        {
+            if (!engineer || engineer->GetVictim()!=bot || bot->GetVictim()!=engineer || !PlayerbotAI::IsTank(bot)
+                || !bot->GetPlayerbotAI()->CanMove()) return false;
+            Spell* cast = engineer->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            if (cast && cast->m_spellInfo->Id==37036) return false;
+            if (!engineer->CanReachWithMeleeAttack(bot)) return false;
+            constexpr float x=781.f, y=37.f;
+            if (partypos::ReachedPoint2d(bot,x,y,1.f)) return false;
+            if (!bot->movespline->Finalized() && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::BossMechanic))
+                return false;
+            float const dx=x-bot->GetPositionX(), dy=y-bot->GetPositionY();
+            float const scale=std::min(1.f,2.f/std::hypot(dx,dy));
+            spread::Point goal{bot->GetPositionX()+dx*scale,bot->GetPositionY()+dy*scale,bot->GetPositionZ()};
+            if (!partypos::TerrainOK(bot->GetMap(),goal.z+2.f,goal.x,goal.y,goal.z)
+                || !partypos::SafeFromHazards(bot,goal.x,goal.y)) return false;
+            MotionMaster::MovementScope scope(*bot->GetMotionMaster(),MovementOwner::BossMechanic);
+            return encounterposition::MoveToPoint(bot,goal,{},engineer,0.4f,true);
+        }
+
         // The seven weapons initially attack the closest enemy.
         bool StageAtEngineer(Player* bot, Creature* engineer)
         {
             bool const tank = PlayerbotAI::IsTank(bot);
             Unit* victim = engineer->GetVictim();
-            if (tank && victim == bot && CurrentWave(bot) == Wave::Idle)
-            {
-                // His spawn is inside Capernian's resurrection cast range.
-                // Walk north only while he follows in melee. During a bomb
-                // let normal hazard escape own movement, then resume.
-                Spell* cast = engineer->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-                if (cast && cast->m_spellInfo->Id == 37036) return false;
-                if (!engineer->CanReachWithMeleeAttack(bot, 1.f)) return false;
-                return TakePost(bot, {781.f,37.f,46.8f}, 1.f, spread::RouteEnd::Advance);
-            }
+            if (tank && victim==bot && CurrentWave(bot)==Wave::Idle) return LeadEngineer(bot,engineer);
             if (!bot->getAttackers().empty()) return false;
             if (!tank && (PlayerbotAI::IsHeal(bot) || !bot->GetPlayerbotAI()->IsMelee(bot))) return false;
             if (!victim || victim == bot || !victim->IsPlayer()) return false;
@@ -1094,6 +1145,14 @@ namespace ai::the_eye_kaelthas
 
         bool FirePost(Player* bot, bool tank)
         {
+            if (tank && partypos::ReachedPoint2d(bot,FireCorner.x,FireCorner.y,0.5f)
+                && partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY()))
+            {
+                Creature* fire = Advisor(bot,Capernian);
+                if (!fire || (bot->IsWithinDistInMap(fire,30.f) && bot->IsWithinLOSInMap(fire,true)))
+                    botmove::Hold(bot,MovementOwner::BossMechanic);
+                return false;
+            }
             if (bot->IsNonMeleeSpellCasted(false)) return false;
             return TakePost(bot,tank ? FireCorner : FireGroup,0.5f,spread::RouteEnd::Advance);
         }
@@ -1133,36 +1192,48 @@ namespace ai::the_eye_kaelthas
             return TakePost(bot,spread::InnerRingPoint(center,radius,0.f,angle,360),0.5f,spread::RouteEnd::Advance);
         }
 
-        // Conflagration still deals damage through the staff's disorient
-        // immunity. Keep the holy paladins assigned by EyeTankPatient in range.
-        bool FireMedic(Player* bot)
+        // Use the same two healers for staging, movement and casts. Prefer
+        // holy paladins, then fill vacancies from the remaining raid healers.
+        bool MedicCandidate(Player* p, Player* from)
         {
-            return bot->getClass()==CLASS_PALADIN && PlayerbotAI::IsHeal(bot);
+            return p && p->IsAlive() && p->IsInWorld() && p->IsInMap(from)
+                && !p->HasCharmer() && !p->IsBeingTeleported() && !p->IsGameMaster()
+                && p->GetPlayerbotAI() && !p->isRealPlayer() && PlayerbotAI::IsHeal(p);
         }
 
-        // The north tank can be a full room away from the south pickup.
-        // Keep the first holy paladin on fire; the second follows the engineer.
+        unsigned MedicSlot(Player* bot)
+        {
+            if (!MedicCandidate(bot,bot) || !bot->GetGroup()) return 2;
+            // If the second paladin is missing, keep a Rebirth caster
+            // within sight of the isolated engineer tank when possible.
+            auto rank = [](Player* p) {
+                return p->getClass()==CLASS_PALADIN ? 0 : p->getClass()==CLASS_DRUID ? 1 : 2;
+            };
+            unsigned slot = 0;
+            for (auto* ref=bot->GetGroup()->GetFirstMember(); ref; ref=ref->next())
+            {
+                Player* p=ref->getSource();
+                if (p==bot || !MedicCandidate(p,bot)) continue;
+                bool const before = rank(p)!=rank(bot) ? rank(p)<rank(bot) : p->GetGUIDLow()<bot->GetGUIDLow();
+                if (before && ++slot==2) break;
+            }
+            return slot;
+        }
+
         Player* ReturnPatient(Player* healer, Team const& team, bool preparing = false)
         {
+            unsigned const slot = MedicSlot(healer);
+            if (slot>=2) return nullptr;
             Creature* fire = Stored(healer,Capernian);
             Player* const fireTank = fire && fire->IsAlive() ? team.fire : nullptr;
             Creature* engineer = preparing ? Stored(healer,Telonicus) : Advisor(healer,Telonicus);
-            if (!engineer || !team.second) return fireTank;
-            Player* tank = team.second;
-            if (Unit* victim = engineer->GetVictim(); victim && victim->IsPlayer())
-            {
-                Player* p = static_cast<Player*>(victim);
-                if (p->GetGroup()==healer->GetGroup() && p->IsAlive() && PlayerbotAI::IsTank(p)) tank=p;
-            }
-            if (!fireTank) return tank;
-            for (auto* ref=healer->GetGroup()->GetFirstMember(); ref; ref=ref->next())
-            {
-                Player* p = ref->getSource();
-                if (p && p->GetGUIDLow()<healer->GetGUIDLow() && p->GetPlayerbotAI() && !p->isRealPlayer()
-                    && p->IsAlive() && p->IsInWorld() && p->IsInMap(healer) && !p->IsGameMaster()
-                    && !p->HasCharmer() && !p->IsBeingTeleported() && FireMedic(p)) return tank;
-            }
-            return fireTank;
+            if (!engineer) return (slot==0 || healer->getClass()==CLASS_PALADIN) ? fireTank : nullptr;
+            Creature* prince = Actor(healer,19622);
+            bool const busy = preparing || Advisor(healer,Sanguinar) || (prince && healer->CanAttack(prince));
+            Player* tank = team.EngineerTank(engineer,busy);
+            if (!tank) return slot==0 ? fireTank : nullptr;
+            if (!fireTank) return (slot==0 || healer->getClass()==CLASS_PALADIN) ? tank : nullptr;
+            return slot==0 ? fireTank : tank;
         }
 
         // The staff does not block Bellowing Roar. Cover the returning
@@ -1236,7 +1307,7 @@ namespace ai::the_eye_kaelthas
         // awake, don't chase a moving gaze with the entire ranged formation.
         bool ReturnPost(Player* bot, Creature* fire, bool preparing)
         {
-            Team const team = Roster(bot,true);
+            Team const team = Roster(bot,preparing || Advisor(bot,Sanguinar));
             Creature* gaze = Stored(bot,Thaladred);
             Creature* fear = Stored(bot,Sanguinar);
             Creature* bomb = Stored(bot,Telonicus);
@@ -1251,9 +1322,9 @@ namespace ai::the_eye_kaelthas
                     float const gap = fire->GetDistance(bot,false,DIST_CALC_NONE);
                     if (gap>=15.f*15.f && gap<=30.f*30.f && bot->IsWithinLOSInMap(fire,true))
                     {
-                        if (!bot->movespline->Finalized()
-                            && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::BossMechanic)
-                            && partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY()))
+                        // Reserve even when stationary. A normal chase must not
+                        // undo the firing position on the next combat tick.
+                        if (partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY()))
                             botmove::Hold(bot,MovementOwner::BossMechanic);
                         return false;
                     }
@@ -1298,7 +1369,7 @@ namespace ai::the_eye_kaelthas
 
             // The warlock's healers need their own lane before the first
             // fireball. The normal rally can be over 50 yd from the opener.
-            Player* patient = FireMedic(bot) ? ReturnPatient(bot,team,preparing) : nullptr;
+            Player* patient = ReturnPatient(bot,team,preparing);
             bool const medic = patient != nullptr;
             bool const north = medic && patient != team.fire;
             // Match HealInWorkingRange, including the arrival tolerance.
@@ -1400,7 +1471,11 @@ namespace ai::the_eye_kaelthas
                             post.x,post.y,post.z+bot->GetCollisionHeight(),true)
                         || !partypos::SafeFromHazards(bot,post.x,post.y)) continue;
                 }
-                if (partypos::ReachedPoint2d(bot,post.x,post.y,0.6f)) return preparing;
+                if (partypos::ReachedPoint2d(bot,post.x,post.y,0.6f))
+                {
+                    if (medic) botmove::Hold(bot,MovementOwner::BossMechanic);
+                    return preparing;
+                }
                 return TakePost(bot,post,0.6f,spread::RouteEnd::Advance);
             }
             return false;
@@ -1644,6 +1719,16 @@ namespace ai::the_eye_kaelthas
             && bot && bot->GetMapId()==550 && target->IsInMap(bot) && target->IsAlive()
             && target->IsInCombat() && early::InWeapons(bot))
             return early::Roster(bot).WeaponTank(target->GetEntry());
+        // The revived engineer needs an owner even before the replacement
+        // has won aggro. Do not change the solo introduction.
+        if (bot && target && target->GetEntry()==early::Telonicus && bot->GetGroup()
+            && early::CurrentWave(bot)==Wave::Advisors && early::Advisor(bot,early::Telonicus)==target)
+        {
+            bool const baron = early::Advisor(bot,early::Sanguinar)!=nullptr;
+            Creature* prince = Prince(bot);
+            bool const mainBusy = baron || (prince && bot->CanAttack(prince));
+            return early::Roster(bot,baron).EngineerTank(static_cast<Creature*>(target),mainBusy);
+        }
         if (!target || (target->GetEntry() != early::Capernian && target->GetEntry() != early::Sanguinar)
             || !bot || bot->GetMapId() != 550 || !bot->GetGroup()
             || early::Advisor(bot, target->GetEntry()) != target) return nullptr;
@@ -1674,6 +1759,28 @@ namespace ai::the_eye_kaelthas
         hazards.push_back(bomb);
     }
 
+    // The marked main tank, engineer pickup and fire tank are separated
+    // before the advisors rise. Keep dead candidates in this ranking for
+    // Rebirth, even though active combat ownership has already moved on.
+    bool PriorityRevival(Player* member)
+    {
+        if (!member || member->GetMapId()!=550 || !member->IsInWorld() || !member->GetGroup()
+            || member->IsGameMaster() || member->HasCharmer() || member->IsBeingTeleported()) return false;
+        Creature* prince = early::Stored(member,19622);
+        if (!prince || !prince->IsAlive() || !member->IsWithinDistInMap(prince,105.f)) return false;
+        if (member->GetGroup()->GetMainTankGuid()==member->GetObjectGuid() || PlayerbotAI::IsTank(member)) return true;
+        if (member->getClass()!=CLASS_WARLOCK || !member->GetPlayerbotAI() || member->isRealPlayer()) return false;
+        if (member->IsAlive()) return early::Roster(member).fire==member;
+        for (auto* ref=member->GetGroup()->GetFirstMember(); ref; ref=ref->next())
+        {
+            Player* p=ref->getSource();
+            if (p && p->getClass()==CLASS_WARLOCK && p->GetGUIDLow()<member->GetGUIDLow()
+                && p->IsInWorld() && p->IsInMap(member) && p->GetPlayerbotAI() && !p->isRealPlayer()
+                && !p->IsGameMaster() && !PlayerbotAI::IsTank(p)) return false;
+        }
+        return true;
+    }
+
     bool FireGearFor(Player* bot)
     {
         // Gear is selected during preparation, before the prince is in combat.
@@ -1700,7 +1807,9 @@ namespace ai::the_eye_kaelthas
         Creature* prince = Prince(healer);
         if (!prince) return nullptr;
         Wave const wave = early::CurrentWave(healer);
-        if (wave == Wave::Advisors) return early::ReturnPatient(healer,early::Roster(healer,true));
+        if (wave == Wave::Advisors)
+            return early::ReturnPatient(healer,early::Roster(healer,early::Advisor(healer,early::Sanguinar)!=nullptr));
+        if (healer->getClass()!=CLASS_PALADIN) return nullptr;
         if (healer->CanAttack(prince)) return nullptr;
         // P1 only. A fireball can still be in flight when the victim clears.
         if (early::Advisor(healer,early::Capernian)
@@ -1741,7 +1850,7 @@ namespace ai::the_eye_kaelthas
         if (entry == early::Thaladred)
             return target->GetVictim() != bot && (!bot->GetPlayerbotAI()
                 || (!PlayerbotAI::IsTank(bot) && !bot->GetPlayerbotAI()->IsMelee(bot)));
-        if (target->GetEntry() == early::Sanguinar && PlayerbotAI::IsTank(bot))
+        if ((entry == early::Sanguinar || entry == early::Telonicus) && PlayerbotAI::IsTank(bot))
             if (Player* owner = AdvisorTank(bot, target)) return owner == bot;
         if (target->GetEntry() != early::Capernian) return true;
         if (early::Waiting(early::Stored(bot,early::Telonicus)))
@@ -1919,7 +2028,11 @@ namespace ai::the_eye_kaelthas
                 return item == 30311 ? EQUIPMENT_SLOT_MAINHAND : uint8(NULL_SLOT);
             }
             if (healer) return item == 30317 ? EQUIPMENT_SLOT_MAINHAND : uint8(NULL_SLOT);
-            if (cls == CLASS_HUNTER) return item == 30318 ? EQUIPMENT_SLOT_RANGED : uint8(NULL_SLOT);
+            if (cls == CLASS_HUNTER)
+            {
+                if (item == 30312) return EQUIPMENT_SLOT_MAINHAND;
+                return item == 30318 ? EQUIPMENT_SLOT_RANGED : uint8(NULL_SLOT);
+            }
             if (!melee || cls == CLASS_DRUID) return item == 30313 ? EQUIPMENT_SLOT_MAINHAND : uint8(NULL_SLOT);
             if (dual && (cls == CLASS_ROGUE || cls == CLASS_WARRIOR || cls == CLASS_SHAMAN))
             {
@@ -2121,7 +2234,8 @@ namespace ai::the_eye_kaelthas
                     if (corpse->GetEntry() != w.source) continue;
                     for (LootItem const* item : items)
                         if (item->itemId == w.item && !item->isBlocked
-                            && (!best || bot->GetDistance(corpse) < bot->GetDistance(best)))
+                            && (!best || (bot->getClass()==CLASS_HUNTER && wanted!=w.item
+                                ? w.item==30318 : bot->GetDistance(corpse)<bot->GetDistance(best))))
                         {
                             best = corpse;
                             wanted = w.item;
@@ -2349,6 +2463,9 @@ namespace ai::the_eye_kaelthas
         if (!overlap && actors.fear && actors.gaze && actors.gaze->GetVictim()!=bot
             && early::OpenBaron(ai,actors.fear)) return true;
         if (early::AvoidRoar(bot,actors)) return true;
+        if (actors.bomb && !overlap && PlayerbotAI::IsTank(bot) && early::CurrentWave(bot)==Wave::Advisors
+            && (!actors.gaze || actors.gaze->GetVictim()!=bot)
+            && AdvisorTank(bot,actors.bomb)==bot && early::LeadEngineer(bot,actors.bomb)) return true;
         if (!actors.fire) return false;
         Player* const holder = early::Roster(bot).fire;
         bool const fireTank = bot == holder;
@@ -2367,7 +2484,7 @@ namespace ai::the_eye_kaelthas
         else if (early::CurrentWave(bot)==Wave::Advisors && (!actors.gaze || actors.gaze->GetVictim()!=bot))
         {
             // A live gaze takes precedence over returning to the group.
-            if ((fireTank || (!actors.gaze && !actors.fear && early::LongShot(bot)) || early::FireMedic(bot))
+            if ((fireTank || (!actors.gaze && !actors.fear && early::LongShot(bot)) || early::MedicSlot(bot)<2)
                 && early::ReturnPost(bot,actors.fire,false)) return true;
         }
         // 36970 hits within 10 yd. Keep the ranged tank out of the burst.
@@ -2509,6 +2626,7 @@ namespace ai::the_eye_kaelthas
             if (previous && previous->IsPlayer() && bot->IsInGroup(previous, false, true)
                 && previous != ally) bot->AttackStop();
             if (!ally) return false;
+            if (HunterAutoShot(bot)) bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
             auto& motion = *bot->GetMotionMaster();
             MotionMaster::MovementScope scope(motion, MovementOwner::BossMechanic);
             if (!bot->CanReachWithMeleeAttack(ally))
@@ -2632,7 +2750,7 @@ namespace ai::the_eye_kaelthas
                 targets.push_back(boss);
             return true;
         }
-        else if (engineer && early::Roster(bot).second == bot) targets.push_back(engineer);
+        else if (engineer && AdvisorTank(bot,engineer)==bot) targets.push_back(engineer);
         else if (Creature* bird = late::Pickup(bot, boss, main)) targets.push_back(bird);
         else return false;
         return true;
