@@ -32,6 +32,7 @@ namespace ai::the_eye_kaelthas
     Player* AdvisorPatient(Player* healer);
     bool ReserveFireTankHealth(Player* bot);
     bool PriorityRevival(Player* member);
+    bool IdleRebirth(Player* bot);
     bool FireGearFor(Player* bot);
     bool AllowsAdvisor(Player* bot, Unit* target);
     bool TankTargets(Player* bot, std::vector<Unit*>& targets);

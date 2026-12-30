@@ -474,6 +474,9 @@ namespace ai::the_eye_kaelthas
                     if (fear && bot==t.main) return fear;
                     return bot==t.EngineerTank(bomb, fear!=nullptr) ? bomb : nullptr;
                 }
+                // Match PrepareAdvisor even when a different tank got the first bomb.
+                if (bomb && !fear && !fire && !gaze && PlayerbotAI::IsTank(bot) && CurrentWave(bot)==Wave::Idle)
+                    return bot == (t.second ? t.second : t.main) ? bomb : nullptr;
                 if (job == Job::OtherTank && !fear && (!bomb || bomb->GetVictim() != bot)) return nullptr;
                 if (job == Job::Main && !fear && t.second && bomb && bomb->GetVictim() == t.second)
                     return nullptr;
@@ -1113,15 +1116,36 @@ namespace ai::the_eye_kaelthas
         // Face him and advance the pull only after he catches up.
         bool LeadEngineer(Player* bot, Creature* engineer)
         {
-            if (!engineer || engineer->GetVictim()!=bot || bot->GetVictim()!=engineer || !PlayerbotAI::IsTank(bot)
+            if (!engineer || engineer->GetVictim()!=bot || !PlayerbotAI::IsTank(bot)
                 || !bot->GetPlayerbotAI()->CanMove()) return false;
             Spell* cast = engineer->GetCurrentSpell(CURRENT_GENERIC_SPELL);
             if (cast && cast->m_spellInfo->Id==37036) return false;
-            if (!engineer->CanReachWithMeleeAttack(bot)) return false;
-            constexpr float x=781.f, y=37.f;
-            if (partypos::ReachedPoint2d(bot,x,y,1.f)) return false;
             if (!bot->movespline->Finalized() && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::BossMechanic))
                 return false;
+            constexpr float x=781.f, y=37.f;
+            // After dodging a bomb the engineer can shoot indefinitely.
+            // Re-enter melee on the pull side before taking another step.
+            if (!engineer->CanReachWithMeleeAttack(bot))
+            {
+                spread::Point const center{engineer->GetPositionX(),engineer->GetPositionY(),engineer->GetPositionZ()};
+                float const angle = std::atan2(y-center.y,x-center.x);
+                Creature* fire = Advisor(bot,Capernian);
+                Creature* fear = Advisor(bot,Sanguinar);
+                bool const avoidRoar = fear && !bot->HasAura(6346) && RoarDue(bot);
+                for (unsigned i : {0u,1u,7u,2u,6u,3u,5u,4u})
+                {
+                    auto post = spread::InnerRingPoint(center,3.f,angle,i,8);
+                    if (fire)
+                    {
+                        float const clearance = FireClearance(bot,fire);
+                        if (fire->GetDistance2d(post.x,post.y,DIST_CALC_NONE) < clearance*clearance) continue;
+                    }
+                    if (avoidRoar && fear->GetDistance2d(post.x,post.y,DIST_CALC_NONE) < 36.f*36.f) continue;
+                    if (TakePost(bot,post,0.5f,spread::RouteEnd::Advance)) return true;
+                }
+                return false;
+            }
+            if (bot->GetVictim()!=engineer || partypos::ReachedPoint2d(bot,x,y,1.f)) return false;
             float const dx=x-bot->GetPositionX(), dy=y-bot->GetPositionY();
             float const scale=std::min(1.f,2.f/std::hypot(dx,dy));
             spread::Point goal{bot->GetPositionX()+dx*scale,bot->GetPositionY()+dy*scale,bot->GetPositionZ()};
@@ -1760,11 +1784,17 @@ namespace ai::the_eye_kaelthas
             && bot && bot->GetMapId()==550 && target->IsInMap(bot) && target->IsAlive()
             && target->IsInCombat() && early::InWeapons(bot))
             return early::Roster(bot).WeaponTank(target->GetEntry());
-        // The revived engineer needs an owner even before the replacement
-        // has won aggro. Do not change the solo introduction.
+        // Reserve the engineer before the first hit, just like the prep post.
         if (bot && target && target->GetEntry()==early::Telonicus && bot->GetGroup()
-            && early::CurrentWave(bot)==Wave::Advisors && early::Advisor(bot,early::Telonicus)==target)
+            && early::Advisor(bot,early::Telonicus)==target)
         {
+            auto const wave = early::CurrentWave(bot);
+            if (wave == Wave::Idle)
+            {
+                auto const team = early::Roster(bot);
+                return team.second ? team.second : team.main;
+            }
+            if (wave != Wave::Advisors) return nullptr;
             bool const baron = early::Advisor(bot,early::Sanguinar)!=nullptr;
             Creature* prince = Prince(bot);
             bool const mainBusy = baron || (prince && bot->CanAttack(prince));
@@ -2806,6 +2836,27 @@ namespace ai::the_eye_kaelthas
         else if (Creature* bird = late::Pickup(bot, boss, main)) targets.push_back(bird);
         else return false;
         return true;
+    }
+
+    bool IdleRebirth(Player* bot)
+    {
+        if (!bot || bot->GetMapId()!=550 || bot->getClass()!=CLASS_DRUID || !bot->GetGroup()
+            || !bot->IsAlive() || !bot->IsInCombat() || !PlayerbotAI::IsTank(bot)
+            || bot->HasCharmer() || bot->IsBeingTeleported() || !bot->getAttackers().empty()
+            || GravityFlight(bot) || bot->HasAura(37018) || early::InWeapons(bot)) return false;
+        Creature* boss = Prince(bot);
+        if (!boss || !boss->IsAlive() || !boss->IsInCombat() || boss->GetVictim()==bot) return false;
+        early::Advisors const actors(bot);
+        if ((actors.gaze && actors.gaze->GetVictim()==bot)
+            || (actors.fear && AdvisorTank(bot,actors.fear)==bot)
+            || (actors.bomb && AdvisorTank(bot,actors.bomb)==bot)) return false;
+        if (late::Active(bot))
+        {
+            Player* main = MainTank(bot);
+            return main && bot!=main && !late::Pickup(bot,boss,main);
+        }
+        // No form changes during the openings or weapon/landing handoffs.
+        return actors.Active() && bot!=early::Roster(bot).main;
     }
 
     Unit* LateDamage(Player* bot)

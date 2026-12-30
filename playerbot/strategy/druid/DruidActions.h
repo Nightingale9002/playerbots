@@ -1,5 +1,6 @@
 #pragma once
 #include "playerbot/encounters/hyjal/hyjal.h"
+#include "playerbot/encounters/the_eye_kaelthas/the_eye_kaelthas.h"
 #include "playerbot/strategy/actions/GenericActions.h"
 #include "playerbot/strategy/DpsFsm.h"
 
@@ -96,7 +97,11 @@ namespace ai
         //   放在 isUseful：执行器先问 isUseful 再展开 reach 前置，所以连走向尸体的路线也不会起。
         bool isUseful() override
         {
-            if (bot->IsInCombat() && !ai::dpsfsm::InBossFight(bot) && !ai::hyjal::IdleRebirth(bot))
+            if (bot->IsInCombat() && bot->GetMapId() == 550 && PlayerbotAI::IsTank(bot)
+                && ai::the_eye_kaelthas::Prince(bot) && !ai::the_eye_kaelthas::IdleRebirth(bot))
+                return false;
+            if (bot->IsInCombat() && !ai::dpsfsm::InBossFight(bot) && !ai::hyjal::IdleRebirth(bot)
+                && !ai::the_eye_kaelthas::IdleRebirth(bot))
                 return false;
             if (bot->IsInCombat() && ai::dpsfsm::HasPendingEmergencyHeal(ai))
                 return false;

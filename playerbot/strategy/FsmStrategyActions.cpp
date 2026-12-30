@@ -1,4 +1,5 @@
 #include "playerbot/encounters/hyjal/hyjal.h"
+#include "playerbot/encounters/the_eye_kaelthas/the_eye_kaelthas.h"
 #include "playerbot/encounters/curator/curator.h"
 #include "playerbot/playerbot.h"
 #include "FsmStrategyActions.h"
@@ -244,8 +245,9 @@ bool ai::dpsfsm::detail::TickRegisteredActions(PlayerbotAI* ai, StrategyActionPh
         {
             if (rule.playerClass != bot->getClass()
                 || (!rule.resurrection && PlayerbotAI::IsHeal(bot))) continue;
-            // Only idle Hyjal bears may leave tank form between assignments.
-            if (rule.resurrection && PlayerbotAI::IsTank(bot) && !ai::hyjal::IdleRebirth(bot)) continue;
+            // Only explicitly released bears may leave tank form for Rebirth.
+            if (rule.resurrection && PlayerbotAI::IsTank(bot)
+                && !ai::hyjal::IdleRebirth(bot) && !ai::the_eye_kaelthas::IdleRebirth(bot)) continue;
             Action* action = primaryEngine->aiObjectContext->GetAction(rule.action);
             if (!action || !primaryEngine->IsRestrictedSupportAction(action, rule.relevance)) continue;
             Trigger* trigger = primaryEngine->aiObjectContext->GetTrigger(rule.trigger);
@@ -312,11 +314,12 @@ bool ai::dpsfsm::detail::TickRegisteredActions(PlayerbotAI* ai, StrategyActionPh
             if (!autonomousReactions)
             {
                 // This preparation belongs to the approved FSM support parent.
-                // Only an idle Hyjal tank may prepare Rebirth. No standalone form permission.
+                // Recheck the duty before shifting. No standalone form permission.
                 bool const preparation = candidate.ruleSource == "fsm::support" && parent
                     && IsFsmSupportAction(parent) && dynamic_cast<CastCasterFormAction*>(action)
                     && bot->getClass() == CLASS_DRUID
-                    && (!ai->IsTank(bot) || (parent->getName() == "rebirth" && ai::hyjal::IdleRebirth(bot)))
+                    && (!ai->IsTank(bot) || (parent->getName() == "rebirth"
+                        && (ai::hyjal::IdleRebirth(bot) || ai::the_eye_kaelthas::IdleRebirth(bot))))
                     && !HasPendingEmergencyHeal(ai);
                 if ((encounteradds::PolicyBoss(ai->GetBot()) || ai::curator::FocusTarget(ai->GetBot()))
                     && !preparation && !engine->IsRestrictedSupportAction(action,candidate.relevance))
