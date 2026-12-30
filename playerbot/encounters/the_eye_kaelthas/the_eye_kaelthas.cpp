@@ -1232,7 +1232,8 @@ namespace ai::the_eye_kaelthas
             bool const busy = preparing || Advisor(healer,Sanguinar) || (prince && healer->CanAttack(prince));
             Player* tank = team.EngineerTank(engineer,busy);
             if (!tank) return slot==0 ? fireTank : nullptr;
-            if (!fireTank) return (slot==0 || healer->getClass()==CLASS_PALADIN) ? tank : nullptr;
+            // Keep the northern medic on Telonicus when Capernian dies.
+            if (!fireTank) return tank;
             return slot==0 ? fireTank : tank;
         }
 
