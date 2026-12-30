@@ -8087,29 +8087,8 @@ namespace ai
     // ==========================================================================
 
 
-    // [2026-11-17 站长口径] 开战窗口：进战后前 10 秒，远程把"太近"阈值抬到 15 码，
-    //   先站位再输出 —— 拉怪/接敌阶段 boss 还压在队伍里（实测前 10~20 秒是 <12 码样本的唯一来源，
-    //   30 秒后为 0）。离开战斗即清零，下次拉怪重新计时。
-    static bool RangedOpeningWindow(Player* bot, uint32 now)
-    {
-        static std::mutex mutex;
-        static std::map<uint32, uint32> starts;
-        std::lock_guard<std::mutex> lock(mutex);
-        auto it = starts.find(bot->GetGUIDLow());
-        if (!bot->IsInCombat())
-        {
-            if (it != starts.end())
-                starts.erase(it);
-            return false;
-        }
-        if (it == starts.end())
-        {
-            starts[bot->GetGUIDLow()] = now ? now : 1;
-            return true;
-        }
-        return WorldTimer::getMSTimeDiff(it->second, now ? now : 1) < 10000;
-    }
-
+    // Only real spell limits and encounter exclusions require separation.
+    // Being close to a pack must not by itself interrupt a ranged rotation.
     DamageRange RangedDamageRange(Player* bot, Unit* target, bool area)
     {
         PlayerbotAI* ai = bot ? bot->GetPlayerbotAI() : nullptr;
@@ -8118,20 +8097,20 @@ namespace ai
         BotMem* m = Mem(bot->GetGUIDLow());
         if (m->spec == Spec::Unknown) m->spec = DetectSpec(ai);
         char const* spellName = area ? SpecAoeSpellName(bot, m, true) : nullptr;
-        float maximum = 0.0f;
+        float minimum = 0.0f, maximum = 0.0f;
         if (spellName)
         {
             SpellEntry const* spell = sServerFacade.LookupSpellInfo(SpellId(ai, bot, m, spellName, false));
             bool const ground = spell && (spell->Targets & TARGET_FLAG_DEST_LOCATION);
-            ai->GetSpellRange(spellName, &maximum, nullptr, ground ? nullptr : target);
+            ai->GetSpellRange(spellName, &maximum, &minimum, ground ? nullptr : target);
         }
         if (maximum <= 0.0f)
             maximum = partypos::RangedRotationRange(bot, 30.0f) + bot->GetCombinedCombatReach(target, false);
-        float const keep = area || RangedOpeningWindow(bot, WorldTimer::getMSTime()) ? 15.0f : 8.0f;
-        float const minimum = keep + bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius();
-        float const meleeClearance = encountertactics::FormationMeleeClearance(bot, target);
-        if (meleeClearance > 0.0f && meleeClearance >= maximum) return {};
-        return {std::max(meleeClearance, std::min(minimum, std::max(0.0f, maximum - 1.0f))), maximum};
+        if (bot->getClass() == CLASS_HUNTER)
+            minimum = std::max(minimum, partypos::HunterMinimumShotCenterRange(bot, target));
+        minimum = std::max(minimum, encountertactics::FormationMeleeClearance(bot, target));
+        if (minimum >= maximum) return {};
+        return {minimum, maximum};
     }
 
     bool MoveIntoAttackRange(PlayerbotAI* ai, BotMem* m, Player* bot, Unit* target,
@@ -8334,15 +8313,11 @@ namespace ai
             || !bot->GetWeaponForAttack(RANGED_ATTACK, true, true))
             return false;
         float const distanceSq = bot->GetDistance(target, true, DIST_CALC_NONE);
-        uint32 const nowWindow = WorldTimer::getMSTime();
         auto const formation = encountertactics::FormationFor(bot, target);
         float const clearance = encountertactics::FormationMeleeClearance(bot, target);
-        float const shotMinimum = std::max(partypos::HunterMinimumShotCenterRange(bot, target), clearance);
+        float const minimum = std::max(partypos::HunterMinimumShotCenterRange(bot, target), clearance);
         float const maximum = partypos::RangedRotationRange(bot, float(TP(m, "hunter_range", 35.0)))
             + bot->GetCombinedCombatReach(target, false);
-        float const openingDistance = 15.0f + bot->GetObjectBoundingRadius() + target->GetObjectBoundingRadius();
-        float const minimum = RangedOpeningWindow(bot, nowWindow) && openingDistance < maximum
-            ? std::max(openingDistance, shotMinimum) : shotMinimum;
         auto* aroundSweep = &m->hunterAroundSweep;
         if (minimum > maximum)
         {
@@ -8358,7 +8333,7 @@ namespace ai
         bool const inMeleeFront = partypos::MeleeFrontUnsafe(bot, target, bot->GetPositionX(), bot->GetPositionY());
         auto const stablePosition = [&](float x, float y, float z)
         {
-            return formation.AllowsRangedPosition(bot->GetMap(), x, y, z, clearance, shotMinimum, maximum)
+            return formation.AllowsRangedPosition(bot->GetMap(), x, y, z, clearance, minimum, maximum)
                 && (!knockback || knockback(x, y, z));
         };
         bool const staysInRange = stablePosition(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
@@ -25730,14 +25705,13 @@ namespace ai
     // Area candidates only. The next layer owns all single-target fallbacks.
     static bool TryRotationAoe(PlayerbotAI* ai, BotMem* m, Snapshot& s)
     {
-        // Frost and warlock packs share the same separation/range contract.
-        // Encounter positioning consumes this interval when it owns the route.
+        // Encounter positioning handles movement when it owns the route.
         if (((s.bot->getClass() == CLASS_MAGE && m->spec == Spec::Frost)
             || s.bot->getClass() == CLASS_WARLOCK)
             && !partypos::MechanicOwnsPosition(s.bot) && !spread::OwnsPosition(s.bot))
         {
-            DamageRange const working = RangedDamageRange(s.bot, s.target, true);
-            if (!working.Contains(s.bot->GetDistance(s.target, true, DIST_CALC_NONE)))
+            DamageRange const castRange = RangedDamageRange(s.bot, s.target, true);
+            if (!castRange.Contains(s.bot->GetDistance(s.target, true, DIST_CALC_NONE)))
                 return CorrectOffensivePosition(ai, m, s.bot, s.target, true);
         }
         bool const melee = s.dist <= float(TP(m, "aoe_melee_range", 10.0));
