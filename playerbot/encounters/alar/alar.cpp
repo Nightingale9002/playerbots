@@ -165,14 +165,16 @@ namespace ai::alar
 
         struct PlatformSides
         {
-            ObjectGuid north, south;
+            ObjectGuid north, south, collector;
+            ObjectGuid otherNorth, otherSouth;
+            uint32 group = 0;
             bool retreating = false, bridge = false;
         };
 
         Duty Assign(Player* bot, Creature* boss, Scene scene)
         {
-            // Keep the marked MT, then a second platform tank. Prefer a spare
-            // paladin for Embers. Recompute from living members on each decision.
+            // Resolve live actors every tick. The opening pair owns alternating
+            // platforms; changing position during Quills must not swap their duties.
             std::vector<Player*> tanks;
             for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             {
@@ -187,34 +189,93 @@ namespace ai::alar
             };
             std::sort(tanks.begin(), tanks.end(), [&](Player* a, Player* b) { return rank(a) < rank(b); });
             Duty d{tanks[0], tanks.size() > 1 ? tanks[1] : nullptr, tanks.size() > 2 ? tanks.back() : nullptr};
-            if (d.next && (scene.stage == Stage::Platform || scene.stage == Stage::Retreat))
+            if (scene.stage == Stage::Platform || scene.stage == Stage::Retreat)
             {
-                // Choose sides once when leaving the gallery. Keep that pairing
-                // through the next rotation, even as the tanks pass each other.
                 encounterstate::Key const key{reinterpret_cast<std::uintptr_t>(boss->GetMap()),
                     boss->GetInstanceId(), boss->GetGUIDLow()};
                 auto sides = encounterstate::SharedStore<PlatformSides>().Get(key, WorldTimer::getMSTime());
-                if (!boss->IsInCombat()) *sides = PlatformSides{};
-                else if (scene.stage == Stage::Retreat)
+                uint32 const group = bot->GetGroup()->GetId();
+                if (sides->group != group)
                 {
-                    if (!sides->retreating)
+                    *sides = PlatformSides{};
+                    sides->group = group;
+                }
+                auto resolve = [&](ObjectGuid guid) -> Player*
+                {
+                    for (Player* tank : tanks)
+                        if (tank->GetObjectGuid() == guid) return tank;
+                    return nullptr;
+                };
+                if (!boss->IsInCombat())
+                {
+                    sides->bridge = sides->retreating = false;
+                    if (!resolve(sides->north) || !resolve(sides->south)
+                        || (!sides->collector.IsEmpty() && !resolve(sides->collector)))
+                    {
+                        *sides = PlatformSides{};
+                        sides->group = group;
+                    }
+                }
+                if (sides->north.IsEmpty() && tanks.size() >= 2)
+                {
+                    Player* first = nullptr;
+                    Player* second = nullptr;
+                    Player* paladin = nullptr;
+                    for (Player* tank : tanks)
+                    {
+                        if (tank->getClass() == CLASS_PALADIN && !paladin) paladin = tank;
+                        if (tank->getClass() != CLASS_DRUID) continue;
+                        if (!first) first = tank;
+                        else if (!second) second = tank;
+                    }
+                    if (second && (paladin || tanks.size() == 2))
+                    {
+                        sides->north = first->GetObjectGuid();
+                        sides->south = second->GetObjectGuid();
+                        if (paladin) sides->collector = paladin->GetObjectGuid();
+                        sLog.outString("[ALAR-POST] inst=%u group=%u platforms=1/3:%u,2/4:%u collector=%u",
+                            boss->GetInstanceId(), group, first->GetGUIDLow(), second->GetGUIDLow(), paladin ? paladin->GetGUIDLow() : 0u);
+                    }
+                }
+                if (!sides->north.IsEmpty())
+                {
+                    if (sides->collector.IsEmpty())
+                        for (Player* tank : tanks)
+                            if (tank->getClass() == CLASS_PALADIN)
+                            {
+                                sides->collector = tank->GetObjectGuid();
+                                break;
+                            }
+                    Player* first = resolve(sides->north);
+                    Player* second = resolve(sides->south);
+                    if (first || second)
+                    {
+                        d.lead = first ? first : second;
+                        d.next = first ? second : nullptr;
+                        d.collector = resolve(sides->collector);
+                    }
+                }
+                else if (d.next && boss->IsInCombat())
+                {
+                    // Preserve the original side selection for non-standard groups.
+                    if (scene.stage == Stage::Retreat && !sides->retreating)
                     {
                         bool const reverse = d.next->GetPositionY() > d.lead->GetPositionY();
-                        sides->north = (reverse ? d.next : d.lead)->GetObjectGuid();
-                        sides->south = (reverse ? d.lead : d.next)->GetObjectGuid();
+                        sides->otherNorth = (reverse ? d.next : d.lead)->GetObjectGuid();
+                        sides->otherSouth = (reverse ? d.lead : d.next)->GetObjectGuid();
                     }
-                    sides->retreating = true;
+                    if (sides->otherNorth == d.next->GetObjectGuid() && sides->otherSouth == d.lead->GetObjectGuid())
+                        std::swap(d.lead, d.next);
                 }
-                else
+                if (scene.stage == Stage::Retreat) sides->retreating = true;
+                else if (sides->retreating)
                 {
-                    if (sides->retreating) sides->bridge = true;
+                    sides->bridge = true;
                     sides->retreating = false;
                 }
-                if (sides->north == d.next->GetObjectGuid() && sides->south == d.lead->GetObjectGuid())
-                    std::swap(d.lead, d.next);
                 if (scene.stage == Stage::Platform && sides->bridge)
                 {
-                    Player* landing = scene.platform == 3 ? d.next : d.lead;
+                    Player* landing = scene.platform == 3 && d.next ? d.next : d.lead;
                     if ((scene.platform != 0 && scene.platform != 3)
                         || (scene.landed && landing->CanReachWithMeleeAttack(boss))) sides->bridge = false;
                     d.bridge = sides->bridge;
