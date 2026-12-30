@@ -649,6 +649,13 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
             else
                 ReadyCheckAction(this).ReplyToRequest(requester);
         }
+        // Renew on every frame, including preparation and the gaps between ready retries.
+        if (bot->GetMapId() == 550 && IsRaidReadyHolding() && !bot->IsInCombat())
+        {
+            PullStrategy* pull = PullStrategy::Get(this);
+            if (!pull || (!pull->IsPullPendingToStart() && !pull->HasPullStarted()))
+                encountergroup::ReserveAlarPost(bot);
+        }
         if (IsRaidReadyPreparing() && int32(now - raidReadyRetry) >= 0)
         {
             raidReadyRetry = now + 500;

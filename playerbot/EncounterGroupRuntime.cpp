@@ -1222,6 +1222,22 @@ namespace ai::encountergroup
             && !raid->second.posts.empty();
     }
 
+    void ReserveAlarPost(Player* member)
+    {
+        if (!Eligible(member) || !member->GetGroup() || !member->GetGroup()->IsRaidGroup()) return;
+        Creature* boss = EyeTarget(member);
+        if (!boss || boss->GetEntry() != 19514) return;
+        auto& motion = *member->GetMotionMaster();
+        if (!botmove::Reserve(member, MovementOwner::BossMechanic)) return;
+        // A follow already running before the check can resume between ramp legs.
+        if (motion.GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE)
+        {
+            MotionMaster::MovementScope scope(motion, MovementOwner::BossMechanic);
+            botmove::Stop(member);
+            botmove::Reserve(member, MovementOwner::BossMechanic);
+        }
+    }
+
     bool HasPrepullPost(Player* member)
     {
         if (!Eligible(member) || member->IsInCombat() || !member->GetGroup()
