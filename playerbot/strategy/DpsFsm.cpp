@@ -63,6 +63,7 @@
 #include "playerbot/WeaponEnchantPolicy.h"
 #include "playerbot/strategy/warlock/WarlockAuraPolicy.h"
 #include "playerbot/encounters/alar/alar.h"
+#include "playerbot/encounters/hyjal/hyjal.h"
 #include "playerbot/strategy/RaidDebuffPolicy.h"
 #include "MotionGenerators/MovementGenerator.h"
 #include "playerbot/CreatureThreatRules.h"
@@ -19504,6 +19505,7 @@ namespace ai
         MaNGOS::UnitListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(nearby, check);
         Cell::VisitAllObjects(bot, searcher, scan);
         unsigned rescues = 0;
+        unsigned abominations = 0;
         for (Unit* enemy : nearby)
         {
             float const effectiveRadius = radius + (enemy && bot->IsControlledByPlayer() && !enemy->IsControlledByPlayer()
@@ -19513,6 +19515,8 @@ namespace ai
                 || !bot->IsWithinLOSInMap(enemy, true) || enemy->IsImmuneToSpell(spell, false, tauntEffects, bot)
                 || combatcontrol::IsImmuneToTaunt(enemy))
                 continue;
+            if (kind == TankKind::Bear && bot->GetMapId() == 534
+                && ai::hyjal::OverloadsBear(bot, enemy, abominations)) return false;
             if (!PossibleAttackTargetsValue::AllowsTarget(enemy, bot) || enemy->HasBreakableByDamageCrowdControlAura()
                 || !partypos::EngagedByParty(bot, enemy) || encountercombat::arena::DeferRearPickup(bot, enemy))
                 return false;
@@ -20483,6 +20487,23 @@ namespace ai
         uint32 const now = WorldTimer::getMSTime();
         ai::debuff_recovery::Candidate candidate;
         Unit* boss = nullptr;
+        // The abomination is an add, not a boss. Use the ordinary purge and
+        // self-cancel path, not a single-boss taunt while immune.
+        Unit* const stun = bot->GetMapId() == 534 ? ai::hyjal::StunSource(bot) : nullptr;
+        if (stun)
+        {
+            namespace recovery = ai::debuff_recovery;
+            auto const shield = recovery::Action::DivineShield;
+            recovery::Rule const rule{534, stun->GetEntry(), 31610, 1, uint32(shield)};
+            auto c = recovery::Make(bot, stun, bot, rule, shield);
+            if (c && recovery::Available(bot, c, now)
+                && recovery::CanClear(c.action, c.spell, recovery::Affected(bot, rule))
+                && recovery::Castable(ai, bot, bot, c.spell, c.waitGcd))
+            {
+                candidate = c;
+                boss = stun;
+            }
+        }
         auto select = [&](Unit* enemy)
         {
             if (candidate || !enemy || !enemy->IsCreature() || !enemy->IsAlive() || !enemy->IsInMap(bot)
@@ -20516,7 +20537,7 @@ namespace ai
         bool accepted = false;
         bool coreResultKnown = false;
         SpellCastResult result = SPELL_CAST_OK;
-        if (candidate.action == Action::DivineShield && PlayerbotAI::IsTank(bot))
+        if (candidate.action == Action::DivineShield && PlayerbotAI::IsTank(bot) && boss != stun)
         {
             Snapshot support;
             support.bot = bot;
@@ -21110,7 +21131,7 @@ namespace ai
                 if (u->GetVictim() == bot) ++onMe;
                 continue;
             }
-            if (ai::nalorakk::DeferPickup(bot, u))
+            if (ai::nalorakk::DeferPickup(bot, u) || (bot->GetMapId() == 534 && ai::hyjal::DeferPickup(bot, u)))
             {
                 if (u->GetVictim() == bot) ++onMe;
                 continue;
@@ -21328,6 +21349,9 @@ namespace ai
                 Unit* focus = encountergroup::Focus(bot);
                 if (focus && encountergroup::IsOwner(bot, focus)) assigned = focus;
             }
+            if (!assigned && bot->GetMapId() == 534 && kind == TankKind::Bear
+                && (st == State::Maintain || st == State::Idle))
+                assigned = ai::hyjal::AbominationHandoff(bot);
             if (assigned && assigned->GetVictim() && assigned->GetVictim() != bot
                 && TryHandoffTaunt(ai, m, s, kind, assigned))
             {
@@ -23137,6 +23161,33 @@ namespace ai
 
     // Own the entire safe recovery tick, including native approach/form actions.
     // Returning to the ordinary engine here would stand up to heal/buff/follow.
+    static char const* OrdinaryResurrection(Player* bot)
+    {
+        return bot->getClass() == CLASS_PRIEST ? "resurrection"
+            : bot->getClass() == CLASS_PALADIN ? "redemption"
+            : bot->getClass() == CLASS_SHAMAN ? "ancestral spirit"
+            : bot->getClass() == CLASS_DRUID ? "revive" : nullptr;
+    }
+
+    // Preserve Rebirth when an ordinary resurrection can cover this corpse.
+    static bool OrdinaryResAvailable(Player* bot, Unit* corpse)
+    {
+        for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* p = ref->getSource();
+            if (!p || !p->IsAlive() || p->IsInCombat() || !p->IsInWorld() || !p->IsInMap(bot)
+                || p->IsGameMaster() || p->HasCharmer() || p->IsBeingTeleported()) continue;
+            char const* spell = OrdinaryResurrection(p);
+            PlayerbotAI* caster = p->GetPlayerbotAI();
+            if (!spell || !caster || caster->IsRealPlayer()) continue;
+            uint32 const id = caster->GetAiObjectContext()->GetValue<uint32>("spell id", spell)->Get();
+            SpellEntry const* info = id ? sServerFacade.LookupSpellInfo(id) : nullptr;
+            if (info && Ready(p, id) && Spell::CalculatePowerCost(info, p) <= p->GetPower(POWER_MANA)
+                && p->IsWithinDistInMap(corpse, 30.f) && p->IsWithinLOSInMap(corpse)) return true;
+        }
+        return false;
+    }
+
     bool TickNonCombatRecovery(PlayerbotAI* ai)
     {
         if (!IsNonCombatRecovery(ai)) return false;
@@ -23160,16 +23211,17 @@ namespace ai
 
         bool const raidReady = ai->IsRaidReadyHolding();
         if (raidReady && encounterpull::Active(bot)) return false;
-        char const* rez = bot->getClass() == CLASS_PRIEST ? "resurrection"
-            : bot->getClass() == CLASS_PALADIN ? "redemption"
-            : bot->getClass() == CLASS_SHAMAN ? "ancestral spirit"
-            : bot->getClass() == CLASS_DRUID ? "revive" : nullptr;
+        bool const defending = bot->GetMapId() == 534 && ai::hyjal::HoldingGate(bot);
+        bool const rebirth = defending && ai::hyjal::IdleRebirth(bot);
+        char const* rez = rebirth ? "rebirth" : OrdinaryResurrection(bot);
         uint32 const id = rez ? SpellId(ai, bot, m, rez, false) : 0;
         SpellEntry const* entry = id ? sServerFacade.LookupSpellInfo(id) : nullptr;
         Unit* corpse = entry ? ai->GetUnit(ai->GetAiObjectContext()
             ->GetValue<ObjectGuid>("party member to resurrect")->Get()) : nullptr;
-        if ((!raidReady || ai->IsRaidReadyPreparing()) && corpse && corpse->IsInWorld() && corpse->IsInMap(bot)
+        if ((!raidReady || ai->IsRaidReadyPreparing() || defending) && corpse && corpse->IsInWorld() && corpse->IsInMap(bot)
             && corpse->GetDeathState() == CORPSE && bot->IsInGroup(corpse)
+            && (!rebirth || (bot->IsWithinDistInMap(corpse, 30.f) && bot->IsWithinLOSInMap(corpse)
+                && !OrdinaryResAvailable(bot, corpse)))
             && Ready(bot, id) && Spell::CalculatePowerCost(entry, bot) <= bot->GetPower(POWER_MANA))
         {
             if (bot->IsNonMeleeSpellCasted(false, false, true) || ai->SkillIssuedThisTick())
@@ -23199,6 +23251,8 @@ namespace ai
                 return true;
             }
         }
+
+        if (bot->GetMapId() == 534 && ai::hyjal::StageForBoss(ai)) return true;
 
         // Resurrection stays first; give living patients the ordinary HealCore
         // before self food/drink. A failed heal must still allow mana recovery.

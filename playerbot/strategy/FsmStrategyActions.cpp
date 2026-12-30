@@ -1,3 +1,4 @@
+#include "playerbot/encounters/hyjal/hyjal.h"
 #include "playerbot/encounters/curator/curator.h"
 #include "playerbot/playerbot.h"
 #include "FsmStrategyActions.h"
@@ -243,8 +244,8 @@ bool ai::dpsfsm::detail::TickRegisteredActions(PlayerbotAI* ai, StrategyActionPh
         {
             if (rule.playerClass != bot->getClass()
                 || (!rule.resurrection && PlayerbotAI::IsHeal(bot))) continue;
-            // 战复同样不交给坦克（见上面 boss-rule 处的口径）。
-            if (rule.resurrection && PlayerbotAI::IsTank(bot)) continue;
+            // Only idle Hyjal bears may leave tank form between assignments.
+            if (rule.resurrection && PlayerbotAI::IsTank(bot) && !ai::hyjal::IdleRebirth(bot)) continue;
             Action* action = primaryEngine->aiObjectContext->GetAction(rule.action);
             if (!action || !primaryEngine->IsRestrictedSupportAction(action, rule.relevance)) continue;
             Trigger* trigger = primaryEngine->aiObjectContext->GetTrigger(rule.trigger);
@@ -311,11 +312,12 @@ bool ai::dpsfsm::detail::TickRegisteredActions(PlayerbotAI* ai, StrategyActionPh
             if (!autonomousReactions)
             {
                 // This preparation belongs to the approved FSM support parent.
-                // Never drop a tank's form, or grant a standalone form rule permission.
+                // Only an idle Hyjal tank may prepare Rebirth. No standalone form permission.
                 bool const preparation = candidate.ruleSource == "fsm::support" && parent
                     && IsFsmSupportAction(parent) && dynamic_cast<CastCasterFormAction*>(action)
                     && bot->getClass() == CLASS_DRUID
-                    && !ai->IsTank(bot) && !HasPendingEmergencyHeal(ai);
+                    && (!ai->IsTank(bot) || (parent->getName() == "rebirth" && ai::hyjal::IdleRebirth(bot)))
+                    && !HasPendingEmergencyHeal(ai);
                 if ((encounteradds::PolicyBoss(ai->GetBot()) || ai::curator::FocusTarget(ai->GetBot()))
                     && !preparation && !engine->IsRestrictedSupportAction(action,candidate.relevance))
                     return false;

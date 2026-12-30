@@ -496,7 +496,7 @@ namespace ai::encountercombat
 
     bool HasFireResistanceDuty(Player* bot)
     {
-        return leotheras::FireGearFor(bot) || the_eye_kaelthas::FireGearFor(bot);
+        return leotheras::FireGearFor(bot) || the_eye_kaelthas::FireGearFor(bot) || hyjal::FireGearFor(bot);
     }
 
     bool PreloadDot(Player* bot, Unit* boss, unsigned firstRank)
@@ -773,13 +773,17 @@ namespace ai::encountercombat
         {
             if (targets.empty()) return {true, nullptr};
             Unit* const first = targets.front();
-            if (first != current) return {true, first};
+            // Reclaim a boss or infernal from another tank as well as from
+            // a non-tank. Keep the ordinary taunt immunity and spell checks.
+            Unit* transfer = bot->GetMapId() == 534 && first->GetVictim() && first->GetVictim() != bot
+                && hyjal::Owner(bot, first) == bot ? first : nullptr;
+            if (first != current) return {true, first, transfer};
             // A tank can taunt Vashj after its assigned elite dies while the
             // snapshot already names Vashj. Re-arm the actual melee attack.
             bool const checkAttack = bot->GetMapId() == 534 || leotheras::IsBoss(current)
                 || (current && current->GetEntry() == vashj::Boss && bot->GetMapId() == vashj::MapId);
             bool const restart = checkAttack && (bot->GetVictim() != current || !bot->hasUnitState(UNIT_STAT_MELEE_ATTACKING));
-            return {true, restart ? first : nullptr};
+            return {true, restart ? first : nullptr, transfer};
         }
         if (morogrim::TankTargets(bot, targets))
         {

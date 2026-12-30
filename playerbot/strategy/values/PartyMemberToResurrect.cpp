@@ -1,5 +1,6 @@
 
 #include "playerbot/playerbot.h"
+#include "playerbot/encounters/hyjal/hyjal.h"
 #include "playerbot/encounters/the_eye_kaelthas/the_eye_kaelthas.h"
 #include "PartyMemberToResurrect.h"
 
@@ -62,6 +63,10 @@ ObjectGuid PartyMemberToResurrect::Calculate()
     if (Unit* human = FindPartyMember(humans))
         return human->GetObjectGuid();
     FindDeadPlayer bots(ai, this, false);
+    if (hyjal::HoldingGate(bot))
+        if (Player* mt = bot->GetMap()->GetPlayer(bot->GetGroup()->GetMainTankGuid()))
+            if (!mt->IsAlive() && Check(mt) && !mt->GetUInt32Value(PLAYER_SELF_RES_SPELL) && bots.Check(mt))
+                return mt->GetObjectGuid();
     // Keep manual targets and real players first. Only reorder eligible
     // corpses during the live encounter, without bypassing reach or pending casts.
     if (bot->getClass()==CLASS_DRUID && bot->IsInCombat() && bot->GetGroup()

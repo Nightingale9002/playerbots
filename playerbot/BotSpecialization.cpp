@@ -1,4 +1,5 @@
 #include "playerbot/EncounterGroupRuntime.h"
+#include "playerbot/encounters/hyjal/hyjal.h"
 #include "playerbot/encounters/hydross/hydross.h"
 #include "playerbot/encounters/solarian/solarian.h"
 #include "playerbot/EncounterCombat.h"
@@ -300,6 +301,7 @@ static constexpr uint8 WarlockFireTab = 3;
 // Preserve the original specialization for weapons and all unchanged slots.
 static constexpr uint8 SolarianFirstTab = 7;
 static constexpr uint8 SolarianTankTab = 10;
+static constexpr uint8 HyjalFireTab = 11;
 static bool ArcaneSet(unsigned tab)
 {
     return (tab >= SolarianFirstTab && tab < SolarianFirstTab + 3u) || tab == SolarianTankTab;
@@ -308,6 +310,7 @@ static bool ArcaneSet(unsigned tab)
 static bool IsResistanceTab(unsigned classId, unsigned tab)
 {
     if (ArcaneSet(tab)) return true;
+    if (tab == HyjalFireTab) return classId == CLASS_DRUID;
     if (classId == CLASS_WARLOCK) return tab == WarlockFireTab;
     return tab == HydrossFrostTab || tab == HydrossNatureTab || tab == HydrossCollectorTab;
 }
@@ -357,14 +360,15 @@ static ResistanceGearEnchant ResistanceEnchant(uint8 slot, uint8 tab, uint8 phas
     }
     // The 128-tier bears trade the resistance neck for threat. Keep boot speed
     // for crossings and preserve the head/chest crit immunity budget.
-    if (phase == 1 && (tab == HydrossFrostTab || tab == HydrossNatureTab))
+    if ((phase == 1 && (tab == HydrossFrostTab || tab == HydrossNatureTab)) || (phase == 2 && tab == HyjalFireTab))
     {
-        bool const frost = tab == HydrossFrostTab;
+        if (tab == HyjalFireTab && slot == EQUIPMENT_SLOT_HANDS) return {35416, 2985};
+        bool const allResistance = tab != HydrossNatureTab;
         switch (slot)
         {
             case EQUIPMENT_SLOT_SHOULDERS: return {35441, 2998};
-            case EQUIPMENT_SLOT_BACK: return frost ? ResistanceGearEnchant{27962, 2664} : ResistanceGearEnchant{25082, 2620};
-            case EQUIPMENT_SLOT_HANDS: return frost ? ResistanceGearEnchant{35418, 2987} : ResistanceGearEnchant{35419, 2988};
+            case EQUIPMENT_SLOT_BACK: return allResistance ? ResistanceGearEnchant{27962, 2664} : ResistanceGearEnchant{25082, 2620};
+            case EQUIPMENT_SLOT_HANDS: return tab == HydrossFrostTab ? ResistanceGearEnchant{35418, 2987} : ResistanceGearEnchant{35419, 2988};
             default: break;
         }
     }
@@ -382,12 +386,13 @@ static int32 ResistanceSuffix(uint32 entry, uint8 tab, uint8 phase)
 {
     if (phase == 1 && ArcaneSet(tab))
         return entry == 24689 || entry == 24685 || entry == 24690 || entry == 25057 ? -31 : 0;
-    if (phase != 1 || (tab != HydrossFrostTab && tab != HydrossNatureTab)) return 0;
+    if (!(phase == 2 && tab == HyjalFireTab)
+        && (phase != 1 || (tab != HydrossFrostTab && tab != HydrossNatureTab))) return 0;
     switch (entry)
     {
         case 24800: case 24801: case 24802: case 24803: case 24804: case 24805:
         case 25043: case 25057:
-            return tab == HydrossFrostTab ? -33 : -34;
+            return tab == HyjalFireTab ? -32 : tab == HydrossFrostTab ? -33 : -34;
         default: return 0;
     }
 }
@@ -406,6 +411,8 @@ static bool HasResistanceEnchant(Item const* item, uint8 slot, uint8 tab, uint8 
 
 static uint8 FixedEquipmentTab(Player* bot, BotSpecialization const& spec)
 {
+    if (spec.classId == CLASS_DRUID && spec.role == Tank && bot->IsInWorld() && bot->GetMapId() == 534
+        && FixedBotGearPhase(bot) == 2 && ai::hyjal::FireGearFor(bot)) return HyjalFireTab;
     if ((spec.role == Tank || (spec.role == Damage && spec.talentTab < 3)) && bot->IsInWorld()
         && bot->GetMapId() == 550 && FixedBotGearPhase(bot) == 1 && ai::solarian::ArcaneGearFor(bot))
         return spec.role == Tank ? SolarianTankTab : uint8(SolarianFirstTab + spec.talentTab);
@@ -1439,7 +1446,8 @@ std::optional<FixedGearLoadout> FindFixedGearLoadout(unsigned phase, unsigned cl
     RefreshFixedGearFromDb();
     bool const arcane = phase == 1 && ArcaneSet(tab);
     bool const collector = classId == CLASS_PALADIN && tab == HydrossCollectorTab;
-    bool const resistance = classId == CLASS_DRUID && (tab == HydrossFrostTab || tab == HydrossNatureTab);
+    bool const resistance = classId == CLASS_DRUID && (tab == HydrossFrostTab || tab == HydrossNatureTab
+        || (phase == 2 && tab == HyjalFireTab));
     unsigned const normalTankTab = classId == CLASS_DRUID ? 3 : classId == CLASS_PALADIN ? 1 : 2;
     unsigned const baseTab = arcane ? (tab == SolarianTankTab ? normalTankTab : tab - SolarianFirstTab)
                                     : collector ? 1 : resistance ? 3 : tab;
@@ -1501,16 +1509,16 @@ std::optional<FixedGearLoadout> FindFixedGearLoadout(unsigned phase, unsigned cl
         loadout.tab = tab;
         return loadout;
     }
-    if (phase == 1)
+    if (phase == 1 || tab == HyjalFireTab)
     {
-        // Dragonhawk and Amber suffix pools 63/66/81 offer both protections.
-        // 3x37 + 2x27 + 3x21 + 35 = 263 before enchants and party buffs.
+        // Shared Dragonhawk and Amber suffix pools. The fire ring gives 30
+        // in place of the frost/nature rings' 35 resistance.
         SlotItem const protection[] = {
             {EQUIPMENT_SLOT_HEAD, 24802}, {EQUIPMENT_SLOT_NECK, 33296},
             {EQUIPMENT_SLOT_SHOULDERS, 24804}, {EQUIPMENT_SLOT_CHEST, 24800},
             {EQUIPMENT_SLOT_LEGS, 24803}, {EQUIPMENT_SLOT_WRISTS, 24805},
             {EQUIPMENT_SLOT_HANDS, 24801}, {EQUIPMENT_SLOT_BACK, 25043},
-            {EQUIPMENT_SLOT_FINGER1, tab == HydrossFrostTab ? 31398u : 31399u},
+            {EQUIPMENT_SLOT_FINGER1, tab == HyjalFireTab ? 31746u : tab == HydrossFrostTab ? 31398u : 31399u},
             {EQUIPMENT_SLOT_FINGER2, 25057}
         };
         apply(protection);
