@@ -839,6 +839,34 @@ namespace ai::alar
                         low = &foot;
                 return Move(bot, *low, true, 1.5f, low);
             }
+            // Charge locks the displayed target before impact, even when the
+            // tank has already taunted. Start moving during the inbound dash.
+            if (!tank && boss->HasAura(35412) && boss->HasTarget(bot->GetObjectGuid())
+                && !ai->IsJumping() && !bot->IsFalling() && !bot->hasUnitState(UNIT_STAT_PROPELLED)
+                && !bot->GetMotionMaster()->IsBotKnockback())
+            {
+                auto const impact = boss->movespline->Finalized()
+                    ? G3D::Vector3(boss->GetPositionX(), boss->GetPositionY(), boss->GetPositionZ())
+                    : boss->movespline->FinalDestination();
+                float const x = bot->GetPositionX(), y = bot->GetPositionY();
+                if (std::hypot(x - impact.x, y - impact.y) < 17.f)
+                {
+                    float const bearing = std::hypot(x - impact.x, y - impact.y) > 6.f
+                        ? std::atan2(y - impact.y, x - impact.x)
+                        : std::atan2(-.5324f - impact.y, 333.218f - impact.x);
+                    for (float offset : {0.f, .65f, -.65f, 1.3f, -1.3f})
+                    {
+                        Point const goal{impact.x + 19.f * std::cos(bearing + offset),
+                            impact.y + 19.f * std::sin(bearing + offset), Outside.z};
+                        if (std::hypot(goal.x - 333.218f, goal.y + .5324f) > 48.f
+                            || !partypos::SafeFromHazards(bot, goal.x, goal.y)) continue;
+                        if (bot->IsNonMeleeSpellCasted(false, false, true))
+                            bot->InterruptNonMeleeSpells(false);
+                        if (Move(bot, goal, false)) return true;
+                        if (!movementplanning::Frame::Allowed()) break;
+                    }
+                }
+            }
             // A dive can throw ranged DPS beyond target acquisition on the
             // lower floor. Rejoin through a safe post before normal casting.
             if (!tank && !PlayerbotAI::IsHeal(bot) && !ai->IsMelee(bot)
