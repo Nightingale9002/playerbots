@@ -12,6 +12,7 @@
 #include "playerbot/encounters/magtheridon/magtheridon.h"
 #include "playerbot/EncounterPullCountdown.h"
 #include "playerbot/encounters/alar/alar.h"
+#include "playerbot/encounters/hyjal/hyjal.h"
 #include "playerbot/encounters/void_reaver/void_reaver.h"
 #include "playerbot/encounters/the_eye_kaelthas/the_eye_kaelthas.h"
 #include "playerbot/encounters/solarian/solarian.h"
@@ -1484,6 +1485,7 @@ namespace ai::encountergroup
     {
         if(leotheras::Holder(bot,target) || leotheras::DemonTank(bot,target))return true;
         if(karathress::Owner(bot,target))return true;
+        if(hyjal::Owner(bot,target))return true;
         if(morogrim::Owner(bot,target))return true;
         if(GuardianOwner(bot,target))return true;
         if(magtheridon::AssignedTank(bot,target))return true;
@@ -1504,6 +1506,7 @@ namespace ai::encountergroup
         if(Player* assigned=leotheras::Holder(bot,target))return assigned;
         if(Player* assigned=leotheras::DemonTank(bot,target))return assigned;
         if(Player* assigned=karathress::Owner(bot,target))return assigned;
+        if(Player* assigned=hyjal::Owner(bot,target,canAssist))return assigned;
         if(Player* assigned=morogrim::Owner(bot,target))return assigned;
         if(Player* assigned=GuardianOwner(bot,target))return assigned;
         if(Player* assigned=magtheridon::AssignedTank(bot,target))return assigned;
@@ -1537,6 +1540,7 @@ namespace ai::encountergroup
         if(Player* assigned=leotheras::Holder(bot,target))return assigned==bot;
         if(Player* assigned=leotheras::DemonTank(bot,target))return assigned==bot;
         if(Player* assigned=karathress::Owner(bot,target))return assigned==bot;
+        if(Player* assigned=hyjal::Owner(bot,target))return assigned==bot;
         if(Player* assigned=morogrim::Owner(bot,target))return assigned==bot;
         if(Player* assigned=GuardianOwner(bot,target))return assigned==bot;
         if(Player* assigned=magtheridon::AssignedTank(bot,target))return assigned==bot;
@@ -1601,6 +1605,7 @@ namespace ai::encountergroup
     Player* PlannedOwner(Player* bot, Unit* target)
     {
         if (!target) return nullptr;
+        if (Player* assigned = hyjal::Owner(bot, target)) return assigned;
         if (Player* assigned = alar::OpeningTank(bot, target)) return assigned;
         if (Player* assigned = karathress::Owner(bot, target)) return assigned;
         if (Player* assigned = magtheridon::AssignedTank(bot, target)) return assigned;

@@ -6,6 +6,7 @@
 #include "playerbot/encounters/void_reaver/void_reaver.h"
 #include "playerbot/encounters/alar/alar.h"
 #include "playerbot/encounters/solarian/solarian.h"
+#include "playerbot/encounters/hyjal/hyjal.h"
 #include "playerbot/EncounterCombat.h"
 #include "playerbot/WeaponEnchantPolicy.h"
 #include "playerbot/SharedDamagePositioning.h"
@@ -660,7 +661,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
             }
             else
             {
-                bool const combat = dpsfsm::RaidReadyCombat(bot);
+                bool const combat = ai::hyjal::HoldingGate(bot) || dpsfsm::RaidReadyCombat(bot);
                 // Ready-check holding suspends the normal ritual tick. Finish an
                 // available pickup before acknowledging the final position.
                 bool const supply = !combat && partysupply::PendingSupply(this);
@@ -677,8 +678,12 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
                 }
             }
         }
-        if (IsRaidReadyHolding() && !IsRaidReadyPreparing() && dpsfsm::RaidReadyCombat(bot))
+        if (IsRaidReadyHolding() && !IsRaidReadyPreparing()
+            && (ai::hyjal::HoldingGate(bot) || dpsfsm::RaidReadyCombat(bot)))
+        {
             raidReadyGroup = 0;
+            if (ai::hyjal::HoldingGate(bot)) ResetAIInternalUpdateDelay();
+        }
     }
 
     UpdateGroupInvitation(elapsed);
@@ -2014,7 +2019,7 @@ void PlayerbotAI::UpdateCombatState()
                         bot->GetMotionMaster()->StopOwnedBotMovement(owner);
                     // Re-entering the combat engine after Reset is not a new
                     // engagement and must not replace or revive this waypoint.
-                    if (!partyInCombat)
+                    if (!partyInCombat && !ai::hyjal::HoldingGate(bot))
                     {
                         Unit* target = GetFollowTarget();
                         Formation* formation = aiObjectContext->GetValue<Formation*>("formation")->Get();
@@ -2064,6 +2069,7 @@ bool PlayerbotAI::UpdateCombatFollow()
         return false;
     };
     if (!combatFollowTarget) return false;
+    if (ai::hyjal::HoldingGate(bot)) return release("gate");
     PullStrategy* pull = PullStrategy::Get(this);
     if (!partyInCombat || !bot->IsAlive() || IsRealPlayer() || bot->HasCharmer()
         || HasStrategy("stay", BotState::BOT_STATE_COMBAT) || HasStrategy("guard", BotState::BOT_STATE_COMBAT)
@@ -2719,8 +2725,9 @@ void PlayerbotAI::UpdatePartyCatchUp()
         StopCatchUpFollow();
         return;
     }
-    // Do not drag a staged raider back to the leader between ready and pull.
-    if (IsRaidReadyHolding() && ai::encountergroup::HasPrepullPost(bot))
+    // The leader can be back at Jaina during a brief break between waves.
+    if (ai::hyjal::HoldingGate(bot)
+        || (IsRaidReadyHolding() && ai::encountergroup::HasPrepullPost(bot)))
     {
         StopCatchUpFollow();
         return;
@@ -2855,6 +2862,12 @@ bool PlayerbotAI::PrepareDecision(uint32 elapsed, bool minimal)
         return false;
     }
 
+    if (bot->GetMapId() == 534 && !IsRealPlayer() && !GroupPullInProgress()
+        && ai::hyjal::Approach(this))
+    {
+        SetAIInternalUpdateDelay(200);
+        return false;
+    }
     if (!IsRaidReadyPreparing() && partysupply::TickRitual(this, IsRaidReadyHolding()))
     {
         SetAIInternalUpdateDelay(200);
@@ -3361,7 +3374,7 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
                 updateperf::Scope::Mark(updateperf::Stage::Fsm);
                 bool const combatDecision = Tick(ai);
                 updateperf::Scope::Mark(updateperf::Stage::Tail);
-                if (!combatDecision && ai->GetState() != BotState::BOT_STATE_COMBAT)
+                if (!combatDecision && ai->GetState() != BotState::BOT_STATE_COMBAT && !ai::hyjal::HoldingGate(bot))
                 {
                     NoteEngineRun(bot->GetGUIDLow());
                     updateperf::Scope::Mark(updateperf::Stage::Engine);

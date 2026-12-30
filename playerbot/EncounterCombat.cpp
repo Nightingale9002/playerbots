@@ -768,7 +768,7 @@ namespace ai::encountercombat
                 return {true, current != boss || bot->GetVictim() != boss ? boss : nullptr};
             }
         }
-        if (malacrass::TankTargets(bot, targets) || vashj::TankTargets(bot, targets) || karathress::TankTargets(bot, targets)
+        if (hyjal::TankTargets(bot, targets) || malacrass::TankTargets(bot, targets) || vashj::TankTargets(bot, targets) || karathress::TankTargets(bot, targets)
             || leotheras::TankTargets(bot, targets))
         {
             if (targets.empty()) return {true, nullptr};
@@ -776,7 +776,7 @@ namespace ai::encountercombat
             if (first != current) return {true, first};
             // A tank can taunt Vashj after its assigned elite dies while the
             // snapshot already names Vashj. Re-arm the actual melee attack.
-            bool const checkAttack = leotheras::IsBoss(current)
+            bool const checkAttack = bot->GetMapId() == 534 || leotheras::IsBoss(current)
                 || (current && current->GetEntry() == vashj::Boss && bot->GetMapId() == vashj::MapId);
             bool const restart = checkAttack && (bot->GetVictim() != current || !bot->hasUnitState(UNIT_STAT_MELEE_ATTACKING));
             return {true, restart ? first : nullptr};
