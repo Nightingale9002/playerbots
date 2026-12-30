@@ -3694,10 +3694,8 @@ WorldPosition JumpAction::CalculateJumpParameters(const WorldPosition& src, Unit
 
         if (!foundCollision)
         {
-            // check distanct collision
-            if (ascending)
-                fz += jumper->GetCollisionHeight();
-
+            // Extend the horizontal probe only. The ascending endpoint
+            // already includes collision height from the first probe.
             fx += jumper->GetCollisionWidth() * vcos;
             fy += jumper->GetCollisionWidth() * vsin;
 
@@ -3710,8 +3708,6 @@ WorldPosition JumpAction::CalculateJumpParameters(const WorldPosition& src, Unit
             {
                 fx -= jumper->GetCollisionWidth() * vcos;
                 fy -= jumper->GetCollisionWidth() * vsin;
-                if (ascending)
-                    fz -= jumper->GetCollisionHeight();
             }
         }
 
