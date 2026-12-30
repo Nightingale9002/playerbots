@@ -725,6 +725,7 @@ namespace
         // 上一次准备层扫描是否仍有缺项（团队/自身 buff 与角色形态）。
         // 就位确认回复必须在最后一项补完之后才能亮绿灯。
         bool prepPendingLast = false;
+        uint32 readyBuffScanAt = 0;
         bool prepResourcesReady = false;
         bool prepRecovering = false;
         bool prepDrinking = false;
@@ -21842,14 +21843,15 @@ namespace ai
         // Rituals belong to the ordinary out-of-combat preparation stage. Once
         // a pull preparation window is active, do not start a new channel; the
         // readiness barrier will wait for a channel that was already started.
-        if (!inCombat && !combatWindow && ai::partysupply::TrySoulwell(ai))
+        bool const holding = !inCombat && !combatWindow && ai->IsRaidReadyHolding() && !ai->IsRaidReadyPreparing();
+        if (!holding && !inCombat && !combatWindow && ai::partysupply::TrySoulwell(ai))
         {
             m->castThisTick = true;
             ++m->prepCasts;
             return TickResult::Acted;
         }
         // [2026-12-10 站长口径] boss 前自动绑灵魂石（术士，脱战准备窗口，一次一个 GCD）
-        if (!inCombat && !combatWindow && ai::partysupply::TrySoulstone(ai))
+        if (!holding && !inCombat && !combatWindow && ai::partysupply::TrySoulstone(ai))
         {
             m->castThisTick = true;
             ++m->prepCasts;
@@ -21858,7 +21860,7 @@ namespace ai
         // [2026-12-10 站长口径] **合剂按职责喝**（脱战准备窗口；没货就 item cheat 补一件）：
         //   坦克=强化 22851/28518、治疗=强力恢复 22853/28519、物理 DPS=无情突袭 22854/28520、
         //   暗影/术士=纯净死亡 22866/28540、其余法系=盲目光芒 22861/28521。
-        if (!inCombat && !combatWindow && TP(m, "flask_enable", 1.0) >= 1.0)
+        if (!holding && !inCombat && !combatWindow && TP(m, "flask_enable", 1.0) >= 1.0)
         {
             Player* flaskBot = s.bot;
             uint32 flaskItem = 0;
@@ -21876,7 +21878,7 @@ namespace ai
                 return TickResult::Acted;
             }
         }
-        if (!s.bot->IsStandState())
+        if (!holding && !s.bot->IsStandState())
             s.bot->SetStandState(UNIT_STAND_STATE_STAND);
 
         Player* bot = s.bot;
@@ -22145,6 +22147,26 @@ namespace ai
             return false;
         };
 
+        auto priestBuffs = [&]()
+        {
+            return prepGroupBuff("power word: fortitude", "prayer of fortitude")
+                || prepGroupBuff("divine spirit", "prayer of spirit")
+                || prepGroupBuff("shadow protection", "prayer of shadow protection");
+        };
+        // After replying, maintain only friendly group buffs at this post.
+        // Keep the druid's existing caster-form/restore sequence below.
+        if (holding)
+        {
+            switch (bot->getClass())
+            {
+                case CLASS_MAGE: return prepGroupBuff("arcane intellect", "arcane brilliance") ? TickResult::Acted : TickResult::Decline;
+                case CLASS_PRIEST: return priestBuffs() ? TickResult::Acted : TickResult::Decline;
+                case CLASS_PALADIN: return PalAssignBlessing(ai, m, s) ? TickResult::Acted : TickResult::Decline;
+                case CLASS_DRUID: break;
+                default: return TickResult::Decline;
+            }
+        }
+
         // [2026-12-11 站长口径] **风怒优先**：增强萨的主手临时附魔归风怒武器，通用石/油
         //   不得占用同一个 TEMP 槽（否则职业分支看到"已有临时附魔"就永远跳风怒）。
         //   另外：小队已经有风怒图腾时也不抹磨刀石——风怒图腾已经给了同一份近战增益。
@@ -22186,7 +22208,7 @@ namespace ai
                     prepLog("weapon enchant", "aura");
                 else if (!selected)
                     prepLog("weapon enchant", "noitem");
-                else if (!inCombat && !combatWindow)
+                else if (!holding && !inCombat && !combatWindow)
                 {
                     auto* const windfuryTotem = ai->GetAiObjectContext()->GetValue<bool>("has totem", "windfury totem");
                     if (weaponKind == ai::weaponenchant::Kind::Stone && windfuryTotem && windfuryTotem->Get())
@@ -22255,7 +22277,8 @@ namespace ai
                 bool const motwGap = !inCombat && (findBuffTarget("mark of the wild", "gift of the wild")
                     || (gift && Ready(bot, gift) && findBuffTarget("mark of the wild", "gift of the wild", gift, true)));
 
-                if (motwGap && (cur == FORM_NONE || DrInRoleForm(want, cur)))
+                if (motwGap && !(holding && PlayerbotAI::IsTank(bot))
+                    && (cur == FORM_NONE || DrInRoleForm(want, cur)))
                 {
                     if (cur != FORM_NONE)
                     {
@@ -22344,9 +22367,7 @@ namespace ai
                 }
                 if (prepBuff("inner fire"))
                     return TickResult::Acted;
-                if (prepGroupBuff("power word: fortitude", "prayer of fortitude")
-                    || prepGroupBuff("divine spirit", "prayer of spirit")
-                    || prepGroupBuff("shadow protection", "prayer of shadow protection"))
+                if (priestBuffs())
                     return TickResult::Acted;
                 break;
             }
@@ -23147,6 +23168,26 @@ namespace ai
     static bool HealAnyPatientHurt(PlayerbotAI* ai, BotMem* m, Player* bot);
     static bool DispatchHealFsm(PlayerbotAI* ai, BotMem* m, Player* bot);
 
+    static bool RaidBuffer(Player* bot)
+    {
+        switch (bot->getClass())
+        {
+            case CLASS_PRIEST: case CLASS_MAGE: case CLASS_PALADIN: case CLASS_DRUID: return true;
+            default: return false;
+        }
+    }
+
+    void BeginRaidReadyCheck(PlayerbotAI* ai)
+    {
+        Player* bot = ai->GetBot();
+        BotMem* m = Mem(bot->GetGUIDLow());
+        // A previous clean pass says nothing about this request, e.g. after a death.
+        m->readyBuffScanAt = 0;
+        if (RaidBuffer(bot) && FsmAdmissionEligible(bot, m) && !encounterpull::Active(bot)
+            && !partysupply::OpeningWindow(bot))
+            m->prepPendingLast = true;
+    }
+
     bool RaidReadyResources(PlayerbotAI* ai)
     {
         if (!IsNonCombatRecovery(ai)) return false;
@@ -23161,6 +23202,28 @@ namespace ai
         if (m->spec == Spec::Unknown) m->spec = DetectSpec(ai);
         ShapeshiftForm const want = DrWantedForm(ai, m);
         return want == FORM_NONE || DrInRoleForm(want, bot->GetShapeshiftForm());
+    }
+
+    // Run at the ready-check cadence before boss positioning can consume the frame.
+    // The normal ready-hold gates still block movement, attacks and the engine.
+    static bool TickReadyBuffs(PlayerbotAI* ai, BotMem* m, Player* bot)
+    {
+        if (!RaidBuffer(bot) || bot->GetVictim() || bot->HasGCD(nullptr)) return false;
+        uint32 const now = WorldTimer::getMSTime();
+        if (m->readyBuffScanAt && WorldTimer::getMSTimeDiff(m->readyBuffScanAt, now) < 500) return false;
+        m->readyBuffScanAt = now ? now : 1;
+        if (!FsmAdmissionEligible(bot, m) || partysupply::OpeningWindow(bot)
+            || (ai->IsRaidReadyPreparing() && partysupply::PendingSupply(ai)))
+            return false;
+
+        // Reuse the preparation policy without acknowledging a pull reservation.
+        Snapshot ps{};
+        ps.bot = bot;
+        ps.power = bot->GetPowerPercent();
+        bool pending = false;
+        bool const acted = TickPrepCore(ai, m, ps, false, false, &pending) == TickResult::Acted;
+        if (ai->IsRaidReadyPreparing()) m->prepPendingLast = acted || pending;
+        return acted;
     }
 
     // Own the entire safe recovery tick, including native approach/form actions.
@@ -23277,10 +23340,10 @@ namespace ai
         {
             if (m->spec == Spec::Unknown) m->spec = DetectSpec(ai);
             ShapeshiftForm const want = DrWantedForm(ai, m);
-            // After leaving Tree for a pending prep action, let TickPrepCore
-            // finish the caster-form buff before it restores Tree. Otherwise
+            // After leaving a role form for a pending prep action, let TickPrepCore
+            // finish the caster-form buff before restoring it. Otherwise
             // the shift spends the freshly recovered mana and restarts drinking.
-            if (want != FORM_NONE && !(want == FORM_TREE && m->prepPendingLast)
+            if (want != FORM_NONE && !m->prepPendingLast
                 && !DrInRoleForm(want, bot->GetShapeshiftForm()))
             {
                 Snapshot snapshot;
@@ -23289,7 +23352,7 @@ namespace ai
                 return true;
             }
         }
-        if (!mana && !health) return false;
+        if (!mana && !health) return raidReady && TickReadyBuffs(ai, m, bot);
         if (bot->getClass() == CLASS_DRUID && bot->GetShapeshiftForm() != FORM_NONE)
         {
             // Below the ready floor a bear needs to drink in caster form.
@@ -29620,6 +29683,8 @@ namespace ai
                         }
                         return false;
                     }
+                    // The ready pass already serviced these classes this frame.
+                    if (ai->IsRaidReadyHolding() && RaidBuffer(bot) && !prepIntent) return true;
                     if (TickPreparationAck(ai, m, bot, prepNow, prepIntent)) return true;
                     // Tank combat discovery must not start a pull while admission is waiting.
                     if (ai->IsRaidReadyHolding()) return true;

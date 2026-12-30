@@ -643,6 +643,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
                 raidReadyMap = bot->GetMapId();
                 raidReadyInstance = bot->GetInstanceId();
                 raidReadyRequester = requester;
+                dpsfsm::BeginRaidReadyCheck(this);
                 raidReadyRetry = now;
                 ResetAIInternalUpdateDelay();
             }
@@ -2894,8 +2895,8 @@ bool PlayerbotAI::PrepareDecision(uint32 elapsed, bool minimal)
     if (IsRaidReadyHolding())
     {
         PullStrategy* const pull = PullStrategy::Get(this);
-        // [2026-12-24 站长口径] 就位确认准备期继续允许准备层补 buff；
-        // 绿色回复后（IsRaidReadyPreparing 清除）才停手等倒数。
+        // The early recovery pass maintains group buffs even after the green
+        // reply. Keep the ordinary rotation stopped until a real pull.
         if (!IsRaidReadyPreparing()
             && (!pull || (!pull->IsPullPendingToStart() && !pull->HasPullStarted())))
         {
