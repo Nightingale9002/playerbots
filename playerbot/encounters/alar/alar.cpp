@@ -78,15 +78,31 @@ namespace ai::alar
         {
             if (bot == lead) return Pickup;
             if (bot == collector) return EmberRebirth;
-            unsigned index = 0;
+            // Leave the centre clear of rebirth knockback. Use stable slots
+            // within each role so a death does not rotate everyone else.
+            auto lane = [](Player* p)
+            {
+                if (PlayerbotAI::IsHeal(p)) return 1;
+                if (PlayerbotAI::IsTank(p) || (p->GetPlayerbotAI() && p->GetPlayerbotAI()->IsMelee(p))) return 2;
+                return 0;
+            };
+            int const role = lane(bot);
+            unsigned index = 0, count = 0;
             for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             {
                 Player* p = ref->getSource();
-                if (p && p != lead && p != collector && !p->IsGameMaster() && p->IsInMap(bot)
-                    && p->GetGUIDLow() < bot->GetGUIDLow()) ++index;
+                if (!p || p == lead || p == collector || p->IsGameMaster() || !p->IsInMap(bot) || lane(p) != role)
+                    continue;
+                ++count;
+                if (p->GetGUIDLow() < bot->GetGUIDLow()) ++index;
             }
-            return spread::InnerRingPoint({333.218f, -.5324f, Outside.z},
-                (index % 2) ? 29.f : 21.f, 0.f, 130 + 20 * ((index / 2) % 6), 360);
+            if (!count) return Outside;
+            Point const centre{333.218f, -.5324f, Outside.z};
+            if (role == 2)
+                return spread::InnerRingPoint(centre, 21.f, .81f, index, count);
+            if (role == 1)
+                return spread::InnerRingPoint(centre, 19.f, .2443461f, index, count);
+            return spread::InnerRingPoint(centre, 27.f, 0.f, index, count);
         }
 
         Point CollectorPost(unsigned platform)
