@@ -761,6 +761,25 @@ namespace ai::alar
                         low = &foot;
                 return Move(bot, *low, true, 1.5f, low);
             }
+            // A dive can throw ranged DPS beyond target acquisition on the
+            // lower floor. Rejoin through a safe post before normal casting.
+            if (!tank && !PlayerbotAI::IsHeal(bot) && !ai->IsMelee(bot)
+                && !bot->IsWithinDistInMap(boss, 45.f) && !bot->IsNonMeleeSpellCasted(false)
+                && !ai->IsJumping() && !bot->IsFalling() && !bot->hasUnitState(UNIT_STAT_PROPELLED)
+                && !EmberFocus(bot))
+            {
+                Point const* post = nullptr;
+                float best = bot->GetDistance2d(boss->GetPositionX(), boss->GetPositionY());
+                for (Point const& p : Support)
+                {
+                    float const left = bot->GetDistance2d(p.x, p.y);
+                    if (left >= best || boss->GetDistance2d(p.x, p.y) > 40.f
+                        || !partypos::SafeFromHazards(bot, p.x, p.y)) continue;
+                    post = &p;
+                    best = left;
+                }
+                if (post && Move(bot, *post, false)) return true;
+            }
             // If the collector was knocked across the floor, close from
             // both sides until the healer is in Righteous Defense range.
             if (!tank && PlayerbotAI::IsHeal(bot) && !bot->IsFalling() && !ai->IsJumping()
