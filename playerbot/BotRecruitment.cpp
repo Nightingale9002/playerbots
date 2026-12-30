@@ -230,8 +230,7 @@ std::string StartRecruitment(Player* master, BotSpecialization const* spec, uint
     } while (result->NextRow());
     std::string const noCandidate = (presetSize || fillSize) ? "没有空闲、同阵营、同等级的该职业离线机器人。" :
                                              "没有空闲、同阵营的该职业离线机器人。";
-    if (candidates.empty())
-        return missingPreparation ? "没有能准备该专精的空闲同阵营机器人，现有候选等级过低或缺少对应等级的装备。" : noCandidate;
+    bool const emptyPool = candidates.empty();
     // Uniform sampling without replacement: the SQL already filtered the pool, but a quarantined
     // bot's marker may not be readable from the DB yet (async SetValue). Only the drawn candidates
     // pay a GetValue (one cached event load each), never the whole candidate list.
@@ -247,6 +246,11 @@ std::string StartRecruitment(Player* master, BotSpecialization const* spec, uint
         guid = candidate;
         break;
     }
+    // The second mage is optional. Only an exhausted candidate pool changes the job.
+    if (!guid && fillSize == 25 && !retry && std::string_view(spec->key) == "arcane")
+        return "奥法候选不足，改补毁灭术：" + StartRecruitment(master, FindBotSpecialization("destro"), 0, fillSize);
+    if (emptyPool)
+        return missingPreparation ? "没有能准备该专精的空闲同阵营机器人，现有候选等级过低或缺少对应等级的装备。" : noCandidate;
     if (!guid) return noCandidate + "候选均已被隔离或正在仿真中。";
     auto request = state.Begin(master->GetGUIDLow(), guid, master->GetSession()->GetAccountId(), master->GetGroup() ? master->GetGroup()->GetId() : 0);
     if (!request) return "候选已被其他招募占用，请重试。";
@@ -304,8 +308,9 @@ bool FitsFillSeat(FillMember const& member, BotSpecialization const& spec, std::
     if (size == 25)
     {
         if (seat == 10) return member.role == Tank && member.player->getClass() == spec.classId;
+        // Human mages cannot take automated Blizzard rotations.
         if (std::string_view(spec.key) == "fire")
-            return member.role == Damage && member.spec && std::string_view(member.spec->key) == spec.key;
+            return !member.human && member.role == Damage && member.spec && std::string_view(member.spec->key) == spec.key;
         if (seat == 12 || seat == 13 || seat == 14 || seat == 16 || seat == 17)
             return member.role == Damage && member.player->getClass() == spec.classId;
     }
@@ -343,6 +348,9 @@ std::vector<int> PlanFillSeats(std::array<char const*, N> const& roster, std::ve
             if (!FitsFillSeat(member, *spec, N, seat)) return forbidden;
             int const profile = member.spec && std::string_view(member.spec->key) == spec->key ? 0 :
                 (member.player->getClass() == spec->classId ? 100 : 10000);
+            // Prefer a second automated caster when another flexible DPS seat is open.
+            if (N == 25 && member.human && std::string_view(spec->key) == "arcane")
+                return 200000;
             return profile + (member.role == spec->role ? 0 : 100000) +
                 (member.human ? (fixed ? 20 : 0) : (fixed ? 0 : 300));
         };
@@ -654,7 +662,7 @@ std::string ContinueFillRaid(Player* master, std::array<char const*, N> const& r
     auto const seats = PlanFillSeats(roster, members);
     if (seats.empty())
     {
-        unsigned tanks = 0, healers = 0, bears = 0, hunters = 0, warlocks = 0, mages = 0;
+        unsigned tanks = 0, healers = 0, bears = 0, hunters = 0, warlocks = 0, fireBots = 0;
         for (auto const& member : members)
         {
             if (!member.player) continue;
@@ -663,12 +671,13 @@ std::string ContinueFillRaid(Player* master, std::array<char const*, N> const& r
             bears += member.role == Tank && member.player->getClass() == CLASS_DRUID;
             hunters += member.role == Damage && member.player->getClass() == CLASS_HUNTER;
             warlocks += member.role == Damage && member.player->getClass() == CLASS_WARLOCK;
-            mages += member.role == Damage && member.spec && std::string_view(member.spec->key) == "fire";
+            if (!member.human && member.role == Damage && member.spec)
+                fireBots += std::string_view(member.spec->key) == "fire";
         }
         return "现有成员无法全部安排且保留必要岗位。所需/现有：坦克3/" + std::to_string(tanks) +
             "、治疗7/" + std::to_string(healers) + "、熊坦1/" + std::to_string(bears) +
             "、猎人3/" + std::to_string(hunters) + "、术士2/" + std::to_string(warlocks) +
-            "、火法1/" + std::to_string(mages) + "；请调整缺岗后重试，不会自动移除成员。";
+            "、机器人火法1/" + std::to_string(fireBots) + "；请调整缺岗后重试，不会自动移除成员。";
     }
     if (group)
     {
