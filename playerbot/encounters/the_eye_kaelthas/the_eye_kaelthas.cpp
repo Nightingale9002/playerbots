@@ -521,6 +521,22 @@ namespace ai::the_eye_kaelthas
                 std::hypot(ahead.x-raid.x,ahead.y-raid.y)};
         }
 
+        // The entrance circuit ends at X=727. The fire group and the
+        // prince are on the far side of the central staging line.
+        constexpr float GazeHalfX = 748.f;
+
+        bool EntranceRoute(float startX, Movement::PointsArray const& path)
+        {
+            // A newly fixated player on the dais may run back or sidestep,
+            // but no leg can take them farther onto the prince's half.
+            for (auto const& point : path)
+            {
+                if (point.x > std::max(GazeHalfX,startX) + 0.05f) return false;
+                startX = point.x;
+            }
+            return !path.empty();
+        }
+
         std::vector<Turn> Turns(XY raid, XY boss, XY runner, std::vector<XY> const& members, bool first)
         {
             auto distance = [](XY a, XY b) { return std::hypot(a.x-b.x, a.y-b.y); };
@@ -546,7 +562,7 @@ namespace ai::the_eye_kaelthas
                 // If he is already inside either margin, allow only paths
                 // that open the gap. Never cut back through his melee range.
                 float const lead = distance(end, boss);
-                if (lead < (local ? std::min(21.f,gap+9.f) : 21.f)
+                if (end.x > std::max(GazeHalfX,runner.x) || lead < (local ? std::min(21.f,gap+9.f) : 21.f)
                     || pullback::SegmentDistance(raid, boss, end) < (gap>40.f && local ? laneFloor : std::min(reach,16.f))-0.1f
                     || pullback::SegmentDistance(boss, runner, end) < std::min(gap, GazeClearance) - 0.1f) continue;
                 float const turn = (boss.x-raid.x)*(end.y-raid.y) - (boss.y-raid.y)*(end.x-raid.x);
@@ -589,7 +605,7 @@ namespace ai::the_eye_kaelthas
                 {
                     XY const end{runner.x+away*dx-lateral*dy,runner.y+away*dy+lateral*dx,0.f};
                     float const clearance = pullback::SegmentDistance(raid,boss,end);
-                    if (clearance<laneFloor-0.1f
+                    if (end.x > std::max(GazeHalfX,runner.x) || clearance<laneFloor-0.1f
                         || pullback::SegmentDistance(raid,runner,end)<std::min(outside,16.f)-0.1f) continue;
                     float const score = std::abs(distance(raid,end)-24.f)
                         + 3.f*std::max(0.f,16.f-clearance);
@@ -689,7 +705,7 @@ namespace ai::the_eye_kaelthas
             bool const carryingBaron = fear && fear->GetVictim()==bot;
             float const flankClearance = std::min(outside,carryingBaron ? RoarPost : GazeClearance);
             bool const watchRoar = fear && !carryingBaron && RoarDue(bot) && !bot->HasAura(6346);
-            if (!holder && !carryingBaron && (!watchRoar || fear->GetDistance2d(start.x,start.y,DIST_CALC_NONE)>=RoarPost*RoarPost)
+            if (start.x<=GazeHalfX && !holder && !carryingBaron && (!watchRoar || fear->GetDistance2d(start.x,start.y,DIST_CALC_NONE)>=RoarPost*RoarPost)
                 && gap>26.f && outside>=20.f && pullback::SegmentDistance(raid,boss,start)>=18.f
                 && (CurrentWave(bot)!=Wave::Advisors || Approach(raid,boss,start).InRange())
                 && (!fire || OutsideConflagration(bot,fire))
@@ -708,7 +724,7 @@ namespace ai::the_eye_kaelthas
                         {path[i].x,path[i].y,0.f}) < margin
                         || (!holder && pullback::SegmentDistance(raid,{path[i-1].x,path[i-1].y,0.f},
                             {path[i].x,path[i].y,0.f}) < flankClearance-0.1f)) return false;
-                return !path.empty() && FireRoute(bot,fire,holder,start,path)
+                return EntranceRoute(start.x,path) && FireRoute(bot,fire,holder,start,path)
                     && GazeCovered(bot,gaze,path.back().x,path.back().y,path.back().z);
             };
             auto& motion = *bot->GetMotionMaster();
@@ -782,6 +798,7 @@ namespace ai::the_eye_kaelthas
             // Bystanders start later than the endpoint required of a dodge.
             // The projected lane moves with Thaladred, so reusing its edge
             // for both decisions makes the raid step every planning frame.
+            bool const runner = source->GetEntry()==Thaladred && source->GetVictim()==bot;
             bool const bystander = source->GetEntry() == Thaladred && source->GetVictim()
                 && source->GetVictim() != bot && !holder;
             auto blocks = [&](hazard::Hazard zone, float inset = 0.f)
@@ -854,6 +871,7 @@ namespace ai::the_eye_kaelthas
                 Team const team = healer ? Roster(bot,true) : Team{};
                 auto admits = [&](Movement::PointsArray const& path)
                 {
+                    if (runner && !EntranceRoute(bot->GetPositionX(),path)) return false;
                     if (!FireRoute(bot,fire,holder,{bot->GetPositionX(),bot->GetPositionY(),0.f},path)) return false;
                     if (!healer) return true;
                     auto const& end = path.back();
@@ -865,6 +883,10 @@ namespace ai::the_eye_kaelthas
                 };
                 return botmove::EscapeFromHazards(bot,hazards,admits,search) == botmove::HazardEscape::Moving;
             }
+            if (runner)
+                return botmove::EscapeFromHazards(bot,hazards,[&](Movement::PointsArray const& path) {
+                    return EntranceRoute(bot->GetPositionX(),path);
+                },search) == botmove::HazardEscape::Moving;
             return botmove::EscapeFromHazards(bot, hazards, {}, search) == botmove::HazardEscape::Moving;
         }
 
@@ -979,7 +1001,7 @@ namespace ai::the_eye_kaelthas
             // keep casting. Do not start a circuit just because of a gaze.
             bool const running = fixated && !bot->movespline->Finalized()
                 && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::BossMechanic);
-            bool const hold = fixated && std::hypot(start.x-boss.x,start.y-boss.y)>(running ? 35.f : 26.f)
+            bool const hold = fixated && start.x<=GazeHalfX && std::hypot(start.x-boss.x,start.y-boss.y)>(running ? 35.f : 26.f)
                 && Approach(Rally,boss,start).InRange()
                 && (!roar || ClearOfRoar(start,start,roar))
                 && (!fire || OutsideConflagration(bot,fire))
@@ -1027,7 +1049,7 @@ namespace ai::the_eye_kaelthas
                             < std::min(36.f,std::hypot(start.x-roar->x,start.y-roar->y))-0.1f)) return false;
                     last=next;
                 }
-                return !path.empty() && FireRoute(bot,fire,false,start,path)
+                return EntranceRoute(start.x,path) && FireRoute(bot,fire,false,start,path)
                     && GazeCovered(bot,gaze,last.x,last.y,path.back().z);
             };
             if (!botmove::Reserve(bot,MovementOwner::BossMechanic)) return false;
@@ -1591,6 +1613,10 @@ namespace ai::the_eye_kaelthas
             botmove::HazardEscapeSearch search;
             search.owner = MovementOwner::BossMechanic;
             search.localDirections = true;
+            if (gaze && gaze->GetVictim()==bot)
+                return botmove::EscapeFromHazards(bot,hazards,[&](Movement::PointsArray const& path) {
+                    return EntranceRoute(bot->GetPositionX(),path);
+                },search)==botmove::HazardEscape::Moving;
             return botmove::EscapeFromHazards(bot,hazards,{},search)==botmove::HazardEscape::Moving;
         }
 
@@ -1711,7 +1737,20 @@ namespace ai::the_eye_kaelthas
 
         return ScriptedOpening(boss);
     }
-    Player* MainTank(Player* bot) { return early::Roster(bot).main; }
+    Player* MainTank(Player* bot)
+    {
+        // A revived opener must not send the tank currently holding the prince
+        // off to collect a phoenix. Ignore transient targets and advisor tanks.
+        if (bot && bot->GetGroup() && bot->IsInCombat())
+            if (Creature* boss = Prince(bot); boss && !early::Advisor(bot,early::Telonicus))
+                if (Unit* victim = boss->GetVictim(); victim && victim->IsPlayer() && victim->GetVictim() == boss)
+                {
+                    Player* holder = static_cast<Player*>(victim);
+                    if (holder->GetGroup() == bot->GetGroup() && holder->IsAlive() && !holder->HasCharmer()
+                        && !holder->IsBeingTeleported() && PlayerbotAI::IsTank(holder)) return holder;
+                }
+        return early::Roster(bot).main;
+    }
 
     Player* AdvisorTank(Player* bot, Unit* target)
     {
@@ -2396,6 +2435,9 @@ namespace ai::the_eye_kaelthas
         if (actors.gaze)
         {
             bool const fixated = actors.gaze->GetVictim() == bot;
+            if (fixated && !bot->movespline->Finalized()
+                && bot->movespline->FinalDestination().x > std::max(early::GazeHalfX,bot->GetPositionX()))
+                botmove::Hold(bot,MovementOwner::BossMechanic);
             if (bot->GetVictim() == actors.gaze && !AllowsAdvisor(bot, actors.gaze)) bot->AttackStop();
             bool const holder = actors.fire && bot->getClass()==CLASS_WARLOCK && bot==early::Roster(bot).fire;
             // A distant gaze must not cancel the warlock's opening Searing Pain.
@@ -2416,6 +2458,14 @@ namespace ai::the_eye_kaelthas
             else if (fixated && (!holder || actors.gaze->GetDistance(bot,false,DIST_CALC_NONE) <= 35.f*35.f)
                 && early::Kite(bot,actors.gaze,actors.fire,holder)) return false;
             if (early::Evade(bot,actors.gaze,fixated ? 23.f : 18.f,actors.fire,holder)) return false;
+            if (fixated)
+            {
+                // A holding runner must not inherit the next advisor's chase.
+                if (bot->HasAura(37018) && early::CurrentWave(bot)==Wave::Advisors
+                    && early::LeaveGroupWithFire(bot,actors.gaze)) return true;
+                botmove::Reserve(bot,MovementOwner::BossMechanic);
+                return false;
+            }
         }
         if (bot->HasAura(37018) && early::CurrentWave(bot)==Wave::Advisors
             && early::LeaveGroupWithFire(bot,actors.gaze)) return true;
@@ -2731,8 +2781,7 @@ namespace ai::the_eye_kaelthas
         if (target->IsPlayer()) return !target->HasAura(36797);
         if (target->GetEntry() != late::Bird && target->GetEntry() != late::Egg) return true;
         if (PlayerbotAI::IsTank(bot)) return bot != MainTank(bot);
-        if (target->GetEntry() == late::Egg) return true;
-        return !bot->GetPlayerbotAI() || !bot->GetPlayerbotAI()->IsMelee(bot);
+        return target->GetEntry() == late::Egg;
     }
 
     bool LateTanks(Player* bot, std::vector<Unit*>& targets)
@@ -2763,15 +2812,14 @@ namespace ai::the_eye_kaelthas
         if (!boss) return nullptr;
         if (late::Exposed(bot, boss) && (Barrier(boss) || late::Pyro(boss))
             && PossibleAttackTargetsValue::AllowsDamageTarget(boss, bot)) return boss;
-        auto adds = late::Summons(bot, boss, true);
-        // Eggs have no tank. A live phoenix without an opening lead would
-        // pin the whole raid to a target on which damage is still blocked.
-        for (Creature* add : adds)
-            if (add->GetEntry()==late::Egg || AttackAction::HasTankThreatRoom(bot,add,0)) return add;
-        if (early::CurrentWave(bot) == Wave::Advisors && !PlayerbotAI::IsTank(bot))
+        // The collector keeps the phoenix. Only an exposed egg warrants a swap.
+        if (PlayerbotAI::IsTank(bot)) return nullptr;
+        for (Creature* add : late::Summons(bot, boss, true))
+            if (add->GetEntry() == late::Egg) return add;
+        if (early::CurrentWave(bot) == Wave::Advisors)
             if (Creature* target = early::Advisors(bot).Assigned(bot))
                 if (PossibleAttackTargetsValue::AllowsDamageTarget(target,bot)) return target;
-        if (!adds.empty() && late::Exposed(bot,boss)
+        if (late::Exposed(bot,boss)
             && PossibleAttackTargetsValue::AllowsDamageTarget(boss,bot)) return boss;
         return nullptr;
     }
@@ -2797,6 +2845,19 @@ namespace ai::the_eye_kaelthas
         if (PlayerbotAI::IsTank(bot) && ai->CanMove())
         {
             Player* main = MainTank(bot);
+            if (bot == main && boss->GetVictim() == bot && late::Exposed(bot,boss)
+                && !bot->IsFalling() && !ai->IsJumping() && (!boss->AI() || !boss->AI()->GetCombatScriptStatus()))
+            {
+                // Keep the fight near the phase transition centre. Recover
+                // after displacement without consuming the tank's combat tick.
+                constexpr spread::Point centre{796.641f,-0.588817f,48.73f};
+                if (!partypos::ReachedPoint2d(bot,centre.x,centre.y,6.f))
+                    early::TakePost(bot,centre,3.f,spread::RouteEnd::Advance);
+                else if (bot->CanReachWithMeleeAttack(boss)
+                    && partypos::SafeFromHazards(bot,bot->GetPositionX(),bot->GetPositionY()))
+                    botmove::Hold(bot,MovementOwner::Mechanic);
+                return false;
+            }
             if (bot == main && boss->GetHealthPercent() < 50.f && boss->AI() && boss->AI()->GetCombatScriptStatus())
             {
                 // Even though the tank never targets this bird, its blast
