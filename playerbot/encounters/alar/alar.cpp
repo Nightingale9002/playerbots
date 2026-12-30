@@ -426,10 +426,14 @@ namespace ai::alar
 
         bool Move(Player* bot, Point goal, bool descend, float tolerance = 1.5f, Point const* jumpPost = nullptr)
         {
-            if (!partypos::SafeFromHazards(bot, goal.x, goal.y)) return false;
+            // A floor post can be in fire while the actual jump lands well
+            // short of it. JumpTo checks its own landing, walking still requires a safe goal.
+            bool const safeGoal = partypos::SafeFromHazards(bot, goal.x, goal.y);
+            bool const dropping = descend && bot->GetPositionZ() > 3.f;
+            if (!safeGoal && !(dropping && jumpPost)) return false;
             MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
             if (!botmove::Reserve(bot, MovementOwner::BossMechanic)) return false;
-            if (partypos::ReachedPoint2d(bot, goal.x, goal.y, tolerance))
+            if (safeGoal && partypos::ReachedPoint2d(bot, goal.x, goal.y, tolerance))
             {
                 botmove::Hold(bot, MovementOwner::BossMechanic);
                 return false;
@@ -437,7 +441,7 @@ namespace ai::alar
 
             // Running to the floor via a ramp from the far lip takes >100 yd.
             // JumpAction owns collision, trajectory, landing and fall handling.
-            if (descend && bot->GetPositionZ() > 3.f)
+            if (dropping)
             {
                 Point const& low = jumpPost ? *jumpPost : NearestFloor(bot);
                 auto tryDrop = [bot](Point const& aim)
@@ -458,6 +462,7 @@ namespace ai::alar
                     if (tryDrop(adjacent)) return true;
                 }
             }
+            if (!safeGoal) return false;
             char const* failure = nullptr;
             bool const moving = encounterposition::MoveToPoint(bot, goal, {}, nullptr, tolerance, false,
                 &failure, spread::RouteEnd::Advance);
