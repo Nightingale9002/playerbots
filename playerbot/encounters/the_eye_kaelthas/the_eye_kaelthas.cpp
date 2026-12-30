@@ -1454,51 +1454,6 @@ namespace ai::the_eye_kaelthas
             return botmove::EscapeFromHazards(bot,hazards,{},search)==botmove::HazardEscape::Moving;
         }
 
-        // A straight chase can cut through Sanguinar's roar. Step along its
-        // outside edge only while out of range, preserving any current cast.
-        bool FollowGazeOutsideRoar(Player* bot, Advisors const& actors)
-        {
-            Creature* gaze = actors.gaze;
-            if (!gaze->GetVictim() || actors.Assigned(bot)!=gaze
-                || bot->IsNonMeleeSpellCasted(false,false,true)) return false;
-            float const reach = partypos::RangedRotationRange(bot,0.f);
-            if (reach<=0.f || bot->GetDistance(gaze,true,DIST_CALC_COMBAT_REACH)<=reach) return false;
-
-            XY const start{bot->GetPositionX(),bot->GetPositionY(),0.f};
-            XY const target{gaze->GetPositionX(),gaze->GetPositionY(),0.f};
-            XY const baron{actors.fear->GetPositionX(),actors.fear->GetPositionY(),0.f};
-            auto clear = [&](XY a, XY b)
-            {
-                return pullback::SegmentDistance(baron,a,b)>=36.f
-                    && pullback::SegmentDistance(target,a,b)>=20.f;
-            };
-            float const gap = std::hypot(start.x-target.x,start.y-target.y);
-            if (gap<=20.f || pullback::SegmentDistance(baron,start,target)>=36.f) return false;
-            auto safe = [&](Movement::PointsArray const& path)
-            {
-                XY last = start;
-                for (auto const& p : path)
-                {
-                    XY const next{p.x,p.y,0.f};
-                    if (!clear(last,next)) return false;
-                    last=next;
-                }
-                return !actors.fire || FireRoute(bot,actors.fire,false,start,path);
-            };
-            // A tangent is useful only on the side that closes the gap.
-            float const bearing = std::atan2(start.y-baron.y,start.x-baron.x);
-            float const cross = (start.x-baron.x)*(target.y-baron.y)-(start.y-baron.y)*(target.x-baron.x);
-            spread::Point const center{baron.x,baron.y,actors.fear->GetPositionZ()};
-            for (unsigned stride : {2u,1u})
-            {
-                auto const post = spread::InnerRingPoint(center,RoarPost+1.f,bearing,cross>=0.f ? stride : 32u-stride,32);
-                if (std::hypot(post.x-target.x,post.y-target.y)>gap-1.f
-                    || !clear(start,{post.x,post.y,0.f})) continue;
-                if (TakePost(bot,post,0.6f,spread::RouteEnd::Advance,safe)) return true;
-            }
-            return false;
-        }
-
         bool AvoidRoar(Player* bot, Advisors const& actors)
         {
             Creature* fear = actors.fear;
@@ -1522,8 +1477,6 @@ namespace ai::the_eye_kaelthas
             float const range = fear->GetDistance2d(x,y,DIST_CALC_NONE);
             if (!rejoin && range >= 36.f*36.f)
             {
-                if (backLine && CurrentWave(bot)==Wave::Advisors && FollowGazeOutsideRoar(bot,actors))
-                    return true;
                 // Allow casts, but do not resume a chase into the circle.
                 if (!bot->movespline->Finalized())
                 {
@@ -2289,8 +2242,7 @@ namespace ai::the_eye_kaelthas
         // the shooter down his return lane. Let the rotation fire this tick.
         if (actors.gaze && early::CurrentWave(bot)==Wave::Advisors
             && actors.gaze->GetVictim()!=bot && !bot->movespline->Finalized()
-            && (bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Combat)
-                || (actors.fear && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::BossMechanic)))
+            && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::Combat)
             && !PlayerbotAI::IsHeal(bot) && !PlayerbotAI::IsTank(bot) && !ai->IsMelee(bot)
             && actors.Assigned(bot)==actors.gaze)
         {
