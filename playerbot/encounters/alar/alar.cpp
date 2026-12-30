@@ -1,5 +1,6 @@
 #include "playerbot/encounters/alar/alar.h"
 #include "playerbot/BotMovement.h"
+#include "playerbot/SpreadGeometry.h"
 #include "Entities/Pet.h"
 #include "playerbot/EncounterStateStore.h"
 #include "playerbot/MovementPlanningTick.h"
@@ -70,6 +71,23 @@ namespace ai::alar
         // Rebirth knocks back within 15 yd. Keep the pickup closest but outside.
         constexpr Point EmberRebirth{334,-29,-2.63f};
         constexpr Point Pickup{314,-1,-2.63f}, Outside{305,-1,-2.63f};
+
+        // Split the rebirth stack only once. Keep the pickup lane and
+        // the Ember post fixed; after landing no formation forces a return.
+        Point RebirthPost(Player* bot, Player* lead, Player* collector)
+        {
+            if (bot == lead) return Pickup;
+            if (bot == collector) return EmberRebirth;
+            unsigned index = 0;
+            for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* p = ref->getSource();
+                if (p && p != lead && p != collector && !p->IsGameMaster() && p->IsInMap(bot)
+                    && p->GetGUIDLow() < bot->GetGUIDLow()) ++index;
+            }
+            return spread::InnerRingPoint({333.218f, -.5324f, Outside.z},
+                (index % 2) ? 29.f : 21.f, 0.f, 130 + 20 * ((index / 2) % 6), 360);
+        }
 
         Point CollectorPost(unsigned platform)
         {
@@ -562,11 +580,44 @@ namespace ai::alar
             return false;
         }
 
+        // Pair nearby healers with each tank. A distant collector must not
+        // pull every healer away from the boss tank after Ember Blast.
+        Player* CoverageTarget(Player* bot, Duty const& duty)
+        {
+            if (!duty.lead || !duty.collector || duty.collector->getClass() != CLASS_PALADIN)
+                return nullptr;
+            if (bot->IsWithinDistInMap(duty.lead, 32.f) && bot->IsWithinDistInMap(duty.collector, 32.f))
+                return nullptr;
+            std::vector<Player*> healers;
+            for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* p = ref->getSource();
+                if (p && p->IsAlive() && p->IsInWorld() && p->IsInMap(bot) && !p->IsGameMaster()
+                    && !p->HasCharmer() && !p->IsBeingTeleported() && p->GetPositionZ() <= 3.f
+                    && PlayerbotAI::IsHeal(p)) healers.push_back(p);
+            }
+            for (Player* target : {duty.lead, duty.collector, duty.lead, duty.collector})
+            {
+                if (healers.empty()) break;
+                if (target->GetPositionZ() > 3.f || target->IsFalling() || target->hasUnitState(UNIT_STAT_PROPELLED))
+                    continue;
+                auto rank = [target](Player* h) { return std::make_pair(h->GetDistance(target), h->GetGUIDLow()); };
+                auto it = std::min_element(healers.begin(), healers.end(),
+                    [&](Player* a, Player* b) { return rank(a) < rank(b); });
+                if (*it == bot) return bot->IsWithinDistInMap(target, 32.f) ? nullptr : target;
+                healers.erase(it);
+            }
+            return nullptr;
+        }
+
         // Keep healers within Righteous Defense range but outside Ember Blast.
         // On the ground the firing line follows the raid, not the room center.
         void StageCollector(Player* bot, Scene scene)
         {
-            if (NeedsPickup(bot)) return;
+            // A blast can throw the collector beyond the healing line. Do not
+            // chase an unsecured Ember farther out while returning to the raid.
+            bool const outside = bot->GetDistance2d(333.218f, -.5324f) > 48.f;
+            if (!outside && NeedsPickup(bot)) return;
             if (scene.stage == Stage::Platform)
             {
                 Move(bot, CollectorPost(scene.platform), false, 2.f);
@@ -613,7 +664,7 @@ namespace ai::alar
                 return covered ? cost : 1.e6f;
             };
             Point pick{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
-            float best = score(pick);
+            float best = outside ? 1.e6f : score(pick);
             if (best <= 0.f) return;
             for (unsigned i = 0; i < 12; ++i)
             {
@@ -742,8 +793,7 @@ namespace ai::alar
         if (!boss) return false;
         Scene const scene = Observe(boss);
         bool const tank = PlayerbotAI::IsTank(bot);
-        bool const cover = scene.stage == Stage::Ground && !tank
-            && bot->getClass() == CLASS_PALADIN && PlayerbotAI::IsHeal(bot);
+        bool const cover = scene.stage == Stage::Ground && !tank && PlayerbotAI::IsHeal(bot);
         Duty const d = tank || cover ? Assign(bot, boss, scene) : Duty{};
         if (bot->GetVictim() == boss && (!Ready(scene) || (tank && (d.lead != bot || !CanEngage(bot, boss, scene)))))
             bot->AttackStop();
@@ -799,7 +849,7 @@ namespace ai::alar
                 for (Unit* add : bot->getAttackers())
                     if (add->GetEntry() == Ember && add->GetVictim() == bot && add->IsAlive())
                     {
-                        Player* collector = cover ? d.collector : Assign(bot, boss, scene).collector;
+                        Player* collector = d.collector;
                         if (collector && collector->getClass() == CLASS_PALADIN
                             && collector->GetPositionZ() <= 3.f && !collector->IsFalling()
                             && !collector->hasUnitState(UNIT_STAT_PROPELLED)
@@ -812,17 +862,33 @@ namespace ai::alar
                         break;
                     }
             if (bot == d.lead) ClearFire(ai, bot, boss);
-            // After a dive, the two tanks can be on opposite sides of the
-            // raid. Regain range on both before the next heal without
-            // interrupting a cast or following either tank onto the gallery.
-            if (cover && d.lead && d.collector && d.collector->getClass() == CLASS_PALADIN
-                && (bot->GetDistance(d.collector) > 32.f || bot->GetDistance(d.lead) > 32.f)
-                && !bot->IsNonMeleeSpellCasted(false) && !ai->IsJumping() && !bot->IsFalling()
+            if (cover && !bot->IsNonMeleeSpellCasted(false) && !ai->IsJumping() && !bot->IsFalling()
                 && !bot->hasUnitState(UNIT_STAT_PROPELLED))
             {
-                Point const middle{(d.lead->GetPositionX() + d.collector->GetPositionX()) * 0.5f,
-                    (d.lead->GetPositionY() + d.collector->GetPositionY()) * 0.5f, EmberPost.z};
-                Move(bot, middle, false);
+                if (Player* target = CoverageTarget(bot, d))
+                {
+                    MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
+                    if (botmove::Reserve(bot, MovementOwner::BossMechanic))
+                        botmove::MoveTo(bot, target, 28.f);
+                }
+            }
+            // Close the gap after a dive or target change. Only approach a
+            // secured, healthy Ember selected through the normal threat gate.
+            if (!tank && !cover && ai->IsMelee(bot) && !bot->IsFalling() && !ai->IsJumping()
+                && !bot->hasUnitState(UNIT_STAT_PROPELLED) && !bot->IsNonMeleeSpellCasted(false))
+            {
+                Unit* target = EmberFocus(bot);
+                if (!target && boss->GetVictim() && boss->GetVictim()->IsPlayer()
+                    && PlayerbotAI::IsTank(static_cast<Player*>(boss->GetVictim()))
+                    && PossibleAttackTargetsValue::AllowsDamageTarget(boss, bot))
+                    target = boss;
+                if (target && !bot->IsWithinDistInMap(target, 12.f)
+                    && partypos::SafeFromHazards(bot, target->GetPositionX(), target->GetPositionY()))
+                {
+                    MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
+                    if (botmove::Reserve(bot, MovementOwner::BossMechanic))
+                        botmove::MoveTo(bot, target, 3.f);
+                }
             }
             if (bot == d.collector && !ai->IsJumping() && !bot->IsFalling()
                 && !bot->hasUnitState(UNIT_STAT_PROPELLED))
@@ -840,7 +906,7 @@ namespace ai::alar
         }
         if (ai->IsJumping()) return true;
         if (scene.stage == Stage::Rebirth)
-            return Move(bot, d.lead == bot ? Pickup : d.collector == bot ? EmberRebirth : Outside, true);
+            return Move(bot, RebirthPost(bot, d.lead, d.collector), true);
         if (scene.stage == Stage::Retreat)
         {
             // The two possible landings after Quills are 0 and 3. Stage each
@@ -850,6 +916,22 @@ namespace ai::alar
             if (bot != d.lead && bot != d.next && bot->GetDistance2d(333.218f, -0.5324f) < 53.f)
                 return false;
             Point const goal = d.lead == bot ? Ramp[0] : d.next == bot ? Ramp[1] : Outside;
+            // From the outer blast post an immediate jump can land on
+            // the same ledge. Approach its inner edge, not the gallery ramp.
+            if ((bot == d.lead || bot == d.next) && bot->GetPositionZ() > 14.f)
+            {
+                if (bot->IsFalling() || bot->hasUnitState(UNIT_STAT_PROPELLED)) return true;
+                for (unsigned i = 0; i < 4; ++i)
+                {
+                    Point edge = Lip[i];
+                    // The second hover point lies just beyond the upper navmesh.
+                    if (i == 1) edge.x += 1.f;
+                    if (bot->GetDistance2d(edge.x, edge.y) > 16.f) continue;
+                    if (partypos::ReachedPoint2d(bot, edge.x, edge.y, 3.f))
+                        return Move(bot, goal, true, 1.5f, &Floor[i]);
+                    return Move(bot, edge, true, 1.f, &Floor[i]);
+                }
+            }
             return Move(bot, goal, true);
         }
         if (d.lead == bot || d.next == bot)
