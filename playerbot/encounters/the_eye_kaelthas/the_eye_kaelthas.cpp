@@ -2270,6 +2270,9 @@ namespace ai::the_eye_kaelthas
                     }
             return false;
         }
+        // Gaze owns movement, not the combat update. Leave the route to
+        // BossMechanic and let the normal rotation handle attacks and
+        // instant casts without running another advisor positioning rule.
         if (actors.gaze)
         {
             bool const fixated = actors.gaze->GetVictim() == bot;
@@ -2284,15 +2287,15 @@ namespace ai::the_eye_kaelthas
                 // through the raid. Use the outer flank instead.
                 bool const tanking = PlayerbotAI::IsTank(bot) && ((actors.fear && actors.fear->GetVictim()==bot)
                     || (actors.bomb && actors.bomb->GetVictim()==bot));
-                if (early::RunLoop(bot,actors.gaze,actors.fire,fixated && !tanking)) return true;
+                if (early::RunLoop(bot,actors.gaze,actors.fire,fixated && !tanking)) return false;
                 // A stationary tank was moving only to the edge of the
                 // emergency circle. Start a full flank turn before contact.
                 if (fixated && tanking && actors.gaze->GetDistance(bot,false,DIST_CALC_NONE)<=35.f*35.f
-                    && early::Kite(bot,actors.gaze,actors.fire,false)) return true;
+                    && early::Kite(bot,actors.gaze,actors.fire,false)) return false;
             }
             else if (fixated && (!holder || actors.gaze->GetDistance(bot,false,DIST_CALC_NONE) <= 35.f*35.f)
-                && early::Kite(bot,actors.gaze,actors.fire,holder)) return true;
-            if (early::Evade(bot,actors.gaze,fixated ? 23.f : 18.f,actors.fire,holder)) return true;
+                && early::Kite(bot,actors.gaze,actors.fire,holder)) return false;
+            if (early::Evade(bot,actors.gaze,fixated ? 23.f : 18.f,actors.fire,holder)) return false;
         }
         if (bot->HasAura(37018) && early::CurrentWave(bot)==Wave::Advisors
             && early::LeaveGroupWithFire(bot,actors.gaze)) return true;
