@@ -22,6 +22,7 @@ namespace ai::the_eye_kaelthas
     bool Priority(Player* bot, Unit* target);
     Unit* WeaponDamageFocus(Player* bot, std::function<Unit*()> const& priority, bool& areaFirst);
     Creature* Prince(Player* bot);
+    bool ScriptedOpening(Creature const* boss);
     bool SkipHealPrediction(Creature const* boss);
     Player* MainTank(Player* bot);
     Player* AdvisorTank(Player* bot, Unit* target);

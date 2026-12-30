@@ -1,5 +1,6 @@
 #pragma once
 #include "playerbot/encounters/alar/alar.h"
+#include "playerbot/encounters/the_eye_kaelthas/the_eye_kaelthas.h"
 #include "playerbot/EncounterSpread.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
 
@@ -12,6 +13,11 @@ namespace ai::dpsfsm
 
 namespace bossopening
 {
+    inline bool ReleasesPickup(Creature const* boss)
+    {
+        return ai::the_eye_kaelthas::ScriptedOpening(boss);
+    }
+
     constexpr float FollowDistance = 15.0f;
     inline bool InSupportRange(Player* member, Player* tank)
     {

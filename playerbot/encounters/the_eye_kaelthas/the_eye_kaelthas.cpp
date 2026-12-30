@@ -1617,6 +1617,15 @@ namespace ai::the_eye_kaelthas
 
     Creature* Prince(Player* bot) { return early::Actor(bot, 19622); }
 
+    bool ScriptedOpening(Creature const* boss)
+    {
+        // Kael clears threat when he becomes attackable after the advisors.
+        // The later transition below half health also makes him untargetable.
+        return boss && boss->GetMapId() == 550 && boss->GetEntry() == 19622
+            && boss->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_UNINTERACTIBLE)
+            && boss->GetHealth() == boss->GetMaxHealth();
+    }
+
     bool SkipHealPrediction(Creature const* boss)
     {
         if (!boss || boss->GetMapId() != 550) return false;
@@ -1624,11 +1633,7 @@ namespace ai::the_eye_kaelthas
         // threat. The raid has no assigned tank building a lead on him.
         if (boss->GetEntry() == early::Thaladred) return true;
 
-        // Kael clears threat when he becomes attackable after the advisors.
-        // The later transition below half health also makes him untargetable.
-        return boss->GetEntry() == 19622
-            && boss->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_UNINTERACTIBLE)
-            && boss->GetHealth() == boss->GetMaxHealth();
+        return ScriptedOpening(boss);
     }
     Player* MainTank(Player* bot) { return early::Roster(bot).main; }
 

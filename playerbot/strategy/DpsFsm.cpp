@@ -27844,7 +27844,9 @@ namespace ai
                 if (pull && pull->GetTarget() == boss && !pull->GetManualPullFailure()
                     && (pull->IsPullPendingToStart() || pull->HasPullStarted())) return nullptr;
             }
-            else
+            // Scripted zone combat can precede a tankable boss. Retire this
+            // pull below so it cannot block actions against the active adds.
+            else if (!bossopening::ReleasesPickup(boss))
             {
                 // A temporary holder may be the previous phase's tank. Key
                 // the latch by phase assignment, verify threat on the holder.
