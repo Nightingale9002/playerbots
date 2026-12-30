@@ -304,6 +304,63 @@ namespace ai
                 nullptr, point.requireThreatLead, point.steerHazards);
         }
 
+        struct PackKnockback
+        {
+            Creature* source;
+            float horizontal, vertical, distance;
+        };
+
+        static float KnockbackDistance(Player* member, Creature* source, SpellEntry const* spell,
+            std::vector<PackKnockback>* pushes = nullptr)
+        {
+            if (!spell) return 0.0f;
+            float room = 0.0f;
+            for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+                if (spell->Effect[i] == SPELL_EFFECT_KNOCK_BACK)
+                {
+                    // Share the maximum native spell roll and flight model with the eagle phase.
+                    float const vertical = source->CalculateSpellEffectValue(member, spell,
+                        SpellEffectIndex(i), nullptr, true) * 0.1f;
+                    float const horizontal = spell->EffectMiscValue[i] * 0.1f;
+                    auto const landing = Movement::TraceKnockbackLanding(0, 0, 0, 0, horizontal, vertical,
+                        [](Movement::KnockbackLanding const&, Movement::KnockbackLanding const&) { return 1.0f; });
+                    float const distance = std::hypot(landing.x, landing.y);
+                    if (pushes && distance > 0.f) pushes->push_back({source, horizontal, vertical, distance});
+                    room = std::max(room, distance);
+                }
+            return room;
+        }
+
+        // Test the ground projection, including short rolls. The server still
+        // owns the actual flight and collision response.
+        static bool KnockbackLaneClear(Player* bot, PackKnockback const& push, ai::spread::Point const& seat,
+            float fromX, float fromY, std::vector<botmove::IdleObserver> const& observers)
+        {
+            float const dx = seat.x - fromX, dy = seat.y - fromY;
+            float const length = std::hypot(dx, dy);
+            if (length < 0.01f) return false;
+            Movement::PointsArray lane{{seat.x, seat.y, seat.z},
+                {seat.x + push.distance * dx / length, seat.y + push.distance * dy / length, seat.z}};
+            auto clear = [&]()
+            {
+                for (auto const& observer : observers)
+                    if (!botmove::ClearsIdleObserver(observer, lane)) return false;
+                return true;
+            };
+            if (clear()) return true;
+            // Only a real swept hit can shorten a dangerous lane. A low rail
+            // that blocks the wall probe alone may be cleared in flight.
+            if (!partypos::WallAt(bot->GetMap(), seat.x, seat.y, seat.z, dx / length, dy / length)) return false;
+            auto const hit = Movement::TraceKnockbackLanding(seat.x, seat.y, seat.z, std::atan2(dy, dx),
+                push.horizontal, push.vertical, [bot](auto const& a, auto const& b)
+                {
+                    return Movement::MovementSegmentFraction(*bot, {a.x, a.y, a.z}, {b.x, b.y, b.z});
+                });
+            if (!hit.blocked) return false;
+            lane.back() = G3D::Vector3(hit.x, hit.y, seat.z);
+            return clear();
+        }
+
         // Global tank rule: move the held pack, not merely the tank's feet,
         // away from protected control and unpulled packs before using splash.
         inline bool TankCrowdControlPoint(Player* bot, FixedBossPoint& out)
@@ -440,6 +497,35 @@ namespace ai
             auto const here = ai::spread::At(target);
             bool const malacrassActor = malacrass::IsActor(target);
             bool const malacrassBoss = malacrassActor && target->GetEntry() == malacrass::Boss;
+            // Ordinary dungeon packs only. Read the active spells on the mobs
+            // this tank actually holds, not an entry-wide assumed push radius.
+            std::vector<PackKnockback> pushes;
+            std::vector<botmove::IdleObserver> observers;
+            if (!idle.empty() && !malacrassActor && bot->GetMap()->IsDungeon())
+            {
+                for (Creature* mob : held)
+                {
+                    auto const& list = mob->GetSpellList();
+                    if (list.Disabled) continue;
+                    for (auto const& entry : list.Spells)
+                        if (!entry.second.DisabledForAI)
+                            KnockbackDistance(bot, mob, sSpellTemplate.LookupEntry<SpellEntry>(entry.second.SpellId), &pushes);
+                }
+                if (!pushes.empty())
+                    for (Creature* other : idle)
+                        if (pullback::NeedsAggroClearance(other))
+                            observers.emplace_back(bot, other,
+                                G3D::Vector3(other->GetPositionX(), other->GetPositionY(), other->GetPositionZ()),
+                                other->GetAttackDistance(bot));
+            }
+            auto safeBehind = [&](ai::spread::Point const& center, ai::spread::Point const& seat)
+            {
+                if (observers.empty()) return true;
+                for (auto const& push : pushes)
+                    if (!KnockbackLaneClear(bot, push, seat, center.x + (push.source->GetPositionX() - here.x),
+                        center.y + (push.source->GetPositionY() - here.y), observers)) return false;
+                return true;
+            };
             float const reach = target->GetCombinedCombatReach(bot);
             constexpr float hallRadius = 12.0f;
             float const seatRadius = hallRadius + reach * 0.5f;
@@ -508,7 +594,7 @@ namespace ai
             };
             bool const separated = inHall(here, hallRadius)
                 && (!malacrassActor || malacrass::InHall(bot->GetPositionX(), bot->GetPositionY()))
-                && clear(target, here, 0.0f);
+                && clear(target, here, 0.0f) && safeBehind(here, ai::spread::At(bot));
             if (separated)
             {
                 if (controlled.empty()) return release();
@@ -521,6 +607,7 @@ namespace ai
             if (previous != pulls.end() && previous->second.target == target->GetObjectGuid()
                 && inHall(previous->second.center, hallRadius) && inHall(previous->second.seat, seatRadius)
                 && clear(target, previous->second.center, tolerance)
+                && safeBehind(previous->second.center, previous->second.seat)
                 && canLead(previous->second.center, previous->second.seat)
                 && reachable(previous->second.seat))
             {
@@ -568,6 +655,11 @@ namespace ai
                 }
             }
             float const bearing = target->GetAngle(bot);
+            // A change of facing can keep an already separated pack in place.
+            if (!observers.empty() && clear(target, here, tolerance))
+                for (uint32 i = 0; i < 16; ++i)
+                    consider(here, bearing + float(i) * float(M_PI) / 8.0f);
+            size_t const pivots = observers.empty() ? 0 : candidates.size();
             for (float radius : {5.0f, 10.0f, 15.0f, 20.0f, 30.0f})
                 for (uint32 i = 0; i < 16; ++i)
                 {
@@ -575,11 +667,20 @@ namespace ai
                     consider({here.x + radius * std::cos(angle),
                         here.y + radius * std::sin(angle), here.z}, angle);
                 }
-            std::stable_sort(candidates.begin(), candidates.end(),
-                [](Candidate const& a, Candidate const& b) { return a.cost < b.cost; });
+            auto closer = [](Candidate const& a, Candidate const& b) { return a.cost < b.cost; };
+            if (pivots)
+            {
+                std::stable_sort(candidates.begin(), candidates.begin() + pivots, closer);
+                std::stable_partition(candidates.begin(), candidates.begin() + pivots, [&](Candidate const& c)
+                {
+                    return partypos::WallBehind(target, c.seat.x, c.seat.y, c.seat.z);
+                });
+            }
+            std::stable_sort(candidates.begin() + pivots, candidates.end(), closer);
             for (Candidate const& candidate : candidates)
             {
-                if (!canLead(candidate.center, candidate.seat) || !reachable(candidate.seat)) continue;
+                if (!safeBehind(candidate.center, candidate.seat)
+                    || !canLead(candidate.center, candidate.seat) || !reachable(candidate.seat)) continue;
                 Pull const pull{target->GetObjectGuid(), candidate.center, candidate.seat};
                 pulls[bot->GetObjectGuid()] = pull;
                 out = {target, pull.center, pull.seat, tolerance};
@@ -2027,21 +2128,7 @@ namespace ai
 
             inline float ZuljinEagleKnockbackRoom(Player* member, Creature* boss)
             {
-                SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(zuljin::VortexDamage);
-                if (!spell) return 0.0f;
-                float room = 0.0f;
-                for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
-                    if (spell->Effect[i] == SPELL_EFFECT_KNOCK_BACK)
-                    {
-                        // Use the core's maximum spell roll and ballistic wheel;
-                        // the old eight-yard margin covered only the shortest roll.
-                        float const vertical = boss->CalculateSpellEffectValue(member, spell,
-                            SpellEffectIndex(i), nullptr, true) * 0.1f;
-                        auto const landing = Movement::TraceKnockbackLanding(0, 0, 0, 0,
-                            spell->EffectMiscValue[i] * 0.1f, vertical,
-                            [](Movement::KnockbackLanding const&, Movement::KnockbackLanding const&) { return 1.0f; });
-                        room = std::max(room, std::hypot(landing.x, landing.y));
-                    }
+                float const room = KnockbackDistance(member, boss, sSpellTemplate.LookupEntry<SpellEntry>(zuljin::VortexDamage));
                 return room > 0.0f ? room + 1.0f : 0.0f;
             }
 
