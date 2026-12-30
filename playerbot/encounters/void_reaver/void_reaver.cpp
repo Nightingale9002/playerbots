@@ -26,6 +26,8 @@ namespace ai::void_reaver
         // Same center as the native leash. The dormant Reaver stands north
         // of it and can detect a level 70 player before they reach center.
         constexpr spread::Point Center{432.59f, 371.93f, 15.f};
+        // Leave room for Knock Away without turning every knock into another pull.
+        constexpr float TankSeat = 2.f, TankSettle = 3.f;
         struct Carry { uint32 moveAt = 0, logAt = 0; };
 
         struct Orb
@@ -125,7 +127,7 @@ namespace ai::void_reaver
             encounterposition::FixedBossPoint point;
             point.boss = boss;
             point.center = Center;
-            point.seat = {Center.x, Center.y - boss->GetCombinedCombatReach(bot, true), Center.z};
+            point.seat = {Center.x, Center.y - TankSeat, Center.z};
             point.steerHazards = true;
             if (!partypos::TerrainOK(bot->GetMap(), Center.z + 3.f, point.seat.x, point.seat.y, point.seat.z)
                 || !partypos::SafeFromHazards(bot, point.seat.x, point.seat.y)) return;
@@ -142,7 +144,14 @@ namespace ai::void_reaver
         bool const inner = isTank || (!heal && ai->IsMelee(bot));
         if (bot->IsNonMeleeSpellCasted(false, false, true)
             || !tank->IsPlayer() || !PlayerbotAI::IsTank(static_cast<Player*>(tank))) return;
-        if (inner && (!bot->CanReachWithMeleeAttack(boss)
+        // The current holder still leads the pull above. Once settled, all
+        // tanks close along their own bearing, including after a threat swap.
+        if (isTank)
+        {
+            if (!bot->CanReachWithMeleeAttack(boss)) return;
+            if (partypos::ReachedPoint2d(bot, boss->GetPositionX(), boss->GetPositionY(), TankSettle)) return;
+        }
+        else if (inner && (!bot->CanReachWithMeleeAttack(boss)
             || bot->IsWithinDist3d(boss->GetPositionX(), boss->GetPositionY(), boss->GetPositionZ(), 17.f))) return;
         Unit* anchor = heal ? tank : boss;
         float const limit = inner ? 18.f : partypos::UsableCombatCenterRange(bot, anchor,
@@ -152,13 +161,14 @@ namespace ai::void_reaver
         if (!inner && distance >= limit - 4.f && distance <= limit - .5f && bot->IsWithinLOSInMap(anchor, true)) return;
         // Keep the new bearing after an orb dodge instead of running back
         // through the impact. Leave casts, survival and attack selection live.
+        float const radius = isTank ? TankSeat : limit - 2.f;
         float const bearing = anchor->GetAngle(bot);
         MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);
         if (bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::BossMechanic) && bot->IsMoving()) return;
         for (float turn : {0.f, .45f, -.45f, .9f, -.9f})
         {
-            spread::Point p{anchor->GetPositionX() + (limit - 2.f) * std::cos(bearing + turn),
-                anchor->GetPositionY() + (limit - 2.f) * std::sin(bearing + turn), Center.z};
+            spread::Point p{anchor->GetPositionX() + radius * std::cos(bearing + turn),
+                anchor->GetPositionY() + radius * std::sin(bearing + turn), Center.z};
             if (std::hypot(p.x - Center.x, p.y - Center.y) > 65.f
                 || !partypos::TerrainOK(bot->GetMap(), Center.z + 3.f, p.x, p.y, p.z)
                 || !partypos::SafeFromHazards(bot, p.x, p.y)
