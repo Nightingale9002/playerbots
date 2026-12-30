@@ -594,6 +594,34 @@ namespace ai::alar
         }
     }
 
+    void DescribeDuties(Player* scope, Creature* boss, std::map<unsigned, std::string>& duties)
+    {
+        Scene scene = boss->IsInCombat() ? Observe(boss) : Scene{Stage::Platform};
+        if (scene.stage == Stage::Rebirth || scene.stage == Stage::Diving) return;
+        Duty d = Assign(scope, boss, scene);
+        auto tell = [&](Player* p, char const* text)
+        {
+            if (p) duties[p->GetGUIDLow()] = text;
+        };
+        if (scene.stage == Stage::Ground)
+        {
+            tell(d.lead, "接住奥，熔化护甲后交接。");
+            for (auto r=scope->GetGroup()->GetFirstMember(); r; r=r->next())
+                if (Player* p=r->getSource(); p && p!=d.lead && p!=d.collector && p->IsAlive()
+                    && p->IsInMap(scope) && PlayerbotAI::IsTank(p))
+                    tell(p, "准备换嘲，接替中了熔化护甲的坦克。");
+        }
+        else
+        {
+            // Assign swaps lead and next on even-numbered perches.
+            if (scene.stage == Stage::Platform && scene.platform % 2 && d.next)
+                std::swap(d.lead, d.next);
+            tell(d.lead, d.next ? "接一、三号台，火羽结束后回接。" : "独自接当前平台，另一坦回来后恢复轮换。");
+            tell(d.next, "接二、四号台，火羽结束后回接。");
+        }
+        tell(d.collector, "留在下层接余烬。");
+    }
+
     Player* CombatTank(Player* bot, Unit* target)
     {
         // Resolve the same duty as TankTargets without re-entering attack

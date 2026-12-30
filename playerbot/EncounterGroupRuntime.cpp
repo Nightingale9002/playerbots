@@ -61,9 +61,16 @@ namespace ai::encountergroup
         };
         std::mutex mutex;
         std::map<Key,Runtime> states;
+        struct DutyNotices
+        {
+            ObjectGuid boss;
+            uint32 checked = 0;
+            std::map<unsigned,std::string> assigned;
+        };
         struct ReadyState
         {
             ObjectGuid eyeTarget;
+            DutyNotices notices;
             ReadyDuties duties;
             lurker::Layout posts;
             std::shared_ptr<morogrim::State> tide;
@@ -160,6 +167,61 @@ namespace ai::encountergroup
             Player* speaker=RaidSpeaker(scope);
             if(!Human(speaker) && speaker->GetSession())
                 speaker->Whisper(text,LANG_UNIVERSAL,member->GetObjectGuid());
+        }
+        // One snapshot per raid. Never call encounter logic or send chat under the group lock.
+        void NotifyEyeDuties(Player* scope, Creature* readyBoss = nullptr)
+        {
+            if (scope->GetMapId()!=550 || !scope->GetGroup()->IsRaidGroup()) return;
+            Key const key=Scope(scope);
+            uint32 const now=WorldTimer::getMSTime();
+            if (!readyBoss)
+            {
+                if (!scope->IsInCombat() || !scope->IsAlive() || scope->HasCharmer()) return;
+                std::lock_guard<std::mutex> lock(mutex);
+                auto& notices=readyStates[key].notices;
+                if (notices.checked && WorldTimer::getMSTimeDiff(notices.checked,now)<1000) return;
+                notices.checked=now;
+            }
+            bool hasRecipient=false;
+            for (auto r=scope->GetGroup()->GetFirstMember(); r; r=r->next())
+                if (Player* p=r->getSource(); Eligible(p) && Human(p) && !p->IsGameMaster() && p->IsInMap(scope))
+                { hasRecipient=true; break; }
+            if (!hasRecipient) return;
+            Creature* boss=readyBoss;
+            if (!boss)
+            {
+                auto* instance=dynamic_cast<ScriptedInstance*>(scope->GetInstanceData());
+                if (!instance) return;
+                for (uint32 entry:{19514u,19622u})
+                    if (Creature* actor=instance->GetSingleCreatureFromStorage(entry,true);
+                        actor && actor->IsInCombat() && actor->IsAlive()
+                        && actor->getThreatManager().HasThreat(scope))
+                    { boss=actor; break; }
+            }
+            if (!boss) return;
+            std::map<unsigned,std::string> next;
+            if (boss->GetEntry()==19514) alar::DescribeDuties(scope,boss,next);
+            else if (boss->GetEntry()==19622) the_eye_kaelthas::DescribeDuties(scope,boss,next);
+            if (next.empty()) return;
+            std::map<unsigned,std::string> previous;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                auto& notices=readyStates[key].notices;
+                if (!readyBoss && notices.boss==boss->GetObjectGuid()) previous.swap(notices.assigned);
+                notices={boss->GetObjectGuid(),now,next};
+            }
+            std::string const prefix=std::string(boss->GetEntry()==19514 ? "【奥】" : "【凯尔萨斯】")
+                +(readyBoss ? "就位分工：" : "当前分工：");
+            for (auto const& [id,text]:next)
+            {
+                auto it=previous.find(id);
+                if (it==previous.end() || it->second!=text) WhisperDuty(scope,id,prefix+text);
+            }
+            for (auto const& [id,text]:previous)
+                if (!next.count(id))
+                    if (Player* p=scope->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,id));
+                        p && p->IsAlive() && !p->HasCharmer())
+                        WhisperDuty(scope,id,prefix+"原职责已解除，按团长指挥行动。");
         }
         void RaidSay(Player* scope,std::string const& text)
         {
@@ -288,7 +350,11 @@ namespace ai::encountergroup
             DutyBoard duties;
             auto personal=[&](unsigned guid,std::string const& text)
             {
-                if(state.temporary)return;
+                if(state.temporary)
+                {
+                    WhisperDuty(scope,guid,"【"+encounter+"】临时分工："+text);
+                    return;
+                }
                 duties.Add(MemberName(scope,guid),text);
                 WhisperDuty(scope,guid,"【"+encounter+"】"+text);
             };
@@ -754,6 +820,14 @@ namespace ai::encountergroup
                 std::lock_guard<std::mutex> lock(mutex);
                 readyStates[Scope(requester)].eyeTarget = selected ? selected->GetObjectGuid() : ObjectGuid();
             }
+            if (selected && selected->GetEntry()==19514) NotifyEyeDuties(requester,selected);
+            if (!selected)
+                if (auto* instance=dynamic_cast<ScriptedInstance*>(requester->GetInstanceData()))
+                    if (Creature* prince=instance->GetSingleCreatureFromStorage(19622,true);
+                        prince && prince->IsAlive() && !prince->IsInCombat()
+                        && (requester->GetSelectionGuid()==prince->GetObjectGuid()
+                            || requester->IsWithinDistInMap(prince,120.f)))
+                        NotifyEyeDuties(requester,prince);
             if (selected && selected->GetEntry() != 18805)
             {
                 refreshGear();
@@ -1358,6 +1432,7 @@ namespace ai::encountergroup
     {
         if(!Eligible(bot))return;
         EnsureCombatReady(bot);
+        NotifyEyeDuties(bot);
         {
             std::lock_guard<std::mutex> lock(mutex);
             // Gruul has its own shared-boss runtime; council discovery cannot

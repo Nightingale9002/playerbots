@@ -1,4 +1,6 @@
 #pragma once
+#include <map>
+#include <string>
 
 #include <functional>
 #include <list>
@@ -13,6 +15,7 @@ namespace ai { struct HazardPosition; }
 
 namespace ai::the_eye_kaelthas
 {
+    void DescribeDuties(Player* scope, Creature* boss, std::map<unsigned, std::string>& duties);
     void Observe(Player* bot, WorldPacket const& packet);
     void Forget(PlayerbotAI* owner);
     void AppendHazards(Player* bot, std::list<HazardPosition>& hazards);

@@ -2552,7 +2552,13 @@ namespace ai::the_eye_kaelthas
             if (focus->Get() != actors.fire->GetObjectGuid())
                 focus->Set(actors.fire->GetObjectGuid());
         }
-        if (bot->IsNonMeleeSpellCasted(false)) return false;
+        // Wand auto-repeat must yield to both Life Tap and Searing Pain.
+        if (bot->IsNonMeleeSpellCasted(false,false,true)) return false;
+        // This tank casts outside the normal rotation. Refill between casts
+        // once Capernian is on us, without delaying the initial pickup.
+        if (actors.fire->GetVictim() == bot && bot->GetPowerPercent(POWER_MANA) < 25.f
+            && bot->GetHealthPercent() >= 90.f && !bot->HasGCD(nullptr)
+            && !ai->SkillIssuedThisTick() && ai->CastSpell("life tap",bot)) return true;
         return ai->CastSpell("searing pain", actors.fire);
     }
 }
@@ -2824,6 +2830,53 @@ namespace ai::the_eye_kaelthas
         if (late::Exposed(bot,boss)
             && PossibleAttackTargetsValue::AllowsDamageTarget(boss,bot)) return boss;
         return nullptr;
+    }
+
+    void DescribeDuties(Player* scope, Creature* boss, std::map<unsigned, std::string>& duties)
+    {
+        auto tell = [&](Player* p, char const* text)
+        {
+            if (p) duties[p->GetGUIDLow()] += text;
+        };
+        bool const fighting = boss->IsInCombat();
+        auto const team = early::Roster(scope, !fighting || early::CurrentWave(scope)==Wave::Idle || early::Advisor(scope, early::Sanguinar));
+        if (fighting && !ScriptedOpening(boss))
+        {
+            Player* main = MainTank(scope);
+            tell(main, "中路接王子，别追凤凰，打断火球。");
+            for (auto r = scope->GetGroup()->GetFirstMember(); r; r = r->next())
+                if (Player* p = r->getSource(); p && p != main && late::Member(scope, p)
+                    && PlayerbotAI::IsTank(p) && !p->HasCharmer())
+                {
+                    if (auto* engineer = early::Advisor(scope,early::Telonicus);
+                        engineer && AdvisorTank(scope,engineer) == p)
+                        tell(p, "继续接工程师。");
+                    else tell(p, "在中场接凤凰，带离主坦。");
+                }
+            return;
+        }
+        bool const weapons = fighting && early::InWeapons(scope);
+        if (fighting && early::CurrentWave(scope)==Wave::Advisors)
+        {
+            if (early::Advisor(scope,early::Sanguinar))
+                tell(team.main, "接萨古纳尔，注意恐惧。");
+            if (auto* engineer=early::Advisor(scope,early::Telonicus))
+                tell(AdvisorTank(scope,engineer), "负责接工程师。");
+            return;
+        }
+        if (team.SplitWeapons())
+        {
+            tell(team.mace, "武器阶段接锤。");
+            tell(team.axe, "武器阶段单拉斧子。");
+            tell(team.pack, "武器阶段接剑、盾、匕首和法杖。");
+        }
+        if (!weapons)
+        {
+            auto const opening=early::Roster(scope);
+            tell(team.main, "接萨古纳尔，注意恐惧。");
+            tell(opening.second ? opening.second : opening.main, "负责接工程师。");
+            tell(opening.main, "王子进场时在中路接住。");
+        }
     }
 
     bool TickLate(PlayerbotAI* ai)

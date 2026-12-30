@@ -1,4 +1,7 @@
 #pragma once
+#include <map>
+#include <string>
+class Creature;
 #include <vector>
 
 class Player;
@@ -7,6 +10,7 @@ class Unit;
 
 namespace ai::alar
 {
+    void DescribeDuties(Player* scope, Creature* boss, std::map<unsigned, std::string>& duties);
     Player* CombatTank(Player* bot, Unit* target);
     Player* OpeningTank(Player* bot, Unit* target);
     bool PreferShadow(Player* bot);
