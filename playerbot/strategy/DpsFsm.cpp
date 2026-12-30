@@ -21122,6 +21122,9 @@ namespace ai
         bool rescueMelee = false;
         Unit* lowThreat = nullptr;
         float lowestLead = 0.0f;
+        bool const gateWave = bot->GetMapId() == 534 && !assignment.ownsTargets && !assignedBoss;
+        Unit* gateTarget = nullptr;
+        std::tuple<float, float, uint32> gateOrder{};
         float lostDist = 1.0e9f, freshDist = 1.0e9f, rescueDist = 1.0e9f;
         // [2026-11-08 站长口径] 坦克接管目标**按优先级表排序**，不能只看距离：
         //   实测 557：召唤者 18313(priority=3) 站在坦克 2 码外 962 秒没被选中，
@@ -21157,6 +21160,18 @@ namespace ai
             if (partypos::EngagedByParty(bot, u) && tanksplit::Decide(bot, u).take)
             {
                 float const lead = tanksplit::ThreatLead(*u, *bot);
+                // A distant caster cannot receive this swing. Build threat on
+                // reachable invaders first, even after the maintenance minimum:
+                // a projected Seed explosion can cost more than that minimum.
+                if (gateWave && victim == bot && bot->CanReachWithMeleeAttack(u) && ai::hyjal::Invader(bot, u))
+                {
+                    auto const order = std::make_tuple(lead, mine, u->GetGUIDLow());
+                    if ((!gateTarget || order < gateOrder) && bot->IsWithinLOSInMap(u, true))
+                    {
+                        gateTarget = u;
+                        gateOrder = order;
+                    }
+                }
                 if ((!lowThreat || lead < lowestLead) && !tanksplit::HasSecuredMob(*u, *bot, lead)
                     && (u->GetVictim() == bot || !tanksplit::GiveWayToIdlePeer(bot, u)))
                 {
@@ -21639,6 +21654,10 @@ namespace ai
                 break;
         }
 
+        // Do not replace a rescue, a lost target or an explicit transfer.
+        if (gateTarget && !rescue && !lost && !pullPlan.handoff && st == State::Maintain
+            && (onMe > 1 || !tanksplit::HasSecuredMob(*gateTarget, *bot, std::get<0>(gateOrder))))
+            lowThreat = gateTarget;
         Unit* const rescueTarget = tankPickupAdds >= 1.0 ? rescue : nullptr;
         Unit* const approachTarget = rescueTarget ? rescueTarget : (lost ? lost : (lowThreat ? lowThreat : s.target));
         Unit* const approachVictim = approachTarget ? approachTarget->GetVictim() : nullptr;

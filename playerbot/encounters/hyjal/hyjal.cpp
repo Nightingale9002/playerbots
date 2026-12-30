@@ -13,6 +13,7 @@
 #include "playerbot/strategy/AiObjectContext.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "playerbot/strategy/DpsFsm.h"
+#include "playerbot/strategy/TankSplit.h"
 #include "Entities/DynamicObject.h"
 #include "Spells/SpellMgr.h"
 #include "AI/ScriptDevAI/include/sc_grid_searchers.h"
@@ -511,7 +512,9 @@ namespace ai::hyjal
             if (load >= BearLimit) return nullptr;
 
             std::size_t rank = 0;
-            std::vector<Unit*> targets;
+            // Both bears must rank the same paladin targets before applying
+            // their individual load/slot. Take the weakest lead first.
+            std::vector<std::tuple<float, uint32, Unit*>> targets;
             for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             {
                 Player* p = ref->getSource();
@@ -524,11 +527,11 @@ namespace ai::hyjal
                 for (Unit* mob : p->getAttackers())
                     if (mob->GetEntry() == NPC_ABOMI && mob->GetVictim() == p && Invader(bot, mob)
                         && p->CanReachWithMeleeAttack(mob))
-                        targets.push_back(mob);
+                        targets.emplace_back(tanksplit::ThreatLead(*mob, *p), mob->GetGUIDLow(), mob);
             }
             if (rank >= targets.size()) return nullptr;
-            std::sort(targets.begin(), targets.end(), [](Unit* a, Unit* b) { return a->GetGUIDLow() < b->GetGUIDLow(); });
-            Unit* mob = targets[rank];
+            std::sort(targets.begin(), targets.end());
+            Unit* mob = std::get<2>(targets[rank]);
             return bot->CanReachWithMeleeAttack(mob) ? mob : nullptr;
         }
 
