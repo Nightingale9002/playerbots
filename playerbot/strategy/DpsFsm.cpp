@@ -25128,10 +25128,11 @@ namespace ai
                 }
                 continue;
             }
-            // Ignore-interrupt can temporarily veto Fear while Yazzai casts.
-            // Check before reserving the GCD or cancelling a damage spell.
+            // A replacement controller may inherit a helper still sheeped by
+            // the previous owner. Use the same direct admission as CastChecked
+            // before reserving a GCD or interrupting a damage spell.
             if (bot->GetMapId() == delrissa::MapId
-                && !targetadmission::AllowsUtility(bot, spell, target, EFFECT_MASK_ALL))
+                && !targetadmission::Allows(bot, spell, target, EFFECT_MASK_ALL, true))
                 continue;
             // A failed long CC must not restart a damage cast only to cancel it on the next tick.
             pending |= malacrassTasks || (!precast && bot->GetMapId() == delrissa::MapId
@@ -27375,6 +27376,22 @@ namespace ai
         bool const bear = bot->getClass() == CLASS_DRUID && TankIsBearForm(bot);
         bool const priest = bot->getClass() == CLASS_PRIEST && m->spec == Spec::Discipline;
         if (!paladin && !bear && !priest) return false;
+
+        // The opening focus can move from the tank to the healer before
+        // the first swing. Reserve the shield for the player, not a hurt pet.
+        if (priest && bot->GetMapId() == delrissa::MapId && bot->getAttackers().size() >= 2
+            && !bot->HasAura(6788) && !bot->HasAura(33206) && !ai->HasAura("power word: shield", bot)
+            && delrissa::Current(bot).active)
+        {
+            auto const pressure = CurrentPressure(bot);
+            if (pressure.Imminent() && !pressure.HealFirst())
+            {
+                if (pressure.NeedsImmunity(support.selfHp < sPlayerbotAIConfig.lowHealth,
+                        support.selfHp < sPlayerbotAIConfig.criticalHealth, bot->GetHealth(), CriticalHp(bot))
+                    && EmergencyCast(ai, m, support, "pain suppression", bot, true)) return true;
+                if (EmergencyCast(ai, m, support, "power word: shield", bot, true)) return true;
+            }
+        }
 
         char const* stun = bear ? "bash" : "hammer of justice";
         uint32 const id = priest ? 0 : SpellId(ai, bot, m, stun, false);
