@@ -9322,6 +9322,10 @@ namespace ai
             || !target->IsInCombat() || !bot->CanReachWithMeleeAttack(target)
             || encountercombat::QuickKillAdd(target) || !SpellId(ai, bot, m, "sunder armor", false))
             return false;
+        // Small instances do not need a backup Sunder. Use capacity even for a short raid.
+        auto* map = bot->GetMap();
+        if (!map || (map->IsDungeon() ? map->GetMaxPlayers() <= 10 : group->GetMembersCount() <= 10))
+            return false;
         // Expose Armor belongs to the rogue spell chain, not our spellbook.
         for (uint32 id = 8647; id; id = sSpellMgr.GetNextSpellInChain(id))
             if (target->HasAura(id)) return false;
