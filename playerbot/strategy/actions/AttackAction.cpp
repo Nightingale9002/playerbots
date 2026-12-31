@@ -1,4 +1,5 @@
 #include "playerbot/EncounterCombat.h"
+#include "playerbot/FrostRescue.h"
 #include "playerbot/encounters/hyjal/hyjal.h"
 #include "playerbot/BotCombatRank.h"
 
@@ -1297,6 +1298,8 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
     if (IsUtilityBlizzard(damageSpell)) return false;
     if (misdirection::RedirectedShot(bot,target,damageSpell)) return false;
     if (damageSpell && damageSpell->Id==122 && target && encountercombat::RescueNova(bot,target)) return false;
+    if (target && frostrescue::GroupRoot(bot, damageSpell) && frostrescue::SafeHit(bot, damageSpell, target)
+        && frostrescue::NeedsRoot(bot, damageSpell, target)) return false;
     if (auto const pack = encountercombat::waves::PackThreat(bot, target); pack.Applies())
         return pack.Holds();
     if (!target || !ShouldControlThreat(ai, bot, target, eliteArea))

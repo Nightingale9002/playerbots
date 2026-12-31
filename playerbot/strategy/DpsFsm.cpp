@@ -1,6 +1,7 @@
 #include "playerbot/CombatResourcePolicy.h"
 #include "Common.h"
 #include "playerbot/EncounterCombat.h"
+#include "playerbot/FrostRescue.h"
 #include "playerbot/encounters/delrissa/delrissa.h"
 #include "playerbot/BotCombatRank.h"
 #include "playerbot/EncounterPullCountdown.h"
@@ -3006,6 +3007,61 @@ namespace
         return false;
     }
 
+}
+
+namespace ai::frostrescue
+{
+    bool GroupRoot(Player* bot, SpellEntry const* spell)
+    {
+        if (!spell || (spell->Id != Nova && spell->Id != Freeze) || !bot || bot->getClass() != CLASS_MAGE
+            || !bot->GetGroup() || !bot->IsInWorld() || bot->isRealPlayer() || bot->GetMap()->IsBattleGroundOrArena())
+            return false;
+        // Existing wave encounters manage their own collection and release windows.
+        return !encountercombat::UsesCollectedPack(bot) && !encountercombat::waves::Active(bot);
+    }
+
+    bool NeedsRoot(Player* bot, SpellEntry const* spell, Unit* enemy)
+    {
+        if (!bot->GetPlayerbotAI() || !EmergencyMeleePursuit(bot, enemy)
+            || !partycontrol::executiondetail::NeedsRescue(bot, enemy) || partypos::IsBossLike(enemy)
+            || (enemy->AI() && !enemy->AI()->IsMeleeEnabled()) || enemy->IsImmobilizedState()
+            || !EmergencyControlAffects(bot, enemy, spell, SPELL_AURA_MOD_ROOT)) return false;
+        Player* victim = static_cast<Player*>(enemy->GetVictim());
+        return victim->GetObjectGuid() != bot->GetGroup()->GetMainTankGuid() && (PlayerbotAI::IsHeal(victim) || bot->GetPlayerbotAI()->IsRanged(victim))
+            && enemy->IsWithinDistInMap(victim, 8.0f);
+    }
+
+    // Only one attacker needs to threaten the back line. Check collateral separately.
+    bool SafeHit(Player* bot, SpellEntry const*, Unit* enemy)
+    {
+        if (!enemy || !bot->IsInCombat() || enemy->IsControlledByPlayer() || !partypos::EngagedByParty(bot, enemy)
+            || enemy->HasAuraType(SPELL_AURA_MOD_ROOT) || enemy->HasBreakableByDamageCrowdControlAura()
+            || partycontrol::HasLongControl(enemy) || partycontrol::PendingLongControl(bot, nullptr, enemy)
+            || PossibleAttackTargetsValue::IsCcMarked(enemy, bot)
+            || PossibleAttackTargetsValue::ProtectBreakableCC(enemy, bot) || delrissa::Reserved(bot, enemy))
+            return false;
+
+        auto const ignore = PossibleAttackTargetsValue::IgnoreModeOf(enemy);
+        if (!targetpolicy::Allows(ignore, false) || targetpolicy::IgnoresControl(ignore)) return false;
+
+        Group* group = bot->GetGroup();
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* tank = ref->getSource();
+            if (!tank || !tank->IsAlive() || !tank->IsInWorld() || !tank->IsInMap(bot)
+                || (group->GetMainTankGuid() != tank->GetObjectGuid() && !PlayerbotAI::IsTank(tank))) continue;
+            if (enemy->GetVictim() == tank && (tank->IsMoving() || !tank->CanReachWithMeleeAttack(enemy)))
+                return false;
+            if (tank->GetPlayerbotAI())
+                if (PullStrategy* pull = PullStrategy::Get(tank->GetPlayerbotAI()))
+                    if (pull->IsPullPendingToStart()) return false;
+        }
+        return true;
+    }
+}
+
+namespace
+{
     static bool EmergencyNovaPressure(Player* bot, SpellEntry const* spell)
     {
         float const radius = EmergencyRadius(bot, spell);
@@ -3126,6 +3182,8 @@ namespace
         Player* const collector = damage && needsBlizzardSlow && encountercombat::waves::Active(bot)
             ? encountercombat::waves::Collector(bot) : nullptr;
         auto const groupTargets = encountertactics::GroupDamageTargets(bot);
+        bool const rescueRoot = ai::frostrescue::GroupRoot(bot, spell);
+        bool hasRescueTarget = false;
         for (Unit* enemy : units)
             if (enemy && enemy->IsAlive() && enemy->IsInMap(bot) && bot->CanAttack(enemy)
                 && !enemy->GetCombatManager().IsInEvadeMode()
@@ -3173,13 +3231,20 @@ namespace
                         memory->unsafeAreas.emplace(spell->Id, x, y, z);
                     return reject(4, enemy);
                 }
+                if (rescueRoot)
+                {
+                    if (!ai::frostrescue::SafeHit(bot, spell, enemy)) return reject(4, enemy);
+                    hasRescueTarget = hasRescueTarget || ai::frostrescue::NeedsRoot(bot, spell, enemy);
+                }
                 if (!encountertactics::AllowsGroupDamage(bot, enemy, groupTargets)) return reject(1, enemy);
                 bool const elite = AttackAction::IsEliteThreatTarget(enemy);
                 // Protection and the ordinary 50% allowance cannot spend an
                 // elite's threat margin, including during channel rechecks.
                 if (!scenario && elite && AttackAction::WaitingForTankThreat(ai, bot, enemy, spell)) return reject(3, enemy);
                 if (!checkPack) { ++hits; continue; }
-                if (!PossibleAttackTargetsValue::AllowsTarget(enemy, bot))
+                // A safe rescue may hit a free Delrissa companion outside the kill focus.
+                if (!PossibleAttackTargetsValue::AllowsTarget(enemy, bot)
+                    && !(rescueRoot && ai::delrissa::Leader(enemy)))
                 {
                     return reject(1, enemy);
                 }
@@ -3210,6 +3275,7 @@ namespace
                 }
             }
         if (manualChain) return true;
+        if (rescueRoot && !hasRescueTarget) return reject(4);
         if (!checkPack) return hits > 0;
         if (needsBlizzardSlow && !blizzardCanSlow) return reject(8);
         // At least half the actual valid footprint must fit the shared budget.
@@ -3225,7 +3291,7 @@ namespace
             && ai::targetadmission::IsReservedOpening(bot, bot, spell, jumpTarget);
         // A hostile chain or Improved Blizzard can serve a single target.
         // Keep the collateral scan and explicit pack requirements.
-        if (minTargets == 2 && (needsBlizzardSlow || jumpTarget || (bot->getClass() == CLASS_HUNTER
+        if (minTargets == 2 && (rescueRoot || needsBlizzardSlow || jumpTarget || (bot->getClass() == CLASS_HUNTER
             && sSpellMgr.GetFirstSpellInChain(spell->Id) == 2643)
             || (bot->getClass() == CLASS_WARRIOR && spell->Id == 1680)))
             minTargets = 1;
@@ -9988,7 +10054,8 @@ namespace ai
         // opening or emergency exceptions, while leaving outdoor control intact.
         return !bot || !spell || !bot->GetMap() || !bot->GetMap()->IsDungeon()
             || sSpellMgr.GetFirstSpellInChain(spell->Id) != 122
-            || (spell->Id==122 && encountercombat::RescueNova(bot));
+            || (spell->Id==122 && (encountercombat::RescueNova(bot)
+                || (frostrescue::GroupRoot(bot, spell) && EmergencyNovaPressure(bot, spell))));
     }
 
     bool CanStartDamageArea(Player* bot, SpellEntry const* spell, Unit* target)
@@ -9996,7 +10063,7 @@ namespace ai
         if (!spell || !DungeonFrostNovaAllowed(bot, spell)) return false;
         // The core checks every actual ground target, including CC and
         // unrelated enemies. Do not require an already engaged pack at cast time.
-        if (spell->Id==122 && target==bot && encountercombat::RescueNova(bot))
+        if (spell->Id==122 && target==bot && (encountercombat::RescueNova(bot) || frostrescue::GroupRoot(bot, spell)))
             return FsmAreaCanAffect(bot,spell,bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ(),true,nullptr,true);
         if (target == bot && bot->getClass() == CLASS_PALADIN
             && sSpellMgr.GetFirstSpellInChain(spell->Id) == 26573)
@@ -25435,6 +25502,48 @@ namespace ai
         return false;
     }
 
+    static bool TryFrostRescue(PlayerbotAI* ai)
+    {
+        Player* bot = ai->GetBot();
+        if (bot->getClass() != CLASS_MAGE || !bot->IsInCombat() || !bot->GetGroup()) return false;
+        SpellEntry const* nova = sServerFacade.LookupSpellInfo(frostrescue::Nova);
+        if (!frostrescue::GroupRoot(bot, nova) || bot->HasCharmer()) return false;
+        bool const ready = bot->HasSpell(nova->Id) && bot->IsSpellReady(*nova) && !bot->HasGCD(nova)
+            && !ai->SkillIssuedThisTick() && !bot->IsNonMeleeSpellCasted(false, false, true);
+        Pet* pet = bot->GetPet();
+        SpellEntry const* freeze = sServerFacade.LookupSpellInfo(frostrescue::Freeze);
+        bool const petReady = pet && pet->GetEntry() == frostrescue::Elemental && pet->IsAlive()
+            && pet->IsInWorld() && pet->IsInMap(bot) && freeze && pet->HasSpell(freeze->Id)
+            && pet->IsSpellReady(*freeze) && !pet->HasGCD(freeze) && !pet->IsNonMeleeSpellCasted(false, false, true);
+        if (!ready && !petReady) return false;
+
+        // CastSpell reuses CanStartDamageArea for the complete ring.
+        if (ready && EmergencyNovaPressure(bot, nova) && ai->CastSpell(nova->Id, bot))
+        {
+            if (std::getenv("BOT_KARA_AUDIT"))
+                sLog.outError("[FROST-RESCUE] owner=%u spell=%u inst=%u", bot->GetGUIDLow(), nova->Id, bot->GetInstanceId());
+            return true;
+        }
+        if (!petReady) return false;
+        // Freeze is ground-targeted. CastPetSpell only sends a unit GUID.
+        float const range = GetSpellMaxRange(sSpellRangeStore.LookupEntry(freeze->rangeIndex));
+        for (Unit* enemy : EmergencyEnemies(bot))
+        {
+            if (!frostrescue::SafeHit(bot, freeze, enemy) || !frostrescue::NeedsRoot(bot, freeze, enemy)
+                || !pet->IsWithinDistInMap(enemy, range)
+                || !pet->IsWithinLOSInMap(enemy, true)) continue;
+            float const x = enemy->GetPositionX(), y = enemy->GetPositionY(), z = enemy->GetPositionZ();
+            if (!FsmAreaCanAffect(bot, freeze, x, y, z, true, nullptr, true)) continue;
+            if (pet->CastSpell(x, y, z, freeze, TRIGGERED_PET_CAST) != SPELL_CAST_OK) return false;
+            if (std::getenv("BOT_KARA_AUDIT"))
+                sLog.outError("[FROST-RESCUE] owner=%u spell=%u inst=%u target=%u",
+                    bot->GetGUIDLow(), freeze->Id, bot->GetInstanceId(), enemy->GetEntry());
+            // The elemental spent its action, not its owner's cast opportunity.
+            break;
+        }
+        return false;
+    }
+
     static bool TickPriorityControls(PlayerbotAI* ai, BotMem* m)
     {
         if (m->priorityControlsChecked) return false;
@@ -25452,7 +25561,7 @@ namespace ai
             if (PendingHeal(ai, false)) return false;
             return TryAssignedControls(ai, m, controls, true);
         }
-        return !HasPendingEmergencyHeal(ai) && TryDelrissaControls(ai, m);
+        return !HasPendingEmergencyHeal(ai) && (TryDelrissaControls(ai, m) || TryFrostRescue(ai));
     }
 
     static bool TryBossMechanicDecision(PlayerbotAI* ai, BotMem* m)
