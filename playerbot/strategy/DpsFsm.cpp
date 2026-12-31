@@ -3011,6 +3011,14 @@ namespace
 
 namespace ai::frostrescue
 {
+    // Only the synchronous, pre-checked self cast can spend the rescue budget.
+    static thread_local Player* rescueCaster = nullptr;
+
+    bool SummoningForRescue(Player* bot)
+    {
+        return bot && rescueCaster == bot;
+    }
+
     bool GroupRoot(Player* bot, SpellEntry const* spell)
     {
         if (!spell || (spell->Id != Nova && spell->Id != Freeze) || !bot || bot->getClass() != CLASS_MAGE
@@ -25508,14 +25516,14 @@ namespace ai
         if (bot->getClass() != CLASS_MAGE || !bot->IsInCombat() || !bot->GetGroup()) return false;
         SpellEntry const* nova = sServerFacade.LookupSpellInfo(frostrescue::Nova);
         if (!frostrescue::GroupRoot(bot, nova) || bot->HasCharmer()) return false;
-        bool const ready = bot->HasSpell(nova->Id) && bot->IsSpellReady(*nova) && !bot->HasGCD(nova)
-            && !ai->SkillIssuedThisTick() && !bot->IsNonMeleeSpellCasted(false, false, true);
+        bool const free = !ai->SkillIssuedThisTick() && !bot->IsNonMeleeSpellCasted(false, false, true);
+        bool const ready = free && bot->HasSpell(nova->Id) && bot->IsSpellReady(*nova) && !bot->HasGCD(nova);
         Pet* pet = bot->GetPet();
         SpellEntry const* freeze = sServerFacade.LookupSpellInfo(frostrescue::Freeze);
         bool const petReady = pet && pet->GetEntry() == frostrescue::Elemental && pet->IsAlive()
             && pet->IsInWorld() && pet->IsInMap(bot) && freeze && pet->HasSpell(freeze->Id)
             && pet->IsSpellReady(*freeze) && !pet->HasGCD(freeze) && !pet->IsNonMeleeSpellCasted(false, false, true);
-        if (!ready && !petReady) return false;
+        if (!free && !petReady) return false;
 
         // CastSpell reuses CanStartDamageArea for the complete ring.
         if (ready && EmergencyNovaPressure(bot, nova) && ai->CastSpell(nova->Id, bot))
@@ -25524,16 +25532,42 @@ namespace ai
                 sLog.outError("[FROST-RESCUE] owner=%u spell=%u inst=%u", bot->GetGUIDLow(), nova->Id, bot->GetInstanceId());
             return true;
         }
-        if (!petReady) return false;
+        if (!freeze) return false;
+        if (!petReady)
+        {
+            // Never replace a pet or summon while the owner is busy.
+            if (pet || !free || !bot->HasSpell(frostrescue::Summon)) return false;
+            SpellEntry const* summon = sServerFacade.LookupSpellInfo(frostrescue::Summon);
+            if (!summon || !bot->IsSpellReady(*summon) || bot->HasGCD(summon)) return false;
+        }
+        // Preview from the owner before summoning. On the next decision the
+        // actual pet must pass the entire range, visibility and area check again.
+        Unit* origin = petReady ? static_cast<Unit*>(pet) : static_cast<Unit*>(bot);
         // Freeze is ground-targeted. CastPetSpell only sends a unit GUID.
         float const range = GetSpellMaxRange(sSpellRangeStore.LookupEntry(freeze->rangeIndex));
         for (Unit* enemy : EmergencyEnemies(bot))
         {
             if (!frostrescue::SafeHit(bot, freeze, enemy) || !frostrescue::NeedsRoot(bot, freeze, enemy)
-                || !pet->IsWithinDistInMap(enemy, range)
-                || !pet->IsWithinLOSInMap(enemy, true)) continue;
+                || !origin->IsWithinDistInMap(enemy, range)
+                || !origin->IsWithinLOSInMap(enemy, true)) continue;
             float const x = enemy->GetPositionX(), y = enemy->GetPositionY(), z = enemy->GetPositionZ();
             if (!FsmAreaCanAffect(bot, freeze, x, y, z, true, nullptr, true)) continue;
+
+            if (!petReady)
+            {
+                if (ready && bot->IsWithinDistInMap(enemy, EmergencyRadius(bot, nova))) continue;
+                struct RescueScope
+                {
+                    Player* previous = frostrescue::rescueCaster;
+                    ~RescueScope() { frostrescue::rescueCaster = previous; }
+                } scope;
+                frostrescue::rescueCaster = bot;
+                bool const cast = ai->CastSpell(frostrescue::Summon, bot);
+                if (std::getenv("BOT_KARA_AUDIT"))
+                    sLog.outError("[FROST-RESCUE] owner=%u spell=%u inst=%u target=%u cast=%u",
+                        bot->GetGUIDLow(), frostrescue::Summon, bot->GetInstanceId(), enemy->GetEntry(), unsigned(cast));
+                return cast;
+            }
             if (pet->CastSpell(x, y, z, freeze, TRIGGERED_PET_CAST) != SPELL_CAST_OK) return false;
             if (std::getenv("BOT_KARA_AUDIT"))
                 sLog.outError("[FROST-RESCUE] owner=%u spell=%u inst=%u target=%u",

@@ -1,6 +1,11 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/CombatCooldowns.h"
 #include "playerbot/strategy/DpsFsm.h"
+#include "playerbot/FrostRescue.h"
+#include <set>
+#include "playerbot/PartyPositionCoordinator.h"
+#include "playerbot/encounters/delrissa/delrissa.h"
+#include <cstdlib>
 #include "playerbot/strategy/EmergencyFsmPolicy.h"
 #include "playerbot/CombatCooldownPolicy.h"
 #include "playerbot/BossBurstControl.h"
@@ -208,6 +213,45 @@ namespace {
         }
         return r;
     }
+    // A summoned elemental follows subsequent focus changes. Estimate its
+    // useful lifetime without admitting any of these units as current targets.
+    double ElementalFollowupHealth(PlayerbotAI* ai, Unit* current)
+    {
+        Player* bot = ai->GetBot();
+        if (!current || !bot->GetGroup() || !bot->GetMap()->IsDungeon()) return 0;
+        double health = 0;
+        Creature* leader = delrissa::Leader(current);
+        auto count = [&](Unit* next)
+        {
+            if (!next || next == current || next->GetTypeId() != TYPEID_UNIT || !next->IsAlive()
+                || !next->IsInWorld() || !next->IsInMap(bot) || !next->IsInCombat() || !bot->CanAttack(next)
+                || next->IsControlledByPlayer() || !partypos::EngagedByParty(bot, next)
+                || next->HasBreakableByDamageCrowdControlAura() || partycontrol::HasLongControl(next)
+                || partycontrol::PendingLongControl(bot, nullptr, next)
+                || PossibleAttackTargetsValue::IsCcMarked(next, bot)
+                || PossibleAttackTargetsValue::ProtectBreakableCC(next, bot)) return;
+            auto const ignore = PossibleAttackTargetsValue::IgnoreModeOf(next, true);
+            if (!targetpolicy::Allows(ignore, false) || targetpolicy::IgnoresBurst(ignore)) return;
+            if (leader)
+            {
+                if (delrissa::Leader(next) != leader || !delrissa::Attackable(static_cast<Creature*>(next))
+                    || delrissa::Reserved(bot, next)) return;
+            }
+            else if (!PossibleAttackTargetsValue::AllowsTarget(next, bot)) return;
+            health += next->GetHealth();
+        };
+        if (leader)
+        {
+            // The normal target list is intentionally restricted to the current focus here.
+            for (ObjectGuid guid : delrissa::Current(bot).actors) count(ai->GetUnit(guid));
+        }
+        else
+        {
+            auto const targets = ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>("possible attack targets")->Get();
+            for (ObjectGuid guid : std::set<ObjectGuid>(targets.begin(), targets.end())) count(ai->GetUnit(guid));
+        }
+        return health;
+    }
     policy::Burst BurstOf(Player* bot, SpellEntry const* spell, policy::Skill const& skill)
     {
         policy::Burst b;
@@ -364,6 +408,8 @@ bool AllowCast(Player* bot, SpellEntry const* spell, bool item, Unit* target)
         Unit* enemy=BurstEnemy(ai,target,skill.group);
         return !enemy || BurstTarget(bot,enemy);
     }
+    if (!item && spell->Id == frostrescue::Summon && frostrescue::SummoningForRescue(bot)
+        && !bot->GetPet()) return true;
     if ((skill.kind==policy::Kind::MinorRelief || skill.kind==policy::Kind::MajorRelief)
         && leotheras::HoldThreatRelief(bot)) return false;
     if (skill.kind==policy::Kind::Resource || skill.kind==policy::Kind::MinorRelief) return true;
@@ -450,7 +496,16 @@ bool AllowCast(Player* bot, SpellEntry const* spell, bool item, Unit* target)
     if (f.controlled && (!enemy || AttackAction::WaitingForTankThreat(ai,bot,enemy))) return false;
     policy::Burst burst=BurstOf(bot,spell,skill);
     burst.window=hydross::DamageWindowSeconds(bot,enemy);
-    return policy::BurstAllowed(f,burst) && (skill.group || dpsfsm::HasPersonalBurstMana(bot, item ? nullptr : spell));
+    double const followup = spell->Id == frostrescue::Summon && f.valid && !policy::BurstAllowed(f,burst)
+        ? ElementalFollowupHealth(ai, enemy) : 0;
+    f.health += followup;
+    bool const budget = policy::BurstAllowed(f,burst);
+    bool const allowed = budget && (skill.group || dpsfsm::HasPersonalBurstMana(bot, item ? nullptr : spell));
+    if (spell->Id == frostrescue::Summon && std::getenv("BOT_KARA_AUDIT"))
+        sLog.outError("[FROST-BURST] owner=%u target=%u hp=%.0f followup=%.0f team=%.1f own=%.1f duration=%.1f budget=%u allowed=%u",
+            bot->GetGUIDLow(), enemy ? enemy->GetEntry() : 0, f.health - followup, followup, f.teamDps, f.ownDps,
+            burst.duration, unsigned(budget), unsigned(allowed));
+    return allowed;
 }
 
 bool HasBurstCandidate(PlayerbotAI* ai, Unit* target)
