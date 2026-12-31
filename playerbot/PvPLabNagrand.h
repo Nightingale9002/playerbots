@@ -445,9 +445,10 @@ namespace pvp_lab_native
             return Json{{"ok",true},{"decision",decision},{"cast_result",result},
                 {"skill_issued",skillIssued},{"move_issued",moveIssued}};
         }
-        Json Start(std::array<uint32,2> requested,bool train=false)
+        Json Start(std::array<uint32,2> requested,bool train=false,float half=8.f)
         {
             if (stage) return Lab::Rejected("duel_already_running");
+            if (!std::isfinite(half) || half<5.f || half>13.f) return Lab::Rejected("duel_start_distance_out_of_range");
             auto* mage=Lab::Find(requested[0]);
             auto* warrior=Lab::Find(requested[1]);
             if (!Lab::Verify(mage,0) || !Lab::Verify(warrior,2))
@@ -468,8 +469,8 @@ namespace pvp_lab_native
                     {
                         if (std::max(std::abs(i),std::abs(j))!=r) continue;
                         float x=-13202.f+4.f*i,y=277.f+4.f*j;
-                        float a=Ground(map,x-8.f,y), b=Ground(map,x+8.f,y), c=Ground(map,x,y);
-                        if (Floor(map,x-8.f,y,a) && Floor(map,x+8.f,y,b) && Floor(map,x,y,c)
+                        float a=Ground(map,x-half,y), b=Ground(map,x+half,y), c=Ground(map,x,y);
+                        if (Floor(map,x-half,y,a) && Floor(map,x+half,y,b) && Floor(map,x,y,c)
                             && std::abs(a-b)<1.f && std::abs(a-c)<1.f)
                         {
                             cx=x; cy=y; z1=a; z2=b; found=true;
@@ -485,8 +486,8 @@ namespace pvp_lab_native
                 auto power=player->GetPowerType();
                 player->SetPower(power,power==POWER_MANA ? player->GetMaxPower(power) : 0);
             }
-            if (!mage->TeleportTo(0,cx-8.f,cy,z1+0.2f,0.f) ||
-                !warrior->TeleportTo(0,cx+8.f,cy,z2+0.2f,3.14159f))
+            if (!mage->TeleportTo(0,cx-half,cy,z1+0.2f,0.f) ||
+                !warrior->TeleportTo(0,cx+half,cy,z2+0.2f,3.14159f))
                 return Lab::Rejected("duel_teleport_failed");
             learning=train; centerX=cx; centerY=cy; decision=0; previousDecision=0;
             ids=requested; begin=WorldTimer::getMSTime(); combatStart=0; lastSample=begin; stage=1;
@@ -688,7 +689,7 @@ namespace pvp_lab_native
             }
             if (op=="duel_start" || op=="duel_rl_start")
             {
-                Write(p,(lab.arena || lab.pendingReset) ? Lab::Rejected("nagrand_active") : duel.Start(msg.at("roster").get<std::array<uint32,2>>(),op=="duel_rl_start"));
+                Write(p,(lab.arena || lab.pendingReset) ? Lab::Rejected("nagrand_active") : duel.Start(msg.at("roster").get<std::array<uint32,2>>(),op=="duel_rl_start",msg.value("half_distance",8.f)));
                 return;
             }
             if (duel.stage && op=="reset")
