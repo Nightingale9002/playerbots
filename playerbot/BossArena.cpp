@@ -1,6 +1,7 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/encounters/kargath/kargath.h"
 #include "playerbot/BossArena.h"
+#include "playerbot/EncounterSpread.h"
 #include "AI/ScriptDevAI/include/sc_common.h"
 #include "AI/ScriptDevAI/scripts/eastern_kingdoms/karazhan/karazhan.h"
 
@@ -62,6 +63,14 @@ namespace bossarena
             // 自己越界 ⇒ 拉回场地
             if (Dist2d(px, py, a->bx, a->by) > a->brad)
             {
+                // A valid Maiden seat already leads back inside. Let the seat
+                // executor own the approach instead of overwriting it with the tank hold.
+                if (map->GetId()==532 && victim->GetEntry()==16457)
+                {
+                    ai::spread::Point seat;
+                    ai::spread::Profile profile;
+                    if (ai::spread::Slot(bot,seat,profile,nullptr) && Inside(*a,seat.x,seat.y)) return;
+                }
                 float const tx = a->hasHold ? a->hx : a->bx;
                 float const ty = a->hasHold ? a->hy : a->by;
                 float const tz = a->hasHold ? a->hz : a->bz;

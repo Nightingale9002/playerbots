@@ -3074,7 +3074,9 @@ namespace ai
                     != ai::tankcarry::Progress::Ready)
                     return false;
             }
-            if (distance <= profile.geometry.arrivalTolerance)
+            bool const maiden = boss && bot->GetMapId()==532 && boss->GetEntry()==16457;
+            if (maiden ? partypos::ReachedPoint2d(bot,destination.x,destination.y,profile.geometry.arrivalTolerance)
+                       : distance <= profile.geometry.arrivalTolerance)
             {
                 trace("arrived");
                 if (drivesBoss)
@@ -3085,6 +3087,17 @@ namespace ai
             }
             bool const interruptCast = !tank && SlotMayInterruptCast(ai);
             if (bot->IsNonMeleeSpellCasted(false,false,true) && !interruptCast) {trace("casting");return false;}
+            if (maiden && !tank)
+            {
+                // Re-plan from each partial endpoint. A cached prefix cannot
+                // reach the seat once the member has traversed its last segment.
+                char const* reason=nullptr;
+                bool const moving=MoveToPoint(bot,destination,{},nullptr,profile.geometry.arrivalTolerance,
+                    false,&reason,ai::spread::RouteEnd::Advance);
+                trace(reason ? reason : (moving ? "launch" : "route-denied"));
+                if (moving && interruptCast) InterruptSlotCast(ai,bot);
+                return moving;
+            }
             if (tank && !bot->CanReachWithMeleeAttack(tankTarget)) return false;
             if(!tank && bot->IsMoving() && !bot->movespline->Finalized()
                 && (bot->movespline->FinalDestination()-G3D::Vector3(destination.x,destination.y,destination.z)).squaredLength()

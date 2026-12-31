@@ -488,6 +488,59 @@ namespace ai::encountergroup
                 else if(observed && state.started)state.stale=true;
             }
         }
+        // Unroll the two rings onto two rows along the doorway (+50 degrees).
+        // Opposite seats must not collapse onto one lateral projection.
+        spread::Point MaidenPost(Player* member, Creature* boss, float dx, float dy, bool inner)
+        {
+            float const c=std::cos(50.f*M_PI_F/180.f),s=std::sin(50.f*M_PI_F/180.f);
+            float const side=7.f*std::atan2(dy*c-dx*s,dx*c+dy*s)/M_PI_F;
+            float const depth=boss->GetAttackDistance(member)+4.f+(inner?0.f:3.f);
+            return {boss->GetPositionX()+c*depth-s*side,boss->GetPositionY()+s*depth+c*side,boss->GetPositionZ()};
+        }
+
+        void AssignMaiden(Player* scope, Creature* boss, ReadyState const& state)
+        {
+            if (!boss || scope->GetMapId()!=532 || boss->GetEntry()!=16457) return;
+            Player* driver=RaidSpeaker(scope);
+            if (Human(driver)) return;
+            if (!spread::BeginPull(driver,boss,0))
+            {
+                RaidSay(scope,"贞洁圣女站位分配失败，请检查阵容和场地后重新确认。");
+                return;
+            }
+            auto team=spread::FindTeam(driver);
+            if (!team) return;
+            std::map<uint32,spread::Point> seats;
+            spread::Point center;
+            {
+                std::lock_guard<std::mutex> lock(team->mutex);
+                auto& plan=team->plan;
+                if (plan.gate.scope.boss!=boss->GetObjectGuid().GetRawValue() || !plan.profile.layout.slotFirst) return;
+                if (!state.started) plan.readyGeneration=state.generation;
+                seats=plan.slots;
+                center=plan.anchor;
+            }
+            for (auto const& [guid,seat]:seats)
+            {
+                Player* member=scope->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,guid));
+                if (!member || !Human(member)) continue;
+                float const dx=seat.x-center.x,dy=seat.y-center.y;
+                int const half=(24-int(std::lround(std::atan2(dy,dx)*12.f/M_PI_F)))%24;
+                std::string const clock=std::to_string(half<2?12:half/2)+(half%2?"点半":"点");
+                std::string line="【贞洁圣女】";
+                bool const inner=spread::EncounterLayout(532,16457).IsInner(partypos::RoleOf(member,boss));
+                if (!state.started)
+                {
+                    auto const post=MaidenPost(member,boss,dx,dy,inner);
+                    line+=inner?"入口前排":"入口后排";
+                    line+="等开怪，距首领约"+std::to_string(std::lround(boss->GetDistance2d(post.x,post.y,DIST_CALC_NONE)))+"码。";
+                }
+                line+="战斗站位以首领为中心，小地图北为12点，你在";
+                line+=inner?"内圈":"外圈";
+                WhisperDuty(scope,guid,line+clock+"方向，约"+std::to_string(std::lround(std::hypot(dx,dy)))+"码。");
+            }
+        }
+
         void EnsureCombatReady(Player* scope)
         {
             if(!Eligible(scope) || !scope->GetMap()->IsDungeon())return;
@@ -602,6 +655,7 @@ namespace ai::encountergroup
                 scope->GetMapId(),scope->GetInstanceId(),scope->GetGroup()->GetId(),
                 boss->GetEntry(),static_cast<unsigned long long>(next.generation),unsigned(next.roster.size()));
             PublishReady(scope,next);
+            AssignMaiden(scope,boss,next);
         }
         Runtime const* Current(Player* bot)
         {
@@ -719,22 +773,31 @@ namespace ai::encountergroup
             return nullptr;
         }
 
-        Creature* EyeTarget(Player* member)
+        Creature* StagingTarget(Player* member)
         {
-            if (member->GetMapId() != 550 || member->IsInCombat() || Human(member)
+            if ((member->GetMapId() != 550 && member->GetMapId() != 532) || member->IsInCombat() || Human(member)
                 || !member->GetPlayerbotAI() || !member->GetPlayerbotAI()->IsRaidReadyHolding()) return nullptr;
             ObjectGuid guid;
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 auto const it = readyStates.find(Scope(member));
                 if (it == readyStates.end()) return nullptr;
-                guid = it->second.eyeTarget;
+                if (member->GetMapId()==532)
+                {
+                    auto& state=it->second;
+                    auto const actor=state.actors.find(16457);
+                    if (actor==state.actors.end() || !state.duties.plan.valid) return nullptr;
+                    RefreshReady(member,state);
+                    if (state.stale || state.started) return nullptr;
+                    guid=actor->second;
+                }
+                else guid = it->second.eyeTarget;
             }
             Creature* boss = guid ? member->GetMap()->GetCreature(guid) : nullptr;
             return boss && boss->IsAlive() && !boss->IsInCombat() ? boss : nullptr;
         }
 
-        bool AtEyePost(Player* member, Creature* boss, bool move)
+        bool AtRaidPost(Player* member, Creature* boss, bool move)
         {
             auto& motion = *member->GetMotionMaster();
             // A point move can temporarily cover a follow generator. Remove
@@ -765,7 +828,36 @@ namespace ai::encountergroup
             bool const tank = PlayerbotAI::IsTank(member);
             // Stage on the entrance side, outside aggro. Combat posts take over on engagement.
             spread::Point post;
-            if (boss->GetEntry() == 18805)
+            std::function<bool(Movement::PointsArray const&)> admit;
+            if (boss->GetEntry()==16457)
+            {
+                auto team=spread::FindTeam(member);
+                if (!team) return false;
+                spread::Point seat,center;
+                {
+                    std::lock_guard<std::mutex> lock(team->mutex);
+                    auto const& plan=team->plan;
+                    auto const it=plan.slots.find(member->GetGUIDLow());
+                    if (!plan.readyGeneration || plan.gate.scope.boss!=boss->GetObjectGuid().GetRawValue()
+                        || it==plan.slots.end()) return false;
+                    seat=it->second;
+                    center=plan.anchor;
+                }
+                bool const inner=spread::EncounterLayout(532,16457).IsInner(partypos::RoleOf(member,boss));
+                post=MaidenPost(member,boss,seat.x-center.x,seat.y-center.y,inner);
+                pullback::Point const origin{boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ()};
+                float const safe=boss->GetAttackDistance(member)+2.f;
+                admit=[origin,safe](Movement::PointsArray const& path)
+                {
+                    for (size_t i=1;i<path.size();++i)
+                    {
+                        auto const& a=path[i-1]; auto const& b=path[i];
+                        if (pullback::SegmentDistance(origin,{a.x,a.y,origin.z},{b.x,b.y,origin.z})<safe) return false;
+                    }
+                    return true;
+                };
+            }
+            else if (boss->GetEntry() == 18805)
                 post = solarian::ArcaneGearFor(member) ? spread::Point{447.f,-335.f,15.67f}
                     : spread::Point{432.f,tank ? -339.f : -332.f,tank ? 16.57f : 15.51f};
             else
@@ -774,14 +866,16 @@ namespace ai::encountergroup
                 post.z += 3.f; // Project the raised rim from above.
             }
             if (!partypos::SafeFromHazards(member, post.x, post.y)) return false;
-            if (partypos::ReachedPoint2d(member, post.x, post.y, 1.5f)) return arrived();
+            float const tolerance=admit?0.8f:1.5f;
+            if (partypos::ReachedPoint2d(member, post.x, post.y, tolerance)) return arrived();
             if (move && movementplanning::Frame::Allowed() && member->GetPlayerbotAI()->CanMove()
                 && !member->IsNonMeleeSpellCasted(false, false, true) && !member->GetPlayerbotAI()->IsJumping()
                 && !(motion.OwnsBotMovement(MovementOwner::BossMechanic) && member->IsMoving())
                 && partypos::TerrainOK(member->GetMap(), post.z, post.x, post.y, post.z))
             {
                 MotionMaster::MovementScope scope(motion, MovementOwner::BossMechanic);
-                encounterposition::MoveToPoint(member, post, {}, nullptr, 1.5f, false, nullptr, spread::RouteEnd::Advance);
+                encounterposition::MoveToPoint(member, post, admit, nullptr, tolerance, false, nullptr,
+                    spread::RouteEnd::Advance, nullptr, !admit);
             }
             return false;
         }
@@ -1051,6 +1145,7 @@ namespace ai::encountergroup
         {
             if(next.gruul)gruul::Bind(requester,selected,next.duties,next.roster,next.generation,true);
             PublishReady(requester,next);
+            AssignMaiden(requester,selected,next);
         }
     }
 
@@ -1299,7 +1394,7 @@ namespace ai::encountergroup
     void ReserveAlarPost(Player* member)
     {
         if (!Eligible(member) || !member->GetGroup() || !member->GetGroup()->IsRaidGroup()) return;
-        Creature* boss = EyeTarget(member);
+        Creature* boss = StagingTarget(member);
         if (!boss || boss->GetEntry() != 19514) return;
         auto& motion = *member->GetMotionMaster();
         if (!botmove::Reserve(member, MovementOwner::BossMechanic)) return;
@@ -1316,7 +1411,7 @@ namespace ai::encountergroup
     {
         if (!Eligible(member) || member->IsInCombat() || !member->GetGroup()
             || !member->GetGroup()->IsRaidGroup()) return false;
-        if (EyeTarget(member)) return true;
+        if (StagingTarget(member)) return true;
         if (magtheridon::HasPrepullPost(member) || karathress::HasPrepullPost(member)
             || leotheras::HasPrepullPost(member)) return true;
         if (member->GetMapId()!=lurker::MapId || Human(member)) return false;
@@ -1330,7 +1425,7 @@ namespace ai::encountergroup
     {
         if(!Eligible(member) || !Eligible(requester)
             || member->GetGroup()!=requester->GetGroup() || !member->IsInMap(requester))return false;
-        if (Creature* boss = EyeTarget(member)) return AtEyePost(member, boss, false);
+        if (Creature* boss = StagingTarget(member)) return AtRaidPost(member, boss, false);
         if (member->GetMapId() != lurker::MapId) return false;
         if(karathress::HasPrepullPost(member))return karathress::ReadyForCheck(member,false);
         if(leotheras::HasPrepullPost(member))return leotheras::ReadyForCheck(member);
@@ -1357,7 +1452,7 @@ namespace ai::encountergroup
             }
             if(!playerbot::ResistanceGearReady(member))return false;
         }
-        if (Creature* boss = EyeTarget(member)) return AtEyePost(member, boss, true);
+        if (Creature* boss = StagingTarget(member)) return AtRaidPost(member, boss, true);
         if(member->GetMapId()==lurker::MapId)
         {
             std::lock_guard<std::mutex> lock(mutex);

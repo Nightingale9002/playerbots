@@ -64,11 +64,13 @@ namespace ai::spread
         std::vector<Player*>& all,std::vector<Player*>& movable,std::vector<Point>& fixed,std::vector<uint32>& roster)
     {
         bool const unified=profile.layout.unified;
+        // Maiden assigns seats to the entire raid. Only bots consume movement orders.
+        bool const maiden=profile.layout.slotFirst && boss->GetMapId()==532 && boss->GetEntry()==16457;
         for(GroupReference* ref=bot->GetGroup()->GetFirstMember();ref;ref=ref->next())
         {
             Player* p=ref->getSource();
             if(!p || !p->IsAlive() || !p->IsInWorld() || !p->IsInMap(bot))continue;
-            if(profile.local && !partypos::IsBotSlotMember(p))continue;
+            if(maiden ? p->IsGameMaster() : (profile.local && !partypos::IsBotSlotMember(p)))continue;
             all.push_back(p);
             uint32 const mask=1u<<partypos::RoleOf(p,boss);
             // [2026-11-20] slotFirst（少女/馆长这类固定座位）必须把"真人带的 bot"也算可移动。
@@ -77,8 +79,8 @@ namespace ai::spread
             //   （outer=0/8），最终退回通用 plan=spread（云端 2026-11-20 02:22 实测）。
             //   真人带队的 bot 仍参与分槽；local 布局只为 bot 计算容量和间距。
             bool const seatable=profile.layout.slotFirst || profile.layout.liveMelee;
-            if((profile.moveMask&mask) && p->GetPlayerbotAI()
-                && (seatable || !p->GetPlayerbotAI()->HasRealPlayerMaster()))movable.push_back(p);
+            if((profile.moveMask&mask) && (maiden || (p->GetPlayerbotAI()
+                && (seatable || !p->GetPlayerbotAI()->HasRealPlayerMaster()))))movable.push_back(p);
             else if(profile.countMask&mask)
             {
                 Point point=At(p);

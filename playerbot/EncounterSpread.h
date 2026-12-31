@@ -2,6 +2,7 @@
 #include "playerbot/EncounterSpreadRules.h"
 #include "playerbot/EncounterSpreadLifecycle.h"
 #include "playerbot/EncounterGroup.h"
+#include "playerbot/EncounterGroupPlan.h"
 #include "playerbot/GroundPacking.h"
 #include "playerbot/BossArena.h"
 #include "playerbot/PullbackSafety.h"
@@ -24,6 +25,7 @@ namespace ai { namespace spread {
         // the whole pull: Slot() only fills it once and never regenerates it.
         PlanGate gate;
         uint32 entry=0,builtAt=0;
+        std::uint64_t readyGeneration=0;
         Profile profile;
         Point anchor;
         std::vector<uint32> roster;
@@ -472,6 +474,14 @@ namespace ai { namespace spread {
                 unsigned(inner.seats.size()),unsigned(innerSeats.size()),
                 unsigned(outer.seats.size()),unsigned(outerSeats.size()),
                 meleeRadius,profile.layout.outerRadius,inner.overflow+outer.overflow,unsigned(plan.status));
+            // Maiden stages outside aggro. PreparedRoute builds each bot's route
+            // from its actual combat start, never for humans or from the old muster.
+            if(bot->GetMapId()==532 && plan.entry==16457)
+            {
+                plan.gate.routesIncomplete=false;
+                MarkBuilt(plan.gate);
+                return;
+            }
             // Seats are frozen for the pull, so one route per assigned member is
             // enough: the non-tank movement path (PreparedRoute) requires a cached
             // path with at least two points and denies the member without one. The
@@ -945,7 +955,15 @@ namespace ai { namespace spread {
         // Resetting a group without a plan must not create a registry entry.
         auto team=FindTeam(bot);
         if(!team)return;
+        // Re-arming manual pull keeps already announced seats only for this ready check.
+        std::uint64_t generation=0;
+        if(bot->GetMapId()==532)
+        {
+            encountergroup::Plan duties;
+            encountergroup::ReadyPlan(bot,duties,nullptr,nullptr,&generation);
+        }
         std::lock_guard<std::mutex> lock(team->mutex);
+        if(generation && team->plan.readyGeneration==generation)return;
         team->plan=Plan();
         team->anchor=PullAnchor();
     }
