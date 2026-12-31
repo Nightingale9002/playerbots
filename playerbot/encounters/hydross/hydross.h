@@ -44,5 +44,6 @@ namespace ai::hydross
     bool AllowsSpell(Player* bot, Unit* caster, Unit* target, SpellEntry const* spell, uint8 mask);
     bool AllowsAttack(Player* bot, Unit* target);
     bool PriorityAdd(Player* bot, Unit* target);
+    bool HoldRangedSlot(Player* bot, Unit* target);
     Player* ResistanceTank(Player* member, bool frost);
 }

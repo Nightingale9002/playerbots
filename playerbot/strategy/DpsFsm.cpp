@@ -66,6 +66,7 @@
 #include "playerbot/strategy/warlock/WarlockAuraPolicy.h"
 #include "playerbot/encounters/alar/alar.h"
 #include "playerbot/encounters/hyjal/hyjal.h"
+#include "playerbot/encounters/hydross/hydross.h"
 #include "playerbot/strategy/RaidDebuffPolicy.h"
 #include "MotionGenerators/MovementGenerator.h"
 #include "playerbot/CreatureThreatRules.h"
@@ -8490,7 +8491,7 @@ namespace ai
     {
         MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Combat);
         if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
-        if (encountercombat::UsesStationaryAttack(target)) return false;
+        if (encountercombat::UsesStationaryAttack(target) || hydross::HoldRangedSlot(bot, target)) return false;
         if (!target || !target->IsAlive() || !target->IsInMap(bot) || !bot->CanAttack(target)
             || PlayerbotAI::IsHeal(bot) || PlayerbotAI::IsTank(bot)
             || aurahazard::Active(bot) || partypos::CastCoverActive(bot)
@@ -8605,6 +8606,7 @@ namespace ai
         auto const formation = encountertactics::FormationFor(bot, target);
         float const clearance = encountertactics::FormationMeleeClearance(bot, target);
         float const minimum = std::max(partypos::HunterMinimumShotCenterRange(bot, target), clearance);
+        if (distanceSq >= minimum * minimum && hydross::HoldRangedSlot(bot, target)) return false;
         float const maximum = partypos::RangedRotationRange(bot, float(TP(m, "hunter_range", 35.0)))
             + bot->GetCombinedCombatReach(target, false);
         auto* aroundSweep = &m->hunterAroundSweep;

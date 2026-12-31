@@ -775,6 +775,13 @@ namespace ai::hydross
         return Engaged(EncounterBoss(bot));
     }
 
+    bool HoldRangedSlot(Player* bot, Unit* target)
+    {
+        return target && target->GetMapId() == MapId && target->IsAlive() && target->IsInCombat()
+            && CollectorAdd(target, bot) && Engaged(EncounterBoss(bot))
+            && partypos::TacticalSpreadAssigned(bot);
+    }
+
     bool Tick(PlayerbotAI* ai)
     {
         Player* bot = ai->GetBot();
@@ -809,17 +816,28 @@ namespace ai::hydross
                 if (active && active->IsAlive() && boss->getThreatManager().getThreat(active) > 0.0f)
                 {
                     // Range recovery reads this target even outside the normal damage scan.
-                    ObjectGuid const guid = boss->GetObjectGuid();
-                    ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Set(guid);
-                    bot->SetSelectionGuid(guid);
+                    auto* selected = ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target");
+                    if (!HoldRangedSlot(bot, ai->GetUnit(selected->Get())))
+                    {
+                        selected->Set(boss->GetObjectGuid());
+                        bot->SetSelectionGuid(boss->GetObjectGuid());
+                    }
                 }
             }
 
-            if (!bot->IsInCombat() && partypos::TacticalSpreadAssigned(bot))
+            // Combat can start before the first formation update. Keep moving to
+            // the assigned slot across combat entry, then release the rotation.
+            if (partypos::TacticalSpreadAssigned(bot)
+                && !(PlayerbotAI::IsHeal(bot) && (dpsfsm::HasPendingEmergencyHeal(ai)
+                    || bot->IsNonMeleeSpellCasted(false, false, true))))
             {
                 Event event;
                 MoveToPartySlotAction move(ai);
-                return move.ExecuteForFsm(event) == PartySlotMoveResult::HoldRotation;
+                if (move.ExecuteForFsm(event) == PartySlotMoveResult::HoldRotation)
+                {
+                    if (bot->IsInCombat() && !ai->SkillIssuedThisTick()) dpsfsm::TickEmergencyRecovery(ai);
+                    return true;
+                }
             }
             return false;
         }
