@@ -7,6 +7,7 @@
 #include "playerbot/strategy/AiObjectContext.h"
 #include "MotionGenerators/PathFinder.h"
 #include "Entities/DynamicObject.h"
+#include "Entities/Pet.h"
 #include "AI/BaseAI/CreatureAI.h"
 #include "Spells/SpellAuras.h"
 #include "Util/Timer.h"
@@ -882,11 +883,16 @@ namespace ai::botmove
     thread_local IdleSight* IdleSight::active = nullptr;
     thread_local bool IdleSight::screening = false;
 
+    Unit* IdleSight::Mover(Player* owner)
+    {
+        return active && active->bot == owner && active->pet ? active->pet : owner;
+    }
+
     IdleObserver::IdleObserver(Player* player, Unit* source, Point const& origin, float range)
         : bot(player), mob(source), center(origin), radius(range)
     {
         if (mob && mob->IsCreature() && mob->AI())
-            radius = std::min(radius, mob->GetAttackDistance(bot));
+            radius = std::min(radius, mob->GetAttackDistance(IdleSight::Mover(bot)));
         else
             mob = nullptr; // Coordinate-only obstacles keep their geometric check.
     }
@@ -907,9 +913,10 @@ namespace ai::botmove
             for (auto const& s : plan->samples)
                 if (s.mob == mob && s.center == center && s.point == point && s.facing == facing)
                     return s.detected;
-        bool const detected = mob->AI()->CanDetectOrAttackAt(bot,
+        Unit* mover = IdleSight::Mover(bot);
+        bool const detected = mob->AI()->CanDetectOrAttackAt(mover,
             ::Position(center.x, center.y, center.z, facing),
-            ::Position(point.x, point.y, point.z, bot->GetOrientation()), checkLos);
+            ::Position(point.x, point.y, point.z, mover->GetOrientation()), checkLos);
         if (plan && plan->bot == bot && checkLos)
             plan->samples.push_back({mob, center, point, facing, detected});
         return detected;
@@ -1204,7 +1211,7 @@ namespace ai::botmove
             // shadow to the rest of a leg, or a single ray around a corner.
             if (observer.mob && nearest > first && nearest < last
                 && std::fabs(entry.z - exit.z) < 0.01f && span - (exit - entry).length() < 0.01f
-                && (std::max(entry.z, exit.z) + observer.bot->GetCollisionHeight() < observer.center.z
+                && (std::max(entry.z, exit.z) + IdleSight::Mover(observer.bot)->GetCollisionHeight() < observer.center.z
                     || std::min(entry.z, exit.z) > observer.center.z + observer.mob->GetCollisionHeight()))
                 return true;
 
@@ -1482,7 +1489,7 @@ namespace ai::botmove
         if (original) addBlockers(*original);
         for (unsigned attempt = 0; attempt != 2; ++attempt)
         {
-            PathFinder finder(bot, true);
+            PathFinder finder(IdleSight::Mover(bot), true);
             room.Apply(finder);
             if (!finder.CalculateAvoiding(start, end, obstacles)) return fail("navmesh");
             if (!finder.IsPathExecutable()) return fail("unexecutable");
@@ -1866,10 +1873,20 @@ namespace ai::botmove
     bool PlanGroundRoute(Unit& unit,Movement::MoveSplineInitArgs& args)
     {
         Player* bot=unit.IsPlayer()?static_cast<Player*>(&unit):nullptr;
+        Pet* pet = nullptr;
+        if (unit.GetObjectGuid().IsPet())
+        {
+            pet = static_cast<Pet*>(&unit);
+            if (pet->getPetType() != HUNTER_PET) return true;
+            Unit* owner = pet->GetOwner();
+            if (!owner || !owner->IsPlayer() || !owner->IsInWorld() || !owner->IsInMap(pet)) return true;
+            bot = static_cast<Player*>(owner);
+            if (bot->getClass() != CLASS_HUNTER || bot->GetPet() != pet) return true;
+        }
         if(!bot || !bot->GetPlayerbotAI() || bot->isRealPlayer()
-            || bot->hasUnitState(UNIT_STAT_CONFUSED|UNIT_STAT_FLEEING|UNIT_STAT_PROPELLED)
+            || unit.hasUnitState(UNIT_STAT_CONFUSED|UNIT_STAT_FLEEING|UNIT_STAT_PROPELLED)
             || args.path.size()<2 || (args.path.back()-args.path.front()).squaredLength()<0.0001f)return true;
-        if(nightbane::MainTank(bot))
+        if(!pet && nightbane::MainTank(bot))
         {
             Point destination;
             if(!nightbane::SnapDestination(bot,args.path.back(),destination))return false;
@@ -1882,11 +1899,21 @@ namespace ai::botmove
                 args.flags.cyclic=false;args.flags.enter_cycle=false;
             }
         }
-        IdleSight sight(bot);
-        auto const hazards=CollectRouteHazards(bot, &args.path);
-        AuditIdleRoute(bot, hazards, args.path);
+        IdleSight sight(bot, pet);
+        std::vector<hazard::Hazard> hazards;
+        if (pet)
+        {
+            // Share pull permissions, not the hunter's positioning or spell duties.
+            pullback::AppendRouteObstacles(bot, &args.path, hazards);
+            if (hazards.empty()) return true;
+        }
+        else
+        {
+            hazards = CollectRouteHazards(bot, &args.path);
+            AuditIdleRoute(bot, hazards, args.path);
+        }
         if(HazardPathSafe(bot,hazards,args.path))return true;
-        if(HazardRouteValidationScope::OnlyFor(bot))return false;
+        if(!pet && HazardRouteValidationScope::OnlyFor(bot))return false;
         if(!RouteAroundHazards(bot,hazards,args.path))return false;
         // A long detour can enter cells outside the original corridor.
         if (bot->GetMap()->IsDungeon())

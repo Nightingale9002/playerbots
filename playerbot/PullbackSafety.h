@@ -27,6 +27,8 @@ namespace ai::botmove
     {
         struct Sample { Unit* mob; G3D::Vector3 center, point; float facing; bool detected; };
         Player* bot;
+        Unit* pet;
+        static Unit* Mover(Player* owner);
         std::vector<Sample> samples;
         static thread_local IdleSight* active;
         static thread_local bool screening;
@@ -37,9 +39,11 @@ namespace ai::botmove
             ~Screen() { screening = previous; }
         };
         IdleSight* previous = active;
-        explicit IdleSight(Player* player) : bot(player)
+        explicit IdleSight(Player* player, Unit* movingPet = nullptr) : bot(player), pet(movingPet)
         {
-            if (!previous || previous->bot != bot) active = this;
+            // Nested route checks reuse this mover's sight samples. A pet must
+            // never reuse its owner's cached visibility, even on the same path.
+            if (pet || !previous || previous->bot != bot) active = this;
         }
         ~IdleSight() { active = previous; }
     };

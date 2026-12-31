@@ -387,7 +387,7 @@ namespace ai { namespace pullback
                     float const margin = gauntletAdvance || gauntletRanged
                         ? std::min(1.0f, sPlayerbotAIConfig.combatMoveSafetyMargin)
                         : sPlayerbotAIConfig.combatMoveSafetyMargin;
-                    float const attack = unit->GetAttackDistance(bot);
+                    float const attack = unit->GetAttackDistance(botmove::IdleSight::Mover(bot));
                     if (navigation && attack <= 0.f) continue;
                     obstacle.radius = attack + (navigation && !bot->IsInCombat() ? botmove::MoveOptions{}.tolerance : margin);
                     if (bot->GetMap()->IsDungeon()) AppendPatrol(unit, obstacle);
@@ -395,7 +395,7 @@ namespace ai { namespace pullback
                     obstacles.push_back(std::move(obstacle));
                 }
             };
-            Point center = destination ? *destination : At(bot);
+            Point center = destination ? *destination : At(botmove::IdleSight::Mover(bot));
             scan(center);
             if (path)
                 for (size_t i = 1; i < path->size(); ++i)
