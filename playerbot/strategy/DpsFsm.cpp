@@ -503,6 +503,10 @@ namespace
         // Only a successful FSM cast creates a recovery obligation. Never cancel
         // a player's/manual aura merely because the bot happens to have it.
         uint32 emergencyFeignSpell = 0;
+        // Only the recipient of an ordinary melee rescue owns early cancellation.
+        uint32 rescueProtection = 0;
+        uint32 rescueProtectionApplied = 0;
+        ObjectGuid rescueProtector;
         bool emergencyVanished = false;
         ObjectGuid emergencyBlindTarget;
         ObjectGuid dotTarget;
@@ -2935,12 +2939,19 @@ namespace
             && !enemy->GetCombatManager().IsInEvadeMode();
     }
 
+    static bool BlockedByProtection(SpellEntry const* spell)
+    {
+        return spell && GetSpellSchoolMask(spell) == SPELL_SCHOOL_MASK_NORMAL
+            && !spell->HasAttribute(SPELL_ATTR_NO_IMMUNITIES);
+    }
+
     // Only count the next swing/tick and targeted casts still in progress.
     // A completed burst has no bearing on whether immunity can prevent damage.
-    static void ObservePressure(Player* bot, Unit* enemy, ai::dpsfsm::policy::Pressure& p)
+    static void ObservePressure(Player* bot, Unit* enemy, ai::dpsfsm::policy::Pressure& p, bool physicalOnly = false)
     {
         if (!enemy || !enemy->IsAlive() || !enemy->IsInWorld() || !enemy->IsInMap(bot)) return;
-        if (enemy->GetVictim() == bot)
+        if (enemy->GetVictim() == bot && (!physicalOnly
+            || (enemy->GetAttackDamageSchoolMask(BASE_ATTACK) & SPELL_SCHOOL_MASK_NORMAL)))
         {
             p.focused = true;
             if (EmergencyMeleePursuit(bot, enemy) && enemy->CanReachWithMeleeAttack(bot))
@@ -2948,7 +2959,8 @@ namespace
         }
         Spell* cast = enemy->GetCurrentSpell(CURRENT_GENERIC_SPELL);
         if (!cast || cast->getState() == SPELL_STATE_FINISHED || cast->m_targets.getUnitTarget() != bot
-            || !SpellHasDirectDamage(cast->m_spellInfo)) return;
+            || !SpellHasDirectDamage(cast->m_spellInfo)
+            || (physicalOnly && !BlockedByProtection(cast->m_spellInfo))) return;
         p.focused = true;
         if (cast->GetCastedTime() > p.horizon) return;
         p.hitMs = std::min(p.hitMs, cast->GetCastedTime());
@@ -2957,11 +2969,12 @@ namespace
                 p.damage += std::max(0, cast->m_currentBasePoints[i]);
     }
 
-    static void CompletePressure(Player* bot, ai::dpsfsm::policy::Pressure& p)
+    static void CompletePressure(Player* bot, ai::dpsfsm::policy::Pressure& p, bool physicalOnly = false)
     {
         for (AuraType type : { SPELL_AURA_PERIODIC_DAMAGE, SPELL_AURA_PERIODIC_DAMAGE_PERCENT, SPELL_AURA_PERIODIC_LEECH })
             for (Aura const* aura : bot->GetAurasByType(type))
             {
+                if (physicalOnly && !BlockedByProtection(aura->GetSpellProto())) continue;
                 uint32 const tick = std::max(0, aura->GetPeriodicTimer());
                 if (tick > p.horizon || (aura->GetAuraDuration() >= 0 && tick > uint32(aura->GetAuraDuration()))) continue;
                 p.hitMs = std::min(p.hitMs, tick);
@@ -2980,12 +2993,35 @@ namespace
             }
     }
 
-    static ai::dpsfsm::policy::Pressure CurrentPressure(Player* bot)
+    static ai::dpsfsm::policy::Pressure CurrentPressure(Player* bot, bool physicalOnly = false)
     {
         ai::dpsfsm::policy::Pressure p;
-        for (Unit* enemy : EmergencyEnemies(bot)) ObservePressure(bot, enemy, p);
-        CompletePressure(bot, p);
+        for (Unit* enemy : EmergencyEnemies(bot)) ObservePressure(bot, enemy, p, physicalOnly);
+        CompletePressure(bot, p, physicalOnly);
         return p;
+    }
+
+    static bool NeedsRescueCooldown(Player* patient, float threshold, bool physicalOnly = false)
+    {
+        return CurrentPressure(patient, physicalOnly).NeedsImmunity(patient->GetHealthPercent() < threshold,
+            patient->GetHealthPercent() < sPlayerbotAIConfig.criticalHealth, patient->GetHealth());
+    }
+
+    static void RecoverProtection(Player* member, BotMem* m)
+    {
+        if (!m->rescueProtection) return;
+        auto* aura = member->GetSpellAuraHolder(m->rescueProtection, m->rescueProtector);
+        if (aura && aura->GetAuraApplyMSTime() == m->rescueProtectionApplied)
+        {
+            if (member->IsInCombat() || ai::dpsfsm::PartyInCombat(member, false))
+            {
+                if (member->GetHealthPercent() < sPlayerbotAIConfig.lowHealth) return;
+                auto const pressure = CurrentPressure(member, true);
+                if (pressure.focused || pressure.Imminent()) return;
+            }
+            member->RemoveAurasDueToSpellByCancel(m->rescueProtection);
+        }
+        m->rescueProtection = 0;
     }
 
     static bool MeleeOveraggro(Player* bot, Unit* enemy)
@@ -6214,8 +6250,7 @@ namespace ai
     {
         bool policy::NeedsIceBlock(Player* bot)
         {
-            return CurrentPressure(bot).NeedsImmunity(bot->GetHealthPercent() < sPlayerbotAIConfig.lowHealth,
-                bot->GetHealthPercent() < sPlayerbotAIConfig.criticalHealth, bot->GetHealth());
+            return NeedsRescueCooldown(bot, sPlayerbotAIConfig.lowHealth);
         }
 
         bool policy::SafeToLeaveBlock(Player* bot)
@@ -17377,12 +17412,14 @@ namespace ai
             && EmergencyCast(ai, m, s, cfg->shield, bot, true)) return true;
         if (selfRescue && cfg->instantHeal)
             return EmergencyCast(ai, m, s, cfg->instantHeal, bot, true);
-        if (patient.tank && patient.hpPct < 50.0f)
+        if (patient.tank && patient.hpPct < 50.0f && patient.u->IsPlayer())
         {
-            if (cfg->disc && !patient.u->HasAura(33206)
+            Player* tank = static_cast<Player*>(patient.u);
+            if (cfg->disc && !patient.u->HasAura(33206) && NeedsRescueCooldown(tank, 50.0f)
                 && EmergencyCast(ai, m, s, "pain suppression", patient.u, true)) return true;
             if (bot->getClass() == CLASS_PALADIN && patient.hpPct < TP(m, "loh_save_hp", 25.0)
                 && TP(m, "tank_loh", 1.0) >= 1.0
+                && NeedsRescueCooldown(tank, float(TP(m, "loh_save_hp", 25.0)))
                 && EmergencyCast(ai, m, s, "lay on hands", patient.u, true)) return true;
         }
         if (bot->getClass() == CLASS_PALADIN)
@@ -19763,7 +19800,7 @@ namespace ai
     {
         Player* bot = s.bot;
         float const threshold = float(TP(m, "loh_save_hp", 25.0));
-        if (bot->GetHealthPercent() < threshold)
+        if (bot->GetHealthPercent() < threshold && NeedsRescueCooldown(bot, threshold))
             return PalCastSelfRaw(ai, m, s, "lay on hands");
         Group* group = bot->GetGroup();
         if (!group)
@@ -19779,6 +19816,7 @@ namespace ai
                 continue;
             if (bot->GetDistance(member) > 30.0f || !bot->IsWithinLOSInMap(member, true))
                 continue;
+            if (!NeedsRescueCooldown(member, threshold)) continue;
             bestHp = member->GetHealthPercent();
             best = member;
         }
@@ -27258,6 +27296,22 @@ namespace ai
                 || paladinaura::HasBlessingOfProtection(member)) continue;
             bool const saveReady = canSave && !member->HasAura(33206)
                 && (!paladin || (!paladinaura::HasForbearance(member) && paladinaura::AllowsProtection(member)));
+            // Test only after confirming a real melee attacker. A missed rescue
+            // must not suppress the cheaper stun or the collector's taunt.
+            auto trySave = [&]()
+            {
+                if (!NeedsRescueCooldown(member, sPlayerbotAIConfig.lowHealth, paladin)
+                    || !EmergencyCast(ai, m, support, save, member, true)) return false;
+                if (paladin && member->GetPlayerbotAI() && !member->GetPlayerbotAI()->IsRealPlayer())
+                    if (auto* aura = member->GetSpellAuraHolder(m->lastCastId, bot->GetObjectGuid()))
+                    {
+                        BotMem* recipient = Mem(member->GetGUIDLow());
+                        recipient->rescueProtection = m->lastCastId;
+                        recipient->rescueProtector = bot->GetObjectGuid();
+                        recipient->rescueProtectionApplied = aura->GetAuraApplyMSTime();
+                    }
+                return true;
+            };
             // A stun only covers one attacker. Protect the victim first
             // when multiple enemies have reached melee range.
             unsigned melee = 0;
@@ -27265,7 +27319,7 @@ namespace ai
                 for (Unit* enemy : member->getAttackers())
                     if (enemy->GetVictim() == member && MeleeOveraggro(bot, enemy) && ++melee == 2)
                     {
-                        if (EmergencyCast(ai, m, support, save, member, true)) return true;
+                        if (trySave()) return true;
                         break;
                     }
             for (Unit* enemy : member->getAttackers())
@@ -27274,7 +27328,7 @@ namespace ai
                 if (control && !enemy->HasAuraType(SPELL_AURA_MOD_STUN)
                     && EmergencyControlAffects(bot, enemy, control, SPELL_AURA_MOD_STUN)
                     && EmergencyCast(ai, m, support, stun, enemy, true)) return true;
-                if (saveReady && melee < 2 && EmergencyCast(ai, m, support, save, member, true)) return true;
+                if (saveReady && melee < 2 && trySave()) return true;
             }
         }
         return false;
@@ -27353,8 +27407,9 @@ namespace ai
         if ((sprayed || threatened) && bot->getClass() == CLASS_MAGE && !encountercombat::OverloadBoss(bot)) protection = { "ice barrier" };
         if (threatened && bot->getClass() == CLASS_HUNTER) protection = { "deterrence" };
         if ((sprayed || threatened) && bot->getClass() == CLASS_DRUID && (!TankIsBearForm(bot) || (sprayed && !dying))) protection = { "barkskin" };
-        if ((tank || threatened) && support.selfHp < TP(m, "loh_save_hp", 25.0) && bot->getClass() == CLASS_PALADIN
-            && TP(m, "tank_loh", 1.0) >= 1.0) protection = { "lay on hands" };
+        if (bot->getClass() == CLASS_PALADIN && support.selfHp < TP(m, "loh_save_hp", 25.0)
+            && TP(m, "tank_loh", 1.0) >= 1.0 && NeedsRescueCooldown(bot, float(TP(m, "loh_save_hp", 25.0))))
+            protection = { "lay on hands" };
         for (char const* name : protection)
             if (!ai->HasAura(name, bot) && EmergencyCast(ai, m, support, name, bot, true))
             {
@@ -31011,6 +31066,7 @@ namespace ai
         ai::combatcooldowns::BeginFrame(ai);
         encountercombat::gauntlet::BeginFrame(ai->GetBot());
         BotMem* m = Mem(ai->GetBot()->GetGUIDLow());
+        RecoverProtection(ai->GetBot(), m);
         if ((!m->immuneDamageTargets.empty() || !m->threatRechecks.empty())
             && !ai->GetBot()->IsInCombat() && !ai->GetBot()->GetVictim())
         {
