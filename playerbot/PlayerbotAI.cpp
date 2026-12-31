@@ -1,3 +1,4 @@
+#include "playerbot/PvPDuelControl.h"
 #include "playerbot/encounters/vashj/vashj.h"
 #include "playerbot/BotCombatRank.h"
 #include "playerbot/encounters/karathress/karathress.h"
@@ -577,6 +578,10 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     //   "m_currMap" 断言并 abort（仿真 3 开 40 分钟必现）。先按 m_inWorld 挡掉。
     if (!bot || !bot->IsInWorld())
         return;
+
+    if (pvp_duel_control::trainee.load(std::memory_order_relaxed)==bot->GetGUIDLow()
+        && bot->GetMapId()==0 && bot->duel && bot->duel->startTime)
+        return; // The native mailbox owns the trainee only for this isolated match.
 
     ai::updateperf::Scope updatePerformance(bot->GetGUIDLow(), bot->GetMapId(), bot->GetInstanceId());
     if (CancelSoulPortal(bot, false))

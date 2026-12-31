@@ -2,6 +2,8 @@
 
 // Opt-in local training rendezvous. Only used by the isolated 18086 realm.
 #include "Accounts/AccountMgr.h"
+#include "playerbot/PvPDuelControl.h"
+#include "Spells/SpellMgr.h"
 #include "BattleGround/BattleGround.h"
 #include "BattleGround/BattleGroundMgr.h"
 #include "Config/Config.h"
@@ -274,7 +276,176 @@ namespace pvp_lab_native
             auto const* area=GetAreaEntryByAreaID(map->GetTerrain()->GetAreaId(x,y,z+1.f));
             return area && (area->flags&AREA_FLAG_ARENA) && (area->flags&AREA_FLAG_DUEL);
         }
-        Json Start(std::array<uint32,2> requested)
+
+        bool learning=false;
+        uint32 decision=0, previousDecision=0;
+        float centerX=0.f,centerY=0.f;
+        struct Choice { uint32 spell; uint8 aim; };
+        std::vector<Choice> catalog;
+        void Configure(Player* mage,Player* warrior)
+        {
+            catalog.clear();
+            catalog.push_back({0,0}); // Wait without clearing the current cast.
+            catalog.push_back({0,1}); // Explicitly cancel a cast.
+            for (auto const& entry : mage->GetSpellMap())
+            {
+                SpellEntry const* spell=sSpellTemplate.LookupEntry<SpellEntry>(entry.first);
+                if (!spell || !mage->HasSpell(entry.first) || IsPassiveSpell(spell)
+                    || spell->SpellFamilyName!=SPELLFAMILY_MAGE)
+                    continue;
+                // No portals, hearths, or conjuring into a running episode.
+                bool outsideDuel=false;
+                for (uint32 effect : spell->Effect)
+                    outsideDuel|=effect==SPELL_EFFECT_TELEPORT_UNITS || effect==SPELL_EFFECT_CREATE_ITEM
+                        || effect==SPELL_EFFECT_SUMMON_OBJECT_WILD;
+                if (outsideDuel) continue;
+                if (spell->Targets & TARGET_FLAG_DEST_LOCATION)
+                {
+                    catalog.push_back({entry.first,4}); // ground at self
+                    catalog.push_back({entry.first,5}); // ground at enemy
+                }
+                else
+                {
+                    bool const helpful=IsPositiveSpell(spell,mage,warrior);
+                    catalog.push_back({entry.first,uint8(helpful ? 2 : 3)});
+                }
+            }
+            std::sort(catalog.begin()+2,catalog.end(),[](Choice a, Choice b){return a.spell<b.spell || (a.spell==b.spell && a.aim<b.aim);});
+        }
+        bool OpponentVisible(Player* mage,Player* warrior) const
+        {
+            return mage->IsInMap(warrior) && mage->IsWithinLOSInMap(warrior)
+                && warrior->IsVisibleForOrDetect(mage,mage,true);
+        }
+        bool SkillAllowed(Player* mage, Player* warrior, size_t skill, bool visible) const
+        {
+            if (!skill) return true;
+            bool const casting=mage->IsNonMeleeSpellCasted(false,false,true);
+            if (skill==1) return casting;
+            if (casting || mage->HasFlag(UNIT_FIELD_FLAGS,UNIT_FLAG_CLIENT_CONTROL_LOST)
+                || !mage->IsAlive() || mage->IsMounted()) return false;
+            Choice c=catalog[skill];
+            auto const* spell=sSpellTemplate.LookupEntry<SpellEntry>(c.spell);
+            if (!spell || !mage->HasSpell(c.spell) || mage->GetSpellCooldownLeftMs(*spell) || mage->HasGCD(spell))
+                return false;
+            if ((c.aim==3 || c.aim==5) && (!visible || !mage->CanAttackNow(warrior))) return false;
+            auto* ai=mage->GetPlayerbotAI();
+            if(c.aim<=3) return ai->CanCastSpell(c.spell,c.aim==2 ? mage : warrior,0,true);
+            auto* where=c.aim==4 ? mage : warrior;
+            return ai->CanCastSpell(c.spell,where->GetPositionX(),where->GetPositionY(),where->GetPositionZ(),0,true);
+        }
+        bool Destination(Player* mage,Player* warrior,uint32 move,float& x,float& y,float& z,bool visible) const
+        {
+            if (move<2 || move>5 || !visible || mage->IsNonMeleeSpellCasted(false,false,true)
+                || mage->IsImmobilizedState() || mage->HasFlag(UNIT_FIELD_FLAGS,UNIT_FLAG_CLIENT_CONTROL_LOST))
+                return false;
+            float heading=std::atan2(warrior->GetPositionY()-mage->GetPositionY(),warrior->GetPositionX()-mage->GetPositionX());
+            constexpr float offsets[]={0.f,3.1415927f,1.5707963f,-1.5707963f};
+            heading+=offsets[move-2];
+            x=mage->GetPositionX()+4.f*std::cos(heading);
+            y=mage->GetPositionY()+4.f*std::sin(heading);
+            if (std::hypot(x-centerX,y-centerY)>25.f) return false;
+            z=Ground(mage->GetMap(),x,y);
+            return Floor(mage->GetMap(),x,y,z) && std::abs(z-mage->GetPositionZ())<2.f;
+        }
+        Json State(bool includeCatalog)
+        {
+            if (!learning || (stage!=3 && stage!=0))
+                return Json{{"ok",true},{"ready",false},{"terminal",false}};
+            auto* mage=Lab::Find(ids[0]); auto* warrior=Lab::Find(ids[1]);
+            if (!stage || !mage || !warrior || !mage->IsInDuelWith(warrior))
+                return Json{{"ok",true},{"ready",false},{"terminal",true}};
+            bool visible=OpponentVisible(mage,warrior);
+            Json mask=Json::array(), movement=Json::array({0});
+            for(size_t i=0;i<catalog.size();++i)
+                if(SkillAllowed(mage,warrior,i,visible)) mask.push_back(i);
+            if(!mage->IsNonMeleeSpellCasted(false,false,true)) movement.push_back(1);
+            if(visible) movement.push_back(6);
+            for(uint32 move=2;move<=5;++move)
+            {
+                float x,y,z;
+                if(Destination(mage,warrior,move,x,y,z,visible)) movement.push_back(move);
+            }
+            auto power=[](Player* p)
+            {
+                auto type=p->GetPowerType();
+                return float(p->GetPower(type))/std::max(1u,p->GetMaxPower(type));
+            };
+            Json reply={{"ok",true},{"ready",true},{"terminal",false},{"decision",decision},
+                {"hp",mage->GetHealth()},{"enemy_hp",visible ? warrior->GetHealth() : 0u},
+                {"state",Json::array({mage->GetHealthPercent()/100.f,visible ? warrior->GetHealthPercent()/100.f : 0.f,
+                    power(mage),visible ? power(warrior) : 0.f,visible ? std::min(1.f,mage->GetDistance(warrior)/40.f) : 1.f,
+                    float(visible),float(mage->IsNonMeleeSpellCasted(false,false,true)),
+                    float(visible && warrior->IsNonMeleeSpellCasted(false,false,true)),
+                    float(mage->IsImmobilizedState()),float(visible && warrior->GetVictim()==mage),
+                    float(mage->IsMoving()),std::min(1.f,mage->GetDistance2d(centerX,centerY)/25.f)})},
+                {"xy",Json::array({mage->GetPositionX(),mage->GetPositionY()})},
+                {"skill_mask",mask},{"move_mask",movement}};
+            if(includeCatalog)
+            {
+                reply["catalog"]=Json::array();
+                for(auto const& c:catalog) reply["catalog"].push_back(Json::array({c.spell,c.aim}));
+            }
+            return reply;
+        }
+        Json Step(Json const& msg)
+        {
+            if(!learning || stage!=3) return State(false);
+            uint32 tick=msg.value("decision",UINT32_MAX);
+            if(tick!=decision || previousDecision && WorldTimer::getMSTimeDiff(previousDecision,WorldTimer::getMSTime())<250)
+                return Lab::Rejected("duel_rl_step_too_early_or_stale");
+            auto* mage=Lab::Find(ids[0]); auto* warrior=Lab::Find(ids[1]);
+            if(!Lab::Verify(mage,0) || !Lab::Verify(warrior,2) || !mage->IsInDuelWith(warrior)
+                || !warrior->IsInDuelWith(mage) || mage->duel->outOfBound || warrior->duel->outOfBound)
+                return Lab::Rejected("duel_rl_actors_invalid");
+            uint32 skill=msg.value("skill",0u),move=msg.value("move",0u);
+            bool visible=OpponentVisible(mage,warrior);
+            if(skill>=catalog.size() || move>6) return Lab::Rejected("duel_rl_unknown_action");
+            ++decision;
+            previousDecision=WorldTimer::getMSTime();
+            bool moveIssued=false,skillIssued=false;
+            int result=-1;
+            if(move==6 && visible)
+            {
+                mage->SetFacingToObject(warrior);
+                moveIssued=true;
+            }
+            if(skill && SkillAllowed(mage,warrior,skill,visible))
+            {
+                if(skill==1)
+                {
+                    mage->InterruptNonMeleeSpells(false);
+                    skillIssued=true;
+                }
+                else
+                {
+                    auto c=catalog[skill];
+                    if(c.aim==3 || c.aim==5) mage->SetFacingToObject(warrior);
+                    if(c.aim<=3) result=int(mage->CastSpell(c.aim==2 ? mage : warrior,c.spell,TRIGGERED_NONE));
+                    else
+                    {
+                        auto* where=c.aim==4 ? mage : warrior;
+                        result=int(mage->CastSpell(where->GetPositionX(),where->GetPositionY(),where->GetPositionZ(),c.spell,TRIGGERED_NONE));
+                    }
+                    skillIssued=result==int(SPELL_CAST_OK);
+                }
+            }
+            if(move==1 && !mage->IsNonMeleeSpellCasted(false,false,true))
+            {
+                mage->GetMotionMaster()->Clear(false);
+                mage->StopMoving();
+                moveIssued=true;
+            }
+            float x,y,z;
+            if(Destination(mage,warrior,move,x,y,z,visible))
+            {
+                mage->GetMotionMaster()->MovePoint(0,x,y,z+0.1f);
+                moveIssued=true;
+            }
+            return Json{{"ok",true},{"decision",decision},{"cast_result",result},
+                {"skill_issued",skillIssued},{"move_issued",moveIssued}};
+        }
+        Json Start(std::array<uint32,2> requested,bool train=false)
         {
             if (stage) return Lab::Rejected("duel_already_running");
             auto* mage=Lab::Find(requested[0]);
@@ -317,6 +488,7 @@ namespace pvp_lab_native
             if (!mage->TeleportTo(0,cx-8.f,cy,z1+0.2f,0.f) ||
                 !warrior->TeleportTo(0,cx+8.f,cy,z2+0.2f,3.14159f))
                 return Lab::Rejected("duel_teleport_failed");
+            learning=train; centerX=cx; centerY=cy; decision=0; previousDecision=0;
             ids=requested; begin=WorldTimer::getMSTime(); combatStart=0; lastSample=begin; stage=1;
             sLog.outString("[PVP-LAB-DUEL] staged map=0 center=(%.2f,%.2f) floor=(%.2f,%.2f) mage=%u warrior=%u",cx,cy,z1,z2,ids[0],ids[1]);
             return Json{{"ok",true},{"map","gurubashi"},{"mode","1v1"},{"roster",ids}};
@@ -329,7 +501,7 @@ namespace pvp_lab_native
             auto* mage=Lab::Find(ids[0]); auto* warrior=Lab::Find(ids[1]);
             if (!Lab::Verify(mage,0) || !Lab::Verify(warrior,2) || elapsed>125000)
             {
-                stage=0;
+                stage=0; pvp_duel_control::trainee=0;
                 if (mage && mage->duel && mage->duel->opponent==warrior)
                     mage->DuelComplete(DUEL_INTERRUPTED);
                 sLog.outString("[PVP-LAB-DUEL] aborted reason=%s",elapsed>125000 ? "timeout" : "actor_missing");
@@ -340,14 +512,14 @@ namespace pvp_lab_native
                 if (mage->IsBeingTeleported() || warrior->IsBeingTeleported()) return;
                 if (mage->GetMapId()!=0 || warrior->GetMapId()!=0 || !mage->IsWithinLOSInMap(warrior))
                 {
-                    stage=0;
+                    stage=0; pvp_duel_control::trainee=0;
                     sLog.outString("[PVP-LAB-DUEL] aborted reason=arrival_or_line_of_sight");
                     return;
                 }
                 mage->CastSpell(warrior,7266,TRIGGERED_OLD_TRIGGERED);
                 if (!warrior->duel || warrior->duel->opponent!=mage)
                 {
-                    stage=0;
+                    stage=0; pvp_duel_control::trainee=0;
                     sLog.outString("[PVP-LAB-DUEL] aborted reason=duel_invite_failed areas=%u,%u",mage->GetAreaId(),warrior->GetAreaId());
                     return;
                 }
@@ -359,7 +531,7 @@ namespace pvp_lab_native
             }
             if (!mage->duel || !warrior->duel)
             {
-                stage=0;
+                stage=0; pvp_duel_control::trainee=0;
                 return;
             }
             if (stage==2 && mage->duel->startTime && warrior->duel->startTime)
@@ -374,7 +546,7 @@ namespace pvp_lab_native
                     TalentSpec desired(actor,fixture.talents);
                     if (!desired.CheckTalents(actor,&validation))
                     {
-                        stage=0;
+                        stage=0; pvp_duel_control::trainee=0;
                         sLog.outString("[PVP-LAB-DUEL] aborted reason=talents_invalid_after_teleport");
                         mage->DuelComplete(DUEL_INTERRUPTED);
                         return;
@@ -387,7 +559,7 @@ namespace pvp_lab_native
                 if (!mage->CanAttack(warrior) || !warrior->CanAttack(mage)
                     || !mage->HasSpell(Roster[0].requiredSpell) || !warrior->HasSpell(Roster[2].requiredSpell))
                 {
-                    stage=0;
+                    stage=0; pvp_duel_control::trainee=0;
                     sLog.outString("[PVP-LAB-DUEL] aborted reason=hostility_or_fixture can=%u,%u spells=%u,%u",
                         unsigned(mage->CanAttack(warrior)),unsigned(warrior->CanAttack(mage)),
                         unsigned(mage->HasSpell(Roster[0].requiredSpell)),unsigned(warrior->HasSpell(Roster[2].requiredSpell)));
@@ -401,7 +573,14 @@ namespace pvp_lab_native
                     ai->ChangeStrategy("+duel",BotState::BOT_STATE_NON_COMBAT);
                 }
                 sLog.outString("[PVP-LAB-DUEL] started mage_hp=%u warrior_hp=%u dist=%.2f",mage->GetHealth(),warrior->GetHealth(),mage->GetDistance(warrior));
-                // Leave initial target acquisition and all combat actions to the bots.
+                if (learning)
+                {
+                    Configure(mage,warrior);
+                    mage->CombatStop(true);
+                    mage->GetMotionMaster()->Clear(false);
+                    mage->StopMoving();
+                    pvp_duel_control::trainee=mage->GetGUIDLow();
+                }
             }
             if (stage==3 && WorldTimer::getMSTimeDiff(lastSample,now)>=2000)
             {
@@ -497,9 +676,19 @@ namespace pvp_lab_native
             }
             Fs::remove(request);
             std::string op=msg.value("op",std::string());
-            if (op=="duel_start")
+            if (op=="duel_rl_observe")
             {
-                Write(p,(lab.arena || lab.pendingReset) ? Lab::Rejected("nagrand_active") : duel.Start(msg.at("roster").get<std::array<uint32,2>>()));
+                Write(p,duel.State(msg.value("catalog",false)));
+                return;
+            }
+            if (op=="duel_rl_step")
+            {
+                Write(p,duel.Step(msg));
+                return;
+            }
+            if (op=="duel_start" || op=="duel_rl_start")
+            {
+                Write(p,(lab.arena || lab.pendingReset) ? Lab::Rejected("nagrand_active") : duel.Start(msg.at("roster").get<std::array<uint32,2>>(),op=="duel_rl_start"));
                 return;
             }
             if (duel.stage && op=="reset")
