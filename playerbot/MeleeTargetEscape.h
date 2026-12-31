@@ -146,11 +146,18 @@ namespace ai::meleeescape
         if (!closest) { Release(bot, state); return false; }
         if (!ai->CanMove()) { Release(bot, state); return false; }
 
-        // Preserve a stationary cast until an actual melee threat can hit.
+        // Normally preserve a stationary cast until an actual melee threat can hit.
         // Check every threat: the nearest one need not have the longest reach.
         if (bot->movespline->Finalized() && bot->IsNonMeleeSpellCasted(false, false, true)
             && std::none_of(threats.begin(), threats.end(),
-                [bot](Unit* enemy) { return enemy->CanReachWithMeleeAttack(bot); }))
+                [bot, healer](Unit* enemy)
+                {
+                    if (enemy->CanReachWithMeleeAttack(bot)) return true;
+                    // A slowed companion can still close the entire gap during
+                    // a long heal. Use the head start while it is targeting us.
+                    return healer && enemy->GetVictim() == bot && !enemy->IsImmobilizedState()
+                        && enemy->GetDistance(bot) < Clearance && delrissa::PursuitClearance(bot, enemy, false);
+                }))
         { Release(bot, state); return false; }
 
         // Let an assigned Malacrass control land before ordinary melee clearance.
