@@ -546,16 +546,6 @@ bool PullStrategy::RefreshManualPullOpener()
     uint32 const id = ai->GetAiObjectContext()->GetValue<uint32>("spell id", name)->Get();
     SpellEntry const* spell = sServerFacade.LookupSpellInfo(id);
     if (!spell) return true; // Non-spell openers retain their existing action path.
-    // Pin the safe alternative for this command so range and seal preparation
-    // use the same choice through movement, first cast and projectile emission.
-    if (openingMode == OpeningMode::Ranged && bot->getClass() == CLASS_PALADIN
-        && sSpellMgr.GetFirstSpellInChain(id) == 31935
-        && !dpsfsm::CanStartDamageArea(bot, spell, target))
-    {
-        openingSpell = ai->HasSpell("judgement") ? "judgement" : "melee";
-        openingSpellTarget = target->GetObjectGuid();
-        return true;
-    }
     uint32 own = 0, category = 0, gcd = 0;
     bool permanent = false;
     bot->GetCooldownRemainingMs(*spell, own, category, gcd, permanent);

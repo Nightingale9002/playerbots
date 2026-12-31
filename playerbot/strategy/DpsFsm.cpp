@@ -3048,7 +3048,7 @@ namespace
         BotMem* const memory = Mem(bot->GetGUIDLow());
         bool const manualChain = jumpTarget && targetadmission::IsManualOpening(bot, bot, spell, jumpTarget);
         if (manualChain && sSpellMgr.GetFirstSpellInChain(spell->Id) == 31935)
-            return targetadmission::AllowsOpeningChain(bot, jumpTarget, spell);
+            return true; // Manual Avenger's Shield uses native chain selection.
         // Cover the legacy and arcane rotations as well as the shared area layer.
         if (bot->getClass() == CLASS_MAGE && sSpellMgr.GetFirstSpellInChain(spell->Id) == 1449
             && (encountercombat::UsesCollectedPack(bot) || encountercombat::airphase::Airborne(bot)))

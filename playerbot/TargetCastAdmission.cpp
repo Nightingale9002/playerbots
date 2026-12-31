@@ -142,41 +142,6 @@ namespace ai { namespace targetadmission {
             && !PossibleAttackTargetsValue::ProtectBreakableCC(target, bot);
     }
 
-    bool AllowsOpeningChain(Player* bot, Unit* primary, SpellEntry const* spell)
-    {
-        // Use the core's candidate collector and nearest-hop filter without
-        // preparing a cast, rolling hits or consuming a spell modifier.
-        struct Preview final : Spell
-        {
-            using Spell::Spell;
-            bool Safe(Player* owner, Unit* first, SpellEffectIndex index)
-            {
-                m_targets.setUnitTarget(first);
-                float minimum = 0.f, radius = 0.f;
-                GetChainJumpRange(m_spellInfo, index, minimum, radius);
-                UnitList candidates;
-                FillAreaTargets(candidates, radius, 0.f, PUSH_TARGET_CENTER, SPELL_TARGETS_CHAIN_ATTACKABLE);
-                candidates.remove_if([&](Unit* enemy)
-                {
-                    return enemy == first || !enemy->IsVisibleForOrDetect(owner, owner, false, false, true, false,
-                        m_spellInfo->HasAttribute(SPELL_ATTR_EX6_IGNORE_PHASE_SHIFT))
-                        || !CheckTarget(enemy, index, false, false);
-                });
-                candidates.push_front(first);
-                uint32 count = m_spellInfo->EffectChainTarget[index];
-                owner->ApplySpellMod(m_spellInfo->Id, SPELLMOD_JUMP_TARGETS, count, false);
-                FilterTargetMap(candidates, m_filteringScheme[index][0], count);
-                for (Unit* enemy : candidates)
-                    if (enemy != first && !AllowsOpeningBounce(owner, first, enemy)) return false;
-                return true;
-            }
-        };
-        for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
-            if (spell->EffectChainTarget[i] > 1 && spell->EffectImplicitTargetA[i] == TARGET_UNIT_ENEMY)
-                return Preview(bot, spell, TRIGGERED_NONE).Safe(bot, primary, SpellEffectIndex(i));
-        return true;
-    }
-
     bool IsReservedOpening(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target)
     {
         // The preparation reservation holds generic attacks, not the opener it
@@ -438,16 +403,18 @@ namespace ai { namespace targetadmission {
                 && encountergroup::Owner(bot, target) != bot) return reject("group-taunt");
         }
         if (direct && !AllowsAoePrimary(bot, spell, target)) return reject("aoe-primary");
-        // A manual command authorizes the primary. Recheck every actual
-        // bounce here, even when the pre-cast preview passed.
+        // Manual Avenger's Shield uses native bounces. Other chains keep their target checks.
         bool chain = false;
         for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
             chain |= spell->EffectChainTarget[i] > 1 && spell->EffectImplicitTargetA[i] == TARGET_UNIT_ENEMY;
         Unit* const openingTarget = direct ? target : primary;
         if ((direct || chain) && IsManualOpening(bot, caster, spell, openingTarget)
             && IsReservedOpening(bot, caster, spell, openingTarget))
-            return direct ? PossibleAttackTargetsValue::AllowsDamageTarget(target, bot, true)
-                          : AllowsOpeningBounce(bot, openingTarget, target);
+        {
+            if (direct) return PossibleAttackTargetsValue::AllowsDamageTarget(target, bot, true);
+            return sSpellMgr.GetFirstSpellInChain(spell->Id) == 31935
+                || AllowsOpeningBounce(bot, openingTarget, target);
+        }
         if (!chaincc::Allows(caster, spell, openingTarget)) return reject("chain-control");
         if (!encounter.AllowsDirectEffects()) return reject("direct-effects");
         if (bot->IsFriend(target))
