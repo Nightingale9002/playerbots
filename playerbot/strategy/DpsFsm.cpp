@@ -10095,9 +10095,68 @@ namespace ai
                 || (frostrescue::GroupRoot(bot, spell) && EmergencyNovaPressure(bot, spell))));
     }
 
+    static bool EmergencyFearSafe(PlayerbotAI* ai, Player* bot, SpellEntry const* spell, char const* name)
+    {
+        float const radius = EmergencyRadius(bot, spell);
+        if (radius <= 0.0f) return false;
+        std::list<Unit*> units;
+        MaNGOS::AnyUnitInObjectRangeCheck check(bot, radius + 5.0f);
+        MaNGOS::UnitListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(units, check);
+        Cell::VisitAllObjects(bot, searcher, radius + 5.0f);
+        bool useful = false;
+        for (Unit* enemy : units)
+        {
+            if (!enemy || !enemy->IsAlive() || !enemy->IsInMap(bot) || !bot->CanAttack(enemy)) continue;
+            // Match SpellNotifierCreatureAndPlayer: the caster's own reach
+            // must not turn a nearby but out-of-area pursuer into a valid hit.
+            float const reach = radius + (bot->IsControlledByPlayer() && !enemy->IsControlledByPlayer()
+                ? enemy->GetCombatReach() : 0.0f);
+            if (bot->GetDistance(enemy, true, DIST_CALC_NONE) > reach * reach || !bot->IsWithinLOSInMap(enemy, true)
+                || !EmergencyControlAffects(bot, enemy, spell, SPELL_AURA_MOD_FEAR)) continue;
+            // Self-centered fears also need the final gate for every enemy.
+            if (!ai::targetadmission::Allows(bot, spell, enemy, EFFECT_MASK_ALL, false, bot)) return false;
+            bool const interrupt = ai->IsInterruptableSpellCasting(enemy, name);
+            if (enemy->HasBreakableByDamageCrowdControlAura()
+                || !partypos::EngagedByParty(bot, enemy)) return false;
+            // A fear that stops a live cast is useful even on the party's focus
+            // or a dotted enemy. For lasting rescue, retain the no-DoT guard.
+            if (!interrupt && (enemy->HasAuraType(SPELL_AURA_PERIODIC_DAMAGE)
+                || enemy->HasAuraType(SPELL_AURA_PERIODIC_DAMAGE_PERCENT)
+                || enemy->HasAuraType(SPELL_AURA_PERIODIC_LEECH))) return false;
+            if (EmergencyMeleePursuit(bot, enemy) || interrupt) useful = true;
+        }
+        return useful;
+    }
+
     bool CanStartDamageArea(Player* bot, SpellEntry const* spell, Unit* target)
     {
         if (!spell || !DungeonFrostNovaAllowed(bot, spell)) return false;
+        // Legacy actions also pass here. Self-targeted fears must have a real
+        // susceptible victim; checking the friendly caster cannot establish that.
+        if (bot && bot->GetMap() && bot->GetMap()->IsDungeon())
+        {
+            uint32 const first = sSpellMgr.GetFirstSpellInChain(spell->Id);
+            if (first == 8122 || first == 5484)
+            {
+                PlayerbotAI* ai = bot->GetPlayerbotAI();
+                return ai && EmergencyFearSafe(ai, bot, spell,
+                    first == 8122 ? "psychic scream" : "howl of terror");
+            }
+            // Only veto pure control. A resisted secondary slow or stun must
+            // not veto damage, and Banish can be refreshed before expiration.
+            if (target && target != bot && !bot->IsFriend(target)
+                && partycontrol::Effects(spell) && IsNonDamagingControl(spell)
+                && !targetadmission::CanPrecastBanish(bot, bot, spell, target))
+            {
+                if (!spelladmission::CanAffect(bot, spell, target)) return false;
+                bool effective = false;
+                for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
+                    if (spell->Effect[i] && partycontrol::Effects(spell, uint8(1u << i))
+                        && !target->IsImmuneToSpellEffect(spell, SpellEffectIndex(i), false))
+                        effective = true;
+                if (!effective) return false;
+            }
+        }
         // The core checks every actual ground target, including CC and
         // unrelated enemies. Do not require an already engaged pack at cast time.
         if (spell->Id==122 && target==bot && (encountercombat::RescueNova(bot) || frostrescue::GroupRoot(bot, spell)))
@@ -24356,35 +24415,6 @@ namespace ai
         return true;
     }
 
-    static bool EmergencyFearSafe(PlayerbotAI* ai, Player* bot, SpellEntry const* spell, char const* name)
-    {
-        float const radius = EmergencyRadius(bot, spell);
-        if (radius <= 0.0f) return false;
-        std::list<Unit*> units;
-        MaNGOS::AnyUnitInObjectRangeCheck check(bot, radius + 5.0f);
-        MaNGOS::UnitListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(units, check);
-        Cell::VisitAllObjects(bot, searcher, radius + 5.0f);
-        bool useful = false;
-        for (Unit* enemy : units)
-        {
-            if (!enemy || !enemy->IsAlive() || !enemy->IsInMap(bot) || !bot->CanAttack(enemy)
-                || !bot->IsWithinDistInMap(enemy, radius) || !bot->IsWithinLOSInMap(enemy, true)
-                || !EmergencyControlAffects(bot, enemy, spell, SPELL_AURA_MOD_FEAR)) continue;
-            // Self-centered fears also need the final gate for every enemy.
-            if (!ai::targetadmission::Allows(bot, spell, enemy, EFFECT_MASK_ALL, false, bot)) return false;
-            bool const interrupt = ai->IsInterruptableSpellCasting(enemy, name);
-            if (enemy->HasBreakableByDamageCrowdControlAura()
-                || !partypos::EngagedByParty(bot, enemy)) return false;
-            // A fear that stops a live cast is useful even on the party's focus
-            // or a dotted enemy. For lasting rescue, retain the no-DoT guard.
-            if (!interrupt && (enemy->HasAuraType(SPELL_AURA_PERIODIC_DAMAGE)
-                || enemy->HasAuraType(SPELL_AURA_PERIODIC_DAMAGE_PERCENT)
-                || enemy->HasAuraType(SPELL_AURA_PERIODIC_LEECH))) return false;
-            if (EmergencyMeleePursuit(bot, enemy) || interrupt) useful = true;
-        }
-        return useful;
-    }
-
     static bool TickMaulgarShield(PlayerbotAI* ai, BotMem* m);
     static bool TickMaulgarBanish(PlayerbotAI* ai, BotMem* m);
 
@@ -24392,6 +24422,29 @@ namespace ai
     {
         using namespace ai::dpsfsm::policy;
         if (TickMaulgarShield(ai, m)) return true;
+        // A melee swing can land before Flash Heal. Spend a free instant on
+        // the priest before routine triage, without cancelling a heal in flight.
+        if (bot->getClass() == CLASS_PRIEST && bot->IsInCombat() && bot->GetMap()->IsDungeon()
+            && !ai->SkillIssuedThisTick() && !bot->IsNonMeleeSpellCasted(false, false, true)
+            && bot->GetHealthPercent() < 50.0f && !healingpause::Active(ai))
+        {
+            for (Unit* enemy : bot->getAttackers())
+            {
+                if (!EmergencyMeleePursuit(bot, enemy) || enemy->GetVictim() != bot
+                    || !enemy->CanReachWithMeleeAttack(bot)) continue;
+                Snapshot self;
+                self.bot = bot; self.target = bot; self.selfHp = bot->GetHealthPercent();
+                if ((!DiscShieldBlocked(bot) && !ai->HasAura("power word: shield", bot)
+                        && EmergencyCast(ai, m, self, "power word: shield", bot, true))
+                    || (self.selfHp < TP(m, "emergency_hp", 35.0)
+                        && EmergencyCast(ai, m, self, "desperate prayer", bot, true)))
+                {
+                    m->state = State::Survival;
+                    return true;
+                }
+                break;
+            }
+        }
         if (bot->getClass() == CLASS_PALADIN && !ai->SkillIssuedThisTick())
             if (Player* target = encountercombat::ProtectionTarget(bot))
             {
@@ -24944,7 +24997,8 @@ namespace ai
                 continue;
             }
             // A failed long CC must not restart a damage cast only to cancel it on the next tick.
-            pending |= malacrassTasks || (castMs && partycontrol::IsLongControl(spell));
+            pending |= malacrassTasks || (!precast && bot->GetMapId() == delrissa::MapId
+                && !remaining && castMs && partycontrol::IsLongControl(spell) && GcdActive(bot, task.spell));
             Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
             if (cast && cast->m_spellInfo->Id != task.spell && cast->m_targets.getUnitTarget()
                 && !bot->IsFriend(cast->m_targets.getUnitTarget())) bot->InterruptNonMeleeSpells(false);
@@ -24980,7 +25034,9 @@ namespace ai
                 return true;
             }
         }
-        if (pending && malacrassTasks)
+        // Delrissa: keep the cast window after a trinket/dispel, including
+        // a failed retry during the GCD. Do not block a manual pre-pull.
+        if (pending)
         {
             // A due encounter assignment owns the next legal cast opportunity.
             // Ordinary damage must not spend its mana/GCD while CC is blocked.

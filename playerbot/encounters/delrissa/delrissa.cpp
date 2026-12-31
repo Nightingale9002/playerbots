@@ -42,6 +42,12 @@ bool Member(Player* member, Player* bot) {
     }
 
 Creature* Leader(Unit* actor) {
+        if (actor && actor->GetTypeId()==TYPEID_UNIT && actor->GetMapId()==MapId && actor->GetEntry()==Sliver)
+        {
+            Creature* hunter=actor->GetMap()->GetCreature(actor->GetSpawnerGuid());
+            if (!hunter || hunter->GetEntry()!=Garaxxas) return nullptr;
+            actor=hunter;
+        }
         if (!actor || actor->GetTypeId()!=TYPEID_UNIT || actor->GetMapId()!=MapId || Rank(actor->GetEntry())<0)
             return nullptr;
         if (actor->GetEntry()==Boss) return static_cast<Creature*>(actor);
@@ -157,6 +163,10 @@ Plan Build(Player* bot, Plan const& previous) {
             if(c && c->IsInWorld() && c->IsAlive() && c->IsInMap(bot) && c->GetSpawnerGuid()==plan.boss)
                 actors.push_back(c);
         }
+        // Use instance storage and verify the hunter -> priestess chain.
+        if (Creature* pet=instance->GetSingleCreatureFromStorage(Sliver,true);
+            pet && pet->IsInWorld() && pet->IsAlive() && pet->IsInMap(bot) && Leader(pet)==boss)
+            actors.push_back(pet);
         for(Creature* c:actors)
         {
             plan.actors.push_back(c->GetObjectGuid());
@@ -185,11 +195,17 @@ Plan Build(Player* bot, Plan const& previous) {
                 if(c->GetObjectGuid()==previous.focus && Attackable(c)
                     && targetpolicy::Allows(PossibleAttackTargetsValue::IgnoreModeOf(c),false)
                     && !PossibleAttackTargetsValue::ProtectStar(c,bot)) focus=c;
+            // After the priestess, prefer a free pet to releasing a controlled companion.
             if(!focus)
                 for(Creature* c:actors)
                     if(Attackable(c) && targetpolicy::Allows(PossibleAttackTargetsValue::IgnoreModeOf(c),false)
                         && !PossibleAttackTargetsValue::ProtectStar(c,bot)
-                        && !c->IsCrowdControlled()) {focus=c;break;}
+                        && !c->IsCrowdControlled())
+                    {
+                        if (!focus) focus=c;
+                        if (c->GetEntry()==Sliver && std::none_of(previous.controls.begin(),previous.controls.end(),
+                            [c](Task const& task){ return task.target==c->GetObjectGuid(); })) focus=c;
+                    }
             if(!focus)
                 for(Creature* c:actors)
                     if(Attackable(c) && targetpolicy::Allows(PossibleAttackTargetsValue::IgnoreModeOf(c),false)
@@ -213,20 +229,20 @@ Plan Build(Player* bot, Plan const& previous) {
                 {"hibernate",100},{"shackle undead",100},{"repentance",50},{"blind",45},
                 {"hammer of justice",15}};
             for(auto const& choice:choices)
-                if(uint32 id=Known(member,choice.name))
+                if(uint32 id=Known(member,choice.name); id && !(std::string_view(choice.name)=="hibernate" && PlayerbotAI::IsTank(member)))
                     slots.push_back({member,id,choice.name,choice.quality-(PlayerbotAI::IsHeal(member)?5:0)});
         }
-        std::array<std::vector<ControlEdge>,4> edges;
+        std::array<std::vector<ControlEdge>,MaxControls> edges;
         std::vector<Creature*> targets;
         for(Creature* c:actors)
             if(c!=boss && c!=focus && !targetpolicy::IgnoresAll(PossibleAttackTargetsValue::IgnoreModeOf(c))
-                && targets.size()<4) targets.push_back(c);
+                && targets.size()<MaxControls) targets.push_back(c);
         for(unsigned t=0;t<targets.size();++t)
             for(unsigned s=0;s<slots.size();++s)
                 if(Eligible(slots[s],targets[t]))
                 {
                     uint32 const entry=targets[t]->GetEntry();
-                    int quality=slots[s].quality+int(9-Rank(entry));
+                    int quality=slots[s].quality+(entry==Sliver ? 0 : 9-Rank(entry));
                     if(PossibleAttackTargetsValue::IsCcMarked(targets[t],bot)) quality+=100;
                     for(Task const& task:previous.controls)
                         if(task.owner==slots[s].owner->GetObjectGuid() && task.target==targets[t]->GetObjectGuid()
@@ -316,31 +332,7 @@ bool AssignedControl(Player* bot, Unit* caster, SpellEntry const* spell, Unit* t
         return false;
     }
 
-std::array<int, 4> MatchControls(std::array<std::vector<ControlEdge>, 4> const& edges, unsigned slots) {
-        std::array<int, 4> best{{-1,-1,-1,-1}}, current = best;
-        std::vector<bool> used(slots, false);
-        int bestCount = -1, bestQuality = -1;
-        std::function<void(unsigned,int,int)> visit = [&](unsigned target, int count, int quality)
-        {
-            if (target == 4)
-            {
-                if (count > bestCount || (count == bestCount && quality > bestQuality))
-                { best = current; bestCount = count; bestQuality = quality; }
-                return;
-            }
-            for (auto const& edge : edges[target])
-                if (edge.slot < slots && !used[edge.slot])
-                {
-                    used[edge.slot] = true; current[target] = int(edge.slot);
-                    visit(target + 1, count + 1, quality + edge.quality);
-                    used[edge.slot] = false;
-                }
-            current[target] = -1;
-            visit(target + 1, count, quality);
-        };
-        visit(0, 0, 0);
-        return best;
-    }
+
 
 } // ai::delrissa
 
@@ -384,6 +376,11 @@ namespace ai::encountercombat
                 || !PossibleAttackTargetsValue::IsHealerCaster(target)) continue;
             if (interrupt(target)) return ControlResult::Interrupted;
         }
+        // A dispelled task gets the next legal cast before routine refreshes.
+        std::stable_partition(plan.controls.begin(),plan.controls.end(),[bot](delrissa::Task const& task) {
+            Unit* target=bot->GetMap()->GetUnit(task.target);
+            return task.owner==bot->GetObjectGuid() && target && !target->HasAura(task.spell);
+        });
         tasks.swap(plan.controls);
         return ControlResult::Assigned;
     }

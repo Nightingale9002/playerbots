@@ -37,7 +37,9 @@ namespace ai::delrissa {
 
     struct Slot { Player* owner; uint32 spell; char const* name; int quality; };
 
-    // At most four native companions. Each slot is one independently maintainable
+    constexpr uint32 Sliver = 24552, Garaxxas = 24555;
+    constexpr unsigned MaxControls = 5; // four companions and Sliver
+    // Each slot is one independently maintainable
     // spell (not one player); a mage cannot maintain two polymorph assignments.
     struct ControlEdge { unsigned slot; int quality; };
 
@@ -63,8 +65,34 @@ namespace ai::delrissa {
     bool ReleasedFocus(Player* bot,Unit* target);
     bool AllowsDamage(Player* bot,Unit* target);
     bool AssignedControl(Player* bot,Unit* caster,SpellEntry const* spell,Unit* target);
-    std::array<int, 4> MatchControls(std::array<std::vector<ControlEdge>, 4> const& edges,
-        unsigned slots);
+    // Malacrass uses four slots; Delrissa also tracks the hunter pet.
+    template<std::size_t N>
+    std::array<int, N> MatchControls(std::array<std::vector<ControlEdge>, N> const& edges, unsigned slots) {
+        std::array<int, N> best{}, current{};
+        current.fill(-1);
+        std::vector<bool> used(slots, false);
+        int bestCount = -1, bestQuality = -1;
+        std::function<void(unsigned,int,int)> visit = [&](unsigned target, int count, int quality)
+        {
+            if (target == edges.size())
+            {
+                if (count > bestCount || (count == bestCount && quality > bestQuality))
+                { best = current; bestCount = count; bestQuality = quality; }
+                return;
+            }
+            for (auto const& edge : edges[target])
+                if (edge.slot < slots && !used[edge.slot])
+                {
+                    used[edge.slot] = true; current[target] = int(edge.slot);
+                    visit(target + 1, count + 1, quality + edge.quality);
+                    used[edge.slot] = false;
+                }
+            current[target] = -1;
+            visit(target + 1, count, quality);
+        };
+        visit(0, 0, 0);
+        return best;
+    }
 
 } // ai::delrissa
 
