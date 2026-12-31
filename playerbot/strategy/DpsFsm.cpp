@@ -7772,6 +7772,18 @@ namespace ai
         return damage;
     }
 
+    double EstimateFrostboltDps(Player* bot, Unit* target, SpellEntry const* bolt)
+    {
+        if (!bot || !target || !bolt || !bot->HasSpell(bolt->Id)) return 0;
+        Snapshot s;
+        s.bot = bot;
+        s.target = target;
+        int32 gcd = 1500;
+        bot->ApplySpellMod(bolt->Id, SPELLMOD_GLOBAL_COOLDOWN, gcd, false);
+        int const cast = CastMsWithMod(bot->GetPlayerbotAI(), Mem(bot->GetGUIDLow()), s, "frostbolt", -1);
+        return cast < 0 ? 0 : filldamage::Score(FillExpectedDamage(s, bolt), cast, gcd, 1.0f);
+    }
+
     // Sort viable candidates by estimated effective damage per occupied second.
     //   调用方按返回顺序逐个试着放：第一个被拒（移动打断/朝向/核心条件）就试下一个，
     //   一个都放不出才 Hold —— "能读寒冰箭就必须读"这件事由权重保证，不需要再写死顺序。

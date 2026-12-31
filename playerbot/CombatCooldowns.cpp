@@ -220,7 +220,21 @@ namespace {
         Player* bot = ai->GetBot();
         if (!current || !bot->GetGroup() || !bot->GetMap()->IsDungeon()) return 0;
         double health = 0;
-        Creature* leader = delrissa::Leader(current);
+        if (Creature* leader = delrissa::Leader(current))
+        {
+            // All surviving companions must die. Temporary CC (including
+            // banish immunity) delays the switch but does not end the fight.
+            auto const plan = delrissa::Current(bot);
+            if (!plan.active || plan.boss != leader->GetObjectGuid()) return 0;
+            for (ObjectGuid guid : plan.actors)
+            {
+                Creature* actor = bot->GetMap()->GetCreature(guid);
+                if (actor && actor != current && actor->IsAlive() && actor->IsInWorld()
+                    && delrissa::Leader(actor) == leader && !actor->HasAura(delrissa::FakeDeath))
+                    health += actor->GetHealth();
+            }
+            return health;
+        }
         auto count = [&](Unit* next)
         {
             if (!next || next == current || next->GetTypeId() != TYPEID_UNIT || !next->IsAlive()
@@ -232,24 +246,10 @@ namespace {
                 || PossibleAttackTargetsValue::ProtectBreakableCC(next, bot)) return;
             auto const ignore = PossibleAttackTargetsValue::IgnoreModeOf(next, true);
             if (!targetpolicy::Allows(ignore, false) || targetpolicy::IgnoresBurst(ignore)) return;
-            if (leader)
-            {
-                if (delrissa::Leader(next) != leader || !delrissa::Attackable(static_cast<Creature*>(next))
-                    || delrissa::Reserved(bot, next)) return;
-            }
-            else if (!PossibleAttackTargetsValue::AllowsTarget(next, bot)) return;
-            health += next->GetHealth();
+            if (PossibleAttackTargetsValue::AllowsTarget(next, bot)) health += next->GetHealth();
         };
-        if (leader)
-        {
-            // The normal target list is intentionally restricted to the current focus here.
-            for (ObjectGuid guid : delrissa::Current(bot).actors) count(ai->GetUnit(guid));
-        }
-        else
-        {
-            auto const targets = ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>("possible attack targets")->Get();
-            for (ObjectGuid guid : std::set<ObjectGuid>(targets.begin(), targets.end())) count(ai->GetUnit(guid));
-        }
+        auto const targets = ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>("possible attack targets")->Get();
+        for (ObjectGuid guid : std::set<ObjectGuid>(targets.begin(), targets.end())) count(ai->GetUnit(guid));
         return health;
     }
     policy::Burst BurstOf(Player* bot, SpellEntry const* spell, policy::Skill const& skill)
@@ -496,15 +496,28 @@ bool AllowCast(Player* bot, SpellEntry const* spell, bool item, Unit* target)
     if (f.controlled && (!enemy || AttackAction::WaitingForTankThreat(ai,bot,enemy))) return false;
     policy::Burst burst=BurstOf(bot,spell,skill);
     burst.window=hydross::DamageWindowSeconds(bot,enemy);
-    double const followup = spell->Id == frostrescue::Summon && f.valid && !policy::BurstAllowed(f,burst)
-        ? ElementalFollowupHealth(ai, enemy) : 0;
-    f.health += followup;
+    double estimate = 0, followup = 0;
+    if (spell->Id == frostrescue::Summon && f.valid)
+    {
+        // Model only this cast. Do not publish predicted damage to the sampler.
+        if (f.ownDps <= 0)
+        {
+            estimate = dpsfsm::EstimateFrostboltDps(bot, enemy, Entry(ai, "frostbolt"));
+            f.ownDps = estimate;
+            f.teamDps += estimate;
+        }
+        if (!policy::BurstAllowed(f,burst))
+        {
+            followup = ElementalFollowupHealth(ai, enemy);
+            f.health += followup;
+        }
+    }
     bool const budget = policy::BurstAllowed(f,burst);
     bool const allowed = budget && (skill.group || dpsfsm::HasPersonalBurstMana(bot, item ? nullptr : spell));
     if (spell->Id == frostrescue::Summon && std::getenv("BOT_KARA_AUDIT"))
-        sLog.outError("[FROST-BURST] owner=%u target=%u hp=%.0f followup=%.0f team=%.1f own=%.1f duration=%.1f budget=%u allowed=%u",
+        sLog.outError("[FROST-BURST] owner=%u target=%u hp=%.0f followup=%.0f team=%.1f own=%.1f estimated=%.1f duration=%.1f budget=%u allowed=%u",
             bot->GetGUIDLow(), enemy ? enemy->GetEntry() : 0, f.health - followup, followup, f.teamDps, f.ownDps,
-            burst.duration, unsigned(budget), unsigned(allowed));
+            estimate, burst.duration, unsigned(budget), unsigned(allowed));
     return allowed;
 }
 

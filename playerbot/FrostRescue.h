@@ -12,3 +12,8 @@ namespace ai::frostrescue
     bool NeedsRoot(Player* bot, SpellEntry const* spell, Unit* enemy);
     bool SafeHit(Player* bot, SpellEntry const* spell, Unit* enemy);
 }
+
+namespace ai::dpsfsm
+{
+    double EstimateFrostboltDps(Player* bot, Unit* target, SpellEntry const* bolt);
+}
