@@ -240,11 +240,6 @@ Plan Build(Player* bot, Plan const& previous) {
             for(unsigned s=0;s<slots.size();++s)
                 if(Eligible(slots[s],targets[t]))
                 {
-                    // Banish cannot be broken by damage. Avoid starting a new
-                    // immunity on the last add while finishing the penultimate one.
-                    if (targets.size() == 1 && focus && focus != boss && boss->HasAura(FakeDeath)
-                        && focus->GetHealthPercent() <= 25.f && std::string_view(slots[s].name) == "banish"
-                        && !PossibleAttackTargetsValue::IsCcMarked(targets[t], bot)) continue;
                     uint32 const entry=targets[t]->GetEntry();
                     int quality=slots[s].quality+(entry==Sliver ? 0 : 9-Rank(entry));
                     // Prefer controlling melee burst without changing kill order,
