@@ -2,6 +2,7 @@
 #include "playerbot/SimScenario.h"
 #include "playerbot/Refreshment.h"
 #include "playerbot/SimMechanicProbe.h"
+#include "playerbot/PvPLabNagrand.h"
 #include "playerbot/AiFactory.h"
 #include "playerbot/PlayerbotFactory.h"
 #include "playerbot/Talentspec.h"   // premade 天赋（按专精固定一套）
@@ -3865,6 +3866,7 @@ namespace simscenario
     // -----------------------------------------------------------------------
     void Update()
     {
+        pvp_lab_native::Tick();
         TickPrepare();
         TickDummies(Now());
     }
