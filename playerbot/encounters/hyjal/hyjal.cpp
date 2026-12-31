@@ -48,6 +48,21 @@ namespace ai::hyjal
                 && map->GetVariableManager().GetVariable(WORLD_STATE_MOUNT_HYJAL_ENABLE);
         }
 
+        constexpr Post HordeGate{5538.f, -2627.f, 1480.70f};
+        constexpr Post HordeRear{5525.f, -2644.f, 1480.76f};
+        constexpr Post Camp{5487.f, -2706.f, 1481.89f};
+        constexpr Post TrollSide{5466.f, -2720.f, 1483.26f};
+
+        bool Horde(Player* bot)
+        {
+            if (!bot || bot->GetMapId() != 534 || !bot->IsInWorld() || !bot->GetGroup()
+                || !bot->IsWithinDist3d(Camp.x, Camp.y, Camp.z, 180.f)) return false;
+            Map* map = bot->GetMap();
+            auto* data = map->GetInstanceData();
+            return data && data->GetData(TYPE_ANETHERON) == DONE && data->GetData(TYPE_AZGALOR) != DONE
+                && map->GetVariableManager().GetVariable(WORLD_STATE_MOUNT_HYJAL_ENABLE);
+        }
+
         bool At(WorldObject* bot, Post const& point)
         {
             return partypos::ReachedPoint2d(bot, point.x, point.y, PostTolerance);
@@ -268,10 +283,11 @@ namespace ai::hyjal
             encounterposition::DriveBossToPoint(ai, bot, point, MovementOwner::BossMechanic, state->moveAt, state->logAt);
         }
 
-        Post const* RaidSeat(Player* bot, bool heal)
+        unsigned BackLineRank(Player* bot, bool heal, unsigned& count)
         {
             // Keep slots stable through death and battle resurrection.
-            unsigned rank = 0, count = 0;
+            unsigned rank = 0;
+            count = 0;
             for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             {
                 Player* member = ref->getSource();
@@ -281,6 +297,13 @@ namespace ai::hyjal
                 if (member->GetGUIDLow() < bot->GetGUIDLow()) ++rank;
                 ++count;
             }
+            return rank;
+        }
+
+        Post const* RaidSeat(Player* bot, bool heal)
+        {
+            unsigned count;
+            unsigned const rank = BackLineRank(bot, heal, count);
             if (!count || rank >= count) return nullptr;
             if (heal)
             {
@@ -688,7 +711,29 @@ namespace ai::hyjal
             return MaintainHealingReduction(ai, bot, boss);
         }
 
-        // Only count Jaina's abominations. A bear holding ghouls can still
+        // Thrall's waves use two fronts. Keep the ground AoE team together.
+        Post const& HordeStation(Player* bot, unsigned wave)
+        {
+            bool const second = bot->GetMap()->GetInstanceData()->GetData(TYPE_KAZROGAL) == DONE;
+            if (!second && wave == 6) return Camp;
+            bool const air = second ? wave == 2 : wave == 2 || wave == 4 || wave == 7;
+            bool const rain = second && (wave == 3 || wave == 4 || wave == 7);
+            if (air || rain)
+            {
+                bool relief = false;
+                if (PlayerbotAI::IsHeal(bot))
+                {
+                    unsigned count;
+                    unsigned const rank = BackLineRank(bot, true, count);
+                    relief = rank < count / 3;
+                }
+                if (relief || bot->getClass() == CLASS_HUNTER || (rain && Assign(bot).fire == bot))
+                    return !second && (wave == 2 || wave == 4) ? TrollSide : Camp;
+            }
+            return PlayerbotAI::IsTank(bot) ? HordeGate : HordeRear;
+        }
+
+        // Only count event abominations. A bear holding ghouls can still
         // relieve the collector, even when generic tank loads look balanced.
         unsigned AbominationLoad(Player* bear)
         {
@@ -742,12 +787,13 @@ namespace ai::hyjal
 
         std::vector<Creature*> Approaching(Player* bot)
         {
+            Post const& road = Horde(bot) ? HordeGate : Road;
             CreatureList nearby;
             GetCreatureListWithEntryInGrid(nearby, bot,
-                {NPC_GHOUL, NPC_NECRO, NPC_ABOMI, NPC_BANSH, NPC_CRYPT}, 45.f);
+                {NPC_GHOUL, NPC_NECRO, NPC_ABOMI, NPC_BANSH, NPC_CRYPT, NPC_STALK}, 45.f);
             std::vector<Creature*> result;
             for (Creature* c : nearby)
-                if (Invader(bot, c) && c->IsWithinDist3d(Road.x, Road.y, Road.z, 17.f))
+                if (Invader(bot, c) && c->IsWithinDist3d(road.x, road.y, road.z, 17.f))
                     result.push_back(c);
             return result;
         }
@@ -784,19 +830,25 @@ namespace ai::hyjal
 
     bool Invader(Player* bot, Unit* enemy)
     {
-        if (!enemy || enemy->GetMapId() != 534 || !Alliance(bot) || !enemy->IsCreature()
+        if (!enemy || enemy->GetMapId() != 534 || !HoldingGate(bot) || !enemy->IsCreature()
             || !enemy->IsInWorld() || !enemy->IsInMap(bot) || !enemy->IsAlive()
             || enemy->GetCombatManager().IsInEvadeMode() || !static_cast<Creature*>(enemy)->IsTemporarySummon())
             return false;
         auto const source = enemy->GetSpawnerGuid();
+        bool const horde = Horde(bot);
+        uint32 const leader = horde ? NPC_THRALL : NPC_JAINA;
         switch (enemy->GetEntry())
         {
             case NPC_GHOUL: case NPC_NECRO: case NPC_ABOMI: case NPC_BANSH: case NPC_CRYPT:
-                return source.GetEntry() == NPC_JAINA;
+                return source.GetEntry() == leader;
+            case NPC_STALK: case NPC_GARGO: case NPC_FROST:
+                return horde && source.GetEntry() == NPC_THRALL;
+            case NPC_INFERNAL:
+                return horde && (source.GetEntry() == NPC_INFERNAL_RELAY || source.GetEntry() == NPC_INFERNAL_TARGET);
             case 17902: case 17903: case 17967: // Skeletons and carrion beetles
                 if (source.GetEntry() == NPC_NECRO || source.GetEntry() == NPC_CRYPT)
                     if (Creature* owner = bot->GetMap()->GetCreature(source))
-                        return owner->GetSpawnerGuid().GetEntry() == NPC_JAINA;
+                        return owner->GetSpawnerGuid().GetEntry() == leader;
                 return false;
             default: return false;
         }
@@ -804,13 +856,14 @@ namespace ai::hyjal
 
     Player* SlowMage(Player* bot)
     {
+        Post const& road = Horde(bot) ? HordeGate : Road;
         Player* chosen = nullptr;
         for (GroupReference* it = bot->GetGroup()->GetFirstMember(); it; it = it->next())
         {
             Player* p = it->getSource();
             if (p && p->getClass() == CLASS_MAGE && (!chosen || p->GetGUIDLow() < chosen->GetGUIDLow())
                 && p->IsAlive() && p->IsInWorld() && p->IsInMap(bot) && p->GetPlayerbotAI()
-                && p->IsWithinDist3d(Road.x, Road.y, Road.z, 35.f)
+                && p->IsWithinDist3d(road.x, road.y, road.z, 35.f)
                 && encountercombat::HasImprovedBlizzard(p)) chosen = p;
         }
         return chosen;
@@ -837,8 +890,26 @@ namespace ai::hyjal
     Unit* InfernalFocus(PlayerbotAI* ai)
     {
         Player* bot = ai->GetBot();
-        if (!ActiveEncounter(bot) || bot->GetMap()->GetInstanceData()->GetData(TYPE_WINTERCHILL) != DONE
-            || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot)) return nullptr;
+        if (PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot)) return nullptr;
+        if (Horde(bot))
+        {
+            unsigned const wave = bot->GetMap()->GetVariableManager().GetVariable(WORLD_STATE_MOUNT_HYJAL_WAVES);
+            if (!wave) return nullptr;
+            Post const& station = HordeStation(bot, wave);
+            if (&station != &Camp && &station != &TrollSide) return nullptr;
+            CreatureList nearby;
+            GetCreatureListWithEntryInGrid(nearby, bot, {NPC_FROST, NPC_GARGO, NPC_INFERNAL}, 55.f);
+            Creature* best = nullptr;
+            auto priority = [](Creature* c)
+            {
+                return std::make_tuple(c->GetEntry() != NPC_FROST, c->GetHealth(), c->GetGUIDLow());
+            };
+            for (Creature* c : nearby)
+                if (Invader(bot, c) && c->IsInCombat() && bot->IsWithinLOSInMap(c, true)
+                    && (!best || priority(c) < priority(best))) best = c;
+            return best;
+        }
+        if (!ActiveEncounter(bot) || bot->GetMap()->GetInstanceData()->GetData(TYPE_WINTERCHILL) != DONE) return nullptr;
         Creature* boss = Boss(bot);
         if (!boss) return nullptr;
         std::vector<Unit*> adds;
@@ -884,12 +955,12 @@ namespace ai::hyjal
 
     bool IdleRebirth(Player* bot)
     {
-        if (!Alliance(bot) || bot->getClass() != CLASS_DRUID || bot->HasCharmer()
+        if (!HoldingGate(bot) || bot->getClass() != CLASS_DRUID || bot->HasCharmer()
             || !bot->IsAlive() || !bot->getAttackers().empty()) return false;
         auto& world = bot->GetMap()->GetVariableManager();
         if (world.GetVariable(WORLD_STATE_MOUNT_HYJAL_WAVES))
             return !world.GetVariable(WORLD_STATE_MOUNT_HYJAL_ENEMYCOUNT);
-        if (world.GetVariable(WORLD_STATE_MOUNT_HYJAL_ENEMYCOUNT) > 1) return false;
+        if (Horde(bot) || world.GetVariable(WORLD_STATE_MOUNT_HYJAL_ENEMYCOUNT) > 1) return false;
         Creature* boss = Boss(bot);
         if (!boss) return true;
         Tanks const tanks = Assign(bot);
@@ -900,7 +971,7 @@ namespace ai::hyjal
     {
         // Spawning the boss resets WAVES before it reaches the gate.
         // ENABLE lasts until the kill or reset, including that approach.
-        return Alliance(bot);
+        return Alliance(bot) || Horde(bot);
     }
 
     // The gossip starts the event before the first hostile action. Do not wait
@@ -908,10 +979,15 @@ namespace ai::hyjal
     bool Approach(PlayerbotAI* ai)
     {
         Player* bot = ai->GetBot();
-        if (!Alliance(bot) || bot->IsInCombat() || bot->HasCharmer() || !bot->IsAlive()
+        if (!HoldingGate(bot) || bot->IsInCombat() || bot->HasCharmer() || !bot->IsAlive()
             || !dpsfsm::IsNonCombatRecovery(ai) || !partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY()))
             return false;
         unsigned const wave = bot->GetMap()->GetVariableManager().GetVariable(WORLD_STATE_MOUNT_HYJAL_WAVES);
+        if (Horde(bot) && wave && wave <= 8)
+        {
+            auto const& station = HordeStation(bot, wave);
+            return !At(bot, station) && SafePost(bot, station) && Move(ai, station);
+        }
         if (!wave || wave > 8 || partypos::ReachedPoint2d(bot, Road.x, Road.y, 35.f)) return false;
         bool const tank = PlayerbotAI::IsTank(bot);
         auto const& post = !tank ? Rear : bot->getClass() == CLASS_PALADIN ? Road
@@ -947,10 +1023,10 @@ namespace ai::hyjal
 
     Unit* AbominationHandoff(Player* bot)
     {
-        if (!Alliance(bot)) return nullptr;
+        if (!HoldingGate(bot)) return nullptr;
         unsigned const wave = bot->GetMap()->GetVariableManager().GetVariable(WORLD_STATE_MOUNT_HYJAL_WAVES);
         if (!wave || wave > 8) return nullptr;
-        Post const* post = TankPost(bot, CasterWave(bot, wave));
+        Post const* post = Horde(bot) ? &HordeGate : TankPost(bot, CasterWave(bot, wave));
         return post ? ShareAbomination(bot, *post) : nullptr;
     }
 
@@ -967,6 +1043,17 @@ namespace ai::hyjal
                 || !victim->IsAlive() || !Invader(bot, enemy)) return nullptr;
             Player* bear = static_cast<Player*>(victim);
             return bear->GetGroup() == bot->GetGroup() && PlayerbotAI::IsTank(bear) ? bear : nullptr;
+        }
+        if (Horde(bot))
+        {
+            if ((enemy->GetEntry() == NPC_KAZROGAL || enemy->GetEntry() == NPC_AZGALOR)
+                && enemy->GetSpawnerGuid().GetEntry() == NPC_THRALL)
+            {
+                if (canAssist) *canAssist = true;
+                return Assign(bot).main;
+            }
+            if (enemy->GetEntry() == NPC_LESSER_DOOMGUARD) return Assign(bot).fire;
+            return nullptr;
         }
         if (!ActiveEncounter(bot)) return nullptr;
         auto const source = enemy->GetSpawnerGuid().GetEntry();
@@ -1003,34 +1090,37 @@ namespace ai::hyjal
 
     bool Preparing(Player* bot)
     {
-        return Alliance(bot) && bot->GetMap()->GetVariableManager().GetVariable(WORLD_STATE_MOUNT_HYJAL_WAVES)
-            && PlayerbotAI::IsTank(bot) && At(bot, Road) && !Approaching(bot).empty();
+        return HoldingGate(bot) && bot->GetMap()->GetVariableManager().GetVariable(WORLD_STATE_MOUNT_HYJAL_WAVES)
+            && PlayerbotAI::IsTank(bot) && At(bot, Horde(bot) ? HordeGate : Road) && !Approaching(bot).empty();
     }
 
     bool Defend(PlayerbotAI* ai, encountercombat::WavePost& post)
     {
         Player* bot = ai->GetBot();
-        if (!Alliance(bot)) return false;
+        if (!HoldingGate(bot)) return false;
+        bool const horde = Horde(bot);
+        Post const& road = horde ? HordeGate : Road;
         Map* map = bot->GetMap();
         unsigned const wave = map->GetVariableManager().GetVariable(WORLD_STATE_MOUNT_HYJAL_WAVES);
-        if (!wave || wave > 8) { post = {}; return !wave && BossPosition(ai); }
-        bool const second = map->GetInstanceData()->GetData(TYPE_WINTERCHILL) == DONE;
-        unsigned const serial = wave + (second ? 9 : 0);
+        if (!wave || wave > 8) { post = {}; return !horde && !wave && BossPosition(ai); }
+        bool const second = map->GetInstanceData()->GetData(horde ? TYPE_KAZROGAL : TYPE_WINTERCHILL) == DONE;
+        unsigned const serial = wave + (horde ? 18 : 0) + (second ? 9 : 0);
         if (post.instance != bot->GetInstanceId() || post.wave != serial)
             post = {bot->GetInstanceId(), serial, false, false};
 
         // SpawnWave lists necromancers/banshees in these waves only.
-        bool const caster = CasterWave(bot, wave);
+        bool const caster = !horde && CasterWave(bot, wave);
         bool const tank = PlayerbotAI::IsTank(bot);
         bool const collector = tank && bot->getClass() == CLASS_PALADIN;
-        if (collector && !post.field)
+        Post const* station = horde ? &HordeStation(bot, wave) : nullptr;
+        if (collector && !post.field && (!horde || station == &HordeGate))
         {
-            if (!SafePost(bot, Road)) return false;
-            if (!At(bot, Road)) return Move(ai, Road);
+            if (!SafePost(bot, road)) return false;
+            if (!At(bot, road)) return Move(ai, road);
             botmove::Hold(bot, MovementOwner::BossMechanic);
             uint32 const id = ai->GetAiObjectContext()->GetValue<uint32>("spell id", "consecration")->Get();
             DynamicObject* field = id ? bot->GetDynObject(id) : nullptr;
-            if (field && field->IsInWorld() && field->GetDuration() && At(field, Road))
+            if (field && field->IsInWorld() && field->GetDuration() && At(field, road))
             {
                 post.field = true;
                 sLog.outDebug("[HYJAL-GATE] instance=%u wave=%u tank=%u field=%u cover=%u",
@@ -1047,8 +1137,10 @@ namespace ai::hyjal
         // Assemble behind the tanks. Melee may close after contact, while
         // tanks and the back line keep their posts during the wave.
         bool const melee = !tank && ai->IsMelee(bot) && !PlayerbotAI::IsHeal(bot);
-        if (melee && post.arrived && bot->IsInCombat()) return false;
-        Post const* station = tank ? TankPost(bot, caster) : &Rear;
+        // Let mobile defenders pursue fliers and scattered infernals after staging.
+        // Ground casters keep the gate and can still slow successive packs.
+        if ((melee || (horde && station != &HordeRear)) && post.arrived && bot->IsInCombat()) return false;
+        if (!horde) station = tank ? TankPost(bot, caster) : &Rear;
         if (!station) return false;
         Post dest = *station;
         bool const healer = !tank && PlayerbotAI::IsHeal(bot);
@@ -1084,7 +1176,7 @@ namespace ai::hyjal
         {
             auto adds = Approaching(bot);
             if (encountercombat::TryChaseSlow(ai, adds)) return true;
-            if (!adds.empty() && encountercombat::TryBlizzardSlow(ai, adds, Road.x, Road.y, Road.z, true))
+            if (!adds.empty() && encountercombat::TryBlizzardSlow(ai, adds, road.x, road.y, road.z, true))
                 return true;
         }
         return false;
