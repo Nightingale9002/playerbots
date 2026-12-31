@@ -8,6 +8,7 @@
 #include "playerbot/PullbackSafety.h"
 #include "playerbot/FleeTargetPolicy.h"
 #include "playerbot/FleeManager.h"
+#include "playerbot/encounters/delrissa/delrissa.h"
 #include "playerbot/TargetCastAdmission.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "MotionGenerators/MotionMaster.h"
@@ -125,7 +126,8 @@ namespace ai::meleeescape
             && !bot->movespline->Finalized() && bot->GetMotionMaster()->OwnsBotMovement(MovementOwner::MeleeEscape);
         float distance = continuing ? ExitClearance : Clearance;
         for (Unit* enemy : bot->getAttackers())
-            if (Pursuing(bot, enemy) && !fleerules::Ignored(bot, enemy))
+            if (Pursuing(bot, enemy) && (!fleerules::Ignored(bot, enemy)
+                || delrissa::FrozenMeleeClearance(bot, enemy, continuing)))
             {
                 threats.push_back(enemy);
                 float const gap = bot->GetDistance(enemy);

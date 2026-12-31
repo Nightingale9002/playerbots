@@ -51,6 +51,8 @@ namespace ai::delrissa {
     bool Eligible(Slot const& slot, Creature* actor);
     Plan Build(Player* bot, Plan const& previous);
     Plan Current(Player* bot);
+    bool FrozenMeleeClearance(Player* bot, Unit* enemy, bool continuing);
+
     inline bool RescueBlizzard(Player* bot, SpellEntry const* spell)
     {
         return spell && (spell->Id == 10 || spell->Id == 42208) && bot && bot->GetMapId() == MapId

@@ -1,3 +1,5 @@
+#include "playerbot/FrostRescue.h"
+#include "Spells/SpellAuras.h"
 #include "playerbot/EncounterCombat.h"
 #include "AI/ScriptDevAI/include/sc_instance.h"
 #include <iterator>
@@ -11,6 +13,23 @@ namespace ai::delrissa {
 
 // Each of the eight possible companions has a unique entry in the instance.
 static constexpr uint32 Priority[] = {Boss,24553,24557,24559,24558,24561,24555,24556,24554};
+
+// A frozen Delrissa melee companion cannot follow but can still swing.
+// Allow local clearance without enabling normal flight back to the tank.
+bool FrozenMeleeClearance(Player* bot, Unit* enemy, bool continuing)
+{
+    if (bot->GetMapId() != MapId || enemy->hasUnitState(UNIT_STAT_ISOLATED)) return false;
+    switch (enemy->GetEntry())
+    {
+        case 24554: case 24557: case 24559: break;
+        default: return false;
+    }
+    if (!continuing && !enemy->CanReachWithMeleeAttack(bot)) return false;
+    for (Aura const* aura : enemy->GetAurasByType(SPELL_AURA_MOD_ROOT))
+        if (aura->GetId() == frostrescue::Freeze
+            || sSpellMgr.GetFirstSpellInChain(aura->GetId()) == frostrescue::Nova) return true;
+    return false;
+}
 
 int Rank(uint32 entry) {
         for (unsigned i=0; i<std::size(Priority); ++i) if (Priority[i]==entry) return int(i);
