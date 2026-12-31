@@ -94,6 +94,45 @@ namespace ai::curator
                 motion.HoldBotPosition(MovementOwner::BossMechanic);
         }
     }
+    namespace
+    {
+        struct DoomNotice
+        {
+            uint32 checked = 0;
+            bool open = false;
+        };
+
+        void NotifyDoomWindow(Player* bot, Creature* boss)
+        {
+            if (!bot->IsAlive() || bot->isRealPlayer() || !boss->IsInCombat()) return;
+            Group* group = bot->GetGroup();
+            uint32 const now = WorldTimer::getMSTime();
+            encounterstate::Key const key{reinterpret_cast<std::uintptr_t>(bot->GetMap()),
+                bot->GetInstanceId(), group->GetId()};
+            {
+                auto notice = encounterstate::SharedStore<DoomNotice>().Get(key, now);
+                uint32 const elapsed = now - notice->checked;
+                if (notice->checked && elapsed < 500u) return;
+                notice->checked = now;
+                // Both ranks last 60 seconds. Keep the latch through the whole window.
+                bool const wasOpen = notice->open;
+                notice->open = DoomWindow(boss, 603);
+                if (!notice->open || (wasOpen && elapsed < 60000u)) return;
+                if (!partypos::EngagedByParty(bot, boss)) { notice->open = false; return; }
+            }
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* p = ref->getSource();
+                if (!p || !p->IsInWorld() || !p->IsInMap(bot) || !p->IsAlive() || !p->isRealPlayer()
+                    || p->IsGameMaster() || p->getClass() != CLASS_WARLOCK
+                    || (!p->HasSpell(603) && !p->HasSpell(30910))
+                    || boss->GetSpellAuraHolder(603, p->GetObjectGuid())
+                    || boss->GetSpellAuraHolder(30910, p->GetObjectGuid())) continue;
+                bot->Whisper("【馆长】现在对馆长施放厄运诅咒，预计会在唤醒虚弱期引爆。", LANG_UNIVERSAL, p->GetObjectGuid());
+            }
+        }
+    }
+
     bool UpdateFocus(PlayerbotAI* ai)
     {
         Player* bot = ai->GetBot();
@@ -103,6 +142,7 @@ namespace ai::curator
         { m->curatorPickAt = 0; m->curatorPick.Clear(); return false; }
         Creature* boss = ActiveBoss(bot);
         if (!boss) { m->curatorPickAt = 0; m->curatorPick.Clear(); return false; }
+        NotifyDoomWindow(bot, boss);
         if (PlayerbotAI::IsHeal(bot)) { HoldSeat(bot); return true; }
         Unit* pick = boss;
         float nearest = std::numeric_limits<float>::max();
@@ -170,7 +210,7 @@ namespace ai::curator
     bool DoomWindow(Unit* target, uint32 doomId)
     {
         if (!IsBoss(target)
-            || Evocation(target) || target->HasAura(30403)) return false;
+            || target->GetHealthPercent() < 15.0f || Evocation(target) || target->HasAura(30403)) return false;
         auto* combat = dynamic_cast<CombatAI*>(static_cast<Creature*>(target)->AI());
         uint32 remaining = 0;
         if (!combat || !combat->GetCombatActionRemaining(CURATOR_ACTION_FLARE, remaining)) return false;

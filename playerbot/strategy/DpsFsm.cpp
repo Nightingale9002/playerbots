@@ -10773,8 +10773,9 @@ namespace ai
 
     bool ManagedCurseTarget(Player* bot, Unit* target)
     {
-        // Eagle is a ten-player encounter. Keep the 25-player armor policy separate.
-        return encountercombat::OwnCurseOnly(bot, target) || RaidDebuffTarget(bot, target);
+        // Ten-player curse assignments must not inherit the armor policy.
+        return encountercombat::OwnCurseOnly(bot, target) || encountercombat::UsesTimedDoom(target)
+            || RaidDebuffTarget(bot, target);
     }
 
     bool RaidCurseDue(PlayerbotAI* ai, BotMem* m, Unit* target, int slot)
@@ -10795,7 +10796,7 @@ namespace ai
         if (Creature* boss = encountercombat::TimedDoomTarget(s.bot))
         {
             if (!boss->IsAlive() || !boss->IsInCombat()
-                || !RaidDebuffTarget(s.bot, boss) || !partypos::EngagedByParty(s.bot, boss)
+                || !encountercombat::UsesTimedDoom(boss) || !partypos::EngagedByParty(s.bot, boss)
                 || RaidWarlockCurse(ai, m, boss) != ai::raiddebuff::Doom
                 || !RaidCurseDue(ai, m, boss, ai::raiddebuff::Doom)) return false;
             // The current damage target can be a flare; cast on the boss without
