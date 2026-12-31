@@ -2945,17 +2945,66 @@ namespace
             && !spell->HasAttribute(SPELL_ATTR_NO_IMMUNITIES);
     }
 
-    // Only count the next swing/tick and targeted casts still in progress.
-    // A completed burst has no bearing on whether immunity can prevent damage.
+    // MoveCharge(Unit&) faces the selected unit. Its temporary victim can
+    // change as soon as the charge ends. Never keep a predicted victim.
+    static bool ChargingAt(Unit* enemy, Unit* victim)
+    {
+        return enemy->GetVictim() == victim && enemy->movespline && !enemy->movespline->Finalized()
+            && enemy->GetMotionMaster()->GetCurrentMovementGeneratorType() == EFFECT_MOTION_TYPE
+            && enemy->movespline->isFacingTarget()
+            && enemy->movespline->GetFacing().target == victim->GetObjectGuid().GetRawValue();
+    }
+
+    static void ObserveSwings(Player* patient, Unit* enemy, ai::dpsfsm::policy::Pressure& p, bool physicalOnly)
+    {
+        if (enemy->GetTypeId() != TYPEID_UNIT || !enemy->hasUnitState(UNIT_STAT_MELEE_ATTACKING)
+            || !static_cast<Creature*>(enemy)->CanInitiateAttack() || enemy->IsCrowdControlled()
+            || (enemy->AI() && !enemy->AI()->IsMeleeEnabled()) || !patient->CanAttack(enemy)) return;
+        bool const charging = ChargingAt(enemy, patient);
+        if (!charging && !enemy->CanReachWithMeleeAttack(patient)) return;
+        uint32 ready = charging ? uint32(std::max(0, enemy->movespline->ComputeTimeToIndex(enemy->movespline->_Spline().last()))) : 0;
+        if (enemy->IsNonMeleeSpellCasted(false))
+        {
+            Spell* cast = enemy->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            if (!cast || enemy->GetCurrentSpell(CURRENT_CHANNELED_SPELL)) return;
+            ready = std::max(ready, cast->GetCastedTime());
+        }
+        if (ready > p.horizon) return;
+
+        // Mirror Unit::CalculateMeleeDamage without consuming RNG, charges
+        // or executing attack effects. Use the upper normal roll, not a crit.
+        using Swing = ai::dpsfsm::policy::Pressure::Swing;
+        auto swing = [&](WeaponAttackType hand) -> Swing
+        {
+            uint32 const at = std::max(ready, enemy->getAttackTimer(hand));
+            if (at > p.horizon) return {};
+            SpellSchoolMask const school = enemy->GetAttackDamageSchoolMask(hand, true);
+            if ((physicalOnly && school != SPELL_SCHOOL_MASK_NORMAL) || patient->IsImmuneToDamage(school)) return {};
+            uint32 amount = uint32(std::max(0.f, enemy->GetFloatValue(
+                hand == BASE_ATTACK ? UNIT_FIELD_MAXDAMAGE : UNIT_FIELD_MAXOFFHANDDAMAGE)));
+            amount = enemy->MeleeDamageBonusDone(patient, amount, hand, school, nullptr, EFFECT_INDEX_0, DIRECT_DAMAGE, 1, true, false);
+            amount = patient->MeleeDamageBonusTaken(enemy, amount, hand, school);
+            if (school == SPELL_SCHOOL_MASK_NORMAL)
+                amount = uint32(Unit::CalcArmorReducedDamage(enemy, patient, float(amount)));
+            uint32 const period = uint32(enemy->GetFloatValue(uint16(UNIT_FIELD_BASEATTACKTIME) + uint16(hand)));
+            return {at, period, amount};
+        };
+        p.AddSwings(swing(BASE_ATTACK), enemy->hasOffhandWeaponForAttack() ? swing(OFF_ATTACK) : Swing{}, ATTACK_DISPLAY_DELAY);
+    }
+
+    static uint32 CriticalHp(Player* patient)
+    {
+        return uint32(patient->GetMaxHealth() * (sPlayerbotAIConfig.criticalHealth / 100.0f));
+    }
+
     static void ObservePressure(Player* bot, Unit* enemy, ai::dpsfsm::policy::Pressure& p, bool physicalOnly = false)
     {
         if (!enemy || !enemy->IsAlive() || !enemy->IsInWorld() || !enemy->IsInMap(bot)) return;
         if (enemy->GetVictim() == bot && (!physicalOnly
-            || (enemy->GetAttackDamageSchoolMask(BASE_ATTACK) & SPELL_SCHOOL_MASK_NORMAL)))
+            || (enemy->GetMeleeDamageSchoolMask() & SPELL_SCHOOL_MASK_NORMAL)))
         {
             p.focused = true;
-            if (EmergencyMeleePursuit(bot, enemy) && enemy->CanReachWithMeleeAttack(bot))
-                p.hitMs = std::min(p.hitMs, enemy->getAttackTimer(BASE_ATTACK));
+            ObserveSwings(bot, enemy, p, physicalOnly);
         }
         Spell* cast = enemy->GetCurrentSpell(CURRENT_GENERIC_SPELL);
         if (!cast || cast->getState() == SPELL_STATE_FINISHED || cast->m_targets.getUnitTarget() != bot
@@ -2963,6 +3012,7 @@ namespace
             || (physicalOnly && !BlockedByProtection(cast->m_spellInfo))) return;
         p.focused = true;
         if (cast->GetCastedTime() > p.horizon) return;
+        p.meleeOnly = false;
         p.hitMs = std::min(p.hitMs, cast->GetCastedTime());
         for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
             if (cast->m_spellInfo->Effect[i] == SPELL_EFFECT_SCHOOL_DAMAGE)
@@ -2977,6 +3027,7 @@ namespace
                 if (physicalOnly && !BlockedByProtection(aura->GetSpellProto())) continue;
                 uint32 const tick = std::max(0, aura->GetPeriodicTimer());
                 if (tick > p.horizon || (aura->GetAuraDuration() >= 0 && tick > uint32(aura->GetAuraDuration()))) continue;
+                p.meleeOnly = false;
                 p.hitMs = std::min(p.hitMs, tick);
                 uint32 const amount = std::max(0, aura->GetModifier()->m_amount);
                 p.damage += type == SPELL_AURA_PERIODIC_DAMAGE_PERCENT ? bot->GetMaxHealth() * amount / 100 : amount;
@@ -3004,7 +3055,7 @@ namespace
     static bool NeedsRescueCooldown(Player* patient, float threshold, bool physicalOnly = false)
     {
         return CurrentPressure(patient, physicalOnly).NeedsImmunity(patient->GetHealthPercent() < threshold,
-            patient->GetHealthPercent() < sPlayerbotAIConfig.criticalHealth, patient->GetHealth());
+            patient->GetHealthPercent() < sPlayerbotAIConfig.criticalHealth, patient->GetHealth(), CriticalHp(patient));
     }
 
     static void RecoverProtection(Player* member, BotMem* m)
@@ -3024,13 +3075,14 @@ namespace
         m->rescueProtection = 0;
     }
 
-    static bool MeleeOveraggro(Player* bot, Unit* enemy)
+    static bool MeleeOveraggro(Player* bot, Unit* enemy, bool includeCharge = false)
     {
         return enemy && enemy->GetTypeId() == TYPEID_UNIT && enemy->IsAlive()
             && enemy->IsInMap(bot) && partycontrol::executiondetail::NeedsRescue(bot, enemy)
             // A fixating hazard can chase into melee range without ever swinging.
             && (!enemy->AI() || enemy->AI()->IsMeleeEnabled())
-            && enemy->CanReachWithMeleeAttack(enemy->GetVictim());
+            && (enemy->CanReachWithMeleeAttack(enemy->GetVictim())
+                || (includeCharge && ChargingAt(enemy, enemy->GetVictim())));
     }
 
     static bool EmergencyControlAffects(Player* bot, Unit* enemy, SpellEntry const* spell, AuraType aura)
@@ -24715,7 +24767,7 @@ namespace ai
         if (in.role == EmergencyClass::Mage)
         {
             CompletePressure(bot, pressure);
-            in.survivalBlock = pressure.NeedsImmunity(in.lowHealth, in.criticalHealth, bot->GetHealth());
+            in.survivalBlock = pressure.NeedsImmunity(in.lowHealth, in.criticalHealth, bot->GetHealth(), CriticalHp(bot));
         }
         if (in.lowHealth && (in.role == EmergencyClass::Priest || in.role == EmergencyClass::Rogue))
             in.waitForHeal = WaitForHeal(bot);
@@ -27317,15 +27369,15 @@ namespace ai
             unsigned melee = 0;
             if (saveReady && member->getAttackers().size() > 1)
                 for (Unit* enemy : member->getAttackers())
-                    if (enemy->GetVictim() == member && MeleeOveraggro(bot, enemy) && ++melee == 2)
+                    if (enemy->GetVictim() == member && MeleeOveraggro(bot, enemy, true) && ++melee == 2)
                     {
                         if (trySave()) return true;
                         break;
                     }
             for (Unit* enemy : member->getAttackers())
             {
-                if (enemy->GetVictim() != member || !MeleeOveraggro(bot, enemy)) continue;
-                if (control && !enemy->HasAuraType(SPELL_AURA_MOD_STUN)
+                if (enemy->GetVictim() != member || !MeleeOveraggro(bot, enemy, saveReady)) continue;
+                if (control && enemy->CanReachWithMeleeAttack(member) && !enemy->HasAuraType(SPELL_AURA_MOD_STUN)
                     && EmergencyControlAffects(bot, enemy, control, SPELL_AURA_MOD_STUN)
                     && EmergencyCast(ai, m, support, stun, enemy, true)) return true;
                 if (saveReady && melee < 2 && trySave()) return true;

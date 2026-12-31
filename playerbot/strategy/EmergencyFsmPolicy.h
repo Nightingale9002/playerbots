@@ -19,14 +19,41 @@ namespace ai { namespace dpsfsm { namespace policy
         static constexpr unsigned horizon = 1200;
         unsigned hitMs = horizon + 1;
         unsigned healMs = horizon + 1;
-        unsigned damage = 0;
+        unsigned long long damage = 0;
+        bool meleeOnly = true;
+        struct Swing
+        {
+            unsigned at = horizon + 1;
+            unsigned period = 0;
+            unsigned amount = 0;
+        };
+
+        // Attack timers run during charge. A simultaneous main hand wins,
+        // then the core staggers the opposite hand by ATTACK_DISPLAY_DELAY.
+        void AddSwings(Swing main, Swing off, unsigned stagger)
+        {
+            while (main.at <= horizon || off.at <= horizon)
+            {
+                bool const first = main.at <= off.at;
+                Swing& next = first ? main : off;
+                Swing& other = first ? off : main;
+                if (next.at < hitMs) hitMs = next.at;
+                damage += next.amount;
+                if (other.at < next.at + stagger) other.at = next.at + stagger;
+                next.at = next.period && next.period <= horizon - next.at ? next.at + next.period : horizon + 1;
+            }
+        }
         bool focused = false;
 
         bool Imminent() const { return hitMs <= horizon; }
         bool HealFirst() const { return healMs <= horizon && (!Imminent() || healMs + 150 < hitMs); }
-        bool NeedsImmunity(bool low, bool critical, unsigned health) const
+        bool NeedsImmunity(bool low, bool critical, unsigned health, unsigned criticalHp) const
         {
-            return Imminent() && (damage >= health || critical || (low && !HealFirst()));
+            if (!Imminent()) return false;
+            if (damage >= health || critical) return true;
+            // Spell coefficients are incomplete. Keep the existing low-health
+            // rule for casts and periodic effects; quantify ordinary swings.
+            return low && !HealFirst() && (!meleeOnly || health - damage <= criticalHp);
         }
     };
 
