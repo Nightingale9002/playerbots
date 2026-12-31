@@ -15,6 +15,7 @@
 #include "playerbot/BossHealingThreat.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/PartyControl.h"
+#include "playerbot/encounters/delrissa/delrissa.h"
 #include "playerbot/encounters/the_eye_kaelthas/the_eye_kaelthas.h"
 #include "playerbot/DispelPolicy.h"
 #include "playerbot/InterruptControl.h"
@@ -530,6 +531,10 @@ namespace ai { namespace targetadmission {
             && !(star && !damage && !taunt && !targetpolicy::IgnoresAll(ignore))) return false;
         if (auto const decision = encounter.ReservedTarget(damage)) return *decision;
         if (direct && !IsReservedOpening(bot, caster, spell, target)
+            // The tank prepares against Delrissa, while assigned openers
+            // target her companions. AssignedControl rechecks the live pull.
+            && !(assignedControl && longControl && !damage && !taunt && bot->GetMapId() == delrissa::MapId
+                && !bot->IsInCombat() && !target->IsInCombat() && delrissa::AssignedControl(bot, caster, spell, target))
             && dpsfsm::WaitingForPreparation(bot->GetPlayerbotAI(), target)) return reject("preparation");
         if (damage && direct && !AttackAction::IsDamageArea(spell)
             && encounter.DamageHeld()) return false;

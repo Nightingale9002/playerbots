@@ -14,21 +14,20 @@ namespace ai::delrissa {
 // Each of the eight possible companions has a unique entry in the instance.
 static constexpr uint32 Priority[] = {Boss,24553,24557,24559,24558,24561,24555,24556,24554};
 
-// A frozen Delrissa melee companion cannot follow but can still swing.
-// Allow local clearance without enabling normal flight back to the tank.
-bool FrozenMeleeClearance(Player* bot, Unit* enemy, bool continuing)
+static bool DangerousMelee(uint32 entry)
 {
-    if (bot->GetMapId() != MapId || enemy->hasUnitState(UNIT_STAT_ISOLATED)) return false;
-    switch (enemy->GetEntry())
-    {
-        case 24554: case 24557: case 24559: break;
-        default: return false;
-    }
-    if (!continuing && !enemy->CanReachWithMeleeAttack(bot)) return false;
-    for (Aura const* aura : enemy->GetAurasByType(SPELL_AURA_MOD_ROOT))
-        if (aura->GetId() == frostrescue::Freeze
-            || sSpellMgr.GetFirstSpellInChain(aura->GetId()) == frostrescue::Nova) return true;
-    return false;
+    return entry == 24554 || entry == 24557 || entry == 24559;
+}
+
+// Local clearance only. Do not keep running from an equally fast pursuer
+// at the expense of the next heal or control cast.
+bool PursuitClearance(Player* bot, Unit* enemy, bool continuing)
+{
+    if (bot->GetMapId() != MapId || !DangerousMelee(enemy->GetEntry())
+        || enemy->hasUnitState(UNIT_STAT_ISOLATED) || partycontrol::HasLongControl(enemy)) return false;
+    if (enemy->HasAuraType(SPELL_AURA_MOD_ROOT)) return true;
+    return enemy->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED)
+        && (continuing || enemy->GetSpeed(MOVE_RUN) < bot->GetSpeed(MOVE_RUN));
 }
 
 int Rank(uint32 entry) {
@@ -243,6 +242,9 @@ Plan Build(Player* bot, Plan const& previous) {
                 {
                     uint32 const entry=targets[t]->GetEntry();
                     int quality=slots[s].quality+(entry==Sliver ? 0 : 9-Rank(entry));
+                    // Prefer controlling melee burst without changing kill order,
+                    // explicit marks or an existing controller's reservation.
+                    if (DangerousMelee(entry)) quality += 9;
                     if(PossibleAttackTargetsValue::IsCcMarked(targets[t],bot)) quality+=100;
                     for(Task const& task:previous.controls)
                         if(task.owner==slots[s].owner->GetObjectGuid() && task.target==targets[t]->GetObjectGuid()

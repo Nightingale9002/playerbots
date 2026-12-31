@@ -127,7 +127,7 @@ namespace ai::meleeescape
         float distance = continuing ? ExitClearance : Clearance;
         for (Unit* enemy : bot->getAttackers())
             if (Pursuing(bot, enemy) && (!fleerules::Ignored(bot, enemy)
-                || delrissa::FrozenMeleeClearance(bot, enemy, continuing)))
+                || delrissa::PursuitClearance(bot, enemy, continuing)))
             {
                 threats.push_back(enemy);
                 float const gap = bot->GetDistance(enemy);
