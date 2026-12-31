@@ -392,6 +392,18 @@ Action PlanRelief(PlayerbotAI* ai, Unit* target)
     return due ? Action::Relief : Action::None;
 }
 
+bool HasBossBurstTarget(Player* bot, SpellEntry const* spell, Unit* target)
+{
+    PlayerbotAI* ai = bot->GetPlayerbotAI();
+    if (!ai) return false;
+    // Use the same hostile target for the cooldown cap and the benefit check.
+    // Only group haste may use a party target when the caster has no victim.
+    bool const group = policy::Classify(Name(spell)).group;
+    Unit* enemy = BurstEnemy(ai, target, group);
+    return enemy && enemy->GetTypeId() == TYPEID_UNIT && enemy->IsInCombat()
+        && BurstTarget(bot, enemy, !group);
+}
+
 bool AllowCast(Player* bot, SpellEntry const* spell, bool item, Unit* target)
 {
     PlayerbotAI* ai=bot?bot->GetPlayerbotAI():nullptr;
@@ -543,7 +555,7 @@ bool HasBurstCandidate(PlayerbotAI* ai, Unit* target)
     {
         SpellEntry const* spell=Entry(ai,name);
         if (Available(bot,spell) && !bot->HasAura(spell->Id)
-            && bossburst::LongBurstAllowed(bot,spell,false) && AllowCast(bot,spell,false,target)) return true;
+            && bossburst::LongBurstAllowed(bot,spell,false,target) && AllowCast(bot,spell,false,target)) return true;
     }
     auto const trinkets=ai->GetAiObjectContext()->GetValue<std::list<Item*>>("trinkets on use")->Get();
     for(Item* item:trinkets)

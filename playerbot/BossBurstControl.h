@@ -43,7 +43,7 @@ namespace ai { namespace bossburst {
     };
 
     bool OffensiveSpell(SpellEntry const* spell, bool item, unsigned depth = 0);
-    bool LongBurstAllowed(Player* bot, SpellEntry const* spell, bool item);
+    bool LongBurstAllowed(Player* bot, SpellEntry const* spell, bool item, Unit* target);
     bool CheckCast(Unit* caster, SpellEntry const* spell, Item* item, Unit* target,
         std::uint32_t itemId, bool& threatRejected);
     bool AllowCast(Unit* caster, SpellEntry const* spell, Item* item, Unit* target, std::uint32_t itemId = 0);

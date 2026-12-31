@@ -13,6 +13,7 @@ namespace ai { namespace combatcooldowns {
     void ObserveDamage(Unit* dealer, Unit* victim, uint32 damage, bool periodic);
     void ObserveCast(Unit* caster, SpellEntry const* spell);
     bool AllowCast(Player* bot, SpellEntry const* spell, bool item, Unit* target);
+    bool HasBossBurstTarget(Player* bot, SpellEntry const* spell, Unit* target);
     bool HasBurstCandidate(PlayerbotAI* ai, Unit* target);
     double RemainingSeconds(PlayerbotAI* ai, Unit* target);
     Action PlanRelief(PlayerbotAI* ai, Unit* target);

@@ -84,12 +84,12 @@ namespace ai::bossburst
         }
         return false;
     }
-    // [2026-12-31] 五人本战斗爆发上限放宽到 3 分钟，野外仍为 2 分钟。长 CD
-    //   留给团本 boss。取 `max(RecoveryTime, CategoryRecoveryTime)`（两者择一适用，不能相加；
+    // [2026-12-31] 五人本首领与团本不限爆发冷却时长，五人本小怪 3 分钟，野外 2 分钟。
+    //   取 `max(RecoveryTime, CategoryRecoveryTime)`（两者择一适用，不能相加；
     //   GCD `StartRecoveryTime` 更不能算进来），且只拦 `OffensiveSpell()` 认定的爆发类 ——
     //   保命/治疗/复活/资源类（盾墙、圣疗、复生、激活、暗影恶魔、药水）照常可用。
     //   物品（饰品/药水 on-use）与宠物技能不走这里：物品由调用方按 `itemCast` 排除。
-    bool LongBurstAllowed(Player* bot, SpellEntry const* spell, bool item)
+    bool LongBurstAllowed(Player* bot, SpellEntry const* spell, bool item, Unit* target)
     {
         if (item || !spell || !bot || !bot->IsAlive() || !bot->IsInWorld() || !bot->GetMap())
             return true;
@@ -99,7 +99,8 @@ namespace ai::bossburst
             return true;                        // 团本不限
         if (GetSpellRecoveryTime(spell) <= (bot->GetMap()->IsDungeon() ? 180000 : 120000))
             return true;
-        return !OffensiveSpell(spell, false);
+        return !OffensiveSpell(spell, false)
+            || (bot->GetMap()->IsDungeon() && combatcooldowns::HasBossBurstTarget(bot, spell, target));
     }
     bool CheckCast(Unit* caster, SpellEntry const* spell, Item* item, Unit* target,
         uint32 itemId, bool& threatRejected)
@@ -137,7 +138,7 @@ namespace ai::bossburst
         if (!itemCast && (targetadmission::IsManualOpening(bot, caster, spell, target)
             || maulgaropening::Reserved(bot, caster, spell, target))) return true;
         bool const manualHaste = ManualPartyHasteCast::Applies(bot, spell, target, itemCast);
-        if (!manualHaste && !LongBurstAllowed(bot, spell, itemCast)) return reject("policy-long-burst");
+        if (!manualHaste && !LongBurstAllowed(bot, spell, itemCast, target)) return reject("policy-long-burst");
         if (!chaincc::Allows(caster, spell, target)) return reject("policy-chain-control");
         if (target && bot->IsFriend(target) && !vexallus::AllowsHealing(bot, target)) return reject("policy-vexallus-healing");
         // This gate also runs before cast-time startup, unlike resolved-target admission.
