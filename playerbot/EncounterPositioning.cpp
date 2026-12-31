@@ -1269,6 +1269,12 @@ namespace ai
                         float cost = 0.0f;
                         if (!ai::spread::Route(bot, p, path, cost, routeTolerance))
                             continue;
+                        if (admits)
+                        {
+                            auto const& end = path.back();
+                            p = {end.x, end.y, end.z};
+                            if (!admits(p) || !partypos::SafeFromHazards(bot, p.x, p.y)) continue;
+                        }
                         if (maxPathLength > 0.0f && cost > maxPathLength) continue;
                         if (!deferAura && !MurmurAuraPathSafe(bot, path, false)) continue;
                         if (!found || cost < bestCost) { out = p; bestCost = cost; found = true; }
@@ -1695,9 +1701,11 @@ namespace ai
                     state.slotValid = false;
                     return;
                 }
-                if (state.slotValid && partypos::SafeFromHazards(bot, state.slot.x, state.slot.y))
+                if (state.slotValid && partypos::SafeFromHazards(bot, state.slot.x, state.slot.y)
+                    && partypos::SlotHasLosTo(boss, bot, state.slot.x, state.slot.y, state.slot.z))
                 {
-                    if (Distance(current, state.slot) <= 0.5f) return;
+                    if (partypos::ReachedPoint2d(bot, state.slot.x, state.slot.y, 0.5f)
+                        && bot->IsWithinLOSInMap(boss, true)) return;
                     if (!bot->movespline->Finalized()
                         && (bot->movespline->FinalDestination() - G3D::Vector3(state.slot.x, state.slot.y, state.slot.z)).squaredLength() <= 0.25f)
                         return;
@@ -1847,7 +1855,7 @@ namespace ai
                             float const reach = range + bot->GetCombatReach() + anchor->GetCombatReach();
                             float const distSq = anchor->GetDistance(point.x, point.y, point.z, DIST_CALC_NONE);
                             return (healer ? distSq < reach * reach : distSq <= reach * reach)
-                                && partypos::SlotHasLosTo(anchor, bot->GetMap(), point.x, point.y, point.z);
+                                && partypos::SlotHasLosTo(anchor, bot, point.x, point.y, point.z);
                         };
                         auto const here = ai::spread::At(bot);
                         st.slot = here;
@@ -2051,7 +2059,7 @@ namespace ai
                             point.z = boss->GetPositionZ();
                             if (!partypos::TerrainOK(bot->GetMap(), boss->GetPositionZ(), point.x, point.y, point.z)
                                 || !inMelee(point) || !safe(point)
-                                || !partypos::SlotHasLosTo(boss, bot->GetMap(), point.x, point.y, point.z)) continue;
+                                || !partypos::SlotHasLosTo(boss, bot, point.x, point.y, point.z)) continue;
                             candidates.push_back(point);
                         }
                         std::sort(candidates.begin(), candidates.end(), [&](ai::spread::Point const& a, ai::spread::Point const& b)
@@ -2333,7 +2341,7 @@ namespace ai
                         if (member == bot || member->IsGameMaster() || member->GetPositionY() < entry.y) continue;
                         if (bot->IsWithinDistInMap(member, range) && bot->IsWithinLOSInMap(member, true)) continue;
                         if (ai::spread::Distance({home.x, home.y, home.z}, ai::spread::At(member)) >= range
-                            || !partypos::SlotHasLosTo(member, bot->GetMap(), home.x, home.y, home.z)) continue;
+                            || !partypos::SlotHasLosTo(member, bot, home.x, home.y, home.z)) continue;
                         out = home;
                         return true;
                     }
@@ -2370,10 +2378,10 @@ namespace ai
                 {
                     float const distance = ai::spread::Distance(point, ai::spread::At(boss));
                     if (distance < minimum || distance > maximum || zuljin::AtFireGateCenter(point.x, point.y)
-                        || !partypos::SlotHasLosTo(boss, bot->GetMap(), point.x, point.y, point.z)) return false;
+                        || !partypos::SlotHasLosTo(boss, bot, point.x, point.y, point.z)) return false;
                     for (auto const& [healer, range] : healers)
                         if (ai::spread::Distance(point, ai::spread::At(healer)) < range
-                            && partypos::SlotHasLosTo(healer, bot->GetMap(), point.x, point.y, point.z)) return true;
+                            && partypos::SlotHasLosTo(healer, bot, point.x, point.y, point.z)) return true;
                     return false;
                 };
                 // Stay on the ranged ring even when the nearest approach is blocked.

@@ -799,6 +799,16 @@ namespace partypos
 
 
     // [LOS 2026-10-19 站长口径] 远程/治疗/中距离的槽位必须能“看见”BOSS，否则会站成卡视角、放不出技能。
+    // Match WorldObject::IsWithinLOSInMap(target, true) from prospective feet.
+    // Ground clearance uses the current model separately in PathFinder.
+    inline bool SlotHasLosTo(Unit const* target, Unit const* member, float x, float y, float z)
+    {
+        return member && target && member->IsInMap(target)
+            && member->GetMap()->IsInLineOfSight(x, y, z + member->GetCollisionHeight(),
+                target->GetPositionX(), target->GetPositionY(), target->GetPositionZ() + target->GetCollisionHeight(), true);
+    }
+
+    // Unassigned terrain samples (Leotheras ring) have no caster yet.
     inline bool SlotHasLosTo(Unit* boss, Map* map, float x, float y, float z)
     {
         if (!map || !boss)
@@ -811,7 +821,7 @@ namespace partypos
     // 槽位被墙/柱子挡住时，围绕原点找 3/5/8 码内“有视线 + 地面合法 + 无 hazard”的点。
     inline bool AdjustForLos(Player* member, Map* map, Unit* boss, float& x, float& y, float& z)
     {
-        if (SlotHasLosTo(boss, map, x, y, z))
+        if (SlotHasLosTo(boss, member, x, y, z))
             return true;
 
         static float const radius[] = { 3.0f, 5.0f, 8.0f };
@@ -827,7 +837,7 @@ namespace partypos
                     continue;
                 if (!SafeFromHazards(member, nx, ny))
                     continue;
-                if (!SlotHasLosTo(boss, map, nx, ny, ground))
+                if (!SlotHasLosTo(boss, member, nx, ny, ground))
                     continue;
                 x = nx;
                 y = ny;
@@ -1902,7 +1912,7 @@ namespace partypos
                 return reject(CombatPositionDiagnostic::Behind, px, py, pz);
             if (ground && !TerrainOK(member->GetMap(), cz, px, py, pz, false))
                 return reject(CombatPositionDiagnostic::Terrain, px, py, pz);
-            if (!SlotHasLosTo(target, member->GetMap(), px, py, pz))
+            if (!SlotHasLosTo(target, member, px, py, pz))
                 return reject(CombatPositionDiagnostic::Los, px, py, pz);
             if (positionAllowed && !positionAllowed(px, py, pz)) return false;
             if (!playerDirected)
@@ -2106,7 +2116,7 @@ namespace partypos
                 float const distance = Dist2d(px, py, tx, ty);
                 if (distance < minCenterRange || distance > maxCenterRange) return false;
             }
-            if (!SlotHasLosTo(target, member->GetMap(), px, py, pz))
+            if (!SlotHasLosTo(target, member, px, py, pz))
             { if (diagnostic) diagnostic->Reject(CombatPositionDiagnostic::Los, px, py, pz); return false; }
             if (positionAllowed && !positionAllowed(px, py, pz)) return false;
             if (!playerDirected)
@@ -3410,18 +3420,18 @@ namespace partypos
             float const length = Dist2d(x, y, boss->GetPositionX(), boss->GetPositionY());
             if (length < 1.0f || length > 35.0f) return false;
             if (!TerrainOK(map, cz, x, y, z) || !WallBehind(boss, x, y, z)
-                || !SlotHasLosTo(boss, map, x, y, z)
+                || !SlotHasLosTo(boss, tank, x, y, z)
                 || !SafeFromIdleHostiles(tank, x, y, hostiles) || !SafeFromHazards(tank, x, y)
                 || !PathLooksWalkable(map, cx, cy, cz, x, y, z)
                 || !PathSafeFromHazards(tank, cx, cy, cz, x, y, z)) return false;
-            if (Dist2d(cx, cy, x, y) < 0.1f) return true;
+            if (ReachedPoint2d(tank, x, y, 0.5f)) return tank->IsWithinLOSInMap(boss, true);
             PathFinder path(tank);
             if (!path.calculate(x, y, z) || (path.getPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE))) return false;
             auto const& points = path.getPath();
             if (points.size() < 2 || (points.back() - G3D::Vector3(x, y, z)).squaredLength() > 0.25f) return false;
             auto const& end = points.back();
-            if (!SafeFromIdleHostiles(tank, end.x, end.y, hostiles) || !SafeFromHazards(tank, end.x, end.y)) return false;
-            return true;
+            return SlotHasLosTo(boss, tank, end.x, end.y, end.z)
+                && SafeFromIdleHostiles(tank, end.x, end.y, hostiles) && SafeFromHazards(tank, end.x, end.y);
         };
         float z = cz;
         if (usable(cx, cy, z)) { ox = cx; oy = cy; oz = z; return true; }
@@ -3591,10 +3601,10 @@ namespace partypos
             float const dx = x - bx, dy = y - by, dz = z - bz;
             return dx * dx + dy * dy + dz * dz;
         };
-        auto hasRangeLos = [&](Unit* anchor, float x, float y, float z)
+        auto hasRangeLos = [&](Player* member, Unit* anchor, float x, float y, float z)
         {
-            return projectedTank ? map->IsInLineOfSight(x, y, z + 1.5f, bx, by, bz + 1.5f, false)
-                : SlotHasLosTo(anchor, map, x, y, z);
+            return projectedTank && anchor ? map->IsInLineOfSight(x, y, z + member->GetCollisionHeight(), bx, by, bz + anchor->GetCollisionHeight(), true)
+                : SlotHasLosTo(anchor, member, x, y, z);
         };
 
         Plan plan;
@@ -3855,7 +3865,7 @@ namespace partypos
                 float const distanceSq = rangeDistanceSq(rangeAnchor, px, py, pz);
                 return distanceSq <= workingRange * workingRange && distanceSq >= shotMinimum * shotMinimum
                     && (mode != MODE_KNOCKBACK || Dist2d(px, py, bx, by) >= RoleMinDistance(role, danger->GetEntry()))
-                    && hasRangeLos(rangeAnchor, px, py, pz);
+                    && hasRangeLos(member, rangeAnchor, px, py, pz);
             };
 
             // Ordinary combat positioning minimizes displacement. A safe usable
@@ -3907,7 +3917,7 @@ namespace partypos
                         && SafeFromHazards(member, px, py)
                         && TerrainOK(map, currentZ, px, py, pz)
                         && withinWorkingRange(px, py, pz)
-                        && (role == ROLE_HEALER || checkWorkingRange || hasRangeLos(danger, px, py, pz))
+                        && (role == ROLE_HEALER || checkWorkingRange || hasRangeLos(member, danger, px, py, pz))
                         && PathLooksWalkable(map, currentX, currentY, currentZ, px, py, pz);
                 };
                 float candidateZ = currentZ;
@@ -4050,7 +4060,7 @@ namespace partypos
                             {return Dist2d(x,y,used.x,used.y)<5.0f;})) continue;
                     if (!TerrainOK(map,bz,x,y,point.z)) continue;
                     float const distanceSq=target->GetDistance(x,y,point.z,DIST_CALC_NONE);
-                    if (distanceSq>range*range || distanceSq<minimum*minimum || !SlotHasLosTo(target,map,x,y,point.z)
+                    if (distanceSq>range*range || distanceSq<minimum*minimum || !SlotHasLosTo(target,*member,x,y,point.z)
                         || !SafeFromIdleHostiles(leader,x,y,hostiles) || !SafeFromHazards(*member,x,y)
                         || !PathLooksWalkable(map,current.x,current.y,current.z,x,y,point.z)
                         || !PathSafeFromHazards(*member,current.x,current.y,current.z,x,y,point.z)) continue;
@@ -4094,13 +4104,13 @@ namespace partypos
                     && (!useStableRangedSlot
                         || formation.AllowsRangedPosition(map, s.x, s.y, gz, clearance, minimum, range))
                     && (mode != MODE_KNOCKBACK || Dist2d(s.x, s.y, bx, by) >= RoleMinDistance(s.role, danger->GetEntry()))
-                    && hasRangeLos(anchor, s.x, s.y, gz);
+                    && hasRangeLos(member, anchor, s.x, s.y, gz);
             }
             if (member && workingRangeOK && TerrainOK(map, bz, s.x, s.y, gz)
                 && Dist2d(s.x, s.y, sectorX, sectorY) <= 0.05f
                 && SafeFromIdleHostiles(leader, s.x, s.y, hostiles)
                 && SafeFromHazards(member, s.x, s.y)
-                && (losMode || s.role == ROLE_HEALER || hasRangeLos(anchor, s.x, s.y, gz))
+                && (losMode || s.role == ROLE_HEALER || hasRangeLos(member, anchor, s.x, s.y, gz))
                 && PathLooksWalkable(map, member->GetPositionX(), member->GetPositionY(), member->GetPositionZ(), s.x, s.y, gz)
                 && PathSafeFromHazards(member, member->GetPositionX(), member->GetPositionY(), member->GetPositionZ(), s.x, s.y, gz))
                 s.z = gz;
@@ -4150,7 +4160,7 @@ namespace partypos
                     float const range = UsableCombatRange(member, tank, ROLE_HEALER);
                     float const dx = px-tx, dy = py-ty, dz = pz-tz;
                     return dx*dx + dy*dy + dz*dz <= range*range
-                        && map->IsInLineOfSight(px, py, pz+1.5f, tx, ty, tz+1.5f, false);
+                        && map->IsInLineOfSight(px, py, pz + member->GetCollisionHeight(), tx, ty, tz + tank->GetCollisionHeight(), true);
                 };
                 auto valid = [&](float px, float py, float& pz) -> bool
                 {
@@ -4160,7 +4170,7 @@ namespace partypos
                         || !TerrainOK(map, member->GetPositionZ(), px, py, pz)
                         || (shotMinimum > 0.0f && danger->GetDistance(px, py, pz, DIST_CALC_NONE) < shotMinimum * shotMinimum)
                         || !healerWorking(px, py, pz, plan.slots)
-                        || (role != ROLE_HEALER && !SlotHasLosTo(CombatRangeTarget(member, danger), map, px, py, pz))
+                        || (role != ROLE_HEALER && !SlotHasLosTo(CombatRangeTarget(member, danger), member, px, py, pz))
                         || !SafeFromIdleHostiles(leader, px, py, hostiles)
                         || !SafeFromHazards(member, px, py)
                         || !PathLooksWalkable(map, member->GetPositionX(), member->GetPositionY(), member->GetPositionZ(), px, py, pz)

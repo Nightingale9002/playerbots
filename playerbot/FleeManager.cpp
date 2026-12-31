@@ -46,7 +46,7 @@ bool FleeManager::CalculatePursuitPath(PlayerbotAI* ai, Unit* source, std::vecto
             if (!partypos::TerrainOK(bot->GetMap(), bz, x, y, z)) continue;
             float const distance = bounds.Distance(x, y, z);
             if (bounds.tank ? distance >= start-0.5f : distance > bounds.radius) continue;
-            if (bounds.tank && !partypos::SlotHasLosTo(bounds.tank, bot->GetMap(), x, y, z)) continue;
+            if (bounds.tank && !partypos::SlotHasLosTo(bounds.tank, bot, x, y, z)) continue;
             if (!bounds.tank && source->GetDistance(x, y, z) < sourceDistance+1.0f) continue;
             std::vector<pullback::Point> checked;
             if (!pullback::MoveAllowed(bot, x, y, z, &checked, false, nullptr, nullptr, &complete) || checked.size() < 2) continue;

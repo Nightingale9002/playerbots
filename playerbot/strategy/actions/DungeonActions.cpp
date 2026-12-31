@@ -423,7 +423,7 @@ bool MoveAwayFromHazard::Execute(Event& event)
             {
                 return partypos::IsBehindTarget(rearTarget, point.x, point.y)
                     && rearTarget->GetDistance(point.x, point.y, point.z, DIST_CALC_NONE) <= meleeReach
-                    && partypos::SlotHasLosTo(rearTarget, bot->GetMap(), point.x, point.y, point.z);
+                    && partypos::SlotHasLosTo(rearTarget, bot, point.x, point.y, point.z);
             };
             LastMovement& lastMove = AI_VALUE(LastMovement&, "last movement");
             auto& nextDirection = combatmovement::StateOf(bot).escapeHazards.searchCursor;

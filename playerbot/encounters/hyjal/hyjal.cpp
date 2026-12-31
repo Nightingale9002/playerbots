@@ -698,7 +698,7 @@ namespace ai::hyjal
                 auto covered = [&](Player* tank)
                 {
                     return tank && tank->IsWithinDist3d(seat->x, seat->y, seat->z, dpsfsm::HealingTargetRange(bot))
-                        && partypos::SlotHasLosTo(tank, bot->GetMap(), seat->x, seat->y, seat->z);
+                        && partypos::SlotHasLosTo(tank, bot, seat->x, seat->y, seat->z);
                 };
                 // Keep healing while the boss is being carried. A healer who can
                 // currently reach the add tank must not leave that tank uncovered.

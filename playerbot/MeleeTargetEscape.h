@@ -66,7 +66,7 @@ namespace ai::meleeescape
         float const dz=point.z-anchor->GetPositionZ();
         float const range=partypos::UsableCombatRange(bot,anchor,partypos::ROLE_HEALER);
         return dx*dx+dy*dy+dz*dz <= range*range
-            && partypos::SlotHasLosTo(anchor,bot->GetMap(),point.x,point.y,point.z);
+            && partypos::SlotHasLosTo(anchor,bot,point.x,point.y,point.z);
     }
 
     inline float Radius(Player* bot, Unit* enemy, float gap = Clearance)

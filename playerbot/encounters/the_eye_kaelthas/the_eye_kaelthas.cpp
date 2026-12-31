@@ -661,7 +661,7 @@ namespace ai::the_eye_kaelthas
         // healer's working range. Emergency hazard escape remains independent.
         bool GazeCovered(Player* bot, Creature* gaze, float x, float y, float z)
         {
-            if (!partypos::SlotHasLosTo(gaze,bot->GetMap(),x,y,z)) return false;
+            if (!partypos::SlotHasLosTo(gaze,bot,x,y,z)) return false;
             bool hasHealer = false;
             for (auto* ref=bot->GetGroup()->GetFirstMember(); ref; ref=ref->next())
             {

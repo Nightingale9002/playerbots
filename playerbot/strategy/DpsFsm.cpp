@@ -5259,7 +5259,7 @@ namespace
                 && partypos::SafeFromHazards(s.bot, end.x, end.y)
                 && partypos::TerrainOK(s.bot->GetMap(), s.bot->GetPositionZ(), end.x, end.y, ground)
                 && fabsf(ground - end.z) <= 0.75f
-                && partypos::SlotHasLosTo(s.target, s.bot->GetMap(), end.x, end.y, end.z)
+                && partypos::SlotHasLosTo(s.target, s.bot, end.x, end.y, end.z)
                 && partypos::PathSafeFromHazards(s.bot, s.bot->GetPositionX(), s.bot->GetPositionY(),
                     s.bot->GetPositionZ(), end.x, end.y, end.z)
                 && partypos::PathLooksWalkable(s.bot->GetMap(), s.bot->GetPositionX(), s.bot->GetPositionY(),
@@ -8700,7 +8700,7 @@ namespace ai
                         || !partypos::SafeFromHazards(bot, x, y)
                         || !partypos::PathSafeFromHazards(bot, cx, cy, cz, x, y, z)
                         || !partypos::PathLooksWalkable(bot->GetMap(), cx, cy, cz, x, y, z)
-                        || !partypos::SlotHasLosTo(target, bot->GetMap(), x, y, z)
+                        || !partypos::SlotHasLosTo(target, bot, x, y, z)
                         || !MovementAction::IsCombatMovePointSafe(ai, hostiles,
                             WorldPosition(bot->GetMapId(), x, y, z), 0.0f, target))
                         continue;
@@ -8748,7 +8748,7 @@ namespace ai
                 float const candidateDistanceSq = target->GetDistance(x, y, z, DIST_CALC_NONE);
                 if (candidateDistanceSq >= minimum * minimum && candidateDistanceSq <= maximum * maximum
                     && stablePosition(x, y, z)
-                    && partypos::SlotHasLosTo(target, bot->GetMap(), x, y, z)
+                    && partypos::SlotHasLosTo(target, bot, x, y, z)
                     && !partypos::EpochBreathUnsafe(target, x, y)
                     && !partypos::MeleeFrontUnsafe(bot, target, x, y)
                     && partypos::SafeFromHazards(bot, x, y)
@@ -27191,7 +27191,7 @@ namespace ai
         auto holderWorking = [&](float x, float y, float z)
         {
             return !pull.shared || (tankpullhealer::WithinRange(pull.holder, x, y, z, holderRange)
-                && partypos::SlotHasLosTo(pull.holder, bot->GetMap(), x, y, z));
+                && partypos::SlotHasLosTo(pull.holder, bot, x, y, z));
         };
         bool const holderCoveredHere = holderWorking(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
         // A remaining healer can die or lose LOS while this escort is moving.
@@ -27241,7 +27241,7 @@ namespace ai
         {
             return holderWorking(px, py, pz) && (anchor == tank
                 || (tankpullhealer::WithinRange(tank, px, py, pz, range)
-                    && partypos::SlotHasLosTo(tank, bot->GetMap(), px, py, pz)));
+                    && partypos::SlotHasLosTo(tank, bot, px, py, pz)));
         };
         auto allowed = [&](float px, float py, float pz)
         { return meleeescape::ClearAt(bot, meleeThreats, {px,py,pz}) && maintainsCoverage(px, py, pz); };
