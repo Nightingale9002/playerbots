@@ -9795,6 +9795,80 @@ namespace ai
         return allowed;
     }
 
+    // Ranking only. Never credit future ticks or grant cast admission here.
+    static double SeedShortfall(Player* caster, Unit* enemy, SpellEntry const* explosion,
+        float tankThreat, unsigned blasts = 1)
+    {
+        float const cost = AttackAction::AreaDamageThreat(caster, enemy, explosion, blasts);
+        if (!(cost > 0.f) || !std::isfinite(cost)) return 0.;
+        return enemy->getThreatManager().getThreat(caster) + double(cost)
+            - AttackAction::ThreatCeiling(caster, tankThreat);
+    }
+
+    // Reuse the engaged pool before removing occupied hosts. Even a host
+    // which cannot take another seed can still be hit by the explosion.
+    static bool RankHordeSeeds(PlayerbotAI* ai, std::vector<Unit*>& pool)
+    {
+        Player* bot = ai->GetBot();
+        auto const* explosion = sServerFacade.LookupSpellInfo(policy::kSeedExplosionSpell);
+        if (!explosion) return false;
+        uint32 const effects[] = {explosion->Effect[0], explosion->Effect[1], explosion->Effect[2]};
+        int const effect = policy::FindEffectIndex(effects, SPELL_EFFECT_SCHOOL_DAMAGE);
+        if (effect < 0) return false;
+        float const radius = GetSpellRadius(sSpellRadiusStore.LookupEntry(explosion->EffectRadiusIndex[effect]));
+        if (!(radius > 0.f)) return false;
+        auto const covers = [radius](Unit* a, Unit* b)
+        {
+            return policy::WithinRadius(a->GetPositionX() - b->GetPositionX(),
+                a->GetPositionY() - b->GetPositionY(), a->GetPositionZ() - b->GetPositionZ(), radius);
+        };
+        struct Victim { Unit* unit; bool blocked; };
+        std::vector<Victim> victims;
+        std::vector<Unit*> seeded;
+        for (Unit* u : pool)
+            if (u->GetSpellAuraHolder(policy::kSeedLearnedSpell, bot->GetObjectGuid())) seeded.push_back(u);
+        for (Unit* u : pool)
+        {
+            if (!ai::spelladmission::CanAffect(bot, explosion, u)) continue;
+            bool blocked = PossibleAttackTargetsValue::ProtectBreakableCC(u, bot)
+                || !PossibleAttackTargetsValue::AllowsTarget(u, bot) || !partypos::EngagedByParty(bot, u);
+            if (!blocked && AttackAction::IsEliteThreatTarget(u))
+            {
+                unsigned blasts = 1;
+                for (Unit* host : seeded) if (covers(host, u)) ++blasts;
+                blocked = SeedShortfall(bot, u, explosion, ThreatValue::GetTankThreat(ai, u), blasts) >= 0.
+                    && encountercombat::waves::PackThreat(bot, u).action != encountercombat::ThreatAction::Allow;
+            }
+            victims.push_back({u, blocked});
+        }
+        using Score = std::tuple<bool, unsigned, int, unsigned>;
+        std::vector<std::pair<Score, Unit*>> ranked;
+        float const range = partypos::MaxSpellRange(ai, { "seed of corruption" }, 30.f);
+        for (Unit* center : pool)
+        {
+            if (SeedOccupied(bot, center)) continue;
+            unsigned blocked = 0;
+            int hits = 0;
+            for (auto const& v : victims)
+                if (covers(center, v.unit))
+                {
+                    if (v.blocked) ++blocked;
+                    else ++hits;
+                }
+            bool const out = bot->GetDistance(center, true, DIST_CALC_COMBAT_REACH) > range
+                || !bot->IsWithinLOSInMap(center, true);
+            ranked.emplace_back(Score{out || hits < 2, blocked, -hits,
+                unsigned(center->GetAuraCount(policy::kSeedLearnedSpell))}, center);
+        }
+        std::sort(ranked.begin(), ranked.end(), [](auto const& a, auto const& b)
+        {
+            return a.first != b.first ? a.first < b.first : SeedHealthOrder(a.second, b.second);
+        });
+        pool.clear();
+        for (auto const& item : ranked) pool.push_back(item.second);
+        return true;
+    }
+
     static Creature* JanalaiSeedTarget(PlayerbotAI* ai, BotMem* m)
     {
         Player* bot = ai->GetBot();
@@ -21116,7 +21190,16 @@ namespace ai
         float lowestLead = 0.0f;
         bool const gateWave = bot->GetMapId() == 534 && !assignment.ownsTargets && !assignedBoss;
         Unit* gateTarget = nullptr;
-        std::tuple<float, float, uint32> gateOrder{};
+        std::tuple<bool, double, float, float, uint32> gateOrder{};
+        std::vector<Player*> seedCasters;
+        if (gateWave && bot->getClass() == CLASS_PALADIN && ai::hyjal::HordeWave(bot))
+            for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* p = ref->getSource();
+                if (p && p->getClass() == CLASS_WARLOCK && p->IsAlive() && p->IsInWorld()
+                    && p->IsInMap(bot) && !p->HasCharmer() && p->HasSpell(policy::kSeedLearnedSpell)
+                    && p->IsInCombat() && p->IsWithinDistInMap(bot, 45.f)) seedCasters.push_back(p);
+            }
         float lostDist = 1.0e9f, freshDist = 1.0e9f, rescueDist = 1.0e9f;
         // [2026-11-08 站长口径] 坦克接管目标**按优先级表排序**，不能只看距离：
         //   实测 557：召唤者 18313(priority=3) 站在坦克 2 码外 962 秒没被选中，
@@ -21157,7 +21240,18 @@ namespace ai
                 // a projected Seed explosion can cost more than that minimum.
                 if (gateWave && victim == bot && bot->CanReachWithMeleeAttack(u) && ai::hyjal::Invader(bot, u))
                 {
-                    auto const order = std::make_tuple(lead, mine, u->GetGUIDLow());
+                    // Unsecured targets still come first. Once secured, build
+                    // room for a first blast before padding an already safe lead.
+                    bool const secured = tanksplit::HasSecuredMob(*u, *bot, lead);
+                    double deficit = 0.;
+                    if (secured && !seedCasters.empty() && AttackAction::IsEliteThreatTarget(u))
+                    {
+                        auto const* blast = sServerFacade.LookupSpellInfo(policy::kSeedExplosionSpell);
+                        if (blast)
+                            for (Player* p : seedCasters)
+                                deficit = std::max(deficit, SeedShortfall(p, u, blast, mine));
+                    }
+                    auto const order = std::make_tuple(secured, -deficit, lead, mine, u->GetGUIDLow());
                     if ((!gateTarget || order < gateOrder) && bot->IsWithinLOSInMap(u, true))
                     {
                         gateTarget = u;
@@ -21648,7 +21742,7 @@ namespace ai
 
         // Do not replace a rescue, a lost target or an explicit transfer.
         if (gateTarget && !rescue && !lost && !pullPlan.handoff && st == State::Maintain
-            && (onMe > 1 || !tanksplit::HasSecuredMob(*gateTarget, *bot, std::get<0>(gateOrder))))
+            && (onMe > 1 || !tanksplit::HasSecuredMob(*gateTarget, *bot, std::get<2>(gateOrder))))
             lowThreat = gateTarget;
         Unit* const rescueTarget = tankPickupAdds >= 1.0 ? rescue : nullptr;
         Unit* const approachTarget = rescueTarget ? rescueTarget : (lost ? lost : (lowThreat ? lowThreat : s.target));
@@ -25960,7 +26054,10 @@ namespace ai
             s.aoeLayer = true;
             return TryEncounterAddAoe(ai, m, s, encountercombat::waves::Collector(bot));
         }
-        if (seedSpec)
+        bool const rankedSeeds = seedSpec && !packFocus && bot->GetMapId() == 534 && ai::hyjal::HordeWave(bot)
+            && std::any_of(candidates.begin(), candidates.end(), [bot](Unit* u) { return ai::hyjal::Invader(bot, u); })
+            && RankHordeSeeds(ai, candidates);
+        if (seedSpec && !rankedSeeds)
         {
             candidates.erase(std::remove_if(candidates.begin(),candidates.end(),[&](Unit* enemy)
             {
