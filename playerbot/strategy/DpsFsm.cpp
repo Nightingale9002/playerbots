@@ -27387,6 +27387,30 @@ namespace ai
         bool const paladin = bot->getClass() == CLASS_PALADIN;
         bool const bear = bot->getClass() == CLASS_DRUID && TankIsBearForm(bot);
         bool const priest = bot->getClass() == CLASS_PRIEST && m->spec == Spec::Discipline;
+        if (bot->getClass() == CLASS_HUNTER && bot->GetMapId() == delrissa::MapId)
+        {
+            auto const plan = delrissa::Current(bot);
+            Unit* enemy = plan.active && plan.focus ? bot->GetMap()->GetUnit(plan.focus) : nullptr;
+            if (!EmergencyMeleePursuit(bot, enemy) || !partycontrol::executiondetail::NeedsRescue(bot, enemy)
+                || enemy->GetEntry() == delrissa::Boss || !PossibleAttackTargetsValue::IsMeleeAttacker(enemy, true)
+                || partycontrol::PendingLongControl(bot, nullptr, enemy)
+                || PossibleAttackTargetsValue::ProtectBreakableCC(enemy, bot)
+                || !enemy->IsWithinDistInMap(enemy->GetVictim(), 10.f)) return false;
+            Player* victim = static_cast<Player*>(enemy->GetVictim());
+            if (victim->GetObjectGuid() == bot->GetGroup()->GetMainTankGuid()
+                || (!PlayerbotAI::IsHeal(victim) && !ai->IsRanged(victim))) return false;
+
+            // Intimidation is delivered by the pet's next hit. Never send it
+            // across the room or away from the released damage target.
+            Pet* pet = bot->GetPet();
+            if (pet && pet->IsAlive() && pet->GetVictim() == enemy && pet->CanReachWithMeleeAttack(enemy)
+                && bot->HasSpell(19577) && bot->IsSpellReady(19577)
+                && EmergencyControlAffects(bot, enemy, sServerFacade.LookupSpellInfo(24394), SPELL_AURA_MOD_STUN)
+                && EmergencyCast(ai, m, support, "intimidation", bot, true)) return true;
+            return !enemy->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED) && !enemy->IsImmobilizedState()
+                && EmergencyControlAffects(bot, enemy, sServerFacade.LookupSpellInfo(5116), SPELL_AURA_MOD_DECREASE_SPEED)
+                && EmergencyCast(ai, m, support, "concussive shot", enemy, true);
+        }
         if (!paladin && !bear && !priest) return false;
 
         // The opening focus can move from the tank to the healer before
