@@ -29629,14 +29629,19 @@ namespace ai
                         s.target->GetPositionY(),s.target->GetPositionZ(),s.target)) return true;
                 }
                 if (TryCast(ai,m,s,"fire blast",nullptr)) return true;
-                // A nonlethal Ice Lance costs the same GCD as Scorch.
-                // Keep ordinary spell admission, including pending direct hits.
-                if (m->spec==Spec::Fire && !s.moving && !s.target->isFrozen()
-                    && !static_cast<Creature*>(s.target)->IsTotem() && !encountercombat::QuickKillPack(s.target))
+                // A nonlethal Ice Lance spends a full GCD, even on high-health totems.
+                // Try direct damage through the same cast admission and immunity checks.
+                if (!s.moving && !s.target->isFrozen() && !encountercombat::QuickKillPack(s.target))
                 {
-                    uint32 const lance=SpellId(ai,s.bot,m,"ice lance",false);
-                    if (!lance || FillExpectedDamage(s,sServerFacade.LookupSpellInfo(lance))<s.target->GetHealth())
-                        return CastFirst(ai,m,s,{"scorch","ice lance","arcane blast","frostbolt"});
+                    uint32 const lance = SpellId(ai, s.bot, m, "ice lance", false);
+                    if (!lance || FillExpectedDamage(s, sServerFacade.LookupSpellInfo(lance)) < s.target->GetHealth())
+                    {
+                        if (m->spec == Spec::Arcane)
+                            return CastFirst(ai,m,s,{"arcane blast","scorch","frostbolt","ice lance"});
+                        if (m->spec == Spec::Frost)
+                            return CastFirst(ai,m,s,{"frostbolt","scorch","arcane blast","ice lance"});
+                        return CastFirst(ai,m,s,{"scorch","arcane blast","frostbolt","ice lance"});
+                    }
                 }
                 return TryCast(ai,m,s,"ice lance",nullptr)
                     || (!s.moving && CastFirst(ai,m,s,{"scorch","arcane blast","frostbolt"}));
