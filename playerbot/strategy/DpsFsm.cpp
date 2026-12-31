@@ -12748,9 +12748,13 @@ namespace ai
         if (slot == TOTEM_SLOT_EARTH && m->shFearFoe) return "tremor totem";
         if (slot == TOTEM_SLOT_AIR && m->shSpellFoe && ShHasTotem(ai, m, s, "grounding totem"))
             return "grounding totem";
+        // Fire Nova detonates later and Magma pulses repeatedly. Neither can
+        // be recalled between a helper being sheeped and the next hit.
+        bool const areaFire = c.inAoe && slot == TOTEM_SLOT_FIRE
+            && (s.bot->GetMapId() != delrissa::MapId || delrissa::Current(s.bot).controls.empty());
         // Single-target elemental support keeps its hit/crit buff through burst
         // windows, including an already active fire elemental in the same slot.
-        if (slot == TOTEM_SLOT_FIRE && c.elemental && !c.inAoe
+        if (slot == TOTEM_SLOT_FIRE && c.elemental && !areaFire
             && ShHasTotem(ai, m, s, "totem of wrath"))
             return "totem of wrath";
         if (slot == TOTEM_SLOT_FIRE && ShElementalTotemActive(ai, m, s, slot, "fire elemental totem"))
@@ -12778,9 +12782,9 @@ namespace ai
                     return "stoneskin totem";
                 case TOTEM_SLOT_FIRE:
                     // AOE 起手只放一次火元素新星（5 秒后自己炸），之后火焰槽回到熔岩图腾
-                    if (c.inAoe && !m->shAoeNova && ShHasTotem(ai, m, s, "fire nova totem"))
+                    if (areaFire && !m->shAoeNova && ShHasTotem(ai, m, s, "fire nova totem"))
                         return "fire nova totem";
-                    if (c.inAoe)
+                    if (areaFire)
                         return ShHasTotem(ai, m, s, "magma totem") ? "magma totem" : "searing totem";
                     // 站长口径：元素火焰槽 = 愤怒图腾（3% 命中 + 3% 法爆）；没这天赋就退回灼热
                     return ShHasTotem(ai, m, s, "totem of wrath") ? "totem of wrath" : "searing totem";
@@ -12798,9 +12802,9 @@ namespace ai
                 case TOTEM_SLOT_EARTH: return "strength of earth totem";
                 case TOTEM_SLOT_FIRE:
                     // 站长口径：群架熔岩图腾、单体灼热图腾；AOE 起手先来一发火元素新星（只一次）
-                    if (c.inAoe && !m->shAoeNova && ShHasTotem(ai, m, s, "fire nova totem"))
+                    if (areaFire && !m->shAoeNova && ShHasTotem(ai, m, s, "fire nova totem"))
                         return "fire nova totem";
-                    return c.inAoe ? "magma totem" : "searing totem";
+                    return areaFire ? "magma totem" : "searing totem";
                 case TOTEM_SLOT_WATER: return "mana spring totem";
                 case TOTEM_SLOT_AIR:   return c.twist ? "grace of air totem" : "windfury totem";
             }
