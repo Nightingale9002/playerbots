@@ -423,7 +423,7 @@ namespace
 
 bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* target, bool strictEliteArea)
 {
-    if (encountercombat::BypassesThreatControl(bot, target)) return false;
+    if (PossibleAttackTargetsValue::IgnoresThreat(target) || encountercombat::BypassesThreatControl(bot, target)) return false;
     if (!strictEliteArea && bot && bot->GetMapId() == 534 && hyjal::SafeRainShot(bot, target)) return false;
     if (!ai || !bot || !bot->IsInWorld()) return false;
     // A stale corpse/despawned selection must not hold the non-combat engine.
@@ -435,14 +435,8 @@ bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* targe
     if (ai->IsTank(bot)) return false;
     // An assigned pickup tank can coexist with a threat-free damage window.
     if (!strictEliteArea && encountercombat::BurnWithoutThreatCap(bot, target)) return false;
-    // Pickup ownership protects the pull. Once engaged, the explicit
-    // ignore-threat flag also applies to an assigned target (direct hits only).
     if (encountergroup::HasAssignedOwner(bot, target))
-    {
-        if (encountergroup::IsOwner(bot, target)) return false;
-        return strictEliteArea || !target || !target->IsInCombat()
-            || !targetpolicy::IgnoresThreat(PossibleAttackTargetsValue::IgnoreModeOf(target));
-    }
+        return !encountergroup::IsOwner(bot, target);
     if ((!target || !target->IsIgnoringMisdirection()) && RedirectingThreatToTank(bot)) return false;
     Map const* map = bot->GetMap();
     if (!map || (!map->IsDungeon() && !map->IsContinent())) return false;
@@ -450,7 +444,6 @@ bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* targe
     if (target && (target->GetTypeId() != TYPEID_UNIT ||
         (!strictEliteArea && MaNGOS::XP::IsTrivialLevelDifference(bot->GetLevel(), target->GetLevelForTarget(bot)))
         || (map->IsContinent() && !static_cast<Creature const*>(target)->IsElite()))) return false;
-    if (!strictEliteArea && targetpolicy::IgnoresThreat(PossibleAttackTargetsValue::IgnoreModeOf(target))) return false;
     // [2026-12-11 站长口径] 治疗不再豁免：同样走 100% 停手 / 90% 继续。
     return HasThreatTank(ai, bot);
 }
@@ -1121,6 +1114,7 @@ namespace
     bool VictimThreatWouldOverdraw(PlayerbotAI* ai, Player* bot, Unit* unit,
         SpellEntry const* spell, unsigned seedExplosions)
     {
+        if (PossibleAttackTargetsValue::IgnoresThreat(unit)) return false;
         if (auto const pack = encountercombat::waves::PackThreat(bot, unit); pack.Applies())
             return pack.Holds();
         float const selfThreat = unit->getThreatManager().getThreat(bot);
@@ -1231,7 +1225,7 @@ bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* targ
 bool AttackAction::WaitingForCastThreat(Player* bot, Unit* target, SpellEntry const* spell)
 {
     if (!bot || !target || !spell || !bot->CanAttack(target)) return false;
-    if (misdirection::RedirectedShot(bot,target,spell)) return false;
+    if (PossibleAttackTargetsValue::IgnoresThreat(target) || misdirection::RedirectedShot(bot,target,spell)) return false;
     // A moving victim supplies the threat ceiling for alternating slow casters.
     // Keep rank-one Blizzard available even when direct damage must pause.
     if (!IsUtilityBlizzard(spell) && encountercombat::UseVictimThreatCeiling(bot,target))
@@ -1255,10 +1249,6 @@ bool AttackAction::WaitingForCastThreat(Player* bot, Unit* target, SpellEntry co
     bool const immune = target->GetTypeId() == TYPEID_UNIT && ai::combatcontrol::IsImmuneToTaunt(target);
     if (immune)
     {
-        // Totems reject taunt by subtype. An explicitly threat-free totem
-        // has no pickup tank to supply the usual immune-boss ceiling.
-        if (static_cast<Creature*>(target)->IsTotem()
-            && targetpolicy::IgnoresThreat(PossibleAttackTargetsValue::IgnoreModeOf(target))) return false;
         // A designated caster tank supplies the ceiling for this enemy.
         // Comparing its next spell against its own threat blocks pickup.
         if (ai->IsTank(bot) || encountergroup::Owner(bot,target)==bot || !HasThreatTank(ai, bot)) return false;
@@ -1269,12 +1259,6 @@ bool AttackAction::WaitingForCastThreat(Player* bot, Unit* target, SpellEntry co
         && !target->IsInCombat() && !target->getThreatManager().getCurrentVictim()) return false;
     if (auto const decision = encountercombat::ThreatFor(bot, target); decision.OverridesSpell(immune))
         return decision.Holds();
-    // The immune-target forecast bypasses ShouldControlThreat. Respect
-    // the same direct-hit flag after encounter holds, never for an AoE.
-    if (immune && target->IsInCombat()
-        && targetpolicy::IgnoresThreat(PossibleAttackTargetsValue::IgnoreModeOf(target))
-        && !IsDamageArea(spell)) return false;
-
     std::set<uint32> path;
     double const extra = CompleteSpellThreat(bot, target, spell, path, 1, true);
     if (!std::isfinite(extra))
@@ -1293,6 +1277,7 @@ bool AttackAction::WaitingForCastThreat(Player* bot, Unit* target, SpellEntry co
 
 bool AttackAction::WaitingForTankThreat(PlayerbotAI* ai, Player* bot, Unit* target, SpellEntry const* damageSpell, unsigned seedExplosions)
 {
+    if (PossibleAttackTargetsValue::IgnoresThreat(target)) return false;
     bool const eliteArea = IsEliteThreatTarget(target) && IsDamageArea(damageSpell);
     // [2026-12-10 站长口径] 1 级暴风雪是**减速工具**：精英也放行（不需要仇恨）。
     //   只有它自己的低伤害承担风险，不因为目标是精英就挡住减速覆盖。

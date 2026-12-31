@@ -4,6 +4,7 @@
 #include "playerbot/encounters/the_eye_kaelthas/the_eye_kaelthas.h"
 #include "playerbot/encounters/vashj/vashj.h"
 #include "playerbot/BossHealingThreat.h"
+#include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 
 namespace ai::bosshealing
 {
@@ -40,7 +41,7 @@ namespace ai::bosshealing
             auto* boss = dynamic_cast<Creature*>(ref->getSource()->getOwner());
             if (!boss || !boss->IsAlive() || !boss->IsInCombat() || !boss->IsInMap(target)
                 || boss->IsCrowdControlled() || boss == caster || !boss->CanAttack(caster) || !IsBoss(boss)
-                || leotheras::Whirling(boss) || delrissa::RandomThreat(boss))
+                || PossibleAttackTargetsValue::IgnoresThreat(boss) || leotheras::Whirling(boss) || delrissa::RandomThreat(boss))
                 continue;
 
             // Skip the shield and post-reset boss prediction. Native healing

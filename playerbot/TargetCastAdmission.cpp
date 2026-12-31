@@ -84,7 +84,7 @@ namespace ai { namespace targetadmission {
         if (!AllowsEncounterAttack(bot, caster, target)) return false;
         // The native swing gate also runs after the tank FSM restarts Attack().
         // A held off-tank must not rebuild threat through automatic melee.
-        if (bot && encountercombat::ThreatFor(bot, target).Holds()) return false;
+        if (bot && !PossibleAttackTargetsValue::IgnoresThreat(target) && encountercombat::ThreatFor(bot, target).Holds()) return false;
         if (bot && caster == bot)
             if (PullStrategy* pull = PullStrategy::Get(bot->GetPlayerbotAI());
                 pull && pull->GetTarget() == target && pull->HasAcceptedPlayerPull()

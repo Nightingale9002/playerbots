@@ -3309,9 +3309,10 @@ namespace
                     memory->controlledChains.emplace(spell->Id, jumpTarget->GetObjectGuid());
                     return reject(4, enemy);
                 }
-                if (damage && needsBlizzardSlow && encountercombat::IncomingToTank(enemy)
+                bool const ignoreThreat = damage && PossibleAttackTargetsValue::IgnoresThreat(enemy);
+                if (!ignoreThreat && damage && needsBlizzardSlow && encountercombat::IncomingToTank(enemy)
                     && (encountercombat::IsPackSeedTarget(bot, enemy) || encountercombat::waves::IsHatchling(enemy))) return reject(6, enemy);
-                if (damage && needsBlizzardSlow && encountercombat::waves::IsHatchling(enemy))
+                if (!ignoreThreat && damage && needsBlizzardSlow && encountercombat::waves::IsHatchling(enemy))
                 {
                     bool const loose = encountercombat::waves::LooseFor(collector, enemy);
                     if (encountercombat::waves::Incoming(collector, enemy)) return reject(6, enemy);
@@ -3357,7 +3358,7 @@ namespace
                 bool const elite = AttackAction::IsEliteThreatTarget(enemy);
                 // Protection and the ordinary 50% allowance cannot spend an
                 // elite's threat margin, including during channel rechecks.
-                if (!scenario && elite && AttackAction::WaitingForTankThreat(ai, bot, enemy, spell)) return reject(3, enemy);
+                if (!ignoreThreat && !scenario && elite && AttackAction::WaitingForTankThreat(ai, bot, enemy, spell)) return reject(3, enemy);
                 if (!checkPack) { ++hits; continue; }
                 // A safe rescue may hit a free Delrissa companion outside the kill focus.
                 if (!PossibleAttackTargetsValue::AllowsTarget(enemy, bot)
@@ -3366,7 +3367,7 @@ namespace
                     return reject(1, enemy);
                 }
 
-                if (!scenario && !defensive)
+                if (!ignoreThreat && !scenario && !defensive)
                 {
                     bool const held = !elite && !ai::encountercombat::gauntlet::ProtectedAoe(bot, enemy)
                         && AttackAction::WaitingForTankThreat(ai, bot, enemy, spell);
@@ -10034,7 +10035,7 @@ namespace ai
             return false;
         if (std::any_of(blast.begin(), blast.end(), [](Unit* victim)
             { return encountercombat::waves::IsHatchling(victim); }) && !encountercombat::waves::AoeReady(s.bot, WaveEntries)) return false;
-        unsigned passed = 0;
+        unsigned passed = 0, checked = 0;
         auto const groupTargets = encountertactics::GroupDamageTargets(s.bot);
         for (Unit* victim : blast)
         {
@@ -10046,8 +10047,9 @@ namespace ai
                 m->controlledChains.emplace(learnedSeedId, primary->GetObjectGuid());
                 return false;
             }
-            // Only cleanup waives the projection. First-pass adds still pay
-            // for the seed and the explosions that can reach this victim.
+            // Keep marked victims in the damage footprint but out of both sides of the threat budget.
+            if (PossibleAttackTargetsValue::IgnoresThreat(victim)) continue;
+            ++checked;
             auto const pack = encountercombat::waves::PackThreat(s.bot, victim);
             if (pack.Applies())
             {
@@ -10075,14 +10077,14 @@ namespace ai
         }
         // The same 50% footprint budget as other damage AOE. Do not demand
         // that every ordinary chain-explosion victim have a full threat lead.
-        bool const allowed = !blast.empty() && passed * 2 >= blast.size();
+        bool const allowed = !blast.empty() && passed * 2 >= checked;
         uint32 const now = WorldTimer::getMSTime();
         if (PlayerbotAI::PullAdmissionTraceEnabled()
             && (!m->wlSeedThreatLogAt || WorldTimer::getMSTimeDiff(m->wlSeedThreatLogAt, now) >= 1000))
         {
             m->wlSeedThreatLogAt = now ? now : 1;
             sLog.outError("[AOE-BUDGET] ms=%u bot=%u spell=%u targets=%zu passed=%u allowed=%u",
-                now, s.bot->GetGUIDLow(), learnedSeedId, blast.size(), passed, uint32(allowed));
+                now, s.bot->GetGUIDLow(), learnedSeedId, size_t(checked), passed, uint32(allowed));
         }
         return allowed;
     }
@@ -10124,7 +10126,7 @@ namespace ai
             if (!ai::spelladmission::CanAffect(bot, explosion, u)) continue;
             bool blocked = PossibleAttackTargetsValue::ProtectBreakableCC(u, bot)
                 || !PossibleAttackTargetsValue::AllowsTarget(u, bot) || !partypos::EngagedByParty(bot, u);
-            if (!blocked && AttackAction::IsEliteThreatTarget(u))
+            if (!blocked && AttackAction::IsEliteThreatTarget(u) && !PossibleAttackTargetsValue::IgnoresThreat(u))
             {
                 unsigned blasts = 1;
                 for (Unit* host : seeded) if (covers(host, u)) ++blasts;
@@ -21613,7 +21615,8 @@ namespace ai
                     // room for a first blast before padding an already safe lead.
                     bool const secured = tanksplit::HasSecuredMob(*u, *bot, lead);
                     double deficit = 0.;
-                    if (secured && !seedCasters.empty() && AttackAction::IsEliteThreatTarget(u))
+                    if (secured && !seedCasters.empty() && AttackAction::IsEliteThreatTarget(u)
+                        && !PossibleAttackTargetsValue::IgnoresThreat(u))
                     {
                         auto const* blast = sServerFacade.LookupSpellInfo(policy::kSeedExplosionSpell);
                         if (blast)
@@ -28630,7 +28633,7 @@ namespace ai
             }
             // Scripted zone combat can precede a tankable boss. Retire this
             // pull below so it cannot block actions against the active adds.
-            else if (!bossopening::ReleasesPickup(boss))
+            else if (!PossibleAttackTargetsValue::IgnoresThreat(boss) && !bossopening::ReleasesPickup(boss))
             {
                 // A temporary holder may be the previous phase's tank. Key
                 // the latch by phase assignment, verify threat on the holder.
@@ -28672,11 +28675,12 @@ namespace ai
             || !member->CanAttack(enemy) || enemy->IsCrowdControlled()) return false;
         if (!enemy->IsInCombat() && PossibleAttackTargetsValue::PriorityRankOf(enemy) != 5) return false;
         if (!encountercombat::RaidPickupTarget(member, enemy)) return false;
+        auto const mode = PossibleAttackTargetsValue::IgnoreModeOf(enemy);
+        if (targetpolicy::IgnoresThreat(mode)) return false;
         auto const pickup = encountercombat::PickupFor(member, enemy);
         if (pickup != encountercombat::Pickup::Default)
             return pickup == encountercombat::Pickup::Wait;
-        auto const mode = PossibleAttackTargetsValue::IgnoreModeOf(enemy);
-        if (!targetpolicy::Allows(mode, true) || targetpolicy::IgnoresThreat(mode)
+        if (!targetpolicy::Allows(mode, true)
             || encountertactics::IgnoresThreat(enemy) || encountercombat::airphase::IgnoresThreat(member, enemy)) return false;
         if (Player* owner = encountergroup::Owner(member, enemy))
         {
@@ -28691,19 +28695,13 @@ namespace ai
 
     static bool ExemptPickupAttack(Unit* target, SpellEntry const* spell)
     {
-        if (!target || !target->IsCreature() || !target->IsInCombat()
-            || !targetpolicy::IgnoresThreat(PossibleAttackTargetsValue::IgnoreModeOf(target)))
-            return false;
-        if (!spell) return true; // White attack. Normal target admission still follows.
-        if (PlayerbotAI::IsHealSpell(spell) || IsAreaOfEffectSpell(spell) || AttackAction::IsDamageArea(spell))
-            return false;
-        bool damage = false;
+        if (!target || !target->IsCreature() || !PossibleAttackTargetsValue::IgnoresThreat(target)) return false;
+        if (!spell) return true;
+        if (PlayerbotAI::IsHealSpell(spell)) return false;
+        if (AttackAction::IsDamageArea(spell)) return true;
         for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
-        {
-            if (spell->EffectChainTarget[i] > 1) return false;
-            damage |= IsSpellEffectDamage(*spell, SpellEffectIndex(i));
-        }
-        return damage;
+            if (IsSpellEffectDamage(*spell, SpellEffectIndex(i))) return true;
+        return false;
     }
 
     bool WaitingForEncounterThreat(Player* bot, Unit* target, SpellEntry const* spell)

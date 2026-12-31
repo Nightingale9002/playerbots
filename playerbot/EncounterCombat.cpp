@@ -1245,6 +1245,7 @@ namespace ai::encountercombat
     ThreatDecision waves::PackThreat(Player* bot, Unit* target)
     {
         if (!bot || !target || target->GetTypeId() != TYPEID_UNIT) return {};
+        if (PossibleAttackTargetsValue::IgnoresThreat(target)) return {ThreatAction::Allow, false};
         // Explicit wave targets only. Leave the boss, priests, patrols and
         // other encounters on their normal threat paths.
         if (hyjal::Invader(bot, target) || solarian::ClearAgent(bot, target)
@@ -1384,8 +1385,7 @@ namespace ai::encountercombat
         if (waves::ReleasedHatcher(bot, target)) return true;
         if (leotheras::Whirling(target) || leotheras::PersonalTarget(bot,target)) return true;
         if (akilzon::GauntletBurstTarget(bot, target) || nightbane::IgnoresThreat(bot, target)
-            || encountertactics::IgnoresThreat(target)
-            || (target && target->GetMapId() == 532 && target->GetEntry() == 17248)) return true;
+            || encountertactics::IgnoresThreat(target)) return true;
         return false;
     }
 

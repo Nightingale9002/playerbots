@@ -1,5 +1,7 @@
 # PlayerBots 角色库 SQL 索引
 
+卡拉赞邪蹄 [恶魔之链免仇恨等待](20261231_illhoof_chains_threat.sql)。角色库须有含 ignore_mode 的目标规则表和 17248 记录。仅追加 threat 位 4，保留现有 engage、优先级与其他配置。
+
 魔导师平台德莉希亚随从 [Yazzai 停用自动打断](20261231_delrissa_yazzai_interrupt.sql)。角色库须有含 ignore_mode 的目标规则表。仅对 24561 增加 interrupt 位 32，按生物条目对普通和英雄难度生效，保留原优先级和其他标记。
 
 马拉卡斯爆炸陷阱见 [20261226_malacrass_explosive_trap.sql](20261226_malacrass_explosive_trap.sql)。角色库须先有支持 `source_type` 的地面危险表。仅补祖阿曼现存陷阱物件的全员避让规则，保留既有配置。触发后的持续伤害附着于角色，不留地面危险圈。
