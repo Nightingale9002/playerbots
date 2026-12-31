@@ -1,7 +1,7 @@
 #include "chess.h"
 #include "playerbot/playerbot.h"
 #include "playerbot/PlayerbotAI.h"
-#include "playerbot/BotMovementPrimitives.h"
+#include "playerbot/BotMovement.h"
 #include "playerbot/EncounterStateStore.h"
 #include "AI/ScriptDevAI/include/sc_common.h"
 #include "AI/ScriptDevAI/scripts/eastern_kingdoms/karazhan/karazhan.h"
@@ -13,7 +13,7 @@ namespace
 {
     constexpr uint32 Control = 30019, RecentlyPlayed = 30529, Facing = 30284;
     constexpr uint32 Occupied = 39400, MoveCooldown = 30543;
-    enum Role { Bishop, Queen, Rook, Knight, Pawn };
+    enum Role { OpeningPawn, Bishop, Queen, Rook, Knight, Pawn };
     struct Piece
     {
         uint32 entry;
@@ -73,10 +73,34 @@ namespace
     struct Turn
     {
         uint32 last = 0;
-        ObjectGuid approaching;
     };
 
-    void Join(Player* bot, Army const& friends, Creature* king, Turn& turn)
+    // Our unattended pawns never move. Open both files shared by the
+    // bishops and rooks. Spawn positions keep the order stable after a move.
+    float SpawnDistance(Creature* a, Creature* b)
+    {
+        float x, y, z, bx, by, bz;
+        a->GetRespawnCoord(x, y, z);
+        b->GetRespawnCoord(bx, by, bz);
+        return std::hypot(x - bx, y - by);
+    }
+
+    Army OpeningPawns(Army const& friends)
+    {
+        Army pawns, result;
+        for (Creature* c : friends)
+            if (Profile(c) && Profile(c)->role == Pawn)
+                pawns.push_back(c);
+        if (pawns.empty()) return result;
+        for (Creature* c : friends)
+            if (Profile(c) && Profile(c)->role == Knight)
+                result.push_back(*std::min_element(pawns.begin(), pawns.end(), [c](Creature* a, Creature* b) {
+                    return SpawnDistance(c, a) < SpawnDistance(c, b);
+                }));
+        return result;
+    }
+
+    void Join(Player* bot, Army const& friends, Creature* king)
     {
         if (!Available(bot))
             return;
@@ -97,22 +121,26 @@ namespace
                 free.push_back(c);
         if (rank >= free.size())
             return;
-        std::sort(free.begin(), free.end(), [](Creature* a, Creature* b) {
-            return std::make_pair(Profile(a)->role, a->GetGUIDLow()) < std::make_pair(Profile(b)->role, b->GetGUIDLow());
+        auto const opening = OpeningPawns(friends);
+        auto order = [&](Creature* c) {
+            Role role = std::find(opening.begin(), opening.end(), c) != opening.end() ? OpeningPawn : Profile(c)->role;
+            return std::make_pair(role, c->GetGUIDLow());
+        };
+        std::sort(free.begin(), free.end(), [&](Creature* a, Creature* b) {
+            return order(a) < order(b);
         });
         Creature* piece = free[rank];
         if (!bot->IsWithinDistInMap(piece, INTERACTION_DISTANCE))
         {
-            if ((turn.approaching != piece->GetObjectGuid() || bot->IsStopped()) && bot->GetPlayerbotAI()->CanMove())
-            {
-                botmove::Stop(bot);
-                botmove::MovePointTo(bot, piece->GetPositionX(), piece->GetPositionY(), piece->GetPositionZ());
-                turn.approaching = piece->GetObjectGuid();
-            }
+            // Reuse a valid route, replan when the piece moves or the path ends.
+            if (bot->GetPlayerbotAI()->CanMove())
+                encounterposition::MoveToPoint(bot, {piece->GetPositionX(), piece->GetPositionY(), piece->GetPositionZ()},
+                    {}, piece, INTERACTION_DISTANCE - 1.0f, false, nullptr, spread::RouteEnd::Advance, piece);
             return;
         }
-        turn.approaching.Clear();
-        botmove::Stop(bot);
+        if (!botmove::Stop(bot)) return;
+        if (bot->IsShapeShifted() && !bot->CanInteractNow(piece))
+            bot->GetPlayerbotAI()->RemoveShapeshift();
         if (!bot->GetNPCIfCanInteractWith(piece->GetObjectGuid(), UNIT_NPC_FLAG_GOSSIP))
             return;
         PlayerMenu* menu = bot->GetPlayerMenu();
@@ -133,23 +161,20 @@ namespace
         if (piece->HasAura(MoveCooldown) || !piece->IsSpellReady(profile.move))
             return;
         CreatureList squares;
-        float radius = profile.role == Queen || profile.role == Knight ? 15.0f : 10.0f;
+        auto const* move = sSpellTemplate.LookupEntry<SpellEntry>(profile.move);
+        auto const* range = move ? sSpellRangeStore.LookupEntry(move->rangeIndex) : nullptr;
+        if (!range) return;
+        float const radius = GetSpellMaxRange(range);
         GetCreatureListWithEntryInGrid(squares, piece, {NPC_SQUARE_BLACK, NPC_SQUARE_WHITE}, radius);
-        Creature* best = nullptr;
-        float distance = piece->GetDistance(goal);
+        float const distance = piece->GetDistance(goal);
+        squares.remove_if([&](Creature* square) {
+            return square->HasAura(Occupied) || square->GetDistance(goal) >= distance
+                || !piece->IsWithinDistInMap(square, radius);
+        });
+        squares.sort([goal](Creature* a, Creature* b) { return a->GetDistance(goal) < b->GetDistance(goal); });
         for (Creature* square : squares)
-        {
-            if (square->HasAura(Occupied))
-                continue;
-            float d = square->GetDistance(goal);
-            if (d < distance)
-            {
-                distance = d;
-                best = square;
-            }
-        }
-        if (best)
-            Cast(piece, profile.move, best);
+            if (Cast(piece, profile.move, square))
+                return;
     }
 
     void Play(Creature* piece, Piece const& profile, Army const& friends, Creature* king, Creature* target)
@@ -231,7 +256,7 @@ bool Tick(PlayerbotAI* ai)
     if (piece)
         Play(piece, *Profile(piece), friends, king, target);
     else
-        Join(bot, friends, king, *turn);
+        Join(bot, friends, king);
     return true;
 }
 }
