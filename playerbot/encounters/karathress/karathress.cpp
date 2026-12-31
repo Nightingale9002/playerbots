@@ -529,6 +529,13 @@ namespace ai::karathress
                     if (bot->HasGCD(nullptr)) return true;
                     if (ai->CastSpell(34477,receiver,nullptr,false)) return true;
                 }
+                // Pre-arm the other redirects, but let the outer guard engage first.
+                if (opening && it->second != Hunter)
+                    if (Creature* outer = s->Actor(bot,Hunter); outer && !outer->IsInCombat())
+                        if (Player* main = s->Tank(bot,Main); main && main->GetPlayerbotAI())
+                            if (auto* pull = PullStrategy::Get(main->GetPlayerbotAI());
+                                pull && pull->HasPendingManualPull() && pull->IsPlayerRangedPullTarget(outer))
+                                return true;
                 bool const redirected = armed && bot->getHostileRefManager().GetThreatRedirectionTarget() == receiver;
                 if (redirected && inShotRange && (bot->HasGCD(nullptr) || misdirection::Shoot(ai,receiver,guard))) return true;
                 if ((redirected && !inShotRange) || (ready && !inCastRange))
@@ -575,7 +582,9 @@ namespace ai::karathress
                 if (duty == Main && mine)
                 {
                     if (auto* pull = PullStrategy::Get(ai); pull && pull->HasPullStarted()
-                        && pull->GetTarget() == c && !pull->IsPlayerPullback())
+                        && !pull->IsPlayerPullback() && (pull->GetTarget() == c
+                            || (pull->GetTarget() && pull->GetTarget() == s->Actor(bot,Hunter)
+                                && pull->GetTarget()->IsInCombat())))
                     {
                         Event event("Karathress ranged pickup");
                         PullEndAction finish(ai);

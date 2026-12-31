@@ -1956,6 +1956,17 @@ namespace encounterpull
 
     Unit* ResolveTarget(Player* requester, Unit* selected)
     {
+        // Sharkkis stands on the approach side and shares the main tank.
+        // Resolve before tank assignment; keep explicit guard selections intact.
+        if (requester && selected && selected->GetEntry() == ai::karathress::Boss
+            && requester->GetMapId() == ai::karathress::Map && requester->IsInMap(selected)
+            && !selected->IsInCombat() && selected->IsAlive())
+            if (auto council = ai::encountergroup::CouncilState(requester))
+                if (ai::karathress::BoundActor(*council,requester,ai::karathress::Boss) == selected)
+                    if (Creature* outer = ai::karathress::BoundActor(*council,requester,ai::karathress::Hunter);
+                        outer && !outer->IsInCombat() && !outer->GetCombatManager().IsInEvadeMode()
+                        && requester->CanAttack(outer))
+                        return outer;
         return ai::leotheras::PullTarget(requester,selected);
     }
 

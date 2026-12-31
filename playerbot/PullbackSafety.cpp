@@ -13,6 +13,7 @@
 #include "playerbot/BossArena.h"
 #include "playerbot/encounters/the_eye_kaelthas/the_eye_kaelthas.h"
 #include "playerbot/encounters/kargath/kargath.h"
+#include "playerbot/encounters/karathress/karathress.h"
 #include "playerbot/TargetCastAdmission.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/encounters/janalai/janalai.h"
@@ -182,11 +183,23 @@ namespace ai { namespace pullback
                 && PermittedIdleHostile(bot,primary,true) ? primary : nullptr;
         }
 
+        // These four linked actors have boss scripts, so the normal unlinked
+        // guard rule excludes them. Only the bound outer pull admits the others.
+        bool ScreensSharkkis(Player* bot, Unit* primary, Unit* unit)
+        {
+            if (bot->GetMapId() != karathress::Map || primary->GetEntry() != karathress::Hunter
+                || (unit->GetEntry() != karathress::Boss && unit->GetEntry() != karathress::Priest
+                    && unit->GetEntry() != karathress::Shaman)) return false;
+            auto council = encountergroup::CouncilState(bot);
+            return council && karathress::BoundActor(*council,bot,karathress::Hunter) == primary
+                && karathress::BoundActor(*council,bot,unit->GetEntry()) == unit;
+        }
+
         bool ScreensOpener(Player* bot, Unit* primary, Unit* unit)
         {
             return primary && unit && !unit->IsInCombat() && (unit == primary
                 || (unit->IsWithinDistInMap(primary,unit->GetAttackDistance(bot))
-                    && !partypos::IsBossLike(unit)
+                    && (!partypos::IsBossLike(unit) || ScreensSharkkis(bot,primary,unit))
                     && PermittedIdleHostile(bot,unit,true)));
         }
         // Only inspect the current native spline. Never infer another waypoint
