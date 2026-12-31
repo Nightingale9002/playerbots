@@ -14,16 +14,23 @@ namespace ai::delrissa {
 // Each of the eight possible companions has a unique entry in the instance.
 static constexpr uint32 Priority[] = {Boss,24553,24557,24559,24558,24561,24555,24556,24554};
 
-static bool DangerousMelee(uint32 entry)
+// Control only. Priority also governs focus selection and must stay independent.
+static int MeleeControlPriority(uint32 entry)
 {
-    return entry == 24554 || entry == 24557 || entry == 24559;
+    switch (entry)
+    {
+        case 24554: return 20; // Eramas
+        case 24557: return 18; // Kagani
+        case 24559: return 17; // Salaris
+        default: return 0;
+    }
 }
 
 // Local clearance only. Do not keep running from an equally fast pursuer
 // at the expense of the next heal or control cast.
 bool PursuitClearance(Player* bot, Unit* enemy, bool continuing)
 {
-    if (bot->GetMapId() != MapId || !DangerousMelee(enemy->GetEntry())
+    if (bot->GetMapId() != MapId || !MeleeControlPriority(enemy->GetEntry())
         || enemy->hasUnitState(UNIT_STAT_ISOLATED) || partycontrol::HasLongControl(enemy)) return false;
     if (enemy->HasAuraType(SPELL_AURA_MOD_ROOT)) return true;
     return enemy->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED)
@@ -109,6 +116,7 @@ bool Eligible(Slot const& slot, Creature* actor) {
 // control on Apoko and reserve Blind for the rogue closing on our back line.
 static int PairBias(uint32 entry, std::string_view spell)
 {
+    if (entry==24554 && spell=="polymorph") return 1;
     if (entry==24553 && (spell=="polymorph" || spell=="fear")) return 4;
     if (entry==24557 && spell=="blind") return 2;
     return 0;
@@ -241,15 +249,13 @@ Plan Build(Player* bot, Plan const& previous) {
                 if(Eligible(slots[s],targets[t]))
                 {
                     uint32 const entry=targets[t]->GetEntry();
-                    int quality=slots[s].quality+(entry==Sliver ? 0 : 9-Rank(entry));
-                    // Prefer controlling melee burst without changing kill order,
-                    // explicit marks or an existing controller's reservation.
-                    if (DangerousMelee(entry)) quality += 9;
+                    int const melee = MeleeControlPriority(entry);
+                    int quality=slots[s].quality+(melee ? melee : (entry==Sliver ? 0 : 9-Rank(entry)));
                     if(PossibleAttackTargetsValue::IsCcMarked(targets[t],bot)) quality+=100;
                     for(Task const& task:previous.controls)
                         if(task.owner==slots[s].owner->GetObjectGuid() && task.target==targets[t]->GetObjectGuid()
                             && task.spell==slots[s].spell) quality+=20;
-                    // The total pair bonus is at most six, below one original point.
+                    // The total pair bonus is at most seven, below one original point.
                     edges[t].push_back({s,quality*8+PairBias(entry,slots[s].name)});
                 }
         auto const assignment=MatchControls(edges,unsigned(slots.size()));
@@ -297,6 +303,46 @@ Plan Current(Player* bot) {
         }
         return state.plan;
     }
+
+bool TryFrostTrap(PlayerbotAI* ai, Plan const& plan)
+{
+    Player* bot = ai->GetBot();
+    constexpr uint32 frostTrap = 13809;
+    if ((!plan.opening && !plan.active) || bot->getClass() != CLASS_HUNTER
+        || bot->isRealPlayer() || !bot->HasSpell(frostTrap) || bot->GetGameObject(frostTrap)
+        || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
+    SpellEntry const* trap = sSpellTemplate.LookupEntry<SpellEntry>(frostTrap);
+    if (!trap || !bot->IsSpellReady(*trap)) return false;
+
+    // Place at the back line. Never run into the pack or replace a freezing trap.
+    for (uint32 id : {1499u, 14310u, 14311u})
+        if (bot->GetGameObject(id)) return false;
+    unsigned melee = 0;
+    bool pursued = false;
+    for (ObjectGuid const& guid : plan.actors)
+    {
+        Unit* enemy = bot->GetMap()->GetUnit(guid);
+        if (!enemy || !enemy->IsAlive()) continue;
+        if (plan.opening && bot->IsWithinDistInMap(enemy, 12.f)) return false;
+        if (!MeleeControlPriority(enemy->GetEntry())) continue;
+        ++melee;
+        if (!plan.active || partycontrol::HasLongControl(enemy) || enemy->HasAura(13810)) continue;
+        Unit* target = enemy->GetVictim();
+        if (!target || target->GetTypeId() != TYPEID_PLAYER) continue;
+        Player* victim = static_cast<Player*>(target);
+        if (Member(victim, bot) && !PlayerbotAI::IsTank(victim) && !ai->IsMelee(victim)
+            && bot->IsWithinDistInMap(victim, 10.f) && enemy->IsWithinDistInMap(victim, 20.f))
+            pursued = true;
+    }
+    // Only the confirmed tank opener permits preplacement. The native slow
+    // deals no damage; PursuitClearance handles escape once the aura lands.
+    if (!(plan.opening && melee >= 2) && !pursued) return false;
+    if (!ai->CanCastSpell(frostTrap, bot, 0) || !ai->CastSpell(frostTrap, bot)) return false;
+    if (sPlayerbotAIConfig.simMode)
+        sLog.outError("[DELRISSA-TRAP] inst=%u owner=%u opening=%u melee=%u pursued=%u",
+            bot->GetInstanceId(), bot->GetGUIDLow(), unsigned(plan.opening), melee, unsigned(pursued));
+    return true;
+}
 
 bool Reserved(Player* bot, Unit* target) {
         if(!target || !Leader(target)) return false;

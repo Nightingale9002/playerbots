@@ -25886,7 +25886,9 @@ namespace ai
             return TryAssignedControls(ai, m, controls, true);
         }
         return !HasPendingEmergencyHeal(ai) && (TryDelrissaControls(ai, m) || TryFrostRescue(ai)
-            || TryDelrissaBlizzard(ai, m));
+            || TryDelrissaBlizzard(ai, m)
+            || (bot->GetMapId() == delrissa::MapId && bot->getClass() == CLASS_HUNTER
+                && delrissa::TryFrostTrap(ai, delrissa::Current(bot))));
     }
 
     static bool TryBossMechanicDecision(PlayerbotAI* ai, BotMem* m)
@@ -28875,7 +28877,8 @@ namespace ai
             && !PlayerbotAI::IsTank(bot) && !HasPendingEmergencyHeal(ai))
         {
             auto const plan=delrissa::Current(bot);
-            if (plan.opening && TryAssignedControls(ai, Mem(bot->GetGUIDLow()), plan.controls, false, true))
+            if (plan.opening && (delrissa::TryFrostTrap(ai, plan)
+                || TryAssignedControls(ai, Mem(bot->GetGUIDLow()), plan.controls, false, true)))
                 return true;
         }
         if (!bot->IsInCombat() && ai->IsRaidReadyHolding() && bot->getClass() == CLASS_HUNTER)
