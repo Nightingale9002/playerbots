@@ -14,6 +14,7 @@
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/strategy/paladin/PaladinAuraPolicy.h"
 #include "AI/ScriptDevAI/include/sc_instance.h"
+#include "Maps/GridMap.h"
 #include "AI/BaseAI/CreatureAI.h"
 #include "Groups/Group.h"
 #include <algorithm>
@@ -783,6 +784,26 @@ namespace ai::nightbane
             return GroundGridSlot(bot,f,layout,out,rejected);
         }
     }
+    Creature* TerraceBoss(Player* requester)
+    {
+        if (!requester || requester->GetMapId()!=532) return nullptr;
+        uint32 flags=0;
+        int32 adt=0,root=0,group=0;
+        float const x=requester->GetPositionX(),y=requester->GetPositionY(),z=requester->GetPositionZ();
+        if (!requester->GetTerrain()->GetAreaInfo(x,y,z,flags,adt,root,group) || root!=4449)
+            return nullptr;
+        // WMO 19620 is the terrace. Part of its floor shares the stables
+        // group, so match only the sampled terrace surface in that group.
+        if (group!=19620 && (group!=19686 || std::none_of(std::begin(TerraceGrid),std::end(TerraceGrid),
+            [&](G3D::Vector3 const& p) { return (p-G3D::Vector3(x,y,z)).squaredLength()<=9.f; })))
+            return nullptr;
+        // Before the urn is used the native dragon is already stored, but
+        // is not interactible and can be outside the hostile scan.
+        auto* instance=dynamic_cast<ScriptedInstance*>(requester->GetInstanceData());
+        Creature* boss=instance ? instance->GetSingleCreatureFromStorage(Boss,true) : nullptr;
+        return boss && boss->IsInWorld() && boss->IsAlive() && boss->IsInMap(requester) ? boss : nullptr;
+    }
+
     bool Active(Player* bot)
     {
         auto const f=Find(bot);return f.boss && !FreeToCollect(bot,f);

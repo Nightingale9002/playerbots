@@ -10,6 +10,7 @@ struct SpellEntry;
 namespace partypos { struct Slot; }
 namespace ai::nightbane
 {
+    Creature* TerraceBoss(Player* requester);
     bool Active(Player* bot);
     uint64 AirWave(Player* bot);
     bool Airborne(Player* bot);

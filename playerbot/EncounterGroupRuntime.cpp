@@ -1063,6 +1063,8 @@ namespace ai::encountergroup
                 if(!ambiguousPending)selected=pending;
             }
             if(!selected && !ambiguousPending)
+                selected=nightbane::TerraceBoss(requester);
+            if(!selected && !ambiguousPending)
             {
                 Creature* unique=nullptr;bool ambiguous=false;
                 for(Unit* unit:partypos::ScanHostiles(requester,80.0f))
