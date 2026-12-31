@@ -24730,12 +24730,18 @@ namespace ai
         float reliefRatio = 0.0f;
         bool reliefHigh = false;
         ai::combatcooldowns::Action plannedRelief = ai::combatcooldowns::Action::None;
+        bool priestPursued = false;
         Unit* plannedTarget = nullptr;
         auto observe = [&](Unit* enemy)
         {
             if (!enemy || !enemy->IsAlive() || !enemy->IsInWorld() || !enemy->IsInMap(bot) || !bot->CanAttack(enemy)) return;
             if (enemy->GetVictim() == bot)
             {
+                if (in.role == EmergencyClass::Priest && bot->GetMapId() == delrissa::MapId
+                    && enemy->IsWithinDistInMap(bot, 10.f) && delrissa::Leader(enemy)
+                    && EmergencyMeleePursuit(bot, enemy) && PossibleAttackTargetsValue::IsMeleeAttacker(enemy, true)
+                    && !enemy->IsCrowdControlled())
+                    priestPursued = true;
                 in.underAttack = true;
                 in.meleePressure = in.meleePressure || (EmergencyMeleePursuit(bot, enemy) && enemy->CanReachWithMeleeAttack(bot));
                 if (in.role == EmergencyClass::Rogue && in.lowHealth && !blindTarget && EmergencyBlindSafe(bot, enemy)) blindTarget = enemy;
@@ -24910,6 +24916,15 @@ namespace ai
             bool const action = skill == EmergencySkill::Vanish || skill == EmergencySkill::FeignDeath;
             bool const relief = skill == EmergencySkill::Fade || skill == EmergencySkill::Soulshatter
                 || skill == EmergencySkill::FeignDeath || skill == EmergencySkill::Invisibility;
+            // Random retargeting can keep a single melee companion on the
+            // healer through Fade. Absorb the first swing while moving out.
+            if (skill == EmergencySkill::Fade && priestPursued && !bot->HasAura(6788)
+                && !ai->HasAura("power word: shield", bot)
+                && EmergencyCast(ai, m, s, "power word: shield", bot, true))
+            {
+                m->state = State::Survival;
+                return true;
+            }
             if ((relief || skill == EmergencySkill::Vanish) && encountercombat::HoldThreatRelief(bot)) continue;
             if (relief && bot->IsNonMeleeSpellCasted(false, false, true)
                 && !(in.lowHealth && in.underAttack)) continue;
