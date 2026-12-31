@@ -9,6 +9,7 @@
 #include "playerbot/DpsExempt.h"
 #include "playerbot/strategy/DpsFsm.h"
 #include "playerbot/strategy/actions/EquipAction.h"   // [2026-10-29] 假人场景 A/B：单只 bot 开关 DPS 状态机
+#include "Groups/Group.h"
 #include "playerbot/FixedGearLoadouts.h"
 #include "playerbot/BotSpecialization.h"
 #include "playerbot/BotRecruitment.h"   // [2026-11-06] 候选排除正在异步招募的 bot
@@ -3613,6 +3614,37 @@ namespace simscenario
                 sLog.outError("[VERIFYBOT] guid=%u action=%s ready=%u error=%s", p->GetGUIDLow(), action.c_str(), uint32(ok), error.c_str());
                 messages.push_back(ok ? "verifybot specialization/gear ready" : "verifybot repair failed: " + error);
             }
+            // Local five-bot staging only. Use known, ordinary friendly spells:
+            // no aura injection, triggered casts, resources or cooldown resets.
+            if (action == "partybuff" && args.size() == 5)
+            {
+                Player* ally = FindPlayerInWorld(uint32(atoi(args[3].c_str())));
+                uint32 const id = uint32(atoi(args[4].c_str()));
+                if (!ally || !p->GetGroup() || p->GetGroup() != ally->GetGroup()
+                    || p->GetGroup()->GetMembersCount() != 5 || !p->IsInMap(ally)
+                    || !p->GetMap()->IsDungeon() || p->GetMap()->IsRaid() || !p->HasSpell(id)
+                    || !p->IsAlive() || !ally->IsAlive()) return messages;
+                for (GroupReference* ref = p->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+                {
+                    Player* member = ref->getSource();
+                    if (!member || !member->GetPlayerbotAI() || !playerbot::UsesFixedBotGear(member)
+                        || member->IsInCombat() || member->IsBeingTeleported()
+                        || member->GetPlayerbotAI()->HasRealPlayerMaster()) return messages;
+                }
+                switch (id)
+                {
+                    case 25389: case 25312: case 25433: case 26990: case 27126:
+                    case 25392: case 32999: case 39374: case 26991: case 27127:
+                    case 25431: case 27124: case 30482: case 28189: case 9634:
+                        if (p->IsNonMeleeSpellCasted(false)) break;
+                        if ((id == 26990 || id == 26991) && p->HasAura(9634))
+                            p->RemoveSpellsCausingAura(SPELL_AURA_MOD_SHAPESHIFT);
+                        p->SetStandState(UNIT_STAND_STATE_STAND);
+                        p->CastSpell(ally, id, TRIGGERED_NONE);
+                        break;
+                    default: break;
+                }
+            }
             if (action == "drink")
             {
                 p->SetPower(POWER_MANA, p->GetMaxPower(POWER_MANA) / 20);
@@ -3623,9 +3655,14 @@ namespace simscenario
             uint32 slots = 0;
             for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
                 if (p->GetItemByPos(INVENTORY_SLOT_BAG_0, slot)) ++slots;
-            sLog.outError("[VERIFYBOT] guid=%u equipped=%u mana=%u/%u stand=%u drinking=%u",
+            std::string buffs;
+            for (auto const& entry : p->GetSpellAuraHolderMap())
+                if (entry.second && !entry.second->IsDeleted() && entry.second->IsPositive())
+                    buffs += std::to_string(entry.second->GetId()) + ",";
+            sLog.outError("[VERIFYBOT] guid=%u equipped=%u mana=%u/%u stand=%u drinking=%u hpExact=%u/%u buffs=%s",
                 p->GetGUIDLow(), slots, p->GetPower(POWER_MANA), p->GetMaxPower(POWER_MANA),
-                uint32(p->getStandState()), uint32(ai::refreshment::Drinking(p)));
+                uint32(p->getStandState()), uint32(ai::refreshment::Drinking(p)),
+                p->GetHealth(), p->GetMaxHealth(), buffs.empty() ? "-" : buffs.c_str());
             return messages;
         }
 

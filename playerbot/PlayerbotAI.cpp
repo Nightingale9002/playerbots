@@ -8791,7 +8791,7 @@ bool PlayerbotAI::HasAuraToDispel(Unit* target, uint32 dispelType)
 
 			// [2026-12-10 站长口径] "不驱散"统一走 `DispelPolicy.h` 热加载规则表：
 			//   灼烧土地（30129）这类地面 DoT 是走出去而不是驱散；同类只加表行，不动代码。
-			if (dispelpolicy::Ignored(entry, aura->GetCasterGuid()))
+            if ((isFriend && dispelpolicy::RepeatingSnare(target, entry)) || dispelpolicy::Ignored(entry, aura->GetCasterGuid()))
 				continue;
 
 			bool isPositiveSpell = IsPositiveSpell(spellId);

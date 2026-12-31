@@ -1634,7 +1634,7 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
                 bot->GetGUIDLow(), expected, uint32(mode == "resetgroup"));
             return mode == "resetgroup" ? "boss scene reset ready after teleport acknowledgments" : "boss scene party stopped";
         }
-        if (mode == "room" || mode == "gather" || mode == "roomkeep" || mode == "roomkeepwide" || mode == "roomauditwide")
+        if (mode == "room" || mode == "gather" || mode == "roomkeep" || mode == "roomkeepwide" || mode == "roomauditwide" || mode == "refill")
         {
             if (!bot->GetMap()->IsDungeon() || bot->GetMap()->IsRaid() || !bot->GetGroup() || bot->GetGroup()->GetMembersCount() != 5)
                 return "mechanic room requires a real five-member non-raid dungeon group";
@@ -1645,13 +1645,24 @@ inline std::string AvoidanceProbe(Player* bot, Creature* source, uint32 spell)
                 if (!member || !member->IsInWorld() || !member->IsAlive() || !member->IsInMap(bot) || member->IsBeingTeleported()
                     || !member->GetPlayerbotAI() || !playerbot::UsesFixedBotGear(member) || member->GetPlayerbotAI()->HasRealPlayerMaster())
                     return "mechanic room rejects incomplete/non-public/dead/transitioning roster";
-                if (mode == "roomkeepwide" && (member->IsInCombat() || Probes().count(member->GetGUIDLow())))
+                if ((mode == "roomkeepwide" || mode == "refill") && (member->IsInCombat() || Probes().count(member->GetGUIDLow())))
                     return "room isolation refuses active combat or an already tracked encounter";
                 members.push_back(member);
             }
             if (members.size() != 5) return "mechanic room needs all five actual members in the instance";
             for (auto const& ref : bot->GetMap()->GetPlayers())
                 if (ref.getSource() && !ref.getSource()->GetPlayerbotAI()) return "mechanic room refuses instance with a human";
+            // Keep the stageclean hold until nativepull. Cleanup releases it.
+            if (mode == "refill")
+            {
+                for (Player* member : members)
+                {
+                    member->SetStandState(UNIT_STAND_STATE_STAND);
+                    member->SetHealth(member->GetMaxHealth());
+                    member->SetPower(POWER_MANA, member->GetMaxPower(POWER_MANA));
+                }
+                return "mechanic idle group resources seeded";
+            }
             if (mode != "gather")
             {
                 std::set<uint32> keep;

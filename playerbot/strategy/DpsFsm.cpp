@@ -3345,6 +3345,11 @@ namespace
                 if (rescueRoot || rescueSnow)
                 {
                     if (!ai::frostrescue::SafeHit(bot, spell, enemy)) return reject(4, enemy);
+                    // Preflight the same secondary-hit gate as Spell::CheckBotTargets.
+                    // One rejected bystander otherwise cancels the complete ring.
+                    if (spell->Id == ai::frostrescue::Nova && rescueRoot
+                        && !targetadmission::Allows(bot, spell, enemy, EFFECT_MASK_ALL, false, bot))
+                        return reject(4, enemy);
                     if (rescueRoot && !hasRescueTarget)
                         hasRescueTarget = ai::frostrescue::NeedsRoot(bot, spell, enemy);
                 }
@@ -10855,8 +10860,17 @@ namespace ai
     }
     static bool WarlockTapSafe(BotMem* m, Snapshot const& s)
     {
-        return s.selfHp > float(TP(m, "lifetap_hp", 55.0))
-            && m->wlManaGap >= float(TP(m, "lifetap_deficit", 2000.0));
+        if (s.selfHp <= float(TP(m, "lifetap_hp", 55.0))
+            || m->wlManaGap < float(TP(m, "lifetap_deficit", 2000.0))) return false;
+        // Defer discretionary top-ups when no healer can cover the health cost.
+        // The rotation's low-mana recovery window stays available.
+        if (s.power < 25.0f || !s.bot->GetGroup() || !s.bot->GetMap()->IsDungeon()
+            || s.bot->GetMap()->IsRaid()) return true;
+        for (GroupReference* ref = s.bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            if (Player* ally = ref->getSource(); ally && ally->IsAlive() && ally->IsInWorld()
+                && ally->IsInMap(s.bot) && PlayerbotAI::IsHeal(ally)
+                && ally->GetPowerPercent(POWER_MANA) >= sPlayerbotAIConfig.lowMana) return true;
+        return false;
     }
 
     ai::dpsfsm::TickResult TickWarlockDotsMaintain(PlayerbotAI* ai, BotMem* m, Snapshot& s)
@@ -25572,7 +25586,8 @@ namespace ai
                 auto const* spell = holder->GetSpellProto();
                 if (type == SPELL_AURA_SCHOOL_IMMUNITY && spell->Mechanic != MECHANIC_BANISH
                     && spell->EffectMechanic[aura->GetEffIndex()] != MECHANIC_BANISH) continue;
-                if (spell->Dispel >= DISPEL_MAGIC && spell->Dispel <= DISPEL_POISON && !dispelpolicy::IgnoredAura(holder))
+                if (spell->Dispel >= DISPEL_MAGIC && spell->Dispel <= DISPEL_POISON && !dispelpolicy::IgnoredAura(holder)
+                    && !dispelpolicy::RepeatingSnare(member, spell))
                     mask |= GetDispellMask(DispelType(spell->Dispel));
             }
         return mask;
