@@ -3395,6 +3395,50 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
                 if (engage.Execute(duelEvent))
                     return;
             }
+            // First unattended duel baseline. Make a real casting decision against
+            // the selected player, without using the PvE threat/formation rotation.
+            // Scope this baseline to the native lab until wider PvP tests exist.
+            if (bot->getClass() == CLASS_MAGE && bot->GetVictim() && bot->GetVictim()->IsPlayer()
+                && sPlayerbotAIConfig.simMode && bot->GetMapId() == 0 && std::getenv("NMPVP_LAB_MAILBOX"))
+            {
+                auto* opponent = static_cast<Player*>(bot->GetVictim());
+                if (bot->IsInDuelWith(opponent) && !bot->duel->outOfBound
+                    && opponent->IsInDuelWith(bot) && !opponent->duel->outOfBound
+                    && bot->CanAttackNow(opponent) && bot->IsWithinLOSInMap(opponent)
+                    && opponent->IsVisibleForOrDetect(bot, bot->GetCamera().GetBody(), true))
+                {
+                    if (bot->IsNonMeleeSpellCasted(false, false, true))
+                        return;
+                    // Cast an instant when the opponent can pressure a hard cast.
+                    // The spell's normal range, GCD, mana and target checks still apply.
+                    if (opponent->GetVictim() == bot && bot->IsWithinDistInMap(opponent, 12.0f))
+                    {
+                        if (!sServerFacade.IsInFront(bot, opponent, 30.0f, CAST_ANGLE_IN_FRONT))
+                            sServerFacade.SetFacingTo(bot, opponent);
+                        if (ai->CastSpell("ice lance", opponent))
+                        {
+                            sLog.outString("[PVP-LAB-DUEL-CAST] caster=%u target=%u action=ice_lance",
+                                bot->GetGUIDLow(), opponent->GetGUIDLow());
+                            return;
+                        }
+                    }
+                    float range = 0.0f;
+                    if (ai->GetSpellRange("frostbolt", &range) && range > 0.0f
+                        && bot->IsWithinDistInMap(opponent, range))
+                    {
+                        if (bot->IsMoving() && ai->CanMove())
+                            ai->StopMoving();
+                        if (!sServerFacade.IsInFront(bot, opponent, range, CAST_ANGLE_IN_FRONT))
+                            sServerFacade.SetFacingTo(bot, opponent);
+                        if (ai->CastSpell("frostbolt", opponent))
+                        {
+                            sLog.outString("[PVP-LAB-DUEL-CAST] caster=%u target=%u action=frostbolt",
+                                bot->GetGUIDLow(), opponent->GetGUIDLow());
+                            return;
+                        }
+                    }
+                }
+            }
             if (!minimal && !ai->IsRaidReadyHolding() && ai->AllowActivity() && ai->TryAutoAttack())
                 return;
             ai::kargath::UpdateTankPosition(ai);
