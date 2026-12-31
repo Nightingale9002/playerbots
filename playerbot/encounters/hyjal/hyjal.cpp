@@ -288,7 +288,7 @@ namespace ai::hyjal
             encounterposition::DriveBossToPoint(ai, bot, point, MovementOwner::BossMechanic, state->moveAt, state->logAt);
         }
 
-        unsigned BackLineRank(Player* bot, bool heal, unsigned& count)
+        unsigned BackLineRank(Player* bot, bool heal, unsigned& count, bool livingOnly = false)
         {
             // Keep slots stable through death and battle resurrection.
             unsigned rank = 0;
@@ -298,6 +298,7 @@ namespace ai::hyjal
                 Player* member = ref->getSource();
                 if (!member || !member->IsInWorld() || !member->IsInMap(bot) || member->IsGameMaster()
                     || PlayerbotAI::IsTank(member) || PlayerbotAI::IsHeal(member) != heal) continue;
+                if (livingOnly && (!member->IsAlive() || member->HasCharmer())) continue;
                 if (!heal && (!member->GetPlayerbotAI() || member->GetPlayerbotAI()->IsMelee(member))) continue;
                 if (member->GetGUIDLow() < bot->GetGUIDLow()) ++rank;
                 ++count;
@@ -757,11 +758,12 @@ namespace ai::hyjal
             if (PlayerbotAI::IsHeal(bot))
             {
                 unsigned count;
-                unsigned const rank = BackLineRank(bot, true, count);
-                relief = rank < count / 3;
+                unsigned const rank = BackLineRank(bot, true, count, true);
+                // Do not let dead responders occupy both healing seats on the next wave.
+                relief = rank < (count >= 5 ? 2u : count / 3);
             }
             if (relief || bot->getClass() == CLASS_HUNTER
-                || (tank && bot->getClass() == CLASS_DRUID && Assign(bot).fire == bot)) return rear;
+                || (tank && bot->getClass() == CLASS_DRUID)) return rear;
 
             // The gate tank confirms contact and clearance. Never send the
             // front group away during the initial empty approach.
@@ -782,6 +784,7 @@ namespace ai::hyjal
             }
             if (shift->supporting)
             {
+                if (rain && tank && bot->getClass() == CLASS_PALADIN) return rear;
                 if (bot->GetMap()->GetVariableManager().GetVariable(WORLD_STATE_MOUNT_HYJAL_ENEMYCOUNT) > 2)
                     return rear;
                 if (returning) *returning = true;
@@ -840,6 +843,56 @@ namespace ai::hyjal
                 && ai->DoSpecificAction("check mount state", Event("hyjal transfer"), true);
         }
 
+        constexpr Post TrollDoor{5621.f, -2838.f, 1510.44f};
+        constexpr Post Shelter[] = {{5625.f, -2838.f, 1510.36f}, {5625.f, -2836.f, 1510.98f},
+                                    {5629.f, -2852.f, 1510.93f}};
+
+        // At the troll huts only. The door and each sheltered spot are
+        // mutually visible. Choose against the actual flyers focusing us.
+        Post const* AirCover(Player* bot)
+        {
+            unsigned best = 0;
+            Post const* choice = nullptr;
+            CreatureList flyers;
+            GetCreatureListWithEntryInGrid(flyers, bot, NPC_GARGO, 45.f);
+            for (auto const& p : Shelter)
+            {
+                unsigned blocked = 0;
+                for (Creature* c : flyers)
+                    if (c->GetVictim() == bot && Invader(bot, c)
+                        && !bot->CanReachWithMeleeAttack(c)
+                        && !c->IsWithinLOS(p.x, p.y, p.z + bot->GetCollisionHeight(), true))
+                        ++blocked;
+                if (blocked && (blocked > best || (blocked == best && At(bot, p))) && SafePost(bot, p))
+                {
+                    best = blocked;
+                    choice = &p;
+                }
+            }
+            return choice;
+        }
+
+        Player* SupportTank(Player* bot, float range)
+        {
+            Player* best = nullptr;
+            for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* p = ref->getSource();
+                if (!p || !p->IsInWorld() || !p->IsInMap(bot) || !p->IsAlive() || p->HasCharmer()
+                    || p->IsBeingTeleported() || !PlayerbotAI::IsTank(p) || p->IsStunned()
+                    || !bot->IsWithinDistInMap(p, range) || !bot->IsWithinLOSInMap(p, true)) continue;
+                if (!best || bot->GetDistance(p) < bot->GetDistance(best)) best = p;
+            }
+            return best;
+        }
+
+        bool RainAdd(Unit* c)
+        {
+            if (!c || c->GetMapId() != 534 || c->GetEntry() != NPC_INFERNAL || !c->IsInWorld()) return false;
+            uint32 const source = c->GetSpawnerGuid().GetEntry();
+            return source == NPC_INFERNAL_RELAY || source == NPC_INFERNAL_TARGET;
+        }
+
         // Select from the fight around the hunter, not from a fixed air waypoint.
         // Rear gargoyles stop wherever they engage, including friendly defenders.
         Unit* RearGargoyle(Player* bot)
@@ -873,9 +926,16 @@ namespace ai::hyjal
                     || AttackAction::WaitingForTankThreat(ai, bot, enemy)) return false;
                 return ai->CastSpell(75, enemy);
             }
+            // Finish the long approach before sampling firing positions. Use
+            // the common resumable sweep if the flyer cannot be reached directly.
+            if (distance > maximum && !partypos::ReachedPoint2d(bot, TrollSide.x, TrollSide.y, 30.f))
+                return SafePost(bot, TrollSide) && Move(ai, TrollSide);
             Post shot{};
+            auto sweep = encounterstate::SharedStore<partypos::CombatPositionSweep>().Get(
+                {reinterpret_cast<std::uintptr_t>(bot->GetMap()), bot->GetInstanceId(), bot->GetGUIDLow()},
+                WorldTimer::getMSTime());
             return partypos::FindNearestCombatPosition(bot, enemy, minimum + 1.f, maximum - 1.f,
-                       shot.x, shot.y, shot.z, false, true)
+                       shot.x, shot.y, shot.z, false, true, false, false, false, {}, &*sweep)
                 && !At(bot, shot) && Move(ai, shot);
         }
 
@@ -1000,6 +1060,27 @@ namespace ai::hyjal
         }
     }
 
+    bool SafeRainShot(Player* bot, Unit* enemy)
+    {
+        if (!RainAdd(enemy) || !HordeWave(bot) || !Invader(bot, enemy) || !enemy->IsInCombat()
+            || !bot->GetPlayerbotAI() || bot->GetPlayerbotAI()->IsMelee(bot)
+            || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot)) return false;
+        Player* tank = SupportTank(bot, 12.f);
+        return tank && enemy->GetVictim() != bot && bot->IsWithinDistInMap(enemy, 30.f)
+            && bot->IsWithinLOSInMap(enemy, true) && tank->IsWithinDistInMap(enemy, 30.f)
+            && tank->IsWithinLOSInMap(enemy, true);
+    }
+
+    bool AllowsRainDamage(Player* bot, Unit* enemy)
+    {
+        if (!RainAdd(enemy) || !HordeWave(bot) || !Invader(bot, enemy) || PlayerbotAI::IsTank(bot)) return true;
+        Unit* victim = enemy->GetVictim();
+        if (victim && victim->IsPlayer() && static_cast<Player*>(victim)->GetGroup() == bot->GetGroup()
+            && PlayerbotAI::IsTank(static_cast<Player*>(victim)) && victim->CanReachWithMeleeAttack(enemy))
+            return true;
+        return SafeRainShot(bot, enemy);
+    }
+
     bool EarlyDamage(Unit* enemy)
     {
         if (!enemy || enemy->GetMapId() != 534 || !enemy->IsInWorld() || !enemy->IsInCombat()
@@ -1069,13 +1150,27 @@ namespace ai::hyjal
             if (&station != &Camp) return nullptr;
             CreatureList nearby;
             GetCreatureListWithEntryInGrid(nearby, bot, {NPC_FROST, NPC_GARGO, NPC_INFERNAL}, 55.f);
+            // Spread ranged players across reachable rain adds. Keep the
+            // air-wave ordering outside rain waves, including frost wyrms.
+            std::vector<Creature*> rain;
+            for (Creature* c : nearby)
+                if (RainAdd(c) && c->IsInCombat() && Invader(bot, c) && bot->CanAttack(c)
+                    && bot->IsWithinDistInMap(c, 30.f) && bot->IsWithinLOSInMap(c, true)
+                    && PossibleAttackTargetsValue::AllowsDamageTarget(c, bot)) rain.push_back(c);
+            if (!rain.empty())
+            {
+                std::sort(rain.begin(), rain.end(), [](Creature* a, Creature* b)
+                { return a->GetGUIDLow() < b->GetGUIDLow(); });
+                unsigned count;
+                return rain[BackLineRank(bot, false, count) % rain.size()];
+            }
             Creature* best = nullptr;
             auto priority = [](Creature* c)
             {
                 return std::make_tuple(c->GetEntry() != NPC_FROST, c->GetHealth(), c->GetGUIDLow());
             };
             for (Creature* c : nearby)
-                if (Invader(bot, c) && c->IsInCombat() && bot->IsWithinLOSInMap(c, true)
+                if (!RainAdd(c) && Invader(bot, c) && c->IsInCombat() && bot->IsWithinLOSInMap(c, true)
                     && (!best || priority(c) < priority(best))) best = c;
             return best;
         }
@@ -1169,6 +1264,8 @@ namespace ai::hyjal
             if (opening)
                 return !partypos::ReachedPoint2d(bot, HordeGate.x, HordeGate.y, 30.f)
                     && SafePost(bot, HordeGate) && Move(ai, HordeGate);
+            if (&station == &TrollSide && (PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot)))
+                return !At(bot, TrollDoor) && SafePost(bot, TrollDoor) && Move(ai, TrollDoor);
             if (&station == &TrollSide && bot->getClass() == CLASS_HUNTER)
                 if (Unit* enemy = RearGargoyle(bot))
                     return Pursue(ai, enemy);
@@ -1304,6 +1401,33 @@ namespace ai::hyjal
         bool const collector = tank && bot->getClass() == CLASS_PALADIN;
         bool const layingField = collector && !post.field && !returning && !response;
         if (horde && Ride(ai, layingField ? road : *station)) return true;
+        if (station == &TrollSide)
+        {
+            if (Post const* shelter = AirCover(bot))
+            {
+                if (!At(bot, *shelter))
+                {
+                    bool const moving = Move(ai, *shelter);
+                    return moving && !PlayerbotAI::IsHeal(bot);
+                }
+                botmove::Hold(bot, MovementOwner::BossMechanic);
+                return false;
+            }
+            if (tank || PlayerbotAI::IsHeal(bot)) station = &TrollDoor;
+        }
+        if (horde && !tank && !PlayerbotAI::IsHeal(bot))
+            for (Unit* c : bot->getAttackers())
+                if (RainAdd(c) && c->GetVictim() == bot && Invader(bot, c))
+                {
+                    dpsfsm::SuspendOffense(bot, true);
+                    if (Player* pickup = SupportTank(bot, 36.f))
+                    {
+                        Post const handoff{pickup->GetPositionX(), pickup->GetPositionY(), pickup->GetPositionZ()};
+                        if (!partypos::ReachedPoint2d(bot, handoff.x, handoff.y, 4.f) && SafePost(bot, handoff))
+                            return Move(ai, handoff);
+                    }
+                    break;
+                }
         if (station == &TrollSide && bot->getClass() == CLASS_HUNTER)
             if (Unit* enemy = RearGargoyle(bot))
                 return Pursue(ai, enemy);

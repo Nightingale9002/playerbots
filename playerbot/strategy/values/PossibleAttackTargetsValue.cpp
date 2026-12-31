@@ -861,7 +861,8 @@ bool PossibleAttackTargetsValue::AllowsTargetWithoutControl(Unit* target, Player
 
 bool PossibleAttackTargetsValue::AllowsDamageTarget(Unit* target, Player* bot, bool manualPull)
 {
-    return target && bot && (target->GetMapId() != 550 || (the_eye_kaelthas::AllowsAdvisor(bot, target)
+    return target && bot && (target->GetMapId() != 534 || ai::hyjal::AllowsRainDamage(bot, target))
+        && (target->GetMapId() != 550 || (the_eye_kaelthas::AllowsAdvisor(bot, target)
         && the_eye_kaelthas::AllowsLateDamage(bot, target)))
         && maulgartarget::Allows(target->GetMapId(), target->GetEntry(),
         bot->GetPlayerbotAI() && bot->GetPlayerbotAI()->IsMelee(bot), false)

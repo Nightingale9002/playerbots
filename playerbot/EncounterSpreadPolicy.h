@@ -241,6 +241,7 @@ namespace ai { namespace spread {
             {532u, 16524u, 29955u, 0u},    // arcane missiles: initial cast only
             {550u, 19622u, 36805u, 0u, true}, // Kael: interrupt Fireball from the first cast.
             {550u, 19622u, 36819u, 0u, true}, // Kael: interrupt Pyroblast as soon as Shock Barrier falls.
+            {534u, 17906u, 31664u, 0u, true}, // Gargoyle Strike: lock out the main spell to force melee.
             {568u, 24239u, 43428u, 0u, true}, // Malacrass: stolen Frostbolt
         };
         count = sizeof(rules) / sizeof(rules[0]);
