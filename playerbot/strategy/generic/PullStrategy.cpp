@@ -5,6 +5,7 @@
 #include "playerbot/encounters/hydross/hydross.h"
 #include "playerbot/encounters/alar/alar.h"
 #include "playerbot/encounters/malacrass/malacrass.h"
+#include "playerbot/encounters/delrissa/delrissa.h"
 #include "playerbot/strategy/PassiveMultiplier.h"
 #include "playerbot/PullbackSafety.h"
 #include "playerbot/strategy/DpsFsm.h"
@@ -750,6 +751,12 @@ void PullStrategy::RequestPull(Unit* target, bool resetTime)
         openingSpellTarget = target->GetObjectGuid();
     }
     pendingToStart = true;
+    if (target && target->GetMapId()==delrissa::MapId && target->GetEntry()==delrissa::Boss
+        && ai->GetBot()->GetGroup() && !before)
+        for (GroupReference* ref=ai->GetBot()->GetGroup()->GetFirstMember(); ref; ref=ref->next())
+            if (Player* member=ref->getSource(); member!=ai->GetBot() && delrissa::Member(member,ai->GetBot())
+                && !member->isRealPlayer() && member->GetPlayerbotAI())
+                member->GetPlayerbotAI()->WakeForManualCommand();
     if (target && !manualPullRequester.IsEmpty())
         acceptedPlayerPull = true;
     if(resetTime)

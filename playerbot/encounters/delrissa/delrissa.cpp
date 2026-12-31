@@ -5,6 +5,7 @@
 #include "playerbot/strategy/DpsFsm.h"
 // Migrated from playerbot/DelrissaTactics.h + DelrissaControlPolicy.h (file-architecture move only).
 #include "playerbot/encounters/delrissa/delrissa.h"
+#include "playerbot/strategy/generic/PullStrategy.h"
 
 namespace ai::delrissa {
 
@@ -89,6 +90,39 @@ static int PairBias(uint32 entry, std::string_view spell)
     return 0;
 }
 
+static bool OpeningRequested(Player* bot, Creature* boss)
+{
+    if (!bot->GetGroup() || !boss->IsAlive() || boss->IsInCombat()) return false;
+    for (GroupReference* ref=bot->GetGroup()->GetFirstMember(); ref; ref=ref->next())
+    {
+        Player* tank=ref->getSource();
+        if (!Member(tank,bot) || tank->IsInCombat()) continue;
+        if (tank->isRealPlayer())
+        {
+            // A selection or skull is not permission to pull. Mirror a live hostile
+            // cast only; instant and melee openings use the combat path.
+            if (tank->GetGroup()->GetMainTankGuid()!=tank->GetObjectGuid()
+                && !PlayerbotAI::IsTank(tank,false)) continue;
+            Spell* cast=partycontrol::ActiveCast(tank);
+            if (!cast || cast->getState()!=SPELL_STATE_CASTING || !cast->GetCastedTime()
+                || cast->m_targets.getUnitTargetGuid()!=boss->GetObjectGuid()
+                || IsPositiveSpell(cast->m_spellInfo,tank,boss)) continue;
+            return true;
+        }
+        if (!tank->GetPlayerbotAI() || !PlayerbotAI::IsTank(tank)) continue;
+        PullStrategy* pull=PullStrategy::Get(tank->GetPlayerbotAI());
+        if (!pull || !pull->IsPullPendingToStart() || pull->IsPlayerPullback()
+            || pull->GetTarget()!=boss || pull->GetManualPullFailure()) continue;
+        // The close-pull approach distance can be shorter than the opener's real range.
+        float range=0.0f;
+        if (!tank->GetPlayerbotAI()->GetSpellRange(pull->GetSpellName(), &range, nullptr, boss))
+            range=pull->GetRange();
+        if (tank->IsWithinDistInMap(boss,range) && tank->IsWithinLOSInMap(boss,true))
+            return true;
+    }
+    return false;
+}
+
 Plan Build(Player* bot, Plan const& previous) {
         Plan plan;
         auto* instance=dynamic_cast<ScriptedInstance*>(bot->GetInstanceData());
@@ -115,7 +149,9 @@ Plan Build(Player* bot, Plan const& previous) {
                     plan.active=true;
             }
         }
-        if (!plan.active) return plan;
+        // A pending tank pull may prepare CC without enabling focus or auto attacks.
+        plan.opening=!plan.active && OpeningRequested(bot,boss);
+        if (!plan.active && !plan.opening) return plan;
         Creature* focus=nullptr;
         if(Unit* mark=bot->GetMap()->GetUnit(bot->GetGroup()->GetTargetIcon(7)))
             for(Creature* c:actors)
@@ -152,7 +188,7 @@ Plan Build(Player* bot, Plan const& previous) {
         for(GroupReference* ref=bot->GetGroup()->GetFirstMember();ref;ref=ref->next())
         {
             Player* member=ref->getSource();
-            if(!Member(member,bot) || !member->GetPlayerbotAI()) continue;
+            if(!Member(member,bot) || member->isRealPlayer() || !member->GetPlayerbotAI()) continue;
             struct Choice { char const* name; int quality; };
             static Choice const choices[]={{"polymorph",100},{"fear",90},{"banish",100},
                 {"hibernate",100},{"shackle undead",100},{"repentance",50},{"blind",45},
@@ -201,7 +237,8 @@ Plan Current(Player* bot) {
             else ++it;
         auto const key=std::make_pair(bot->GetInstanceId(),bot->GetGroup()->GetId());
         State& state=states[key];
-        if(!state.at || WorldTimer::getMSTimeDiff(state.at,now)>=250)
+        Creature* openingBoss=state.plan.opening ? bot->GetMap()->GetCreature(state.plan.boss) : nullptr;
+        if(!state.at || (openingBoss && openingBoss->IsInCombat()) || WorldTimer::getMSTimeDiff(state.at,now)>=250)
         {
             state.plan=Build(bot,state.plan); state.at=now?now:1;
             if(std::getenv("BOT_KARA_AUDIT") && state.plan.active
@@ -249,9 +286,14 @@ bool AllowsDamage(Player* bot, Unit* target) {
     }
 
 bool AssignedControl(Player* bot, Unit* caster, SpellEntry const* spell, Unit* target) {
-        if(caster!=bot || !spell || !target || !Leader(target)) return false;
-        for(Task const& task:Current(bot).controls)
-            if(task.owner==bot->GetObjectGuid() && task.target==target->GetObjectGuid() && task.spell==spell->Id) return true;
+        if(caster!=bot || !spell || !target) return false;
+        Creature* boss=Leader(target);
+        if (!boss) return false;
+        auto const plan=Current(bot);
+        for(Task const& task:plan.controls)
+            if(task.owner==bot->GetObjectGuid() && task.target==target->GetObjectGuid() && task.spell==spell->Id)
+                // Never trust a cached pre-pull assignment after the tank cancels.
+                return boss->IsInCombat() || target->IsInCombat() || (plan.opening && OpeningRequested(bot,boss));
         return false;
     }
 

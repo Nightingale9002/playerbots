@@ -20,6 +20,7 @@
 #include "playerbot/encounters/curator/curator.h"
 #include "playerbot/encounters/kaelthas/kaelthas.h"
 #include "playerbot/encounters/malacrass/malacrass.h"
+#include "playerbot/encounters/delrissa/delrissa.h"
 #include "playerbot/encounters/maulgar/maulgar.h"
 #include "playerbot/encounters/prince/prince.h"
 #include "playerbot/encounters/vexallus/vexallus.h"
@@ -118,6 +119,10 @@ namespace ai::bossburst
         if (!bot->GetPlayerbotAI()) return true;
         auto reject = [&](char const* stage)
         {
+            if (std::getenv("BOT_KARA_AUDIT") && bot->GetMapId()==delrissa::MapId && spell
+                && delrissa::AssignedControl(bot, caster, spell, target))
+                sLog.outError("[DELRISSA-REJECT] inst=%u owner=%u target=%u spell=%u stage=%s",
+                    bot->GetInstanceId(), bot->GetGUIDLow(), target->GetEntry(), spell->Id, stage);
             botcasttrace::Record(bot, spell ? spell->Id : 0, target ? target->GetGUIDLow() : 0, stage);
             return false;
         };
@@ -167,7 +172,7 @@ namespace ai::bossburst
                     return reject("policy-control-reservation");
                 // Assigned helpers are protected from tank damage. Their controller
                 // must be able to start pure CC before the tank builds a damage lead.
-                assignedHelperControl = assigned && malacrass::IsActor(target);
+                assignedHelperControl = assigned && (malacrass::IsActor(target) || delrissa::Leader(target));
                 if (assignedHelperControl)
                     for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
                         if (IsSpellEffectDamage(*spell, SpellEffectIndex(i)) || spell->EffectTriggerSpell[i])
@@ -184,6 +189,10 @@ namespace ai::bossburst
         }
         if (!spelladmission::CanAffect(bot, spell, target)
             && !targetadmission::CanPrecastBanish(bot, caster, spell, target)) return reject("policy-cannot-affect-target");
+        if (assignedHelperControl && std::getenv("BOT_KARA_AUDIT") && delrissa::Leader(target)
+            && AttackAction::WaitingForCastThreat(bot, target, spell))
+            sLog.outError("[DELRISSA-CC-THREAT] inst=%u owner=%u target=%u spell=%u bypassed=1",
+                bot->GetInstanceId(), bot->GetGUIDLow(), target->GetEntry(), spell->Id);
         if (!assignedHelperControl && AttackAction::WaitingForCastThreat(bot, target, spell))
         {
             threatRejected = true;

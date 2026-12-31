@@ -33,6 +33,7 @@
 #include "playerbot/MeleeTargetEscape.h"
 #include "playerbot/encounters/janalai/janalai.h"
 #include "playerbot/encounters/malacrass/malacrass.h"
+#include "playerbot/encounters/delrissa/delrissa.h"
 #include "playerbot/CleaveLearning.h"
 #include "playerbot/BigBadWolfKite.h"
 #include "playerbot/encounters/kargath/kargath.h"
@@ -249,6 +250,13 @@ PlayerbotAI::PlayerbotAI(Player* bot) :
         };
         Spell::BotTargetGateProvider() = [](Unit* caster, SpellEntry const* spell, Unit* target,
             uint8 mask, bool direct, Unit* primary) {
+            // A designated CC may land before tank contact only while the tank is still pulling.
+            if (caster && caster->IsPlayer() && caster->GetMapId()==ai::delrissa::MapId
+                && !static_cast<Player*>(caster)->isRealPlayer() && static_cast<Player*>(caster)->GetPlayerbotAI()
+                && target && target->GetEntry()!=ai::delrissa::Boss && ai::partycontrol::IsLongControl(spell))
+                if (Creature* boss=ai::delrissa::Leader(target); boss && !boss->IsInCombat() && !target->IsInCombat()
+                    && !ai::delrissa::AssignedControl(static_cast<Player*>(caster),caster,spell,target))
+                    return false;
             if (PlayerbotAI::IsHealSpell(spell) && !ai::dpsfsm::AllowsPickupCast(caster, spell, primary, true))
                 return false;
             if (caster && caster->GetMapId() == ai::magtheridon::MapId)

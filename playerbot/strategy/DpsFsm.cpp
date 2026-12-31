@@ -1,6 +1,7 @@
 #include "playerbot/CombatResourcePolicy.h"
 #include "Common.h"
 #include "playerbot/EncounterCombat.h"
+#include "playerbot/encounters/delrissa/delrissa.h"
 #include "playerbot/BotCombatRank.h"
 #include "playerbot/EncounterPullCountdown.h"
 #include "playerbot/HealingPlan.h"
@@ -24791,7 +24792,7 @@ namespace ai
     static bool TickInterrupt(PlayerbotAI* ai, BotMem* m, std::vector<Unit*> const* encounterCasts = nullptr);
 
     static bool TryAssignedControls(PlayerbotAI* ai, BotMem* m,
-        std::vector<partycontrol::ControlTask> const& tasks, bool malacrassTasks = false)
+        std::vector<partycontrol::ControlTask> const& tasks, bool malacrassTasks = false, bool precast = false)
     {
         Player* bot = ai->GetBot();
         Snapshot s;
@@ -24819,6 +24820,8 @@ namespace ai
             int const remaining = TargetAuraRemain(ai, bot, m, task.name, target);
             // Precast assigned Banish to land after its real aura expires; native hit immunity stays in force.
             uint32 const castMs = GetSpellCastTime(spell, bot);
+            if (precast && (!castMs || !partycontrol::IsLongControl(spell) || !IsNonDamagingControl(spell)))
+                continue;
             int const renew = std::string(task.name) == "banish" ? int(castMs)
                 : malacrassTasks ? int(encountercombat::ControlRenewal(bot, task, castMs)) : int(castMs + 500);
             if (remaining > renew)
@@ -24836,7 +24839,8 @@ namespace ai
                 }
                 continue;
             }
-            pending = true;
+            // A failed long CC must not restart a damage cast only to cancel it on the next tick.
+            pending |= malacrassTasks || (castMs && partycontrol::IsLongControl(spell));
             Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
             if (cast && cast->m_spellInfo->Id != task.spell && cast->m_targets.getUnitTarget()
                 && !bot->IsFriend(cast->m_targets.getUnitTarget())) bot->InterruptNonMeleeSpells(false);
@@ -24850,6 +24854,9 @@ namespace ai
             failure.stage = "precheck";
             if (CastChecked(ai, m, s, task.name, target, nullptr, true, task.spell, trace ? &failure : nullptr))
             {
+                if (precast && std::getenv("BOT_KARA_AUDIT"))
+                    sLog.outError("[DELRISSA-PRECAST] tick=%u inst=%u owner=%u spell=%u castMs=%u",
+                        WorldTimer::getMSTime(), bot->GetInstanceId(), bot->GetGUIDLow(), task.spell, castMs);
                 if (malacrassTasks || std::getenv("BOT_KARA_AUDIT"))
                     sLog.outError("[%s-CAST] tick=%u inst=%u owner=%u target=%u spell=%u accepted=1",
                         malacrassTasks ? "MALACRASS" : "DELRISSA", WorldTimer::getMSTime(),
@@ -28345,8 +28352,8 @@ namespace ai
 
     static bool OpeningHelperControl(Player* bot, SpellEntry const* spell, Unit* target)
     {
-        return target && target->IsInCombat() && partycontrol::IsLongControl(spell)
-            && IsNonDamagingControl(spell) && encountercombat::VolleyFor(bot).active
+        return target && partycontrol::IsLongControl(spell) && IsNonDamagingControl(spell)
+            && (delrissa::Leader(target) || (target->IsInCombat() && encountercombat::VolleyFor(bot).active))
             && targetadmission::AssignedControl(bot, bot, spell, target);
     }
 
@@ -28378,6 +28385,13 @@ namespace ai
     bool WaitForOpeningPickup(PlayerbotAI* ai)
     {
         Player* bot = ai->GetBot();
+        if (bot->GetMapId()==delrissa::MapId && !bot->IsInCombat() && bot->IsAlive()
+            && !PlayerbotAI::IsTank(bot) && !HasPendingEmergencyHeal(ai))
+        {
+            auto const plan=delrissa::Current(bot);
+            if (plan.opening && TryAssignedControls(ai, Mem(bot->GetGUIDLow()), plan.controls, false, true))
+                return true;
+        }
         if (!bot->IsInCombat() && ai->IsRaidReadyHolding() && bot->getClass() == CLASS_HUNTER)
         {
             // Council archers have their own firing positions and timed shots.

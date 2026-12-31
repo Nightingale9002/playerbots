@@ -31,7 +31,7 @@ namespace ai::delrissa {
         ObjectGuid boss, focus;
         std::vector<ObjectGuid> actors;
         std::vector<Task> controls;
-        bool active=false;
+        bool active=false, opening=false;
     };
 
 
