@@ -2933,6 +2933,59 @@ namespace
             && !enemy->GetCombatManager().IsInEvadeMode();
     }
 
+    // Only count the next swing/tick and targeted casts still in progress.
+    // A completed burst has no bearing on whether immunity can prevent damage.
+    static void ObservePressure(Player* bot, Unit* enemy, ai::dpsfsm::policy::Pressure& p)
+    {
+        if (!enemy || !enemy->IsAlive() || !enemy->IsInWorld() || !enemy->IsInMap(bot)) return;
+        if (enemy->GetVictim() == bot)
+        {
+            p.focused = true;
+            if (EmergencyMeleePursuit(bot, enemy) && enemy->CanReachWithMeleeAttack(bot))
+                p.hitMs = std::min(p.hitMs, enemy->getAttackTimer(BASE_ATTACK));
+        }
+        Spell* cast = enemy->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        if (!cast || cast->getState() == SPELL_STATE_FINISHED || cast->m_targets.getUnitTarget() != bot
+            || !SpellHasDirectDamage(cast->m_spellInfo)) return;
+        p.focused = true;
+        if (cast->GetCastedTime() > p.horizon) return;
+        p.hitMs = std::min(p.hitMs, cast->GetCastedTime());
+        for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+            if (cast->m_spellInfo->Effect[i] == SPELL_EFFECT_SCHOOL_DAMAGE)
+                p.damage += std::max(0, cast->m_currentBasePoints[i]);
+    }
+
+    static void CompletePressure(Player* bot, ai::dpsfsm::policy::Pressure& p)
+    {
+        for (AuraType type : { SPELL_AURA_PERIODIC_DAMAGE, SPELL_AURA_PERIODIC_DAMAGE_PERCENT, SPELL_AURA_PERIODIC_LEECH })
+            for (Aura const* aura : bot->GetAurasByType(type))
+            {
+                uint32 const tick = std::max(0, aura->GetPeriodicTimer());
+                if (tick > p.horizon || (aura->GetAuraDuration() >= 0 && tick > uint32(aura->GetAuraDuration()))) continue;
+                p.hitMs = std::min(p.hitMs, tick);
+                uint32 const amount = std::max(0, aura->GetModifier()->m_amount);
+                p.damage += type == SPELL_AURA_PERIODIC_DAMAGE_PERCENT ? bot->GetMaxHealth() * amount / 100 : amount;
+            }
+        if (Group* group = bot->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* ally = ref->getSource();
+                if (!ally || ally == bot || !ally->IsAlive() || !ally->IsInMap(bot)) continue;
+                Spell* cast = ally->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+                if (cast && cast->getState() != SPELL_STATE_FINISHED && cast->m_targets.getUnitTarget() == bot
+                    && cast->m_spellInfo && IsSpellHaveEffect(cast->m_spellInfo, SPELL_EFFECT_HEAL))
+                    p.healMs = std::min(p.healMs, cast->GetCastedTime());
+            }
+    }
+
+    static ai::dpsfsm::policy::Pressure CurrentPressure(Player* bot)
+    {
+        ai::dpsfsm::policy::Pressure p;
+        for (Unit* enemy : EmergencyEnemies(bot)) ObservePressure(bot, enemy, p);
+        CompletePressure(bot, p);
+        return p;
+    }
+
     static bool MeleeOveraggro(Player* bot, Unit* enemy)
     {
         return enemy && enemy->GetTypeId() == TYPEID_UNIT && enemy->IsAlive()
@@ -6067,6 +6120,26 @@ namespace ai
 {
     namespace dpsfsm
     {
+        bool policy::NeedsIceBlock(Player* bot)
+        {
+            return CurrentPressure(bot).NeedsImmunity(bot->GetHealthPercent() < sPlayerbotAIConfig.lowHealth,
+                bot->GetHealthPercent() < sPlayerbotAIConfig.criticalHealth, bot->GetHealth());
+        }
+
+        bool policy::SafeToLeaveBlock(Player* bot)
+        {
+            if (bot->GetHealthPercent() < sPlayerbotAIConfig.lowHealth) return false;
+            Pressure const p = CurrentPressure(bot);
+            return !p.focused && !p.Imminent();
+        }
+
+        bool policy::WaitForHeal(Player* bot)
+        {
+            if (bot->GetHealthPercent() < sPlayerbotAIConfig.criticalHealth || !bot->GetGroup()) return false;
+            Pressure const p = CurrentPressure(bot);
+            return p.HealFirst() && p.damage < bot->GetHealth();
+        }
+
         void ObserveHealCastSuccess(Unit* caster, uint32 spellId)
         {
             if (!caster || !caster->IsPlayer()) return;
@@ -24437,7 +24510,19 @@ namespace ai
                 reliefTarget = enemy; reliefRatio = ratio; reliefHigh = high;
             }
         };
-        for (Unit* enemy : EmergencyEnemies(bot)) observe(enemy);
+        Pressure pressure;
+        for (Unit* enemy : EmergencyEnemies(bot))
+        {
+            observe(enemy);
+            if (in.role == EmergencyClass::Mage) ObservePressure(bot, enemy, pressure);
+        }
+        if (in.role == EmergencyClass::Mage)
+        {
+            CompletePressure(bot, pressure);
+            in.survivalBlock = pressure.NeedsImmunity(in.lowHealth, in.criticalHealth, bot->GetHealth());
+        }
+        if (in.lowHealth && (in.role == EmergencyClass::Priest || in.role == EmergencyClass::Rogue))
+            in.waitForHeal = WaitForHeal(bot);
         in.blindSafe = blindTarget != nullptr;
         in.disarmTarget = disarmTarget != nullptr;
         in.coilTarget = coilTarget != nullptr;
@@ -24531,6 +24616,8 @@ namespace ai
             if (!acted) continue;
             m->state = (skill == EmergencySkill::Fade || skill == EmergencySkill::Soulshatter
                 || skill == EmergencySkill::FeignDeath || skill == EmergencySkill::Invisibility) ? State::ThreatRelief : State::Survival;
+            if (skill == EmergencySkill::IceBlock)
+                ai::combatcooldowns::TrackBlock(bot, m->lastCastId, in.plannedIceBlock ? plannedTarget : nullptr);
             if (skill == EmergencySkill::Soulshatter) m->shatterUsed = true;
             if (skill == EmergencySkill::FeignDeath) m->emergencyFeignSpell = m->lastCastId;
             if (skill == EmergencySkill::Vanish) m->emergencyVanished = true;
@@ -26973,8 +27060,11 @@ namespace ai
                     now, bot->GetInstanceId(), bot->GetGUIDLow(), warlock->GetGUIDLow(), m->lastCastId);
                 return true;
             }
-        bool dying = support.selfHp <= TP(m, "tank_surv_emerg", 20.0);
-        if (PlayerbotAI::IsTank(bot))
+        bool const tank = PlayerbotAI::IsTank(bot);
+        bool const low = support.selfHp < 35.0f;
+        bool const threatened = low && (tank || CurrentPressure(bot).Imminent());
+        bool dying = support.selfHp <= TP(m, "tank_surv_emerg", 20.0) && (tank || threatened);
+        if (tank)
         {
             TankSampleTaken(m, bot, now ? now : 1);
             dying = dying || (m->tankDmgRate > 0.0f
@@ -26987,10 +27077,10 @@ namespace ai
         bool const sprayed = partypos::SprayPatient(bot) == bot;
         if (sprayed && bot->getClass() == CLASS_ROGUE) protection = { "cloak of shadows" };
         if (sprayed && bot->getClass() == CLASS_PRIEST) protection = { "power word: shield" };
-        if ((sprayed || support.selfHp < 35.0f) && bot->getClass() == CLASS_MAGE && !encountercombat::OverloadBoss(bot)) protection = { "ice barrier" };
-        if (support.selfHp < 35.0f && bot->getClass() == CLASS_HUNTER) protection = { "deterrence" };
-        if ((sprayed || support.selfHp < 35.0f) && bot->getClass() == CLASS_DRUID && (!TankIsBearForm(bot) || (sprayed && !dying))) protection = { "barkskin" };
-        if (support.selfHp < TP(m, "loh_save_hp", 25.0) && bot->getClass() == CLASS_PALADIN
+        if ((sprayed || threatened) && bot->getClass() == CLASS_MAGE && !encountercombat::OverloadBoss(bot)) protection = { "ice barrier" };
+        if (threatened && bot->getClass() == CLASS_HUNTER) protection = { "deterrence" };
+        if ((sprayed || threatened) && bot->getClass() == CLASS_DRUID && (!TankIsBearForm(bot) || (sprayed && !dying))) protection = { "barkskin" };
+        if ((tank || threatened) && support.selfHp < TP(m, "loh_save_hp", 25.0) && bot->getClass() == CLASS_PALADIN
             && TP(m, "tank_loh", 1.0) >= 1.0) protection = { "lay on hands" };
         for (char const* name : protection)
             if (!ai->HasAura(name, bot) && EmergencyCast(ai, m, support, name, bot, true))

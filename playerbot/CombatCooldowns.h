@@ -17,5 +17,6 @@ namespace ai { namespace combatcooldowns {
     double RemainingSeconds(PlayerbotAI* ai, Unit* target);
     Action PlanRelief(PlayerbotAI* ai, Unit* target);
     void SelectReliefTarget(PlayerbotAI* ai, Unit* target);
+    void TrackBlock(Player* bot, uint32 spell, Unit* threatTarget);
     bool Recover(PlayerbotAI* ai);
 }}

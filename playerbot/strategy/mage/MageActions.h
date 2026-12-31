@@ -1,6 +1,8 @@
 #pragma once
 
 #include "playerbot/ServerFacade.h"
+#include "playerbot/CombatCooldowns.h"
+#include "playerbot/strategy/EmergencyFsmPolicy.h"
 #include "playerbot/strategy/actions/GenericActions.h"
 #include "playerbot/strategy/actions/UseItemAction.h"
 #include "playerbot/strategy/actions/OffensiveDispelActions.h"
@@ -224,7 +226,14 @@ namespace ai
 		CastIceBlockAction(PlayerbotAI* ai) : CastBuffSpellAction(ai, "ice block") {}
         bool isPossible() override
         {
-            return !bot->HasAura(30843) && CastBuffSpellAction::isPossible();
+            return !bot->HasAura(30843) && CastBuffSpellAction::isPossible()
+                && dpsfsm::policy::NeedsIceBlock(bot);
+        }
+        bool Execute(Event& event) override
+        {
+            if (!CastBuffSpellAction::Execute(event)) return false;
+            combatcooldowns::TrackBlock(bot, 45438, nullptr);
+            return true;
         }
 	};
 

@@ -2,6 +2,8 @@
 
 #include <cstddef>
 
+class Player;
+
 namespace ai { namespace dpsfsm { namespace policy
 {
     enum class EmergencyClass { Other, Mage, Warrior, Priest, Warlock, Hunter, Rogue, Paladin };
@@ -12,12 +14,34 @@ namespace ai { namespace dpsfsm { namespace policy
         PsychicScream, DeathCoil, HowlOfTerror, Evasion, Vanish, Blind, Fade, Soulshatter, FeignDeath,
         IceBlock, Invisibility, ColdSnap, Readiness, Preparation, HammerOfJustice };
 
+    struct Pressure
+    {
+        static constexpr unsigned horizon = 1200;
+        unsigned hitMs = horizon + 1;
+        unsigned healMs = horizon + 1;
+        unsigned damage = 0;
+        bool focused = false;
+
+        bool Imminent() const { return hitMs <= horizon; }
+        bool HealFirst() const { return healMs <= horizon && (!Imminent() || healMs + 150 < hitMs); }
+        bool NeedsImmunity(bool low, bool critical, unsigned health) const
+        {
+            return Imminent() && (damage >= health || critical || (low && !HealFirst()));
+        }
+    };
+
+    bool NeedsIceBlock(Player* bot);
+    bool SafeToLeaveBlock(Player* bot);
+    bool WaitForHeal(Player* bot);
+
     struct EmergencyInput
     {
         EmergencyClass role = EmergencyClass::Other;
         bool inCombat = false;
         bool lowHealth = false;
         bool criticalHealth = false;
+        bool survivalBlock = false;
+        bool waitForHeal = false;
         bool evasionActive = false;
         bool underAttack = false;
         bool meleePressure = false;
@@ -57,9 +81,9 @@ namespace ai { namespace dpsfsm { namespace policy
         {
             case EmergencyClass::Mage:
                 // [2026-12-11 站长口径] 法师用冰箱保命、用隐身消仇恨；冰环不消仇恨。
-                if (in.lowHealth || in.criticalHealth) plan.Add(EmergencySkill::IceBlock);
+                if (in.survivalBlock) plan.Add(EmergencySkill::IceBlock);
                 if (in.plannedColdSnap) plan.Add(EmergencySkill::ColdSnap);
-                if (in.plannedIceBlock && !in.lowHealth && !in.criticalHealth) plan.Add(EmergencySkill::IceBlock);
+                if (in.plannedIceBlock && !in.survivalBlock) plan.Add(EmergencySkill::IceBlock);
                 if (in.threatHigh) plan.Add(EmergencySkill::Invisibility);
                 break;
             case EmergencyClass::Warrior:
@@ -70,7 +94,7 @@ namespace ai { namespace dpsfsm { namespace policy
                 break;
             case EmergencyClass::Priest:
                 if (in.fearInterrupt && in.fearSafe) plan.Add(EmergencySkill::PsychicScream);
-                if (in.lowHealth) plan.Add(EmergencySkill::DesperatePrayer);
+                if (in.lowHealth && !in.waitForHeal) plan.Add(EmergencySkill::DesperatePrayer);
                 if (in.threatRising || in.underAttack) plan.Add(EmergencySkill::Fade);
                 if (!in.fearInterrupt && ((in.lowHealth && in.meleePressure) || in.partyMeleeDanger)
                     && in.fearSafe) plan.Add(EmergencySkill::PsychicScream);
@@ -94,7 +118,7 @@ namespace ai { namespace dpsfsm { namespace policy
             {
                 if (in.meleePressure && !in.evasionActive) plan.Add(EmergencySkill::Evasion);
                 bool vanishPlanned = false;
-                if (in.lowHealth && in.underAttack)
+                if (in.lowHealth && in.underAttack && !in.waitForHeal)
                 {
                     if (!in.evasionActive || in.criticalHealth)
                     {

@@ -9,6 +9,7 @@
 #include "playerbot/PlayerbotFactory.h"
 #include "playerbot/HealingThreatPause.h"
 #include "playerbot/strategy/DpsFsm.h"
+#include "playerbot/strategy/EmergencyFsmPolicy.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
 #include "playerbot/strategy/actions/MovementActions.h"
 #include "playerbot/strategy/actions/AutoLearnSpellAction.h"
@@ -617,6 +618,7 @@ namespace ai { namespace partysupply
                 if (Spell* cast = bot->GetCurrentSpell(slot); cast && cast->m_spellInfo
                     && cast->getState() != SPELL_STATE_FINISHED && PlayerbotAI::IsHealSpell(cast->m_spellInfo))
                     return {};
+        if (!earlyStoneOnly && dpsfsm::policy::WaitForHeal(bot)) return {};
         EmergencyConsumable stone, potion, seed;
         auto consider = [&](ItemPrototype const* proto, Item* item)
         {

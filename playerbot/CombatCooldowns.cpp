@@ -1,6 +1,7 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/CombatCooldowns.h"
 #include "playerbot/strategy/DpsFsm.h"
+#include "playerbot/strategy/EmergencyFsmPolicy.h"
 #include "playerbot/CombatCooldownPolicy.h"
 #include "playerbot/BossBurstControl.h"
 #include "playerbot/BossHealingThreat.h"
@@ -39,7 +40,7 @@ namespace {
         std::map<Key, Target> targets; // At most 24 recently observed targets, no world scan.
         bool shatterUsed = false;
         uint32 block = 0, invisibility = 0;
-        bool plannedBlock = false;
+        uint32 blockApplied = 0;
         Key recoveryTarget;
         Key reliefTarget;
     };
@@ -282,19 +283,20 @@ void BeginFrame(PlayerbotAI* ai)
                 if (member->IsAlive() && member->IsInMap(bot) && member->IsInCombat()) {combat=true;break;}
     if (!combat)
     {
-        uint32 block=0;
+        uint32 block=0, applied=0;
         {
             std::lock_guard<std::mutex> guard(runtimeMutex);
             auto const it=runtime.find(bot->GetObjectGuid().GetRawValue());
-            if (it!=runtime.end()) block=it->second.block;
+            if (it!=runtime.end()) { block=it->second.block; applied=it->second.blockApplied; }
             runtime.erase(bot->GetObjectGuid().GetRawValue());
         }
-        if (block && bot->HasAura(block)) bot->RemoveAurasDueToSpellByCancel(block);
+        if (block)
+            if (auto* aura=bot->GetSpellAuraHolder(block,bot->GetObjectGuid()))
+                if (aura->GetAuraApplyMSTime()==applied) bot->RemoveAurasDueToSpellByCancel(block);
         return;
     }
     (void)Inspect(ai,Enemy(ai));
     std::lock_guard<std::mutex> guard(runtimeMutex);
-    runtime[bot->GetObjectGuid().GetRawValue()].plannedBlock=false;
     runtime[bot->GetObjectGuid().GetRawValue()].reliefTarget={};
 }
 
@@ -304,7 +306,6 @@ void SelectReliefTarget(PlayerbotAI* ai, Unit* target)
     std::lock_guard<std::mutex> guard(runtimeMutex);
     Runtime& state=runtime[ai->GetBot()->GetObjectGuid().GetRawValue()];
     state.reliefTarget=Of(target);
-    state.recoveryTarget=Of(target);
 }
 
 Action PlanRelief(PlayerbotAI* ai, Unit* target)
@@ -315,7 +316,8 @@ Action PlanRelief(PlayerbotAI* ai, Unit* target)
         && policy::ReliefDue(f,target->GetMaxHealth(),bot->getClass()==CLASS_WARLOCK)
         && bosshealing::IsBoss(static_cast<Creature*>(target));
     bool const emergency = f.tank > 0 && Danger(bot,target);
-    if (!high && !emergency) return Action::None;
+    if (!high && (!emergency || (bot->getClass()==CLASS_MAGE && !dpsfsm::policy::NeedsIceBlock(bot))))
+        return Action::None;
     policy::Relief const remedy=Remedy(ai);
     bool const due=remedy.available;
     bool const meleeFade=bot->getClass()==CLASS_MAGE && target && target->GetVictim()==bot
@@ -338,12 +340,7 @@ Action PlanRelief(PlayerbotAI* ai, Unit* target)
         return due ? Action::Relief : Action::None;
     SpellEntry const* block=Entry(ai,"ice block");
     if (Available(bot,block) && !bot->HasAura(41425) && !bot->HasAura(30843))
-    {
-        std::lock_guard<std::mutex> guard(runtimeMutex);
-        Runtime& state=runtime[bot->GetObjectGuid().GetRawValue()];
-        state.plannedBlock=!Danger(bot,target);state.recoveryTarget=Of(target);
         return Action::IceBlock;
-    }
     SpellEntry const* snap=Entry(ai,"cold snap");
     if (Available(bot,snap) && block && !bot->HasAura(41425) && !bot->HasAura(30843)
         && std::isfinite(Cooldown(bot,block)) && Cooldown(bot,block)>0)
@@ -393,7 +390,7 @@ bool AllowCast(Player* bot, SpellEntry const* spell, bool item, Unit* target)
         if (std::get<0>(selected)==bot->GetMapId() && std::get<1>(selected)==bot->GetInstanceId())
             if (Unit* chosen=bot->GetMap()->GetUnit(ObjectGuid(std::get<2>(selected)))) enemy=chosen;
     }
-    if (skill.kind==policy::Kind::Immunity) return true; // Survival decides; recovery only cancels our planned block.
+    if (skill.kind==policy::Kind::Immunity) return true; // Survival decides; recovery only cancels our registered block.
     if (skill.kind==policy::Kind::MajorRelief)
         return PlanRelief(ai,enemy)==Action::Relief;
     if (skill.kind==policy::Kind::Reset)
@@ -512,11 +509,22 @@ void ObserveCast(Unit* caster, SpellEntry const* spell)
     std::lock_guard<std::mutex> guard(runtimeMutex);
     Runtime& state=runtime[bot->GetObjectGuid().GetRawValue()];
     if (name=="soulshatter") state.shatterUsed=true;
-    if (name=="ice block" && state.plannedBlock) {state.block=spell->Id;state.plannedBlock=false;}
     if (name=="invisibility") state.invisibility=spell->Id;
     sLog.outError("[COOLDOWN-PLAN] bot=%s spell=%u action=%s sampled=%u remaining=%.2f ownDamage=%.1f margin=%.1f deficit=%.1f hit=%.2f tps=%.1f tankTps=%.1f",
         bot->GetName(),spell->Id,name.c_str(),uint32(f.valid),forecast.remaining,forecast.ownDamage,
         forecast.margin,forecast.deficit,forecast.hit,f.ownTps,f.tankTps);
+}
+
+// Register only successful generic casts. Encounter and dispel blocks own their full duration.
+void TrackBlock(Player* bot, uint32 spell, Unit* threatTarget)
+{
+    auto* aura=bot->GetSpellAuraHolder(spell,bot->GetObjectGuid());
+    if (!aura) return;
+    std::lock_guard<std::mutex> guard(runtimeMutex);
+    Runtime& state=runtime[bot->GetObjectGuid().GetRawValue()];
+    state.block=spell;
+    state.blockApplied=aura->GetAuraApplyMSTime();
+    state.recoveryTarget=threatTarget ? Of(threatTarget) : Key{};
 }
 
 bool Recover(PlayerbotAI* ai)
@@ -527,12 +535,14 @@ bool Recover(PlayerbotAI* ai)
         std::lock_guard<std::mutex> guard(runtimeMutex);
         Runtime& state=runtime[bot->GetObjectGuid().GetRawValue()];
         block=state.block;invisibility=state.invisibility;key=state.recoveryTarget;
-        if (block && !bot->HasAura(block)) state.block=block=0;
+        auto* aura=block ? bot->GetSpellAuraHolder(block,bot->GetObjectGuid()) : nullptr;
+        if (!aura || aura->GetAuraApplyMSTime()!=state.blockApplied) state.block=block=0;
         if (invisibility && !bot->HasAura(invisibility)) state.invisibility=invisibility=0;
     }
     if (invisibility) return true; // Finish native fade before breaking invisibility with an attack.
     if (!block) return false;
-    Unit* target=bot->GetMap()->GetUnit(ObjectGuid(std::get<2>(key)));
+    if (!dpsfsm::policy::SafeToLeaveBlock(bot)) return true;
+    Unit* target=std::get<2>(key) ? bot->GetMap()->GetUnit(ObjectGuid(std::get<2>(key))) : nullptr;
     policy::Fight f=Inspect(ai,target);
     NextAction(ai,target,f);
     double next=f.action;
@@ -543,7 +553,7 @@ bool Recover(PlayerbotAI* ai)
         bot->RemoveAurasDueToSpellByCancel(block);
         std::lock_guard<std::mutex> guard(runtimeMutex);
         runtime[bot->GetObjectGuid().GetRawValue()].block=0;
-        sLog.outError("[COOLDOWN-PLAN] bot=%s action=cancel-threat-ice-block spell=%u",bot->GetName(),block);
+        sLog.outError("[COOLDOWN-PLAN] bot=%s action=cancel-generic-ice-block spell=%u",bot->GetName(),block);
     }
     return true;
 }
