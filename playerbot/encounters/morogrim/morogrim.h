@@ -12,24 +12,61 @@ namespace ai::encountercombat { struct ThreatDecision; }
 namespace ai::morogrim
 {
     constexpr unsigned Map = 548, Boss = 21213, Lurker = 21920;
-    // Reserve both existing assignments before filling a vacancy. A returning
-    // hunter cannot displace a substitute already running to the post.
-    template<std::size_t N>
-    inline void AssignTraps(unsigned (&owners)[N], bool const (&needed)[N],
-        std::vector<unsigned> const& available)
+    struct TrapRunner
     {
-        for (unsigned lane = 0; lane < N; ++lane)
+        unsigned id;
+        float eta[3];
+    };
+
+    inline void AssignTraps(unsigned (&owners)[3], bool const (&needed)[3],
+        std::vector<TrapRunner> const& available)
+    {
+        // Keep runners already on the way, even when a grave victim returns.
+        for (unsigned lane = 0; lane < 3; ++lane)
+            if (!needed[lane] || std::none_of(available.begin(), available.end(),
+                [&](TrapRunner const& r) { return r.id == owners[lane]; }))
+                owners[lane] = 0;
+
+        // The middle trap may only use a spare hunter.
+        if (available.size() <= unsigned(needed[0]) + unsigned(needed[1])) owners[2] = 0;
+        auto freeRunner = [&](TrapRunner const& r)
         {
-            bool keep = false;
-            if (needed[lane])
-                for (unsigned id : available)
-                    if (owners[lane] == id) { keep = true; break; }
-            if (!keep) owners[lane] = 0;
+            return r.id != owners[0] && r.id != owners[1] && r.id != owners[2];
+        };
+        if (needed[0] && needed[1] && !owners[0] && !owners[1] && available.size() == 1)
+        {
+            auto const& runner = available.front();
+            owners[runner.eta[1] < runner.eta[0] ? 1 : 0] = runner.id;
+            return;
         }
-        for (unsigned lane = 0; lane < N; ++lane)
-            if (needed[lane] && !owners[lane])
-                for (unsigned id : available)
-                    if (std::find(owners, owners + N, id) == owners + N) { owners[lane] = id; break; }
+        if (needed[0] && needed[1] && !owners[0] && !owners[1] && available.size() >= 2)
+        {
+            // Minimize the later arrival, then total travel. Roster order breaks ties.
+            float latest = 0, total = 0;
+            unsigned pair[2]{};
+            for (auto const& a : available)
+                for (auto const& b : available)
+                {
+                    if (a.id == b.id || !freeRunner(a) || !freeRunner(b)) continue;
+                    float const end = std::max(a.eta[0], b.eta[1]);
+                    float const sum = a.eta[0] + b.eta[1];
+                    if (pair[0] && (end > latest || (end == latest && sum >= total))) continue;
+                    latest = end;
+                    total = sum;
+                    pair[0] = a.id;
+                    pair[1] = b.id;
+                }
+            owners[0] = pair[0];
+            owners[1] = pair[1];
+        }
+        for (unsigned lane = 0; lane < 3; ++lane)
+        {
+            if (!needed[lane] || owners[lane]) continue;
+            TrapRunner const* best = nullptr;
+            for (auto const& r : available)
+                if (freeRunner(r) && (!best || r.eta[lane] < best->eta[lane])) best = &r;
+            if (best) owners[lane] = best->id;
+        }
     }
 
     struct PackCount

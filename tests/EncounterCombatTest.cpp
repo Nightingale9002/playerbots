@@ -1,4 +1,7 @@
 // c++ -std=c++17 tests/EncounterCombatTest.cpp -o /tmp/encounter-test && /tmp/encounter-test
+#include <cstdint>
+using uint32 = std::uint32_t;
+using uint64 = std::uint64_t;
 #include "../playerbot/encounters/kargath/kargath.h"
 #include "../playerbot/TargetCastAdmission.h"
 #include "../playerbot/BossBurstControl.h"
@@ -146,27 +149,40 @@ static_assert(waves::Entries::Required(false) == 10 && waves::Entries::Required(
 
 int main()
 {
-    unsigned owners[2]{};
-    bool needed[2]{true, true};
-    ai::morogrim::AssignTraps(owners, needed, {1, 2, 3, 4});
+    unsigned owners[3]{};
+    bool needed[3]{true, true, false};
+    ai::morogrim::AssignTraps(owners, needed, {{1, {}}, {2, {}}, {3, {}}, {4, {}}});
     if (owners[0] != 1 || owners[1] != 2) return 3;
-    ai::morogrim::AssignTraps(owners, needed, {2, 3, 4});
+    ai::morogrim::AssignTraps(owners, needed, {{2, {}}, {3, {}}, {4, {}}});
     if (owners[0] != 3 || owners[1] != 2) return 3;
-    ai::morogrim::AssignTraps(owners, needed, {1, 2, 3, 4});
+    ai::morogrim::AssignTraps(owners, needed, {{1, {}}, {2, {}}, {3, {}}, {4, {}}});
     if (owners[0] != 3 || owners[1] != 2) return 3;
-    ai::morogrim::AssignTraps(owners, needed, {3});
+    ai::morogrim::AssignTraps(owners, needed, {{3, {}}});
     if (owners[0] != 3 || owners[1]) return 3;
     needed[0] = false;
-    ai::morogrim::AssignTraps(owners, needed, {4});
+    ai::morogrim::AssignTraps(owners, needed, {{4, {}}});
     if (owners[0] || owners[1] != 4) return 3;
     ai::morogrim::AssignTraps(owners, needed, {});
     if (owners[0] || owners[1]) return 3;
 
     unsigned posts[3]{};
     bool all[3]{true, true, true};
-    ai::morogrim::AssignTraps(posts, all, {1,2,3,4});
-    ai::morogrim::AssignTraps(posts, all, {2,3,4});
+    ai::morogrim::AssignTraps(posts, all, {{1, {}}, {2, {}}, {3, {}}, {4, {}}});
+    ai::morogrim::AssignTraps(posts, all, {{2, {}}, {3, {}}, {4, {}}});
     if (posts[0]!=4 || posts[1]!=2 || posts[2]!=3) return 4;
+    // A hunter returning from the low side must not cross the raid.
+    unsigned grave[3]{};
+    ai::morogrim::AssignTraps(grave, all, {{1,{6,1,4}}, {2,{3,2,0}}, {3,{2,3,1}}});
+    if (grave[0]!=3 || grave[1]!=1 || grave[2]!=2) return 41;
+    // Do not take the fastest high-side runner if that leaves the low side late.
+    unsigned overlap[3]{};
+    ai::morogrim::AssignTraps(overlap, all, {{1,{2,2,0}}, {2,{3,6,1}}});
+    if (overlap[0]!=2 || overlap[1]!=1 || overlap[2]) return 42;
+    ai::morogrim::AssignTraps(grave, all, {{1,{1,4,0}}, {2,{4,1,0}}});
+    if (grave[0]!=2 || grave[1]!=1 || grave[2]) return 43;
+    unsigned solo[3]{};
+    ai::morogrim::AssignTraps(solo, all, {{1,{6,1,0}}});
+    if (solo[0] || solo[1]!=1 || solo[2]) return 44;
     ai::morogrim::PackCount pack;
     if (pack.Add(0,false,true) || pack.Add(1,false,true) || pack.Add(0,false,true)
         || !pack.Add(0,false,true)) return 5;

@@ -15,6 +15,7 @@
 #include "playerbot/BossHealPriority.h"
 #include "playerbot/strategy/AiObjectContext.h"
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <set>
 
@@ -232,9 +233,15 @@ namespace ai::morogrim
             return loose && loose->GetDistance2d(Pack.x, Pack.y, DIST_CALC_NONE) <= PackRadiusSq;
         }
 
+        Point const& TrapPoint(Unit* member, State const& s, unsigned lane)
+        {
+            if (lane == Middle) return Pack;
+            return lane == 0 && s.paladin[0] && Available(member, s, 1) ? InterceptTrap : Posts[lane];
+        }
+
         void RefreshTraps(Creature* boss, State& s, bool const (&needed)[3])
         {
-            std::vector<unsigned> available;
+            std::vector<TrapRunner> available;
             if (!needed[0] && !needed[1] && !needed[Middle])
             {
                 s.hunter[0] = s.hunter[1] = s.hunter[Middle] = 0;
@@ -242,6 +249,8 @@ namespace ai::morogrim
             }
             auto const* trap = sSpellTemplate.LookupEntry<SpellEntry>(13809);
             if (trap)
+            {
+                Point const& high = TrapPoint(boss, s, 0);
                 for (unsigned id : s.hunters)
                 {
                     if (std::find(s.refused.begin(), s.refused.end(), id) != s.refused.end()) continue;
@@ -254,8 +263,17 @@ namespace ai::morogrim
                     bool permanent;
                     hunter->GetCooldownRemainingMs(*trap, spell, category, gcd, permanent);
                     if (!permanent && !spell && !category && hunter->GetPower(POWER_MANA) >= Spell::CalculatePowerCost(trap, hunter))
-                        available.push_back(id);
+                    {
+                        float const speed = hunter->GetSpeed(MOVE_RUN);
+                        if (speed <= 0.f) continue;
+                        auto eta = [&](Point const& point)
+                        {
+                            return std::sqrt(hunter->GetDistance2d(point.x, point.y, DIST_CALC_NONE)) / speed;
+                        };
+                        available.push_back({id, {eta(high), eta(Posts[1]), eta(Pack)}});
+                    }
                 }
+            }
             AssignTraps(s.hunter, needed, available);
         }
 
@@ -825,8 +843,7 @@ namespace ai::morogrim
             for (unsigned i=0;i<3;++i)
             {
                 if (s->hunter[i]!=id || s->trap[i] || (i!=Middle && s->returning[i])) continue;
-                Point const& trap = i==Middle ? Pack :
-                    (i==0 && s->paladin[0] && Available(bot,*s,1) ? InterceptTrap : Posts[i]);
+                Point const& trap = TrapPoint(bot, *s, i);
                 if (Move(ai,trap)) return true;
                 if (!At(bot,trap)) break;
                 if (bot->HasGCD(nullptr) || ai->SkillIssuedThisTick()
