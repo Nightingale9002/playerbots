@@ -753,6 +753,35 @@ namespace ai::hyjal
         }
     }
 
+    bool Swarmed(Player* bot)
+    {
+        return bot && bot->GetMapId() == 534 && bot->HasAura(31306) && !bot->isRealPlayer();
+    }
+
+    bool BlocksSwarmHeal(Player* bot, SpellEntry const* spell, Unit* target)
+    {
+        if (!spell || !Swarmed(bot)) return false;
+        // Triggered heals whose parent spell has no direct or periodic heal effect.
+        switch (sSpellMgr.GetFirstSpellInChain(spell->Id))
+        {
+            case 740:   // Tranquility
+            case 974:   // Earth Shield
+            case 5394:  // Healing Stream Totem
+            case 33076: // Prayer of Mending
+                return true;
+            case 20473: // Holy Shock can also deal damage.
+                return !target || bot->CanAssist(target);
+        }
+        return PlayerbotAI::IsHealSpell(spell);
+    }
+
+    unsigned SwarmDamage(Player* healer)
+    {
+        // 31306 effect 3 deals 4249 + 1..1501 before mitigation.
+        return Alliance(healer) && healer->IsInCombat()
+            && healer->GetMap()->GetInstanceData()->GetData(TYPE_ANETHERON) == IN_PROGRESS ? 5750u : 0u;
+    }
+
     bool Invader(Player* bot, Unit* enemy)
     {
         if (!enemy || enemy->GetMapId() != 534 || !Alliance(bot) || !enemy->IsCreature()

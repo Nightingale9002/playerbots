@@ -15906,6 +15906,8 @@ namespace ai
                                    bool includeSelf = true)
     {
         Player* bot = s.bot;
+        if (hyjal::Swarmed(bot)) return;
+        unsigned const swarmDamage = hyjal::SwarmDamage(bot);
         float const range = ai::dpsfsm::HealingTargetRange(bot);
         HealPullContext const pull = HealPullAssignment(bot);
         if (!s.healing.active) s.healing = healing::For(bot);
@@ -16033,8 +16035,10 @@ namespace ai
             if (!u->IsPlayer() && h.hpPct < h.emergencyHp && storm) continue;
             if (u->GetTypeId()==TYPEID_PLAYER)
             {
-                h.emergencyHp=50.0f;
-                h.rescuePriority=h.hpPct<h.emergencyHp;
+                // One more unmitigated swarm can kill a player still above 50%.
+                h.emergencyHp = swarmDamage
+                    ? std::clamp(100.f * (swarmDamage + 1) / h.maxHp, 50.f, 100.f) : 50.f;
+                h.rescuePriority = h.hpPct < h.emergencyHp;
             }
             h.priorityHealGoal = ai::bosshealpriority::Goal(u, priorityHealRules);
             h.priorityHealGoal = std::max(h.priorityHealGoal, encountercombat::HealingGoal(bot,u));
@@ -17214,13 +17218,13 @@ namespace ai
         if (healthFirst) return;
         bool const raidWithTankDuty = s.healing.fixedDuty && s.healing.raidHealing && duty.role == 1;
         double const targetPct = HealTankPriorityPct(ai, m, s, duty.role);
+        bool const swarm = hyjal::SwarmDamage(s.bot) != 0;
         for (HealTgt& h : patients)
         {
-            if (h.u && h.u->IsPlayer())
-            {
-                h.emergencyHp = 50.0f;
-                h.rescuePriority = h.hpPct < h.emergencyHp;
-            }
+            // Apply the top-up goal after shared coverage has removed duplicate
+            // offers. Preserve the emergency band computed by HealCollectTargets.
+            if (swarm && h.u && h.u->IsPlayer() && h.hpPct < 85.f)
+                h.priorityHealGoal = std::max(h.priorityHealGoal, 85.f);
             // An idle off-tank competes by actual health like any other player.
             h.priorityTank = h.tank && h.hpPct < (h.maintainBossTank ? 100.0 : targetPct)
                 && (!sharedRaid || !h.u->getAttackers().empty())
@@ -17736,6 +17740,18 @@ namespace ai
         Player* bot = ai ? ai->GetBot() : nullptr;
         if (!bot || ai->IsRealPlayer() || !bot->IsAlive() || !bot->IsInWorld()) return false;
         BotMem* m = Mem(bot->GetGUIDLow());
+        if (hyjal::Swarmed(bot))
+        {
+            for (auto slot : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+                if (Spell* cast = bot->GetCurrentSpell(slot); cast && cast->CanBeInterrupted()
+                    && hyjal::BlocksSwarmHeal(bot, cast->m_spellInfo, cast->m_targets.getUnitTarget()))
+                {
+                    bot->InterruptSpell(slot, false);
+                    m->healPending.active = m->healPending.opening = false;
+                    return true;
+                }
+            return false;
+        }
         if (!OwnsMaintenance(ai) || !bot->IsNonMeleeSpellCasted(false, false, true)) return false;
         // Recheck if wind damage made an already-started direct heal lethal.
         if (Spell* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
@@ -18045,7 +18061,8 @@ namespace ai
         {
             Player* p=ref->getSource();
             if (!p || p==bot || !p->IsAlive() || !p->IsInMap(bot) || !PlayerbotAI::IsHeal(p)
-                || !p->GetPlayerbotAI() || p->GetPlayerbotAI()->IsRealPlayer() || p->HasCharmer()) continue;
+                || !p->GetPlayerbotAI() || p->GetPlayerbotAI()->IsRealPlayer() || p->HasCharmer()
+                || hyjal::Swarmed(p)) continue;
             Spell* cast=p->GetCurrentSpell(CURRENT_GENERIC_SPELL);
             if (cast && cast->m_spellInfo && cast->GetCastedTime()<=1500
                 && PlayerbotAI::IsHealSpell(cast->m_spellInfo) && !IsAreaOfEffectSpell(cast->m_spellInfo))

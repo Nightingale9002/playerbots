@@ -240,6 +240,10 @@ PlayerbotAI::PlayerbotAI(Player* bot) :
         ai::botmove::ExtraRouteHazards() = &ai::maulgarmovement::Hazards;
         Movement::MoveSplineInit::BotGroundRoutePlannerProvider() = &ai::botmove::PlanGroundRoute;
         Spell::BotCastGateProvider() = [](Unit* caster, SpellEntry const* spell, Item* item, Unit* target, uint32 itemId) {
+            // Check both cast start and completion, including off-spec heals.
+            if (caster && caster->GetMapId() == 534 && caster->IsPlayer() && spell
+                && ((!item && !itemId) || spell->Mechanic == MECHANIC_BANDAGE)
+                && ai::hyjal::BlocksSwarmHeal(static_cast<Player*>(caster), spell, target)) return false;
             return ai::dpsfsm::AllowsPickupCast(caster, spell, target, false)
                 && ai::bossburst::AllowCast(caster, spell, item, target, itemId);
         };

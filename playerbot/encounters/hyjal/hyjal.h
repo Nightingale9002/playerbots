@@ -4,10 +4,14 @@
 class Player;
 class PlayerbotAI;
 class Unit;
+struct SpellEntry;
 namespace ai::encountercombat { struct WavePost; }
 
 namespace ai::hyjal
 {
+    bool Swarmed(Player* bot);
+    bool BlocksSwarmHeal(Player* bot, SpellEntry const* spell, Unit* target);
+    unsigned SwarmDamage(Player* healer);
     bool Invader(Player* bot, Unit* enemy);
     Player* SlowMage(Player* bot);
     bool HoldingGate(Player* bot);
