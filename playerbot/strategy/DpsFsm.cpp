@@ -25100,6 +25100,11 @@ namespace ai
                 }
                 continue;
             }
+            // Ignore-interrupt can temporarily veto Fear while Yazzai casts.
+            // Check before reserving the GCD or cancelling a damage spell.
+            if (bot->GetMapId() == delrissa::MapId
+                && !targetadmission::AllowsUtility(bot, spell, target, EFFECT_MASK_ALL))
+                continue;
             // A failed long CC must not restart a damage cast only to cancel it on the next tick.
             pending |= malacrassTasks || (!precast && bot->GetMapId() == delrissa::MapId
                 && !remaining && castMs && partycontrol::IsLongControl(spell) && GcdActive(bot, task.spell));

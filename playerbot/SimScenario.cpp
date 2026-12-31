@@ -3635,7 +3635,7 @@ namespace simscenario
                 {
                     case 25389: case 25312: case 25433: case 26990: case 27126:
                     case 25392: case 32999: case 39374: case 26991: case 27127:
-                    case 25431: case 27124: case 30482: case 28189: case 9634:
+                    case 25431: case 27124: case 30482: case 28189: case 9634: case 33736:
                         if (p->IsNonMeleeSpellCasted(false)) break;
                         if ((id == 26990 || id == 26991) && p->HasAura(9634))
                             p->RemoveSpellsCausingAura(SPELL_AURA_MOD_SHAPESHIFT);
