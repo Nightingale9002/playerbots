@@ -276,8 +276,19 @@ RandomPlayerbotMgr::RandomPlayerbotMgr()
 {
     if (sPlayerbotAIConfig.enabled && sPlayerbotAIConfig.randomBotAutologin)
     {
-        sPlayerbotCommandServer.Start();
-        PrepareTeleportCache();
+        // The fixed local duel lab does not use roaming or a remote Bot console.
+        // Keep the ordinary server's startup path and all map combat data intact.
+        bool const leanLab = sPlayerbotAIConfig.simMode && std::getenv("NMPVP_LAB_MAILBOX")
+            && std::getenv("NMPVP_LAB_LEAN")
+            && sConfig.GetIntDefault("WorldServerPort",0)==18086
+            && sConfig.GetStringDefault("BindIP","")=="127.0.0.1";
+        if (!leanLab)
+        {
+            sPlayerbotCommandServer.Start();
+            PrepareTeleportCache();
+        }
+        else
+            sLog.outString("[PVP-LAB-LEAN] skipped Bot console and roaming teleport caches");
 
         for (int i = BG_BRACKET_ID_FIRST; i < MAX_BATTLEGROUND_BRACKETS; ++i)
         {

@@ -279,6 +279,7 @@ namespace pvp_lab_native
 
         bool learning=false;
         uint32 decision=0, previousDecision=0;
+        Json pendingStepReply;
         float centerX=0.f,centerY=0.f;
         struct Choice { uint32 spell; uint8 aim; };
         std::vector<Choice> catalog;
@@ -371,7 +372,7 @@ namespace pvp_lab_native
                 auto type=p->GetPowerType();
                 return float(p->GetPower(type))/std::max(1u,p->GetMaxPower(type));
             };
-            Json reply={{"ok",true},{"ready",true},{"terminal",false},{"decision",decision},
+            Json reply={{"ok",true},{"ready",true},{"terminal",false},{"decision",decision},{"step_observation",true},
                 {"hp",mage->GetHealth()},{"enemy_hp",visible ? warrior->GetHealth() : 0u},
                 {"state",Json::array({mage->GetHealthPercent()/100.f,visible ? warrior->GetHealthPercent()/100.f : 0.f,
                     power(mage),visible ? power(warrior) : 0.f,visible ? std::min(1.f,mage->GetDistance(warrior)/40.f) : 1.f,
@@ -609,6 +610,15 @@ namespace pvp_lab_native
         try
         {
             duel.Update();
+            if (!duel.pendingStepReply.is_null())
+            {
+                if (duel.stage==3 && WorldTimer::getMSTimeDiff(duel.previousDecision,WorldTimer::getMSTime())<285)
+                    return;
+                duel.pendingStepReply["observation"]=duel.State(false);
+                Write(p,duel.pendingStepReply);
+                duel.pendingStepReply=Json();
+                return;
+            }
             if (Fs::exists(p/"reply.json"))
                 return;
             if (lab.pendingReset)
@@ -684,7 +694,11 @@ namespace pvp_lab_native
             }
             if (op=="duel_rl_step")
             {
-                Write(p,duel.Step(msg));
+                Json result=duel.Step(msg);
+                if (msg.value("wait_for_observation",false) && result.value("ok",false) && duel.stage==3)
+                    duel.pendingStepReply=std::move(result);
+                else
+                    Write(p,result);
                 return;
             }
             if (op=="duel_start" || op=="duel_rl_start")
