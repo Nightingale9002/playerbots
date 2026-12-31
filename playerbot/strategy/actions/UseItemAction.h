@@ -46,6 +46,10 @@ namespace ai
         UseAction(PlayerbotAI* ai, std::string name = "use", uint32 duration = sPlayerbotAIConfig.reactDelay) : ChatCommandAction(ai, name, duration), Qualified() {}
 
     public:
+        // The queued repair command alone may waive Engineering on a virtual 74A.
+        static bool CanDeployRepairBot(PlayerbotAI* ai);
+        bool DeployRepairBot();
+
         // Used when this action is executed as a reaction
         virtual bool ShouldReactionInterruptCast() const override { return true; }
         // ForceSpellStart checks admission before native Prepare replaces a cast.
@@ -63,7 +67,7 @@ namespace ai
         bool HasItemCooldown(uint32 itemId) const;
 
     private:
-        bool UseItemInternal(Player* requester, uint32 itemId, Unit* target, GameObject* gameObjectTarget, Item* itemTarget);
+        bool UseItemInternal(Player* requester, uint32 itemId, Unit* target, GameObject* gameObjectTarget, Item* itemTarget, bool manualRepair = false);
         bool UseQuestGiverItem(Player* requester, Item* item);
         bool OpenItem(Player* requester, Item* item);
 #ifndef MANGOSBOT_ZERO

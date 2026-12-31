@@ -432,7 +432,28 @@ bool UseAction::UseItem(Player* requester, uint32 itemId, Item* target)
     return UseItemInternal(requester, itemId, nullptr, nullptr, target);
 }
 
-bool UseAction::UseItemInternal(Player* requester, uint32 itemId, Unit* unit, GameObject* gameObject, Item* item)
+bool UseAction::CanDeployRepairBot(PlayerbotAI* ai)
+{
+    if (!ai || ai->IsRealPlayer() || !ai->HasCheat(BotCheatMask::item)) return false;
+    Player* bot = ai->GetBot();
+    ItemPrototype const* proto = sObjectMgr.GetItemPrototype(18232);
+    if (!proto || proto->Spells[0].SpellId <= 0 || !bot->IsSpellReady(proto->Spells[0].SpellId, proto))
+        return false;
+
+    // Keep class, race, level and required spell checks. Never mutate shared item data.
+    ItemPrototype repair = *proto;
+    if (repair.RequiredSkill == SKILL_ENGINEERING)
+        repair.RequiredSkill = repair.RequiredSkillRank = 0;
+    return bot->CanUseItem(&repair) == EQUIP_ERR_OK;
+}
+
+bool UseAction::DeployRepairBot()
+{
+    MakeVerbose(false);
+    return UseItemInternal(nullptr, 18232, bot, nullptr, nullptr, true);
+}
+
+bool UseAction::UseItemInternal(Player* requester, uint32 itemId, Unit* unit, GameObject* gameObject, Item* item, bool manualRepair)
 {
     if (!partysupply::AllowsPotion(bot, itemId)) return false;
     // Check for valid item ID
@@ -508,8 +529,10 @@ bool UseAction::UseItemInternal(Player* requester, uint32 itemId, Unit* unit, Ga
     }
 
     // Check for item usable
-    InventoryResult invResult = bot->CanUseItem(proto);
-    if (invResult != EQUIP_ERR_OK)
+    bool const usable = manualRepair
+        ? (itemId == 18232 && !itemUsed && unit == bot && CanDeployRepairBot(ai))
+        : bot->CanUseItem(proto) == EQUIP_ERR_OK;
+    if (!usable)
     {
         if (verbose)
         {

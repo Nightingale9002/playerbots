@@ -2794,13 +2794,6 @@ void PlayerbotAI::ObservePacketEvents()
     masterOutgoingPacketHandlers.Handle(helper);
 }
 
-static bool CanUseRepairBotCheat(PlayerbotAI const* ai, Player* bot)
-{
-    ItemPrototype const* proto = sObjectMgr.GetItemPrototype(18232);
-    return ai && ai->HasCheat(BotCheatMask::item) && proto && bot->CanUseItem(proto) == EQUIP_ERR_OK
-        && proto->Spells[0].SpellId > 0 && bot->IsSpellReady(proto->Spells[0].SpellId, proto);
-}
-
 static Item* FindUsableRepairBotItem(Player* bot)
 {
     if (!bot)
@@ -3074,7 +3067,7 @@ bool PlayerbotAI::PrepareDecision(uint32 elapsed, bool minimal)
         Player* requester = bot->GetMap()->GetPlayer(m_manualRepairBotOwner);
         Item* repairItem = FindUsableRepairBotItem(bot);
         if (time(nullptr) >= m_manualRepairBotUntil || !bot->IsAlive() || IsRealPlayer()
-            || (!repairItem && !CanUseRepairBotCheat(this, bot))
+            || (!repairItem && !UseAction::CanDeployRepairBot(this))
             || bot->GetMapId() != m_manualRepairBotMap
             || bot->GetInstanceId() != m_manualRepairBotInstance
             || bot->IsBeingTeleported() || !requester || !requester->IsAlive()
@@ -3099,7 +3092,7 @@ bool PlayerbotAI::PrepareDecision(uint32 elapsed, bool minimal)
                 }
                 else
                 {
-                    if (!partysupply::UseSupplyItemAction(this).Use(18232))
+                    if (!UseAction(this).DeployRepairBot())
                     {
                         TellPlayer(requester, "这次没能放出修理机器人。");
                         return false;
@@ -3808,7 +3801,7 @@ static bool CanHandleRepairBotRequest(Player* bot, Player* requester)
         && requester->IsInWorld() && requester->IsAlive() && bot->GetGroup()
         && bot->GetGroup() == requester->GetGroup() && bot->IsInMap(requester)
         && bot->IsWithinDistInMap(requester, 30.0f)
-        && (FindUsableRepairBotItem(bot) || CanUseRepairBotCheat(ai, bot));
+        && (FindUsableRepairBotItem(bot) || UseAction::CanDeployRepairBot(ai));
 }
 
 static bool BetterRepairBotExists(Player* bot, Player* requester)
