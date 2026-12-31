@@ -125,11 +125,11 @@ namespace ai { namespace dispelpolicy {
         return false;
     }
 
-    // Reapplying Earthbind alone does not justify a cleanse in Delrissa's
-    // dungeon. Unlike a forbidden dispel it must not veto Fear on the same ally.
+    // Repeated Earthbind and Frostbolt slows do not justify a cleanse on
+    // their own. They must not veto Fear or a trap on the same ally.
     inline bool RepeatingSnare(Unit const* target, SpellEntry const* spell)
     {
-        return target && spell && spell->Id == 3600 && target->GetMapId() == 585;
+        return target && spell && (spell->Id == 3600 || spell->Id == 15530) && target->GetMapId() == 585;
     }
 
     inline bool IgnoredAura(SpellAuraHolder const* holder)

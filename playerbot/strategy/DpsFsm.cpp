@@ -3432,7 +3432,7 @@ namespace
         int probe = -1;
         int result = -1;
 
-        void WriteLog(Player* bot, Unit* target, uint32 spell) const
+        void WriteLog(Player* bot, Unit* target, uint32 spell, bool damage = false) const
         {
             using Key = std::tuple<uint32, uint64, uint32, std::string>;
             static thread_local std::map<Key, uint32> last;
@@ -3450,6 +3450,13 @@ namespace
                 if (last.size() >= 256) return;
             }
             last[key] = now;
+            if (damage)
+            {
+                sLog.outError("[DELRISSA-DAMAGE-FAIL] ms=%u inst=%u owner=%u entry=%u spell=%u stage=%s probe=%d result=%d dist=%.1f los=%u moving=%u",
+                    now, bot->GetInstanceId(), bot->GetGUIDLow(), target->GetEntry(), spell, stage, probe, result,
+                    bot->GetDistance(target), uint32(bot->IsWithinLOSInMap(target)), uint32(bot->IsMoving()));
+                return;
+            }
             sLog.outError("[ASSIGNED-CC-FAIL] ms=%u inst=%u owner=%u target=%u entry=%u spell=%u stage=%s probe=%d result=%d",
                 now, bot->GetInstanceId(), bot->GetGUIDLow(), target->GetGUIDLow(), target->GetEntry(), spell, stage, probe, result);
         }
@@ -3771,6 +3778,18 @@ namespace
 
     bool TryCast(PlayerbotAI* ai, BotMem* m, Snapshot& s, char const* name, Unit* target)
     {
+        Unit* victim = target ? target : s.target;
+        if (sPlayerbotAIConfig.simMode && s.bot && s.bot->GetMapId() == delrissa::MapId && victim
+            && s.damageSpellFailures && !GcdLocked(s) && std::getenv("PB_TACTIC_TRACE")
+            && (!strcmp(name, "frostbolt") || !strcmp(name, "fireball") || !strcmp(name, "scorch")
+                || !strcmp(name, "lightning bolt") || !strcmp(name, "incinerate") || !strcmp(name, "immolate")))
+        {
+            AssignedControlAudit failure;
+            failure.stage = "rotation";
+            if (CastChecked(ai, m, s, name, target, nullptr, false, 0, &failure)) return true;
+            failure.WriteLog(s.bot, victim, SpellId(ai, s.bot, m, name, false), true);
+            return false;
+        }
         return CastChecked(ai, m, s, name, target);
     }
 
