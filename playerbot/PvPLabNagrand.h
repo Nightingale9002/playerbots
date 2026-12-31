@@ -3,6 +3,8 @@
 // Opt-in local training rendezvous. Only used by the isolated 18086 realm.
 #include "Accounts/AccountMgr.h"
 #include "playerbot/PvPDuelControl.h"
+#include "playerbot/PvPParity.h"
+#include "playerbot/BotMovement.h"
 #include "Spells/SpellMgr.h"
 #include "BattleGround/BattleGround.h"
 #include "BattleGround/BattleGroundMgr.h"
@@ -349,6 +351,48 @@ namespace pvp_lab_native
             z=Ground(mage->GetMap(),x,y);
             return Floor(mage->GetMap(),x,y,z) && std::abs(z-mage->GetPositionZ())<2.f;
         }
+        Parity parity;
+
+        void UpdateParity(Player* mage, Player* warrior, uint32 now)
+        {
+            if (WorldTimer::getMSTimeDiff(combatStart,now)<2200)
+                return;
+            if (!parity.start)
+            {
+                parity.start=now;
+                parity.report["actors"]={Parity::Snapshot(mage,warrior,0),Parity::Snapshot(warrior,mage,1)};
+            }
+            uint32 ms=WorldTimer::getMSTimeDiff(parity.start,now);
+            if (parity.next<parity.script.size() && ms>=parity.script[parity.next][0])
+            {
+                auto const& line=parity.script[parity.next++];
+                auto* p=line[1]?warrior:mage;
+                auto* target=line[1]?mage:warrior;
+                Json result={{"ms",ms},{"command",line}};
+                if (line[2])
+                {
+                    p->SetFacingToObject(target);
+                    result["result"]=int(p->CastSpell(target,line[2],TRIGGERED_NONE));
+                }
+                else
+                {
+                    float x,y,z;
+                    bool valid=Destination(p,target,2,x,y,z,OpponentVisible(p,target));
+                    result["moved"]=valid && ai::botmove::MoveTo(p,x,y,z+0.1f);
+                    if (valid) result["point"]={x,y,z+0.1f};
+                }
+                parity.report["casts"].push_back(std::move(result));
+            }
+            parity.report["samples"].push_back(Json{{"ms",ms},{"units",{Parity::Sample(mage,0),Parity::Sample(warrior,1)}}});
+            if (ms>=parity.duration)
+            {
+                parity.report["complete"]=parity.next==parity.script.size();
+                parity.active=false;
+                stage=0;
+                mage->DuelComplete(DUEL_INTERRUPTED);
+            }
+        }
+
         Json State(bool includeCatalog)
         {
             if (!learning || (stage!=3 && stage!=0))
@@ -575,6 +619,17 @@ namespace pvp_lab_native
                     ai->ChangeStrategy("+duel",BotState::BOT_STATE_NON_COMBAT);
                 }
                 sLog.outString("[PVP-LAB-DUEL] started mage_hp=%u warrior_hp=%u dist=%.2f",mage->GetHealth(),warrior->GetHealth(),mage->GetDistance(warrior));
+                if (parity.active)
+                {
+                    for (auto* actor : {mage,warrior})
+                    {
+                        actor->CombatStop(true);
+                        actor->GetMotionMaster()->Clear(false);
+                        actor->StopMoving();
+                    }
+                    if (warrior->GetShapeshiftForm()!=FORM_BERSERKERSTANCE && warrior->HasSpell(2458))
+                        warrior->CastSpell(warrior,2458,TRIGGERED_NONE);
+                }
                 if (learning)
                 {
                     Configure(mage,warrior);
@@ -583,6 +638,11 @@ namespace pvp_lab_native
                     mage->StopMoving();
                     pvp_duel_control::trainee=mage->GetGUIDLow();
                 }
+            }
+            if (stage==3 && parity.active)
+            {
+                UpdateParity(mage,warrior,now);
+                return;
             }
             if (stage==3 && WorldTimer::getMSTimeDiff(lastSample,now)>=2000)
             {
@@ -610,6 +670,12 @@ namespace pvp_lab_native
         try
         {
             duel.Update();
+            if (!duel.stage && pvp_duel_control::peer.load())
+            {
+                duel.parity.active=false;
+                pvp_duel_control::trainee=0;
+                pvp_duel_control::peer=0;
+            }
             if (!duel.pendingStepReply.is_null())
             {
                 if (duel.stage==3 && WorldTimer::getMSTimeDiff(duel.previousDecision,WorldTimer::getMSTime())<285)
@@ -687,6 +753,36 @@ namespace pvp_lab_native
             }
             Fs::remove(request);
             std::string op=msg.value("op",std::string());
+            if (op=="duel_parity_observe")
+            {
+                if (duel.parity.active)
+                    Write(p,Json{{"ok",true},{"ready",false},{"stage",duel.stage}});
+                else if (duel.parity.report.is_object() && duel.parity.report.value("complete",false))
+                    Write(p,Json{{"ok",true},{"ready",true},{"report",duel.parity.report}});
+                else
+                    Write(p,Lab::Rejected("no_completed_parity_script"));
+                return;
+            }
+            if (op=="duel_parity_start")
+            {
+                Parity candidate;
+                if (lab.arena || lab.pendingReset || duel.stage || !duel.pendingStepReply.is_null())
+                    Write(p,Lab::Rejected("busy"));
+                else if (!candidate.Parse(msg.at("script")))
+                    Write(p,Lab::Rejected("invalid_script"));
+                else
+                {
+                    auto result=duel.Start(msg.at("roster").get<std::array<uint32,2>>(),false,6.f);
+                    if (result.value("ok",false))
+                    {
+                        duel.parity=std::move(candidate);
+                        pvp_duel_control::trainee=duel.ids[0];
+                        pvp_duel_control::peer=duel.ids[1];
+                    }
+                    Write(p,result);
+                }
+                return;
+            }
             if (op=="duel_rl_observe")
             {
                 Write(p,duel.State(msg.value("catalog",false)));

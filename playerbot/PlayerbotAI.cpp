@@ -579,9 +579,10 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     if (!bot || !bot->IsInWorld())
         return;
 
-    if (pvp_duel_control::trainee.load(std::memory_order_relaxed)==bot->GetGUIDLow()
+    if ((pvp_duel_control::trainee.load(std::memory_order_relaxed)==bot->GetGUIDLow()
+        || pvp_duel_control::peer.load(std::memory_order_relaxed)==bot->GetGUIDLow())
         && bot->GetMapId()==0 && bot->duel && bot->duel->startTime)
-        return; // The native mailbox owns the trainee only for this isolated match.
+        return; // The native mailbox owns the selected actors only for this isolated match.
 
     ai::updateperf::Scope updatePerformance(bot->GetGUIDLow(), bot->GetMapId(), bot->GetInstanceId());
     if (CancelSoulPortal(bot, false))
