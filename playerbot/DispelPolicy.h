@@ -125,11 +125,11 @@ namespace ai { namespace dispelpolicy {
         return false;
     }
 
-    // Repeated Earthbind and Frostbolt slows do not justify a cleanse on
+    // Repeated Earthbind, Frostbolt and Frost Shock slows do not justify a cleanse on
     // their own. They must not veto Fear or a trap on the same ally.
     inline bool RepeatingSnare(Unit const* target, SpellEntry const* spell)
     {
-        return target && spell && (spell->Id == 3600 || spell->Id == 15530) && target->GetMapId() == 585;
+        return target && spell && (spell->Id == 3600 || spell->Id == 15530 || spell->Id == 46180) && target->GetMapId() == 585;
     }
 
     inline bool IgnoredAura(SpellAuraHolder const* holder)

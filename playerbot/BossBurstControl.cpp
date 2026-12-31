@@ -121,7 +121,7 @@ namespace ai::bossburst
         auto reject = [&](char const* stage)
         {
             if (std::getenv("BOT_KARA_AUDIT") && bot->GetMapId()==delrissa::MapId && spell
-                && delrissa::AssignedControl(bot, caster, spell, target))
+                && target && (partycontrol::IsLongControl(spell) || delrissa::AssignedControl(bot, caster, spell, target)))
                 sLog.outError("[DELRISSA-REJECT] inst=%u owner=%u target=%u spell=%u stage=%s",
                     bot->GetInstanceId(), bot->GetGUIDLow(), target->GetEntry(), spell->Id, stage);
             botcasttrace::Record(bot, spell ? spell->Id : 0, target ? target->GetGUIDLow() : 0, stage);

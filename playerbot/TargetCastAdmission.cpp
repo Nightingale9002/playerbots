@@ -351,6 +351,9 @@ namespace ai { namespace targetadmission {
         if (!bot || !spell || !target) return true;
         auto reject = [&](char const* gate)
         {
+            if (bot->GetMapId() == 585 && partycontrol::IsLongControl(spell) && std::getenv("BOT_KARA_AUDIT"))
+                sLog.outString("[DELRISSA-CONTROL] instance=%u bot=%u spell=%u target=%u gate=%s",
+                    bot->GetInstanceId(), bot->GetGUIDLow(), spell->Id, target->GetEntry(), gate);
             if (std::getenv("BOT_KARA_AUDIT") && PlayerbotAI::IsHealSpell(spell))
                 sLog.outString("[HEAL-REJECT] tick=%u instance=%u bot=%u spell=%u primary=%u target=%u direct=%u hp=%u max=%u mask=%u gate=%s",
                     WorldTimer::getMSTime(), bot->GetInstanceId(), bot->GetGUIDLow(), spell->Id,
@@ -444,7 +447,7 @@ namespace ai { namespace targetadmission {
                     || spell->EffectApplyAuraName[i] == SPELL_AURA_MOD_TAUNT;
             }
         if (!hostile) return true;
-        if (!encounter.AllowsHostileEffect(damage, taunt)) return false;
+        if (!encounter.AllowsHostileEffect(damage, taunt)) return reject("hostile");
         bool const predictsImmune = caster == bot && damage && target->GetTypeId() == TYPEID_UNIT
             && ai::combatcontrol::IsImmuneToTaunt(target);
         if (predictsImmune && AttackAction::WaitingForCastThreat(bot, target, spell)) return false;
@@ -465,7 +468,7 @@ namespace ai { namespace targetadmission {
             bool const pending = RefreshesAssignedControl(bot, caster, spell, target)
                 ? partycontrol::PendingLongControl(bot, caster, target)
                 : partycontrol::Pending(bot, caster, target, partycontrol::Effects(spell, mask));
-            if (pending) return false;
+            if (pending) return reject("pending");
         }
         if (!encounter.AllowsPickup(damage, taunt)) return false;
         // Native spell resolution already misses an evading creature. Ignore it
@@ -487,7 +490,7 @@ namespace ai { namespace targetadmission {
         if (emergencyFear && (target->HasBreakableByDamageCrowdControlAura()
             || !partypos::EngagedByParty(bot, target))) return false;
         if (longControl && !AllowsLongControl(bot, caster, spell, target, direct, assignedControl)) return false;
-        if (!encounter.AllowsRole(damage, taunt, assignedControl)) return false;
+        if (!encounter.AllowsRole(damage, taunt, assignedControl)) return reject("role");
         auto const ignore = PossibleAttackTargetsValue::IgnoreModeOf(target);
         if (damage && targetpolicy::IgnoresThreat(ignore) && !target->IsInCombat()
             && !PossibleAttackTargetsValue::AllowsTarget(target, bot)) return false;
@@ -527,7 +530,7 @@ namespace ai { namespace targetadmission {
             && !(star && !damage && !taunt && !targetpolicy::IgnoresAll(ignore))) return false;
         if (auto const decision = encounter.ReservedTarget(damage)) return *decision;
         if (direct && !IsReservedOpening(bot, caster, spell, target)
-            && dpsfsm::WaitingForPreparation(bot->GetPlayerbotAI(), target)) return false;
+            && dpsfsm::WaitingForPreparation(bot->GetPlayerbotAI(), target)) return reject("preparation");
         if (damage && direct && !AttackAction::IsDamageArea(spell)
             && encounter.DamageHeld()) return false;
         // A planted seed explodes passively. CheckBotTargets accepts or rejects
