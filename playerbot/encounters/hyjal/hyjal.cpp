@@ -952,14 +952,19 @@ namespace ai::hyjal
 
         constexpr unsigned BearLimit = 3;
 
-        Unit* ShareAbomination(Player* bot, Post const& post)
+        Unit* ShareAbomination(Player* bot, Post const* post, unsigned wave)
         {
             constexpr uint32 Growl = 6795;
-            auto nearby = [&](Player* p) { return partypos::ReachedPoint2d(p, post.x, post.y, 3.f); };
+            // Alliance retains its staging circle. Horde tanks follow the actual pack.
+            auto onDuty = [&](Player* p)
+            {
+                return post ? partypos::ReachedPoint2d(p, post->x, post->y, 3.f)
+                            : &HordeStation(p, wave) == &HordeCorner;
+            };
             auto available = [&](Player* bear)
             {
                 return bear->getClass() == CLASS_DRUID && !bear->isRealPlayer() && bear->GetPlayerbotAI()
-                    && PlayerbotAI::IsTank(bear) && nearby(bear) && bear->HasSpell(Growl)
+                    && PlayerbotAI::IsTank(bear) && onDuty(bear) && bear->HasSpell(Growl)
                     && bear->IsSpellReady(Growl) && bear->CanReactInCombat()
                     && (bear->GetShapeshiftForm() == FORM_BEAR || bear->GetShapeshiftForm() == FORM_DIREBEAR);
             };
@@ -967,7 +972,8 @@ namespace ai::hyjal
             unsigned const load = AbominationLoad(bot);
             if (load >= BearLimit) return nullptr;
 
-            std::size_t rank = 0;
+            std::vector<std::tuple<unsigned, uint32, Player*>> bears;
+            bears.emplace_back(load, bot->GetGUIDLow(), bot);
             // Both bears must rank the same paladin targets before applying
             // their individual load/slot. Take the weakest lead first.
             std::vector<std::tuple<float, uint32, Unit*>> targets;
@@ -976,19 +982,38 @@ namespace ai::hyjal
                 Player* p = ref->getSource();
                 if (!p || p == bot || !p->IsInWorld() || !p->IsInMap(bot) || !p->IsAlive()
                     || p->IsGameMaster() || p->HasCharmer()) continue;
-                if (p->IsInCombat() && available(p)
-                    && std::make_pair(AbominationLoad(p), p->GetGUIDLow()) < std::make_pair(load, bot->GetGUIDLow()))
-                    ++rank;
-                if (p->getClass() != CLASS_PALADIN || !PlayerbotAI::IsTank(p) || !nearby(p)) continue;
+                if (p->IsInCombat() && available(p))
+                {
+                    unsigned const other = AbominationLoad(p);
+                    if (other < BearLimit) bears.emplace_back(other, p->GetGUIDLow(), p);
+                }
+                if (p->getClass() != CLASS_PALADIN || !PlayerbotAI::IsTank(p) || !onDuty(p)) continue;
                 for (Unit* mob : p->getAttackers())
                     if (mob->GetEntry() == NPC_ABOMI && mob->GetVictim() == p && Invader(bot, mob)
                         && p->CanReachWithMeleeAttack(mob))
                         targets.emplace_back(tanksplit::ThreatLead(*mob, *p), mob->GetGUIDLow(), mob);
             }
-            if (rank >= targets.size()) return nullptr;
+            if (targets.empty()) return nullptr;
             std::sort(targets.begin(), targets.end());
-            Unit* mob = std::get<2>(targets[rank]);
-            return bot->CanReachWithMeleeAttack(mob) ? mob : nullptr;
+            std::sort(bears.begin(), bears.end());
+            // Reserve one reachable target per ready bear in the same order on each tick.
+            for (auto const& slot : bears)
+            {
+                Player* bear = std::get<2>(slot);
+                auto it = targets.begin();
+                // Alliance keeps its fixed rank even if that mob is out of reach.
+                if (!post)
+                    while (it != targets.end() && !bear->CanReachWithMeleeAttack(std::get<2>(*it)))
+                        ++it;
+                if (it == targets.end()) continue;
+                if (bear == bot)
+                {
+                    Unit* mob = std::get<2>(*it);
+                    return (!post || bot->CanReachWithMeleeAttack(mob)) ? mob : nullptr;
+                }
+                targets.erase(it);
+            }
+            return nullptr;
         }
 
         std::vector<Creature*> Approaching(Player* bot)
@@ -1309,8 +1334,9 @@ namespace ai::hyjal
         if (!HoldingGate(bot)) return nullptr;
         unsigned const wave = bot->GetMap()->GetVariableManager().GetVariable(WORLD_STATE_MOUNT_HYJAL_WAVES);
         if (!wave || wave > 8) return nullptr;
-        Post const* post = Horde(bot) ? &HordeCorner : TankPost(bot, CasterWave(bot, wave));
-        return post ? ShareAbomination(bot, *post) : nullptr;
+        if (Horde(bot)) return ShareAbomination(bot, nullptr, wave);
+        Post const* post = TankPost(bot, CasterWave(bot, wave));
+        return post ? ShareAbomination(bot, post, wave) : nullptr;
     }
 
     Player* Owner(Player* bot, Unit* enemy, bool* canAssist)
