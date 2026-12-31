@@ -121,6 +121,7 @@ namespace ai::vashj
         unsigned main=0, phase=1;
         std::vector<unsigned> tanks, healers, ranged, melee;
         std::map<unsigned,float> angle, finalAngle;
+        std::map<unsigned,Point> chargeOrigins;
         botmove::HazardEscapeBudget sporeBudget;
         unsigned poolTank=0;
         Point poolCenter{}, poolSeat{};
@@ -328,6 +329,7 @@ namespace ai::vashj
             unsigned next=shield ? 2 : phase==2 ? 3 : phase;
             if (next!=phase)
             {
+                chargeOrigins.clear();
                 phase=next;
                 if (phase==2)
                 {
@@ -708,7 +710,8 @@ namespace ai::vashj
         }
 
         // Keep the outer guard lanes separate from the central elite stack.
-        constexpr float GuardDegrees[Sectors]={329.f,73.f,185.f,264.f};
+        // Balance the gaps without losing the outer stair lanes behind the walls.
+        constexpr float GuardDegrees[Sectors]={336.f,70.f,179.f,257.f};
 
         using LanePoint = pullback::Point;
 
@@ -1031,8 +1034,8 @@ namespace ai::vashj
 
         Point GuardHome(Player* bot,size_t slot)
         {
-            // Midpoint of each connected group of stairs, on the upper lip.
-            constexpr float radii[]={57.f,57.f,58.f,57.f};
+            // Firing positions on the upper lip for the four connected stair groups.
+            constexpr float radii[]={58.f,56.f,56.f,56.f};
             Point home=Ring(GuardDegrees[slot]*Tau/360.f,radii[slot]);
             if (!partypos::TerrainOK(bot->GetMap(),Z+2.f,home.x,home.y,home.z))
                 home=Ring(Tau*GuardDegrees[slot]/360.f,58.f);
@@ -3545,8 +3548,41 @@ namespace ai::vashj
             };
             if (partypos::FindNearestCombatPosition(bot,boss,8.f,38.f,
                 exit.x,exit.y,exit.z,false,false,false,false,false,isolated))
-                return EscapeStarted(bot,Move(bot,exit,.5f));
+            {
+                Point const origin{bot->GetPositionX(),bot->GetPositionY(),bot->GetPositionZ()};
+                if (!EscapeStarted(bot,Move(bot,exit,.5f))) return false;
+                // Repeated escapes keep the first departure point. Melee and tanks resume pursuit.
+                if (!tank && (healer || !ai->IsMelee(bot)))
+                    s->chargeOrigins.emplace(id,origin);
+                return true;
+            }
             return false;
+        }
+        if (s->phase==1 && !bot->HasAura(StaticCharge))
+        {
+            auto const saved=s->chargeOrigins.find(id);
+            if (saved!=s->chargeOrigins.end())
+            {
+                Point const p=saved->second;
+                Unit* anchor=healer ? boss->GetVictim() : boss;
+                if (!tank && boss->GetVictim()!=bot && anchor && anchor->IsAlive()
+                    && !partypos::ReachedPoint2d(bot,p.x,p.y,1.6f)
+                    && InsideDeck(StairLip,p.x,p.y) && !ChargeCrowded(bot,false,p.x,p.y,12.f))
+                {
+                    float const reach=partypos::UsableCombatCenterRange(bot,anchor,
+                        healer ? partypos::ROLE_HEALER : partypos::ROLE_RANGED);
+                    float const d2=anchor->GetDistance(p.x,p.y,p.z,DIST_CALC_NONE);
+                    float const minimum=bot->getClass()==CLASS_HUNTER
+                        ? partypos::HunterMinimumShotCenterRange(bot,anchor) : 0.f;
+                    if (d2<=reach*reach && d2>=minimum*minimum && partypos::SlotHasLosTo(anchor,bot,p.x,p.y,p.z))
+                    {
+                        // Finish the current cast. A rejected return releases normal positioning.
+                        if (bot->IsNonMeleeSpellCasted(false,false,true)) return false;
+                        if (Move(bot,p)) return true;
+                    }
+                }
+                s->chargeOrigins.erase(saved);
+            }
         }
         if (s->phase==2 && bot->HasAura(StaticCharge) && boss->GetVictim()!=bot)
         {
