@@ -51,6 +51,12 @@ namespace ai::delrissa {
     bool Eligible(Slot const& slot, Creature* actor);
     Plan Build(Player* bot, Plan const& previous);
     Plan Current(Player* bot);
+    inline bool RescueBlizzard(Player* bot, SpellEntry const* spell)
+    {
+        return spell && (spell->Id == 10 || spell->Id == 42208) && bot && bot->GetMapId() == MapId
+            && bot->getClass() == CLASS_MAGE && !bot->isRealPlayer() && bot->IsInCombat() && Current(bot).active;
+    }
+
     bool Reserved(Player* bot,Unit* target);
     bool ReleasedFocus(Player* bot,Unit* target);
     bool AllowsDamage(Player* bot,Unit* target);

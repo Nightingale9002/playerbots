@@ -3095,6 +3095,20 @@ namespace
         m->pendingWaveFlame = 0;
     }
 
+    // Rank one only buys travel time. Once the pursuer reaches its victim,
+    // leave the rescue to Nova/Freeze instead of channeling on a stationary pack.
+    bool DelrissaSlowTarget(Player* bot, Unit* enemy)
+    {
+        if (!EmergencyMeleePursuit(bot, enemy) || enemy->CanReachWithMeleeAttack(enemy->GetVictim())
+            || enemy->IsImmobilizedState() || enemy->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED)
+            || !ai::partycontrol::executiondetail::NeedsRescue(bot, enemy)) return false;
+        if (enemy->GetEntry() != 24552 && (enemy->GetEntry() == ai::delrissa::Boss || !ai::delrissa::Leader(enemy)))
+            return false;
+        Player* victim = static_cast<Player*>(enemy->GetVictim());
+        return victim->GetObjectGuid() != bot->GetGroup()->GetMainTankGuid()
+            && (PlayerbotAI::IsHeal(victim) || bot->GetPlayerbotAI()->IsRanged(victim));
+    }
+
     bool FsmAreaCanAffect(Player* bot, SpellEntry const* spell, float x, float y, float z,
         bool checkPack = true, Unit* jumpTarget = nullptr, bool defensive = false, unsigned minTargets = 2)
     {
@@ -3191,6 +3205,7 @@ namespace
             ? encountercombat::waves::Collector(bot) : nullptr;
         auto const groupTargets = encountertactics::GroupDamageTargets(bot);
         bool const rescueRoot = ai::frostrescue::GroupRoot(bot, spell);
+        bool const rescueSnow = ai::delrissa::RescueBlizzard(bot, spell);
         bool hasRescueTarget = false;
         for (Unit* enemy : units)
             if (enemy && enemy->IsAlive() && enemy->IsInMap(bot) && bot->CanAttack(enemy)
@@ -3239,10 +3254,11 @@ namespace
                         memory->unsafeAreas.emplace(spell->Id, x, y, z);
                     return reject(4, enemy);
                 }
-                if (rescueRoot)
+                if (rescueRoot || rescueSnow)
                 {
                     if (!ai::frostrescue::SafeHit(bot, spell, enemy)) return reject(4, enemy);
-                    hasRescueTarget = hasRescueTarget || ai::frostrescue::NeedsRoot(bot, spell, enemy);
+                    if (rescueRoot && !hasRescueTarget)
+                        hasRescueTarget = ai::frostrescue::NeedsRoot(bot, spell, enemy);
                 }
                 if (!encountertactics::AllowsGroupDamage(bot, enemy, groupTargets)) return reject(1, enemy);
                 bool const elite = AttackAction::IsEliteThreatTarget(enemy);
@@ -3252,7 +3268,7 @@ namespace
                 if (!checkPack) { ++hits; continue; }
                 // A safe rescue may hit a free Delrissa companion outside the kill focus.
                 if (!PossibleAttackTargetsValue::AllowsTarget(enemy, bot)
-                    && !(rescueRoot && ai::delrissa::Leader(enemy)))
+                    && !((rescueRoot || rescueSnow) && ai::delrissa::Leader(enemy)))
                 {
                     return reject(1, enemy);
                 }
@@ -3275,7 +3291,8 @@ namespace
                     ++actualHits;
                     if (targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(enemy))) continue;
                     ++hits;
-                    if (blizzardSlow && !blizzardCanSlow && spelladmission::CanAffect(bot, blizzardSlow, enemy))
+                    if (blizzardSlow && !blizzardCanSlow && (!rescueSnow || DelrissaSlowTarget(bot, enemy))
+                        && spelladmission::CanAffect(bot, blizzardSlow, enemy))
                         for (uint8 effect = 0; effect < MAX_EFFECT_INDEX; ++effect)
                             if (blizzardSlow->EffectApplyAuraName[effect] == SPELL_AURA_MOD_DECREASE_SPEED
                                 && !enemy->IsImmuneToSpellEffect(blizzardSlow, SpellEffectIndex(effect), false))
@@ -25590,6 +25607,43 @@ namespace ai
         return false;
     }
 
+    static bool TryDelrissaBlizzard(PlayerbotAI* ai, BotMem* m)
+    {
+        Player* bot = ai->GetBot();
+        if (bot->GetMapId() != delrissa::MapId || bot->getClass() != CLASS_MAGE || !bot->IsInCombat()
+            || !bot->GetGroup() || bot->HasCharmer() || bot->IsMoving() || ai->SkillIssuedThisTick()
+            || bot->IsNonMeleeSpellCasted(false, false, true) || !bot->HasSpell(10)
+            || !(bot->HasOverrideScript(989) || bot->HasOverrideScript(988) || bot->HasOverrideScript(836))) return false;
+        auto const plan = delrissa::Current(bot);
+        if (!plan.active) return false;
+        for (auto const& task : plan.controls)
+            if (task.owner == bot->GetObjectGuid())
+                if (Unit* assigned = ai->GetUnit(task.target))
+                    if (!assigned->HasAura(task.spell)) return false;
+
+        SpellEntry const* snow = sServerFacade.LookupSpellInfo(10);
+        if (!snow || bot->HasGCD(snow)) return false;
+        float const radius = EmergencyRadius(bot, snow);
+        for (Unit* enemy : EmergencyEnemies(bot))
+        {
+            if (!DelrissaSlowTarget(bot, enemy) || !frostrescue::SafeHit(bot, snow, enemy)) continue;
+            Unit* victim = enemy->GetVictim();
+            // Lead by at most half a radius so the first pulse covers the chase.
+            float const lead = std::min(0.5f, radius * 0.5f / std::max(1.0f, enemy->GetDistance(victim)));
+            float const x = enemy->GetPositionX() + lead * (victim->GetPositionX() - enemy->GetPositionX());
+            float const y = enemy->GetPositionY() + lead * (victim->GetPositionY() - enemy->GetPositionY());
+            Snapshot s;
+            s.bot = bot;
+            s.target = enemy;
+            if (!CastIdAt(ai, m, s, 10, x, y, enemy->GetPositionZ(), enemy)) continue;
+            if (std::getenv("BOT_KARA_AUDIT"))
+                sLog.outError("[DELRISSA-BLIZZARD] owner=%u inst=%u entry=%u victim=%u",
+                    bot->GetGUIDLow(), bot->GetInstanceId(), enemy->GetEntry(), victim->GetGUIDLow());
+            return true;
+        }
+        return false;
+    }
+
     static bool TickPriorityControls(PlayerbotAI* ai, BotMem* m)
     {
         if (m->priorityControlsChecked) return false;
@@ -25607,7 +25661,8 @@ namespace ai
             if (PendingHeal(ai, false)) return false;
             return TryAssignedControls(ai, m, controls, true);
         }
-        return !HasPendingEmergencyHeal(ai) && (TryDelrissaControls(ai, m) || TryFrostRescue(ai));
+        return !HasPendingEmergencyHeal(ai) && (TryDelrissaControls(ai, m) || TryFrostRescue(ai)
+            || TryDelrissaBlizzard(ai, m));
     }
 
     static bool TryBossMechanicDecision(PlayerbotAI* ai, BotMem* m)
@@ -28887,7 +28942,8 @@ namespace ai
         uint32 const now = WorldTimer::getMSTime();
         uint32 const safeNow = now ? now : 1;
         bool const shadowDotDue = ShadowChannelDotDue(ai, m, bot, ch);
-        if (!shadowDotDue && m->channelCheckAt && WorldTimer::getMSTimeDiff(m->channelCheckAt, safeNow) < 1000)
+        bool const rescueSnow = delrissa::RescueBlizzard(bot, ch->m_spellInfo);
+        if (!rescueSnow && !shadowDotDue && m->channelCheckAt && WorldTimer::getMSTimeDiff(m->channelCheckAt, safeNow) < 1000)
             return false;
         m->channelCheckAt = safeNow;
 
@@ -28910,7 +28966,7 @@ namespace ai
         else if (shadowDotDue)
             why = "shadow-dot-due";
         if (!why)
-            return UpgradeBlizzardChannel(ai, m, bot, ch);
+            return !rescueSnow && UpgradeBlizzardChannel(ai, m, bot, ch);
 
         // 先把日志要用的值抓下来：InterruptSpell 之后 `ch` 可能已被释放。
         uint32 const spellId = ch->m_spellInfo->Id;

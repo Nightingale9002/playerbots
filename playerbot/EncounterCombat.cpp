@@ -1690,7 +1690,7 @@ namespace ai::targetadmission
     bool EncounterSpell::AllowsRole(bool damage, bool taunt, bool assignedControl) const
     {
         if ((delrissa::Reserved(bot, target) || malacrass::Reserved(bot, target)) && !assignedControl) return false;
-        bool const rescue = damage && frostrescue::GroupRoot(bot, spell);
+        bool const rescue = damage && (frostrescue::GroupRoot(bot, spell) || delrissa::RescueBlizzard(bot, spell));
         if (rescue && !frostrescue::SafeHit(bot, spell, target)) return false;
         if (damage && ((!rescue && !delrissa::AllowsDamage(bot, target)) || !malacrass::AllowsDamage(bot, target))) return false;
         if (!nalorakk::AllowsDamage(bot, target))

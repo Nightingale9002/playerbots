@@ -1,5 +1,7 @@
 # PlayerBots 角色库 SQL 索引
 
+魔导师平台德莉希亚随从 [Yazzai 停用自动打断](20261231_delrissa_yazzai_interrupt.sql)。角色库须有含 ignore_mode 的目标规则表。仅对 24561 增加 interrupt 位 32，按生物条目对普通和英雄难度生效，保留原优先级和其他标记。
+
 马拉卡斯爆炸陷阱见 [20261226_malacrass_explosive_trap.sql](20261226_malacrass_explosive_trap.sql)。角色库须先有支持 `source_type` 的地面危险表。仅补祖阿曼现存陷阱物件的全员避让规则，保留既有配置。触发后的持续伤害附着于角色，不留地面危险圈。
 
 风暴要塞：[20261226_the_eye_hazards_targets.sql](20261226_the_eye_hazards_targets.sql)。角色库须有支持 source_type 的地面危险表、光环危险表，以及含 ignore_mode 的目标规则表。按本服非 PRENERF_2_0_3 脚本补奥的火区与余烬死亡爆炸（非坦克避让 15 码）、星术师新版炸弹及两版密探、祭司（18925 和 18806 设 ignore threat 位 4，祭司保留优先级 5）、凯尔萨斯烈焰风暴、凝视顾问萨拉德雷和灵弦长弓（20064 凝视、21268 近身时重置仇恨，设 ignore threat 位 4）与凤凰蛋，仅新增缺失行，不设跨阶段武器优先级。
