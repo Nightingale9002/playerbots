@@ -16526,6 +16526,15 @@ namespace ai
             if (h.tank && !encountercombat::AllowsTankHealing(bot, u)) continue;
             out.push_back(h);
         }
+        // Delrissa can switch victims independently of tank threat. Keep
+        // emergency defensives for players, and heal pets in quiet windows.
+        if (bot->GetMapId() == delrissa::MapId && bot->IsInCombat() && delrissa::Current(bot).active)
+        {
+            bool const pressure = std::any_of(out.begin(), out.end(), [](HealTgt const& h)
+                { return h.u->IsPlayer() && (h.hpPct < 75.0f || (!h.tank && !h.u->getAttackers().empty())); });
+            out.erase(std::remove_if(out.begin(), out.end(), [pressure](HealTgt const& h)
+                { return h.u->GetObjectGuid().IsPet() && (pressure || h.hpPct < h.emergencyHp); }), out.end());
+        }
         if (duty.tank && !tankGuid)
             std::stable_sort(out.begin(), out.end(), [&](HealTgt const& a, HealTgt const& b)
                 { return a.u == duty.tank && b.u != duty.tank; });

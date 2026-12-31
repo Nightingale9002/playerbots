@@ -330,7 +330,10 @@ bool AssignedControl(Player* bot, Unit* caster, SpellEntry const* spell, Unit* t
         for(Task const& task:plan.controls)
             if(task.owner==bot->GetObjectGuid() && task.target==target->GetObjectGuid() && task.spell==spell->Id)
                 // Never trust a cached pre-pull assignment after the tank cancels.
-                return boss->IsInCombat() || target->IsInCombat() || (plan.opening && OpeningRequested(bot,boss));
+                // A sibling can enter combat first when multiple openers resolve
+                // in one update. Build verified party aggro on that companion.
+                return plan.active || boss->IsInCombat() || target->IsInCombat()
+                    || (plan.opening && OpeningRequested(bot,boss));
         return false;
     }
 
