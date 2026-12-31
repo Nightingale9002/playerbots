@@ -50,6 +50,12 @@ namespace ai { namespace targetadmission {
     {
         if (!partycontrol::IsLongControl(spell) || !AssignedControl(bot, caster, spell, target)) return false;
         uint32 const first = sSpellMgr.GetFirstSpellInChain(spell->Id);
+        // Let the assigned caster start the long CC during a short stun
+        // or Death Coil. PendingLongControl still guards another caster.
+        if (caster == bot && bot->GetMapId() == delrissa::MapId
+            && (target->HasAuraType(SPELL_AURA_MOD_STUN) || target->HasAuraType(SPELL_AURA_MOD_FEAR))
+            && !target->HasBreakableByDamageCrowdControlAura() && !partycontrol::HasLongControl(target))
+            return true;
         for (auto const& application : target->GetSpellAuraHolderMap())
             if (SpellAuraHolder const* holder = application.second)
                 if (!holder->IsDeleted() && holder->GetAuraDuration() != 0

@@ -54,6 +54,7 @@ namespace ai::delrissa {
     Plan Build(Player* bot, Plan const& previous);
     Plan Current(Player* bot);
     bool TryFrostTrap(PlayerbotAI* ai, Plan const& plan);
+    bool CanCoverControl(Player* bot, Unit* target);
     bool PursuitClearance(Player* bot, Unit* enemy, bool continuing);
 
     inline bool RescueBlizzard(Player* bot, SpellEntry const* spell)

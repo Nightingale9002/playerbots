@@ -1689,10 +1689,18 @@ namespace ai::targetadmission
 
     bool EncounterSpell::AllowsRole(bool damage, bool taunt, bool assignedControl) const
     {
-        if ((delrissa::Reserved(bot, target) || malacrass::Reserved(bot, target)) && !assignedControl) return false;
+        bool const reserved = !assignedControl && delrissa::Reserved(bot, target);
+        bool const shortControl = reserved && (caster == bot || frostrescue::GroupRoot(bot, spell))
+            && !taunt && !IsChanneledSpell(spell)
+            && !SpellHasPeriodicDamage(spell)
+            && (IsEmergencyFear(spell) || (!partycontrol::IsLongControl(spell)
+                && (partycontrol::Effects(spell, mask) != partycontrol::None
+                    || sSpellMgr.GetFirstSpellInChain(spell->Id) == 5116))) // Concussive Shot
+            && delrissa::CanCoverControl(bot, target);
+        if ((reserved && !shortControl) || (!assignedControl && malacrass::Reserved(bot, target))) return false;
         bool const rescue = damage && (frostrescue::GroupRoot(bot, spell) || delrissa::RescueBlizzard(bot, spell));
         if (rescue && !frostrescue::SafeHit(bot, spell, target)) return false;
-        if (damage && ((!rescue && !delrissa::AllowsDamage(bot, target)) || !malacrass::AllowsDamage(bot, target))) return false;
+        if (damage && ((!rescue && !shortControl && !delrissa::AllowsDamage(bot, target)) || !malacrass::AllowsDamage(bot, target))) return false;
         if (!nalorakk::AllowsDamage(bot, target))
         {
             // Keep rage and mitigation upkeep during the handoff. Ordinary

@@ -344,6 +344,18 @@ bool TryFrostTrap(PlayerbotAI* ai, Plan const& plan)
     return true;
 }
 
+// A reservation is not an aura. Once the control lands or its cast
+// is pending, do not risk a direct hit arriving after the long control.
+bool CanCoverControl(Player* bot, Unit* target)
+{
+    return bot->GetMapId() == MapId && bot->IsInCombat() && target
+        && MeleeControlPriority(target->GetEntry())
+        && partycontrol::executiondetail::NeedsRescue(bot, target)
+        && !target->HasBreakableByDamageCrowdControlAura()
+        && !partycontrol::HasLongControl(target)
+        && !partycontrol::PendingLongControl(bot, nullptr, target);
+}
+
 bool Reserved(Player* bot, Unit* target) {
         if(!target || !Leader(target)) return false;
         Plan const plan=Current(bot);

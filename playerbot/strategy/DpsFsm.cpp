@@ -3129,13 +3129,15 @@ namespace ai::frostrescue
     }
 
     // Only one attacker needs to threaten the back line. Check collateral separately.
-    bool SafeHit(Player* bot, SpellEntry const*, Unit* enemy)
+    bool SafeHit(Player* bot, SpellEntry const* spell, Unit* enemy)
     {
         if (!enemy || !bot->IsInCombat() || enemy->IsControlledByPlayer() || !partypos::EngagedByParty(bot, enemy)
             || enemy->HasAuraType(SPELL_AURA_MOD_ROOT) || enemy->HasBreakableByDamageCrowdControlAura()
             || partycontrol::HasLongControl(enemy) || partycontrol::PendingLongControl(bot, nullptr, enemy)
             || PossibleAttackTargetsValue::IsCcMarked(enemy, bot)
-            || PossibleAttackTargetsValue::ProtectBreakableCC(enemy, bot) || delrissa::Reserved(bot, enemy))
+            || PossibleAttackTargetsValue::ProtectBreakableCC(enemy, bot)
+            || (delrissa::Reserved(bot, enemy)
+                && !(GroupRoot(bot, spell) && delrissa::CanCoverControl(bot, enemy))))
             return false;
 
         auto const ignore = PossibleAttackTargetsValue::IgnoreModeOf(enemy);
@@ -25177,6 +25179,15 @@ namespace ai
                 return false;
             }
             failure.stage = "precheck";
+            if (!precast && !remaining && bot->GetMapId() == delrissa::MapId
+                && std::string_view(task.name) == "fear" && delrissa::CanCoverControl(bot, target)
+                && target->IsWithinDistInMap(target->GetVictim(), 8.f))
+            {
+                uint32 const coil = SpellId(ai, bot, m, "death coil", false);
+                if (coil && EmergencyControlAffects(bot, target, sServerFacade.LookupSpellInfo(coil), SPELL_AURA_MOD_FEAR)
+                    && EmergencyCast(ai, m, s, "death coil", target, true))
+                    return true;
+            }
             if (CastChecked(ai, m, s, task.name, target, nullptr, true, task.spell, trace ? &failure : nullptr))
             {
                 if (precast && std::getenv("BOT_KARA_AUDIT"))
