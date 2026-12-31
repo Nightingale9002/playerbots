@@ -4,6 +4,7 @@
 #include "playerbot/BotCombatRank.h"
 
 #include "playerbot/playerbot.h"
+#include "playerbot/strategy/values/DuelTargetValue.h"
 #include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/BehaviorAudit.h"
 #include "AttackAction.h"
@@ -1432,11 +1433,34 @@ bool AttackAction::IsTargetValid(Player* requester, Unit* target)
 
 bool AttackDuelOpponentAction::isUseful()
 {
-    return ai->GetUnit(AI_VALUE(ObjectGuid, "duel target"));
+    return DuelTargetValue::FindEngageableOpponent(bot, sPlayerbotAIConfig.sightDistance) != nullptr;
 }
 
-bool AttackDuelOpponentAction::Execute(Event& event)
+bool AttackDuelOpponentAction::Execute(Event&)
 {
-    Player* requester = event.getOwner() ? event.getOwner() : GetMaster();
-    return Attack(requester, ai->GetUnit(AI_VALUE(ObjectGuid, "duel target")));
+    // This is the core's live duel opponent, not a PvE pull target.
+    auto* opponent = DuelTargetValue::FindEngageableOpponent(bot, sPlayerbotAIConfig.sightDistance);
+    if (!opponent || !isPossible() || bot->IsNonMeleeSpellCasted(false))
+        return false;
+
+    if (bot->IsMounted())
+    {
+        ai->Unmount();
+        if (bot->IsMounted())
+            return false;
+    }
+    if (!bot->CanAttackNow(opponent))
+        return false;
+
+    bool const melee = !ai->IsRanged(bot);
+    if (!bot->Attack(opponent, melee))
+        return false;
+
+    bot->SetSelectionGuid(opponent->GetObjectGuid());
+    SET_AI_VALUE(ObjectGuid, "current target", opponent->GetObjectGuid());
+    bot->SetInCombatWith(opponent);
+    ai->OnCombatStarted();
+    if (ai->CanMove())
+        ai->DoSpecificAction(melee ? "reach melee" : "reach spell", Event(), true);
+    return true;
 }

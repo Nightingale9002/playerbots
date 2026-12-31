@@ -3385,6 +3385,16 @@ void ai::dpsfsm::Update(PlayerbotAI* ai, uint32 elapsed, bool minimal)
         if (ai->PrepareDecision(elapsed, minimal))
         {
             if (!ai::kargath::Active(bot)) bossarena::Tick(ai);
+            // A live duel has its own legal opponent even after the PvP combat
+            // timer drops the native victim. Check before PvE FSM ownership.
+            if (!bot->GetVictim() && bot->duel && bot->duel->startTime
+                && ai->HasStrategy("duel", ai->GetState()))
+            {
+                AttackDuelOpponentAction engage(ai);
+                Event duelEvent("duel reengage");
+                if (engage.Execute(duelEvent))
+                    return;
+            }
             if (!minimal && !ai->IsRaidReadyHolding() && ai->AllowActivity() && ai->TryAutoAttack())
                 return;
             ai::kargath::UpdateTankPosition(ai);

@@ -11,5 +11,6 @@ namespace ai
 
     public:
         ObjectGuid Calculate() override;
+        static Player* FindEngageableOpponent(Player* bot, float range);
     };
 }

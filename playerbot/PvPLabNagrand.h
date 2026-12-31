@@ -396,30 +396,22 @@ namespace pvp_lab_native
                 }
                 for (auto* player : {mage,warrior})
                 {
-                    auto* opponent=player==mage ? warrior : mage;
                     auto* ai=player->GetPlayerbotAI();
                     ai->ChangeStrategy("+duel",BotState::BOT_STATE_COMBAT);
                     ai->ChangeStrategy("+duel",BotState::BOT_STATE_NON_COMBAT);
-                    ai->GetAiObjectContext()->GetValue<ObjectGuid>("current target")->Set(opponent->GetObjectGuid());
-                    player->SetSelectionGuid(opponent->GetObjectGuid());
                 }
                 sLog.outString("[PVP-LAB-DUEL] started mage_hp=%u warrior_hp=%u dist=%.2f",mage->GetHealth(),warrior->GetHealth(),mage->GetDistance(warrior));
-                // A normal legal opening intent for each class, once. The live
-                // AI takes over after this, and the server applies all checks.
-                mage->CastSpell(warrior,27071,TRIGGERED_NONE);
-                // Use the actual attack target and native chase, not synthetic damage.
-                bool melee=warrior->Attack(mage,true);
-                if (melee) warrior->GetMotionMaster()->MoveChase(mage);
-                mage->SetInCombatWith(warrior);
-                warrior->SetInCombatWith(mage);
-                sLog.outString("[PVP-LAB-DUEL] engaged melee=%u mage_max=%u warrior_max=%u",
-                    unsigned(melee),mage->GetMaxHealth(),warrior->GetMaxHealth());
+                // Leave initial target acquisition and all combat actions to the bots.
             }
             if (stage==3 && WorldTimer::getMSTimeDiff(lastSample,now)>=2000)
             {
                 lastSample=now;
-                sLog.outString("[PVP-LAB-DUEL] sample ms=%u mage_hp=%u warrior_hp=%u dist=%.2f",
-                    WorldTimer::getMSTimeDiff(combatStart,now),mage->GetHealth(),warrior->GetHealth(),mage->GetDistance(warrior));
+                sLog.outString("[PVP-LAB-DUEL] sample ms=%u mage_hp=%u warrior_hp=%u dist=%.2f mage_victim=%u warrior_victim=%u mage_mounted=%u warrior_mounted=%u mage_can=%u warrior_can=%u",
+                    WorldTimer::getMSTimeDiff(combatStart,now),mage->GetHealth(),warrior->GetHealth(),mage->GetDistance(warrior),
+                    mage->GetVictim() ? mage->GetVictim()->GetGUIDLow() : 0u,
+                    warrior->GetVictim() ? warrior->GetVictim()->GetGUIDLow() : 0u,
+                    unsigned(mage->IsMounted()),unsigned(warrior->IsMounted()),
+                    unsigned(mage->CanAttackNow(warrior)),unsigned(warrior->CanAttackNow(mage)));
             }
         }
     };
