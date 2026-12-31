@@ -40,6 +40,7 @@
 #include "playerbot/PartyControl.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "playerbot/strategy/values/HazardsValue.h"
+#include "playerbot/strategy/values/AoeValues.h"
 #include "Spells/Spell.h"
 #include "Spells/SpellMgr.h"
 #include "Movement/MoveSplineInit.h"
@@ -1132,6 +1133,7 @@ namespace ai
             // 每 bot 的机制状态（两状态机制共用；Maiden 的多人流程另用 Trip 表）。
             struct MechanicState
             {
+                uint32 floorScanAt = 0;
                 bool phase = false;     // 当前阶段（Murmur: boom_run）
                 uint32 holdUntil = 0;   // 状态滞回截止
                 uint32 moveAt = 0;      // 上次下发移动（re-path 节流）
@@ -1761,6 +1763,25 @@ namespace ai
                     st.boss = boss->GetObjectGuid(); st.map = bot->GetMapId(); st.instance = bot->GetInstanceId();
                 }
                 bool const prince = entry == 15690;
+                if (prince)
+                {
+                    // A nova slot can consume the update before TickSurvival registers
+                    // the floor. Refresh at the hazard cache cadence, not per slot query.
+                    if (!st.floorScanAt || WorldTimer::getMSTimeDiff(st.floorScanAt, now) >= 1000)
+                    {
+                        HostileAoeValue::RegisterHostileAoeHazards(ai, true);
+                        st.floorScanAt = now;
+                    }
+                    if (!partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY()))
+                    {
+                        // Never reserve a wait/return point in fire. The common
+                        // escape owns movement until the bot has safe footing.
+                        st.slotValid = st.returning = st.homeValid = false;
+                        std::lock_guard<std::mutex> lock(Mutex());
+                        States()[guid] = st;
+                        return;
+                    }
+                }
                 bool const enfeebled = prince && bot->HasAura(30843);
                 Player* tank = prince ? dynamic_cast<Player*>(boss->GetVictim()) : nullptr;
                 if (tank && !PlayerbotAI::IsTank(tank)) tank = nullptr;

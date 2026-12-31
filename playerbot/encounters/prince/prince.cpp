@@ -1,4 +1,3 @@
-#include "playerbot/CombatAura.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "playerbot/encounters/prince/prince.h"
 #include "playerbot/EncounterTactics.h"
@@ -19,11 +18,10 @@ namespace ai::prince
             && boss && boss->GetMapId() == MapId && boss->GetEntry() == Boss
             && prince::BurstReady(boss->GetHealthPercent());
     }
-    static Unit* BurstTarget(Player* bot, bool groupHaste)
+    static Unit* BurstTarget(Player* bot)
     {
         if (!bot || !bot->IsInCombat() || bot->GetMapId() != MapId || bot->HasAura(Enfeeble)) return nullptr;
         Unit* boss = bot->GetVictim();
-        if (groupHaste && (!boss || boss->GetEntry() != Boss)) boss = ActiveBoss(bot);
         return BurstReady(bot, boss) && partypos::EngagedByParty(bot, boss) ? boss : nullptr;
     }
 }
@@ -37,10 +35,11 @@ namespace ai::prince
     }
     bool TryBurst(PlayerbotAI* ai, bossburst::Actions const& actions, bool groupHaste)
     {
+        // Party haste is reserved for explicit player commands.
+        if (groupHaste) return false;
         Player* bot = ai->GetBot();
         if (bot->IsNonMeleeSpellCasted(false, false, true)) return false;
-        if (groupHaste && bot->getClass() != CLASS_SHAMAN) return false;
-        Unit* prince = prince::BurstTarget(bot, groupHaste);
+        Unit* prince = prince::BurstTarget(bot);
         if (!prince) return false;
 
         auto const cast = [&](std::string const& name)
@@ -50,11 +49,6 @@ namespace ai::prince
                 bot->GetInstanceId(), bot->GetGUIDLow(), prince->GetHealthPercent(), name.c_str());
             return true;
         };
-        if (groupHaste)
-        {
-            if (combataura::HasBloodlustOrHeroism(bot)) return false;
-            return cast("heroism") || cast("bloodlust");
-        }
 
         bool const melee = ai->IsMelee(bot);
         float const range = partypos::UsableCombatRange(bot, prince,
