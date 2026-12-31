@@ -8,6 +8,7 @@
 #include "playerbot/TargetRulePolicy.h"
 #include "playerbot/EncounterTactics.h"
 #include "playerbot/encounters/malacrass/malacrass.h"
+#include "playerbot/encounters/hyjal/hyjal.h"
 #include "playerbot/encounters/kargath/kargath.h"
 #include "playerbot/encounters/janalai/janalai.h"
 #include "playerbot/encounters/akilzon/akilzon.h"
@@ -765,7 +766,7 @@ targetpolicy::IgnoreMode PossibleAttackTargetsValue::IgnoreModeOf(Unit* target, 
         if (found != ignoreByEntry.end()) stored = found->second;
     }
     if (storedOnly) return stored;
-    if (malacrass::TrapSnake(target))
+    if (malacrass::TrapSnake(target) || ai::hyjal::EarlyDamage(target))
         return Mode(unsigned(stored) | unsigned(Mode::Threat));
 
     // A burst-only rule must not opt passive units into tank pickup.

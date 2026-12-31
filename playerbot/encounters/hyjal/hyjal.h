@@ -12,9 +12,13 @@ namespace ai::hyjal
     bool Swarmed(Player* bot);
     bool BlocksSwarmHeal(Player* bot, SpellEntry const* spell, Unit* target);
     unsigned SwarmDamage(Player* healer);
+    bool EarlyDamage(Unit* enemy);
+    bool StalkerWave(Player* bot);
+    bool NeedsElements(Player* bot, Unit* enemy);
     bool Invader(Player* bot, Unit* enemy);
     Player* SlowMage(Player* bot);
     bool HoldingGate(Player* bot);
+    bool HordeWave(Player* bot);
     bool Approach(PlayerbotAI* ai);
     Player* Owner(Player* bot, Unit* enemy, bool* canAssist = nullptr);
     bool TankTargets(Player* bot, std::vector<Unit*>& targets);

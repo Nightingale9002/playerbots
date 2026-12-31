@@ -28770,6 +28770,34 @@ namespace ai
         return true;
     }
 
+    static bool TryStalkerElements(PlayerbotAI* ai, BotMem* m)
+    {
+        using namespace ai::raiddebuff;
+        Player* bot = ai->GetBot();
+        if (!bot->IsInCombat() || !ai::hyjal::StalkerWave(bot)) return false;
+        Snapshot s;
+        BuildSnapshot(ai, m, s);
+        for (auto const& candidate : s.nearby)
+        {
+            Unit* enemy = bot->GetMap()->GetUnit(candidate.guid);
+            if (!ai::hyjal::NeedsElements(bot, enemy) || !partypos::EngagedByParty(bot, enemy)
+                || !PossibleAttackTargetsValue::AllowsDamageTarget(enemy, bot)
+                || !RaidCurseDue(ai, m, enemy, Elements)) continue;
+            auto members = RaidWarlocks(ai, m, enemy);
+            members.erase(std::remove_if(members.begin(), members.end(), [&](Warlock const& w)
+            {
+                if (!(w.known & (1u << Elements))) return true;
+                Player* p = bot->GetMap()->GetPlayer(ObjectGuid(w.guid));
+                return !p || p->HasCharmer() || !p->IsWithinDistInMap(enemy, 30.f) || !p->IsWithinLOSInMap(enemy, true);
+            }), members.end());
+            if (members.empty()) continue;
+            std::sort(members.begin(), members.end(), [](Warlock const& a, Warlock const& b) { return a.guid < b.guid; });
+            if (members[enemy->GetGUIDLow() % members.size()].guid == bot->GetObjectGuid().GetRawValue()
+                && TryCast(ai, m, s, CurseName(Elements), enemy)) return true;
+        }
+        return false;
+    }
+
     static DamageLayerResult TryDamageLayers(PlayerbotAI* ai, BotMem* m, bool encounterFocus)
     {
         Player* bot = ai->GetBot();
@@ -28787,6 +28815,8 @@ namespace ai
             }
         if (bot->HasGCD(nullptr)) return DamageLayerResult::Deferred;
         m->scanCacheValid = false;
+        if (bot->GetMapId() == 534 && bot->getClass() == CLASS_WARLOCK && TryStalkerElements(ai, m))
+            return DamageLayerResult::Acted;
         auto const plan = encountercombat::DamageTargets(ai, IsMeleeSpec(m->spec),
             [ai, m] { return PrioritySingleTarget(ai, m, true); });
         if (plan.mode == encountercombat::FocusMode::Hold) return DamageLayerResult::NoTarget;

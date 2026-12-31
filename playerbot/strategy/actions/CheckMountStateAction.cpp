@@ -8,6 +8,7 @@
 #include "playerbot/TravelMgr.h"
 #include "playerbot/encounters/akilzon/akilzon.h"
 #include "playerbot/strategy/DpsFsm.h"
+#include "playerbot/encounters/hyjal/hyjal.h"
 
 using namespace ai;
 
@@ -25,6 +26,9 @@ bool CheckMountStateAction::Execute(Event& event)
 
         return UnMount();
     }
+
+    if (event.getSource() == "hyjal transfer" && hyjal::HordeWave(bot))
+        return !bot->IsMounted() && !bot->IsInCombat() && bot->getAttackers().empty() && Mount(requester, false);
 
     bool hasAttackers = AI_VALUE(bool, "has attackers");
     if (akilzon::GauntletWantsMount(bot))
@@ -287,7 +291,7 @@ bool CheckMountStateAction::isUseful()
 #endif
 
     if (!bot->GetPlayerbotAI()->HasStrategy("mount", BotState::BOT_STATE_NON_COMBAT) && !bot->IsMounted()
-        && !akilzon::GauntletWantsMount(bot))
+        && !akilzon::GauntletWantsMount(bot) && !hyjal::HordeWave(bot))
         return false;
 
     if (!bot->IsMounted() && bot->IsInWater())
