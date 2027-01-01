@@ -1,5 +1,7 @@
 # PlayerBots 角色库 SQL 索引
 
+海加尔山[冰霜巨龙免仇恨等待](20270101_hyjal_frost_wyrm.sql)。角色库须已有含 ignore_mode 的目标规则表。仅补缺失的 17907，优先级 0，仅标记 threat 位 4，保留已有行。
+
 魔导师平台三号 [实测标记同步](20270101_delrissa_test_marks.sql)。仅用于 2027-01-01 授权的角色库基线，需已有 ai_playerbot_priority_target 表及三名近战和 Yazzai 的原始记录。三名近战从 148 调整为 20，Yazzai 从 16 或 48 调整为 52，四条缺失项按主键补入。保留所有已有优先级。后续发布不得自动重放。
 
 卡拉赞邪蹄 [恶魔之链免仇恨等待](20261231_illhoof_chains_threat.sql)。角色库须有含 ignore_mode 的目标规则表和 17248 记录。仅追加 threat 位 4，保留现有 engage、优先级与其他配置。

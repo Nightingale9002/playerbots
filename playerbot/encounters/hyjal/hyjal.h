@@ -19,6 +19,7 @@ namespace ai::hyjal
     bool Invader(Player* bot, Unit* enemy);
     Player* SlowMage(Player* bot);
     bool HoldingGate(Player* bot);
+    bool ReserveFreeAction(Player* bot);
     bool HordeWave(Player* bot);
     bool Approach(PlayerbotAI* ai);
     Player* Owner(Player* bot, Unit* enemy, bool* canAssist = nullptr);

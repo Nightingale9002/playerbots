@@ -3,6 +3,7 @@
 #include "UseItemAction.h"
 #include "playerbot/HealingThreatPause.h"
 #include "playerbot/PartySupply.h"
+#include "playerbot/encounters/hyjal/hyjal.h"
 
 #include "playerbot/PlayerbotAIConfig.h"
 #include "Database/DBCStore.h"
@@ -238,6 +239,7 @@ bool ai::potions::CanUse(PlayerbotAI* ai, uint32 itemId)
     Player* bot = ai ? ai->GetBot() : nullptr;
     ItemPrototype const* proto = sObjectMgr.GetItemPrototype(itemId);
     if (!bot || bot->isRealPlayer() || !IsFixed(itemId) || !proto || !partysupply::AllowsPotion(bot, itemId)
+        || (bot->GetMapId() == 534 && hyjal::ReserveFreeAction(bot))
         || bot->CanUseItem(proto) != EQUIP_ERR_OK) return false;
 
     Item* castItem = nullptr;

@@ -1157,6 +1157,16 @@ namespace ai::hyjal
             return best;
         }
 
+        // One-based indices within each eight-wave chapter of SpawnWave.
+        constexpr bool BringsAbominations(bool horde, bool second, unsigned wave)
+        {
+            if (!wave || wave > 8) return false;
+            if (horde)
+                return second ? wave == 1 || wave == 5 || wave == 8
+                              : wave == 1 || wave == 5 || wave >= 7;
+            return second ? wave == 2 || wave == 3 || wave >= 6 : wave >= 5;
+        }
+
         void FreeAction(PlayerbotAI* ai)
         {
             Player* bot = ai->GetBot();
@@ -1538,6 +1548,18 @@ namespace ai::hyjal
         return bot != tanks.main && (boss->GetEntry() != NPC_ANETHERON || bot != tanks.fire);
     }
 
+    bool ReserveFreeAction(Player* bot)
+    {
+        if (!bot || bot->getClass() != CLASS_PALADIN || bot->isRealPlayer()
+            || !HoldingGate(bot) || !PlayerbotAI::IsTank(bot)) return false;
+        Map* map = bot->GetMap();
+        unsigned const wave = map->GetVariableManager().GetVariable(WORLD_STATE_MOUNT_HYJAL_WAVES);
+        if (!wave || wave > 8) return false;
+        bool const horde = Horde(bot);
+        bool const second = map->GetInstanceData()->GetData(horde ? TYPE_KAZROGAL : TYPE_WINTERCHILL) == DONE;
+        return BringsAbominations(horde, second, wave) || BringsAbominations(horde, second, wave + 1);
+    }
+
     bool HoldingGate(Player* bot)
     {
         // Spawning the boss resets WAVES before it reaches the gate.
@@ -1558,9 +1580,16 @@ namespace ai::hyjal
     {
         Player* bot = ai->GetBot();
         if (!HoldingGate(bot) || bot->IsInCombat() || bot->HasCharmer() || !bot->IsAlive()
-            || !dpsfsm::IsNonCombatRecovery(ai) || !partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY()))
-            return false;
+            || !partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY())) return false;
         unsigned const wave = bot->GetMap()->GetVariableManager().GetVariable(WORLD_STATE_MOUNT_HYJAL_WAVES);
+        // Leave Thrall together before starting a meal or another buff. Tanks
+        // resume their own approach well before the back line is reached.
+        if (wave == 1 && Horde(bot) && !partypos::ReachedPoint2d(bot, HordeRear.x, HordeRear.y, 45.f))
+        {
+            if (Ride(ai, HordeRear)) return true;
+            return SafePost(bot, HordeRear) && Move(ai, HordeRear);
+        }
+        if (!dpsfsm::IsNonCombatRecovery(ai)) return false;
         if (Horde(bot) && wave && wave <= 8)
         {
             bool returning = false;
@@ -1696,6 +1725,54 @@ namespace ai::hyjal
             && (Horde(bot) ? GateContact(bot) : !Approaching(bot).empty());
     }
 
+    // Frost Breath snapshots the cast target's position on completion. During
+    // the gap between casts keep the current victim apart, even across waves.
+    static Creature* BreathSource(Player* bot)
+    {
+        auto const* instance = dynamic_cast<instance_mount_hyjal const*>(bot->GetMap()->GetInstanceData());
+        if (!instance) return nullptr;
+        for (ObjectGuid const& guid : instance->GetWaveSpawns())
+        {
+            if (guid.GetEntry() != NPC_FROST) continue;
+            Creature* wyrm = bot->GetMap()->GetCreature(guid);
+            if (!Invader(bot, wyrm) || !wyrm->IsInCombat()) continue;
+            Spell* cast = wyrm->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            if (cast && cast->m_spellInfo->Id == 31688
+                ? cast->m_targets.getUnitTargetGuid() == bot->GetObjectGuid()
+                : wyrm->GetVictim() == bot) return wyrm;
+        }
+        return nullptr;
+    }
+
+    static bool SeparateBreath(PlayerbotAI* ai, Creature* wyrm)
+    {
+        Player* bot = ai->GetBot();
+        auto alone = [bot](float x, float y, float gap)
+        {
+            for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* p = ref->getSource();
+                if (p && p != bot && p->IsAlive() && p->IsInMap(bot) && !p->IsGameMaster()
+                    && p->GetDistance2d(x, y) < gap) return false;
+            }
+            return true;
+        };
+        if (alone(bot->GetPositionX(), bot->GetPositionY(), 9.f))
+        {
+            botmove::Hold(bot, MovementOwner::BossMechanic);
+            return false;
+        }
+        Post exit{};
+        auto isolated = [&](float x, float y, float)
+        {
+            return bot->GetDistance2d(x, y) <= 17.f && alone(x, y, 11.f);
+        };
+        if (!partypos::FindNearestCombatPosition(bot, wyrm, 0.f, 42.f, exit.x, exit.y, exit.z,
+                false, false, false, false, false, isolated)) return false;
+        if (bot->IsNonMeleeSpellCasted(false, false, true)) bot->InterruptNonMeleeSpells(false);
+        return Move(ai, exit);
+    }
+
     bool Defend(PlayerbotAI* ai, encountercombat::WavePost& post)
     {
         Player* bot = ai->GetBot();
@@ -1706,6 +1783,8 @@ namespace ai::hyjal
         unsigned const wave = map->GetVariableManager().GetVariable(WORLD_STATE_MOUNT_HYJAL_WAVES);
         if (!wave || wave > 8) { post = {}; return !horde && !wave && BossPosition(ai); }
         bool const second = map->GetInstanceData()->GetData(horde ? TYPE_KAZROGAL : TYPE_WINTERCHILL) == DONE;
+        if (horde)
+            if (Creature* wyrm = BreathSource(bot)) return SeparateBreath(ai, wyrm);
         bool returning = false;
         Coverage const duty = horde && PlayerbotAI::IsHeal(bot) ? CoverageFor(bot, true) : Coverage{};
         Post const* station = horde ? &HordeStation(bot, wave, &returning, &duty) : nullptr;
@@ -1786,7 +1865,8 @@ namespace ai::hyjal
             if (collector)
             {
                 pursuit = GateAbomination(bot, road, false);
-                if (pursuit) FreeAction(ai);
+                // Do not spend the next pack's cooldown on a straggler.
+                if (pursuit && BringsAbominations(horde, second, wave)) FreeAction(ai);
             }
             else if (bot->getClass() == CLASS_DRUID && !post.arrived && !AbominationLoad(bot))
             {
