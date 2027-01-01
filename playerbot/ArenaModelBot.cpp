@@ -1,5 +1,6 @@
 #include "ArenaModel.h"
 #include "playerbot/playerbot.h"
+#include "ArenaPerception.h"
 #include "playerbot/BotMovement.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "BattleGround/BattleGround.h"
@@ -24,6 +25,7 @@ namespace
     struct Actor
     {
         std::vector<Choice> catalog;
+        std::array<LastSeen,2> memory{};
         Actions menu;
         std::vector<float> scratch;
         std::mt19937 rng;
@@ -157,17 +159,22 @@ namespace
     }
 
     // Keep the same feature order, distance normalization and eight map rays
-    // as ArenaLearner. Hidden opponents never contribute a bearing or health.
-    Features Observe(Policy const& policy, Targets const& p, Visibility& visible)
+    // as ArenaLearner. A remembered bearing always points to a historical position.
+    Features Observe(Policy const& policy, Targets const& p, Visibility& direct, Actor& actor, uint32 now)
     {
         Player* a = p[0];
-        visible[0] = true;
+        Visibility visible{};
+        direct[0] = visible[0] = true;
         for (unsigned k = 1; k < 4; ++k)
-            visible[k] = p[k]->IsAlive() && p[k]->IsVisibleForOrDetect(a, a->GetCamera().GetBody(), true)
-                && a->IsWithinLOSInMap(p[k]);
+        {
+            visible[k] = ClientKnows(a, p[k]);
+            direct[k] = visible[k] && a->IsWithinLOSInMap(p[k]);
+        }
         Features x{{1.f, a->GetHealthPercent()/100.f, a->GetPowerPercent()/100.f,
             p[1]->GetHealthPercent()/100.f, float(a->IsCrowdControlled() || a->IsImmobilizedState()),
             float(a->HasAuraType(SPELL_AURA_MOD_STEALTH)), float(visible[2]), float(visible[3])}};
+        for (unsigned k = 2; k < 4; ++k)
+            actor.memory[k-2].Update(a, p[k], visible[k], direct[k], now, k-2, x);
         auto const& c = policy.center;
         float px = a->GetPositionX() - c[0], py = a->GetPositionY() - c[1], o = a->GetOrientation();
         constexpr int R = Policy::Radius, N = Policy::Width;
@@ -432,12 +439,12 @@ bool Update(PlayerbotAI* brain)
     Actor& actor = it->second;
     actor.last = now;
     ++actor.decisions;
-    Visibility vis{};
-    auto x = Observe(policy, targets, vis);
+    Visibility direct{};
+    auto x = Observe(policy, targets, direct, actor, now);
     bool canMove = !brain->IsJumping() && !player->IsFalling() && !player->GetTransport() &&
         !player->IsImmobilizedState() && !player->IsCrowdControlled() && brain->CanMove() &&
         !player->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_CLIENT_CONTROL_LOST);
-    Menu(brain, targets, vis, canMove, x[4] != 0.f, actor);
+    Menu(brain, targets, direct, canMove, x[4] != 0.f, actor);
     auto choose = [&](Actions const& options) { return policy.Choose(role, x, options, actor.rng, actor.scratch); };
     bool move = canMove && (!actor.moved || WorldTimer::getMSTimeDiff(actor.lastMove, now) >= 1000);
     int turn = 0;
