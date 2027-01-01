@@ -3,6 +3,8 @@
 #include "playerbot/strategy/values/HazardsValue.h"
 #include "playerbot/EncounterCombat.h"
 #include "playerbot/BotMovement.h"
+#include "playerbot/CombatMovementState.h"
+#include "playerbot/TankCarryMovement.h"
 #include "playerbot/EncounterStateStore.h"
 #include "playerbot/MovementPlanningTick.h"
 #include "playerbot/PartyPositionCoordinator.h"
@@ -26,8 +28,9 @@ namespace ai::void_reaver
         // Same center as the native leash. The dormant Reaver stands north
         // of it and can detect a level 70 player before they reach center.
         constexpr spread::Point Center{432.59f, 371.93f, 15.f};
-        // Leave room for Knock Away without turning every knock into another pull.
-        constexpr float TankSeat = 2.f, TankSettle = 3.f;
+        // The Reaver has 18 yd reach. Correcting a small center error forces
+        // the holder out of melee to restart chase and swings the boss around.
+        constexpr float CenterTolerance = 15.f, TankSeat = 2.f, TankSettle = 3.f;
         struct Carry { uint32 moveAt = 0, logAt = 0; };
 
         struct Orb
@@ -121,12 +124,13 @@ namespace ai::void_reaver
         if (!boss || !boss->GetVictim() || !partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY())) return;
         Unit* tank = boss->GetVictim();
         bool const isTank = PlayerbotAI::IsTank(bot);
-        if (isTank && tank == bot && !partypos::ReachedPoint2d(boss, Center.x, Center.y, spread::BossCarryTolerance))
+        if (isTank && tank == bot && !partypos::ReachedPoint2d(boss, Center.x, Center.y, CenterTolerance))
         {
             // Knock Away can change the holder. Only the current victim steers.
             encounterposition::FixedBossPoint point;
             point.boss = boss;
             point.center = Center;
+            point.tolerance = CenterTolerance;
             point.seat = {Center.x, Center.y - TankSeat, Center.z};
             point.steerHazards = true;
             if (!partypos::TerrainOK(bot->GetMap(), Center.z + 3.f, point.seat.x, point.seat.y, point.seat.z)
@@ -136,6 +140,18 @@ namespace ai::void_reaver
             auto state = encounterstate::SharedStore<Carry>().Get(key, WorldTimer::getMSTime());
             encounterposition::DriveBossToPoint(ai, bot, point, MovementOwner::BossMechanic, state->moveAt, state->logAt);
             return;
+        }
+        if (isTank)
+        {
+            // Release only this Reaver's unfinished guide, including on a swap.
+            auto& route = combatmovement::StateOf(bot);
+            if (route.bossCarryTarget == boss->GetObjectGuid())
+            {
+                tankcarry::Stop(bot, route.bossCarry, MovementOwner::BossMechanic);
+                route.bossCarryTarget.Clear();
+                route.bossCarryWasMoving = false;
+                route.bossCarryUntil = 0;
+            }
         }
 
         bool const heal = PlayerbotAI::IsHeal(bot);
@@ -149,9 +165,15 @@ namespace ai::void_reaver
         if (isTank)
         {
             if (!bot->CanReachWithMeleeAttack(boss)) return;
-            if (partypos::ReachedPoint2d(bot, boss->GetPositionX(), boss->GetPositionY(), TankSettle)) return;
+            if (partypos::ReachedPoint2d(bot, boss->GetPositionX(), boss->GetPositionY(), TankSettle))
+            {
+                botmove::Hold(bot, MovementOwner::BossMechanic);
+                return;
+            }
         }
-        else if (inner && (!bot->CanReachWithMeleeAttack(boss)
+        // Let normal melee closing and rear attacks follow a moving target.
+        // Do not repeatedly send a cat to the previous inner-ring position.
+        else if (inner && (boss->IsMoving() || !bot->CanReachWithMeleeAttack(boss)
             || bot->IsWithinDist3d(boss->GetPositionX(), boss->GetPositionY(), boss->GetPositionZ(), 17.f))) return;
         Unit* anchor = heal ? tank : boss;
         float const limit = inner ? 18.f : partypos::UsableCombatCenterRange(bot, anchor,
