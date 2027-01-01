@@ -1,0 +1,467 @@
+#include "ArenaModel.h"
+#include "playerbot/playerbot.h"
+#include "playerbot/BotMovement.h"
+#include "playerbot/strategy/actions/AttackAction.h"
+#include "BattleGround/BattleGround.h"
+#include "Entities/Item.h"
+#include "Maps/MapManager.h"
+#include "Server/WorldSession.h"
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <cstdlib>
+#include <mutex>
+#include <thread>
+
+namespace ai::arena_model
+{
+namespace
+{
+    struct Choice { uint32 spell; uint8 aim; };
+
+    struct Actor
+    {
+        std::vector<Choice> catalog;
+        Actions menu;
+        std::vector<float> scratch;
+        std::mt19937 rng;
+        uint32 last = 0, lastMove = 0, decisions = 0, sent = 0, direction = 0;
+        bool moved = false;
+    };
+
+    struct Match
+    {
+        std::recursive_mutex actorLock;
+        Snapshot version;
+        std::unordered_map<uint32, Actor> actors;
+        uint32 seen = 0;
+        bool finished = false;
+    };
+
+    // The worker only reads local files. All world objects stay on the server thread.
+    class Registry
+    {
+        ModelFile file;
+        std::mutex lock;
+        std::condition_variable wake;
+        bool stop = false;
+        std::thread loader;
+        std::atomic<bool> rejected{false};
+        uint32 sweep = 0;
+        std::mutex matchesLock;
+        std::unordered_map<uint32, std::shared_ptr<Match>> matches;
+
+    public:
+        explicit Registry(std::string path)
+        {
+            loader = std::thread([this, path]
+            {
+                do
+                {
+                    try { file.Refresh(path); }
+                    catch (std::exception const&) { rejected = true; }
+                    std::unique_lock<std::mutex> guard(lock);
+                    if (wake.wait_for(guard, std::chrono::seconds(5), [this] { return stop; }))
+                        return;
+                } while (true);
+            });
+        }
+
+        ~Registry()
+        {
+            {
+                std::lock_guard<std::mutex> guard(lock);
+                stop = true;
+            }
+            wake.notify_one();
+            loader.join();
+        }
+
+        std::shared_ptr<Match> Find(BattleGround* bg, uint32 now)
+        {
+            std::lock_guard<std::mutex> guard(matchesLock);
+            if (rejected.exchange(false))
+                sLog.outError("[ARENA-MODEL] Missing or invalid model, retained previous version");
+            if (WorldTimer::getMSTimeDiff(sweep, now) >= 60000)
+            {
+                sweep = now;
+                for (auto it = matches.begin(); it != matches.end(); )
+                    if (WorldTimer::getMSTimeDiff(it->second->seen, now) > 300000)
+                        it = matches.erase(it);
+                    else
+                        ++it;
+            }
+
+            auto id = bg->GetInstanceId();
+            if (bg->GetStatus() == STATUS_WAIT_JOIN)
+            {
+                matches.erase(id);
+                return nullptr;
+            }
+            auto it = matches.find(id);
+            if (bg->GetStatus() == STATUS_WAIT_LEAVE)
+                return it == matches.end() ? nullptr : it->second;
+            if (!id || bg->GetStatus() != STATUS_IN_PROGRESS)
+                return nullptr;
+            if (it == matches.end())
+            {
+                auto match = std::make_shared<Match>();
+                match->version = file.Pin();
+                it = matches.emplace(id, std::move(match)).first;
+            }
+            it->second->seen = now;
+            return it->second;
+        }
+    };
+
+    Registry* Service()
+    {
+        static std::unique_ptr<Registry> registry = []
+        {
+            char const* path = std::getenv("NM_ARENA_MODEL_FILE");
+            if (path && *path)
+                return std::make_unique<Registry>(path);
+            return std::unique_ptr<Registry>{};
+        }();
+        return registry.get();
+    }
+
+    using Targets = std::array<Player*,4>;
+    using Visibility = std::array<bool,4>;
+
+    bool Collect(Player* player, BattleGround* bg, Targets& targets)
+    {
+        if (bg->GetPlayers().size() != 4)
+            return false;
+        targets[0] = player;
+        unsigned enemy = 2;
+        for (auto const& entry : bg->GetPlayers())
+        {
+            if (entry.first == player->GetObjectGuid())
+                continue;
+            auto member = sObjectMgr.GetPlayer(entry.first);
+            if (!member || member->GetBattleGround() != bg || !member->IsInMap(player))
+                return false;
+            if (member->GetBGTeam() == player->GetBGTeam())
+                targets[1] = member;
+            else if (enemy < targets.size())
+                targets[enemy++] = member;
+        }
+        if (!targets[1] || enemy != 4)
+            return false;
+        if (targets[3]->getClass() == CLASS_MAGE && targets[2]->getClass() != CLASS_MAGE)
+            std::swap(targets[2], targets[3]);
+        return true;
+    }
+
+    // Keep the same feature order, distance normalization and eight map rays
+    // as ArenaLearner. Hidden opponents never contribute a bearing or health.
+    Features Observe(Policy const& policy, Targets const& p, Visibility& visible)
+    {
+        Player* a = p[0];
+        visible[0] = true;
+        for (unsigned k = 1; k < 4; ++k)
+            visible[k] = p[k]->IsAlive() && p[k]->IsVisibleForOrDetect(a, a->GetCamera().GetBody(), true)
+                && a->IsWithinLOSInMap(p[k]);
+        Features x{{1.f, a->GetHealthPercent()/100.f, a->GetPowerPercent()/100.f,
+            p[1]->GetHealthPercent()/100.f, float(a->IsCrowdControlled() || a->IsImmobilizedState()),
+            float(a->HasAuraType(SPELL_AURA_MOD_STEALTH)), float(visible[2]), float(visible[3])}};
+        auto const& c = policy.center;
+        float px = a->GetPositionX() - c[0], py = a->GetPositionY() - c[1], o = a->GetOrientation();
+        constexpr int R = Policy::Radius, N = Policy::Width;
+        x[12] = px/R;
+        x[13] = py/R;
+        x[14] = (a->GetPositionZ() - c[2])/10.f;
+        x[15] = std::cos(o);
+        x[16] = std::sin(o);
+        for (unsigned k = 0; k < 3; ++k)
+        {
+            if (k && !visible[k+1])
+                continue;
+            if (k)
+            {
+                x[7+k] = p[k+1]->GetHealthPercent()/100.f;
+                x[9+k] = a->GetDistance(p[k+1])/100.f;
+            }
+            float bearing = (k ? a->GetAngle(p[k+1]) : a->GetAngle(c[0], c[1])) - o;
+            x[17+2*k] = std::cos(bearing);
+            x[18+2*k] = std::sin(bearing);
+        }
+        x[23] = std::hypot(px,py)/R;
+        for (int i = 0; i < 8; ++i)
+        {
+            float angle = o + i*M_PI_F*.25f;
+            float dx = std::cos(angle), dy = std::sin(angle);
+            for (int d = 1; d < 2*R; ++d)
+            {
+                int j = int(std::lround(px + dx*d))+R, l = int(std::lround(py + dy*d))+R;
+                if (j < 0 || l < 0 || j >= N || l >= N || policy.terrain[l*N+j] == -32768)
+                    break;
+                x[24+i] = float(d)/R;
+            }
+        }
+        return x;
+    }
+
+    void Catalog(Player* player, Player* enemy, Actor& actor)
+    {
+        for (auto const& entry : player->GetSpellMap())
+        {
+            auto spell = sSpellTemplate.LookupEntry<SpellEntry>(entry.first);
+            if (!spell || !player->HasSpell(entry.first) || IsPassiveSpell(spell) || IsNonCombatSpell(spell))
+                continue;
+            bool excluded = false;
+            for (auto effect : spell->Effect)
+                excluded |= effect == SPELL_EFFECT_TELEPORT_UNITS || effect == SPELL_EFFECT_CREATE_ITEM ||
+                            effect == SPELL_EFFECT_SUMMON_OBJECT_WILD;
+            if (excluded)
+                continue;
+            if (spell->Targets & TARGET_FLAG_DEST_LOCATION)
+            {
+                actor.catalog.push_back({entry.first, 4});
+                actor.catalog.push_back({entry.first, 5});
+            }
+            else
+                actor.catalog.push_back({entry.first, uint8(IsPositiveSpell(spell, player, enemy) ? 2 : 3)});
+        }
+        std::sort(actor.catalog.begin(), actor.catalog.end(), [](Choice a, Choice b)
+        {
+            return a.spell < b.spell || (a.spell == b.spell && a.aim < b.aim);
+        });
+        for (uint32 id : {1953u, 1787u, 36554u, 26889u, 31687u})
+            if (player->HasSpell(id) && std::none_of(actor.catalog.begin(), actor.catalog.end(),
+                    [id](Choice c) { return c.spell == id; }))
+                actor.catalog.push_back({id, uint8(id == 36554 ? 3 : 2)});
+    }
+
+    bool Medallion(Player* player)
+    {
+        auto item = player->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_TRINKET1);
+        return item && item->GetEntry() == (player->getClass() == CLASS_MAGE ? 28239u : 28240u);
+    }
+
+    void Menu(PlayerbotAI* brain, Targets const& targets, Visibility const& visible,
+              bool canMove, bool controlled, Actor& actor)
+    {
+        auto player = targets[0];
+        auto& menu = actor.menu;
+        menu.clear();
+        menu.push_back(0);
+        bool casting = player->IsNonMeleeSpellCasted(false, false, true);
+        if (casting)
+            menu.push_back(30);
+        if (canMove)
+            menu.push_back(120);
+        if (controlled && Medallion(player) && player->IsSpellReady(42292))
+            menu.push_back(40);
+        for (unsigned i = 2; i < 4; ++i)
+        {
+            if (!visible[i])
+                continue;
+            if (player->CanReachWithMeleeAttack(targets[i]))
+                menu.push_back(60+i);
+            if (player->GetPet())
+                menu.push_back(70+i);
+        }
+        if (casting)
+            return;
+        for (auto c : actor.catalog)
+        {
+            if (!player->HasActiveSpell(c.spell) || c.spell == 2479 || c.spell == 22027 || c.spell == 2842)
+                continue;
+            auto spell = sSpellTemplate.LookupEntry<SpellEntry>(c.spell);
+            if (!spell || SpellMgr::IsProfessionOrRidingSpell(c.spell) || !player->IsSpellReady(c.spell) ||
+                player->HasGCD(spell) || (player->IsMoving() && GetSpellCastTime(spell,player) > 0))
+                continue;
+            for (unsigned k = 0; k < 4; ++k)
+            {
+                if (!visible[k] || (c.aim == 2 && k > 1) || (c.aim == 3 && k < 2) ||
+                    (c.aim == 4 && k > 0) || (c.aim == 5 && k < 2))
+                    continue;
+                auto v = targets[k];
+                bool allowed = c.aim >= 4 ?
+                    brain->CanCastSpell(c.spell,v->GetPositionX(),v->GetPositionY(),v->GetPositionZ(),0,true) :
+                    brain->CanCastSpell(c.spell,v,0,true);
+                if (allowed)
+                    menu.push_back((c.spell+100)*10+k+(c.aim >= 4 ? 4 : 0));
+            }
+        }
+    }
+
+    struct PetOrders : AttackDuelOpponentAction
+    {
+        explicit PetOrders(PlayerbotAI* brain) : AttackDuelOpponentAction(brain) {}
+        bool Send(Unit* target) { return PetAttack(nullptr, target); }
+    };
+
+    // The policy chooses directions in the bot's frame. The normal movement
+    // helpers and MotionMaster own path validation, motion and jump physics.
+    bool Move(Player* player, unsigned direction, int turn, bool jump)
+    {
+        float facing = MapManager::NormalizeOrientation(player->GetOrientation() + turn*M_PI_F*.25f);
+        if (turn)
+            player->SetFacingTo(facing);
+        if (!direction)
+            return jump ? botmove::JumpInPlace(player) : botmove::Stop(player);
+        bool back = direction >= 4 && direction <= 6;
+        float distance = player->GetSpeed(back ? MOVE_RUN_BACK : MOVE_RUN);
+        float x, y;
+        player->GetNearPoint2d(x, y, distance, facing + (direction-1)*M_PI_F*.25f);
+        if (jump)
+            return botmove::JumpTo(player, x, y, player->GetPositionZ(), back);
+        return botmove::MoveTo(player, x, y, player->GetPositionZ(), {back, 0.5f});
+    }
+
+    bool Dispatch(PlayerbotAI* brain, Targets const& targets, uint32 code, uint8 serial)
+    {
+        auto player = targets[0];
+        auto session = player->GetSession();
+        unsigned op = code/10, k = code%10;
+        auto target = targets[k%4];
+        switch (op)
+        {
+        case 0:
+            return false;
+        case 3:
+        {
+            auto cast = player->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            if (!cast)
+                cast = player->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+            if (!cast)
+                return false;
+            WorldPacket packet(CMSG_CANCEL_CAST);
+            packet << uint32(cast->m_spellInfo->Id);
+            session->HandleCancelCastOpcode(packet);
+            return true;
+        }
+        case 4:
+        {
+            if (!Medallion(player))
+                return false;
+            auto item = player->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_TRINKET1);
+            SpellCastTargets dest;
+            dest.setUnitTarget(player);
+            WorldPacket packet(CMSG_USE_ITEM);
+            packet << uint8(INVENTORY_SLOT_BAG_0) << uint8(EQUIPMENT_SLOT_TRINKET1)
+                   << uint8(0) << serial << item->GetObjectGuid();
+            dest.write(packet);
+            session->HandleUseItemOpcode(packet);
+            return true;
+        }
+        case 6:
+        {
+            WorldPacket packet(CMSG_ATTACKSWING);
+            packet << target->GetObjectGuid();
+            session->HandleAttackSwingOpcode(packet);
+            return true;
+        }
+        case 7:
+            return PetOrders(brain).Send(target);
+        default:
+        {
+            if (op <= 100 || !player->HasActiveSpell(op-100))
+                return false;
+            SpellCastTargets dest;
+            if (k >= 4)
+                dest.setDestination(target->GetPositionX(), target->GetPositionY(), target->GetPositionZ());
+            else
+                dest.setUnitTarget(target);
+            WorldPacket packet(CMSG_CAST_SPELL);
+            packet << uint32(op-100) << serial;
+            dest.write(packet);
+            session->HandleCastSpellOpcode(packet);
+            return true;
+        }
+        }
+    }
+}
+
+bool Update(PlayerbotAI* brain)
+{
+    auto player = brain->GetBot();
+    auto bg = player->GetBattleGround();
+    if (!bg || bg->IsRated() || bg->GetArenaType() != ARENA_TYPE_2v2 || brain->IsRealPlayer() ||
+        brain->HasRealPlayerMaster() || player->IsBeingTeleported())
+        return false;
+    auto registry = Service();
+    if (!registry)
+        return false;
+    uint32 now = WorldTimer::getMSTime();
+    auto match = registry->Find(bg, now);
+    auto guid = player->GetGUIDLow();
+    if (!match)
+        return false;
+    std::lock_guard<std::recursive_mutex> guard(match->actorLock);
+    if (bg->GetStatus() == STATUS_WAIT_LEAVE && !match->finished)
+    {
+        match->finished = true;
+        for (auto const& entry : match->actors)
+            sLog.outString("[ARENA-MODEL] end instance=%u bot=%u version=%s winner=%u decisions=%u dispatched=%u",
+                bg->GetInstanceId(), entry.first, match->version->digest.c_str(), unsigned(bg->GetWinner()),
+                entry.second.decisions, entry.second.sent);
+        match->actors.clear();
+        match->version.reset();
+        return false;
+    }
+    if (!match->version || !match->version->bots.count(guid) || !player->IsAlive())
+        return false;
+    auto const& policy = *match->version;
+    Role role;
+    if (player->getClass() == CLASS_MAGE && player->HasSpell(31687))
+        role = Role::FrostMage;
+    else if (player->getClass() == CLASS_ROGUE && player->HasSpell(36554))
+        role = Role::SubtletyRogue;
+    else
+        return false;
+    auto it = match->actors.find(guid);
+    if (it != match->actors.end() && WorldTimer::getMSTimeDiff(it->second.last, now) < 500)
+        return !policy.shadow;
+    Targets targets{};
+    if (!Collect(player, bg, targets))
+        return false;
+    if (it == match->actors.end())
+    {
+        it = match->actors.try_emplace(guid).first;
+        it->second.rng.seed(now ^ guid ^ bg->GetInstanceId());
+        Catalog(player, targets[2], it->second);
+        sLog.outString("[ARENA-MODEL] start instance=%u bot=%u epoch=%u version=%s mode=%s",
+            bg->GetInstanceId(), guid, policy.epoch, policy.digest.c_str(), policy.shadow ? "shadow" : "active");
+    }
+    Actor& actor = it->second;
+    actor.last = now;
+    ++actor.decisions;
+    Visibility vis{};
+    auto x = Observe(policy, targets, vis);
+    bool canMove = !brain->IsJumping() && !player->IsFalling() && !player->GetTransport() &&
+        !player->IsImmobilizedState() && !player->IsCrowdControlled() && brain->CanMove() &&
+        !player->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_CLIENT_CONTROL_LOST);
+    Menu(brain, targets, vis, canMove, x[4] != 0.f, actor);
+    auto choose = [&](Actions const& options) { return policy.Choose(role, x, options, actor.rng, actor.scratch); };
+    bool move = canMove && (!actor.moved || WorldTimer::getMSTimeDiff(actor.lastMove, now) >= 1000);
+    int turn = 0;
+    if (move)
+    {
+        static Actions const directions{200,201,202,203,204,205,206,207,208};
+        static Actions const turns{210,211,212};
+        actor.direction = choose(directions) - 200;
+        turn = int(choose(turns)) - 211;
+        actor.lastMove = now;
+        actor.moved = true;
+    }
+    uint32 code = choose(actor.menu);
+    if (policy.shadow)
+    {
+        if (actor.decisions <= 3)
+            sLog.outString("[ARENA-MODEL] shadow instance=%u bot=%u code=%u dir=%u turn=%d",
+                bg->GetInstanceId(), guid, code, actor.direction, turn);
+        return false;
+    }
+    if (move || code == 120)
+        Move(player, actor.direction, turn, code == 120);
+    if (code != 120 && Dispatch(brain, targets, code, uint8(actor.decisions)))
+        ++actor.sent;
+    return true;
+}
+}
