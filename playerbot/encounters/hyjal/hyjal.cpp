@@ -798,16 +798,42 @@ namespace ai::hyjal
             return {};
         }
 
+        // The same flyers spawn on both approaches. Use their original side,
+        // even while chasing a player across camp.
+        bool RearSpawn(Creature* c)
+        {
+            if (c->GetEntry() == NPC_INFERNAL) return true;
+            if (c->GetEntry() != NPC_GARGO && c->GetEntry() != NPC_FROST) return false;
+            float x, y, z;
+            c->GetRespawnCoord(x, y, z);
+            auto distanceSq = [x,y](Post const& p)
+            {
+                return (x-p.x)*(x-p.x) + (y-p.y)*(y-p.y);
+            };
+            return distanceSq(TrollSide) < distanceSq(HordeGate);
+        }
+
+        bool RearActive(Player* bot)
+        {
+            Map* map = bot->GetMap();
+            auto const* instance = dynamic_cast<instance_mount_hyjal const*>(map->GetInstanceData());
+            if (!instance) return false;
+            for (auto const& guid : instance->GetWaveSpawns())
+                if (guid.GetEntry() == NPC_GARGO || guid.GetEntry() == NPC_FROST || guid.GetEntry() == NPC_INFERNAL)
+                    if (Creature* c = map->GetCreature(guid))
+                        if (Invader(bot, c) && RearSpawn(c)) return true;
+            return false;
+        }
+
         // Thrall's mixed waves last at most 155/190 seconds. Clearing the
         // final enemy starts the next wave immediately, regardless of timer.
         Post const& HordeStation(Player* bot, unsigned wave, bool* returning = nullptr, Coverage const* duty = nullptr)
         {
             bool const second = bot->GetMap()->GetInstanceData()->GetData(TYPE_KAZROGAL) == DONE;
-            bool const air = second ? wave == 2 : wave == 2 || wave == 4 || wave == 7;
+            bool const air = !second && (wave == 2 || wave == 4 || wave == 7);
             bool const rain = second && (wave == 3 || wave == 4 || wave == 7);
             bool const tank = PlayerbotAI::IsTank(bot);
             Post const& front = tank ? HordeCorner : HordeRear;
-            if (!second && wave == 6) return Camp;
             if (!air && !rain) return front;
 
             bool const trollRun = !second && (wave == 2 || wave == 4);
@@ -822,7 +848,7 @@ namespace ai::hyjal
             uint32 const limit = second ? 190000u : 155000u;
             // The long leg to the trolls measures 218 yards on the navmesh.
             uint32 const travel = trollRun ? 40000u : 20000u;
-            if (elapsed >= limit - travel)
+            if (elapsed >= limit - travel || !RearActive(bot))
             {
                 if (returning) *returning = true;
                 return front;
@@ -1004,7 +1030,7 @@ namespace ai::hyjal
                     c->GetHealth(), bot->GetDistance(c), c->GetGUIDLow());
             };
             for (Creature* c : nearby)
-                if (Invader(bot, c) && c->IsInCombat() && bot->CanAttack(c)
+                if (Invader(bot, c) && RearSpawn(c) && c->IsInCombat() && bot->CanAttack(c)
                     && PossibleAttackTargetsValue::AllowsDamageTarget(c, bot)
                     && (!best || priority(c) < priority(best))) best = c;
             return best;
@@ -1283,14 +1309,17 @@ namespace ai::hyjal
             if (!wave) return nullptr;
             Post const& station = HordeStation(bot, wave);
             if (&station == &TrollSide) return RearGargoyle(bot);
-            if (&station != &Camp) return nullptr;
+            bool const rear = &station == &Camp;
+            if (!rear && (ai->IsMelee(bot)
+                || wave != (bot->GetMap()->GetInstanceData()->GetData(TYPE_KAZROGAL) == DONE ? 2u : 6u)))
+                return nullptr;
             CreatureList nearby;
             GetCreatureListWithEntryInGrid(nearby, bot, {NPC_FROST, NPC_GARGO, NPC_INFERNAL}, 55.f);
             // Spread ranged players across reachable rain adds. Keep the
             // air-wave ordering outside rain waves, including frost wyrms.
             std::vector<Creature*> rain;
             for (Creature* c : nearby)
-                if (RainAdd(c) && c->IsInCombat() && Invader(bot, c) && bot->CanAttack(c)
+                if (rear && RainAdd(c) && c->IsInCombat() && Invader(bot, c) && bot->CanAttack(c)
                     && bot->IsWithinDistInMap(c, 30.f) && bot->IsWithinLOSInMap(c, true)
                     && PossibleAttackTargetsValue::AllowsDamageTarget(c, bot)) rain.push_back(c);
             if (!rain.empty())
@@ -1306,7 +1335,8 @@ namespace ai::hyjal
                 return std::make_tuple(c->GetEntry() != NPC_FROST, c->GetHealth(), c->GetGUIDLow());
             };
             for (Creature* c : nearby)
-                if (!RainAdd(c) && Invader(bot, c) && c->IsInCombat() && bot->IsWithinLOSInMap(c, true)
+                if (!RainAdd(c) && Invader(bot, c) && RearSpawn(c) == rear
+                    && c->IsInCombat() && bot->IsWithinLOSInMap(c, true)
                     && (!best || priority(c) < priority(best))) best = c;
             return best;
         }
