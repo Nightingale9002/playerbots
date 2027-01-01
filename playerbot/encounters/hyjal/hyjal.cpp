@@ -718,10 +718,22 @@ namespace ai::hyjal
 
         struct DefenseShift
         {
-            unsigned wave = 0;
-            uint32 start = 0, lastContact = 0;
-            bool supporting = false;
+            Post const* dispatched = nullptr;
         };
+
+        Player* MobileBear(Player* bot)
+        {
+            Player* chosen = nullptr;
+            for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* p = ref->getSource();
+                if (!p || !p->IsInWorld() || !p->IsInMap(bot) || !p->IsAlive() || p->IsGameMaster()
+                    || p->HasCharmer() || p->IsBeingTeleported() || p->getClass() != CLASS_DRUID
+                    || !p->GetPlayerbotAI() || p->isRealPlayer() || !PlayerbotAI::IsTank(p)) continue;
+                if (!chosen || p->GetGUIDLow() < chosen->GetGUIDLow()) chosen = p;
+            }
+            return chosen;
+        }
 
         struct Coverage
         {
@@ -792,7 +804,15 @@ namespace ai::hyjal
             for (Player* t : tanks)
             {
                 if (t == main || (!wave && t != fire)) continue;
-                if (take(off++ ? CLASS_DRUID : CLASS_PRIEST)) return {t, spare, rear(t)};
+                if (!take(off++ ? CLASS_DRUID : CLASS_PRIEST)) continue;
+                if (rear(t) && Horde(bot))
+                {
+                    auto shift = encounterstate::SharedStore<DefenseShift>().Find(
+                        {reinterpret_cast<std::uintptr_t>(bot->GetMap()), bot->GetInstanceId(), bot->GetGroup()->GetId()},
+                        WorldTimer::getMSTime());
+                    if (shift && shift->dispatched) return {MobileBear(bot), false, true};
+                }
+                return {t, spare, rear(t)};
             }
             if (main && take(CLASS_PRIEST)) return {main, false, rear(main)};
             return {};
@@ -813,89 +833,63 @@ namespace ai::hyjal
             return distanceSq(TrollSide) < distanceSq(HordeGate);
         }
 
-        bool RearActive(Player* bot, bool& frontAlive)
-        {
-            Map* map = bot->GetMap();
-            auto const* instance = dynamic_cast<instance_mount_hyjal const*>(map->GetInstanceData());
-            if (!instance) return false;
-            // A previous wave can die at the gate before this wave arrives.
-            // Check the instance's living spawns, including those still on the road.
-            bool rearAlive = false;
-            for (auto const& guid : instance->GetWaveSpawns())
-                if (Creature* c = map->GetCreature(guid))
-                    if (Invader(bot, c))
-                    {
-                        if (RearSpawn(c)) rearAlive = true;
-                        else frontAlive = true;
-                        if (frontAlive && rearAlive) break;
-                    }
-            return rearAlive;
-        }
-
-        // Thrall's mixed waves last at most 155/190 seconds. Clearing the
-        // final enemy starts the next wave immediately, regardless of timer.
         Post const& HordeStation(Player* bot, unsigned wave, bool* returning = nullptr, Coverage const* duty = nullptr)
         {
-            bool const second = bot->GetMap()->GetInstanceData()->GetData(TYPE_KAZROGAL) == DONE;
-            bool const air = !second && (wave == 2 || wave == 4 || wave == 7);
-            bool const rain = second && (wave == 3 || wave == 4 || wave == 7);
             bool const tank = PlayerbotAI::IsTank(bot);
             Post const& front = tank ? HordeCorner : HordeRear;
-            if (!air && !rain) return front;
+            Map* map = bot->GetMap();
+            auto const* instance = dynamic_cast<instance_mount_hyjal const*>(map->GetInstanceData());
+            if (!instance || !wave || wave > 8) return front;
 
-            bool const trollRun = !second && (wave == 2 || wave == 4);
-            Post const& rear = trollRun ? TrollSide : Camp;
-            uint32 const now = WorldTimer::getMSTime();
-            encounterstate::Key const key{reinterpret_cast<std::uintptr_t>(bot->GetMap()),
-                bot->GetInstanceId(), bot->GetGroup()->GetId()};
-            auto shift = encounterstate::SharedStore<DefenseShift>().Get(key, now);
-            unsigned const serial = wave + (second ? 9 : 0);
-            if (shift->wave != serial) *shift = {serial, now, 0, false};
-            uint32 const elapsed = WorldTimer::getMSTimeDiff(shift->start, now);
-            uint32 const limit = second ? 190000u : 155000u;
-            // The long leg to the trolls measures 218 yards on the navmesh.
-            uint32 const travel = trollRun ? 40000u : 20000u;
-            bool frontAlive = false;
-            if (elapsed >= limit - travel || !RearActive(bot, frontAlive))
+            bool ground = false, trolls = false, wyrm = false, rain = false;
+            // A wave boundary does not clear the preceding spawns. Use the
+            // original approach so a pursuing fiend never becomes a rear mob.
+            for (auto const& guid : instance->GetWaveSpawns())
             {
-                if (returning) *returning = true;
+                Creature* c = map->GetCreature(guid);
+                if (!c || !Invader(bot, c)) continue;
+                if (c->GetEntry() == NPC_INFERNAL) rain = true;
+                else if (!RearSpawn(c)) ground = true;
+                else if (c->GetEntry() == NPC_GARGO) trolls = true;
+                else wyrm = true;
+            }
+
+            encounterstate::Key const key{reinterpret_cast<std::uintptr_t>(map),
+                bot->GetInstanceId(), bot->GetGroup()->GetId()};
+            auto shift = encounterstate::SharedStore<DefenseShift>().Get(key, WorldTimer::getMSTime());
+            if ((shift->dispatched == &TrollSide && !trolls) || (shift->dispatched == &Camp && !wyrm))
+                shift->dispatched = nullptr;
+            if (!rain && !trolls && !wyrm)
+            {
+                if (returning) *returning = !ground;
                 return front;
             }
 
             bool const relief = PlayerbotAI::IsHeal(bot) && (duty ? duty->rear : CoverageFor(bot, true).rear);
-            bool const response = relief || bot->getClass() == CLASS_HUNTER
-                || (tank && bot->getClass() == CLASS_DRUID);
-            // Infernal rain lands inside camp and needs immediate pickup.
-            // Rear flyers can wait until the ground pack is dead.
-            if (rain && response) return rear;
-            if (frontAlive)
+            if (rain)
             {
-                shift->supporting = false;
-                shift->lastContact = now;
-                return front;
+                // The nearer infernals need immediate pickup while the gate is held.
+                if (relief || bot->getClass() == CLASS_HUNTER || (tank && bot->getClass() == CLASS_DRUID))
+                    return Camp;
             }
+            else
+            {
+                if (tank && bot != MobileBear(bot)) return front;
+                if (PlayerbotAI::IsHeal(bot) && !relief) return front;
+                if (bot->getClass() == CLASS_WARLOCK) return front;
+            }
+            if (shift->dispatched) return *shift->dispatched;
+            if (ground) return front;
 
-            // The gate tank confirms contact and clearance. Never send the
-            // front group away during the initial empty approach.
-            if (tank && partypos::ReachedPoint2d(bot, HordeCorner.x, HordeCorner.y, 30.f))
-            {
-                CreatureList nearby;
-                GetCreatureListWithEntryInGrid(nearby, bot,
-                    {NPC_GHOUL, NPC_NECRO, NPC_ABOMI, NPC_BANSH, NPC_CRYPT, NPC_STALK, 17902, 17903, 17967}, 65.f);
-                for (Creature* c : nearby)
-                    if (Invader(bot, c))
-                    {
-                        shift->lastContact = now;
-                        shift->supporting = false;
-                        break;
-                    }
-                // Allow time for both legs before dispatching to the flyers.
-                // Once sent, use the return deadline above, not the departure cutoff.
-                if (shift->lastContact && WorldTimer::getMSTimeDiff(shift->lastContact, now) >= 2000u
-                    && (rain || elapsed + 2 * travel < limit))
-                    shift->supporting = true;
-            }
-            return shift->supporting && (rain || response) ? rear : front;
+            // Summoned skeletons and beetles are not in the instance wave list.
+            CreatureList summons;
+            GetCreatureListWithEntryInGrid(summons, bot, {17902, 17903, 17967}, 65.f);
+            for (Creature* c : summons)
+                if (Invader(bot, c) && c->IsInCombat()) return front;
+            if (rain) return Camp;
+            if (bot->IsInCombat() || !bot->getAttackers().empty()) return front;
+            shift->dispatched = trolls ? &TrollSide : &Camp;
+            return *shift->dispatched;
         }
 
         // Only follow a stationary caster as far as the road. The back line
@@ -943,10 +937,12 @@ namespace ai::hyjal
                     ai->Unmount();
                 return false;
             }
-            return !bot->IsInCombat() && !bot->IsMoving() && !bot->HasGCD(nullptr)
-                && !bot->IsNonMeleeSpellCasted(false) && bot->getAttackers().empty()
-                && !partypos::ReachedPoint2d(bot, dest.x, dest.y, 60.f)
-                && ai->DoSpecificAction("check mount state", Event("hyjal transfer"), true);
+            if (bot->IsInCombat() || !bot->getAttackers().empty()
+                || partypos::ReachedPoint2d(bot, dest.x, dest.y, 60.f)) return false;
+            // Do not issue the next movement leg during the mount cast.
+            if (bot->IsNonMeleeSpellCasted(false) || bot->HasGCD(nullptr)) return true;
+            if (bot->IsMoving()) botmove::Hold(bot, MovementOwner::BossMechanic);
+            return ai->DoSpecificAction("check mount state", Event("hyjal transfer"), true);
         }
 
         constexpr Post TrollDoor{5621.f, -2838.f, 1510.44f};
