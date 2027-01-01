@@ -1026,8 +1026,9 @@ namespace ai::hyjal
             Unit* best = nullptr;
             auto priority = [bot](Unit* c)
             {
-                return std::make_tuple(!bot->IsWithinDistInMap(c, 35.f), c != bot->GetVictim(),
-                    c->GetHealth(), bot->GetDistance(c), c->GetGUIDLow());
+                // Burn down one flyer instead of keeping each hunter on its
+                // first victim. Equal health must break ties the same way.
+                return std::make_tuple(!bot->IsWithinDistInMap(c, 35.f), c->GetHealth(), c->GetGUIDLow());
             };
             for (Creature* c : nearby)
                 if (Invader(bot, c) && RearSpawn(c) && c->IsInCombat() && bot->CanAttack(c)
@@ -1161,7 +1162,10 @@ namespace ai::hyjal
         if (wave > 8) return false;
         Coverage const duty = CoverageFor(bot, wave != 0);
         patient = duty.patient;
-        dedicated = patient && duty.primary && !patient->getAttackers().empty()
+        // Both rear healers have a bear; there is no spare raid healer there.
+        // Keep the bear assignment and HoTs, but also triage the hunters.
+        bool const rear = duty.rear && Horde(bot) && &HordeStation(bot, wave, nullptr, &duty) != &HordeRear;
+        dedicated = !rear && patient && duty.primary && !patient->getAttackers().empty()
             && bot->IsWithinDistInMap(patient, dpsfsm::HealingTargetRange(bot))
             && bot->IsWithinLOSInMap(patient, true);
         return true;
