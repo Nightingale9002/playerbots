@@ -48,11 +48,11 @@ namespace ai::hyjal
                 && map->GetVariableManager().GetVariable(WORLD_STATE_MOUNT_HYJAL_ENABLE);
         }
 
-        // The approach bends toward the left guard. Align the ground field
-        // with pursuit toward the back line, keeping both tank posts in healing range.
-        constexpr Post HordeGate{5536.f, -2619.f, 1480.72f};
+        // Intercept all three approaches before the east lane bends behind the tower.
+        // The back line can see both the road and the tank's retreat into cover.
+        constexpr Post HordeGate{5544.f, -2618.f, 1480.53f};
         constexpr Post HordeCorner{5518.f, -2614.f, 1483.82f};
-        constexpr Post HordeRear{5520.f, -2646.f, 1480.90f};
+        constexpr Post HordeRear{5525.f, -2643.f, 1480.87f};
         constexpr Post Camp{5487.f, -2706.f, 1481.89f};
         // Rear gargoyles stop to fight the troll defenders long before Thrall.
         constexpr Post TrollSide{5594.f, -2832.f, 1507.42f};
@@ -721,6 +721,8 @@ namespace ai::hyjal
         struct DefenseShift
         {
             Post const* dispatched = nullptr;
+            unsigned wave = 0;
+            GuidVector atSpawn, incoming;
         };
 
         Player* MobileBear(Player* bot)
@@ -862,6 +864,18 @@ namespace ai::hyjal
             encounterstate::Key const key{reinterpret_cast<std::uintptr_t>(map),
                 bot->GetInstanceId(), bot->GetGroup()->GetId()};
             auto shift = encounterstate::SharedStore<DefenseShift>().Get(key, WorldTimer::getMSTime());
+            // SpawnWave appends the full ground pack synchronously. Survivors
+            // still need upkeep, but cannot trigger the next retreat from the road.
+            unsigned const sequence = wave + (instance->GetData(TYPE_KAZROGAL) == DONE ? 9u : 0u);
+            if (shift->wave != sequence)
+            {
+                shift->wave = sequence;
+                shift->incoming.clear();
+                for (auto const& guid : instance->GetWaveSpawns())
+                    if (std::find(shift->atSpawn.begin(), shift->atSpawn.end(), guid) == shift->atSpawn.end())
+                        shift->incoming.push_back(guid);
+                shift->atSpawn = instance->GetWaveSpawns();
+            }
             if ((shift->dispatched == &TrollSide && !trolls) || (shift->dispatched == &Camp && !wyrm))
                 shift->dispatched = nullptr;
             if (!rain && !trolls && !wyrm)
@@ -1156,6 +1170,33 @@ namespace ai::hyjal
                 targets.erase(it);
             }
             return nullptr;
+        }
+
+        // Re-evaluate the current pack from the road. The outside fiends
+        // can otherwise follow path 9 past the field without ever turning.
+        bool GateContact(Player* bot, Creature*& flank, bool& inField)
+        {
+            Map* map = bot->GetMap();
+            encounterstate::Key const key{reinterpret_cast<std::uintptr_t>(map),
+                bot->GetInstanceId(), bot->GetGroup()->GetId()};
+            auto shift = encounterstate::SharedStore<DefenseShift>().Find(key, WorldTimer::getMSTime());
+            if (!shift) return false;
+            bool approaching = false;
+            for (auto const& guid : shift->incoming)
+            {
+                Creature* c = map->GetCreature(guid);
+                if (!c || c->GetEntry() == NPC_GARGO || c->GetEntry() == NPC_FROST
+                    || c->GetEntry() == NPC_INFERNAL || !Invader(bot, c)) continue;
+                if (c->IsWithinDist3d(HordeGate.x, HordeGate.y, HordeGate.z, 17.f))
+                    approaching = true;
+                if (bot->IsWithinDistInMap(c, 8.f)) inField = true;
+                if (c->GetEntry() == NPC_CRYPT && !c->GetVictim()
+                    && c->GetPositionX() > HordeGate.x + 8.f && c->GetPositionY() > HordeGate.y
+                    && bot->IsWithinDistInMap(c, 30.f) && bot->CanAttack(c)
+                    && (!flank || bot->GetDistance(c) < bot->GetDistance(flank)))
+                    flank = c;
+            }
+            return approaching;
         }
 
         std::vector<Creature*> Approaching(Player* bot)
@@ -1688,9 +1729,23 @@ namespace ai::hyjal
             if (!SafePost(bot, road)) return false;
             if (!At(bot, road)) return Move(ai, road);
             botmove::Hold(bot, MovementOwner::BossMechanic);
+            bool inField = false;
+            if (horde)
+            {
+                Creature* flank = nullptr;
+                bool const contact = GateContact(bot, flank, inField);
+                if (flank && !ai->SkillIssuedThisTick() && !bot->IsNonMeleeSpellCasted(false))
+                {
+                    uint32 const pull = ai->GetAiObjectContext()->GetValue<uint32>("spell id", "exorcism")->Get();
+                    if (pull && bot->IsSpellReady(pull) && ai->CanCastSpell(pull, flank, 0)
+                        && ai->CastSpell(pull, flank, nullptr, false)) return true;
+                }
+                if (!contact) return false;
+            }
             uint32 const id = ai->GetAiObjectContext()->GetValue<uint32>("spell id", "consecration")->Get();
             DynamicObject* field = id ? bot->GetDynObject(id) : nullptr;
-            if (field && field->IsInWorld() && field->GetDuration() && At(field, road))
+            if (field && field->IsInWorld() && field->GetDuration() && At(field, road)
+                && (!horde || inField))
             {
                 post.field = true;
                 sLog.outDebug("[HYJAL-GATE] instance=%u wave=%u tank=%u field=%u cover=%u",
