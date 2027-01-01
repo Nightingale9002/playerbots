@@ -171,9 +171,7 @@ namespace ai::void_reaver
                 return;
             }
         }
-        // Let normal melee closing and rear attacks follow a moving target.
-        // Do not repeatedly send a cat to the previous inner-ring position.
-        else if (inner && (boss->IsMoving() || !bot->CanReachWithMeleeAttack(boss)
+        else if (inner && (!bot->CanReachWithMeleeAttack(boss)
             || bot->IsWithinDist3d(boss->GetPositionX(), boss->GetPositionY(), boss->GetPositionZ(), 17.f))) return;
         Unit* anchor = heal ? tank : boss;
         float const limit = inner ? 18.f : partypos::UsableCombatCenterRange(bot, anchor,
