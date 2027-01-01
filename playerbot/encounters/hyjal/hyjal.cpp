@@ -813,16 +813,23 @@ namespace ai::hyjal
             return distanceSq(TrollSide) < distanceSq(HordeGate);
         }
 
-        bool RearActive(Player* bot)
+        bool RearActive(Player* bot, bool& frontAlive)
         {
             Map* map = bot->GetMap();
             auto const* instance = dynamic_cast<instance_mount_hyjal const*>(map->GetInstanceData());
             if (!instance) return false;
+            // A previous wave can die at the gate before this wave arrives.
+            // Check the instance's living spawns, including those still on the road.
+            bool rearAlive = false;
             for (auto const& guid : instance->GetWaveSpawns())
-                if (guid.GetEntry() == NPC_GARGO || guid.GetEntry() == NPC_FROST || guid.GetEntry() == NPC_INFERNAL)
-                    if (Creature* c = map->GetCreature(guid))
-                        if (Invader(bot, c) && RearSpawn(c)) return true;
-            return false;
+                if (Creature* c = map->GetCreature(guid))
+                    if (Invader(bot, c))
+                    {
+                        if (RearSpawn(c)) rearAlive = true;
+                        else frontAlive = true;
+                        if (frontAlive && rearAlive) break;
+                    }
+            return rearAlive;
         }
 
         // Thrall's mixed waves last at most 155/190 seconds. Clearing the
@@ -848,7 +855,8 @@ namespace ai::hyjal
             uint32 const limit = second ? 190000u : 155000u;
             // The long leg to the trolls measures 218 yards on the navmesh.
             uint32 const travel = trollRun ? 40000u : 20000u;
-            if (elapsed >= limit - travel || !RearActive(bot))
+            bool frontAlive = false;
+            if (elapsed >= limit - travel || !RearActive(bot, frontAlive))
             {
                 if (returning) *returning = true;
                 return front;
@@ -857,6 +865,13 @@ namespace ai::hyjal
             bool const relief = PlayerbotAI::IsHeal(bot) && (duty ? duty->rear : CoverageFor(bot, true).rear);
             if (relief || bot->getClass() == CLASS_HUNTER
                 || (tank && bot->getClass() == CLASS_DRUID)) return rear;
+
+            if (frontAlive)
+            {
+                shift->supporting = false;
+                shift->lastContact = now;
+                return front;
+            }
 
             // The gate tank confirms contact and clearance. Never send the
             // front group away during the initial empty approach.
