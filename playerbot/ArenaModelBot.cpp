@@ -5,7 +5,9 @@
 #include "playerbot/BotMovement.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "BattleGround/BattleGround.h"
+#include "Config/Config.h"
 #include "Entities/Item.h"
+#include "Entities/Pet.h"
 #include "Maps/MapManager.h"
 #include "Server/WorldSession.h"
 #include <algorithm>
@@ -123,8 +125,9 @@ namespace
     {
         static std::unique_ptr<Registry> registry = []
         {
-            char const* path = std::getenv("NM_ARENA_MODEL_FILE");
-            if (path && *path)
+            char const* env = std::getenv("NM_ARENA_MODEL_FILE");
+            std::string path = env ? env : sConfig.GetStringDefault("ArenaModel.File");
+            if (!path.empty())
                 return std::make_unique<Registry>(path);
             return std::unique_ptr<Registry>{};
         }();
@@ -244,14 +247,20 @@ namespace
                 actor.catalog.push_back({id, uint8(id == 36554 ? 3 : 2)});
     }
 
-    bool Medallion(Player* player)
+    Item* Medallion(Player* player)
     {
-        auto item = player->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_TRINKET1);
-        return item && item->GetEntry() == (player->getClass() == CLASS_MAGE ? 28239u : 28240u);
+        for (auto slot : {EQUIPMENT_SLOT_TRINKET1, EQUIPMENT_SLOT_TRINKET2})
+            if (auto item = player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+                if (item->GetProto()->Spells[0].SpellId == 42292)
+                    return item;
+        return nullptr;
     }
 
+    // Pet opcodes 8..11 use the same target slots as the training client.
+    constexpr std::array<uint32, 4> PetSpells{{19647, 27277, 33395, 31707}};
+
     void Menu(PlayerbotAI* brain, Targets const& targets, Visibility const& visible,
-              bool canMove, bool controlled, Actor& actor)
+              bool canMove, bool controlled, bool extended, Actor& actor)
     {
         auto player = targets[0];
         auto& menu = actor.menu;
@@ -277,8 +286,22 @@ namespace
                 continue;
             if (player->CanReachWithMeleeAttack(targets[i]))
                 menu.push_back(60+i);
-            if (player->GetPet())
+            if (auto pet = player->GetPet(); pet && pet->IsAlive())
+            {
                 menu.push_back(70+i);
+                if (!extended)
+                    continue;
+                for (unsigned j = 0; j < PetSpells.size(); ++j)
+                    if (pet->HasSpell(PetSpells[j]) && pet->IsSpellReady(PetSpells[j]))
+                        menu.push_back((8+j)*10+i);
+            }
+        }
+        if (auto pet = player->GetPet(); extended && pet && pet->IsAlive() && pet->HasSpell(27277) &&
+            pet->IsSpellReady(27277))
+        {
+            menu.push_back(90);
+            if (visible[1])
+                menu.push_back(91);
         }
         if (casting)
             return;
@@ -357,13 +380,13 @@ namespace
         }
         case 4:
         {
-            if (!Medallion(player))
+            auto item = Medallion(player);
+            if (!item)
                 return false;
-            auto item = player->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_TRINKET1);
             SpellCastTargets dest;
             dest.setUnitTarget(player);
             WorldPacket packet(CMSG_USE_ITEM);
-            packet << uint8(INVENTORY_SLOT_BAG_0) << uint8(EQUIPMENT_SLOT_TRINKET1)
+            packet << uint8(INVENTORY_SLOT_BAG_0) << uint8(item->GetSlot())
                    << uint8(0) << serial << item->GetObjectGuid();
             dest.write(packet);
             session->HandleUseItemOpcode(packet);
@@ -378,6 +401,20 @@ namespace
         }
         case 7:
             return PetOrders(brain).Send(target);
+        case 8: case 9: case 10: case 11:
+        {
+            auto pet = player->GetPet();
+            uint32 id = PetSpells[op-8];
+            if (!pet || !pet->IsAlive() || !pet->HasSpell(id) || !pet->IsSpellReady(id))
+                return false;
+            if (op == 10)
+                return pet->CastSpell(target->GetPositionX(), target->GetPositionY(),
+                    target->GetPositionZ(), id, TRIGGERED_NONE) == SPELL_CAST_OK;
+            WorldPacket packet(CMSG_PET_ACTION);
+            packet << pet->GetObjectGuid() << MAKE_UNIT_ACTION_BUTTON(id, ACT_ENABLED) << target->GetObjectGuid();
+            session->HandlePetAction(packet);
+            return true;
+        }
         default:
         {
             if (op <= 100 || !player->HasActiveSpell(op-100))
@@ -432,7 +469,17 @@ bool Update(PlayerbotAI* brain)
         role = Role::FrostMage;
     else if (player->getClass() == CLASS_ROGUE && player->HasSpell(36554))
         role = Role::SubtletyRogue;
+    else if (player->getClass() == CLASS_WARRIOR && player->HasSpell(30330))
+        role = Role::ArmsWarrior;
+    else if (player->getClass() == CLASS_PRIEST && player->HasSpell(33206))
+        role = Role::DisciplinePriest;
+    else if (player->getClass() == CLASS_DRUID && player->HasSpell(18562))
+        role = Role::RestorationDruid;
+    else if (player->getClass() == CLASS_WARLOCK && player->HasSpell(19028) && player->HasSpell(30911))
+        role = Role::SoulLinkWarlock;
     else
+        return false;
+    if (!policy.Has(role))
         return false;
     auto it = match->actors.find(guid);
     if (it != match->actors.end() && WorldTimer::getMSTimeDiff(it->second.last, now) < 500)
@@ -456,17 +503,27 @@ bool Update(PlayerbotAI* brain)
     bool canMove = !brain->IsJumping() && !player->IsFalling() && !player->GetTransport() &&
         !player->IsImmobilizedState() && !player->IsCrowdControlled() && brain->CanMove() &&
         !player->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_CLIENT_CONTROL_LOST);
-    Menu(brain, targets, direct, canMove, x[4] != 0.f, actor);
+    Menu(brain, targets, direct, canMove, x[4] != 0.f, policy.ExtendedActions(), actor);
     auto choose = [&](Actions const& options) { return policy.Choose(role, x, options, actor.rng, actor.scratch); };
     bool move = canMove && !Refreshment::Eating(player) &&
         (!actor.moved || WorldTimer::getMSTimeDiff(actor.lastMove, now) >= 1000);
     int turn = 0;
+    Player* face = nullptr;
     if (move)
     {
         static Actions const directions{200,201,202,203,204,205,206,207,208};
-        static Actions const turns{210,211,212};
+        Actions turns{210,211,212};
+        if (policy.ExtendedActions())
+            for (unsigned i = 2; i < 4; ++i)
+                if (x[4+i] > 0.f)
+                    turns.push_back(211+i);
         actor.direction = choose(directions) - 200;
         turn = int(choose(turns)) - 211;
+        if (turn >= 2)
+        {
+            face = targets[turn];
+            turn = 0;
+        }
         actor.lastMove = now;
         actor.moved = true;
     }
@@ -478,6 +535,8 @@ bool Update(PlayerbotAI* brain)
                 bg->GetInstanceId(), guid, code, actor.direction, turn);
         return false;
     }
+    if (face && code != Refreshment::Eat)
+        botmove::Face(player, face);
     if ((move && code != Refreshment::Eat) || code == 120)
         Move(player, actor.direction, turn, code == 120);
     if (code != 120 && Dispatch(brain, targets, code, uint8(actor.decisions)))

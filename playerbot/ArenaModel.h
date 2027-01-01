@@ -24,6 +24,7 @@ namespace ai::arena_model
         static constexpr int Width = Radius * 2 + 1;
         std::array<std::unordered_map<std::uint32_t, Features>, static_cast<unsigned>(Role::Count)> weights;
         bool Has(Role role) const { return !weights.at(static_cast<unsigned>(role)).empty(); }
+        bool ExtendedActions() const { return Has(Role::ArmsWarrior); }
         std::unordered_set<std::uint32_t> bots;
         std::array<float, 3> center{};
         std::array<std::int16_t, Width * Width> terrain{};

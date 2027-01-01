@@ -2,10 +2,15 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 import tempfile
 import zipfile
 from pathlib import Path
+
+ROLES = ["frost_mage", "subtlety_rogue", "arms_warrior", "discipline_priest",
+         "restoration_druid", "sl_sl_warlock"]
+FORMATS = {"nagrand-candidate-1": ROLES[:2], "nagrand-candidate-2": ROLES}
 
 
 def digest(data):
@@ -37,13 +42,26 @@ def build(package, terrain, bots, mode):
             all(0 < i < 2**32 for i in bots), "need distinct bot GUIDs")
     with zipfile.ZipFile(package) as zipper:
         require(sorted(zipper.namelist()) == ["frozen.json", "manifest.json"] and
-                all(i.file_size <= 1024**2 for i in zipper.infolist()), "bad package")
+                all(i.file_size <= 7 * 1024**2 for i in zipper.infolist()), "bad package")
         meta = json.loads(zipper.read("manifest.json"))
         weights = zipper.read("frozen.json")
-    require(meta["format"] == "nagrand-candidate-1" and meta["scope"] == 0 and
+    require(meta["format"] in FORMATS and meta["scope"] == 0 and
             meta["map_id"] == 559 and meta["bracket"] == "2v2" and meta["features"] == 32 and
-            meta["roles"] == ["frost_mage", "subtlety_rogue"] and
+            meta["roles"] == FORMATS[meta["format"]] and meta["limit_ms"] == 300000 and
+            meta["action_ms"] == 500 and meta["movement_ms"] == 1000 and
+            type(meta["epoch"]) is int and 0 < meta["epoch"] < 2**32 and
             meta["weights_sha256"] == digest(weights), "wrong candidate or checksum")
+    tables = json.loads(weights)
+    require(isinstance(tables, list) and len(tables) == len(meta["roles"]) and
+            [len(t) for t in tables] == meta["action_counts"], "incomplete role tables")
+    for table in tables:
+        require(isinstance(table, dict) and len(table) <= 4096 and
+                all(str(i) in table for i in (0, *range(200, 209), 210, 211, 212)), "missing actions")
+        for key, row in table.items():
+            require(key.isascii() and key.isdigit() and str(int(key)) == key and int(key) < 2**32 and
+                    isinstance(row, list) and len(row) == 32 and
+                    all(type(x) in (float, int) and math.isfinite(x) and abs(x) <= 3.4028234e38
+                        for x in row), "invalid action weights")
     raw = terrain.read_bytes()
     if "terrain_sha256" in meta:
         require(digest(raw) == meta["terrain_sha256"], "terrain checksum mismatch")
@@ -62,7 +80,9 @@ def build(package, terrain, bots, mode):
     payload = encode(dict(manifest=meta, center=list(map(float, head[3:6])), terrain=grid,
                           walkable=valid, bots=sorted(bots), weights=weights.decode("utf-8"), mode=mode))
     key = digest(payload.encode())
-    return key, encode(dict(sha256=key, payload=payload)).encode()
+    data = encode(dict(sha256=key, payload=payload)).encode()
+    require(len(data) <= 8 * 1024**2, "oversized policy")
+    return key, data
 
 
 def main():
