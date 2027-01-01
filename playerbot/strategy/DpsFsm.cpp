@@ -100,6 +100,7 @@
 #include "Grids/GridNotifiersImpl.h"
 #include "Grids/CellImpl.h"
 #include "Maps/Map.h"
+#include "World/WorldStateDefines.h"
 #include "Entities/Bag.h"
 #include "Entities/Pet.h"           // [2026-10-31 站长口径] 猎人宠物生命周期守卫要现场建宠物（Pet::Create）
 #include "Entities/Totem.h"         // [2026-11-01 站长口径] 萨满图腾：GetTotem()/GetTotemDuration() 要完整类型
@@ -849,6 +850,11 @@ namespace
         uint32 healTankHotAt = 0;
         int healDutyRole = -1;
         uint32 healDutyTank = 0;
+        struct
+        {
+            uint32 tank = 0, start = 0;
+            uint64 baseline = 0, previous = 0;
+        } hyjalPressure;
         // The exact form intentionally left for Spirit Bolts Barkskin. Restore
         // it after that cast's native GCD, including an early end of the channel.
         uint32 malacrassBearReturn = 0;
@@ -15746,6 +15752,7 @@ namespace ai
         bool priorityTank = false;
         float priorityHealGoal = 0.0f;
         bool maintainBossTank = false;
+        bool selfCareWindow = false;
         float emergencyHp = 35.0f;
         bool rescuePriority = false;
         bool healthFirst = false;
@@ -15769,6 +15776,7 @@ namespace ai
         // emergency. Other healers remain free to rescue the second tank.
         // A wounded player with Whirlwind bleed outranks routine
         // tank upkeep and pets, but emergency care still comes first.
+        if (patient.selfCareWindow) return 3;
         if (!patient.rescuePriority && encountercombat::NeedsPeriodicHealing(patient.u)
             && (patient.hpPct < patient.priorityHealGoal || encountercombat::PeriodicDamageDue(patient.u,2000))) return 3;
         if (patient.maintainBossTank && patient.rescuePriority) return 5;
@@ -16349,6 +16357,36 @@ namespace ai
 
     // 采集"病人"：场景分配的（假人实测）优先；没有分配就扫队伍成员（副本里的正常路径）。
     //   去重 + 只要活着的、在同一个地图上、够得着的。
+    static bool TankMeleeDue(Player* tank, uint32 windowMs);
+
+    // Keep the assigned tank in triage. A safe gap admits the healer only,
+    // never a switch to unrestricted raid healing.
+    static bool HyjalSelfCareWindow(Player* bot, Player* tank, BotMem* m)
+    {
+        if (!bot->GetMap()->GetVariableManager().GetVariable(WORLD_STATE_MOUNT_HYJAL_WAVES))
+            return tank->GetHealth() == tank->GetMaxHealth() && !TankMeleeDue(tank, 1500)
+                && !encountercombat::PeriodicDamageDue(tank, 1500);
+
+        // Count actual damage, not net health loss after other healers' casts.
+        // Preserve the last completed interval while the next one fills.
+        auto& sample = m->hyjalPressure;
+        uint32 const now = WorldTimer::getMSTime();
+        uint32 const elapsed = WorldTimer::getMSTimeDiff(sample.start, now);
+        uint64 const total = tank->damageTakenTotal;
+        if (sample.tank != tank->GetGUIDLow() || elapsed > 4000 || total < sample.baseline)
+            sample = {tank->GetGUIDLow(), now, total, 0};
+        else if (elapsed >= 2000)
+            sample = {sample.tank, now, total, total - sample.baseline};
+        uint64 const exposure = std::max(sample.previous, total - sample.baseline);
+        if (exposure >= tank->GetHealth()) return false;
+        unsigned melee = 0;
+        for (Unit* enemy : tank->getAttackers())
+            if (IsMeleeThreatToTank(tank, enemy) && ++melee == 2) break;
+        double const goal = HealTankTargetPct(m, 1, {});
+        double const projected = 100.0 * (tank->GetHealth() - exposure) / tank->GetMaxHealth();
+        return tank->GetHealthPercent() >= goal && projected >= (melee >= 2 ? goal : 50.0);
+    }
+
     static void HealCollectTargets(PlayerbotAI* ai, BotMem* m, Snapshot& s, std::vector<HealTgt>& out,
                                    bool includeSelf = true)
     {
@@ -16362,6 +16400,10 @@ namespace ai
         float const raidPriorityBelow = healing::RaidHealth(bot).priorityBelow;
         Player* const strategyTank=s.healing.tank;
         Player* const fullHealthPatient=s.healing.focus;
+        bool const selfCare = bot->GetMapId() == 534 && s.healing.fixedDuty && !s.healing.raidHealing
+            && strategyTank && HyjalSelfCareWindow(bot, strategyTank, m)
+            && bot->GetHealthPercent() < TP(m, "heal_cap", 90.0)
+            && bot->GetHealthPercent() < strategyTank->GetHealthPercent();
         HealDuty const duty = HealDutyFor(bot, m, s.healing);
         bool const maintainBossTank = s.healing.maintainTankHot || (!s.healing.active && duty.role == 1 && duty.tank
             && !duty.tank->getAttackers().empty() && PartyInCombat(bot, false) && HealActiveBoss(ai));
@@ -16456,7 +16498,8 @@ namespace ai
             if (!u->IsAlive() || (u->IsPlayer() && u->HasCharmer() && !bot->CanAssist(u)))
                 continue;
             // A fixed tank-only assignment also applies to emergency retargeting.
-            if (s.healing.fixedDuty && !s.healing.raidHealing && duty.tank && u!=duty.tank)
+            if (s.healing.fixedDuty && !s.healing.raidHealing && duty.tank && u != duty.tank
+                && !(selfCare && u == bot))
                 continue;
             // Reject encounter-imposed unhealable patients before triage, so a
             // one-health Enfeeble target cannot consume every emergency GCD.
@@ -16476,6 +16519,7 @@ namespace ai
             h.maxHp = u->GetMaxHealth() ? u->GetMaxHealth() : 1;
             h.hpPct = 100.0f * float(h.hp) / float(h.maxHp);
             h.emergencyHp = float(TP(m, "emergency_hp", 35.0));
+            h.selfCareWindow = selfCare && u == bot;
             h.healthFirst = storm && !s.healing.fixedDuty;
             h.sharedRaid = sharedRaid;
             // Don't spend a storm emergency heal (and its Zap) on a pet.
@@ -17663,7 +17707,7 @@ namespace ai
                 {
                     // Retain emergencies for triage. A critical tank still
                     // wins, but routine upkeep cannot hide a dying player.
-                    if (h.rescuePriority || encountercombat::NeedsPeriodicHealing(h.u)) return false;
+                    if (h.rescuePriority || h.selfCareWindow || encountercombat::NeedsPeriodicHealing(h.u)) return false;
                     if (!duty.tank) return !h.tank;
                     if (h.u == duty.tank) return false;
                     return !(h.tank && (h.hpPct < 50.0f || (h.u && !h.u->getAttackers().empty())));

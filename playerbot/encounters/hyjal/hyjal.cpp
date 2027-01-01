@@ -911,6 +911,16 @@ namespace ai::hyjal
         }
 
         constexpr Post TrollDoor{5621.f, -2838.f, 1510.44f};
+        // Take the open track used by the bears before the blind western spur.
+        // An Advance leg into the spur otherwise bounces between its two ends.
+        constexpr Post TrollFork{5584.92f, -2767.48f, 1496.50f};
+        bool ApproachTrollFork(PlayerbotAI* ai)
+        {
+            Player* bot = ai->GetBot();
+            return bot->GetPositionX() < TrollFork.x - PostTolerance
+                && partypos::ReachedPoint2d(bot, TrollFork.x, TrollFork.y, 24.f)
+                && SafePost(bot, TrollFork) && Move(ai, TrollFork);
+        }
         constexpr Post Shelter[] = {{5625.f, -2838.f, 1510.36f}, {5625.f, -2836.f, 1510.98f},
                                     {5629.f, -2852.f, 1510.93f}};
 
@@ -1192,7 +1202,7 @@ namespace ai::hyjal
             || enemy->GetSpawnerGuid().GetEntry() != NPC_THRALL) return false;
         switch (enemy->GetEntry())
         {
-            case NPC_GARGO: case NPC_NECRO: case NPC_BANSH: return true;
+            case NPC_FROST: case NPC_GARGO: case NPC_NECRO: case NPC_BANSH: return true;
             default: return false;
         }
     }
@@ -1365,6 +1375,7 @@ namespace ai::hyjal
             bool returning = false;
             auto const& station = HordeStation(bot, wave, &returning);
             bool const opening = !returning && &station == &HordeCorner && bot->getClass() == CLASS_PALADIN;
+            if (&station == &TrollSide && PlayerbotAI::IsHeal(bot) && ApproachTrollFork(ai)) return true;
             if (Ride(ai, opening ? HordeGate : station)) return true;
             if (opening)
                 return !partypos::ReachedPoint2d(bot, HordeGate.x, HordeGate.y, 30.f)
@@ -1516,15 +1527,20 @@ namespace ai::hyjal
             bool const covered = bot->IsWithinDistInMap(duty.patient, range) && bot->IsWithinLOSInMap(duty.patient, true);
             if (!covered)
             {
+                if (station == &TrollSide && duty.patient->GetPositionY() < TrollFork.y
+                    && ApproachTrollFork(ai)) return false;
                 dpsfsm::EscortHealingTarget(ai, duty.patient, range - PostTolerance, PostTolerance);
                 return false;
             }
+            if (response && bot->IsMounted()) ai->Unmount();
             if (response && SafePost(bot, {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}))
             {
                 botmove::Hold(bot, MovementOwner::BossMechanic);
                 return false;
             }
         }
+        if (!shelter && station == &TrollSide && PlayerbotAI::IsHeal(bot) && ApproachTrollFork(ai))
+            return false;
         if (horde && Ride(ai, layingField ? road : *station)) return true;
         if (station == &TrollSide)
         {
