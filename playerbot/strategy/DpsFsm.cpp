@@ -21916,9 +21916,17 @@ namespace ai
                 Unit* focus = encountergroup::Focus(bot);
                 if (focus && encountergroup::IsOwner(bot, focus)) assigned = focus;
             }
-            if (!assigned && bot->GetMapId() == 534 && kind == TankKind::Bear
-                && (st == State::Maintain || st == State::Idle))
-                assigned = ai::hyjal::AbominationHandoff(bot);
+            if (!assigned && bot->GetMapId() == 534 && kind == TankKind::Bear)
+            {
+                // Horde packs keep both bears in Pickup/Taunt while the paladin
+                // takes every abomination. Keep critical rescues ahead of sharing.
+                Unit* pending = rescue ? rescue : lost;
+                Unit* victim = pending ? pending->GetVictim() : nullptr;
+                if (st == State::Maintain || st == State::Idle
+                    || (!pullPlan.handoff && ai::hyjal::HordeWave(bot)
+                        && (!victim || victim->GetHealthPercent() > rescueHp)))
+                    assigned = ai::hyjal::AbominationHandoff(bot);
+            }
             if (assigned && assigned->GetVictim() && assigned->GetVictim() != bot
                 && TryHandoffTaunt(ai, m, s, kind, assigned))
             {
