@@ -863,12 +863,11 @@ namespace ai::hyjal
             }
 
             bool const relief = PlayerbotAI::IsHeal(bot) && (duty ? duty->rear : CoverageFor(bot, true).rear);
-            if (relief || bot->getClass() == CLASS_HUNTER
-                || (tank && bot->getClass() == CLASS_DRUID)) return rear;
-
-            // Only hunters, bears and their two group healers travel to the
-            // rear flyers. The gate group may help with central infernals.
-            if (!rain) return front;
+            bool const response = relief || bot->getClass() == CLASS_HUNTER
+                || (tank && bot->getClass() == CLASS_DRUID);
+            // Infernal rain lands inside camp and needs immediate pickup.
+            // Rear flyers can wait until the ground pack is dead.
+            if (rain && response) return rear;
             if (frontAlive)
             {
                 shift->supporting = false;
@@ -890,10 +889,13 @@ namespace ai::hyjal
                         shift->supporting = false;
                         break;
                     }
-                if (shift->lastContact && WorldTimer::getMSTimeDiff(shift->lastContact, now) >= 2000u)
+                // Allow time for both legs before dispatching to the flyers.
+                // Once sent, use the return deadline above, not the departure cutoff.
+                if (shift->lastContact && WorldTimer::getMSTimeDiff(shift->lastContact, now) >= 2000u
+                    && (rain || elapsed + 2 * travel < limit))
                     shift->supporting = true;
             }
-            return shift->supporting ? rear : front;
+            return shift->supporting && (rain || response) ? rear : front;
         }
 
         // Only follow a stationary caster as far as the road. The back line
