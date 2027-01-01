@@ -618,7 +618,10 @@ namespace ai::encountercombat
 
     bool KeepWisdomSeal(Player* bot)
     {
-        return bot && bot->GetMapId() == 550 && alar::WisdomCollector(bot);
+        // Overlapping Thrall waves leave no drinking window. Do not spend
+        // Wisdom on each new target while the gate tank needs Consecration.
+        return bot && ((bot->GetMapId() == 550 && alar::WisdomCollector(bot))
+            || (bot->getClass() == CLASS_PALADIN && PlayerbotAI::IsTank(bot) && hyjal::HordeWave(bot)));
     }
 
     bool HoldConsecration(Player* bot)
