@@ -70,21 +70,25 @@ namespace ai::alar
         constexpr Point Support[] = {{335,32,-2.38f}, {365,20,-2.38f}, {365,-20,-2.38f}, {334,-32,-2.38f}};
         constexpr Point EmberPost{338,0,-2.63f};
         // Rebirth knocks back within 15 yd. Keep the pickup closest but outside.
-        constexpr Point EmberRebirth{334,-29,-2.63f};
-        constexpr Point Pickup{314,-1,-2.63f}, Outside{305,-1,-2.63f};
+        constexpr Point Outside{305,-1,-2.63f};
 
-        // Split the rebirth stack only once. Keep the pickup lane and
-        // the Ember post fixed; after landing no formation forces a return.
+        // Approach from the side where the tank landed. A fixed pickup across
+        // the room sends both bears through the blast just as Rebirth hits.
         Point RebirthPost(Player* bot, Player* lead, Player* collector)
         {
-            if (bot == lead) return Pickup;
-            if (bot == collector) return EmberRebirth;
+            Point const centre{333.589f, -.768249f, Outside.z};
+            if (bot == lead || bot == collector || PlayerbotAI::IsTank(bot))
+            {
+                float const bearing = std::atan2(bot->GetPositionY() - centre.y, bot->GetPositionX() - centre.x);
+                return spread::InnerRingPoint(centre, bot == lead ? 19.f : bot == collector ? 29.f : 23.f,
+                    bearing, 0, 1);
+            }
             // Leave the centre clear of rebirth knockback. Use stable slots
             // within each role so a death does not rotate everyone else.
             auto lane = [](Player* p)
             {
                 if (PlayerbotAI::IsHeal(p)) return 1;
-                if (PlayerbotAI::IsTank(p) || (p->GetPlayerbotAI() && p->GetPlayerbotAI()->IsMelee(p))) return 2;
+                if (p->GetPlayerbotAI() && p->GetPlayerbotAI()->IsMelee(p)) return 2;
                 return 0;
             };
             int const role = lane(bot);
@@ -92,13 +96,13 @@ namespace ai::alar
             for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             {
                 Player* p = ref->getSource();
-                if (!p || p == lead || p == collector || p->IsGameMaster() || !p->IsInMap(bot) || lane(p) != role)
+                if (!p || p == lead || p == collector || p->IsGameMaster() || !p->IsInMap(bot)
+                    || PlayerbotAI::IsTank(p) || lane(p) != role)
                     continue;
                 ++count;
                 if (p->GetGUIDLow() < bot->GetGUIDLow()) ++index;
             }
             if (!count) return Outside;
-            Point const centre{333.218f, -.5324f, Outside.z};
             if (role == 2)
                 return spread::InnerRingPoint(centre, 21.f, .81f, index, count);
             if (role == 1)
@@ -161,6 +165,7 @@ namespace ai::alar
             Player* next = nullptr;
             Player* collector = nullptr;
             bool bridge = false;
+            bool stageNext = false;
         };
 
         struct PlatformSides
@@ -168,6 +173,8 @@ namespace ai::alar
             ObjectGuid north, south, collector;
             ObjectGuid otherNorth, otherSouth;
             uint32 group = 0;
+            uint32 platformStart = 0;
+            unsigned platform = 4;
             bool retreating = false, bridge = false;
         };
 
@@ -208,6 +215,7 @@ namespace ai::alar
                 };
                 if (!boss->IsInCombat())
                 {
+                    sides->platform = 4;
                     sides->bridge = sides->retreating = false;
                     if (!resolve(sides->north) || !resolve(sides->south)
                         || (!sides->collector.IsEmpty() && !resolve(sides->collector)))
@@ -267,7 +275,11 @@ namespace ai::alar
                     if (sides->otherNorth == d.next->GetObjectGuid() && sides->otherSouth == d.lead->GetObjectGuid())
                         std::swap(d.lead, d.next);
                 }
-                if (scene.stage == Stage::Retreat) sides->retreating = true;
+                if (scene.stage == Stage::Retreat)
+                {
+                    sides->retreating = true;
+                    sides->platform = 4;
+                }
                 else if (sides->retreating)
                 {
                     sides->bridge = true;
@@ -279,6 +291,27 @@ namespace ai::alar
                     if ((scene.platform != 0 && scene.platform != 3)
                         || (scene.landed && landing->CanReachWithMeleeAttack(boss))) sides->bridge = false;
                     d.bridge = sides->bridge;
+                }
+                if (scene.stage == Stage::Platform && boss->IsInCombat())
+                {
+                    uint32 const now = boss->GetMap()->GetCurrentMSTime();
+                    if (sides->platform != scene.platform)
+                    {
+                        sides->platform = scene.platform;
+                        sides->platformStart = now;
+                    }
+                    // Platform moves are 30-35 s apart, measured from takeoff.
+                    // Don't turn the surviving relief tank around if even a
+                    // straight run back would miss the earliest departure.
+                    if (!d.next && d.lead && scene.landed && scene.platform < 3
+                        && !sides->north.IsEmpty() && !sides->south.IsEmpty()
+                        && !d.lead->CanReachWithMeleeAttack(boss))
+                    {
+                        Point const& next = Lip[scene.platform + 1];
+                        float const back = d.lead->GetDistance2d(boss->GetPositionX(), boss->GetPositionY());
+                        float const left = std::max(0.f, 30.f - .001f * WorldTimer::getMSTimeDiff(sides->platformStart, now));
+                        d.stageNext = d.lead->GetDistance2d(next.x, next.y) < back && back > left * d.lead->GetSpeed(MOVE_RUN);
+                    }
                 }
             }
             if (scene.stage == Stage::Platform)
@@ -473,7 +506,7 @@ namespace ai::alar
                 && tanksplit::HasSecuredMob(*ember, *bot, tanksplit::ThreatLead(*ember, *bot));
         }
 
-        unsigned SupportPost(Player* bot, unsigned platform)
+        unsigned SupportSide(Player* bot, unsigned platform)
         {
             // Crossing between the end platforms takes longer than a wounded
             // tank can survive. Keep one Holy paladin covering each end.
@@ -489,6 +522,17 @@ namespace ai::alar
                 else higher = true;
             }
             return lower == higher ? platform : lower ? 3u : 0u;
+        }
+
+        Point SupportPost(Player* bot, unsigned platform)
+        {
+            // At the end platforms the collector bridges directly under the
+            // ledge, then brings the Embers back through the old firing line.
+            // Stay east of that corridor, within 40 yd of the upper lip.
+            unsigned const side = SupportSide(bot, platform);
+            if (side == 0) return {355,37,-2.38f};
+            if (side == 3) return {354,-38,-2.38f};
+            return Support[side];
         }
 
         Point const& NearestFloor(Player* bot)
@@ -664,7 +708,7 @@ namespace ai::alar
         if (!d.lead) return false;
         bool const upstairs = bot == d.lead || bot == d.next;
         unsigned const platform = bot == d.next ? 1u : 0u;
-        Point const floor = bot == d.collector ? CollectorPost(0) : Support[SupportPost(bot, 0)];
+        Point const floor = bot == d.collector ? CollectorPost(0) : SupportPost(bot, 0);
         Point const& goal = upstairs ? PlatformPost(bot, platform) : floor;
         bool const final = !upstairs || &goal == Gallery + 3 * platform;
         float const tolerance = upstairs && final ? botmove::MoveOptions{}.tolerance : 1.5f;
@@ -842,8 +886,8 @@ namespace ai::alar
                 return d2 >= minimum * minimum && d2 <= maximum * maximum
                     && bot->CanAttack(target) && bot->IsWithinLOSInMap(target, true);
             };
-            // Switching is a range/LOS decision, never a cooldown or health threshold.
-            if (hunter && (Ready(scene) || quills) && canShoot(boss)) return nullptr;
+            bool const shootingBoss = hunter && (Ready(scene) || quills) && canShoot(boss);
+            if (shootingBoss && (scene.stage != Stage::Platform || !bot->GetPet())) return nullptr;
             bool const support = !melee && !hunter;
             // Shadow Word: Pain and Vampiric Touch can finish an Ember long
             // after the low-health collector has called a damage stop.
@@ -864,6 +908,25 @@ namespace ai::alar
                     < std::make_pair(focus->GetHealth(), focus->GetGUIDLow())) focus = add;
             }
             if (!focus || (!hunter && melee && !MeleeWindow(focus))) return nullptr;
+            // A dying Ember can cover a healthy one. Clear it at range before
+            // sending the pet back in. Keep the tank and blast checks below.
+            if (shootingBoss)
+            {
+                if (MeleeWindow(focus) || !bot->GetPet()->IsAlive()) return nullptr;
+                bool blocked = false;
+                for (Unit* add : tank->getAttackers())
+                {
+                    if (add->GetEntry() == Ember && add->IsAlive() && add->IsInMap(bot)
+                        && add->GetHealthPercent() > 50.f && OnCollectorFloor(tank, add)
+                        && Secured(tank, add) && focus->GetDistance2d(add->GetPositionX(), add->GetPositionY()) < 16.f
+                        && !partypos::SafeFromHazards(bot, add->GetPositionX(), add->GetPositionY()))
+                    {
+                        blocked = true;
+                        break;
+                    }
+                }
+                if (!blocked) return nullptr;
+            }
             if (spare)
             {
                 // No pursuit. Avoid detonating an Ember during Quills.
@@ -1180,7 +1243,7 @@ namespace ai::alar
         if (d.lead == bot || d.next == bot)
         {
             // Melee range alone can leave the tank hidden behind the ledge.
-            unsigned const post = (scene.platform + (d.next == bot ? 1 : 0)) % 4;
+            unsigned const post = (scene.platform + (d.next == bot || d.stageNext ? 1 : 0)) % 4;
             Point const& goal = PlatformPost(bot, post);
             if (bot->hasUnitState(UNIT_STAT_PROPELLED)) return true;
             bool const final = &goal == Gallery + 3 * post;
@@ -1190,7 +1253,7 @@ namespace ai::alar
                 Move(bot, BlastPost[post], false, 1.f);
                 return false;
             }
-            if (bot == d.lead && scene.landed && final && ChargePerch(ai, bot, boss)) return true;
+            if (bot == d.lead && !d.stageNext && scene.landed && final && ChargePerch(ai, bot, boss)) return true;
             return Move(bot, goal, false, final ? botmove::MoveOptions{}.tolerance : 1.5f);
         }
 
@@ -1221,7 +1284,7 @@ namespace ai::alar
         }
         // Creature melee reach ignores vertical separation. The drop points
         // are directly under the perches, so keep the raid at the inner posts.
-        Move(bot, Support[SupportPost(bot, scene.platform)], false);
+        Move(bot, SupportPost(bot, scene.platform), false);
         return false;
     }
 

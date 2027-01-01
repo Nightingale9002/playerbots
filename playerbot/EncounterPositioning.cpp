@@ -364,7 +364,7 @@ namespace ai
             return clear();
         }
 
-        struct DpsKnockback
+        struct KnockbackRisk
         {
             PackKnockback push;
             Unit* center;
@@ -383,8 +383,8 @@ namespace ai
             }
         };
 
-        static void AddDpsKnockback(Player* bot, PackKnockback const& push, SpellEntry const* spell,
-            CreatureSpellListTargeting const* targeting, std::vector<DpsKnockback>& result)
+        static void AddKnockbackRisk(Player* bot, PackKnockback const& push, SpellEntry const* spell,
+            CreatureSpellListTargeting const* targeting, std::vector<KnockbackRisk>& result)
         {
             Creature* source = push.source;
             uint32 const i = push.effect;
@@ -429,39 +429,54 @@ namespace ai
             if (center && radius > 0.f) result.push_back({push, center, 0.f, radius, cone});
         }
 
+        static void CollectKnockbackRisks(Player* bot, Creature* mob, std::vector<PackKnockback>& pushes,
+            std::vector<KnockbackRisk>& risks)
+        {
+            if (!mob || !mob->IsAlive() || !mob->IsInMap(bot) || !mob->IsInCombat()
+                || !bot->CanAttack(mob)) return;
+            auto const& list = mob->GetSpellList();
+            if (list.Disabled) return;
+            for (auto const& entry : list.Spells)
+            {
+                if (entry.second.DisabledForAI) continue;
+                auto const* spell = sSpellTemplate.LookupEntry<SpellEntry>(entry.second.SpellId);
+                pushes.clear();
+                KnockbackDistance(bot, mob, spell, &pushes);
+                if (!pushes.empty() && partycontrol::HasTankSeparationControl(mob)) return;
+                for (auto const& push : pushes)
+                    AddKnockbackRisk(bot, push, spell, entry.second.Target, risks);
+            }
+        }
+
+        static bool KnockbackRisksClear(Player* bot, std::vector<KnockbackRisk> const& risks,
+            ai::spread::Point const& point, std::vector<botmove::IdleObserver> const& observers)
+        {
+            for (auto const& risk : risks)
+            {
+                Creature* mob = risk.push.source;
+                if (risk.Covers(point) && !KnockbackLaneClear(bot, risk.push, point,
+                    mob->GetPositionX(), mob->GetPositionY(), observers)
+                    && mob->IsWithinLOS(point.x, point.y, point.z + bot->GetCollisionHeight(), true)) return false;
+            }
+            return true;
+        }
+
         PositionFilter DpsKnockbackFilter(PlayerbotAI* ai, Unit* target)
         {
             Player* bot = ai ? ai->GetBot() : nullptr;
             if (!bot || !target || !bot->IsInCombat() || !bot->GetGroup() || !bot->GetMap()->IsDungeon()
                 || PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot) || partypos::IsBossLike(target)) return {};
 
-            std::vector<DpsKnockback> risks;
+            std::vector<KnockbackRisk> risks;
             std::vector<PackKnockback> pushes;
-            auto collect = [&](Creature* mob)
-            {
-                if (!mob || !mob->IsAlive() || !mob->IsInMap(bot) || !mob->IsInCombat()
-                    || !bot->CanAttack(mob)) return;
-                auto const& list = mob->GetSpellList();
-                if (list.Disabled) return;
-                for (auto const& entry : list.Spells)
-                {
-                    if (entry.second.DisabledForAI) continue;
-                    auto const* spell = sSpellTemplate.LookupEntry<SpellEntry>(entry.second.SpellId);
-                    pushes.clear();
-                    KnockbackDistance(bot, mob, spell, &pushes);
-                    if (!pushes.empty() && partycontrol::HasTankSeparationControl(mob)) return;
-                    for (auto const& push : pushes)
-                        AddDpsKnockback(bot, push, spell, entry.second.Target, risks);
-                }
-            };
-            collect(dynamic_cast<Creature*>(target));
+            CollectKnockbackRisks(bot, dynamic_cast<Creature*>(target), pushes, risks);
             for (ObjectGuid guid : ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>("attackers")->Get())
             {
                 if (guid == target->GetObjectGuid()) continue;
                 Creature* other = ai->GetCreature(guid);
                 if (!other || !other->IsAlive() || !other->IsInCombat() || !other->IsInMap(bot)) continue;
                 if (partypos::IsBossLike(other)) return {};
-                collect(other);
+                CollectKnockbackRisks(bot, other, pushes, risks);
             }
             if (risks.empty()) return {};
             std::vector<botmove::IdleObserver> observers;
@@ -479,14 +494,7 @@ namespace ai
             return [bot, risks = std::move(risks), observers = std::move(observers)](float x, float y, float z)
             {
                 ai::spread::Point const point{x, y, z};
-                for (auto const& risk : risks)
-                {
-                    Creature* mob = risk.push.source;
-                    if (risk.Covers(point) && !KnockbackLaneClear(bot, risk.push, point,
-                        mob->GetPositionX(), mob->GetPositionY(), observers)
-                        && mob->IsWithinLOS(x, y, z + bot->GetCollisionHeight(), true)) return false;
-                }
-                return true;
+                return KnockbackRisksClear(bot, risks, point, observers);
             };
         }
 
@@ -504,7 +512,7 @@ namespace ai
             auto release = [&]() { pulls.erase(bot->GetObjectGuid()); return false; };
             if (!bot->IsAlive() || !bot->IsInWorld() || !bot->GetMap()
                 || !bot->IsInCombat() || !PlayerbotAI::IsTank(bot) || !bot->GetGroup()) return release();
-            std::vector<Creature*> controlled, held, idle;
+            std::vector<Creature*> controlled, held, idle, peers;
             // Match the common kill/control planner's local combat scope. Do
             // not enumerate the map store to discover this tank's nearby pack.
             CreatureList nearby;
@@ -560,8 +568,11 @@ namespace ai
                         && !targetpolicy::Allows(PossibleAttackTargetsValue::IgnoreModeOf(c), true)) continue;
                     held.push_back(c);
                 }
+                else if (ours && c->GetVictim() != bot && !malacrass::IsActor(c))
+                    peers.push_back(c);
             }
-            if (held.empty() || (controlled.empty() && idle.empty())) return release();
+            if ((controlled.empty() && idle.empty()) || (held.empty() && (peers.empty() || idle.empty())))
+                return release();
             if (controlled.empty() && (partypos::TankWallAssigned(bot) || partypos::TacticalSpreadAssigned(bot)))
                 return release();
             // Seed has the largest ordinary splash radius. Predict the translation
@@ -607,6 +618,56 @@ namespace ai
                 }
                 return true;
             };
+            // A second tank's pack stays where it is. Evaluate its actual
+            // spell footprint, not a translation with our own chase anchor.
+            std::vector<KnockbackRisk> peerRisks;
+            std::vector<botmove::IdleObserver> observers;
+            auto collectObservers = [&]()
+            {
+                for (Creature* other : idle)
+                    if (pullback::NeedsAggroClearance(other))
+                        observers.emplace_back(bot, other,
+                            G3D::Vector3(other->GetPositionX(), other->GetPositionY(), other->GetPositionZ()),
+                            other->GetAttackDistance(bot));
+            };
+            if (!idle.empty() && !peers.empty() && bot->GetMap()->IsDungeon())
+            {
+                std::vector<PackKnockback> scratch;
+                for (Creature* mob : peers)
+                    CollectKnockbackRisks(bot, mob, scratch, peerRisks);
+                if (!peerRisks.empty()) collectObservers();
+            }
+            auto reachable = [&](ai::spread::Point const& seat)
+            {
+                Movement::PointsArray path;
+                float cost = 0.0f;
+                // PositionSafe owns idle detection at the projected tank position
+                // for both cached and new seats. Route also checks the approach.
+                // CC needs a complete destination before taking its first step.
+                // A door prefix is useful for ordinary approach, not for this pull.
+                return ai::spread::Route(bot, seat, path, cost, tolerance)
+                    && ai::pullback::PositionSafe(bot, seat.x, seat.y, seat.z);
+            };
+            if (held.empty())
+            {
+                // Between two knockbacks the victim may have lost aggro.
+                // Use a normal mechanic slot without dragging the other tank's mob.
+                pulls.erase(bot->GetObjectGuid());
+                auto const at = ai::spread::At(bot);
+                if (observers.empty() || KnockbackRisksClear(bot, peerRisks, at, observers)) return false;
+                for (float radius : {4.f, 8.f, 12.f, 16.f})
+                    for (unsigned i = 0; i < 8; ++i)
+                    {
+                        auto seat = ai::spread::InnerRingPoint(at, radius, 0.f, i, 8);
+                        bot->UpdateGroundPositionZ(seat.x, seat.y, seat.z);
+                        if (!partypos::SafeFromHazards(bot, seat.x, seat.y)
+                            || !KnockbackRisksClear(bot, peerRisks, seat, observers) || !reachable(seat)) continue;
+                        out = {};
+                        out.seat = seat;
+                        return true;
+                    }
+                return false;
+            }
             auto previous = pulls.find(bot->GetObjectGuid());
             Creature* target = nullptr;
             // A ranged helper targeting the tank is not a reliable chase anchor.
@@ -629,7 +690,6 @@ namespace ai
             // Ordinary dungeon packs only. Read the active spells on the mobs
             // this tank actually holds, not an entry-wide assumed push radius.
             std::vector<PackKnockback> pushes;
-            std::vector<botmove::IdleObserver> observers;
             if (!idle.empty() && !malacrassActor && bot->GetMap()->IsDungeon())
             {
                 for (Creature* mob : held)
@@ -640,16 +700,12 @@ namespace ai
                         if (!entry.second.DisabledForAI)
                             KnockbackDistance(bot, mob, sSpellTemplate.LookupEntry<SpellEntry>(entry.second.SpellId), &pushes);
                 }
-                if (!pushes.empty())
-                    for (Creature* other : idle)
-                        if (pullback::NeedsAggroClearance(other))
-                            observers.emplace_back(bot, other,
-                                G3D::Vector3(other->GetPositionX(), other->GetPositionY(), other->GetPositionZ()),
-                                other->GetAttackDistance(bot));
+                if (!pushes.empty() && observers.empty()) collectObservers();
             }
             auto safeBehind = [&](ai::spread::Point const& center, ai::spread::Point const& seat)
             {
-                if (observers.empty()) return true;
+                if (observers.empty() || malacrassActor) return true;
+                if (!KnockbackRisksClear(bot, peerRisks, seat, observers)) return false;
                 for (auto const& push : pushes)
                     if (!KnockbackLaneClear(bot, push, seat, center.x + (push.source->GetPositionX() - here.x),
                         center.y + (push.source->GetPositionY() - here.y), observers)) return false;
@@ -696,17 +752,6 @@ namespace ai
                 // smaller approach circle can exclude every separated seat.
                 return !malacrassBoss || !controlled.empty()
                     || std::hypot(point.x - hall.x, point.y - hall.y) <= radius;
-            };
-            auto reachable = [&](ai::spread::Point const& seat)
-            {
-                Movement::PointsArray path;
-                float cost = 0.0f;
-                // PositionSafe owns idle detection at the projected tank position
-                // for both cached and new seats. Route also checks the approach.
-                // CC needs a complete destination before taking its first step.
-                // A door prefix is useful for ordinary approach, not for this pull.
-                return ai::spread::Route(bot, seat, path, cost, tolerance)
-                    && ai::pullback::PositionSafe(bot, seat.x, seat.y, seat.z);
             };
             // A legal seat can still require an illegal lead step beyond a pillar.
             // Use the driver's current chase geometry before committing either plan.
@@ -2952,7 +2997,7 @@ namespace ai
         bool MechanicFixedBossPoint(Player* bot, partypos::Slot const& seat, FixedBossPoint& out)
         {
             FixedBossPoint cc;
-            if (TankCrowdControlPoint(bot, cc)
+            if (TankCrowdControlPoint(bot, cc) && cc.boss
                 && std::abs(seat.x - cc.seat.x) < 0.01f && std::abs(seat.y - cc.seat.y) < 0.01f
                 && std::abs(seat.z - cc.seat.z) < 0.01f
                 && partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY()))

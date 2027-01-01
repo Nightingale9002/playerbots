@@ -4088,8 +4088,14 @@ namespace
         MotionMaster* motion = bot->GetMotionMaster();
         if (motion && (motion->OwnsBotMovement(MovementOwner::Escape)
             || motion->OwnsBotMovement(MovementOwner::TrackedCone)
-            || motion->OwnsBotMovement(MovementOwner::MeleeEscape)
-            || motion->OwnsBotMovement(MovementOwner::BossMechanic))) return true;
+            || motion->OwnsBotMovement(MovementOwner::MeleeEscape))) return true;
+        if (motion && motion->OwnsBotMovement(MovementOwner::BossMechanic))
+        {
+            // The hunter's firing post stays reserved even while standing still.
+            // Keep the pet on a secured Ember if both it and the target are safe.
+            Unit* const intended = target ? target : pet->GetVictim();
+            if (!intended || intended->GetEntry() != 19551 || intended != alar::PetEmber(bot)) return true;
+        }
         if (!partypos::SafeFromHazards(bot, bot->GetPositionX(), bot->GetPositionY())) return true;
         if (aurahazard::Active(bot) || partypos::CastCoverActive(bot)) return true;
         return partypos::TrackedConeEnemy(bot) != nullptr;
