@@ -15753,6 +15753,7 @@ namespace ai
         float priorityHealGoal = 0.0f;
         bool maintainBossTank = false;
         bool selfCareWindow = false;
+        bool fastAid = false;
         float emergencyHp = 35.0f;
         bool rescuePriority = false;
         bool healthFirst = false;
@@ -15781,7 +15782,7 @@ namespace ai
             && (patient.hpPct < patient.priorityHealGoal || encountercombat::PeriodicDamageDue(patient.u,2000))) return 3;
         if (patient.maintainBossTank && patient.rescuePriority) return 5;
         if (patient.rescuePriority) return patient.tank ? 4 : 3;
-        return patient.priorityTank ? 2 : 1;
+        return (patient.priorityTank || patient.fastAid) ? 2 : 1;
     }
 
     static uint32 HealSafeNow()
@@ -16532,12 +16533,15 @@ namespace ai
                 h.rescuePriority = h.hpPct < h.emergencyHp;
             }
             h.priorityHealGoal = ai::bosshealpriority::Goal(u, priorityHealRules);
+            // Capture individual mechanics before merging raid-wide health goals.
+            bool const singledOut = h.priorityHealGoal > h.hpPct || fullHealthPatient == u
+                || sprayPatient == u || NeedsSeedHeal(u);
             h.priorityHealGoal = std::max(h.priorityHealGoal, encountercombat::HealingGoal(bot,u));
             if (h.hpPct < raidPriorityBelow && u->IsPlayer())
                 h.priorityHealGoal = 100.f;
             if (u->IsPlayer() && !(s.healing.fixedDuty && s.healing.raidHealing))
                 h.priorityHealGoal = std::max(h.priorityHealGoal, s.healing.healthGoal);
-            if (fullHealthPatient==u || sprayPatient==u || NeedsSeedHeal(u)) h.priorityHealGoal=100.0f;
+            if (singledOut) h.priorityHealGoal = 100.0f;
             if (duty.tank == u && encountercombat::council::PrioritizeFullHealth(bot, u)) h.priorityHealGoal = 100.0f;
             h.maintainBossTank = maintainBossTank && u == duty.tank;
             if (h.maintainBossTank) h.priorityHealGoal = 100.0f;
@@ -16551,6 +16555,14 @@ namespace ai
                     || (m->healOpeningPatient && u->GetObjectGuid() == m->healOpeningPatient));
                 if (strategyTank) h.tank = mp == strategyTank
                     || (s.healing.raidHealing && tankPatient && !u->getAttackers().empty());
+            }
+            if (!h.tank && u->IsPlayer() && h.hp < h.maxHp)
+            {
+                // A caster already swinging at a cloth wearer can finish them
+                // above the normal emergency line. Do not require a melee class.
+                h.fastAid = h.rescuePriority || singledOut || (h.hpPct < TP(m, "heal_target", 80.0)
+                    && std::any_of(u->getAttackers().begin(), u->getAttackers().end(), [u](Unit* enemy)
+                    { return enemy && enemy->GetVictim() == u && enemy->CanReachWithMeleeAttack(u); }));
             }
             float targetRange = range;
             bool const inRange = HealInWorkingRange(bot, u, pull, range, &targetRange);
@@ -18736,6 +18748,25 @@ namespace ai
         }
         if (s.casting && HealRescueOther(ai, m, s, cfg, list)) return TickResult::Acted;
         if (!s.casting && role!=3 && HealPeriodicDamage(ai,m,s,cfg,list)) return TickResult::Acted;
+        // Keep encounter assignments and tank triage. Rescue the selected non-tank
+        // before upkeep, Chain Heal or a long direct heal can consume the cast.
+        if (!s.casting && role != 3 && s.bot->IsInCombat() && !s.bot->HasGCD(nullptr)
+            && !encountercombat::CastPenalty(s.bot))
+        {
+            float hp;
+            HealTgt const* patient = HealLowestCurrent(list, hp);
+            // Priests already have an emergency sequence (suppression, shield, Flash Heal).
+            if (patient && patient->fastAid && !(patient->rescuePriority && s.bot->getClass() == CLASS_PRIEST))
+            {
+                if ((!cfg->hotModel || TargetAuraRemain(ai, s.bot, m, cfg->renew, patient->u) > 0
+                        || TargetAuraRemain(ai, s.bot, m, cfg->hotFill, patient->u) > 0)
+                    && HealCastNamed(ai, m, s, cfg->flashHeal, *patient, State::Emergency))
+                    return TickResult::Acted;
+                if ((cfg == &kHealPaladinHoly && HealCastNamed(ai, m, s, cfg->filler, *patient, State::Emergency))
+                    || (cfg->hotModel && HealCastNamed(ai, m, s, cfg->hotFill, *patient, State::Emergency)))
+                    return TickResult::Acted;
+            }
+        }
         if (!s.casting && duty.tank)
             for (HealTgt const& patient : list)
             {
