@@ -1,5 +1,6 @@
 #pragma once
 #include <map>
+#include <utility>
 #include <cstdint>
 
 class Player;
@@ -28,6 +29,7 @@ namespace ai::encountergroup
     bool MoveLurker(Player* bot);
     bool BeginLurkerFishing(Player* bot, Player* requester);
     bool LurkerPost(Player* bot, lurker::Post& post, Creature*& boss);
+    std::pair<unsigned,unsigned> SolarianReceivers(Player* member);
     void ReserveAlarPost(Player* member);
     bool HasPrepullPost(Player* member);
     bool AtAssignedPost(Player* member, Player* requester);

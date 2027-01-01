@@ -413,9 +413,9 @@ static uint8 FixedEquipmentTab(Player* bot, BotSpecialization const& spec)
 {
     if (spec.classId == CLASS_DRUID && spec.role == Tank && bot->IsInWorld() && bot->GetMapId() == 534
         && FixedBotGearPhase(bot) == 2 && ai::hyjal::FireGearFor(bot)) return HyjalFireTab;
-    if ((spec.role == Tank || (spec.role == Damage && spec.talentTab < 3)) && bot->IsInWorld()
+    if (spec.role == Tank && bot->IsInWorld()
         && bot->GetMapId() == 550 && FixedBotGearPhase(bot) == 1 && ai::solarian::ArcaneGearFor(bot))
-        return spec.role == Tank ? SolarianTankTab : uint8(SolarianFirstTab + spec.talentTab);
+        return SolarianTankTab;
     if (spec.classId == CLASS_WARLOCK && FixedBotGearPhase(bot) == 1
         && ai::encountercombat::HasFireResistanceDuty(bot)) return WarlockFireTab;
     ai::encountergroup::Plan ready;
@@ -1803,6 +1803,8 @@ bool ResistanceGearReady(Player* bot)
     auto const* spec = GearSpecialization(bot);
     if (!spec) return true;
     uint8 const tab = FixedEquipmentTab(bot, *spec);
+    // A blocked refresh must not acknowledge a former receiver in stale gear.
+    if (bot->GetMapId() == 550 && !ArcaneSet(tab) && ai::solarian::WearingArcaneSet(bot)) return false;
     if (!IsResistanceTab(spec->classId, tab)) return true;
     uint8 const phase = FixedBotGearPhase(bot);
     auto const loadout = FindFixedGearLoadout(phase, spec->classId, tab, *bot);

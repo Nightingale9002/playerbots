@@ -1,6 +1,7 @@
 #include "playerbot/encounters/solarian/solarian.h"
 #include "playerbot/playerbot.h"
 #include "playerbot/BotMovement.h"
+#include "playerbot/EncounterGroupRuntime.h"
 #include "playerbot/BotSpecialization.h"
 #include "Entities/Item.h"
 #include "playerbot/PartySupply.h"
@@ -65,12 +66,11 @@ namespace ai::solarian
             }
         };
 
-        bool Equipped(Player* bot);
-
-        bool Available(Player* p, Player* bot)
+        bool Available(Player* p, Player* bot, bool fighting)
         {
             return p && p->GetPlayerbotAI() && !p->isRealPlayer() && !p->IsGameMaster()
-                && p->IsInMap(bot) && InRoom(p) && p->IsAlive() && !p->HasCharmer()
+                && p->IsInMap(bot) && p->IsAlive()
+                && (fighting ? InRoom(p) : p->IsWithinDist2d(RoomX, RoomY, RoomRadius + 25.f)) && !p->HasCharmer()
                 && !p->IsBeingTeleported();
         }
 
@@ -80,7 +80,7 @@ namespace ai::solarian
             for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             {
                 Player* p = ref->getSource();
-                if (!Available(p, bot) || !PlayerbotAI::IsTank(p) || (fighting && Equipped(p))) continue;
+                if (!Available(p, bot, fighting) || !PlayerbotAI::IsTank(p) || (fighting && WearingArcaneSet(p))) continue;
                 unsigned const rank = p->getClass() == CLASS_PALADIN ? 0u
                     : p->GetObjectGuid() == bot->GetGroup()->GetMainTankGuid() ? 1u : 2u;
                 tanks.Add(p, rank);
@@ -91,42 +91,26 @@ namespace ai::solarian
         Pair Posts(Player* bot, Pair* healers = nullptr)
         {
             bool const fighting = InFight(bot);
-            Player* const collector = fighting ? nullptr : Collector(bot, false);
+            auto const assigned = encountergroup::SolarianReceivers(bot);
             Pair receivers;
             for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             {
                 Player* p = ref->getSource();
-                if (!Available(p, bot)) continue;
+                if (!Available(p, bot, fighting)) continue;
                 if (healers && PlayerbotAI::IsHeal(p))
                     healers->Add(p, p->getClass() == CLASS_PALADIN ? 0u : 1u);
-                bool const tank = PlayerbotAI::IsTank(p);
-                // In combat the advertised pair may shrink, but never picks
-                // up a bot that did not equip the resistance set.
-                if (fighting)
-                {
-                    if (!Equipped(p)) continue;
-                }
-                else
-                {
-                    if (p == collector || PlayerbotAI::IsHeal(p) || !playerbot::UsesFixedBotGear(p)
-                        || playerbot::FixedBotGearPhase(p) != 1) continue;
-                    auto const* spec = playerbot::GearSpecialization(p);
-                    if (!spec || (tank ? spec->role != playerbot::Tank
-                                       : spec->role != playerbot::Damage || spec->talentTab >= 3)) continue;
-                }
-                unsigned const rank = tank ? 0u : p->getClass() == CLASS_MAGE ? 1u
-                    : p->getClass() == CLASS_WARLOCK ? 2u : p->getClass() == CLASS_PALADIN ? 3u
-                    : p->GetPlayerbotAI()->IsMelee(p) ? 5u : 4u;
-                receivers.Add(p, rank);
+                if (p->GetGUIDLow() != assigned.first && p->GetGUIDLow() != assigned.second) continue;
+                if (!PlayerbotAI::IsTank(p) || (fighting && !WearingArcaneSet(p))) continue;
+                if (p->GetGUIDLow() == assigned.first) receivers.first = p;
+                if (p->GetGUIDLow() == assigned.second) receivers.second = p;
             }
             return receivers;
         }
 
         int Post(Player* bot)
         {
-            if (!bot->GetPlayerbotAI() || bot->isRealPlayer() || (InFight(bot) && !Equipped(bot))) return 0;
+            if (!bot->GetPlayerbotAI() || bot->isRealPlayer() || !PlayerbotAI::IsTank(bot)) return 0;
             Pair const pair = Posts(bot);
-            if (!pair.second && !InFight(bot)) return 0;
             return bot == pair.first ? 1 : bot == pair.second ? 2 : 0;
         }
 
@@ -137,13 +121,6 @@ namespace ai::solarian
             // The Eye does not store Solarian in the instance creature store.
             Creature* boss = GetClosestCreatureWithEntry(bot, Boss, RoomRadius + 25.f);
             return boss && partypos::EngagedByParty(bot, boss) ? boss : nullptr;
-        }
-
-        bool Equipped(Player* bot)
-        {
-            Item* badge = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_TRINKET1);
-            Item* cloak = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_BACK);
-            return badge && badge->GetEntry() == 31113 && cloak && cloak->GetEntry() == 30831;
         }
 
         bool BringingAgent(Player* bot)
@@ -179,12 +156,13 @@ namespace ai::solarian
             return Seat::Free;
         }
 
-        // The portals surround the room center. Keep a single stack near it,
-        // with the collector just inside and the Wrath lane clear to the east.
-        constexpr float StackX = 432.f, StackY = -368.f;
+        // Anchor the raid on the entrance side through the split and return.
+        // The collector comes to the raid even if Solarian changes portal.
+        constexpr float StackX = 432.f, StackY = RoomY + 24.f;
 
         void ShootingPost(Player* bot, Creature* boss, float& x, float& y)
         {
+            if (PlayerbotAI::IsHeal(bot)) return;
             float const maximum = partypos::UsableCombatCenterRange(bot, boss, partypos::ROLE_RANGED, false);
             float const minimum = bot->getClass() == CLASS_HUNTER
                 ? partypos::HunterMinimumShotCenterRange(bot, boss) : 0.f;
@@ -210,12 +188,38 @@ namespace ai::solarian
         }
     }
 
+    std::pair<unsigned,unsigned> ChooseReceivers(Player* scope)
+    {
+        // Freeze the two spare tanks before any member refreshes gear. Do not
+        // promote DPS when a tank arrives late, dies or leaves the platform.
+        Player* collector = Collector(scope, false);
+        if (!collector) return {};
+        Pair tanks;
+        for (GroupReference* ref = scope->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* p = ref->getSource();
+            if (!Available(p, scope, false) || p == collector || !PlayerbotAI::IsTank(p)
+                || !playerbot::UsesFixedBotGear(p) || playerbot::FixedBotGearPhase(p) != 1) continue;
+            auto const* spec = playerbot::GearSpecialization(p);
+            if (spec && spec->role == playerbot::Tank) tanks.Add(p, 0);
+        }
+        if (!tanks.second) return {};
+        return {tanks.first->GetGUIDLow(), tanks.second->GetGUIDLow()};
+    }
+
+    bool WearingArcaneSet(Player* bot)
+    {
+        Item* badge = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_TRINKET1);
+        Item* cloak = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_BACK);
+        return badge && badge->GetEntry() == 31113 && cloak && cloak->GetEntry() == 30831;
+    }
+
     std::string ReadyBrief(Player* scope)
     {
-        if (!InRoom(scope)) return {};
+        if (!scope || !scope->GetGroup() || scope->GetMapId() != Eye) return {};
         Pair healers;
         Pair const posts = Posts(scope, &healers);
-        if (!posts.second || !healers.second) return "大星术师需要两名奥抗接应和两名专职治疗，请检查阵容。";
+        if (!posts.first || !posts.second || !healers.second) return "大星术师需要一名接怪坦、两名奥抗坦和两名专职治疗，请检查阵容。";
         auto label = [](Player* p)
         {
             auto const* spec = playerbot::GearSpecialization(p);
@@ -229,7 +233,8 @@ namespace ai::solarian
 
     bool ArcaneGearFor(Player* bot)
     {
-        return InRoom(bot) && Post(bot) && GetClosestCreatureWithEntry(bot, Boss, RoomRadius + 25.f);
+        return bot && bot->GetGroup() && bot->GetMapId() == Eye && Post(bot)
+            && GetClosestCreatureWithEntry(bot, Boss, RoomRadius + 25.f);
     }
 
     Player* SoakPatient(Player* bot)
@@ -258,7 +263,7 @@ namespace ai::solarian
             && !bot->HasGCD(nullptr) && partysupply::ReadySoulstone(bot) && !partysupply::OpeningWindow(bot))
         {
             Pair const receivers = Posts(bot);
-            if (receivers.second && GetClosestCreatureWithEntry(bot, Boss, RoomRadius + 25.f))
+            if (receivers.first && receivers.second && GetClosestCreatureWithEntry(bot, Boss, RoomRadius + 25.f))
                 for (Player* p : {receivers.first, receivers.second})
                     if (p->IsAlive() && !partysupply::SoulstoneBound(p) && partysupply::TrySoulstone(ai, p))
                         return true;
@@ -292,7 +297,11 @@ namespace ai::solarian
                 botmove::MoveTo(bot, boss, bot->GetCombinedCombatReach(boss, true) * 0.7f);
             return false;
         }
-        if (!post && !regroup && !Posts(bot).first) return false;
+        if (!post && !regroup)
+        {
+            Pair const receivers = Posts(bot);
+            if (!receivers.first && !receivers.second) return false;
+        }
         // Auto Shot and wand repeat must not indefinitely block regrouping.
         if (regroup && bot->IsNonMeleeSpellCasted(false, false, true)) return false;
         if (Player* patient = regroup ? SoakPatient(bot) : nullptr)
@@ -303,10 +312,10 @@ namespace ai::solarian
         bool const collect = seat == Seat::Collector;
         float x = post ? PostX : carrier ? PostX - 3.f : StackX;
         float y = post ? PostY + (post == 1 ? -0.4f : 0.4f) : carrier ? PostY : StackY;
-        if (collect) y -= 2.f;
+        if (collect) y -= 2.f; // Two yards in front of the ranged stack.
         else if (!bringing && seat == Seat::Gather && bot->getClass() == CLASS_HUNTER)
             y += partypos::HunterMinimumShotCenterRange(bot, boss) + 3.f;
-        else if (!bringing && seat == Seat::Ranged && !PlayerbotAI::IsHeal(bot))
+        else if (!bringing && seat == Seat::Ranged)
             ShootingPost(bot, boss, x, y);
         if (!partypos::SafeFromHazards(bot, x, y)) return false;
         MotionMaster::MovementScope scope(*bot->GetMotionMaster(), MovementOwner::BossMechanic);

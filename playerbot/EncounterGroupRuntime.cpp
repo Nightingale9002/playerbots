@@ -70,6 +70,7 @@ namespace ai::encountergroup
         struct ReadyState
         {
             ObjectGuid eyeTarget;
+            std::pair<unsigned,unsigned> solarianReceivers;
             DutyNotices notices;
             ReadyDuties duties;
             lurker::Layout posts;
@@ -845,6 +846,22 @@ namespace ai::encountergroup
                 }
                 bool const inner=spread::EncounterLayout(532,16457).IsInner(partypos::RoleOf(member,boss));
                 post=MaidenPost(member,boss,seat.x-center.x,seat.y-center.y,inner);
+            }
+            else if (boss->GetEntry() == 18805)
+            {
+                // Stay on the approach side. Fixed north posts cut across the
+                // detection circle when the raid comes from the west.
+                float const radius = boss->GetAttackDistance(member) + (tank ? 4.f : 8.f);
+                post = spread::InnerRingPoint(spread::At(boss), radius, boss->GetAngle(member), 0, 1);
+                post.z += 3.f;
+            }
+            else
+            {
+                post = void_reaver::OpeningPost(member, boss);
+                post.z += 3.f; // Project the raised rim from above.
+            }
+            if (boss->GetEntry() == 16457 || boss->GetEntry() == 18805)
+            {
                 pullback::Point const origin{boss->GetPositionX(),boss->GetPositionY(),boss->GetPositionZ()};
                 float const safe=boss->GetAttackDistance(member)+2.f;
                 admit=[origin,safe](Movement::PointsArray const& path)
@@ -856,14 +873,6 @@ namespace ai::encountergroup
                     }
                     return true;
                 };
-            }
-            else if (boss->GetEntry() == 18805)
-                post = solarian::ArcaneGearFor(member) ? spread::Point{447.f,-335.f,15.67f}
-                    : spread::Point{432.f,tank ? -339.f : -332.f,tank ? 16.57f : 15.51f};
-            else
-            {
-                post = void_reaver::OpeningPost(member, boss);
-                post.z += 3.f; // Project the raised rim from above.
             }
             if (!partypos::SafeFromHazards(member, post.x, post.y)) return false;
             float const tolerance=admit?0.8f:1.5f;
@@ -910,9 +919,13 @@ namespace ai::encountergroup
         {
             Creature* selected = OpeningInRoom(requester);
             if (selected && (!selected->IsAlive() || selected->IsInCombat())) selected = nullptr;
+            auto const receivers = selected && selected->GetEntry() == 18805
+                ? solarian::ChooseReceivers(requester) : std::pair<unsigned,unsigned>{};
             {
                 std::lock_guard<std::mutex> lock(mutex);
-                readyStates[Scope(requester)].eyeTarget = selected ? selected->GetObjectGuid() : ObjectGuid();
+                auto& state = readyStates[Scope(requester)];
+                state.eyeTarget = selected ? selected->GetObjectGuid() : ObjectGuid();
+                state.solarianReceivers = receivers;
             }
             if (selected && selected->GetEntry()==19514) NotifyEyeDuties(requester,selected);
             if (!selected)
@@ -1393,11 +1406,19 @@ namespace ai::encountergroup
             && !raid->second.posts.empty();
     }
 
+    std::pair<unsigned,unsigned> SolarianReceivers(Player* member)
+    {
+        if (!Eligible(member) || member->GetMapId() != 550) return {};
+        std::lock_guard<std::mutex> lock(mutex);
+        auto const it = readyStates.find(Scope(member));
+        return it == readyStates.end() ? std::pair<unsigned,unsigned>{} : it->second.solarianReceivers;
+    }
+
     void ReserveAlarPost(Player* member)
     {
         if (!Eligible(member) || !member->GetGroup() || !member->GetGroup()->IsRaidGroup()) return;
         Creature* boss = StagingTarget(member);
-        if (!boss || boss->GetEntry() != 19514) return;
+        if (!boss || (boss->GetEntry() != 19514 && boss->GetEntry() != 18805)) return;
         auto& motion = *member->GetMotionMaster();
         if (!botmove::Reserve(member, MovementOwner::BossMechanic)) return;
         // A follow already running before the check can resume between ramp legs.
