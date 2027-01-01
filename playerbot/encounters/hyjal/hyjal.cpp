@@ -723,6 +723,7 @@ namespace ai::hyjal
 
         Player* MobileBear(Player* bot)
         {
+            unsigned bears = 0;
             Player* chosen = nullptr;
             for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             {
@@ -730,9 +731,11 @@ namespace ai::hyjal
                 if (!p || !p->IsInWorld() || !p->IsInMap(bot) || !p->IsAlive() || p->IsGameMaster()
                     || p->HasCharmer() || p->IsBeingTeleported() || p->getClass() != CLASS_DRUID
                     || !p->GetPlayerbotAI() || p->isRealPlayer() || !PlayerbotAI::IsTank(p)) continue;
+                ++bears;
                 if (!chosen || p->GetGUIDLow() < chosen->GetGUIDLow()) chosen = p;
             }
-            return chosen;
+            // Keep a bear at the gate even if the previous guard died.
+            return bears > 1 ? chosen : nullptr;
         }
 
         struct Coverage
@@ -874,9 +877,12 @@ namespace ai::hyjal
             }
             else
             {
-                if (tank && bot != MobileBear(bot)) return front;
-                if (PlayerbotAI::IsHeal(bot) && !relief) return front;
-                if (bot->getClass() == CLASS_WARLOCK) return front;
+                if ((tank && bot != MobileBear(bot))
+                    || (!tank && !relief && bot->getClass() != CLASS_HUNTER))
+                    return front;
+                // The rear gargoyles arrive alongside the gate pack. Split on
+                // spawn, even if the previous wave left the group in combat.
+                if (trolls) shift->dispatched = &TrollSide;
             }
             if (shift->dispatched) return *shift->dispatched;
             if (ground) return front;
@@ -888,7 +894,7 @@ namespace ai::hyjal
                 if (Invader(bot, c) && c->IsInCombat()) return front;
             if (rain) return Camp;
             if (bot->IsInCombat() || !bot->getAttackers().empty()) return front;
-            shift->dispatched = trolls ? &TrollSide : &Camp;
+            shift->dispatched = &Camp;
             return *shift->dispatched;
         }
 
@@ -1234,7 +1240,7 @@ namespace ai::hyjal
         }
     }
 
-    bool SafeRainShot(Player* bot, Unit* enemy)
+    static bool SafeRainShot(Player* bot, Unit* enemy)
     {
         if (!RainAdd(enemy) || !HordeWave(bot) || !Invader(bot, enemy) || !enemy->IsInCombat()
             || !bot->GetPlayerbotAI() || bot->GetPlayerbotAI()->IsMelee(bot)
@@ -1253,17 +1259,6 @@ namespace ai::hyjal
             && PlayerbotAI::IsTank(static_cast<Player*>(victim)) && victim->CanReachWithMeleeAttack(enemy))
             return true;
         return SafeRainShot(bot, enemy);
-    }
-
-    bool EarlyDamage(Unit* enemy)
-    {
-        if (!enemy || enemy->GetMapId() != 534 || !enemy->IsInWorld() || !enemy->IsInCombat()
-            || enemy->GetSpawnerGuid().GetEntry() != NPC_THRALL) return false;
-        switch (enemy->GetEntry())
-        {
-            case NPC_FROST: case NPC_GARGO: case NPC_NECRO: case NPC_BANSH: return true;
-            default: return false;
-        }
     }
 
     bool StalkerWave(Player* bot)
@@ -1322,6 +1317,38 @@ namespace ai::hyjal
             Post const& station = HordeStation(bot, wave);
             if (&station == &TrollSide) return RearGargoyle(bot);
             bool const rear = &station == &Camp;
+            if (!rear && wave == 5 && !ai->IsMelee(bot))
+            {
+                // Split opening fire on the casters, without granting any
+                // threat exemption. The regular damage layer still owns AoE.
+                CreatureList nearby;
+                GetCreatureListWithEntryInGrid(nearby, bot, NPC_NECRO, 35.f);
+                std::vector<Creature*> exposed;
+                bool saveHealer = false;
+                for (Creature* c : nearby)
+                {
+                    if (!Invader(bot, c) || !c->IsInCombat() || !bot->CanAttack(c)
+                        || !PossibleAttackTargetsValue::IgnoresThreat(c)
+                        || !PossibleAttackTargetsValue::AllowsDamageTarget(c, bot)
+                        || !bot->IsWithinLOSInMap(c, true)) continue;
+                    Unit* victim = c->GetVictim();
+                    Player* p = victim && victim->IsPlayer() ? static_cast<Player*>(victim) : nullptr;
+                    bool const healer = p && PlayerbotAI::IsHeal(p);
+                    if (!healer && (saveHealer || (p && !PlayerbotAI::IsTank(p)))) continue;
+                    if (healer && !saveHealer)
+                    {
+                        exposed.clear();
+                        saveHealer = true;
+                    }
+                    exposed.push_back(c);
+                }
+                if (!exposed.empty())
+                {
+                    std::sort(exposed.begin(), exposed.end(), [](Creature* a, Creature* b)
+                        { return a->GetGUIDLow() < b->GetGUIDLow(); });
+                    return exposed[bot->GetGUIDLow() % exposed.size()];
+                }
+            }
             if (!rear && (ai->IsMelee(bot)
                 || wave != (bot->GetMap()->GetInstanceData()->GetData(TYPE_KAZROGAL) == DONE ? 2u : 6u)))
                 return nullptr;
@@ -1594,8 +1621,12 @@ namespace ai::hyjal
         bool const collector = tank && bot->getClass() == CLASS_PALADIN;
         bool const frontAir = horde && wave == (second ? 2u : 6u);
         bool const layingField = collector && !post.field && !returning && !response && !frontAir;
+        // Ranged gate waves. Leave the road on a successful cast, before the
+        // first attacker reaches melee or acquires the paladin as its victim.
+        bool const pullToCover = horde && collector && !returning && !response
+            && (second ? wave == 1 || wave >= 5 : wave == 1 || wave == 3 || wave == 4 || wave == 5 || wave == 8);
         // Do not ride past a bear fighting on the approach to the trolls.
-        // Keep cover and the scheduled return ahead of escort movement.
+        // Keep cover and the return after clearing ahead of escort movement.
         Post const* shelter = station == &TrollSide && bot->getClass() != CLASS_HUNTER ? AirCover(bot) : nullptr;
         if (!shelter && !returning && duty.patient && !duty.patient->getAttackers().empty())
         {
@@ -1666,9 +1697,16 @@ namespace ai::hyjal
             {
                 if (!id || !bot->IsSpellReady(id) || !Preparing(bot)) return false;
                 SpellEntry const* spell = sSpellTemplate.LookupEntry<SpellEntry>(id);
-                return spell && dpsfsm::CanStartDamageArea(bot, spell, bot) && ai->CastSpell(id, bot);
+                if (!spell || !dpsfsm::CanStartDamageArea(bot, spell, bot) || !ai->CastSpell(id, bot))
+                    return false;
+                if (!pullToCover) return true;
+                post.field = true;
+                if (SafePost(bot, HordeCorner)) Move(ai, HordeCorner);
+                return true;
             }
         }
+        if (pullToCover && post.field && !post.arrived && !At(bot, HordeCorner))
+            return SafePost(bot, HordeCorner) && Move(ai, HordeCorner);
 
         // Assemble behind the tanks. Melee may close after contact, while
         // tanks and the back line keep their posts during the wave.

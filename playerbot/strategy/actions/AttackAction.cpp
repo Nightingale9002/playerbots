@@ -1,6 +1,5 @@
 #include "playerbot/EncounterCombat.h"
 #include "playerbot/FrostRescue.h"
-#include "playerbot/encounters/hyjal/hyjal.h"
 #include "playerbot/BotCombatRank.h"
 
 #include "playerbot/playerbot.h"
@@ -424,7 +423,6 @@ namespace
 bool AttackAction::ShouldControlThreat(PlayerbotAI* ai, Player* bot, Unit* target, bool strictEliteArea)
 {
     if (PossibleAttackTargetsValue::IgnoresThreat(target) || encountercombat::BypassesThreatControl(bot, target)) return false;
-    if (!strictEliteArea && bot && bot->GetMapId() == 534 && hyjal::SafeRainShot(bot, target)) return false;
     if (!ai || !bot || !bot->IsInWorld()) return false;
     // A stale corpse/despawned selection must not hold the non-combat engine.
     if (target && (!target->IsInWorld() || !target->IsAlive() || !target->IsInMap(bot))) return false;

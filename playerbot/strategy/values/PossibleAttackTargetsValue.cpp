@@ -766,7 +766,7 @@ targetpolicy::IgnoreMode PossibleAttackTargetsValue::IgnoreModeOf(Unit* target, 
         if (found != ignoreByEntry.end()) stored = found->second;
     }
     if (storedOnly) return stored;
-    if (malacrass::TrapSnake(target) || ai::hyjal::EarlyDamage(target))
+    if (malacrass::TrapSnake(target))
         return Mode(unsigned(stored) | unsigned(Mode::Threat));
 
     // A burst-only rule must not opt passive units into tank pickup.
