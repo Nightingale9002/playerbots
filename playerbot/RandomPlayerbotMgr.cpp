@@ -771,8 +771,7 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 elapsed, bool minimal)
     auto pmo = sPerformanceMonitor.start(PERF_MON_RNDBOT,
         onlineBotCount < maxAllowedBotCount ? "RandomPlayerbotMgr::Login" : "RandomPlayerbotMgr::UpdateAIInternal");
 
-    if (time(nullptr) > (EventTimeSyncTimer + 30))
-        SaveCurTime();
+    SaveCurTime();
 
     if (availableBotCount < maxAllowedBotCount && !sWorld.IsShutdowning())
     {
@@ -2282,10 +2281,12 @@ InventoryResult RandomPlayerbotMgr::CanEquipUnseenItem(Player* player, uint8 slo
 
 void RandomPlayerbotMgr::SaveCurTime()
 {
-    if (!EventTimeSyncTimer || time(NULL) > (EventTimeSyncTimer + 60))
-        EventTimeSyncTimer = time(NULL);
+    time_t const now = time(nullptr);
+    if (EventTimeSyncTimer && now <= EventTimeSyncTimer + 30)
+        return;
 
-    SetValue(uint32(0), "current_time", uint32(time(nullptr)));
+    EventTimeSyncTimer = now;
+    SetValue(uint32(0), "current_time", uint32(now));
 }
 
 void RandomPlayerbotMgr::SyncEventTimers()
