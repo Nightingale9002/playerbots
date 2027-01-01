@@ -86,6 +86,7 @@
 #include "LootObjectStack.h"
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/AiUpdatePerformance.h"
+#include "playerbot/strategy/DpsFsmPolicy.h"
 #include "playerbot/strategy/DpsFsm.h"   // [2026-10-29] DPS 技能释放状态机
 #include "playerbot/BossStrategyHook.h"   // [BOSS 战策略 2026-10-16] 按 BOSS 自动挂载自定义策略
 #include "playerbot/EncounterSpread.h"
@@ -252,6 +253,8 @@ PlayerbotAI::PlayerbotAI(Player* bot) :
         };
         Spell::BotTargetGateProvider() = [](Unit* caster, SpellEntry const* spell, Unit* target,
             uint8 mask, bool direct, Unit* primary) {
+            // The bot chooses whether to plant 27243. Only the core resolves its passive explosion.
+            if (spell && spell->Id == ai::dpsfsm::policy::kSeedExplosionSpell) return true;
             // A designated CC may land before tank contact only while the tank is still pulling.
             if (caster && caster->IsPlayer() && caster->GetMapId()==ai::delrissa::MapId
                 && !static_cast<Player*>(caster)->isRealPlayer() && static_cast<Player*>(caster)->GetPlayerbotAI()

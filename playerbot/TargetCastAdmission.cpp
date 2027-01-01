@@ -544,15 +544,6 @@ namespace ai { namespace targetadmission {
             && dpsfsm::WaitingForPreparation(bot->GetPlayerbotAI(), target)) return reject("preparation");
         if (damage && direct && !AttackAction::IsDamageArea(spell)
             && encounter.DamageHeld()) return false;
-        // A planted seed explodes passively. CheckBotTargets accepts or rejects
-        // the entire cast: a new engaged add may actually be hit as collateral.
-        // Never treat it as a valid primary or waive the protection checks above.
-        if (damage && !direct && primary && spell->Id == dpsfsm::policy::kSeedExplosionSpell
-            && primary->GetTypeId() == TYPEID_UNIT && primary->GetEntry() == target->GetEntry()
-            && primary->IsInMap(bot) && static_cast<Creature*>(primary)->IsTemporarySummon()
-            && encountercombat::waves::PackThreat(bot, target).Holds()
-            && (encountercombat::waves::IsHatchling(primary) || encountercombat::IsPackSeedTarget(bot, primary))
-            && partypos::EngagedByParty(bot, target)) return true;
         // A normal-rank hatchling has the same first-pass budget as an elite fish.
         if (AttackAction::IsDamageArea(spell)
             && (AttackAction::IsEliteThreatTarget(target)
