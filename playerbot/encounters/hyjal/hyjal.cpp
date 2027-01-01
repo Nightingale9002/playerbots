@@ -866,6 +866,9 @@ namespace ai::hyjal
             if (relief || bot->getClass() == CLASS_HUNTER
                 || (tank && bot->getClass() == CLASS_DRUID)) return rear;
 
+            // Only hunters, bears and their two group healers travel to the
+            // rear flyers. The gate group may help with central infernals.
+            if (!rain) return front;
             if (frontAlive)
             {
                 shift->supporting = false;
@@ -887,20 +890,10 @@ namespace ai::hyjal
                         shift->supporting = false;
                         break;
                     }
-                if (shift->lastContact && WorldTimer::getMSTimeDiff(shift->lastContact, now) >= 2000u
-                    && (rain || elapsed + 2 * travel < limit)) shift->supporting = true;
+                if (shift->lastContact && WorldTimer::getMSTimeDiff(shift->lastContact, now) >= 2000u)
+                    shift->supporting = true;
             }
-            if (shift->supporting)
-            {
-                if (rain) return rear;
-                // The rear party already has its own healers. Keep the gate
-                // tank and front healers in place for the next wave.
-                if (tank || PlayerbotAI::IsHeal(bot)) return front;
-                if (bot->GetMap()->GetVariableManager().GetVariable(WORLD_STATE_MOUNT_HYJAL_ENEMYCOUNT) > 2)
-                    return rear;
-                if (returning) *returning = true;
-            }
-            return front;
+            return shift->supporting ? rear : front;
         }
 
         // Only follow a stationary caster as far as the road. The back line
