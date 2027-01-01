@@ -996,7 +996,7 @@ namespace ai::hyjal
             return choice;
         }
 
-        Player* SupportTank(Player* bot, float range)
+        Player* SupportTank(Player* bot, float range, bool bearOnly = false)
         {
             Player* best = nullptr;
             for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
@@ -1004,6 +1004,7 @@ namespace ai::hyjal
                 Player* p = ref->getSource();
                 if (!p || !p->IsInWorld() || !p->IsInMap(bot) || !p->IsAlive() || p->HasCharmer()
                     || p->IsBeingTeleported() || !PlayerbotAI::IsTank(p) || p->IsStunned()
+                    || (bearOnly && p->getClass() != CLASS_DRUID)
                     || !bot->IsWithinDistInMap(p, range) || !bot->IsWithinLOSInMap(p, true)) continue;
                 if (!best || bot->GetDistance(p) < bot->GetDistance(best)) best = p;
             }
@@ -1162,10 +1163,9 @@ namespace ai::hyjal
         if (wave > 8) return false;
         Coverage const duty = CoverageFor(bot, wave != 0);
         patient = duty.patient;
-        // Both rear healers have a bear; there is no spare raid healer there.
-        // Keep the bear assignment and HoTs, but also triage the hunters.
-        bool const rear = duty.rear && Horde(bot) && &HordeStation(bot, wave, nullptr, &duty) != &HordeRear;
-        dedicated = !rear && patient && duty.primary && !patient->getAttackers().empty()
+        // Wave assignments guide positioning and tank upkeep, never exclude
+        // injured teammates. Exclusive healing is reserved for boss combat.
+        dedicated = !wave && patient && duty.primary && !patient->getAttackers().empty()
             && bot->IsWithinDistInMap(patient, dpsfsm::HealingTargetRange(bot))
             && bot->IsWithinLOSInMap(patient, true);
         return true;
@@ -1610,8 +1610,24 @@ namespace ai::hyjal
                     return moving && !PlayerbotAI::IsHeal(bot);
                 }
                 botmove::Hold(bot, MovementOwner::BossMechanic);
-                return false;
+                return bot->getClass() == CLASS_HUNTER;
             }
+            // A grounded gargoyle or one with sight of every shelter used to
+            // send the hunted player back to a firing position. Bring it in.
+            if (bot->getClass() == CLASS_HUNTER)
+                for (Unit* c : bot->getAttackers())
+                    if (c->GetEntry() == NPC_GARGO && c->GetVictim() == bot && Invader(bot, c))
+                    {
+                        Player* bear = SupportTank(bot, 45.f, true);
+                        Post const handoff = bear
+                            ? Post{bear->GetPositionX(), bear->GetPositionY(), bear->GetPositionZ()} : TrollDoor;
+                        if (!SafePost(bot, handoff)) break;
+                        if (bot->IsMounted()) ai->Unmount();
+                        if (!partypos::ReachedPoint2d(bot, handoff.x, handoff.y, 3.f))
+                            return Move(ai, handoff);
+                        botmove::Hold(bot, MovementOwner::BossMechanic);
+                        return true;
+                    }
             if (tank || PlayerbotAI::IsHeal(bot)) station = &TrollDoor;
         }
         if (horde && !tank && !PlayerbotAI::IsHeal(bot))
