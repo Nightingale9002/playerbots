@@ -893,6 +893,9 @@ namespace ai::hyjal
             if (shift->supporting)
             {
                 if (rain) return rear;
+                // The rear party already has its own healers. Keep the gate
+                // tank and front healers in place for the next wave.
+                if (tank || PlayerbotAI::IsHeal(bot)) return front;
                 if (bot->GetMap()->GetVariableManager().GetVariable(WORLD_STATE_MOUNT_HYJAL_ENEMYCOUNT) > 2)
                     return rear;
                 if (returning) *returning = true;
