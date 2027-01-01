@@ -10,6 +10,7 @@
 #include <string>
 #include "MovementActions.h"
 #include "playerbot/BotMovement.h"
+#include "Movement/BotGroundMovement.h"
 #include "playerbot/PullbackSafety.h"
 #include "playerbot/strategy/TankSplit.h"
 #include "playerbot/PartyPositionCoordinator.h"
@@ -3472,7 +3473,7 @@ bool JumpAction::Execute(ai::Event &event)
             sLog.outDebug("%s: GetPossibleJumpStartFor success! Jump speed: %f", bot->GetName(), requiredSpeed);
 
             // move to jump point
-            if (src != jumpPoint && src.distance(jumpPoint) > sPlayerbotAIConfig.contactDistance)
+            if (!partypos::ReachedPoint2d(bot, jumpPoint.getX(), jumpPoint.getY(), sPlayerbotAIConfig.contactDistance))
             {
                 if (ai->HasStrategy("debug", BotState::BOT_STATE_NON_COMBAT))
                 {
@@ -3528,7 +3529,7 @@ bool JumpAction::Execute(ai::Event &event)
 
                 float pointAngle = jumpPoint.getAngleTo(possibleLanding ? possibleLanding : dest);
                 sServerFacade.SetFacingTo(bot, pointAngle, true);
-                bool success = JumpTowards(jumpPoint, possibleLanding ? possibleLanding : dest, bot, requiredSpeed, possibleLanding);
+                bool success = JumpTowards(src, possibleLanding ? possibleLanding : dest, bot, requiredSpeed, false);
 
                 if (isRtsc)
                 {
@@ -3603,11 +3604,21 @@ bool JumpAction::Execute(ai::Event &event)
     return false;
 }
 
-WorldPosition JumpAction::CalculateJumpParameters(const WorldPosition& src, Unit* jumper, float angle, float vSpeed, float hSpeed, float &timeToLand, float &distanceToLand, float &maxHeight, bool &goodLanding, std::vector<WorldPosition>& path, float maxJumpHeight)
+static WorldPosition JumpFeet(WorldPosition point, Unit* jumper)
+{
+    float z = point.getZ();
+    if (jumper && Movement::GroundBotMaySettle(*jumper) &&
+        Movement::GroundBotFootZ(*jumper, point.getX(), point.getY(), z))
+        point.setZ(z);
+    return point;
+}
+
+WorldPosition JumpAction::CalculateJumpParameters(const WorldPosition& origin, Unit* jumper, float angle, float vSpeed, float hSpeed, float &timeToLand, float &distanceToLand, float &maxHeight, bool &goodLanding, std::vector<WorldPosition>& path, float maxJumpHeight)
 {
     if (!jumper)
         return WorldPosition();
 
+    WorldPosition const src = JumpFeet(origin, jumper);
     // static data
     float const m_gravity = 19.2911f;
     float const timeForMaxHeight = vSpeed / m_gravity;
@@ -3663,6 +3674,7 @@ WorldPosition JumpAction::CalculateJumpParameters(const WorldPosition& src, Unit
     ox = src.getX();
     oy = src.getY();
     oz = src.getZ() + 0.5f;
+    float previousFeet = src.getZ();
     bool foundCollision = false;
     for (auto i = 1; i <= 30; i++)
     {
@@ -3675,8 +3687,9 @@ WorldPosition JumpAction::CalculateJumpParameters(const WorldPosition& src, Unit
 
         float fx = src.getX() + check_dist * vcos;
         float fy = src.getY() + check_dist * vsin;
-        float fz = src.getZ() + 0.5f + float((check_dist * tan(jumpVerticalAngle)) - (m_gravity * check_dist * check_dist)/(2 * velocity * velocity * cos(jumpVerticalAngle) * cos(jumpVerticalAngle)));
+        float fz = src.getZ() + float((check_dist * tan(jumpVerticalAngle)) - (m_gravity * check_dist * check_dist)/(2 * velocity * velocity * cos(jumpVerticalAngle) * cos(jumpVerticalAngle)));
 
+        float const feet = fz;
         // add collision height while ascending
         bool ascending = fz > src.getZ() && check_dist < (rough_distance / 2);
         if (ascending)
@@ -3724,10 +3737,10 @@ WorldPosition JumpAction::CalculateJumpParameters(const WorldPosition& src, Unit
             {
                 // For a jump starting below the surface the whole arc may
                 // be submerged. Finish at the descending launch elevation.
-                float const contact = std::min(level, src.getZ() + 0.5f);
+                float const contact = std::min(level, src.getZ());
                 if (fz <= contact)
                 {
-                    float const duration = CalculateJumpTime(contact - (src.getZ() + 0.5f), vSpeed, false);
+                    float const duration = CalculateJumpTime(contact - src.getZ(), vSpeed, false);
                     float const distance = duration * hSpeed;
                     float const x = src.getX() + distance * vcos, y = src.getY() + distance * vsin;
                     float bottom = INVALID_HEIGHT;
@@ -3747,68 +3760,49 @@ WorldPosition JumpAction::CalculateJumpParameters(const WorldPosition& src, Unit
                 }
             }
         }
-        path.push_back(WorldPosition(src.getMapId(), fx, fy, fz));
-
-        // vmaps collision not found - check maps (terrain or water)
-        if (!foundCollision && !ascending)
+        // A model hit is backed off along the ray. Resolve the feet
+        // separately; a wall with no support must lead to a fall.
+        if (foundCollision && !ascending)
         {
-            // check ground below current previous point
-            float prevGroundZ = oz;
-            float nextGroundZ = fz;
-            jumper->UpdateAllowedPositionZ(ox, oy, prevGroundZ);
-            jumper->UpdateAllowedPositionZ(fx, fy, nextGroundZ);
-            // calculated point is lower than terrain - land on terrain
-            if (fz < nextGroundZ && oz > prevGroundZ)
+            float floor;
+            if (Movement::GroundBotSupportZ(*jumper, fx, fy, fz, floor))
+                fz = floor;
+            else
+                goodLanding = false;
+        }
+        else if (!foundCollision && !ascending && feet <= previousFeet)
+        {
+            // ADT is not part of GetHitPosition. Test the swept interval
+            // against the terrain, including an exact endpoint contact.
+            float const ground = jumper->GetTerrain()->GetHeightStatic(fx, fy, previousFeet, false);
+            if (ground > INVALID_HEIGHT && feet <= ground && ground <= previousFeet)
             {
                 foundCollision = true;
-                fx = ox;
-                fy = oy;
-                fz = prevGroundZ;
+                fz = ground;
             }
         }
 
+        if (foundCollision && ascending)
+        {
+            goodLanding = false;
+            fz -= jumper->GetCollisionHeight();
+        }
+        path.push_back(WorldPosition(src.getMapId(), fx, fy, fz));
         if (maxJumpHeight > 0.f && fabs(src.getZ() - fz) > maxJumpHeight)
             return WorldPosition();
 
-        // vmaps collision found
         if (foundCollision)
         {
-            // hit something while ascending
-            if (ascending)
-                goodLanding = false;
-            // reduce landing height by collision height
-            float fz_mod = fz - CONTACT_DISTANCE - jumper->GetCollisionHeight();
-#ifdef MANGOSBOT_TWO
-            jumper->GetMap()->GetHitPosition(fx, fy, fz, fx, fy, fz_mod, jumper->GetPhaseMask(), -0.5f);
-#else
-            jumper->GetMap()->GetHitPosition(fx, fy, fz, fx, fy, fz_mod, -0.5f);
-#endif
-            fz = fz_mod;
-            //fz = fz - CONTACT_DISTANCE - jumper->GetCollisionHeight();
-
             WorldPosition destination = WorldPosition(src.getMapId(), fx, fy ,fz);
             if (!IsJumpSafe(src, destination, jumper))
                 return WorldPosition();
 
             distanceToLand = sqrtf(src.sqDistance2d(destination));
-            timeToLand = CalculateJumpTime(fz - (src.getZ() + 0.5f), vSpeed, ascending);
+            timeToLand = CalculateJumpTime(fz - src.getZ(), vSpeed, ascending);
 
             // some error in time calculations - cancel the jump
             if (timeToLand <= 0.f)
                 return WorldPosition();
-
-            // maybe hit a wall while descending
-            if (goodLanding)
-            {
-                float groundZ = destination.getZ() + 0.5f;
-                if (!destination.isInWater())
-                    jumper->UpdateAllowedPositionZ(destination.getX(), destination.getY(), groundZ);
-                // set to fall after land if not at the ground
-                if (groundZ < destination.getZ() && fabs(oz - destination.getZ()) > 5.0f)
-                {
-                    goodLanding = false;
-                }
-            }
 
             maxHeight = fz;
             return destination;
@@ -3816,7 +3810,8 @@ WorldPosition JumpAction::CalculateJumpParameters(const WorldPosition& src, Unit
 
         ox = fx;
         oy = fy;
-        oz = fz/* + 0.5f*/;
+        oz = fz;
+        previousFeet = feet;
 
         check_dist += path_part;
     }
@@ -3999,7 +3994,7 @@ bool JumpAction::CanJumpTo(const WorldPosition& src, const WorldPosition& dest, 
     float maxHeight = sPlayerbotAIConfig.jumpVSpeed * timeForMaxHeight - m_gravity * timeForMaxHeight * timeForMaxHeight / 2;
 
     // can't jump too high
-    if ((src.getZ() + maxHeight) < dest.getZ())
+    if ((JumpFeet(src, jumper).getZ() + maxHeight) < JumpFeet(dest, jumper).getZ())
         return false;
 
     float destAngle = src.getAngleTo(dest);
@@ -4009,7 +4004,7 @@ bool JumpAction::CanJumpTo(const WorldPosition& src, const WorldPosition& dest, 
         bool goodLanding = true;
         std::vector<WorldPosition> path;
         WorldPosition jumpLanding = JumpAction::CalculateJumpParameters(src, jumper, angle, sPlayerbotAIConfig.jumpVSpeed, jumpSpeed, timeToLand, distToLand, maxHeight, goodLanding, path);
-        if (jumpLanding && CanWalkTo(jumpLanding, dest, jumper, maxDistance))
+        if (jumpLanding && goodLanding && CanWalkTo(jumpLanding, dest, jumper, maxDistance))
         {
             jumpAngle = angle;
             possiblelanding = jumpLanding;
@@ -4061,17 +4056,7 @@ bool JumpAction::DoJump(const WorldPosition &dest, const WorldPosition& highestP
     if (!dest)
         return false;
 
-    WorldPosition landing = dest;
-
-    // fix height
-    if (goodLanding && !dest.isInWater())
-    {
-        float ox = dest.getX();
-        float oy = dest.getY();
-        float oz = dest.getZ() + 0.5f;
-        bot->UpdateAllowedPositionZ(ox, oy, oz);
-        landing = WorldPosition(dest.getMapId(), ox, oy, oz);
-    }
+    WorldPosition const landing = jumpInPlace ? JumpFeet(dest, bot) : dest;
 
     if (!goodLanding)
         ai->SetFallAfterJump();
