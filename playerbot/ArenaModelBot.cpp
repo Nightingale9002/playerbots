@@ -1,6 +1,7 @@
 #include "ArenaModel.h"
 #include "playerbot/playerbot.h"
 #include "ArenaPerception.h"
+#include "ArenaRefreshment.h"
 #include "playerbot/BotMovement.h"
 #include "playerbot/strategy/actions/AttackAction.h"
 #include "BattleGround/BattleGround.h"
@@ -256,6 +257,13 @@ namespace
         auto& menu = actor.menu;
         menu.clear();
         menu.push_back(0);
+        if (Refreshment::Eating(player))
+        {
+            menu.push_back(Refreshment::Stand);
+            return;
+        }
+        if (Refreshment::Available(brain))
+            menu.push_back(Refreshment::Eat);
         bool casting = player->IsNonMeleeSpellCasted(false, false, true);
         if (casting)
             menu.push_back(30);
@@ -331,6 +339,10 @@ namespace
         {
         case 0:
             return false;
+        case 5:
+            if (code == Refreshment::Eat)
+                botmove::Stop(player);
+            return Refreshment(brain).Run(brain, code);
         case 3:
         {
             auto cast = player->GetCurrentSpell(CURRENT_GENERIC_SPELL);
@@ -446,7 +458,8 @@ bool Update(PlayerbotAI* brain)
         !player->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_CLIENT_CONTROL_LOST);
     Menu(brain, targets, direct, canMove, x[4] != 0.f, actor);
     auto choose = [&](Actions const& options) { return policy.Choose(role, x, options, actor.rng, actor.scratch); };
-    bool move = canMove && (!actor.moved || WorldTimer::getMSTimeDiff(actor.lastMove, now) >= 1000);
+    bool move = canMove && !Refreshment::Eating(player) &&
+        (!actor.moved || WorldTimer::getMSTimeDiff(actor.lastMove, now) >= 1000);
     int turn = 0;
     if (move)
     {
@@ -465,7 +478,7 @@ bool Update(PlayerbotAI* brain)
                 bg->GetInstanceId(), guid, code, actor.direction, turn);
         return false;
     }
-    if (move || code == 120)
+    if ((move && code != Refreshment::Eat) || code == 120)
         Move(player, actor.direction, turn, code == 120);
     if (code != 120 && Dispatch(brain, targets, code, uint8(actor.decisions)))
         ++actor.sent;
