@@ -501,6 +501,7 @@ namespace ai
     //   这里只回答"最近有没有 bot 在战斗"，由管理器据此把更新间隔切到更短的值。
     // Uses the current healer patient set and the same projected-health triage.
     float HealingTargetRange(Player* bot);
+    void EscortHealingTarget(PlayerbotAI* ai, Player* patient, float workingRange, float tolerance);
     bool HasPendingEmergencyHeal(PlayerbotAI* ai);
     bool IsNonCombatRecovery(PlayerbotAI* ai);
     void BeginRaidReadyCheck(PlayerbotAI* ai);

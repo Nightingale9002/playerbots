@@ -306,6 +306,7 @@ namespace
         State state = State::Idle;
         Spec spec = Spec::Unknown;
         ai::encountercombat::WavePost wavePost;
+        bool escortThisTick = false;
         ai::resources::Budget manaBudget;
         ai::resources::Window manaWindow = ai::resources::Window::Ordinary;
         bool savingMana = false;
@@ -27187,18 +27188,20 @@ namespace ai
         return nullptr;
     }
 
-    static bool CorrectHealerWorkingPosition(PlayerbotAI* ai, BotMem* m, Player* bot)
+    static bool CorrectHealerWorkingPosition(PlayerbotAI* ai, BotMem* m, Player* bot,
+        Player* escort = nullptr, float workingRange = 0.f, float tolerance = 1.f)
     {
-        MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(), MovementOwner::Combat);
+        MotionMaster::MovementScope movementOwner(*bot->GetMotionMaster(),
+            escort ? MovementOwner::BossMechanic : MovementOwner::Combat);
         if (!bot->GetMotionMaster()->CanChangeMovement()) return false;
         if (!bot->GetGroup() || !ai->CanMove() || aurahazard::Active(bot)
-            || partypos::MechanicOwnsPosition(bot)
+            || (escort ? ai->IsJumping() : partypos::MechanicOwnsPosition(bot))
             || bot->IsNonMeleeSpellCasted(false, false, true)) return false;
         uint32 const now = WorldTimer::getMSTime();
-        if (!bot->IsInCombat() && !CombatPrepActive(bot, m, now ? now : 1)
+        if (!escort && !bot->IsInCombat() && !CombatPrepActive(bot, m, now ? now : 1)
             && !PartyInCombat(bot, false)) return false;
-        HealPullContext const pull = HealPullAssignment(bot);
-        Player* tank = pull.puller ? (pull.escort ? pull.puller : pull.holder) : nullptr;
+        HealPullContext const pull = escort ? HealPullContext{} : HealPullAssignment(bot);
+        Player* tank = escort ? escort : (pull.puller ? (pull.escort ? pull.puller : pull.holder) : nullptr);
         // The ranged holder can be on the opposite side after Whirlwind.
         // Keep only its assigned healers in range; raid healers stay with the group.
         Player* const special = tank ? nullptr : encountercombat::SpecialHealingAnchor(bot);
@@ -27223,7 +27226,7 @@ namespace ai
             }
         }
         if (!tank) return false;
-        float const range = pull.puller ? std::max(0.0f, tankpullhealer::Range(bot, tank) - 0.75f)
+        float const range = escort ? workingRange : pull.puller ? std::max(0.0f, tankpullhealer::Range(bot, tank) - 0.75f)
             : partypos::UsableCombatRange(bot, tank, partypos::ROLE_HEALER);
         float const holderRange = pull.shared
             ? std::max(0.0f, tankpullhealer::Range(bot, pull.holder) - 0.75f) : 0.0f;
@@ -27251,6 +27254,7 @@ namespace ai
             && !partypos::MeleeFrontUnsafe(bot, tank->GetVictim(), bot->GetPositionX(), bot->GetPositionY())
             && bot->IsWithinLOSInMap(tank, true))
         {
+            if (escort) { m->workingPositionSweep = {}; return false; }
             bool const duel = special && bot->GetMapId() == 548 && encountercombat::HasFireResistanceDuty(special)
                 && !encountercombat::Isolated(bot);
             bool const seedOnly = !m->betweenSpiritBolts && !duel;
@@ -27283,10 +27287,34 @@ namespace ai
                     && partypos::SlotHasLosTo(tank, bot, px, py, pz)));
         };
         auto allowed = [&](float px, float py, float pz)
-        { return meleeescape::ClearAt(bot, meleeThreats, {px,py,pz}) && maintainsCoverage(px, py, pz); };
+        {
+            return meleeescape::ClearAt(bot, meleeThreats, {px,py,pz}) && maintainsCoverage(px, py, pz)
+                && (!escort || hazard::SafeFromStoredHazardsAt(bot, px, py, pz, true));
+        };
         float x, y, z;
-        if (!partypos::FindNearestCombatPosition(bot, anchor, 0.0f, anchorRange, x, y, z,
-            false, true, false, false, false, allowed, sweep)) return false;
+        bool const found = partypos::FindNearestCombatPosition(bot, anchor, 0.0f, anchorRange, x, y, z,
+            false, true, false, false, false, allowed, sweep);
+        if (escort)
+        {
+            // A bend can end the available corridor before any casting point.
+            // Follow only a safe approach leg, never run all the way into the pack.
+            if (!found)
+            {
+                if (bot->IsWithinDistInMap(tank, range) || !movementplanning::Frame::Allowed()) return false;
+                x = tank->GetPositionX(); y = tank->GetPositionY(); z = tank->GetPositionZ();
+            }
+            auto admit = [&](Movement::PointsArray const& path)
+            {
+                if (path.size() < 2) return false;
+                auto const& end = path.back();
+                return (found || !tank->IsWithinDist3d(end.x, end.y, end.z, range))
+                    && allowed(end.x, end.y, end.z) && meleeescape::RouteClear(bot, meleeThreats, path);
+            };
+            botmove::Reserve(bot, MovementOwner::BossMechanic);
+            return encounterposition::MoveToPoint(bot, {x, y, z}, admit, nullptr, tolerance, false,
+                nullptr, spread::RouteEnd::Advance);
+        }
+        if (!found) return false;
         float const mx = x-bot->GetPositionX(), my = y-bot->GetPositionY(), mz = z-bot->GetPositionZ();
         if (mx*mx + my*my + mz*mz <= 0.0001f) return false;
         float const tx = x - tank->GetPositionX(), ty = y - tank->GetPositionY(), tz = z - tank->GetPositionZ();
@@ -27303,6 +27331,16 @@ namespace ai
         if (!meleeescape::RouteClear(bot, meleeThreats, path)) return false;
         ai::botmove::MovePathTo(bot, path);
         return true;
+    }
+
+    void EscortHealingTarget(PlayerbotAI* ai, Player* patient, float workingRange, float tolerance)
+    {
+        Player* bot = ai->GetBot();
+        BotMem* m = Mem(bot->GetGUIDLow());
+        // Leave healing available, but do not pick another tank later in this tick.
+        m->escortThisTick = true;
+        if (patient && workingRange > 0.f)
+            CorrectHealerWorkingPosition(ai, m, bot, patient, workingRange, tolerance);
     }
 
     static bool DispatchHealFsm(PlayerbotAI* ai, BotMem* m, Player* bot)
@@ -30049,6 +30087,7 @@ namespace ai
             if (UseBossManaPotion(ai, m, bot)) return true;
 
             // Encounter actions share this FSM decision and skill budget.
+            m->escortThisTick = false;
             if (encountercombat::DefendWave(ai, m->wavePost)) return true;
             if (encountercombat::waves::TryAreaSlow(ai)) return true;
 
@@ -30222,7 +30261,7 @@ namespace ai
             if (healSpec && !healDispatched && bot->getClass() == CLASS_SHAMAN && bot->IsInCombat()
                 && TickInterrupt(ai, m)) return true;
             if (!healDispatched && ShTickEncounterFrostResistance(ai, m, bot)) return true;
-            if (!spreadAssigned && healSpec && CorrectHealerWorkingPosition(ai, m, bot))
+            if (!m->escortThisTick && !spreadAssigned && healSpec && CorrectHealerWorkingPosition(ai, m, bot))
             {
                 m->holdThisTick = true;
                 return true;

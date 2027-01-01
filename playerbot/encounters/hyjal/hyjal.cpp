@@ -1516,10 +1516,7 @@ namespace ai::hyjal
             bool const covered = bot->IsWithinDistInMap(duty.patient, range) && bot->IsWithinLOSInMap(duty.patient, true);
             if (!covered)
             {
-                Post dest;
-                if (partypos::FindNearestCombatPosition(bot, duty.patient, 0.f, range - PostTolerance,
-                    dest.x, dest.y, dest.z, false, true) && SafePost(bot, dest))
-                    Move(ai, dest);
+                dpsfsm::EscortHealingTarget(ai, duty.patient, range - PostTolerance, PostTolerance);
                 return false;
             }
             if (response && SafePost(bot, {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}))
