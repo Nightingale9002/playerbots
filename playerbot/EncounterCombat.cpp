@@ -758,7 +758,8 @@ namespace ai::encountercombat
         Player* bot = ai->GetBot();
         if (bot && bot->GetMapId() == 534 && !melee)
             if (Unit* add = hyjal::InfernalFocus(ai))
-                return {add, FocusMode::Single};
+                return {add, hyjal::HordeWave(bot) && bot->getClass() != CLASS_HUNTER
+                    ? FocusMode::AreaFirst : FocusMode::Single};
         if (bot && bot->GetMapId() == 550)
         {
             if (Unit* ember = alar::EmberFocus(bot))
