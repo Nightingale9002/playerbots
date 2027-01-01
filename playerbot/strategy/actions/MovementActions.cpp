@@ -4336,8 +4336,38 @@ namespace ai
     bool JumpAction::JumpToPoint(const WorldPosition& dest, bool jumpBackward,
         std::function<bool(WorldPosition const&, std::vector<WorldPosition> const&)> const& admits)
     {
-        WorldPosition src(bot);
-        return JumpTowards(src, dest, bot, bot->GetSpeed(MOVE_RUN), false, jumpBackward, admits);
+        WorldPosition const src = JumpFeet(WorldPosition(bot), bot);
+        if (src.getMapId() != dest.getMapId())
+            return false;
+        float const distance = sqrtf(src.sqDistance2d(dest));
+        if (distance <= 0.0f)
+            return false;
+
+        // Aim with the descending flight time, retaining run speed as
+        // the upper bound for distant targets and jumps towards a ledge.
+        float const flight = CalculateJumpTime(JumpFeet(dest, bot).getZ() - src.getZ(),
+                                               sPlayerbotAIConfig.jumpVSpeed, false);
+        float speed = bot->GetSpeed(MOVE_RUN);
+        if (flight > 0.0f)
+            speed = std::min(speed, distance / flight);
+
+        // The forward body probe and sloping ground can extend the
+        // predicted range. Re-solve once with reduced speed; never move
+        // the landing point independently of the checked trajectory.
+        float excess = 0.0f;
+        auto withinRange = [&](WorldPosition const& landing, std::vector<WorldPosition> const& path)
+        {
+            excess = sqrtf(src.sqDistance2d(landing)) - distance;
+            if (excess > 0.05f)
+                return false;
+            return !admits || admits(landing, path);
+        };
+        if (JumpTowards(src, dest, bot, speed, false, jumpBackward, withinRange))
+            return true;
+        if (excess <= 0.05f || flight <= 0.0f)
+            return false;
+        speed -= excess / flight;
+        return speed > 0.0f && JumpTowards(src, dest, bot, speed, false, jumpBackward, withinRange);
     }
 
     bool JumpAction::JumpInPlace(bool jumpBackward)
