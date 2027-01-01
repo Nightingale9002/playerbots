@@ -9,6 +9,7 @@
 #include <iterator>
 #include <tuple>
 #include "playerbot/PartyControl.h"
+#include "playerbot/PartySupply.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/BotMovement.h"
 #include "playerbot/PullbackSafety.h"
@@ -48,9 +49,10 @@ namespace ai::hyjal
                 && map->GetVariableManager().GetVariable(WORLD_STATE_MOUNT_HYJAL_ENABLE);
         }
 
-        // Intercept all three approaches before the east lane bends behind the tower.
-        // The back line can see both the road and the tank's retreat into cover.
-        constexpr Post HordeGate{5544.f, -2618.f, 1480.53f};
+        // Show the tank to all three lanes. The field behind him covers both
+        // pursuit of the tank and the direct lines to the healers after a heal.
+        constexpr Post HordeIntercept{5540.f, -2616.f, 1480.33f};
+        constexpr Post HordeGate{5535.5f, -2618.f, 1480.76f};
         constexpr Post HordeCorner{5518.f, -2614.f, 1483.82f};
         constexpr Post HordeRear{5525.f, -2643.f, 1480.87f};
         constexpr Post Camp{5487.f, -2706.f, 1481.89f};
@@ -80,7 +82,7 @@ namespace ai::hyjal
             return hazard::SafeFromStoredHazardsAt(bot, point.x, point.y, point.z, true);
         }
 
-        bool Move(PlayerbotAI* ai, Post const& point)
+        bool Move(PlayerbotAI* ai, Post const& point, Unit* face = nullptr)
         {
             Player* bot = ai->GetBot();
             // Auto Shot persists across targets and must not block redeployment.
@@ -90,7 +92,7 @@ namespace ai::hyjal
             botmove::Reserve(bot, MovementOwner::BossMechanic);
             // The approach may use several safe legs. Only the actual post counts as arrival.
             return encounterposition::MoveToPoint(bot, {point.x, point.y, point.z}, {},
-                nullptr, PostTolerance, false, nullptr, spread::RouteEnd::Advance);
+                face, PostTolerance, face != nullptr, nullptr, spread::RouteEnd::Advance);
         }
 
         // Both bosses use the same clearing between the gate and Jaina.
@@ -723,6 +725,7 @@ namespace ai::hyjal
             Post const* dispatched = nullptr;
             unsigned wave = 0;
             GuidVector atSpawn, incoming;
+            bool contact = false;
         };
 
         Player* MobileBear(Player* bot)
@@ -870,6 +873,7 @@ namespace ai::hyjal
             if (shift->wave != sequence)
             {
                 shift->wave = sequence;
+                shift->contact = false;
                 shift->incoming.clear();
                 for (auto const& guid : instance->GetWaveSpawns())
                     if (std::find(shift->atSpawn.begin(), shift->atSpawn.end(), guid) == shift->atSpawn.end())
@@ -937,6 +941,14 @@ namespace ai::hyjal
                 Post const& p = spots[i];
                 if (!hits[i] || hits[i] < best || (hits[i] == best && !At(bot, p)) || !SafePost(bot, p))
                     continue;
+                // Do not step back out to a caster and strand the approaching
+                // melee train beyond the next Consecration.
+                if (std::any_of(bot->getAttackers().begin(), bot->getAttackers().end(), [&](Unit* c)
+                    {
+                        return c->GetVictim() == bot && (c->GetEntry() == NPC_GHOUL || c->GetEntry() == NPC_CRYPT
+                            || c->GetEntry() == NPC_ABOMI || c->GetEntry() == NPC_STALK)
+                            && Invader(bot, c) && !c->IsWithinDist3d(p.x, p.y, p.z, 8.f);
+                    })) continue;
                 for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
                 {
                     Player* h = ref->getSource();
@@ -1108,14 +1120,61 @@ namespace ai::hyjal
 
         constexpr unsigned BearLimit = 3;
 
-        Unit* ShareAbomination(Player* bot, Post const* post, unsigned wave)
+        // Only the wave GUIDs supplied by Jaina or Thrall are eligible.
+        // A bear meets the pack at the field, before it reaches the paladin.
+        Unit* GateAbomination(Player* bot, Post const& road, bool bear)
+        {
+            auto const* instance = dynamic_cast<instance_mount_hyjal const*>(bot->GetMap()->GetInstanceData());
+            if (!instance) return nullptr;
+            Unit* best = nullptr;
+            for (auto const& guid : instance->GetWaveSpawns())
+            {
+                if (guid.GetEntry() != NPC_ABOMI) continue;
+                Creature* c = bot->GetMap()->GetCreature(guid);
+                if (!Invader(bot, c)) continue;
+                if (bear)
+                {
+                    Unit* victim = c->GetVictim();
+                    if (victim && victim->IsPlayer() && victim->getClass() == CLASS_DRUID
+                        && PlayerbotAI::IsTank(static_cast<Player*>(victim))) continue;
+                    if (bot->CanReachWithMeleeAttack(c))
+                        return c;
+                    if (victim && victim->IsPlayer() && c->CanReachWithMeleeAttack(victim)) continue;
+                    if (c->IsInCombat() && victim && victim->IsPlayer()
+                        && !c->IsWithinDist3d(road.x, road.y, road.z, 35.f)) continue;
+                }
+                else
+                {
+                    if (!c->IsWithinDistInMap(bot, 18.f)) continue;
+                    if (best && (best->GetVictim() == bot) != (c->GetVictim() == bot))
+                    {
+                        if (c->GetVictim() == bot) best = c;
+                        continue;
+                    }
+                }
+                if (!best || bot->GetDistance(c) < bot->GetDistance(best)) best = c;
+            }
+            return best;
+        }
+
+        void FreeAction(PlayerbotAI* ai)
+        {
+            Player* bot = ai->GetBot();
+            constexpr uint32 potion = 5634, aura = 6615;
+            if (bot->isRealPlayer() || bot->HasAura(aura) || bot->IsStunned()
+                || bot->IsNonMeleeSpellCasted(false, false, true)) return;
+            ItemPrototype const* proto = sObjectMgr.GetItemPrototype(potion);
+            if (proto && bot->IsSpellReady(proto->Spells[0].SpellId, proto) && bot->CanUseItem(proto) == EQUIP_ERR_OK)
+                partysupply::UseSupplyItemAction(ai).Use(potion);
+        }
+
+        Unit* ShareAbomination(Player* bot, unsigned wave)
         {
             constexpr uint32 Growl = 6795;
-            // Alliance retains its staging circle. Horde tanks follow the actual pack.
+            bool const horde = Horde(bot);
             auto onDuty = [&](Player* p)
             {
-                return post ? partypos::ReachedPoint2d(p, post->x, post->y, 3.f)
-                            : &HordeStation(p, wave) == &HordeCorner;
+                return !horde || &HordeStation(p, wave) == &HordeCorner;
             };
             auto available = [&](Player* bear)
             {
@@ -1124,30 +1183,37 @@ namespace ai::hyjal
                     && bear->IsSpellReady(Growl) && bear->CanReactInCombat()
                     && (bear->GetShapeshiftForm() == FORM_BEAR || bear->GetShapeshiftForm() == FORM_DIREBEAR);
             };
-            if (!bot->IsInCombat() || !available(bot)) return nullptr;
+            if (!available(bot)) return nullptr;
             unsigned const load = AbominationLoad(bot);
             if (load >= BearLimit) return nullptr;
 
             std::vector<std::tuple<unsigned, uint32, Player*>> bears;
             bears.emplace_back(load, bot->GetGUIDLow(), bot);
-            // Both bears must rank the same paladin targets before applying
-            // their individual load/slot. Take the weakest lead first.
+            // Both bears rank the same pack. Rescue first, then take the weakest lead.
             std::vector<std::tuple<float, uint32, Unit*>> targets;
             for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
             {
                 Player* p = ref->getSource();
                 if (!p || p == bot || !p->IsInWorld() || !p->IsInMap(bot) || !p->IsAlive()
                     || p->IsGameMaster() || p->HasCharmer()) continue;
-                if (p->IsInCombat() && available(p))
+                if (available(p))
                 {
                     unsigned const other = AbominationLoad(p);
                     if (other < BearLimit) bears.emplace_back(other, p->GetGUIDLow(), p);
                 }
-                if (p->getClass() != CLASS_PALADIN || !PlayerbotAI::IsTank(p) || !onDuty(p)) continue;
-                for (Unit* mob : p->getAttackers())
-                    if (mob->GetEntry() == NPC_ABOMI && mob->GetVictim() == p && Invader(bot, mob)
-                        && p->CanReachWithMeleeAttack(mob))
-                        targets.emplace_back(tanksplit::ThreatLead(*mob, *p), mob->GetGUIDLow(), mob);
+            }
+            auto const* instance = dynamic_cast<instance_mount_hyjal const*>(bot->GetMap()->GetInstanceData());
+            if (!instance) return nullptr;
+            for (auto const& guid : instance->GetWaveSpawns())
+            {
+                if (guid.GetEntry() != NPC_ABOMI) continue;
+                Creature* mob = bot->GetMap()->GetCreature(guid);
+                if (!Invader(bot, mob) || !mob->GetVictim() || !PossibleAttackTargetsValue::AllowsTarget(mob, bot)) continue;
+                Unit* victim = mob->GetVictim();
+                Player* tank = victim->IsPlayer() && PlayerbotAI::IsTank(static_cast<Player*>(victim))
+                    ? static_cast<Player*>(victim) : nullptr;
+                if (tank && (tank->getClass() != CLASS_PALADIN || tank->GetGroup() != bot->GetGroup())) continue;
+                targets.emplace_back(tank ? tanksplit::ThreatLead(*mob, *tank) : -1.f, mob->GetGUIDLow(), mob);
             }
             if (targets.empty()) return nullptr;
             std::sort(targets.begin(), targets.end());
@@ -1157,46 +1223,38 @@ namespace ai::hyjal
             {
                 Player* bear = std::get<2>(slot);
                 auto it = targets.begin();
-                // Alliance keeps its fixed rank even if that mob is out of reach.
-                if (!post)
-                    while (it != targets.end() && !bear->CanReachWithMeleeAttack(std::get<2>(*it)))
-                        ++it;
+                while (it != targets.end() && !bear->CanReachWithMeleeAttack(std::get<2>(*it))) ++it;
                 if (it == targets.end()) continue;
-                if (bear == bot)
-                {
-                    Unit* mob = std::get<2>(*it);
-                    return (!post || bot->CanReachWithMeleeAttack(mob)) ? mob : nullptr;
-                }
+                if (bear == bot) return std::get<2>(*it);
                 targets.erase(it);
             }
             return nullptr;
         }
 
-        // Re-evaluate the current pack from the road. The outside fiends
-        // can otherwise follow path 9 past the field without ever turning.
-        bool GateContact(Player* bot, Creature*& flank, bool& inField)
+        // First aggro is enough. A healing threat switch must not send the
+        // collector back to intercept or require a melee hit to resume the pull.
+        bool GateContact(Player* bot)
         {
             Map* map = bot->GetMap();
             encounterstate::Key const key{reinterpret_cast<std::uintptr_t>(map),
                 bot->GetInstanceId(), bot->GetGroup()->GetId()};
             auto shift = encounterstate::SharedStore<DefenseShift>().Find(key, WorldTimer::getMSTime());
             if (!shift) return false;
-            bool approaching = false;
+            if (shift->contact) return true;
             for (auto const& guid : shift->incoming)
             {
                 Creature* c = map->GetCreature(guid);
                 if (!c || c->GetEntry() == NPC_GARGO || c->GetEntry() == NPC_FROST
                     || c->GetEntry() == NPC_INFERNAL || !Invader(bot, c)) continue;
-                if (c->IsWithinDist3d(HordeGate.x, HordeGate.y, HordeGate.z, 17.f))
-                    approaching = true;
-                if (bot->IsWithinDistInMap(c, 8.f)) inField = true;
-                if (c->GetEntry() == NPC_CRYPT && !c->GetVictim()
-                    && c->GetPositionX() > HordeGate.x + 8.f && c->GetPositionY() > HordeGate.y
-                    && bot->IsWithinDistInMap(c, 30.f) && bot->CanAttack(c)
-                    && (!flank || bot->GetDistance(c) < bot->GetDistance(flank)))
-                    flank = c;
+                Unit* victim = c->GetVictim();
+                if (victim && victim->IsPlayer() && static_cast<Player*>(victim)->GetGroup() == bot->GetGroup()
+                    && c->IsWithinDist3d(HordeIntercept.x, HordeIntercept.y, HordeIntercept.z, 35.f))
+                {
+                    shift->contact = true;
+                    return true;
+                }
             }
-            return approaching;
+            return false;
         }
 
         std::vector<Creature*> Approaching(Player* bot)
@@ -1511,10 +1569,10 @@ namespace ai::hyjal
             if (&station == &TrollSide && StageRearHealer(ai, duty)) return true;
             bool const opening = !returning && &station == &HordeCorner && bot->getClass() == CLASS_PALADIN;
             if (&station == &TrollSide && PlayerbotAI::IsHeal(bot) && ApproachTrollFork(ai)) return true;
-            if (Ride(ai, opening ? HordeGate : station)) return true;
+            if (Ride(ai, opening ? HordeIntercept : station)) return true;
             if (opening)
-                return !partypos::ReachedPoint2d(bot, HordeGate.x, HordeGate.y, 30.f)
-                    && SafePost(bot, HordeGate) && Move(ai, HordeGate);
+                return !partypos::ReachedPoint2d(bot, HordeIntercept.x, HordeIntercept.y, 30.f)
+                    && SafePost(bot, HordeIntercept) && Move(ai, HordeIntercept);
             if (&station == &TrollSide && (PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot)))
                 return !At(bot, TrollDoor) && SafePost(bot, TrollDoor) && Move(ai, TrollDoor);
             if (&station == &TrollSide && bot->getClass() == CLASS_HUNTER)
@@ -1570,9 +1628,7 @@ namespace ai::hyjal
         if (!HoldingGate(bot)) return nullptr;
         unsigned const wave = bot->GetMap()->GetVariableManager().GetVariable(WORLD_STATE_MOUNT_HYJAL_WAVES);
         if (!wave || wave > 8) return nullptr;
-        if (Horde(bot)) return ShareAbomination(bot, nullptr, wave);
-        Post const* post = TankPost(bot, CasterWave(bot, wave));
-        return post ? ShareAbomination(bot, post, wave) : nullptr;
+        return ShareAbomination(bot, wave);
     }
 
     Player* Owner(Player* bot, Unit* enemy, bool* canAssist)
@@ -1636,7 +1692,8 @@ namespace ai::hyjal
     bool Preparing(Player* bot)
     {
         return HoldingGate(bot) && bot->GetMap()->GetVariableManager().GetVariable(WORLD_STATE_MOUNT_HYJAL_WAVES)
-            && PlayerbotAI::IsTank(bot) && At(bot, Horde(bot) ? HordeGate : Road) && !Approaching(bot).empty();
+            && PlayerbotAI::IsTank(bot) && At(bot, Horde(bot) ? HordeGate : Road)
+            && (Horde(bot) ? GateContact(bot) : !Approaching(bot).empty());
     }
 
     bool Defend(PlayerbotAI* ai, encountercombat::WavePost& post)
@@ -1664,8 +1721,7 @@ namespace ai::hyjal
         bool const collector = tank && bot->getClass() == CLASS_PALADIN;
         bool const frontAir = horde && wave == (second ? 2u : 6u);
         bool const layingField = collector && !post.field && !returning && !response && !frontAir;
-        // Ranged gate waves. Leave the road on a successful cast, before the
-        // first attacker reaches melee or acquires the paladin as its victim.
+        // On ranged waves break sight as soon as the field is down.
         bool const pullToCover = horde && collector && !returning && !response
             && (second ? wave == 1 || wave == 5 || wave == 6 || wave == 8
                        : wave == 1 || wave == 3 || wave == 4 || wave == 5 || wave == 8);
@@ -1724,28 +1780,42 @@ namespace ai::hyjal
         if (station == &TrollSide && bot->getClass() == CLASS_HUNTER)
             if (Unit* enemy = RearGargoyle(bot))
                 return Pursue(ai, enemy);
+        Unit* pursuit = nullptr;
+        if (tank && !response && !returning)
+        {
+            if (collector)
+            {
+                pursuit = GateAbomination(bot, road, false);
+                if (pursuit) FreeAction(ai);
+            }
+            else if (bot->getClass() == CLASS_DRUID && !post.arrived && !AbominationLoad(bot))
+            {
+                if (Unit* add = GateAbomination(bot, road, true))
+                {
+                    // Let the ordinary tank FSM pick up and taunt on contact.
+                    if (bot->CanReachWithMeleeAttack(add))
+                    {
+                        post.arrived = true;
+                        return false;
+                    }
+                    if (!SafePost(bot, road)) return false;
+                    if (!At(bot, road)) return Move(ai, road);
+                    botmove::Hold(bot, MovementOwner::BossMechanic);
+                    return false;
+                }
+            }
+        }
         if (layingField)
         {
-            if (!SafePost(bot, road)) return false;
-            if (!At(bot, road)) return Move(ai, road);
+            bool const intercept = horde && !GateContact(bot);
+            Post const& point = intercept ? HordeIntercept : road;
+            if (!SafePost(bot, point)) return false;
+            if (!At(bot, point)) return Move(ai, point, intercept ? nullptr : pursuit);
             botmove::Hold(bot, MovementOwner::BossMechanic);
-            bool inField = false;
-            if (horde)
-            {
-                Creature* flank = nullptr;
-                bool const contact = GateContact(bot, flank, inField);
-                if (flank && !ai->SkillIssuedThisTick() && !bot->IsNonMeleeSpellCasted(false))
-                {
-                    uint32 const pull = ai->GetAiObjectContext()->GetValue<uint32>("spell id", "exorcism")->Get();
-                    if (pull && bot->IsSpellReady(pull) && ai->CanCastSpell(pull, flank, 0)
-                        && ai->CastSpell(pull, flank, nullptr, false)) return true;
-                }
-                if (!contact) return false;
-            }
+            if (intercept) return false;
             uint32 const id = ai->GetAiObjectContext()->GetValue<uint32>("spell id", "consecration")->Get();
             DynamicObject* field = id ? bot->GetDynObject(id) : nullptr;
-            if (field && field->IsInWorld() && field->GetDuration() && At(field, road)
-                && (!horde || inField))
+            if (field && field->IsInWorld() && field->GetDuration() && At(field, road))
             {
                 post.field = true;
                 sLog.outDebug("[HYJAL-GATE] instance=%u wave=%u tank=%u field=%u cover=%u",
@@ -1759,12 +1829,12 @@ namespace ai::hyjal
                     return false;
                 if (!pullToCover) return true;
                 post.field = true;
-                if (SafePost(bot, HordeCorner)) Move(ai, HordeCorner);
+                if (SafePost(bot, HordeCorner)) Move(ai, HordeCorner, pursuit);
                 return true;
             }
         }
         if (pullToCover && post.field && !post.arrived && !At(bot, HordeCorner))
-            return SafePost(bot, HordeCorner) && Move(ai, HordeCorner);
+            return SafePost(bot, HordeCorner) && Move(ai, HordeCorner, pursuit);
 
         // Assemble behind the tanks. Melee may close after contact, while
         // tanks and the back line keep their posts during the wave.
@@ -1838,7 +1908,7 @@ namespace ai::hyjal
         float const tolerance = post.arrived && !cover && !(horde && tank) && !(caster && (tank || healer)) ? 3.f : PostTolerance;
         if (!partypos::ReachedPoint2d(bot, dest.x, dest.y, tolerance))
         {
-            bool const moving = Move(ai, dest);
+            bool const moving = Move(ai, dest, pursuit);
             return moving && !healer;
         }
         post.arrived = true;
