@@ -1255,13 +1255,11 @@ namespace ai::encountercombat
         if (hyjal::Invader(bot, target) || solarian::ClearAgent(bot, target)
             || (hydross::PriorityAdd(bot, target) && hydross::AllowsTarget(bot, target)))
             return ReadyToClear(bot, target) ? ThreatDecision{ThreatAction::Allow, false} : ThreatDecision{};
-        bool const fish = target->GetEntry() == morogrim::Lurker && bot->GetMapId() == morogrim::Map;
-        bool const bird = IsHatchling(target) && bot->GetMapId() == 568;
-        if ((!fish && !bird) || !target->IsAlive() || !target->IsInWorld() || !target->IsInMap(bot)
-            || !target->IsInCombat() || target->GetCombatManager().IsInEvadeMode()
-            || PlayerbotAI::IsTank(bot) || combatcontrol::IsImmuneToTaunt(target)) return {};
-        if (bird && (!Active(bot) || !static_cast<Creature*>(target)->IsTemporarySummon())) return {};
-        auto decision = fish ? morogrim::PackThreat(bot, target) : janalai::PackThreat(bot, target);
+        // Encounter policies own the pickup and OT exception. The low-health
+        // finish window below remains shared and is evaluated per cast.
+        ThreatDecision decision;
+        if (bot->GetMapId() == morogrim::Map) decision = morogrim::PackThreat(bot, target);
+        else if (bot->GetMapId() == 568) decision = janalai::PackThreat(bot, target);
         if (decision.control && !decision.Applies() && ReadyToClear(bot, target))
             decision.action = ThreatAction::Allow;
         return decision;

@@ -106,6 +106,11 @@ namespace tanksplit
     //   take  = true  ⇒ 我可以去拉 / 继续拉（why = assigned，owner = 我从谁手里接的，0 = 无）
     //   take  = false ⇒ 让给队友坦（why = taken-by-peer，owner = 那名坦克）
     //   why   = single-tank ⇒ 队里没有第二个在附近的活坦（行为与改动前完全一致）
+    // Pickup and slow coverage use the creature's opening threshold. Carry
+    // movement and deliberate transfers keep their independent safety margin.
+    bool PickupSecured(Player* tank, Unit* mob, float lead);
+    bool WaveHeldByParty(Player* member, Unit* mob);
+
     struct Verdict
     {
         bool    take  = true;

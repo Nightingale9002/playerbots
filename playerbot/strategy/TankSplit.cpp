@@ -1,5 +1,7 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/BotCombatRank.h"
+#include "playerbot/EncounterCombat.h"
+#include "playerbot/strategy/actions/AttackAction.h"
 #include "playerbot/encounters/akilzon/akilzon.h"
 #include "playerbot/encounters/magtheridon/magtheridon.h"
 #include "playerbot/strategy/TankSplit.h"
@@ -8,6 +10,23 @@
 
 namespace tanksplit
 {
+    bool PickupSecured(Player* tank, Unit* mob, float lead)
+    {
+        if (mob->GetVictim() != tank) return false;
+        using namespace ai::encountercombat;
+        if (CommittedWaveTarget(tank, mob) || IsPackSeedTarget(tank, mob)
+            || (waves::IsHatchling(mob) && waves::Active(tank)))
+            return ai::AttackAction::CollectorHasLead(tank, mob);
+        return HasSecuredMob(*mob, *tank, lead);
+    }
+
+    bool WaveHeldByParty(Player* member, Unit* mob)
+    {
+        Unit* victim = mob->GetVictim();
+        Player* tank = victim && victim->IsPlayer() ? static_cast<Player*>(victim) : nullptr;
+        return UsableTank(tank) && SameParty(member, tank) && ai::AttackAction::CollectorHasLead(tank, mob);
+    }
+
     std::map<Unit*, Player*> OpeningShares(Player* bot, PullPlan const& plan)
     {
         std::map<Unit*, Player*> shares;

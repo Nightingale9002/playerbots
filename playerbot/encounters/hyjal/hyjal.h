@@ -32,6 +32,7 @@ namespace ai::hyjal
     bool IdleRebirth(Player* bot);
     Unit* StunSource(Player* bot);
     bool OverloadsBear(Player* bot, Unit* enemy, unsigned& added);
+    Player* RescueBear(Player* bot, Unit* enemy, float range);
     bool DeferPickup(Player* bot, Unit* enemy);
     Unit* AbominationHandoff(Player* bot);
     bool Defend(PlayerbotAI* ai, encountercombat::WavePost& post);

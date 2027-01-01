@@ -21645,7 +21645,7 @@ namespace ai
             {
                 return enemy && enemy->IsAlive() && enemy->IsInWorld() && enemy->IsInMap(bot)
                     && enemy->GetVictim() == bot
-                    && !tanksplit::HasSecuredMob(*enemy, *bot, tanksplit::ThreatLead(*enemy, *bot));
+                    && !tanksplit::PickupSecured(bot, enemy, tanksplit::ThreatLead(*enemy, *bot));
             });
         int onMe = 0;
         Unit* lost = nullptr;       // 已经有我的仇恨、但 victim 确实在打别人（丢仇恨）
@@ -21694,13 +21694,17 @@ namespace ai
             float const d = bot->GetDistance(u);
             // The creature template can list melee damage while its AI stays at range.
             bool const melee = friendlyVictim && TankRescueMelee(u, victim);
-            bool const urgent = friendlyVictim && (assignedPickup || urgentPickup(victim, d, melee));
+            Player* const responder = friendlyVictim && gateWave && !pullPlan.handoff && !assignedPickup
+                ? ai::hyjal::RescueBear(bot, u, pickupRange) : nullptr;
+            if (responder && responder != bot) continue;
+            bool const urgent = friendlyVictim && (responder || assignedPickup || urgentPickup(victim, d, melee));
             if (friendlyVictim && !urgent && !heldThreatStable)
                 continue;
             float const mine = u->getThreatManager().getThreat(bot);
             if (partypos::EngagedByParty(bot, u) && tanksplit::Decide(bot, u).take)
             {
                 float const lead = tanksplit::ThreatLead(*u, *bot);
+                bool const secured = tanksplit::PickupSecured(bot, u, lead);
                 // A distant caster cannot receive this swing. Build threat on
                 // reachable invaders first, even after the maintenance minimum:
                 // a projected Seed explosion can cost more than that minimum.
@@ -21708,7 +21712,6 @@ namespace ai
                 {
                     // Unsecured targets still come first. Once secured, build
                     // room for a first blast before padding an already safe lead.
-                    bool const secured = tanksplit::HasSecuredMob(*u, *bot, lead);
                     double deficit = 0.;
                     if (secured && !seedCasters.empty() && AttackAction::IsEliteThreatTarget(u)
                         && !PossibleAttackTargetsValue::IgnoresThreat(u))
@@ -21725,7 +21728,7 @@ namespace ai
                         gateOrder = order;
                     }
                 }
-                if ((!lowThreat || lead < lowestLead) && !tanksplit::HasSecuredMob(*u, *bot, lead)
+                if ((!lowThreat || lead < lowestLead) && !secured
                     && (u->GetVictim() == bot || !tanksplit::GiveWayToIdlePeer(bot, u)))
                 {
                     lowThreat = u;
@@ -21922,7 +21925,8 @@ namespace ai
                 Unit* focus = encountergroup::Focus(bot);
                 if (focus && encountergroup::IsOwner(bot, focus)) assigned = focus;
             }
-            if (!assigned && bot->GetMapId() == 534 && kind == TankKind::Bear)
+            if (!assigned && bot->GetMapId() == 534 && kind == TankKind::Bear
+                && !(rescue && ai::hyjal::HordeWave(bot)))
             {
                 // Horde packs keep both bears in Pickup/Taunt while the paladin
                 // takes every abomination. Keep critical rescues ahead of sharing.
@@ -22217,14 +22221,17 @@ namespace ai
 
         // Do not replace a rescue, a lost target or an explicit transfer.
         if (gateTarget && !rescue && !lost && !pullPlan.handoff && st == State::Maintain
-            && (onMe > 1 || !tanksplit::HasSecuredMob(*gateTarget, *bot, std::get<2>(gateOrder))))
+            && (onMe > 1 || !std::get<0>(gateOrder)))
             lowThreat = gateTarget;
         Unit* const rescueTarget = tankPickupAdds >= 1.0 ? rescue : nullptr;
         Unit* const approachTarget = rescueTarget ? rescueTarget : (lost ? lost : (lowThreat ? lowThreat : s.target));
         Unit* const approachVictim = approachTarget ? approachTarget->GetVictim() : nullptr;
         // A target fighting someone else will not close the gap to this tank.
         // Keep pursuit eligible after an instant pickup spell or a failed taunt.
-        bool const needsPursuit = approachVictim && approachVictim != bot
+        // A previous attack target can outlive the handoff to the rescue bear.
+        bool const delegated = gateWave && !pullPlan.handoff && kind == TankKind::PaladinProt
+            && approachVictim && approachVictim != bot && ai::hyjal::RescueBear(bot, approachTarget, pickupRange);
+        bool const needsPursuit = !delegated && approachVictim && approachVictim != bot
             && (!bot->CanReachWithMeleeAttack(approachTarget) || !bot->IsWithinLOSInMap(approachTarget, true));
         if (needsPursuit && !survivalNeeded && !needPrep && (st != State::Idle || bot->IsInCombat())
             && TankApproach(ai, m, s, approachTarget, true))
@@ -22302,7 +22309,7 @@ namespace ai
             && TankChargeOpener(ai, m, s, s.target))
             return TickResult::Acted;
         bool const interceptingTarget = lowThreat != nullptr || lost != nullptr;
-        if (st == State::Maintain && !needsPursuit && !rescue
+        if (st == State::Maintain && !delegated && !needsPursuit && !rescue
             && TankApproach(ai, m, s, approachTarget, interceptingTarget))
             return acted ? TickResult::Acted : HoldWait(m, "tank-approach");
 

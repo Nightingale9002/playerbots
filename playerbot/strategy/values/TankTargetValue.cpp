@@ -153,7 +153,7 @@ public:
             return;
         bool const engaged = PossibleAttackTargetsValue::IsEngagedAttacker(creature, bot);
         bool const needsThreat = engaged && !otherTank
-            && !tanksplit::HasSecuredMob(*creature, *bot, tanksplit::ThreatLead(*creature, *bot));
+            && !tanksplit::PickupSecured(bot, creature, tanksplit::ThreatLead(*creature, *bot));
         int const duty = attackingFriend ? 2 : (needsThreat ? 1 : 0);
 
         int const priority = PossibleAttackTargetsValue::CompareFocusPriority(creature, result, bot);

@@ -3,6 +3,7 @@
 #include "playerbot/EncounterSpread.h"
 #include "playerbot/EncounterCombat.h"
 #include "playerbot/strategy/TankSplit.h"
+#include "playerbot/CombatControl.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 #include "playerbot/BotMovement.h"
 #include "Entities/DynamicObject.h"
@@ -361,7 +362,7 @@ namespace ai::morogrim
                 Creature* add=boss->GetMap()->GetCreature(pair.first);
                 return add && add->IsAlive() && add->IsInCombat() && !add->GetCombatManager().IsInEvadeMode()
                     && !targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(add))
-                    && !tanksplit::SecuredByParty(member,add);
+                    && !tanksplit::WaveHeldByParty(member,add);
             });
             for (auto const& pair:s.side)
             {
@@ -456,6 +457,11 @@ namespace ai::morogrim
 
     encountercombat::ThreatDecision PackThreat(Player* bot, Unit* target)
     {
+        // Only Tidewalker's own murlocs may keep burning after a verified OT.
+        if (!target || target->GetEntry() != Lurker || bot->GetMapId() != Map
+            || !target->IsAlive() || !target->IsInWorld() || !target->IsInMap(bot)
+            || !target->IsInCombat() || target->GetCombatManager().IsInEvadeMode()
+            || PlayerbotAI::IsTank(bot) || combatcontrol::IsImmuneToTaunt(target)) return {};
         auto s=encountergroup::TideState(bot);
         if (!s || target->GetSpawnerGuid()!=s->boss || !Active(bot,*s)) return {};
         ObjectGuid const guid=target->GetObjectGuid();

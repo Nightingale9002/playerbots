@@ -1,6 +1,7 @@
 #include "playerbot/SpellTargetAdmission.h"
 #include "playerbot/EncounterCombat.h"
 #include "playerbot/strategy/TankSplit.h"
+#include "playerbot/CombatControl.h"
 #include "playerbot/strategy/values/PossibleAttackTargetsValue.h"
 // Migrated from playerbot/Janalai*.h (file-architecture move only; bombgrid static state is now single-instance).
 #include "playerbot/encounters/janalai/janalai.h"
@@ -485,6 +486,12 @@ static bool HoldingBombPoint(Player* bot)
 encountercombat::ThreatDecision PackThreat(Player* bot, Unit* target)
 {
     using namespace encountercombat;
+    // The permanent OT release belongs to this encounter's hatchlings only.
+    if (!target || !target->IsCreature() || !waves::IsHatchling(target)
+        || !target->IsAlive() || !target->IsInWorld() || !target->IsInMap(bot)
+        || !target->IsInCombat() || target->GetCombatManager().IsInEvadeMode()
+        || PlayerbotAI::IsTank(bot) || combatcontrol::IsImmuneToTaunt(target)
+        || !static_cast<Creature*>(target)->IsTemporarySummon() || !ActiveInstance(bot)) return {};
     auto history = InstanceState(bot);
     // Resolve a hit between two arena observations without scanning the raid.
     Unit* victim = target->GetVictim();
@@ -516,7 +523,7 @@ std::vector<Creature*> Hatchlings(Player* bot) {
             }
             if (!bot->CanAttack(add) || add->GetDistance(x, y, z, DIST_CALC_NONE) >= 60.0f * 60.0f) continue;
             if (!needsSlow && !targetpolicy::IgnoresAoe(PossibleAttackTargetsValue::IgnoreModeOf(add)))
-                needsSlow = !tanksplit::SecuredByParty(bot, add);
+                needsSlow = !tanksplit::WaveHeldByParty(bot, add);
             adds.push_back(add);
         }
         // Decide the slow duty before estimating this wave's damage roster.
