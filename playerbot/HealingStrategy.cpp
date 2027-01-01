@@ -10,6 +10,7 @@
 #include "EncounterCombat.h"
 #include "playerbot/encounters/morogrim/morogrim.h"
 #include "playerbot/PlayerbotAI.h"
+#include "encounters/hyjal/hyjal.h"
 #include "encounters/nightbane/nightbane.h"
 #include "encounters/magtheridon/magtheridon.h"
 
@@ -67,6 +68,8 @@ ai::healing::Strategy ai::healing::For(Player* bot)
 {
     Player* patient=nullptr;
     bool pressure=false, dedicated=false;
+    if (bot && bot->GetMapId()==534 && hyjal::HealDuty(bot,patient,dedicated))
+        return {true,patient,dedicated ? patient : nullptr,!dedicated,100.f,true,patient!=nullptr,dedicated};
     if (bot && bot->GetMapId()==550)
     {
         if (Player* holder=solarian::SoakPatient(bot))

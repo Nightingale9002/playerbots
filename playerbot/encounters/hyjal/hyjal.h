@@ -9,6 +9,7 @@ namespace ai::encountercombat { struct WavePost; }
 
 namespace ai::hyjal
 {
+    bool HealDuty(Player* bot, Player*& patient, bool& dedicated);
     bool Swarmed(Player* bot);
     bool BlocksSwarmHeal(Player* bot, SpellEntry const* spell, Unit* target);
     unsigned SwarmDamage(Player* healer);

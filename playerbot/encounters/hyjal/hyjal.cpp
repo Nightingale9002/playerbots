@@ -288,7 +288,7 @@ namespace ai::hyjal
             encounterposition::DriveBossToPoint(ai, bot, point, MovementOwner::BossMechanic, state->moveAt, state->logAt);
         }
 
-        unsigned BackLineRank(Player* bot, bool heal, unsigned& count, bool livingOnly = false)
+        unsigned BackLineRank(Player* bot, bool heal, unsigned& count)
         {
             // Keep slots stable through death and battle resurrection.
             unsigned rank = 0;
@@ -298,7 +298,6 @@ namespace ai::hyjal
                 Player* member = ref->getSource();
                 if (!member || !member->IsInWorld() || !member->IsInMap(bot) || member->IsGameMaster()
                     || PlayerbotAI::IsTank(member) || PlayerbotAI::IsHeal(member) != heal) continue;
-                if (livingOnly && (!member->IsAlive() || member->HasCharmer())) continue;
                 if (!heal && (!member->GetPlayerbotAI() || member->GetPlayerbotAI()->IsMelee(member))) continue;
                 if (member->GetGUIDLow() < bot->GetGUIDLow()) ++rank;
                 ++count;
@@ -724,9 +723,84 @@ namespace ai::hyjal
             bool supporting = false;
         };
 
+        struct Coverage
+        {
+            Player* patient = nullptr;
+            bool primary = false;
+            bool rear = false;
+        };
+
+        // One roster for both travel and healing. Never reserve a bot slot for a
+        // human healer, or omit a distant tank while the two teams are splitting.
+        Coverage CoverageFor(Player* bot, bool wave)
+        {
+            std::vector<Player*> tanks;
+            std::vector<Player*> healers;
+            for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* p = ref->getSource();
+                if (!p || !p->IsInWorld() || !p->IsInMap(bot) || !p->IsAlive() || p->IsGameMaster()
+                    || p->HasCharmer() || p->IsBeingTeleported()) continue;
+                if (PlayerbotAI::IsTank(p)) tanks.push_back(p);
+                else if (p->GetPlayerbotAI() && !p->isRealPlayer() && PlayerbotAI::IsHeal(p)
+                    && !Swarmed(p)) healers.push_back(p);
+            }
+            auto guid = [](Player* a, Player* b) { return a->GetGUIDLow() < b->GetGUIDLow(); };
+            std::sort(tanks.begin(), tanks.end(), guid);
+            std::sort(healers.begin(), healers.end(), guid);
+            Player* main = nullptr;
+            Player* fire = nullptr;
+            if (wave)
+            {
+                for (Player* tank : tanks)
+                    if (tank->getClass() == CLASS_PALADIN) { main = tank; break; }
+            }
+            else
+            {
+                Tanks const assigned = Assign(bot);
+                main = assigned.main;
+                fire = assigned.fire;
+            }
+            if (std::find(tanks.begin(), tanks.end(), main) == tanks.end())
+                main = tanks.empty() ? nullptr : tanks.front();
+            bool const spare = healers.size() > tanks.size();
+
+            // Prefer paladin, discipline priest and resto druid on separate
+            // tanks. Leave holy priest available for the second main tank slot.
+            auto take = [&](unsigned preferred)
+            {
+                auto best = healers.end();
+                int bestRank = 100;
+                for (auto it = healers.begin(); it != healers.end(); ++it)
+                {
+                    Player* h = *it;
+                    unsigned const cls = h->getClass();
+                    int rank = cls == CLASS_PALADIN ? 1 : cls == CLASS_PRIEST ? 2 : cls == CLASS_DRUID ? 3 : 4;
+                    if (cls == preferred) rank = 0;
+                    if (preferred == CLASS_PRIEST && cls == CLASS_PRIEST
+                        && dpsfsm::DetectSpec(h->GetPlayerbotAI()) != dpsfsm::Spec::Discipline) rank = 2;
+                    if (rank < bestRank) { best = it; bestRank = rank; }
+                }
+                if (best == healers.end()) return false;
+                bool const mine = *best == bot;
+                healers.erase(best);
+                return mine;
+            };
+            auto rear = [wave](Player* t) { return wave && t && t->getClass() == CLASS_DRUID; };
+            if (main && take(CLASS_PALADIN)) return {main, spare, rear(main)};
+            unsigned off = 0;
+            for (Player* t : tanks)
+            {
+                if (t == main || (!wave && t != fire)) continue;
+                if (take(off++ ? CLASS_DRUID : CLASS_PRIEST)) return {t, spare, rear(t)};
+            }
+            if (main && take(CLASS_PRIEST)) return {main, false, rear(main)};
+            return {};
+        }
+
         // Thrall's mixed waves last at most 155/190 seconds. Clearing the
         // final enemy starts the next wave immediately, regardless of timer.
-        Post const& HordeStation(Player* bot, unsigned wave, bool* returning = nullptr)
+        Post const& HordeStation(Player* bot, unsigned wave, bool* returning = nullptr, Coverage const* duty = nullptr)
         {
             bool const second = bot->GetMap()->GetInstanceData()->GetData(TYPE_KAZROGAL) == DONE;
             bool const air = second ? wave == 2 : wave == 2 || wave == 4 || wave == 7;
@@ -754,14 +828,7 @@ namespace ai::hyjal
                 return front;
             }
 
-            bool relief = false;
-            if (PlayerbotAI::IsHeal(bot))
-            {
-                unsigned count;
-                unsigned const rank = BackLineRank(bot, true, count, true);
-                // Do not let dead responders occupy both healing seats on the next wave.
-                relief = rank < (count >= 5 ? 2u : count / 3);
-            }
+            bool const relief = PlayerbotAI::IsHeal(bot) && (duty ? duty->rear : CoverageFor(bot, true).rear);
             if (relief || bot->getClass() == CLASS_HUNTER
                 || (tank && bot->getClass() == CLASS_DRUID)) return rear;
 
@@ -1028,6 +1095,19 @@ namespace ai::hyjal
                     result.push_back(c);
             return result;
         }
+    }
+
+    bool HealDuty(Player* bot, Player*& patient, bool& dedicated)
+    {
+        if (!HoldingGate(bot) || !PlayerbotAI::IsHeal(bot) || bot->isRealPlayer()) return false;
+        unsigned const wave = bot->GetMap()->GetVariableManager().GetVariable(WORLD_STATE_MOUNT_HYJAL_WAVES);
+        if (wave > 8) return false;
+        Coverage const duty = CoverageFor(bot, wave != 0);
+        patient = duty.patient;
+        dedicated = patient && duty.primary && !patient->getAttackers().empty()
+            && bot->IsWithinDistInMap(patient, dpsfsm::HealingTargetRange(bot))
+            && bot->IsWithinLOSInMap(patient, true);
+        return true;
     }
 
     bool Swarmed(Player* bot)
@@ -1414,7 +1494,8 @@ namespace ai::hyjal
         if (!wave || wave > 8) { post = {}; return !horde && !wave && BossPosition(ai); }
         bool const second = map->GetInstanceData()->GetData(horde ? TYPE_KAZROGAL : TYPE_WINTERCHILL) == DONE;
         bool returning = false;
-        Post const* station = horde ? &HordeStation(bot, wave, &returning) : nullptr;
+        Coverage const duty = horde && PlayerbotAI::IsHeal(bot) ? CoverageFor(bot, true) : Coverage{};
+        Post const* station = horde ? &HordeStation(bot, wave, &returning, &duty) : nullptr;
         bool const response = station == &TrollSide || station == &Camp;
         unsigned const serial = wave + (horde ? 18 : 0) + (second ? 9 : 0)
             + (response ? 36 : returning ? 72 : 0);
@@ -1426,10 +1507,31 @@ namespace ai::hyjal
         bool const tank = PlayerbotAI::IsTank(bot);
         bool const collector = tank && bot->getClass() == CLASS_PALADIN;
         bool const layingField = collector && !post.field && !returning && !response;
+        // Do not ride past a bear fighting on the approach to the trolls.
+        // Keep cover and the scheduled return ahead of escort movement.
+        Post const* shelter = station == &TrollSide ? AirCover(bot) : nullptr;
+        if (!shelter && !returning && duty.patient && !duty.patient->getAttackers().empty())
+        {
+            float const range = dpsfsm::HealingTargetRange(bot);
+            bool const covered = bot->IsWithinDistInMap(duty.patient, range) && bot->IsWithinLOSInMap(duty.patient, true);
+            if (!covered)
+            {
+                Post dest;
+                if (partypos::FindNearestCombatPosition(bot, duty.patient, 0.f, range - PostTolerance,
+                    dest.x, dest.y, dest.z, false, true) && SafePost(bot, dest))
+                    Move(ai, dest);
+                return false;
+            }
+            if (response && SafePost(bot, {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}))
+            {
+                botmove::Hold(bot, MovementOwner::BossMechanic);
+                return false;
+            }
+        }
         if (horde && Ride(ai, layingField ? road : *station)) return true;
         if (station == &TrollSide)
         {
-            if (Post const* shelter = AirCover(bot))
+            if (shelter)
             {
                 if (!At(bot, *shelter))
                 {
@@ -1518,6 +1620,9 @@ namespace ai::hyjal
                 || (At(bot, dest) && !bot->IsWithinLOSInMap(collectorTank, true))))
                 return false;
         }
+        if (!returning && duty.patient && !duty.patient->getAttackers().empty() && !cover
+            && (!duty.patient->IsWithinDist3d(dest.x, dest.y, dest.z, dpsfsm::HealingTargetRange(bot))
+                || !partypos::SlotHasLosTo(duty.patient, bot, dest.x, dest.y, dest.z))) return false;
         if (!SafePost(bot, dest)) return false;
         // A wider settling radius lets a tank drift back into the casters' sight.
         float const tolerance = post.arrived && !cover && !(horde && tank) && !(caster && (tank || healer)) ? 3.f : PostTolerance;
