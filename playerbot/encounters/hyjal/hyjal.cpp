@@ -48,9 +48,11 @@ namespace ai::hyjal
                 && map->GetVariableManager().GetVariable(WORLD_STATE_MOUNT_HYJAL_ENABLE);
         }
 
-        constexpr Post HordeGate{5540.f, -2606.f, 1480.21f};
+        // The approach bends toward the left guard. Align the ground field
+        // with pursuit toward the back line, keeping both tank posts in healing range.
+        constexpr Post HordeGate{5536.f, -2619.f, 1480.72f};
         constexpr Post HordeCorner{5518.f, -2614.f, 1483.82f};
-        constexpr Post HordeRear{5521.f, -2635.f, 1482.13f};
+        constexpr Post HordeRear{5520.f, -2646.f, 1480.90f};
         constexpr Post Camp{5487.f, -2706.f, 1481.89f};
         // Rear gargoyles stop to fight the troll defenders long before Thrall.
         constexpr Post TrollSide{5594.f, -2832.f, 1507.42f};
@@ -906,7 +908,7 @@ namespace ai::hyjal
                 {5531.f, -2608.f, 1482.16f}, {5534.f, -2614.f, 1481.37f},
                 {5540.f, -2614.f, 1480.3f}, HordeGate};
             CreatureList nearby;
-            GetCreatureListWithEntryInGrid(nearby, bot, {NPC_NECRO, NPC_BANSH, NPC_CRYPT}, 35.f);
+            GetCreatureListWithEntryInGrid(nearby, bot, {NPC_NECRO, NPC_BANSH}, 35.f);
             unsigned hits[sizeof(spots) / sizeof(spots[0])] = {};
             for (Creature* c : nearby)
                 if (Invader(bot, c) && c->IsInCombat() && !c->IsMoving())
@@ -1624,7 +1626,8 @@ namespace ai::hyjal
         // Ranged gate waves. Leave the road on a successful cast, before the
         // first attacker reaches melee or acquires the paladin as its victim.
         bool const pullToCover = horde && collector && !returning && !response
-            && (second ? wave == 1 || wave >= 5 : wave == 1 || wave == 3 || wave == 4 || wave == 5 || wave == 8);
+            && (second ? wave == 1 || wave == 5 || wave == 6 || wave == 8
+                       : wave == 1 || wave == 3 || wave == 4 || wave == 5 || wave == 8);
         // Do not ride past a bear fighting on the approach to the trolls.
         // Keep cover and the return after clearing ahead of escort movement.
         Post const* shelter = station == &TrollSide && bot->getClass() != CLASS_HUNTER ? AirCover(bot) : nullptr;
@@ -1716,7 +1719,7 @@ namespace ai::hyjal
         bool cover = false;
         if (horde && !response && !tank)
             for (Unit* c : bot->getAttackers())
-                if ((c->GetEntry() == NPC_NECRO || c->GetEntry() == NPC_BANSH || c->GetEntry() == NPC_CRYPT
+                if ((c->GetEntry() == NPC_NECRO || c->GetEntry() == NPC_BANSH
                         || (frontAir && c->GetEntry() == NPC_GARGO && !c->CanReachWithMeleeAttack(bot)))
                     && c->GetVictim() == bot && Invader(bot, c)
                     && !c->IsWithinDist3d(HordeCorner.x, HordeCorner.y, HordeCorner.z, 7.f))
@@ -1730,19 +1733,22 @@ namespace ai::hyjal
         if (!cover && !gatherRain && (melee || response) && post.arrived && bot->IsInCombat()) return false;
         if (!horde) station = tank ? TankPost(bot, caster) : &Rear;
         if (!station) return false;
-        Post dest = cover ? HordeCorner : *station;
+        // On a melee-only approach stay on the field, even before combat starts.
+        bool const holdField = horde && collector && post.field && !pullToCover;
+        Post dest = cover ? HordeCorner : holdField ? road : *station;
         if (horde && tank && !response && bot->IsInCombat())
         {
             // Only drag the pack under the gate tower for a ranged attacker.
             // Keep an already collected ground pack where it was intercepted.
             CreatureList ranged;
-            GetCreatureListWithEntryInGrid(ranged, bot, {NPC_NECRO, NPC_BANSH, NPC_CRYPT, NPC_GARGO}, 45.f);
+            GetCreatureListWithEntryInGrid(ranged, bot, {NPC_NECRO, NPC_BANSH, NPC_GARGO}, 45.f);
             bool const needsCover = std::any_of(ranged.begin(), ranged.end(), [bot](Creature* c)
             {
                 Unit* victim = c->GetVictim();
                 return victim && Invader(bot, c) && !c->CanReachWithMeleeAttack(victim)
                     && !c->IsWithinDist3d(HordeCorner.x, HordeCorner.y, HordeCorner.z, 7.f);
             });
+            if (needsCover) dest = HordeCorner;
             if (!needsCover && partypos::ReachedPoint2d(bot, HordeCorner.x, HordeCorner.y, 30.f)
                 && std::any_of(bot->getAttackers().begin(), bot->getAttackers().end(), [bot](Unit* c)
                     { return c->GetVictim() == bot && Invader(bot, c) && bot->CanReachWithMeleeAttack(c); }))
