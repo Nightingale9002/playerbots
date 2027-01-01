@@ -1,5 +1,6 @@
 
 #include "playerbot/PlayerbotAIConfig.h"
+#include "playerbot/PvPLabMode.h"
 #include "playerbot/playerbot.h"
 #include "RandomPlayerbotFactory.h"
 #include "Accounts/AccountMgr.h"
@@ -994,20 +995,28 @@ bool PlayerbotAIConfig::Initialize()
 
     loadFreeAltBotAccounts();
 
-    targetPosRecalcDistance = config.GetFloatDefault("AiPlayerbot.TargetPosRecalcDistance", 0.1f),
+    targetPosRecalcDistance = config.GetFloatDefault("AiPlayerbot.TargetPosRecalcDistance", 0.1f);
 
-    sLog.outString("Loading area levels.");
-    sTravelMgr.LoadAreaLevels();
+    bool const leanLab = pvp_lab_native::LeanLab(simMode);
+    if (!leanLab)
+    {
+        sLog.outString("Loading area levels.");
+        sTravelMgr.LoadAreaLevels();
+    }
     sLog.outString("Loading spellIds.");
     ChatHelper::PopulateSpellNameList();
     ai::cleave::Load();
-    ItemUsageValue::PopulateProfessionReagentIds();
-    ItemUsageValue::PopulateSoldByVendorItemIds();
-    ItemUsageValue::PopulateReagentItemIdsForCraftableItemIds();
+    if (!leanLab)
+    {
+        ItemUsageValue::PopulateProfessionReagentIds();
+        ItemUsageValue::PopulateSoldByVendorItemIds();
+        ItemUsageValue::PopulateReagentItemIdsForCraftableItemIds();
+    }
 
     RandomPlayerbotFactory::CreateRandomBots();
     PlayerbotLogRss("after CreateRandomBots");
-    PlayerbotFactory::Init();
+    if (!leanLab)
+        PlayerbotFactory::Init(); // class quests and overworld taxi node levels
     PlayerbotLogRss("after PlayerbotFactory::Init");
     sRandomItemMgr.Init();
     PlayerbotLogRss("after RandomItemMgr::Init");
@@ -1057,7 +1066,7 @@ bool PlayerbotAIConfig::Initialize()
     }
 
 
-    if (sPlayerbotAIConfig.autoDoQuests)
+    if (!leanLab && sPlayerbotAIConfig.autoDoQuests)
     {
         sLog.outString("Loading Quest Detail Data...");
         sTravelMgr.LoadQuestTravelTable();
@@ -1089,8 +1098,11 @@ bool PlayerbotAIConfig::Initialize()
         PlayerbotLogRss("after clear entry guidps");
     }
 
-    sLog.outString("Loading named locations...");
-    sRandomPlayerbotMgr.LoadNamedLocations();
+    if (!leanLab)
+    {
+        sLog.outString("Loading named locations...");
+        sRandomPlayerbotMgr.LoadNamedLocations();
+    }
     PlayerbotLogRss("after LoadNamedLocations");
 
     if (sPlayerbotAIConfig.randomBotJoinBG)

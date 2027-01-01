@@ -45,15 +45,20 @@ namespace ai::arena_model
     {
         if (document == "off\n")
             return nullptr;
-        Require(document.size() <= 2 * 1024 * 1024);
+        Require(document.size() <= 8 * 1024 * 1024);
         auto envelope = Json::parse(document);
         auto payload = envelope.at("payload").get<std::string>();
         auto digest = Digest(payload);
         Require(envelope.at("sha256") == digest);
         auto root = Json::parse(payload);
         auto const& meta = root.at("manifest");
-        Require(meta.at("format") == "nagrand-candidate-1" && meta.at("features") == 32 &&
-                meta.at("roles") == Json::array({"frost_mage", "subtlety_rogue"}) &&
+        bool const legacy = meta.at("format") == "nagrand-candidate-1";
+        Require(legacy || meta.at("format") == "nagrand-candidate-2");
+        auto roles = Json::array({"frost_mage", "subtlety_rogue"});
+        if (!legacy)
+            for (auto role : {"arms_warrior", "discipline_priest", "restoration_druid", "sl_sl_warlock"})
+                roles.push_back(role);
+        Require(meta.at("features") == 32 && meta.at("roles") == roles &&
                 meta.at("action_ms") == 500 && meta.at("movement_ms") == 1000 &&
                 meta.at("map_id") == 559 && meta.at("bracket") == "2v2" &&
                 meta.at("scope") == 0 && meta.at("limit_ms") == 300000);
@@ -89,7 +94,8 @@ namespace ai::arena_model
         auto raw = root.at("weights").get<std::string>();
         Require(meta.at("weights_sha256") == Digest(raw));
         auto tables = Json::parse(raw);
-        Require(tables.is_array() && tables.size() == 2);
+        Require(tables.is_array() && tables.size() == roles.size() &&
+                meta.at("action_counts").is_array() && meta.at("action_counts").size() == roles.size());
         for (unsigned role = 0; role < tables.size(); ++role)
         {
             auto const& table = tables.at(role);
@@ -122,7 +128,7 @@ namespace ai::arena_model
     {
         std::ifstream file(path, std::ios::binary | std::ios::ate);
         auto const length = file.tellg();
-        if (length <= 0 || length > 2 * 1024 * 1024)
+        if (length <= 0 || length > 8 * 1024 * 1024)
             throw std::runtime_error("missing or oversized policy");
         std::string bytes(static_cast<std::size_t>(length), '\0');
         file.seekg(0);

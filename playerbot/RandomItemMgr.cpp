@@ -3,6 +3,7 @@
 
 #include <mutex>
 #include "playerbot/PlayerbotAIConfig.h"
+#include "playerbot/PvPLabMode.h"
 #include "RandomItemMgr.h"
 #include "playerbot/PlayerbotAI.h"
 
@@ -148,6 +149,11 @@ void RandomItemMgr::Init()
     // [cap 2026-10-16] 上限表要在权重使用之前加载（达标降权，方案B）
     LoadWeightCaps();
     PlayerbotLogRss("  item: LoadWeightCaps");
+    if (pvp_lab_native::LeanLab(sPlayerbotAIConfig.simMode))
+    {
+        sLog.outString("[PVP-LAB-LEAN] skipped random equipment, trade and consumable caches");
+        return;
+    }
     BuildAmmoCache();
     PlayerbotLogRss("  item: BuildAmmoCache");
     BuildPotionCache();

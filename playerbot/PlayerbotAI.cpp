@@ -4199,7 +4199,41 @@ void PlayerbotAI::HandleBotOutgoingPacket(const WorldPacket& packet)
     bottrace::Packet(bot, packet);
     ai::the_eye_kaelthas::Observe(bot, packet);
     if (packet.GetOpcode() == SMSG_SPELLNONMELEEDAMAGELOG)
+    {
         ai::zuljin::ObserveWindHit(bot, packet);
+        // Unit::SendSpellNonMeleeDamageLog broadcasts to both duelists.
+        // Read the attacker's own copy only, limited to the scripted pair.
+        uint32 const peer = pvp_duel_control::peer.load(std::memory_order_relaxed);
+        if (peer && bot && packet.size() >= 30)
+        {
+            uint32 const trainee = pvp_duel_control::trainee.load(std::memory_order_relaxed);
+            uint32 const observer = bot->GetGUIDLow();
+            if (trainee && (observer == trainee || observer == peer))
+            {
+                WorldPacket data(packet);
+                data.rpos(0);
+                ObjectGuid target, source;
+                data >> target.ReadAsPacked();
+                data >> source.ReadAsPacked();
+                if (source == bot->GetObjectGuid() && target.IsPlayer() &&
+                    target.GetCounter() == (observer == trainee ? peer : trainee) &&
+                    data.size() - data.rpos() >= 28)
+                {
+                    pvp_duel_control::SpellDamage event{};
+                    event.tick = WorldTimer::getMSTime();
+                    event.source = observer;
+                    event.target = target.GetCounter();
+                    uint8 school, periodic, unused;
+                    uint32 flags;
+                    data >> event.spell >> event.amount >> school >> event.absorbed >> event.resisted;
+                    data >> periodic >> unused >> event.blocked >> flags;
+                    event.critical = (flags & SPELL_HIT_TYPE_CRIT) != 0;
+                    if (!periodic)
+                        pvp_duel_control::damage.Record(event);
+                }
+            }
+        }
+    }
     if (packet.GetOpcode() == SMSG_SPELL_GO)
     {
         ai::karathress::ObserveLaunch(bot, packet);

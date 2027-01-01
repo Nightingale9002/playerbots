@@ -14,7 +14,7 @@ namespace ai::arena_model
 {
     using Features = std::array<float, 32>;
     using Actions = std::vector<std::uint32_t>;
-    enum class Role : unsigned { FrostMage, SubtletyRogue };
+    enum class Role : unsigned { FrostMage, SubtletyRogue, ArmsWarrior, DisciplinePriest, RestorationDruid, SoulLinkWarlock, Count };
 
     // Immutable after publication. One shared reference per arena, including
     // the rollout mode and eligible GUIDs, for the whole match.
@@ -22,7 +22,8 @@ namespace ai::arena_model
     {
         static constexpr int Radius = 84;
         static constexpr int Width = Radius * 2 + 1;
-        std::array<std::unordered_map<std::uint32_t, Features>, 2> weights;
+        std::array<std::unordered_map<std::uint32_t, Features>, static_cast<unsigned>(Role::Count)> weights;
+        bool Has(Role role) const { return !weights.at(static_cast<unsigned>(role)).empty(); }
         std::unordered_set<std::uint32_t> bots;
         std::array<float, 3> center{};
         std::array<std::int16_t, Width * Width> terrain{};

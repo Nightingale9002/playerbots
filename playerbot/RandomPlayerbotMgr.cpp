@@ -1,4 +1,5 @@
 #include "Config/Config.h"
+#include "playerbot/PvPLabMode.h"
 
 #include "playerbot/playerbot.h"
 #include "playerbot/strategy/Event.h"
@@ -278,10 +279,7 @@ RandomPlayerbotMgr::RandomPlayerbotMgr()
     {
         // The fixed local duel lab does not use roaming or a remote Bot console.
         // Keep the ordinary server's startup path and all map combat data intact.
-        bool const leanLab = sPlayerbotAIConfig.simMode && std::getenv("NMPVP_LAB_MAILBOX")
-            && std::getenv("NMPVP_LAB_LEAN")
-            && sConfig.GetIntDefault("WorldServerPort",0)==18086
-            && sConfig.GetStringDefault("BindIP","")=="127.0.0.1";
+        bool const leanLab = pvp_lab_native::LeanLab(sPlayerbotAIConfig.simMode);
         if (!leanLab)
         {
             sPlayerbotCommandServer.Start();

@@ -1,4 +1,5 @@
 #include "playerbot/TargetCastAdmission.h"
+#include "playerbot/PvPDuelControl.h"
 #include "playerbot/EncounterSpread.h"
 #include "playerbot/playerbot.h"
 #include "playerbot/EncounterCombat.h"
@@ -486,8 +487,20 @@ namespace ai { namespace targetadmission {
             && !(direct && caster == bot && (mask & (1u << EFFECT_INDEX_0))
                 && spell->Effect[0] == SPELL_EFFECT_DISPEL
                 && CharmDispelTarget(bot, caster, spell, target))) return false;
+        // Player opponents do not generate a PvE threat list. Only the two
+        // participants of an active, scripted lab duel may substitute for it.
+        auto scriptedOpponent = [&]()
+        {
+            if (caster!=bot || !bot->duel || !bot->duel->startTime || bot->duel->opponent!=target)
+                return false;
+            auto const a=pvp_duel_control::trainee.load();
+            auto const b=pvp_duel_control::peer.load();
+            return a && b && ((bot->GetGUIDLow()==a && target->GetGUIDLow()==b)
+                || (bot->GetGUIDLow()==b && target->GetGUIDLow()==a));
+        };
         if (damage && !direct && (bot->getClass() == CLASS_HUNTER || AttackAction::IsDamageArea(spell))
             && !partypos::EngagedByParty(bot, target)
+            && !scriptedOpponent()
             && !(encountercombat::CommittedWaveTarget(bot, target)
                 && (spell->Id == 10 || spell->Id == 42208
                     || (sSpellMgr.GetFirstSpellInChain(spell->Id) == 26573 && PlayerbotAI::IsTank(bot))))) return false;

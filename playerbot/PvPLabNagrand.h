@@ -3,6 +3,7 @@
 // Opt-in local training rendezvous. Only used by the isolated 18086 realm.
 #include "Accounts/AccountMgr.h"
 #include "playerbot/PvPDuelControl.h"
+#include "playerbot/PvPDuelPosition.h"
 #include "playerbot/PvPParity.h"
 #include "playerbot/BotMovement.h"
 #include "Spells/SpellMgr.h"
@@ -342,12 +343,8 @@ namespace pvp_lab_native
             if (move<2 || move>5 || !visible || mage->IsNonMeleeSpellCasted(false,false,true)
                 || mage->IsImmobilizedState() || mage->HasFlag(UNIT_FIELD_FLAGS,UNIT_FLAG_CLIENT_CONTROL_LOST))
                 return false;
-            float heading=std::atan2(warrior->GetPositionY()-mage->GetPositionY(),warrior->GetPositionX()-mage->GetPositionX());
-            constexpr float offsets[]={0.f,3.1415927f,1.5707963f,-1.5707963f};
-            heading+=offsets[move-2];
-            x=mage->GetPositionX()+4.f*std::cos(heading);
-            y=mage->GetPositionY()+4.f*std::sin(heading);
-            if (std::hypot(x-centerX,y-centerY)>25.f) return false;
+            if (!DuelDestination(mage->GetPositionX(),mage->GetPositionY(),
+                    warrior->GetPositionX(),warrior->GetPositionY(),move,centerX,centerY,x,y)) return false;
             z=Ground(mage->GetMap(),x,y);
             return Floor(mage->GetMap(),x,y,z) && std::abs(z-mage->GetPositionZ())<2.f;
         }
@@ -361,6 +358,43 @@ namespace pvp_lab_native
             {
                 parity.start=now;
                 parity.report["actors"]={Parity::Snapshot(mage,warrior,0),Parity::Snapshot(warrior,mage,1)};
+                // Sample the native floor (including VMAP geometry) only inside this duel.
+                Json cells=Json::array();
+                for (int j=-50;j<=50;++j)
+                    for (int i=-50;i<=50;++i)
+                    {
+                        if (i*i+j*j>2500) { cells.push_back(nullptr); continue; }
+                        float x=centerX+i*0.5f, y=centerY+j*0.5f;
+                        float z=Ground(mage->GetMap(),x,y);
+                        if (Floor(mage->GetMap(),x,y,z)) cells.push_back(z);
+                        else cells.push_back(nullptr);
+                    }
+                parity.report["floor"]={{"center",{centerX,centerY}},{"step",0.5f},{"width",101},{"z",std::move(cells)}};
+                if (std::getenv("NMPVP_LAB_EXPORT"))
+                {
+                    // 2-yard LOS lattice cut from the same map instance and its dynamic tree.
+                    auto& field=parity.report["floor"];
+                    std::vector<std::array<float,3>> points;
+                    for (int j=-12;j<=12;++j)
+                        for (int i=-12;i<=12;++i)
+                        {
+                            auto const& h=field["z"][(50+4*j)*101+50+4*i];
+                            if (!h.is_null()) points.push_back({centerX+2*i,centerY+2*j,h.get<float>()});
+                        }
+                    field["nodes"]=points;
+                    field["blocked"]=Json::array();
+                    for (size_t i=0;i<points.size();++i)
+                        for (size_t j=0;j<points.size();++j)
+                        {
+                            auto const& a=points[i]; auto const& b=points[j];
+                            if (i!=j && !mage->GetMap()->IsInLineOfSight(
+                                    a[0],a[1],a[2]+mage->GetCollisionHeight(),
+                                    b[0],b[1],b[2]+warrior->GetCollisionHeight(),false))
+                                field["blocked"].push_back({i,j});
+                        }
+                    parity.report["forms"]=Parity::ProbeForms(warrior,mage);
+                }
+                pvp_duel_control::damage.Begin();
             }
             uint32 ms=WorldTimer::getMSTimeDiff(parity.start,now);
             if (parity.next<parity.script.size() && ms>=parity.script[parity.next][0])
@@ -371,13 +405,18 @@ namespace pvp_lab_native
                 Json result={{"ms",ms},{"command",line}};
                 if (line[2])
                 {
-                    p->SetFacingToObject(target);
-                    result["result"]=int(p->CastSpell(target,line[2],TRIGGERED_NONE));
+                    auto const* spell=sSpellTemplate.LookupEntry<SpellEntry>(line[2]);
+                    auto* castTarget=Parity::CasterArea(spell) ? p : target;
+                    if (castTarget!=p)
+                        p->SetFacingToObject(castTarget);
+                    result["target_guid"]=castTarget->GetGUIDLow();
+                    result["result"]=int(p->CastSpell(castTarget,line[2],TRIGGERED_NONE));
                 }
                 else
                 {
                     float x,y,z;
-                    bool valid=Destination(p,target,2,x,y,z,OpponentVisible(p,target));
+                    uint32 direction=line.size()==4 ? line[3] : 2;
+                    bool valid=Destination(p,target,direction,x,y,z,OpponentVisible(p,target));
                     result["moved"]=valid && ai::botmove::MoveTo(p,x,y,z+0.1f);
                     if (valid) result["point"]={x,y,z+0.1f};
                 }
@@ -386,6 +425,20 @@ namespace pvp_lab_native
             parity.report["samples"].push_back(Json{{"ms",ms},{"units",{Parity::Sample(mage,0),Parity::Sample(warrior,1)}}});
             if (ms>=parity.duration)
             {
+                std::vector<pvp_duel_control::SpellDamage> hits;
+                std::vector<pvp_duel_control::Draw> draws;
+                bool complete=false;
+                parity.report["damage_complete"]=pvp_duel_control::damage.Finish(hits,draws,complete);
+                parity.report["draws_complete"]=complete;
+                auto& inputs=parity.report["draws"]=Json::array();
+                for (auto const& draw : draws)
+                    inputs.push_back({draw.source,draw.target,draw.spell,draw.kind,draw.index,draw.low,draw.high,draw.value});
+                auto& events=parity.report["spell_damage"]=Json::array();
+                for (auto const& hit : hits)
+                    events.push_back({{"ms",WorldTimer::getMSTimeDiff(parity.start,hit.tick)},
+                        {"source",hit.source},{"target",hit.target},{"spell",hit.spell},
+                        {"amount",hit.amount},{"absorbed",hit.absorbed},{"resisted",hit.resisted},
+                        {"blocked",hit.blocked},{"critical",hit.critical}});
                 parity.report["complete"]=parity.next==parity.script.size();
                 parity.active=false;
                 stage=0;
@@ -889,11 +942,17 @@ namespace pvp_lab_native
             }
             Write(p,Lab::Rejected("unsupported_or_stale_operation"));
         }
-        catch (std::exception const&)
+        catch (std::exception const& error)
         {
             lab.pendingReset=false;
             // Never emit file contents or paths into game/chat logs.
-            try { if (!Fs::exists(p/"reply.json")) Write(p,Lab::Rejected("native_lab_operation_failed")); }
+            auto const* fsError=dynamic_cast<Fs::filesystem_error const*>(&error);
+            auto const* jsonError=dynamic_cast<Json::exception const*>(&error);
+            auto failure=Lab::Rejected("native_lab_operation_failed");
+            failure["kind"]=fsError ? "filesystem" : jsonError ? "json" : "other";
+            failure["code"]=fsError ? fsError->code().value() : jsonError ? jsonError->id : 0;
+            failure["parity_step"]=duel.parity.next;
+            try { if (!Fs::exists(p/"reply.json")) Write(p,failure); }
             catch (std::exception const&) {}
         }
     }
