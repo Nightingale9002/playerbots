@@ -921,6 +921,27 @@ namespace ai::hyjal
                 && partypos::ReachedPoint2d(bot, TrollFork.x, TrollFork.y, 24.f)
                 && SafePost(bot, TrollFork) && Move(ai, TrollFork);
         }
+        // A mounted healer outruns the bears on the long troll approach.
+        // Stage on the road until the assigned bear is in front. Never pull
+        // a healer back out of cover or away from a bear already taking hits.
+        bool StageRearHealer(PlayerbotAI* ai, Coverage const& duty)
+        {
+            Player* bot = ai->GetBot();
+            if (!duty.rear || !duty.patient || !duty.patient->getAttackers().empty()
+                || !bot->getAttackers().empty() || bot->GetPositionY() < TrollFork.y - PostTolerance
+                || (duty.patient->GetPositionY() < TrollFork.y && !partypos::ReachedPoint2d(duty.patient,
+                    TrollFork.x, TrollFork.y, dpsfsm::HealingTargetRange(bot) - PostTolerance))
+                || !partypos::ReachedPoint2d(bot, TrollFork.x, TrollFork.y, 24.f)
+                || !SafePost(bot, TrollFork)) return false;
+            if (!At(bot, TrollFork)) Move(ai, TrollFork);
+            else
+            {
+                if (bot->IsMounted()) ai->Unmount();
+                botmove::Hold(bot, MovementOwner::BossMechanic);
+            }
+            return true;
+        }
+
         constexpr Post Shelter[] = {{5625.f, -2838.f, 1510.36f}, {5625.f, -2836.f, 1510.98f},
                                     {5629.f, -2852.f, 1510.93f}};
 
@@ -1373,7 +1394,9 @@ namespace ai::hyjal
         if (Horde(bot) && wave && wave <= 8)
         {
             bool returning = false;
-            auto const& station = HordeStation(bot, wave, &returning);
+            Coverage const duty = PlayerbotAI::IsHeal(bot) ? CoverageFor(bot, true) : Coverage{};
+            auto const& station = HordeStation(bot, wave, &returning, &duty);
+            if (&station == &TrollSide && StageRearHealer(ai, duty)) return true;
             bool const opening = !returning && &station == &HordeCorner && bot->getClass() == CLASS_PALADIN;
             if (&station == &TrollSide && PlayerbotAI::IsHeal(bot) && ApproachTrollFork(ai)) return true;
             if (Ride(ai, opening ? HordeGate : station)) return true;
@@ -1539,6 +1562,7 @@ namespace ai::hyjal
                 return false;
             }
         }
+        if (!shelter && station == &TrollSide && StageRearHealer(ai, duty)) return false;
         if (!shelter && station == &TrollSide && PlayerbotAI::IsHeal(bot) && ApproachTrollFork(ai))
             return false;
         if (horde && Ride(ai, layingField ? road : *station)) return true;
