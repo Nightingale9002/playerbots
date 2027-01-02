@@ -22,21 +22,7 @@ namespace bossarena
         float bx = 0, by = 0, bz = 0, brad = 0;
     };
 
-    inline std::optional<Arena> Get(uint32 mapId, uint32 bossEntry)
-    {
-        struct Rule { uint32 map, entry; Arena arena; };
-        // Tank hold point and tolerance, then the room centre and radius.
-        static constexpr Rule rules[] = {
-            { 532, 16457, { true, -10945.9f, -2103.79f, 92.7942f, 5.0f,
-                            true, nullptr, -10945.9f, -2103.79f, 92.7942f, 25.0f } },
-            { 540, 16808, { true, 243.7f, -84.09f, 6.17f, 3.0f,
-                            true, nullptr, 231.48f, -84.18f, 6.22f, 20.0f } }
-        };
-        for (auto const& rule : rules)
-            if (rule.map == mapId && rule.entry == bossEntry)
-                return rule.arena;
-        return std::nullopt;
-    }
+    std::optional<Arena> Get(uint32 mapId, uint32 bossEntry);
 
     inline float Dist2d(float x1, float y1, float x2, float y2)
     {

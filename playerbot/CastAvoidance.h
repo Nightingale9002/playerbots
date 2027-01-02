@@ -4,6 +4,7 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/HazardModel.h"
+#include "playerbot/encounters/kelidan/kelidan.h"
 #include "Grids/GridNotifiers.h"
 #include "Grids/GridNotifiersImpl.h"
 #include "Grids/CellImpl.h"
@@ -17,37 +18,11 @@
 // FSM-owned, data-driven defensive movement for an active enemy cast. No Boss IDs.
 namespace castavoid
 {
-    struct Rule { uint32 spell = 0; float radius = 0; bool cover = false; };
-    struct RuleCache { uint32 loadedAt = 0; std::vector<Rule> rules; };
     inline std::vector<Rule> Rules(uint32 map)
     {
-        static std::mutex mutex;
-        static std::map<uint32, RuleCache> cache;
-        static int hasCoverColumn = -1;
-        std::lock_guard<std::mutex> lock(mutex);
-        RuleCache& c = cache[map];
-        uint32 const now = WorldTimer::getMSTime();
-        if (c.loadedAt && WorldTimer::getMSTimeDiff(c.loadedAt, now) < 300000) return c.rules;
-        if (hasCoverColumn < 0)
-        {
-            std::unique_ptr<QueryResult> column = WorldDatabase.Query("SHOW COLUMNS FROM `ai_playerbot_avoid_spell` LIKE 'break_los'");
-            hasCoverColumn = column ? 1 : 0;
-        }
-        // Sentinel distinguishes a successful empty configuration from a query failure.
-        std::unique_ptr<QueryResult> rows = hasCoverColumn ? WorldDatabase.PQuery(
-            "SELECT `spell_id`,`radius`,`break_los` FROM `ai_playerbot_avoid_spell` WHERE `map`='%u' UNION ALL SELECT 0,0,0", map) : WorldDatabase.PQuery(
-            "SELECT `spell_id`,`radius`,0 FROM `ai_playerbot_avoid_spell` WHERE `map`='%u' UNION ALL SELECT 0,0,0", map);
-        if (!rows) return c.rules;
-        std::vector<Rule> next;
-        do
-        {
-            Field* f = rows->Fetch();
-            Rule r; r.spell = f[0].GetUInt32(); r.radius = f[1].GetFloat(); r.cover = f[2].GetBool();
-            if (r.spell && std::isfinite(r.radius) && r.radius > 0 && r.radius <= 120) next.push_back(r);
-        } while (rows->NextRow());
-        c.rules.swap(next); c.loadedAt = now ? now : 1;
-        if (!c.rules.empty()) sLog.outError("[CAST-AVOID] map=%u loaded=%u coverColumn=%u", map, uint32(c.rules.size()), uint32(hasCoverColumn));
-        return c.rules;
+        if (map == ai::kelidan::MapId)
+            return ai::kelidan::FireNovaRules();
+        return {};
     }
 
     struct Threat { Unit* source; Rule rule; };

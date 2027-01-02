@@ -24,13 +24,18 @@
 class Player;
 class Unit;
 
+namespace castavoid
+{
+    struct Rule { uint32 spell = 0; float radius = 0; bool cover = false; };
+}
+
 namespace hazard
 {
     enum class HazardKind : uint8
     {
         GroundAoe = 0,   // 3. 敌方地面 AOE：DynamicObject / 召唤型地板 / 炸弹 GO
         SelfAuraAoe,     // 4. 怪身上"自光环周期触发"（Disease Cloud / Whirlwind …）
-        CastAoe,         // 1. castavoid：ai_playerbot_avoid_spell 的读条 AOE
+        CastAoe,         // 1. castavoid：遭遇模块的读条 AOE
         PlayerAura,      // 2. ai_playerbot_aura_hazard：点名光环（持有者远离队友）
         ScriptPoint,     // 5. 脚本预置危险物（CloseToHazardTrigger）
         IdleMobCircle,   // 7. 未参战怪的仇恨圈（ADD-AVOID）

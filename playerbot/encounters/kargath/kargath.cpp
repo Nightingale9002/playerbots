@@ -79,6 +79,12 @@ namespace ai::kargath
         return dtPointInPolygon(p, rim, int(sizeof(rim) / (3 * sizeof(float))));
     }
 
+    bossarena::Arena Room()
+    {
+        return { true, 243.7f, -84.09f, 6.17f, 3.0f,
+                 true, nullptr, 231.48f, -84.18f, 6.22f, 20.0f };
+    }
+
     std::optional<bossarena::Arena> Bounds(Player const* bot)
     {
         if (!Active(bot)) return std::nullopt;

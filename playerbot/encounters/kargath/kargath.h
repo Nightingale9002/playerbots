@@ -14,6 +14,7 @@ namespace ai::kargath
     constexpr bool Matches(unsigned map, unsigned entry) { return map == MapId && entry == BossId; }
     constexpr float BacklineSeparation = 15.0f;
     spread::Profile Formation();
+    bossarena::Arena Room();
     bool EnterArena(PlayerbotAI* ai);
     void UpdateTankPosition(PlayerbotAI* ai);
     bool Active(Player const* bot);

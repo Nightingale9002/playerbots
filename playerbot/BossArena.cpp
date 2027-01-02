@@ -1,21 +1,31 @@
 #include "playerbot/playerbot.h"
 #include "playerbot/encounters/kargath/kargath.h"
 #include "playerbot/BossArena.h"
+#include "playerbot/encounters/maiden/maiden.h"
 #include "playerbot/EncounterSpread.h"
 #include "AI/ScriptDevAI/include/sc_common.h"
 #include "AI/ScriptDevAI/scripts/eastern_kingdoms/karazhan/karazhan.h"
 
 namespace bossarena
 {
+    std::optional<Arena> Get(uint32 mapId, uint32 bossEntry)
+    {
+        if (mapId == ai::maiden::MapId && bossEntry == ai::maiden::BossId)
+            return ai::maiden::Room();
+        if (ai::kargath::Matches(mapId, bossEntry))
+            return ai::kargath::Room();
+        return std::nullopt;
+    }
+
     std::optional<Arena> OccupiedBounds(Player const* bot)
     {
         if (!bot || !bot->IsInWorld()) return std::nullopt;
         auto bounds = ai::kargath::Bounds(bot);
-        if (bot->GetMapId() == 532)
+        if (bot->GetMapId() == ai::maiden::MapId)
         {
             auto const* instance = bot->GetMap()->GetInstanceData();
             if (instance && instance->GetData(TYPE_MAIDEN) == IN_PROGRESS)
-                bounds = Get(bot->GetMapId(), 16457);
+                bounds = ai::maiden::Room();
         }
         if (bounds && bounds->hasBounds && Inside(*bounds, bot->GetPositionX(), bot->GetPositionY()))
             return bounds;
