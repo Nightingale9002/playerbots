@@ -137,10 +137,13 @@ namespace encountertactics
         {
             loaded = true; checked = now;
             auto result = WorldDatabase.Query(
-                "SELECT t.map,t.boss_entry,t.ranged_boss_distance,t.separation,t.prefer_wall,t.heal_floor,t.opening_cooldowns,"
-                "COALESCE(c.class,0),COALESCE(c.spell_name,''),COALESCE(c.priority,0) "
-                "FROM ai_playerbot_encounter_tactics t LEFT JOIN ai_playerbot_encounter_cooldown c "
-                "ON c.map=t.map AND c.boss_entry=t.boss_entry WHERE t.enabled=1 "
+                "SELECT t.map,t.entry,t.params->>'$.ranged_boss_distance',t.params->>'$.separation',"
+                "t.params->>'$.prefer_wall',t.params->>'$.heal_floor',t.params->>'$.opening_cooldowns',"
+                "COALESCE(c.params->>'$.class',0),COALESCE(c.params->>'$.spell_name',''),"
+                "COALESCE(CAST(c.params->>'$.priority' AS SIGNED),0) "
+                "FROM ai_playerbot_boss_position t LEFT JOIN ai_playerbot_boss_rule c "
+                "ON c.map=t.map AND c.entry=t.entry AND c.kind='cooldown' AND c.enabled=1 "
+                "WHERE t.kind='tactics' AND t.enabled=1 "
                 "UNION ALL SELECT 0,0,0,0,0,0,0,0,'',0 ORDER BY 1,2,10 DESC,9");
             std::map<std::pair<uint32, uint32>, Rule> next;
             bool valid = bool(result);

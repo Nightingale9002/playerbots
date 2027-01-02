@@ -8860,7 +8860,7 @@ bool PlayerbotAI::canDispel(const SpellEntry* entry, uint32 dispelType)
         return false;
 
     // [2026-12-10 站长口径] "不值得驱散"统一查 `DispelPolicy.h` 的热加载规则表
-    //   （`ai_playerbot_dispel_ignore`：法术 id / 来源 entry / 法术名三条件任一命中即跳过）。
+    //   （`ai_playerbot_boss_rule (dispel_ignore)`：法术 id / 来源 entry / 法术名三条件任一命中即跳过）。
     return !dispelpolicy::Ignored(entry, ObjectGuid());
 }
 

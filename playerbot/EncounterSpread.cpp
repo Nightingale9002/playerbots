@@ -732,11 +732,17 @@ namespace ai::spread
         // The sentinel preserves the distinction between an empty configuration
         // and a failed query; no live rules is a valid explicit unbinding.
         auto rows=WorldDatabase.Query(
-            "SELECT map,boss_entry,layout,distance_mode,angular_mode,radius_min,radius_max,preferred_radius,"
-            "min_separation,bounce_distance,cone_angle_deg,cone_range,max_affected,pair_distance_max,"
-            "move_role_mask,count_role_mask,pair_los,arrival_tolerance,replan_distance,sample_step,search_budget,center_set,center_x,center_y,center_z,tank_bearing_deg,boss_tolerance,dps_boss_range_max,healer_member_range_max "
-            "FROM ai_playerbot_spread_rule WHERE enabled=1 "
-            "UNION ALL SELECT 0,0,'ring',1,0,0,40,20,10,8,0,0,1,0,28,28,0,0.5,3,2,200000,1,0,0,0,0,2,0,0");
+            "SELECT "
+            "map,entry,params->>'$.layout',params->>'$.distance_mode',params->>'$.angular_mode',"
+            "params->>'$.radius_min',params->>'$.radius_max',params->>'$.preferred_radius',"
+            "params->>'$.min_separation',params->>'$.bounce_distance',params->>'$.cone_angle_deg',"
+            "params->>'$.cone_range',params->>'$.max_affected',params->>'$.pair_distance_max',"
+            "params->>'$.move_role_mask',params->>'$.count_role_mask',params->>'$.pair_los',"
+            "params->>'$.arrival_tolerance',params->>'$.replan_distance',params->>'$.sample_step',"
+            "params->>'$.search_budget',params->>'$.center_set',params->>'$.center_x',params->>'$.center_y',"
+            "params->>'$.center_z',params->>'$.tank_bearing_deg',params->>'$.boss_tolerance',"
+            "params->>'$.dps_boss_range_max',params->>'$.healer_member_range_max'"
+            " FROM ai_playerbot_boss_position WHERE kind='spread' AND enabled=1 UNION ALL SELECT 0,0,'ring',1,0,0,40,20,10,8,0,0,1,0,28,28,0,0.5,3,2,200000,1,0,0,0,0,2,0,0");
         if (!rows)
         {
             if (!lock.owns_lock()) lock.lock();
@@ -767,7 +773,7 @@ namespace ai::spread
         std::map<EncounterGroupKey,std::vector<EncounterGroupSpec>> encounterGroups;
         if (auto groupRows=WorldDatabase.Query(
             "SELECT map,encounter_entry,group_index,name,point_x,point_y,point_z,targets,composition,healers "
-            "FROM ai_playerbot_encounter_group ORDER BY map,encounter_entry,group_index"))
+            "FROM ai_playerbot_boss_group ORDER BY map,encounter_entry,group_index"))
         {
             do
             {

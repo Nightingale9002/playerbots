@@ -11,7 +11,7 @@
 
 namespace ai { namespace dispelpolicy {
     // [2026-12-10 站长口径] **同类规则只留一张表**（世界库热加载，5 秒刷新，无需重启/重载）：
-    //   `ai_playerbot_dispel_ignore` 一条规则 = 三个可选匹配条件（0/空 = 任意）：
+    //   `ai_playerbot_boss_rule (dispel_ignore)` 一条规则 = 三个可选匹配条件（0/空 = 任意）：
     //     · aura_spell   按光环法术 id（来源不定的地面/环境 DoT 用它，例如灼烧土地 30129）
     //     · source_entry 按施加者生物 entry（能确认来源的，例如 Amani'shi Hatchling 的 Flame Buffet）
     //     · aura_name    按法术名（忽略大小写；不值得驱散的甲/减速，例如 demon skin / chilled）
@@ -76,8 +76,8 @@ namespace ai { namespace dispelpolicy {
         checked = now ? now : 1;
         loaded = true;
         if (auto rows = WorldDatabase.Query(
-                "SELECT source_entry,aura_spell,aura_name FROM ai_playerbot_dispel_ignore "
-                "WHERE enabled=1 ORDER BY id"))
+                "SELECT entry,params->>'$.aura_spell',params->>'$.aura_name' FROM ai_playerbot_boss_rule WHERE "
+                "kind='dispel_ignore' AND enabled=1 ORDER BY CAST(rule_key AS UNSIGNED)"))
         {
             auto next = std::make_shared<std::vector<Rule>>();
             do

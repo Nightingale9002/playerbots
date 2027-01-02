@@ -27,6 +27,7 @@ class Unit;
 namespace castavoid
 {
     struct Rule { uint32 spell = 0; float radius = 0; bool cover = false; };
+    std::vector<Rule> ConfiguredCasts(uint32 map);
 }
 
 namespace hazard

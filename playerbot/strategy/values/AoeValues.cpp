@@ -477,7 +477,7 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
 
     // [dodge 2026-10-17] 召唤型地面技：这类法术是 SUMMON 一个触发生物（不是 DynamicObject），
     //   上面的 CollectHostileAoeCircles 只看 DynamicObject ⇒ 永远看不到它们。
-    //   [2026-12-04 危险源表] 条目改为数据：`ai_playerbot_ground_hazard`（见下面的
+    //   [2026-12-04 危险源表] 条目改为数据：`ai_playerbot_boss_hazard (ground)`（见下面的
     //   GroundHazardRules.h），不再在这里写死 entry/半径；"要躲 / 不躲 / 只有哪些角色躲"
     //   都由表行表达，新 Boss 不再需要改这段代码。
     // 用网格搜索找召唤物。
@@ -570,7 +570,7 @@ uint32 HostileAoeValue::RegisterHostileAoeHazards(PlayerbotAI* ai, bool includeS
         }
     }
 
-    // [2026-12-04 危险源表] `ai_playerbot_ground_hazard`：召唤物本身就是危险源
+    // [2026-12-04 危险源表] `ai_playerbot_boss_hazard (ground)`：召唤物本身就是危险源
     //   （暗影裂隙 / 地狱火 / 门努堕落新星图腾……）。一行数据表达 entry、法术、
     //   半径（0=从法术推导）、必带光环、扫描半径、是否要躲、只有哪些角色躲。
     //   一次性按最大 scan_range 扫描，再按 entry 分发；guid 绑定 ⇒ 召唤物消失即失效。

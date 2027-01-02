@@ -118,7 +118,7 @@ namespace ai { namespace spread {
     // -----------------------------------------------------------------------
     // Boss position mechanics（位置机制的参数表）。
     // 行为函数在 EncounterPositioning.h 的 mechanics:: 里按 mechanic 分派；
-    // 以后加一个 boss = 本表加一行 + 一个行为函数，**不新增 per-boss 文件**。
+    // 已有机制在 boss_position 添加 position 行。新增专属行为按每个 Boss 一对 .h/.cpp 组织。
     // 所有距离都是"中心距"（Object::GetDistance(..., DIST_CALC_NONE)）语义。
     // -----------------------------------------------------------------------
     enum class PositionMechanic : uint8
@@ -142,20 +142,7 @@ namespace ai { namespace spread {
         uint32 stateHoldMs = 0;     // 状态滞回（读条结束后保持）
     };
 
-    inline PositionRule const* PositionRules(size_t& count)
-    {
-        static PositionRule const rules[] =
-        {
-            // Karazhan · Maiden of Virtue：唤醒机制无距离参数，entry 即身份。
-            { 532u, 16457u, PositionMechanic::MaidenWake, 0.0f, 0.0f, 0.0f, 0.0f, 0u },
-            { 532u, 15688u, PositionMechanic::SpawnAnchor },
-            // Shadow Labyrinth · Murmur：25 是 ThunderingStorm::OnCheckTarget 的
-            // DIST_CALC_NONE 常量；34 是 33666/38795 的 DBC 半径（运行时读）。
-            { 555u, 18708u, PositionMechanic::MurmurBand, 25.0f, 1.0f, 3.0f, 2.0f, 1500u },
-        };
-        count = sizeof(rules) / sizeof(rules[0]);
-        return rules;
-    }
+    PositionRule const* PositionRules(size_t& count);
 
     struct CombatRule
     {
@@ -170,19 +157,7 @@ namespace ai { namespace spread {
         uint32 meleeGroundSpell = 0;
     };
 
-    inline CombatRule const* CombatRules(size_t& count)
-    {
-        static CombatRule const rules[] = {
-            // 35 yd from the Blink (29967) marker (17176) toward the library door (184517).
-            // Z is the navigation endpoint observed at this point in the closed-room trial.
-            {532u, 16524u, true, Point{-11186.568359375f, -1884.603271484375f, 231.72154235839844f},
-             17167u, 100.0f, 29973u, true, 29951u, 29951u},
-            // Break the chains first; otherwise use the ordinary AoE rotation.
-            {532u, 15688u, false, std::nullopt, 17248u, 100.0f, 0u, true},
-        };
-        count = sizeof(rules) / sizeof(rules[0]);
-        return rules;
-    }
+    CombatRule const* CombatRules(size_t& count);
 
     inline bool AvoidGroundSpell(uint32 mapId,uint32 spell)
     {
@@ -202,29 +177,14 @@ namespace ai { namespace spread {
         float castRadius;
     };
 
-    inline MovementLockRule const* MovementLockRules(size_t& count)
-    {
-        static MovementLockRule const rules[] = {
-            {532u, 16524u, 30004u, 29946u, 120.0f},
-        };
-        count = sizeof(rules) / sizeof(rules[0]);
-        return rules;
-    }
+    MovementLockRule const* MovementLockRules(size_t& count);
 
     struct HealingTargetRule
     {
         uint32 mapId, aura;
     };
 
-    inline HealingTargetRule const* HealingTargetRules(size_t& count)
-    {
-        static HealingTargetRule const rules[] = {
-            // Prince Malchezaar: Enfeeble fixes health at one and prevents healing.
-            {532u, 30843u},
-        };
-        count = sizeof(rules) / sizeof(rules[0]);
-        return rules;
-    }
+    HealingTargetRule const* HealingTargetRules(size_t& count);
 
     struct InterruptTimingRule
     {
@@ -233,25 +193,10 @@ namespace ai { namespace spread {
         bool urgent = false; // May interrupt a damage rotation and use the reserved interrupt.
     };
 
-    inline InterruptTimingRule const* InterruptTimingRules(size_t& count)
-    {
-        static InterruptTimingRule const rules[] = {
-            {532u, 16524u, 29953u, 1000u}, // fireball: final second
-            {532u, 16524u, 29954u, 1000u}, // frostbolt: final second
-            {532u, 16524u, 29955u, 0u},    // arcane missiles: initial cast only
-            {550u, 19622u, 36805u, 0u, true}, // Kael: interrupt Fireball from the first cast.
-            {550u, 19622u, 36819u, 0u, true}, // Kael: interrupt Pyroblast as soon as Shock Barrier falls.
-            {534u, 17906u, 31664u, 0u, true}, // Gargoyle Strike: lock out the main spell to force melee.
-            {568u, 24239u, 43428u, 0u, true}, // Malacrass: stolen Frostbolt
-        };
-        count = sizeof(rules) / sizeof(rules[0]);
-        return rules;
-    }
+    InterruptTimingRule const* InterruptTimingRules(size_t& count);
 
     // =======================================================================
-    // Boss 站位/能力规则（代码唯一数据源；原 characters 规则表已全量迁入，C++ 不再读库）。
-    // 一个 boss 一条；多 kind 位掩码；坐标不在这里（ai_playerbot_boss_point 为唯一坐标源）。
-    // TrackedCone 参数原值来自 ai_playerbot_strategy_profile id=1（17942）。
+    // Boss ability masks come from boss_rule. Cone geometry is shared via boss_position.
     // =======================================================================
     enum AbilityKind : uint32
     {
@@ -277,63 +222,9 @@ namespace ai { namespace spread {
         char const* facingMode;                // away_group / fixed / open / wall
         float facingDeg;
         char const* genericHandling;           // add_focus / heal_threat_pause 语义
-        // TrackedCone（仅 547/17942 使用）
-        uint32 channelSpell, damageSpell, radiusEffect;
-        float coneDegrees, separationDegrees, radialDegrees, searchStep, searchDistance;
-        uint32 directions, planMs;
-        bool poisonTotem;
-        uint32 poisonAura, heroicPoisonAura, coneMaxTargets;
-        bool coneReactOnTarget;
     };
 
-    inline AbilityRule const* AbilityRules(size_t& count)
-    {
-        // spell 按 kind 拆分（原表是两套行）：los/los_break 只喂 BreakSpells()，
-        // heal_threat_pause 只喂 HealingThreatPause.h → Rules()。9438 属后者。
-        static AbilitySpell const s18473[] =
-        {
-            { AB_HEAL_THREAT_PAUSE, 9438u },
-            { AB_LOS_BREAK, 38197u }, { AB_LOS_BREAK, 38245u },
-            { AB_LOS_BREAK, 40425u }, { AB_LOS_BREAK, 43309u },
-        };
-        static AbilitySpell const s20706[] = { { AB_HEAL_THREAT_PAUSE, 9438u } };
-        static AbilityRule const rules[] =
-        {
-            { 540u, 16808u, 0u, AB_KNOCKBACK|AB_SPREAD, nullptr, 0, "front", "away_group", 0, nullptr },
-            { 540u, 16809u, 0u, AB_SPREAD, nullptr, 0, "", "away_group", 0, nullptr },
-            { 540u, 20923u, 0u, AB_FRONTAL, nullptr, 0, "front", "away_group", 0, nullptr },
-            { 542u, 17381u, 0u, AB_KNOCKBACK|AB_SPREAD, nullptr, 0, "", "away_group", 0, nullptr },
-            { 543u, 17306u, 0u, AB_FRONTAL|AB_KNOCKBACK, nullptr, 0, "front", "away_group", 0, nullptr },
-            { 543u, 17308u, 0u, AB_SPREAD, nullptr, 0, "", "away_group", 0, nullptr },
-            { 545u, 17796u, 0u, AB_FRONTAL, nullptr, 0, "front", "away_group", 0, nullptr },
-            { 546u, 17770u, 0u, AB_SPREAD|AB_STACK, nullptr, 0, "", "away_group", 0, nullptr },
-            { 546u, 17826u, 0u, AB_SPREAD|AB_WALL, nullptr, 0, "", "away_group", 0, nullptr },
-            { 546u, 17882u, 0u, AB_FRONTAL|AB_SPREAD, nullptr, 0, "back,front", "away_group", 0, nullptr },
-            { 546u, 18105u, 0u, AB_KNOCKBACK|AB_WALL, nullptr, 0, "back", "away_group", 0, nullptr },
-            { 547u, 17942u, 0u, AB_TRACKED_CONE|AB_FRONTAL|AB_KNOCKBACK|AB_SPREAD, nullptr, 0, "front", "away_group", 0, nullptr,
-              38153u, 38163u, 1u, 82.0f, 20.0f, 2.0f, 0.75f, 45.0f, 48u, 150u, true, 34780u, 39340u, 2u, true },
-            { 552u, 20870u, 0u, AB_KNOCKBACK|AB_LOS|AB_SPREAD|AB_WALL, nullptr, 0, "front", "away_group", 0, nullptr },
-            { 552u, 20886u, 0u, AB_KNOCKBACK, nullptr, 0, "", "away_group", 0, nullptr },
-            { 552u, 20912u, 0u, AB_SPREAD, nullptr, 0, "front", "away_group", 0, nullptr },
-            { 553u, 17977u, 0u, AB_SPREAD|AB_STACK, nullptr, 0, "", "away_group", 0, nullptr },
-            { 553u, 17980u, 0u, AB_SPREAD, nullptr, 0, "", "away_group", 0, nullptr },
-            { 554u, 19219u, 0u, AB_SPREAD, nullptr, 0, "", "away_group", 0, nullptr },
-            { 554u, 19220u, 0u, AB_SPREAD, nullptr, 0, "", "away_group", 0, nullptr },
-            { 554u, 19221u, 0u, AB_KNOCKBACK, nullptr, 0, "", "away_group", 0, nullptr },
-            { 555u, 18708u, 0u, AB_SPREAD|AB_STACK, nullptr, 0, "", "away_group", 0, nullptr },
-            { 555u, 18732u, 0u, AB_ADD_FOCUS, nullptr, 0, "", "away_group", 0, "adds_then_boss_ground_only" },
-            { 532u, 16524u, 0u, AB_ADD_FOCUS, nullptr, 0, "", "open", 0, "adds_then_boss_ground_only" },
-            { 556u, 18473u, 0u, AB_HEAL_THREAT_PAUSE|AB_LOS|AB_LOS_BREAK, s18473, 5, "", "away_group", 0, nullptr },
-            { 556u, 20706u, 0u, AB_HEAL_THREAT_PAUSE, s20706, 1, "", "away_group", 0, nullptr },
-            { 557u, 18341u, 0u, AB_KNOCKBACK, nullptr, 0, "", "away_group", 0, nullptr },
-            { 557u, 18343u, 0u, AB_FRONTAL, nullptr, 0, "front", "away_group", 0, nullptr },
-            { 557u, 18344u, 0u, AB_ROLE_BANDS, nullptr, 0, "", "away_group", 0, nullptr },
-            { 557u, 22930u, 0u, AB_KNOCKBACK, nullptr, 0, "", "away_group", 0, nullptr },
-            { 558u, 18371u, 0u, AB_SPREAD, nullptr, 0, "", "away_group", 0, nullptr },
-        };
-        count = sizeof(rules) / sizeof(rules[0]);
-        return rules;
-    }
+    AbilityRule const* AbilityRules(size_t& count);
 
     inline bool HasAbilityKind(AbilityRule const& r, uint32 kind) { return (r.kinds & kind) != 0; }
 } }

@@ -49,9 +49,8 @@ namespace ai::debuff_recovery
         {
             cache.loaded = true; cache.checked = now;
             auto result = WorldDatabase.Query(
-                "SELECT map,boss_entry,debuff_spell,min_stacks,action_mask "
-                "FROM ai_playerbot_debuff_recovery_rule WHERE enabled=1 "
-                "UNION ALL SELECT 0,0,0,0,0 ORDER BY 1,2,3");
+                "SELECT map,entry,params->>'$.debuff_spell',params->>'$.min_stacks',params->>'$.action_mask' FROM "
+                "ai_playerbot_boss_rule WHERE kind='recovery' AND enabled=1 UNION ALL SELECT 0,0,0,0,0 ORDER BY 1,2,3");
             decltype(cache.rules) next;
             bool valid = bool(result);
             if (result) do

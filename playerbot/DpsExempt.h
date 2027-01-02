@@ -1,12 +1,12 @@
 /*
  * This file is part of CMaNGOS PlayerBots.
  *
- * [2026-10-26 站长口径] **DPS 仇恨门豁免表**（`ai_playerbot_dps_exempt`）
+ * [2026-10-26 站长口径] **DPS 仇恨门豁免表**（`ai_playerbot_boss_rule` 的 exempt 规则）
  *   背景：副本里 DPS 默认必须等坦克把仇恨建立到门槛才许开打（AttackAction::IsWaitingForTankThreat）。
  *   但有些怪"必须立刻处理"，等坦克仇恨会出大事，典型如禁魔监狱(554) 的 Protean Spawn(21395)：
  *   它会不断分裂/刷新，等坦克建立仇恨的时间窗里队伍就被淹了。
  *   所以这里提供一张**按图 + entry 的数据表**来豁免仇恨门（数据驱动，改表不用改代码）：
- *     CREATE TABLE ai_playerbot_dps_exempt (`map` INT UNSIGNED, `entry` INT UNSIGNED, `note` VARCHAR(120));
+ *     kind='exempt'，按 map、entry 匹配，GM 的 dpsx 指令只操作这一类。
  *   命中 ⇒ IsWaitingForTankThreat 直接返回 false（DPS 可以开打），
  *   但**不改变击杀优先级**（那由 ai_playerbot_priority_target 决定）、也不改变停手逻辑。
  */
@@ -31,7 +31,7 @@ namespace dpsexempt
     inline void Load()
     {
         Table().clear();
-        std::unique_ptr<QueryResult> r(WorldDatabase.PQuery("SELECT `map`,`entry` FROM ai_playerbot_dps_exempt"));
+        std::unique_ptr<QueryResult> r(WorldDatabase.PQuery("SELECT `map`,`entry` FROM ai_playerbot_boss_rule WHERE kind='exempt' AND enabled=1"));
         if (!r)
             return;
         do

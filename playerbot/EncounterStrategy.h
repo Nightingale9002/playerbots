@@ -47,21 +47,6 @@ namespace encounterstrategy
         }
     };
 
-    // [2026-11-17 锥容量] 旧库兼容探测（只读，不写库）。返回值：
-    //   0 = 两列都不存在（旧 schema，走旧 SELECT + 0/0）；3 = 两列齐备；
-    //   1/2 = 只有一列（迁移不完整，调用方保留上一快照）。
-    inline uint8 ProbeReactionColumns()
-    {
-        auto has = [](char const* column)
-        {
-            std::string const sql = std::string(
-                "SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE() "
-                "AND table_name = 'ai_playerbot_strategy_profile' AND column_name = '") + column + "'";
-            return WorldDatabase.Query(sql.c_str()) != nullptr;
-        };
-        return uint8((has("cone_max_targets") ? 1 : 0) | (has("cone_react_on_target") ? 2 : 0));
-    }
-
     inline std::shared_ptr<Snapshot const> Acquire()
     {
         struct Cache
@@ -69,8 +54,6 @@ namespace encounterstrategy
             std::mutex mutex;
             bool checked = false;
             uint32 checkedAt = 0;
-            // 0xFF = 未探测；0 = 旧 schema（两列都没有）；3 = 两列齐备；1/2 = 迁移不完整。
-            uint8 reactionColumns = 0xFF;
             std::shared_ptr<Snapshot const> snapshot = std::make_shared<Snapshot>();
         };
         static Cache cache;
@@ -80,36 +63,19 @@ namespace encounterstrategy
             return cache.snapshot;
         cache.checked = true;
         cache.checkedAt = now;
-        // [2026-11-17 锥容量] 旧库兼容：只读探测两列是否存在（information_schema，不写库）。
-        //   两列都没有 ⇒ 用旧 SELECT 并显式映射 0/0（默认行为不变）；
-        //   只缺一列 ⇒ 迁移不完整，保留上一快照而不是悄悄降级成空配置。
-        //   探到齐备后不再探，避免每 5 秒多一次查询；日志里保留 generation 便于排查。
-        if (cache.reactionColumns != 3)
-            cache.reactionColumns = ProbeReactionColumns();
-        if (cache.reactionColumns == 1 || cache.reactionColumns == 2)
-        {
-            sLog.outError("[ENCOUNTER-STRATEGY] ai_playerbot_strategy_profile has only one of "
-                "cone_max_targets/cone_react_on_target (migration incomplete, see "
-                "src/modules/PlayerBots/sql/characters/260_20261117_quagmirran_cone_capacity_react_on_target.sql); "
-                "retaining generation=%llu",
-                static_cast<unsigned long long>(cache.snapshot->generation));
-            return cache.snapshot;
-        }
-        bool const twoColumns = cache.reactionColumns == 3;
         // One statement gives a consistent binding/profile view. LEFT JOIN detects
         // broken bindings; sentinel distinguishes an empty configuration from failure.
-        std::string sql =
-            "SELECT b.map,b.entry,p.id,p.executor,p.channel_spell,p.damage_spell,p.radius_effect,"
-            "p.cone_degrees,p.separation_degrees,p.radial_degrees,p.search_step,p.search_distance,"
-            "p.directions,p.plan_ms,p.poison_totem,p.poison_aura,p.heroic_poison_aura";
-        if (twoColumns)
-            sql += ",p.cone_max_targets,p.cone_react_on_target";
-        sql += " FROM ai_playerbot_encounter_binding b LEFT JOIN ai_playerbot_strategy_profile p "
-            "ON p.id=b.profile_id WHERE b.enabled=1 "
-            "UNION ALL SELECT 0,0,0,'',0,0,0,0,0,0,0,0,0,0,0,0,0";
-        if (twoColumns)
-            sql += ",0,0";
-        auto result = WorldDatabase.Query(sql.c_str());
+        auto result = WorldDatabase.Query(
+            "SELECT "
+            "b.map,b.entry,p.entry,p.params->>'$.executor',p.params->>'$.channel_spell',"
+            "p.params->>'$.damage_spell',p.params->>'$.radius_effect',p.params->>'$.cone_degrees',"
+            "p.params->>'$.separation_degrees',p.params->>'$.radial_degrees',p.params->>'$.search_step',"
+            "p.params->>'$.search_distance',p.params->>'$.directions',p.params->>'$.plan_ms',"
+            "p.params->>'$.poison_totem',p.params->>'$.poison_aura',p.params->>'$.heroic_poison_aura',"
+            "p.params->>'$.cone_max_targets',p.params->>'$.cone_react_on_target'"
+            " FROM ai_playerbot_boss b LEFT JOIN ai_playerbot_boss_position p ON p.kind='cone' AND p.map=0 AND "
+            "p.entry=b.profile_id AND p.enabled=1 WHERE b.enabled=1 AND b.profile_id<>0 UNION ALL SELECT "
+            "0,0,0,'',0,0,0,0,0,0,0,0,0,0,0,0,0,0,0");
         auto next = std::make_shared<Snapshot>();
         bool valid = bool(result);
         if (result)
@@ -130,14 +96,9 @@ namespace encounterstrategy
                 r.planMs = f[13].GetUInt32();
                 uint32 const poison = f[14].GetUInt32(); r.poisonTotem = poison != 0;
                 r.poisonAura = f[15].GetUInt32(); r.heroicPoisonAura = f[16].GetUInt32();
-                // 旧 schema 没有这两列 ⇒ 保持 0/0，等价于旧行为。
-                uint32 react = 0;
-                if (twoColumns)
-                {
-                    r.coneMaxTargets = f[17].GetUInt32();
-                    react = f[18].GetUInt32();
-                    r.coneReactOnTarget = react != 0;
-                }
+                r.coneMaxTargets = f[17].GetUInt32();
+                uint32 const react = f[18].GetUInt32();
+                r.coneReactOnTarget = react != 0;
                 // Positive, bounded comparisons reject NaN and infinities as well.
                 // 锥容量只接受 0..5（0=旧分支）；越界不静默夹取，整份配置不发布。
                 if (!entry || !r.profile || executor != "tracked_cone"
@@ -171,42 +132,6 @@ namespace encounterstrategy
                 next->rules[{map, entry}] = r;
             } while (result->NextRow());
         }
-        // [2026-11-19 代码规则] 夸格米拉(547/17942) 的锥参数唯一数据源改为代码规则表
-        //   （EncounterSpreadPolicy.h → AbilityRules()，kind=TrackedCone）。
-        //   规则装配完成后只覆盖表里声明了 TrackedCone 的那一条；当前表里仅 547/17942，
-        //   其它 boss 继续用各自绑定/profile 行的值，一律不动。
-        uint32 codeOverrides = 0;
-        if (valid)
-        {
-            size_t abilityCount = 0;
-            ai::spread::AbilityRule const* abilities = ai::spread::AbilityRules(abilityCount);
-            for (size_t i = 0; i < abilityCount; ++i)
-            {
-                ai::spread::AbilityRule const& a = abilities[i];
-                if (!ai::spread::HasAbilityKind(a, ai::spread::AB_TRACKED_CONE))
-                    continue;
-                auto it = next->rules.find({a.mapId, a.bossEntry});
-                if (it == next->rules.end())
-                    continue;   // 只覆盖已装配的行，不凭代码表凭空造一条 binding
-                Rule& r = it->second;
-                r.channelSpell = a.channelSpell;
-                r.damageSpell = a.damageSpell;
-                r.radiusEffect = a.radiusEffect;
-                r.coneDegrees = a.coneDegrees;
-                r.separationDegrees = a.separationDegrees;
-                r.radialDegrees = a.radialDegrees;
-                r.searchStep = a.searchStep;
-                r.searchDistance = a.searchDistance;
-                r.directions = a.directions;
-                r.planMs = a.planMs;
-                r.poisonTotem = a.poisonTotem;
-                r.poisonAura = a.poisonAura;
-                r.heroicPoisonAura = a.heroicPoisonAura;
-                r.coneMaxTargets = a.coneMaxTargets;
-                r.coneReactOnTarget = a.coneReactOnTarget;
-                ++codeOverrides;
-            }
-        }
         if (!valid)
         {
             sLog.outError("[ENCOUNTER-STRATEGY] refresh failed; retaining generation=%llu, retry in 5 seconds",
@@ -237,16 +162,12 @@ namespace encounterstrategy
             cache.snapshot = next;
             sLog.outError("[ENCOUNTER-STRATEGY] generation=%llu loaded %u bindings",
                 static_cast<unsigned long long>(next->generation), uint32(next->rules.size()));
-            if (codeOverrides)
-                sLog.outError("[ENCOUNTER-STRATEGY] %u tracked-cone rule(s) take their parameters from "
-                    "code (EncounterSpreadPolicy.h -> AbilityRules())", codeOverrides);
             // 新字段的生效值必须能从日志判定（N 生效与否、反应模式是否开启）。
             for (auto const& pair : next->rules)
                 sLog.outError("[ENCOUNTER-STRATEGY] binding map=%u entry=%u profile=%u "
-                    "cone_max_targets=%u cone_react_on_target=%u schema=%s",
+                    "cone_max_targets=%u cone_react_on_target=%u",
                     pair.first.first, pair.first.second, pair.second.profile,
-                    pair.second.coneMaxTargets, uint32(pair.second.coneReactOnTarget),
-                    twoColumns ? "new" : "legacy");
+                    pair.second.coneMaxTargets, uint32(pair.second.coneReactOnTarget));
         }
         return cache.snapshot;
     }

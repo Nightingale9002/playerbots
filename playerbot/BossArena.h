@@ -22,6 +22,7 @@ namespace bossarena
         float bx = 0, by = 0, bz = 0, brad = 0;
     };
 
+    std::optional<Arena> ConfiguredRoom(uint32 mapId, uint32 bossEntry);
     std::optional<Arena> Get(uint32 mapId, uint32 bossEntry);
 
     inline float Dist2d(float x1, float y1, float x2, float y2)

@@ -7,7 +7,7 @@
 #include <mutex>
 #include <utility>
 
-// WorldDatabase.ai_playerbot_threat_rule applies to any creature, including
+// WorldDatabase.ai_playerbot_boss_rule (threat) applies to any creature, including
 // normal mobs and elites. Existing rank/pct columns retain their pickup meaning;
 // tank_rank/dps_pct/melee_only configure the DPS ceiling independently.
 namespace creaturecombat
@@ -40,9 +40,8 @@ namespace creaturecombat
             // The sentinel distinguishes a successful empty result (all rules
             // deleted/disabled) from a query error. Keep last-good data on error.
             auto result = WorldDatabase.Query(
-                "SELECT `map`,`entry`,`tank_rank`,`dps_pct`,`melee_only` "
-                "FROM `ai_playerbot_threat_rule` WHERE `tank_rank`>0 "
-                "UNION ALL SELECT 0,0,0,0,0");
+                "SELECT map,entry,params->>'$.tank_rank',params->>'$.dps_pct',params->>'$.melee_only' FROM "
+                "ai_playerbot_boss_rule WHERE kind='threat' AND enabled=1 AND CAST(params->>'$.tank_rank' AS UNSIGNED)>0 UNION ALL SELECT 0,0,0,0,0");
             bool valid = bool(result);
             if (result)
             {

@@ -22,8 +22,7 @@ namespace ai { namespace bosshealpriority {
             loaded = true;
             checked = now;
             auto result = WorldDatabase.Query(
-                "SELECT spell_id FROM ai_playerbot_priority_heal_aura WHERE enabled=1 "
-                "UNION ALL SELECT 0");
+                "SELECT params->>'$.spell_id' FROM ai_playerbot_boss_rule WHERE kind='heal_aura' AND enabled=1 UNION ALL SELECT 0");
             if (result)
             {
                 std::set<uint32> next;

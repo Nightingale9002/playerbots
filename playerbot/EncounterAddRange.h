@@ -65,7 +65,8 @@ namespace encounteradds
             if (!loaded || WorldTimer::getMSTimeDiff(checked,now)>=5000)
             {
                 loaded=true; checked=now;
-                auto rows=WorldDatabase.Query("SELECT map,add_entry,boss_entry,radius FROM ai_playerbot_encounter_add_range WHERE enabled=1 UNION ALL SELECT 0,0,0,0");
+                auto rows=WorldDatabase.Query("SELECT map,params->>'$.add_entry',entry,params->>'$.radius' FROM ai_playerbot_boss_rule WHERE "
+                                              "kind='add_range' AND enabled=1 UNION ALL SELECT 0,0,0,0");
                 std::map<std::pair<uint32,uint32>,Rule> next;
                 bool valid=bool(rows);
                 if (rows) do

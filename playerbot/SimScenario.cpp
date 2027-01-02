@@ -3697,9 +3697,9 @@ namespace simscenario
                                                   : (master ? master->GetMapId() : 0);
                 uint32 cnt = 0;
                 if (auto qr = mapId
-                        ? WorldDatabase.PQuery("SELECT `map`,`entry`,`note` FROM ai_playerbot_dps_exempt "
-                                               "WHERE `map`=%u ORDER BY `entry`", mapId)
-                        : WorldDatabase.PQuery("SELECT `map`,`entry`,`note` FROM ai_playerbot_dps_exempt "
+                        ? WorldDatabase.PQuery("SELECT `map`,`entry`,`note` FROM ai_playerbot_boss_rule WHERE kind='exempt' AND enabled=1 "
+                                               "AND `map`=%u ORDER BY `entry`", mapId)
+                        : WorldDatabase.PQuery("SELECT `map`,`entry`,`note` FROM ai_playerbot_boss_rule WHERE kind='exempt' AND enabled=1 "
                                                "ORDER BY `map`,`entry`"))
                 {
                     do
@@ -3737,15 +3737,15 @@ namespace simscenario
 
             if (args[1] == "add")
             {
-                WorldDatabase.DirectPExecute("REPLACE INTO ai_playerbot_dps_exempt (`map`,`entry`,`note`) "
-                    "VALUES (%u,%u,'%s 由 GM 命令添加')", mapId, entry, master ? master->GetName() : "GM");
+                WorldDatabase.DirectPExecute("REPLACE INTO ai_playerbot_boss_rule (kind,params,`map`,`entry`,`note`) "
+                    "VALUES ('exempt',JSON_OBJECT(),%u,%u,'%s 由 GM 命令添加')", mapId, entry, master ? master->GetName() : "GM");
                 dpsexempt::Reload();
                 messages.push_back("dpsx: 已加入 map=" + std::to_string(mapId) + " entry=" + std::to_string(entry)
                     + "（DPS 不必等坦克仇恨即可开打）");
             }
             else if (args[1] == "del")
             {
-                WorldDatabase.DirectPExecute("DELETE FROM ai_playerbot_dps_exempt WHERE `map`=%u AND `entry`=%u",
+                WorldDatabase.DirectPExecute("DELETE FROM ai_playerbot_boss_rule WHERE kind='exempt' AND `map`=%u AND `entry`=%u",
                     mapId, entry);
                 dpsexempt::Reload();
                 messages.push_back("dpsx: 已移除 map=" + std::to_string(mapId) + " entry=" + std::to_string(entry));

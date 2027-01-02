@@ -1025,7 +1025,7 @@ namespace partypos
     }
 
     // ---- 未登记阵型数据的 BOSS 兜底（2026-10-19 站长口径）------------------
-    //   数据源：tbcmangos.ai_playerbot_boss_strategy（登记表，5 分钟重扫）
+    //   数据源：tbcmangos.ai_playerbot_boss（registered=1）（登记表，5 分钟重扫）
     //   判定：登记表 / ScriptName "boss_" / 世界 BOSS（rank>=3）⇒ 进默认阵型
     inline std::set<uint32>& RegisteredBosses() { static std::set<uint32> s; return s; }
 
@@ -1040,7 +1040,7 @@ namespace partypos
         loadedAt = now;
 
         std::set<uint32> set;
-        std::unique_ptr<QueryResult> res = WorldDatabase.Query("SELECT entry FROM ai_playerbot_boss_strategy");
+        std::unique_ptr<QueryResult> res = WorldDatabase.Query("SELECT entry FROM ai_playerbot_boss WHERE registered=1 AND enabled=1");
         if (res)
         {
             do

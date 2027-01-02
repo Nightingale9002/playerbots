@@ -2,6 +2,7 @@
 #include "playerbot/playerbot.h"
 #include "CustomStrategy.h"
 #include <regex>
+#include "../../../../../dep/json/json.hpp"
 
 using namespace ai;
 
@@ -117,8 +118,36 @@ void CustomStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 
 void CustomStrategy::LoadActionLines(uint32 owner)
 {
-    auto results = CustomStrategy::DatabaseForOwner(owner).PQuery("SELECT action_line FROM ai_playerbot_custom_strategy WHERE name = '%s' and owner = '%u' order by idx",
-            qualifier.c_str(), owner);
+    auto& db = DatabaseForOwner(owner);
+    std::string name = qualifier;
+    db.escape_string(name);
+    if (!owner && qualifier.compare(0,5,"boss_") == 0)
+    {
+        auto rules = db.PQuery("SELECT params FROM ai_playerbot_boss_rule WHERE kind='trigger' "
+            "AND enabled=1 AND params->>'$.name'='%s' ORDER BY CAST(params->>'$.idx' AS UNSIGNED)", name.c_str());
+        if (!rules) return;
+        do
+        {
+            try
+            {
+                auto rule = nlohmann::json::parse(rules->Fetch()[0].GetString());
+                std::string line = rule.at("condition").get<std::string>() + ">";
+                for (auto const& action : rule.at("actions"))
+                {
+                    if (line.back() != '>') line += ',';
+                    line += action.at("name").get<std::string>() + "!" + action.at("priority").dump();
+                }
+                if (line.back() != '>') actionLines.push_back(line);
+            }
+            catch (std::exception const& e)
+            {
+                sLog.outError("[BOSS] Invalid trigger %s: %s", qualifier.c_str(), e.what());
+            }
+        } while (rules->NextRow());
+        return;
+    }
+    auto results = db.PQuery("SELECT action_line FROM ai_playerbot_custom_strategy WHERE name = '%s' "
+        "AND owner = '%u' ORDER BY idx", name.c_str(), owner);
     if (results)
     {
         do

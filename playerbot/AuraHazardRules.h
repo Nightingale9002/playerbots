@@ -39,9 +39,9 @@ namespace aurahazard
         {
             cache.checked = true; cache.checkedAt = now;
             auto result = WorldDatabase.Query(
-                "SELECT map,boss_entry,aura_spell,damage_spell,effect_index,margin "
-                "FROM ai_playerbot_aura_hazard WHERE enabled=1 "
-                "UNION ALL SELECT 0,0,0,0,0,0");
+                "SELECT "
+                "map,entry,params->>'$.aura_spell',params->>'$.damage_spell',params->>'$.effect_index',params->>'$.margin'"
+                " FROM ai_playerbot_boss_hazard WHERE kind='aura' AND enabled=1 UNION ALL SELECT 0,0,0,0,0,0");
             std::map<uint32, std::vector<Rule>> next;
             bool valid = bool(result);
             if (result)
