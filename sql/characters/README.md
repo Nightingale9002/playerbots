@@ -1,4 +1,6 @@
-# PlayerBots 角色库 SQL 索引
+# PlayerBots SQL 索引
+
+**2027-01-02 分库更新**　以主仓库 [分库清单](../../../../../contrib/cloud-data/layout.json) 和 [备份说明](../../../../../contrib/playerbot-data/README.md) 为准。下列分库前补丁的“角色库”是历史适用范围。新版本公共配置、固定配装、优先级及公共策略在世界库，私人策略、角色状态和名称池留在角色库。禁止重放旧建表或整包替换脚本。云端 priority、ignore_mode 只保留现值。
 
 海加尔山[骷髅法师免仇恨等待](20270101_hyjal_skeleton_mage.sql)。角色库须已有含 ignore_mode 的目标规则表。只补缺失的骷髅法师 17903，优先级 0，仅设置 threat 位 4。通灵师 17899 和已有行均不改。
 
