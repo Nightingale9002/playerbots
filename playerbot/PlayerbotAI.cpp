@@ -1404,7 +1404,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         bot->StopMoving();
     }
 
-    if (bot->GetMapId() == 559 && bot->InArena() && ai::arena_model::Update(this))
+    if (bot->InArena() && ai::arena_model::Update(this))
         return;
     dpsfsm::Update(this, elapsed, minimal);
 }

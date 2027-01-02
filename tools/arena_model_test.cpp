@@ -15,7 +15,7 @@ static void Check(bool ok)
 
 int main(int argc, char** argv)
 {
-    Check(argc == 5 || argc == 6);
+    Check(argc >= 5 && argc <= 7);
     ModelFile store;
     Check(!store.Pin());
     Check(store.Refresh(argv[1]));
@@ -35,16 +35,26 @@ int main(int argc, char** argv)
     Features x{};
     Check(second->Choose(Role::FrostMage, x, {}, rng, scratch) == 0);
     Check(second->Choose(Role::SubtletyRogue, x, {120}, rng, scratch) == 120);
-    if (argc == 6)
+    if (argc >= 6)
     {
         Check(!second->ExtendedActions() && !second->Has(Role::SoulLinkWarlock));
         Check(store.Refresh(argv[5]));
         auto six = store.Pin();
         Check(six && six->ExtendedActions());
-        for (unsigned i = 0; i < static_cast<unsigned>(Role::Count); ++i)
+        for (unsigned i = 0; i < 6; ++i)
             Check(six->Has(static_cast<Role>(i)));
         Check(store.Refresh(argv[1]) && !store.Pin()->ExtendedActions());
         Check(six->Has(Role::SoulLinkWarlock));
+    }
+    if (argc == 7)
+    {
+        Check(store.Refresh(argv[6]));
+        auto joint = store.Pin();
+        Check(joint && joint->Joint() && joint->Map(559) && joint->Map(562) && joint->Map(572));
+        Check(!joint->Map(0) && !second->Map(562));
+        for (unsigned i = 0; i < static_cast<unsigned>(Role::Count); ++i)
+            Check(joint->Has(static_cast<Role>(i)));
+        Check(store.Refresh(argv[5]) && !store.Pin()->Joint() && joint->Joint());
     }
     std::cout << "round trip ok, epoch " << first->epoch << '\n';
 }

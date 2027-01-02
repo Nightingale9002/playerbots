@@ -164,7 +164,7 @@ namespace
 
     // Keep the same feature order, distance normalization and eight map rays
     // as ArenaLearner. A remembered bearing always points to a historical position.
-    Features Observe(Policy const& policy, Targets const& p, Visibility& direct, Actor& actor, uint32 now)
+    Features Observe(Floor const& policy, Targets const& p, Visibility& direct, Actor& actor, uint32 now)
     {
         Player* a = p[0];
         Visibility visible{};
@@ -216,17 +216,18 @@ namespace
         return x;
     }
 
-    void Catalog(Player* player, Player* enemy, Actor& actor)
+    void Catalog(Player* player, Player* enemy, Actor& actor, bool joint)
     {
         for (auto const& entry : player->GetSpellMap())
         {
             auto spell = sSpellTemplate.LookupEntry<SpellEntry>(entry.first);
             if (!spell || !player->HasSpell(entry.first) || IsPassiveSpell(spell) || IsNonCombatSpell(spell))
                 continue;
-            bool excluded = false;
+            bool excluded = joint && (entry.first == 2154 || entry.first == 7267 || entry.first == 6603);
             for (auto effect : spell->Effect)
                 excluded |= effect == SPELL_EFFECT_TELEPORT_UNITS || effect == SPELL_EFFECT_CREATE_ITEM ||
-                            effect == SPELL_EFFECT_SUMMON_OBJECT_WILD;
+                            effect == SPELL_EFFECT_SUMMON_OBJECT_WILD ||
+                            (joint && (effect == SPELL_EFFECT_SKILL || effect == SPELL_EFFECT_TRADE_SKILL));
             if (excluded)
                 continue;
             if (spell->Targets & TARGET_FLAG_DEST_LOCATION)
@@ -437,6 +438,8 @@ namespace
 bool Update(PlayerbotAI* brain)
 {
     auto player = brain->GetBot();
+    unsigned mapId = player->GetMapId();
+    if (mapId != 559 && mapId != 562 && mapId != 572) return false;
     auto bg = player->GetBattleGround();
     if (!bg || bg->IsRated() || bg->GetArenaType() != ARENA_TYPE_2v2 || brain->IsRealPlayer() ||
         brain->HasRealPlayerMaster() || player->IsBeingTeleported())
@@ -464,6 +467,8 @@ bool Update(PlayerbotAI* brain)
     if (!match->version || !match->version->bots.count(guid) || !player->IsAlive())
         return false;
     auto const& policy = *match->version;
+    auto floor = policy.Map(mapId);
+    if (!floor) return false;
     Role role;
     if (player->getClass() == CLASS_MAGE && player->HasSpell(31687))
         role = Role::FrostMage;
@@ -475,6 +480,18 @@ bool Update(PlayerbotAI* brain)
         role = Role::DisciplinePriest;
     else if (player->getClass() == CLASS_DRUID && player->HasSpell(18562))
         role = Role::RestorationDruid;
+    else if (player->getClass() == CLASS_PALADIN && player->HasSpell(35395))
+        role = Role::RetributionPaladin;
+    else if (player->getClass() == CLASS_PALADIN && (player->HasSpell(20473) || player->HasSpell(33072)))
+        role = Role::HolyPaladin;
+    else if (player->getClass() == CLASS_SHAMAN && player->HasSpell(17364))
+        role = Role::EnhancementShaman;
+    else if (player->getClass() == CLASS_SHAMAN && (player->HasSpell(974) || player->HasSpell(32593) || player->HasSpell(32594)))
+        role = Role::RestorationShaman;
+    else if (player->getClass() == CLASS_HUNTER && player->HasSpell(34490))
+        role = Role::MarksmanshipHunter;
+    else if (player->getClass() == CLASS_PRIEST && player->HasSpell(34914))
+        role = Role::ShadowPriest;
     else if (player->getClass() == CLASS_WARLOCK && player->HasSpell(19028) && player->HasSpell(30911))
         role = Role::SoulLinkWarlock;
     else
@@ -482,7 +499,7 @@ bool Update(PlayerbotAI* brain)
     if (!policy.Has(role))
         return false;
     auto it = match->actors.find(guid);
-    if (it != match->actors.end() && WorldTimer::getMSTimeDiff(it->second.last, now) < 500)
+    if (it != match->actors.end() && WorldTimer::getMSTimeDiff(it->second.last, now) < (policy.Joint() ? 200u : 500u))
         return !policy.shadow;
     Targets targets{};
     if (!Collect(player, bg, targets))
@@ -491,7 +508,7 @@ bool Update(PlayerbotAI* brain)
     {
         it = match->actors.try_emplace(guid).first;
         it->second.rng.seed(now ^ guid ^ bg->GetInstanceId());
-        Catalog(player, targets[2], it->second);
+        Catalog(player, targets[2], it->second, policy.Joint());
         sLog.outString("[ARENA-MODEL] start instance=%u bot=%u epoch=%u version=%s mode=%s",
             bg->GetInstanceId(), guid, policy.epoch, policy.digest.c_str(), policy.shadow ? "shadow" : "active");
     }
@@ -499,14 +516,19 @@ bool Update(PlayerbotAI* brain)
     actor.last = now;
     ++actor.decisions;
     Visibility direct{};
-    auto x = Observe(policy, targets, direct, actor, now);
+    auto x = Observe(*floor, targets, direct, actor, now);
     bool canMove = !brain->IsJumping() && !player->IsFalling() && !player->GetTransport() &&
         !player->IsImmobilizedState() && !player->IsCrowdControlled() && brain->CanMove() &&
         !player->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_CLIENT_CONTROL_LOST);
-    Menu(brain, targets, direct, canMove, x[4] != 0.f, policy.ExtendedActions(), actor);
+    bool joint = policy.Joint();
+    bool casting = joint && player->IsNonMeleeSpellCasted(false, false, true);
+    Menu(brain, targets, direct, canMove && !casting, x[4] != 0.f, policy.ExtendedActions(), actor);
     auto choose = [&](Actions const& options) { return policy.Choose(role, x, options, actor.rng, actor.scratch); };
-    bool move = canMove && !Refreshment::Eating(player) &&
-        (!actor.moved || WorldTimer::getMSTimeDiff(actor.lastMove, now) >= 1000);
+    uint32 code = joint ? choose(actor.menu) : 0;
+    auto spell = code / 10 > 100 ? sSpellTemplate.LookupEntry<SpellEntry>(code / 10 - 100) : nullptr;
+    bool hold = casting || (spell && (IsChanneledSpell(spell) || GetSpellCastTime(spell, player) > 0));
+    bool move = canMove && !Refreshment::Eating(player) && !hold && code != Refreshment::Eat &&
+        (joint || !actor.moved || WorldTimer::getMSTimeDiff(actor.lastMove, now) >= 1000);
     int turn = 0;
     Player* face = nullptr;
     if (move)
@@ -517,8 +539,28 @@ bool Update(PlayerbotAI* brain)
             for (unsigned i = 2; i < 4; ++i)
                 if (x[4+i] > 0.f)
                     turns.push_back(211+i);
-        actor.direction = choose(directions) - 200;
-        turn = int(choose(turns)) - 211;
+        if (joint)
+        {
+            // Same conditional heads as the 200 ms training policy.
+            unsigned op = code / 10;
+            bool aimed = spell || (op >= 6 && op <= 11);
+            unsigned slot = aimed ? code % 10 % 4 : 0;
+            x[4] = float(code == 120) - float(op == 6);
+            x[5] = float(spell != nullptr);
+            x[15] = aimed ? (slot == 1 ? -1.f : float(slot >= 2)) : 0.f;
+            x[16] = slot == 2 ? 1.f : (slot == 3 ? -1.f : 0.f);
+            turn = int(choose(turns)) - 211;
+            float angle = turn >= 2 ? player->GetAngle(targets[turn]) - player->GetOrientation() : float(turn)*M_PI_F*.25f;
+            x[3] = std::sin(angle);
+            x[4] = std::cos(angle);
+            x[5] = spell ? 1.f : (op == 6 ? -1.f : (code == 120 ? .5f : 0.f));
+            actor.direction = choose(directions) - 200;
+        }
+        else
+        {
+            actor.direction = choose(directions) - 200;
+            turn = int(choose(turns)) - 211;
+        }
         if (turn >= 2)
         {
             face = targets[turn];
@@ -527,7 +569,7 @@ bool Update(PlayerbotAI* brain)
         actor.lastMove = now;
         actor.moved = true;
     }
-    uint32 code = choose(actor.menu);
+    if (!joint) code = choose(actor.menu);
     if (policy.shadow)
     {
         if (actor.decisions <= 3)
@@ -535,6 +577,8 @@ bool Update(PlayerbotAI* brain)
                 bg->GetInstanceId(), guid, code, actor.direction, turn);
         return false;
     }
+    if (joint && canMove && (hold || code == Refreshment::Eat) && player->IsMoving())
+        botmove::Stop(player);
     if (face && code != Refreshment::Eat)
         botmove::Face(player, face);
     if ((move && code != Refreshment::Eat) || code == 120)

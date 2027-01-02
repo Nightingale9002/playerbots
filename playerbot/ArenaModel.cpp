@@ -53,15 +53,20 @@ namespace ai::arena_model
         auto root = Json::parse(payload);
         auto const& meta = root.at("manifest");
         bool const legacy = meta.at("format") == "nagrand-candidate-1";
-        Require(legacy || meta.at("format") == "nagrand-candidate-2");
+        bool const joint = meta.at("format") == "arena-candidate-3";
+        Require(legacy || joint || meta.at("format") == "nagrand-candidate-2");
         auto roles = Json::array({"frost_mage", "subtlety_rogue"});
         if (!legacy)
             for (auto role : {"arms_warrior", "discipline_priest", "restoration_druid", "sl_sl_warlock"})
                 roles.push_back(role);
+        if (joint)
+            for (auto role : {"holy_paladin", "retribution_paladin", "restoration_shaman",
+                              "enhancement_shaman", "marksmanship_hunter", "shadow_priest"})
+                roles.push_back(role);
         Require(meta.at("features") == 32 && meta.at("roles") == roles &&
-                meta.at("action_ms") == 500 && meta.at("movement_ms") == 1000 &&
+                meta.at("action_ms") == (joint ? 200 : 500) && meta.at("movement_ms") == (joint ? 200 : 1000) &&
                 meta.at("map_id") == 559 && meta.at("bracket") == "2v2" &&
-                meta.at("scope") == 0 && meta.at("limit_ms") == 300000);
+                meta.at("scope") == 0 && meta.at("limit_ms") == (joint ? 900000 : 300000));
         Require(root.at("mode") == "shadow" || root.at("mode") == "active");
         auto model = std::make_shared<Policy>();
         model->epoch = PositiveId(meta.at("epoch"));
@@ -72,24 +77,31 @@ namespace ai::arena_model
         for (auto const& guid : bots)
             Require(model->bots.insert(PositiveId(guid)).second);
 
-        auto const& center = root.at("center");
-        Require(center.is_array() && center.size() == 3);
-        for (unsigned i = 0; i < 3; ++i)
+        auto load = [](Floor& layout, Json const& source)
         {
-            model->center[i] = center.at(i).get<float>();
-            Require(std::abs(model->center[i]) < 20000.f);
-        }
-        auto const& floor = root.at("terrain");
-        Require(floor.is_array() && floor.size() == model->terrain.size());
-        unsigned valid = 0;
-        for (unsigned i = 0; i < floor.size(); ++i)
-        {
-            auto const& height = floor.at(i);
-            Require(height.is_number_integer() && height >= -32768 && height <= 32767);
-            model->terrain[i] = height.get<std::int16_t>();
-            valid += model->terrain[i] != -32768;
-        }
-        Require(valid > 1500 && valid == root.at("walkable"));
+            auto const& center = source.at("center");
+            Require(center.is_array() && center.size() == 3);
+            for (unsigned i = 0; i < 3; ++i)
+            {
+                layout.center[i] = center.at(i).get<float>();
+                Require(std::abs(layout.center[i]) < 20000.f);
+            }
+            auto const& floor = source.at("terrain");
+            Require(floor.is_array() && floor.size() == layout.terrain.size());
+            unsigned valid = 0;
+            for (unsigned i = 0; i < floor.size(); ++i)
+            {
+                auto const& height = floor.at(i);
+                Require(height.is_number_integer() && height >= -32768 && height <= 32767);
+                layout.terrain[i] = height.get<std::int16_t>();
+                valid += layout.terrain[i] != -32768;
+            }
+            Require(valid > 1500 && valid == source.at("walkable"));
+        };
+        load(*model, root);
+        if (joint)
+            for (unsigned map : {562u, 572u})
+                load(model->extra[map], root.at("extra").at(std::to_string(map)));
 
         auto raw = root.at("weights").get<std::string>();
         Require(meta.at("weights_sha256") == Digest(raw));
