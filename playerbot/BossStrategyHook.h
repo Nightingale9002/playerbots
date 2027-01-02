@@ -100,7 +100,7 @@ namespace bossstrategy
         listCheckedAt = WorldTimer::getMSTime();
 
         // owner=0 = 全服共享；owner 非 0 的是单 bot 自己写的，不参与 BOSS 策略
-        auto results = CustomStrategy::DatabaseForOwner(owner).Query("SELECT DISTINCT name FROM ai_playerbot_custom_strategy WHERE owner = 0");
+        auto results = WorldDatabase.Query("SELECT DISTINCT name FROM ai_playerbot_custom_strategy WHERE owner = 0");
         if (results)
         {
             do
