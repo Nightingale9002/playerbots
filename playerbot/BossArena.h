@@ -6,7 +6,7 @@
 #include <optional>
 
 // ---------------------------------------------------------------------------
-// [2026-10-21 站长口径] BOSS 场地数据化行为（表：ai_playerbot_boss_arena）
+// [2026-10-21 站长口径] BOSS 场地固定参数
 //   hold   : 只有特殊机制的 BOSS 才有的固定拉怪点（坦克把 BOSS 带到这里）
 //   bounds : 场地圆（圆心 + 半径）：允许场内补拉，但绝不追出场地
 //   普通 BOSS 没有数据 ⇒ 完全不改变原有行为。
@@ -22,57 +22,20 @@ namespace bossarena
         float bx = 0, by = 0, bz = 0, brad = 0;
     };
 
-    inline std::mutex& Mutex() { static std::mutex m; return m; }
-    inline std::map<uint64, Arena>& Cache() { static std::map<uint64, Arena> c; return c; }
-    inline time_t& LoadedAt() { static time_t t = 0; return t; }
-
-    inline void Load()
-    {
-        Cache().clear();
-        std::unique_ptr<QueryResult> res = WorldDatabase.Query(
-            "SELECT map,boss_entry,x,y,z,tol FROM ai_playerbot_boss_arena "
-            "WHERE kind='hold' AND role='tank'");
-        if (res)
-        {
-            do
-            {
-                Field* f = res->Fetch();
-                Arena& a = Cache()[(uint64)f[0].GetUInt32() * 100000u + f[1].GetUInt32()];
-                a.hasHold = true;
-                a.hx = f[2].GetFloat(); a.hy = f[3].GetFloat(); a.hz = f[4].GetFloat();
-                a.holdTol = f[5].GetFloat();
-            } while (res->NextRow());
-        }
-
-        res = WorldDatabase.Query(
-            "SELECT map,boss_entry,x,y,z,tol FROM ai_playerbot_boss_arena "
-            "WHERE kind='bounds'");
-        if (res)
-        {
-            do
-            {
-                Field* f = res->Fetch();
-                Arena& a = Cache()[(uint64)f[0].GetUInt32() * 100000u + f[1].GetUInt32()];
-                a.hasBounds = true;
-                a.bx = f[2].GetFloat(); a.by = f[3].GetFloat(); a.bz = f[4].GetFloat();
-                a.brad = f[5].GetFloat();
-            } while (res->NextRow());
-        }
-    }
-
     inline std::optional<Arena> Get(uint32 mapId, uint32 bossEntry)
     {
-        if (!mapId || !bossEntry)
-            return std::nullopt;
-        std::scoped_lock lock(Mutex());
-        uint64 const key = (uint64)mapId * 100000u + bossEntry;
-        if (!LoadedAt() || time(nullptr) - LoadedAt() >= 300)
-        {
-            LoadedAt() = time(nullptr);
-            Load();
-        }
-        auto it = Cache().find(key);
-        return it == Cache().end() ? std::nullopt : std::optional<Arena>(it->second);
+        struct Rule { uint32 map, entry; Arena arena; };
+        // Tank hold point and tolerance, then the room centre and radius.
+        static constexpr Rule rules[] = {
+            { 532, 16457, { true, -10945.9f, -2103.79f, 92.7942f, 5.0f,
+                            true, nullptr, -10945.9f, -2103.79f, 92.7942f, 25.0f } },
+            { 540, 16808, { true, 243.7f, -84.09f, 6.17f, 3.0f,
+                            true, nullptr, 231.48f, -84.18f, 6.22f, 20.0f } }
+        };
+        for (auto const& rule : rules)
+            if (rule.map == mapId && rule.entry == bossEntry)
+                return rule.arena;
+        return std::nullopt;
     }
 
     inline float Dist2d(float x1, float y1, float x2, float y2)

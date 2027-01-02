@@ -103,11 +103,11 @@ def export_inputs(connection, dbc, config):
         read("proc_events", "tbcmangos.spell_proc_event", ["entry", "ppmRate", "CustomChance", "Cooldown"])
         read("conditions", "tbcmangos.conditions",
              ["condition_entry", "type", "value1", "value2", "value3", "value4", "flags"])
-        read("fixed_gear", "tbccharacters.ai_playerbot_fixed_gear",
+        read("fixed_gear", "tbcmangos.ai_playerbot_fixed_gear",
              ["phase", "class", "tab", "slot", "item_entry", "item_name"])
-        read("weightscales", "tbccharacters.ai_playerbot_weightscales", ["id", "name", "class"])
-        read("weight_data", "tbccharacters.ai_playerbot_weightscale_data", ["id", "field", "val"])
-        read("weight_caps", "tbccharacters.ai_playerbot_weightscale_caps",
+        read("weightscales", "tbcmangos.ai_playerbot_weightscales", ["id", "name", "class"])
+        read("weight_data", "tbcmangos.ai_playerbot_weightscale_data", ["id", "field", "val"])
+        read("weight_caps", "tbcmangos.ai_playerbot_weightscale_caps",
              ["id", "field", "cap", "capped", "alt_field", "alt_cap", "cap2", "capped2"])
     finally:
         connection.rollback()

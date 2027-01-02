@@ -25,7 +25,7 @@ def make_sql(plan, gear):
             assert all(isinstance(v,int) and 0 <= v <= 0xFFFFFFFF for v in row)
             rows.append(row)
     assert len({row[:4] for row in rows}) == len(rows)
-    ddl = '''-- Target: tbccharacters. Requires ai_playerbot_fixed_gear and the matching
+    ddl = '''-- Target: tbcmangos. Requires ai_playerbot_fixed_gear and the matching
 -- fixed-gem reader binary. Existing equipment, weight scales and ignore/prio
 -- are untouched. INSERT IGNORE preserves all existing manual gem-plan rows.
 -- Every row is bound to item_entry; stale/incomplete groups are not applied.
