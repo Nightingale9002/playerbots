@@ -57,7 +57,7 @@ namespace encounterstrategy
             std::string const sql = std::string(
                 "SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE() "
                 "AND table_name = 'ai_playerbot_strategy_profile' AND column_name = '") + column + "'";
-            return CharacterDatabase.Query(sql.c_str()) != nullptr;
+            return WorldDatabase.Query(sql.c_str()) != nullptr;
         };
         return uint8((has("cone_max_targets") ? 1 : 0) | (has("cone_react_on_target") ? 2 : 0));
     }
@@ -109,7 +109,7 @@ namespace encounterstrategy
             "UNION ALL SELECT 0,0,0,'',0,0,0,0,0,0,0,0,0,0,0,0,0";
         if (twoColumns)
             sql += ",0,0";
-        auto result = CharacterDatabase.Query(sql.c_str());
+        auto result = WorldDatabase.Query(sql.c_str());
         auto next = std::make_shared<Snapshot>();
         bool valid = bool(result);
         if (result)

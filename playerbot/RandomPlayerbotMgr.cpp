@@ -1279,7 +1279,7 @@ void RandomPlayerbotMgr::LoadNamedLocations()
 {
     namedLocations.clear();
 
-    auto result = CharacterDatabase.Query("SELECT `name`, `map_id`, `position_x`, `position_y`, `position_z`, `orientation` FROM `ai_playerbot_named_location` WHERE `name` NOT LIKE 'FISH_LOCATION%'");
+    auto result = WorldDatabase.Query("SELECT `name`, `map_id`, `position_x`, `position_y`, `position_z`, `orientation` FROM `ai_playerbot_named_location` WHERE `name` NOT LIKE 'FISH_LOCATION%'");
 
     if (!result)
     {
@@ -3183,7 +3183,7 @@ void RandomPlayerbotMgr::PrepareTeleportCache()
     struct RpgRule { uint32 race, minLevel, maxLevel; };
     std::map<uint32, std::vector<RpgRule>> rpgRules;
     std::string rpgEntries;
-    if (auto rules = CharacterDatabase.Query("SELECT entry,race,minl,maxl FROM ai_playerbot_rpg_races WHERE race<15"))
+    if (auto rules = WorldDatabase.Query("SELECT entry,race,minl,maxl FROM ai_playerbot_rpg_races WHERE race<15"))
     {
         do
         {

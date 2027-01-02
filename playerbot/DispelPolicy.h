@@ -10,7 +10,7 @@
 #include <vector>
 
 namespace ai { namespace dispelpolicy {
-    // [2026-12-10 站长口径] **同类规则只留一张表**（角色库热加载，5 秒刷新，无需重启/重载）：
+    // [2026-12-10 站长口径] **同类规则只留一张表**（世界库热加载，5 秒刷新，无需重启/重载）：
     //   `ai_playerbot_dispel_ignore` 一条规则 = 三个可选匹配条件（0/空 = 任意）：
     //     · aura_spell   按光环法术 id（来源不定的地面/环境 DoT 用它，例如灼烧土地 30129）
     //     · source_entry 按施加者生物 entry（能确认来源的，例如 Amani'shi Hatchling 的 Flame Buffet）
@@ -75,7 +75,7 @@ namespace ai { namespace dispelpolicy {
         if (loaded && WorldTimer::getMSTimeDiff(checked, now) < 5000) return rules;
         checked = now ? now : 1;
         loaded = true;
-        if (auto rows = CharacterDatabase.Query(
+        if (auto rows = WorldDatabase.Query(
                 "SELECT source_entry,aura_spell,aura_name FROM ai_playerbot_dispel_ignore "
                 "WHERE enabled=1 ORDER BY id"))
         {

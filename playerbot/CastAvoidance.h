@@ -30,12 +30,12 @@ namespace castavoid
         if (c.loadedAt && WorldTimer::getMSTimeDiff(c.loadedAt, now) < 300000) return c.rules;
         if (hasCoverColumn < 0)
         {
-            std::unique_ptr<QueryResult> column = CharacterDatabase.Query("SHOW COLUMNS FROM `ai_playerbot_avoid_spell` LIKE 'break_los'");
+            std::unique_ptr<QueryResult> column = WorldDatabase.Query("SHOW COLUMNS FROM `ai_playerbot_avoid_spell` LIKE 'break_los'");
             hasCoverColumn = column ? 1 : 0;
         }
         // Sentinel distinguishes a successful empty configuration from a query failure.
-        std::unique_ptr<QueryResult> rows = hasCoverColumn ? CharacterDatabase.PQuery(
-            "SELECT `spell_id`,`radius`,`break_los` FROM `ai_playerbot_avoid_spell` WHERE `map`='%u' UNION ALL SELECT 0,0,0", map) : CharacterDatabase.PQuery(
+        std::unique_ptr<QueryResult> rows = hasCoverColumn ? WorldDatabase.PQuery(
+            "SELECT `spell_id`,`radius`,`break_los` FROM `ai_playerbot_avoid_spell` WHERE `map`='%u' UNION ALL SELECT 0,0,0", map) : WorldDatabase.PQuery(
             "SELECT `spell_id`,`radius`,0 FROM `ai_playerbot_avoid_spell` WHERE `map`='%u' UNION ALL SELECT 0,0,0", map);
         if (!rows) return c.rules;
         std::vector<Rule> next;

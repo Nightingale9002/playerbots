@@ -114,13 +114,13 @@ namespace dw
         tried = true;
         loadedAt = now;
 
-        std::unique_ptr<QueryResult> table = CharacterDatabase.Query(
+        std::unique_ptr<QueryResult> table = WorldDatabase.Query(
             "SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() "
             "AND table_name = 'ai_playerbot_decision_weight'");
         if (!table)
             return;
 
-        std::unique_ptr<QueryResult> res = CharacterDatabase.Query(
+        std::unique_ptr<QueryResult> res = WorldDatabase.Query(
             "SELECT `key`,`weight` FROM `ai_playerbot_decision_weight`");
         if (!res)
             return;

@@ -29,7 +29,7 @@ namespace bossarena
     inline void Load()
     {
         Cache().clear();
-        std::unique_ptr<QueryResult> res = CharacterDatabase.Query(
+        std::unique_ptr<QueryResult> res = WorldDatabase.Query(
             "SELECT map,boss_entry,x,y,z,tol FROM ai_playerbot_boss_arena "
             "WHERE kind='hold' AND role='tank'");
         if (res)
@@ -44,7 +44,7 @@ namespace bossarena
             } while (res->NextRow());
         }
 
-        res = CharacterDatabase.Query(
+        res = WorldDatabase.Query(
             "SELECT map,boss_entry,x,y,z,tol FROM ai_playerbot_boss_arena "
             "WHERE kind='bounds'");
         if (res)

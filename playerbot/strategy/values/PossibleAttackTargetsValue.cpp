@@ -61,7 +61,7 @@ using namespace MaNGOS;
 // ===========================================================================
 // **人工优先级表**（数据优先于一切启发式）。
 //
-// 表：`tbccharacters.ai_playerbot_priority_target`
+// 表：`tbcmangos.ai_playerbot_priority_target`
 //   entry / priority / source / reason / ignore_mode
 //
 // [2026-12-11 站长口径] **prio 只是手动标注的参数，和怪有什么技能没有关系**：
@@ -108,7 +108,7 @@ namespace
         // Aggregate always returns a row: distinguish missing/legacy schema from query failure.
         // [2026-12-06 站长口径] 旧的 `no_threat_wait` / `attack_unengaged` 列已并入 `ignore_mode`
         //   的 Threat(4) / Combat(8) 位（见 `20261206_ignore_threat_unify.sql`），代码不再读取旧列。
-        auto schema = CharacterDatabase.Query(
+        auto schema = WorldDatabase.Query(
             "SELECT COUNT(*),COALESCE(SUM(column_name='ignore_mode'),0) "
             "FROM information_schema.columns WHERE table_schema=DATABASE() "
             "AND table_name='ai_playerbot_priority_target'");
@@ -116,7 +116,7 @@ namespace
         std::string sql = "SELECT entry,priority,";
         sql += schema->Fetch()[1].GetUInt32() ? "ignore_mode" : "0";
         sql += " FROM ai_playerbot_priority_target UNION ALL SELECT 0,0,0";
-        auto results = CharacterDatabase.Query(sql.c_str());
+        auto results = WorldDatabase.Query(sql.c_str());
         if (!results)
             return;
 
@@ -198,7 +198,7 @@ namespace
     {
         // An edit must not erase an old negative rule if the refresh failed
         // or the database has only just been migrated.
-        auto result = CharacterDatabase.PQuery(
+        auto result = WorldDatabase.PQuery(
             "SELECT COALESCE(MIN(priority),0) FROM ai_playerbot_priority_target WHERE entry=%u", entry);
         return result && result->Fetch()[0].GetInt32() >= 0;
     }
@@ -222,10 +222,10 @@ bool PossibleAttackTargetsValue::SetPriorityRank(uint32 entry, int32 priority, c
         return false;
     }
     std::string escapedSource = src;
-    CharacterDatabase.escape_string(escapedSource);
+    WorldDatabase.escape_string(escapedSource);
     bool const persisted = priority == 0
-        ? CharacterDatabase.DirectPExecute("UPDATE ai_playerbot_priority_target SET priority=0 WHERE entry=%u", entry)
-        : CharacterDatabase.DirectPExecute(
+        ? WorldDatabase.DirectPExecute("UPDATE ai_playerbot_priority_target SET priority=0 WHERE entry=%u", entry)
+        : WorldDatabase.DirectPExecute(
             "INSERT INTO ai_playerbot_priority_target (entry,priority,source,reason) "
             "VALUES (%u,%d,'%s','GM .bot prio') ON DUPLICATE KEY UPDATE priority=VALUES(priority),source=VALUES(source)",
             entry,priority,escapedSource.c_str());
@@ -251,7 +251,7 @@ bool PossibleAttackTargetsValue::SetIgnoreMode(uint32 entry, targetpolicy::Ignor
     std::scoped_lock lock(priorityMutex);
     if (!HasMigratedPriority(entry))
         return false;
-    bool const persisted = CharacterDatabase.DirectPExecute(
+    bool const persisted = WorldDatabase.DirectPExecute(
         "INSERT INTO ai_playerbot_priority_target (entry,priority,source,reason,ignore_mode) "
         "VALUES (%u,0,'gm','GM .bot ignore',%u) ON DUPLICATE KEY UPDATE "
         "ignore_mode=VALUES(ignore_mode)", entry, targetpolicy::ToStorage(ignore));

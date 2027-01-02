@@ -731,7 +731,7 @@ namespace ai::spread
         if (loaded) lock.unlock();
         // The sentinel preserves the distinction between an empty configuration
         // and a failed query; no live rules is a valid explicit unbinding.
-        auto rows=CharacterDatabase.Query(
+        auto rows=WorldDatabase.Query(
             "SELECT map,boss_entry,layout,distance_mode,angular_mode,radius_min,radius_max,preferred_radius,"
             "min_separation,bounce_distance,cone_angle_deg,cone_range,max_affected,pair_distance_max,"
             "move_role_mask,count_role_mask,pair_los,arrival_tolerance,replan_distance,sample_step,search_budget,center_set,center_x,center_y,center_z,tank_bearing_deg,boss_tolerance,dps_boss_range_max,healer_member_range_max "
@@ -748,7 +748,7 @@ namespace ai::spread
         // the `pullhere` command. A boss without a row is simply not a positioned
         // encounter: it keeps normal fighting and hexagonal in-place spread.
         std::map<BossPointKey,Point> bossPoints;
-        if (auto pointRows=CharacterDatabase.Query("SELECT map,boss_entry,x,y,z FROM ai_playerbot_boss_point"))
+        if (auto pointRows=WorldDatabase.Query("SELECT map,boss_entry,x,y,z FROM ai_playerbot_boss_point"))
         {
             do
             {
@@ -765,7 +765,7 @@ namespace ai::spread
         // invalid or duplicated row is skipped with one error each while the valid
         // rows of the same refresh are kept.
         std::map<EncounterGroupKey,std::vector<EncounterGroupSpec>> encounterGroups;
-        if (auto groupRows=CharacterDatabase.Query(
+        if (auto groupRows=WorldDatabase.Query(
             "SELECT map,encounter_entry,group_index,name,point_x,point_y,point_z,targets,composition,healers "
             "FROM ai_playerbot_encounter_group ORDER BY map,encounter_entry,group_index"))
         {

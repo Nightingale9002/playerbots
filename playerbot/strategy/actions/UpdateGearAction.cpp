@@ -40,7 +40,7 @@ bool UpdateGearAction::Execute(Event& event)
     // [FIXED-GEAR 2026-11-19 站长口径] 这里原来是"进本按
     //   AiPlayerbot.GearProgressionSystem.{phase}.{class}.{spec}.{slot} 逐槽位换装"。
     //   那套 id 从来没进过库、和 FixedGearLoadouts.h / ai_playerbot_bis_gear 三处漂移，
-    //   已整体废弃：固定装备（含全部 L70 bot）的唯一数据源是 characters.ai_playerbot_fixed_gear，
+    //   已整体废弃：固定装备（含全部 L70 bot）的唯一数据源是 tbcmangos.ai_playerbot_fixed_gear，
     //   由 playerbot::FindFixedGearLoadout() 读；L70 bot 在上面第一条分支就整身换完了。
     //   副作用（有意保留）：本动作对非固定装备角色仍然"有用"（见 isUseful），
     //   进本时只做下面这一步幂等的补插空槽宝石。

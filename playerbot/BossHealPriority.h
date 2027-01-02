@@ -21,7 +21,7 @@ namespace ai { namespace bosshealpriority {
         {
             loaded = true;
             checked = now;
-            auto result = CharacterDatabase.Query(
+            auto result = WorldDatabase.Query(
                 "SELECT spell_id FROM ai_playerbot_priority_heal_aura WHERE enabled=1 "
                 "UNION ALL SELECT 0");
             if (result)

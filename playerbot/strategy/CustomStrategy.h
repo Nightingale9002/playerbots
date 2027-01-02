@@ -1,5 +1,6 @@
 #pragma once
 #include "Strategy.h"
+#include "Database/DatabaseEnv.h"
 
 namespace ai
 {
@@ -9,6 +10,7 @@ namespace ai
         CustomStrategy(PlayerbotAI* ai) : Strategy(ai), Qualified() {}
         std::string getName() override { return "custom::" + qualifier; }
         void Reset();
+        static DatabaseType& DatabaseForOwner(uint32 owner) { return owner == 0 ? WorldDatabase : CharacterDatabase; }
 
     private:
         void InitNonCombatTriggers(std::list<TriggerNode*> &triggers) override;

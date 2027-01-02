@@ -136,7 +136,7 @@ namespace encountertactics
         if (!loaded || WorldTimer::getMSTimeDiff(checked, now) >= 5000)
         {
             loaded = true; checked = now;
-            auto result = CharacterDatabase.Query(
+            auto result = WorldDatabase.Query(
                 "SELECT t.map,t.boss_entry,t.ranged_boss_distance,t.separation,t.prefer_wall,t.heal_floor,t.opening_cooldowns,"
                 "COALESCE(c.class,0),COALESCE(c.spell_name,''),COALESCE(c.priority,0) "
                 "FROM ai_playerbot_encounter_tactics t LEFT JOIN ai_playerbot_encounter_cooldown c "

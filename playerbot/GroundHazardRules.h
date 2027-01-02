@@ -11,7 +11,7 @@
 #include <vector>
 
 // ============================================================================
-// [2026-12-04 危险源表] `tbccharacters.ai_playerbot_ground_hazard`
+// [2026-12-04 危险源表] `tbcmangos.ai_playerbot_ground_hazard`
 //
 // 一张表同时表达"要躲"和"不躲"的召唤物/地面物件技能：
 //   · source_type：0=生物，1=GameObject（不带光环或光环到期预警）。
@@ -65,7 +65,7 @@ namespace groundhazard
             std::vector<Rule> next;
             // Table may not exist on an un-migrated database: keep the last good
             // snapshot instead of clearing rules on a failed query.
-            auto rows = CharacterDatabase.Query(
+            auto rows = WorldDatabase.Query(
                 "SELECT `map`,`entry`,`spell`,`radius`,`required_aura`,`scan_range`,"
                 "`warning`,`avoid`,`dodge_roles`,`source_type`,1 AS `is_rule` FROM `ai_playerbot_ground_hazard` WHERE `enabled`=1 "
                 "UNION ALL SELECT 0,0,0,0,0,0,0,0,0,0,0");

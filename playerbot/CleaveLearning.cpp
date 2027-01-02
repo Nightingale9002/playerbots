@@ -95,7 +95,7 @@ namespace ai::cleave
 
     void Load()
     {
-        auto rows = CharacterDatabase.Query("SELECT `map`,`entry`,`spell` FROM `ai_playerbot_cleave`");
+        auto rows = WorldDatabase.Query("SELECT `map`,`entry`,`spell` FROM `ai_playerbot_cleave`");
         std::lock_guard<std::mutex> lock(learnedMutex);
         if (rows) do
         {
@@ -132,7 +132,7 @@ namespace ai::cleave
             Remember(source, spell, false);
             if (std::exchange(learned.at(source).at(spell->Id).persisted, true)) return;
         }
-        CharacterDatabase.PExecute("INSERT IGNORE INTO `ai_playerbot_cleave` (`map`,`entry`,`spell`) "
+        WorldDatabase.PExecute("INSERT IGNORE INTO `ai_playerbot_cleave` (`map`,`entry`,`spell`) "
             "VALUES (%u,%u,%u)", killer->GetMapId(), killer->GetEntry(), spell->Id);
         sLog.outError("[CLEAVE-LEARN] map=%u entry=%u spell=%u victim=%s",
             killer->GetMapId(), killer->GetEntry(), spell->Id, victim->GetName());

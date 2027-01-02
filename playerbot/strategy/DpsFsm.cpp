@@ -12439,7 +12439,7 @@ namespace ai
         if (!mapId || !entry) return;
         static thread_local std::set<std::pair<uint32, uint32>> learned;
         if (!learned.insert({mapId, entry}).second) return;
-        CharacterDatabase.PExecute(
+        WorldDatabase.PExecute(
             "INSERT INTO `ai_playerbot_cc_creature` (`map`,`entry`,`has_fear`,`has_spell`) "
             "VALUES ('%u','%u','1','0') ON DUPLICATE KEY UPDATE `has_fear`='1'", mapId, entry);
         sLog.outError("[FEAR-LEARN] map=%u entry=%u has_fear=1", mapId, entry);
@@ -12476,7 +12476,7 @@ namespace ai
         if (!data.loadedAt || WorldTimer::getMSTimeDiff(data.loadedAt, now) >= 60000)
         {
             data.loadedAt = now;
-            std::unique_ptr<QueryResult> rows = CharacterDatabase.PQuery(
+            std::unique_ptr<QueryResult> rows = WorldDatabase.PQuery(
                 "SELECT `entry`,`has_fear`,`has_spell` FROM `ai_playerbot_cc_creature` WHERE `map`='%u'", bot->GetMapId());
             if (rows)
             {

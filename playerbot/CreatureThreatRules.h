@@ -7,7 +7,7 @@
 #include <mutex>
 #include <utility>
 
-// CharacterDatabase.ai_playerbot_threat_rule applies to any creature, including
+// WorldDatabase.ai_playerbot_threat_rule applies to any creature, including
 // normal mobs and elites. Existing rank/pct columns retain their pickup meaning;
 // tank_rank/dps_pct/melee_only configure the DPS ceiling independently.
 namespace creaturecombat
@@ -39,7 +39,7 @@ namespace creaturecombat
             std::map<std::pair<uint32, uint32>, ThreatRule> rules;
             // The sentinel distinguishes a successful empty result (all rules
             // deleted/disabled) from a query error. Keep last-good data on error.
-            auto result = CharacterDatabase.Query(
+            auto result = WorldDatabase.Query(
                 "SELECT `map`,`entry`,`tank_rank`,`dps_pct`,`melee_only` "
                 "FROM `ai_playerbot_threat_rule` WHERE `tank_rank`>0 "
                 "UNION ALL SELECT 0,0,0,0,0");

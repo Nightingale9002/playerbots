@@ -17,6 +17,6 @@ namespace ai
         uint8 GetInstanceProgressionLevel();
         // [FIXED-GEAR 2026-11-19 站长口径] 逐槽位换装（含 EnchantItem / PickAlternativeItem
         //   以及按 master 装等算阶段的那套）已整体删除：装备 id 的唯一数据源是
-        //   characters.ai_playerbot_fixed_gear（playerbot::FindFixedGearLoadout）。
+        //   tbcmangos.ai_playerbot_fixed_gear（playerbot::FindFixedGearLoadout）。
     };
 }

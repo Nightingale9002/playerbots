@@ -1583,7 +1583,7 @@ std::list<std::string> PlayerbotHolder::HandleIgnore(Player* master, const std::
     bool const numeric = arg[0] >= '0' && arg[0] <= '9';
     unsigned const mode = numeric ? unsigned(parsed) : unsigned(oldMode) ^ unsigned(parsed);
     if (!PossibleAttackTargetsValue::SetIgnoreMode(creature->GetEntry(), ai::targetpolicy::IgnoreMode(mode)))
-        return {"ignore: 设置失败，请检查角色库目标规则迁移"};
+        return {"ignore: 设置失败，请检查世界库目标规则迁移"};
 
     sLog.outError("[BOTCMD] .bot ignore entry=%u name=%s %u -> %u by %s (gmlevel=%u)",
         creature->GetEntry(), creature->GetName(), unsigned(oldMode), unsigned(mode), master->GetName(), uint32(security));

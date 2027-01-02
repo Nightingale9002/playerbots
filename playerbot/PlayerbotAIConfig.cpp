@@ -930,7 +930,7 @@ bool PlayerbotAIConfig::Initialize()
         // [FIXED-GEAR 2026-11-19 站长口径] 逐槽位装备 id（AiPlayerbot.GearProgressionSystem.
         //   {phase}.{class}.{spec}.{slot}）的解析已经删除：那 3191 个键与
         //   FixedGearLoadouts.h / ai_playerbot_bis_gear 三处漂移，且只被 UpdateGearAction 的
-        //   进本换装路径读。现在唯一数据源 = characters.ai_playerbot_fixed_gear。
+        //   进本换装路径读。现在唯一数据源 = tbcmangos.ai_playerbot_fixed_gear。
         //   配置里的这些键保留也无害（不再被读取），新模板已删除它们。
     }
 

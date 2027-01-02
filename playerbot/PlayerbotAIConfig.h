@@ -245,7 +245,7 @@ public:
     bool gearProgressionSystemEnabled;
     uint32 gearProgressionSystemItemLevels[MAX_GEAR_PROGRESSION_LEVEL][2];
     // [FIXED-GEAR 2026-11-19 站长口径] 原 gearProgressionSystemItems[phase][class][spec][slot]
-    //   已删除：逐槽位的固定装备 id 改成单一数据源 characters.ai_playerbot_fixed_gear，
+    //   已删除：逐槽位的固定装备 id 改成单一数据源 tbcmangos.ai_playerbot_fixed_gear，
     //   由 playerbot::FindFixedGearLoadout() 读（见 FixedGearLoadouts.h / BotSpecialization.cpp）。
     //   AiPlayerbot.GearProgressionSystem.{phase}.{class}.{spec}.{slot} 这些键从此不再被读取。
     std::string commandPrefix, commandSeparator;

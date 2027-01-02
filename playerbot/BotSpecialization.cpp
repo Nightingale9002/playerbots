@@ -1327,7 +1327,7 @@ namespace
         std::map<uint32, uint32> slotMask;
         std::map<uint32, std::int32_t> badEntry;
 
-        auto result = CharacterDatabase.Query("SELECT phase,`class`,tab,slot,item_entry FROM ai_playerbot_fixed_gear");
+        auto result = WorldDatabase.Query("SELECT phase,`class`,tab,slot,item_entry FROM ai_playerbot_fixed_gear");
         if (!result)
         {
             if (!fixedGearDb.warnedUnreadable)
@@ -1384,7 +1384,7 @@ namespace
         // An incomplete/stale group does not affect its equipment snapshot.
         std::map<uint32, uint32> gemSlots;
         std::set<uint32> badGems;
-        auto gems = CharacterDatabase.Query("SELECT phase,`class`,tab,slot,item_entry,enchant_1,enchant_2,enchant_3 FROM ai_playerbot_fixed_gems");
+        auto gems = WorldDatabase.Query("SELECT phase,`class`,tab,slot,item_entry,enchant_1,enchant_2,enchant_3 FROM ai_playerbot_fixed_gems");
         if (gems)
         {
             do

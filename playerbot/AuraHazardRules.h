@@ -38,7 +38,7 @@ namespace aurahazard
         if (!cache.checked || WorldTimer::getMSTimeDiff(cache.checkedAt, now) >= 5000)
         {
             cache.checked = true; cache.checkedAt = now;
-            auto result = CharacterDatabase.Query(
+            auto result = WorldDatabase.Query(
                 "SELECT map,boss_entry,aura_spell,damage_spell,effect_index,margin "
                 "FROM ai_playerbot_aura_hazard WHERE enabled=1 "
                 "UNION ALL SELECT 0,0,0,0,0,0");

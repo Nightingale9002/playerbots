@@ -48,7 +48,7 @@ namespace ai::debuff_recovery
         if (!cache.loaded || WorldTimer::getMSTimeDiff(cache.checked, now) >= 5000)
         {
             cache.loaded = true; cache.checked = now;
-            auto result = CharacterDatabase.Query(
+            auto result = WorldDatabase.Query(
                 "SELECT map,boss_entry,debuff_spell,min_stacks,action_mask "
                 "FROM ai_playerbot_debuff_recovery_rule WHERE enabled=1 "
                 "UNION ALL SELECT 0,0,0,0,0 ORDER BY 1,2,3");

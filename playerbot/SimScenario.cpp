@@ -3410,7 +3410,7 @@ namespace simscenario
             }
             // Persist, so the point survives the pull and applies to every later
             // copy of this boss. The cache is refreshed by the rule loader.
-            CharacterDatabase.PExecute("REPLACE INTO ai_playerbot_boss_point (map,boss_entry,x,y,z) VALUES (%u,%u,%.5f,%.5f,%.5f)",
+            WorldDatabase.PExecute("REPLACE INTO ai_playerbot_boss_point (map,boss_entry,x,y,z) VALUES (%u,%u,%.5f,%.5f,%.5f)",
                 actor->GetMapId(), boss->GetEntry(), here.x, here.y, here.z);
             ai::spread::SetBossPoint(actor->GetMapId(), boss->GetEntry(), here);
             sLog.outString("[PULLHERE] map=%u entry=%u x=%.3f y=%.3f z=%.3f",
@@ -3697,9 +3697,9 @@ namespace simscenario
                                                   : (master ? master->GetMapId() : 0);
                 uint32 cnt = 0;
                 if (auto qr = mapId
-                        ? CharacterDatabase.PQuery("SELECT `map`,`entry`,`note` FROM ai_playerbot_dps_exempt "
+                        ? WorldDatabase.PQuery("SELECT `map`,`entry`,`note` FROM ai_playerbot_dps_exempt "
                                                "WHERE `map`=%u ORDER BY `entry`", mapId)
-                        : CharacterDatabase.PQuery("SELECT `map`,`entry`,`note` FROM ai_playerbot_dps_exempt "
+                        : WorldDatabase.PQuery("SELECT `map`,`entry`,`note` FROM ai_playerbot_dps_exempt "
                                                "ORDER BY `map`,`entry`"))
                 {
                     do
@@ -3737,7 +3737,7 @@ namespace simscenario
 
             if (args[1] == "add")
             {
-                CharacterDatabase.DirectPExecute("REPLACE INTO ai_playerbot_dps_exempt (`map`,`entry`,`note`) "
+                WorldDatabase.DirectPExecute("REPLACE INTO ai_playerbot_dps_exempt (`map`,`entry`,`note`) "
                     "VALUES (%u,%u,'%s 由 GM 命令添加')", mapId, entry, master ? master->GetName() : "GM");
                 dpsexempt::Reload();
                 messages.push_back("dpsx: 已加入 map=" + std::to_string(mapId) + " entry=" + std::to_string(entry)
@@ -3745,7 +3745,7 @@ namespace simscenario
             }
             else if (args[1] == "del")
             {
-                CharacterDatabase.DirectPExecute("DELETE FROM ai_playerbot_dps_exempt WHERE `map`=%u AND `entry`=%u",
+                WorldDatabase.DirectPExecute("DELETE FROM ai_playerbot_dps_exempt WHERE `map`=%u AND `entry`=%u",
                     mapId, entry);
                 dpsexempt::Reload();
                 messages.push_back("dpsx: 已移除 map=" + std::to_string(mapId) + " entry=" + std::to_string(entry));
