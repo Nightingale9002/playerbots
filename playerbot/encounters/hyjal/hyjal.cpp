@@ -54,7 +54,9 @@ namespace ai::hyjal
         constexpr Post HordeGate{5535.5f, -2618.f, 1480.76f};
         constexpr Post HordeCorner{5518.f, -2614.f, 1483.82f};
         constexpr Post HordeWall{5525.f, -2613.f, 1483.85f};
-        constexpr Post HordeRear{5525.f, -2643.f, 1480.87f};
+        constexpr Post HordeApproach{5525.f, -2643.f, 1480.87f};
+        // Keep the back line left of the tower so incoming melee cross the wall Consecration.
+        constexpr Post HordeRear{5506.f, -2640.f, 1482.12f};
         constexpr Post Camp{5487.f, -2706.f, 1481.89f};
         // Rear gargoyles stop to fight the troll defenders long before Thrall.
         constexpr Post TrollSide{5594.f, -2832.f, 1507.42f};
@@ -1549,10 +1551,10 @@ namespace ai::hyjal
         unsigned const wave = bot->GetMap()->GetVariableManager().GetVariable(WORLD_STATE_MOUNT_HYJAL_WAVES);
         // Leave Thrall together before starting a meal or another buff. Tanks
         // resume their own approach well before the back line is reached.
-        if (wave == 1 && Horde(bot) && !partypos::ReachedPoint2d(bot, HordeRear.x, HordeRear.y, 45.f))
+        if (wave == 1 && Horde(bot) && !partypos::ReachedPoint2d(bot, HordeApproach.x, HordeApproach.y, 45.f))
         {
-            if (Ride(ai, HordeRear)) return true;
-            return SafePost(bot, HordeRear) && Move(ai, HordeRear);
+            if (Ride(ai, HordeApproach)) return true;
+            return SafePost(bot, HordeApproach) && Move(ai, HordeApproach);
         }
         if (!dpsfsm::IsNonCombatRecovery(ai)) return false;
         if (Horde(bot) && wave && wave <= 8)
