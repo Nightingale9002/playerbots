@@ -4,7 +4,7 @@
 #include "playerbot/playerbot.h"
 
 #include "playerbot/EncounterGroupRuntime.h"
-#include "playerbot/EncounterGroupPlan.h"
+#include "playerbot/EncounterReadyPlan.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
 #include "playerbot/PartyPositionCoordinator.h"
 #include "playerbot/HazardModel.h"
@@ -21,6 +21,13 @@
 #include "Spells/Spell.h"
 
 #include "playerbot/encounters/maulgar/state_store.h"
+
+namespace ai::maulgar
+{
+    constexpr uint32 MapId=565, Leader=18831;
+    std::set<uint32> const& CouncilEntries();
+    encountergroup::ReadyDuties BuildReadyDuties(std::vector<encountergroup::ReadyMember> roster);
+}
 
 namespace ai::maulgaropening { struct Opening; }
 

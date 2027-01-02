@@ -364,27 +364,9 @@ namespace ai { namespace spread {
         plan=Plan();plan.gate=gate;plan.rejectedRoutes=std::move(rejected);
         plan.entry=boss->GetEntry();plan.anchor=profile.center;plan.profile=profile;plan.roster=roster;plan.builtAt=WorldTimer::getMSTime();
         EncounterGroupMembership membership;
-        auto const specs=EncounterGroups(bot->GetMapId(),plan.entry);
-        if(specs.empty())
-        {
-            // Single-target encounters have one fighting group.
-            for(unsigned guid:roster)membership.emplace(guid,0);
-        }
-        else
-        {
-            std::vector<GroupMember> members;
-            for(Player* member:all)
-                members.push_back({member->GetGUIDLow(),member->getClass(),partypos::RoleOf(member,boss)==partypos::ROLE_HEALER});
-            std::sort(members.begin(),members.end(),[](GroupMember const& a,GroupMember const& b){return a.guid<b.guid;});
-            GroupAssignment const assignment=AssignByComposition(specs,members);
-            if(!assignment.complete || !assignment.unassigned.empty())
-            {
-                MarkBuilt(plan.gate);
-                return;
-            }
-            for(std::size_t i=0;i<assignment.membersPerGroup.size();++i)
-                for(unsigned guid:assignment.membersPerGroup[i])membership.emplace(guid,specs[i].index);
-        }
+        // Spread profiles cover one fighting group. Council assignments are
+        // frozen by the encounter's ready plan, never recalculated here.
+        for(unsigned guid:roster)membership.emplace(guid,0);
         if(profile.layout.liveMelee)
         {
             BuildMeleeLatticePlan(plan,boss,all,movable,fixed,membership);

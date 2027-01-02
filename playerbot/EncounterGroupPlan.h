@@ -1,5 +1,6 @@
 #pragma once
 #include "playerbot/EncounterGroups.h"
+#include <algorithm>
 #include <set>
 
 namespace ai::encountergroup
@@ -22,8 +23,7 @@ namespace ai::encountergroup
     {
         Plan plan;plan.specs=specs;
         plan.assignment=assignment;
-        if(specs.empty() || !assignment.complete || !assignment.unassigned.empty()
-            || assignment.membersPerGroup.size()!=specs.size())return plan;
+        if(specs.empty() || assignment.membersPerGroup.size()!=specs.size())return plan;
         for(unsigned g=0;g<specs.size();++g)
         {
             std::vector<unsigned> tanks,damage;
@@ -65,10 +65,6 @@ namespace ai::encountergroup
         plan.valid=plan.membership.size()==roster.size();
         return plan;
     }
-
-    inline Plan Build(std::vector<spread::EncounterGroupSpec> const& specs,
-        std::vector<spread::GroupMember> const& roster)
-    { return BuildAssigned(specs,roster,spread::AssignByComposition(specs,roster)); }
 
     inline uint32 FirstAlive(Plan const& plan,unsigned group)
     {

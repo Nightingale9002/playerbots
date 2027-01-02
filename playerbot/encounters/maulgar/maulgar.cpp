@@ -13,6 +13,132 @@
 #include "Grids/GridNotifiers.h"
 #include "Grids/GridNotifiersImpl.h"
 
+namespace ai::maulgar
+{
+    // Index, gathering point, target order and healer slots are fixed.
+    // The class mix is recorded from the actual roster after assigning duties.
+    static std::vector<spread::EncounterGroupSpec> const& Groups()
+    {
+        static std::vector<spread::EncounterGroupSpec> const groups{
+            {MapId, Leader, 0, "maintank", {95.331f, 144.816f, -10.724f}, {18831}, {}, 2},
+            {MapId, Leader, 1, "magetank", {123.105f, 156.056f, -14.5589f}, {18832}, {}, 2},
+            {MapId, Leader, 2, "kiggler", {115.574f, 223.624f, -5.39058f}, {18835}, {}, 1},
+            {MapId, Leader, 3, "raid", {98.874f, 194.98f, -10.811f}, {18836,18834}, {}, 2},
+        };
+        return groups;
+    }
+
+    std::set<uint32> const& CouncilEntries()
+    {
+        static std::set<uint32> const entries=[] {
+            std::set<uint32> result{Leader};
+            for(auto const& group:Groups())
+                result.insert(group.targets.begin(),group.targets.end());
+            return result;
+        }();
+        return entries;
+    }
+
+    encountergroup::ReadyDuties BuildReadyDuties(std::vector<encountergroup::ReadyMember> roster)
+    {
+        using namespace ai::encountergroup;
+        auto specs=Groups();
+        ReadyDuties out;
+        auto fail=[&](char const* error) {out.error=error;return out;};
+        if(roster.size()!=25)return fail("莫加尔职责需要全团共25人。请先补齐或调整人数。");
+        std::set<unsigned> identities;
+        for(auto const& m:roster)
+            if(!m.member.guid || !spread::IsPlayerClassId(m.member.classId)
+                || !identities.insert(m.member.guid).second)return fail("团员身份无效或重复。");
+        std::sort(roster.begin(),roster.end(),[](auto const& a,auto const& b) {
+            return a.human!=b.human ? !a.human : a.member.guid<b.member.guid;
+        });
+        auto groupOf=[&](uint32 target) {
+            for(unsigned g=0;g<specs.size();++g)
+                if(specs[g].map==MapId && specs[g].encounterEntry==Leader
+                    && std::find(specs[g].targets.begin(),specs[g].targets.end(),target)!=specs[g].targets.end())return g;
+            return unsigned(specs.size());
+        };
+        unsigned const main=groupOf(Leader),mage=groupOf(18832),kiggler=groupOf(18835),raid=groupOf(18836);
+        if(specs.size()!=4 || main==specs.size() || mage==specs.size() || kiggler==specs.size()
+            || raid==specs.size() || groupOf(18834)!=raid || main==mage || main==kiggler
+            || main==raid || mage==kiggler || mage==raid || kiggler==raid)
+            return fail("缺少有效的莫加尔分组策略。");
+        spread::GroupAssignment assignment;
+        assignment.membersPerGroup.resize(specs.size());
+        std::set<unsigned> used;
+        auto take=[&](unsigned group,auto predicate) -> ReadyMember const* {
+            for(auto const& m:roster)
+                if(!used.count(m.member.guid) && predicate(m))
+                {used.insert(m.member.guid);assignment.membersPerGroup[group].push_back(m.member.guid);return &m;}
+            return nullptr;
+        };
+        auto tank=[](auto const& m){return m.member.tank && !m.member.healer;};
+        auto const* mainTank=take(main,[&](auto const& m){return m.mainTank && tank(m);});
+        auto const* bear=take(raid,[](auto const& m){return m.member.tank && m.member.classId==11;});
+        if(!bear)return fail("缺少负责盲眼的熊坦。");
+        if((!mainTank && !take(main,tank)) || !take(raid,tank))return fail("缺少莫加尔或奥尔姆的坦克。");
+        auto const* mageTank=take(mage,[](auto const& m){return !m.member.healer && !m.member.tank
+            && m.member.classId==8 && (m.abilities&ReadySpellsteal);});
+        if(!mageTank)return fail("缺少会法术偷取的法师坦。");
+        out.automatic=!mageTank->human;
+        for(unsigned i=0;i<2;++i)
+        {
+            auto const* warlock=take(kiggler,[](auto const& m){return m.member.classId==9 && !m.member.healer;});
+            if(!warlock)return fail("缺少萨满Boss的两名术士远程坦。");
+            out.automatic=out.automatic && !warlock->human;
+        }
+        // [2026-12-10 站长口径] 每组"主刷本组坦克"的第一个治疗优先奶骑/戒律，
+        //   其余治疗名额再给团刷职业；没有合适职业时才回退。
+        auto tankHealer=[](auto const& m)
+        {
+            return m.member.healer && (m.specialization=="hpal" || m.specialization=="discipline"
+                || (m.specialization.empty() && m.member.classId==2));
+        };
+        for(unsigned g=0;g<specs.size();++g)
+            for(unsigned i=0;i<specs[g].healers;++i)
+            {
+                ReadyMember const* picked=i==0?take(g,tankHealer):nullptr;
+                if(!picked && !take(g,[](auto const& m){return m.member.healer;}))
+                    return fail("缺少各坦克组所需的治疗。");
+            }
+        for(auto const& m:roster)
+            if(used.insert(m.member.guid).second)assignment.membersPerGroup[raid].push_back(m.member.guid);
+        // The tactical groups describe actual duties, independently of the five
+        // social subgroups and the recruitment template's optional DPS classes.
+        for(unsigned g=0;g<specs.size();++g)
+        {
+            std::map<unsigned,unsigned> classes;
+            specs[g].healers=0;
+            for(unsigned guid:assignment.membersPerGroup[g])
+                for(auto const& m:roster)if(m.member.guid==guid)
+                {++classes[m.member.classId];specs[g].healers+=m.member.healer;break;}
+            specs[g].composition.assign(classes.begin(),classes.end());
+        }
+        std::vector<spread::GroupMember> members;
+        for(auto const& m:roster)members.push_back(m.member);
+        out.plan=BuildAssigned(specs,members,assignment);
+        if(!out.plan.valid)return fail("实际阵容无法生成完整的Boss职责。");
+        std::vector<ReadyMember const*> hunters;
+        for(auto const& m:roster)
+            if(m.member.classId==3 && !m.member.healer && (m.abilities&ReadyMisdirection))hunters.push_back(&m);
+        if(hunters.size()<3){out.plan.valid=false;return fail("缺少三名会误导的猎人。");}
+        // [2026-12-12 站长口径] 玩家是猎人时：误导岗位优先给 bot 猎人，bot 不够才轮到真人。
+        //   机器人按原目标顺序 18831→18834→18836 占前三个名额，真人排在最后；
+        //   真人确实被排进误导岗时 automatic 才转手动起手公告。
+        std::stable_partition(hunters.begin(),hunters.end(),
+            [](ReadyMember const* m){return !m->human;});
+        unsigned i=0;
+        for(uint32 target:{18831u,18834u,18836u})
+        {
+            auto const* hunter=hunters[i++];
+            out.misdirection[hunter->member.guid]=out.plan.owners.at(target);
+            out.automatic=out.automatic && !hunter->human;
+        }
+        return out;
+    }
+}
+
 namespace ai::maulgarmovement {
 
 Creature* Boss(Player* bot, uint32 entry)

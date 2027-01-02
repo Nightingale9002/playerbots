@@ -598,16 +598,10 @@ namespace ai::encountergroup
             if(next.gruul)next.duties=BuildGruulReadyDuties(next.roster);
             else
             {
-                auto specs=scope->GetMapId()==565?spread::EncounterGroups(565,18831)
-                    :std::vector<spread::EncounterGroupSpec>{};
-                bool council=boss->GetEntry()==18831;
-                for(auto const& spec:specs)
-                    council|=std::find(spec.targets.begin(),spec.targets.end(),boss->GetEntry())!=spec.targets.end();
-                if(!specs.empty() && council)
+                if(scope->GetMapId()==maulgar::MapId && maulgar::CouncilEntries().count(boss->GetEntry()))
                 {
-                    next.duties=BuildReadyDuties(specs,next.roster);
-                    std::set<uint32> entries{18831};
-                    for(auto const& spec:specs)entries.insert(spec.targets.begin(),spec.targets.end());
+                    next.duties=maulgar::BuildReadyDuties(next.roster);
+                    auto const& entries=maulgar::CouncilEntries();
                     for(uint32 entry:entries)
                         if(Creature* actor=GetClosestCreatureWithEntry(boss,entry,120.0f))
                             next.actors.emplace(entry,actor->GetObjectGuid());
@@ -1044,12 +1038,10 @@ namespace ai::encountergroup
                 RaidSay(requester,"职责未锁定，十人团需要10名参战团员，当前" + std::to_string(expected) + "人。");
             return;
         }
-        (void)spread::Profiles();
         ReadyState next;
         next.single=ten;
         next.tenPlayerPlan=tenPlayerPlan;
         next.roster=ReadyRoster(requester);
-        auto const specs=ten?std::vector<spread::EncounterGroupSpec>{}:spread::EncounterGroups(565,18831);
         Creature* selected=requester->GetMap()->GetCreature(requester->GetSelectionGuid());
         next.gruul=requester->GetMapId()==565 && selected && selected->GetEntry()==19044;
         if(ten)
@@ -1086,9 +1078,12 @@ namespace ai::encountergroup
                 if(!ambiguous)selected=unique;
             }
         }
-        std::set<uint32> entries{18831};
-        for(auto const& spec:specs)entries.insert(spec.targets.begin(),spec.targets.end());
-        if(ten || next.gruul){entries.clear();if(selected)entries.insert(selected->GetEntry());}
+        std::set<uint32> entries;
+        if(ten || next.gruul)
+        {
+            if(selected)entries.insert(selected->GetEntry());
+        }
+        else entries=maulgar::CouncilEntries();
         if(!selected || !selected->IsAlive() || !entries.count(selected->GetEntry()))
             next.duties.error=ten?"无法唯一识别当前Boss，请选中Boss后再次发起就位确认。"
                 :"请选择莫加尔、助手或格鲁尔，再次发起就位确认以锁定职责。";
@@ -1129,7 +1124,7 @@ namespace ai::encountergroup
                     else next.duties=BuildTenReadyDuties(spec,next.roster);
                 }
                 else if(next.gruul)next.duties=BuildGruulReadyDuties(next.roster);
-                else next.duties=BuildReadyDuties(specs,next.roster);
+                else next.duties=maulgar::BuildReadyDuties(next.roster);
             }
             // A bouncing shield can engage a guard before Karathress himself.
             // Recognize every locked GUID without changing the manual pull target.
@@ -1556,22 +1551,17 @@ namespace ai::encountergroup
             // Gruul has its own shared-boss runtime; council discovery cannot
             // supply or replace this pull's duties.
             if(GruulReady(bot))return;
-            // Check the existing per-group interval before copying the full
-            // profile, assignment and roster for each member of the raid.
+            // Only Maulgar uses the multi-group combat state. Shared ready
+            // duties and notifications above still run on every eligible map.
+            if(bot->GetMapId()!=maulgar::MapId){states.erase(Scope(bot));return;}
             auto const it=states.find(Scope(bot));
             if(it!=states.end() && it->second.checked
                 && WorldTimer::getMSTimeDiff(it->second.checked,WorldTimer::getMSTime())<250)return;
         }
-        // No spread profile is needed: its cache loader also reads group specs.
-        (void)spread::Profiles();
-        auto const configured=spread::EncounterGroupSnapshot();
-        bool configuredMap=false;
-        for(auto const& item:configured)if(item.first.first==bot->GetMapId())configuredMap=true;
         Plan ready;
-        bool const hasReady=bot->GetMapId()==565 && ReadyPlan(bot,ready);
+        bool const hasReady=ReadyPlan(bot,ready);
         std::lock_guard<std::mutex> lock(mutex);
         Key const key=Scope(bot);
-        if(!configuredMap){states.erase(key);return;}
         uint32 const now=WorldTimer::getMSTime();
         Runtime& state=states[key];
         if(state.checked && WorldTimer::getMSTimeDiff(state.checked,now)<250)return;
@@ -1586,33 +1576,23 @@ namespace ai::encountergroup
         }
         std::sort(roster.begin(),roster.end(),[](auto const& a,auto const& b){return a.guid<b.guid;});
 
-        // Only an encounter actually fighting this raid can acquire the plan.
-        std::vector<spread::EncounterGroupSpec> specs;
+        // The council must be fighting this raid before it can acquire the ready plan.
+        auto const& entries=maulgar::CouncilEntries();
         std::map<uint32,ObjectGuid> actors;
-        ObjectGuid leader;
         auto const nearby=partypos::ScanHostiles(bot,120.0f);
-        for(auto const& item:configured)
+        bool engaged=false;
+        for(Unit* unit:nearby)
         {
-            if(item.first.first!=bot->GetMapId())continue;
-            std::set<uint32> entries{item.first.second};
-            for(auto const& spec:item.second)entries.insert(spec.targets.begin(),spec.targets.end());
-            std::map<uint32,ObjectGuid> candidates;
-            bool engaged=false;
-            for(Unit* unit:nearby)
-            {
-                if(unit->GetTypeId()!=TYPEID_UNIT)continue;
-                Creature* actor=static_cast<Creature*>(unit);
-                if(!actor || !actor->IsInWorld() || !actor->IsInMap(bot) || !entries.count(actor->GetEntry()))continue;
-                candidates[actor->GetEntry()]=actor->GetObjectGuid();
-                if(!actor->IsAlive() || !actor->IsInCombat() || actor->GetCombatManager().IsInEvadeMode())continue;
-                for(auto const& member:roster)
-                    if(Player* player=bot->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,member.guid)))
-                        if(actor->GetVictim()==player || actor->getThreatManager().getThreat(player)>0)engaged=true;
-            }
-            if(!engaged)continue;
-            specs=item.second;actors=std::move(candidates);leader=actors[item.first.second];break;
+            if(unit->GetTypeId()!=TYPEID_UNIT)continue;
+            Creature* actor=static_cast<Creature*>(unit);
+            if(!actor || !actor->IsInWorld() || !actor->IsInMap(bot) || !entries.count(actor->GetEntry()))continue;
+            actors[actor->GetEntry()]=actor->GetObjectGuid();
+            if(!actor->IsAlive() || !actor->IsInCombat() || actor->GetCombatManager().IsInEvadeMode())continue;
+            for(auto const& member:roster)
+                if(Player* player=bot->GetMap()->GetPlayer(ObjectGuid(HIGHGUID_PLAYER,member.guid)))
+                    if(actor->GetVictim()==player || actor->getThreatManager().getThreat(player)>0)engaged=true;
         }
-        if(specs.empty())
+        if(!engaged)
         {
             // A temporarily unloaded live actor cannot prove an evade/reset.
             // Retain the frozen duties until the native units can be observed.
@@ -1627,22 +1607,21 @@ namespace ai::encountergroup
             }
             state=Runtime{};state.checked=now?now:1;return;
         }
+        auto const leader=actors[maulgar::Leader];
         if(!state.plan.valid)
         {
-            Plan next=bot->GetMapId()==565?(hasReady?ready:Plan{}):Build(specs,roster);
-            bool allActors=bool(leader);
-            for(auto const& spec:specs)for(uint32 entry:spec.targets)allActors=allActors && actors.count(entry);
-            if(!next.valid || !allActors)
+            bool const allActors=bool(leader) && actors.size()==entries.size();
+            if(!hasReady || !ready.valid || !allActors)
             {
-                std::string reason=next.valid?"missing-actor":"composition-or-healers";
+                std::string reason=!hasReady || !ready.valid?"missing-ready-plan":"missing-actor";
                 if(reason!=state.rejected)
                     sLog.outError("[ENCOUNTER-GROUP-REJECT] map=%u instance=%u raid=%u bots=%u reason=%s",
                         bot->GetMapId(),bot->GetInstanceId(),bot->GetGroup()->GetId(),unsigned(roster.size()),reason.c_str());
                 state.rejected=reason;return;
             }
-            state.plan=std::move(next);state.actors=actors;state.leader=leader;state.rejected.clear();
-            if(bot->GetMapId()==565)
-            {readyStates[key].started=true;specs=state.plan.specs;}
+            state.plan=std::move(ready);state.actors=actors;state.leader=leader;state.rejected.clear();
+            readyStates[key].started=true;
+            auto const& specs=state.plan.specs;
             for(unsigned g=0;g<specs.size();++g)
             {
                 std::string members;
@@ -1653,7 +1632,7 @@ namespace ai::encountergroup
         }
         // Replaced spawns cannot inherit a pull. Missing actors are never deaths.
         if(leader && leader!=state.leader)
-        {if(bot->GetMapId()==565)readyStates[key].stale=true;state=Runtime{};return;}
+        {readyStates[key].stale=true;state=Runtime{};return;}
         if(auto const olm=state.actors.find(18834);olm!=state.actors.end())
             maulgarmovement::UpdateOffTanks(bot,state.plan,bot->GetMap()->GetCreature(olm->second));
         for(auto const& actor:state.actors)

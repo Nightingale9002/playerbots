@@ -765,56 +765,6 @@ namespace ai::spread
             } while(pointRows->NextRow());
         }
         ReplaceBossPoints(bossPoints);
-        // Encounter groups are cached independently of spread profiles. Combat
-        // runtime validates the complete bot roster before acquiring duties.
-        // A missing table is an empty set (normal fighting); an
-        // invalid or duplicated row is skipped with one error each while the valid
-        // rows of the same refresh are kept.
-        std::map<EncounterGroupKey,std::vector<EncounterGroupSpec>> encounterGroups;
-        if (auto groupRows=WorldDatabase.Query(
-            "SELECT map,encounter_entry,group_index,name,point_x,point_y,point_z,targets,composition,healers "
-            "FROM ai_playerbot_boss_group ORDER BY map,encounter_entry,group_index"))
-        {
-            do
-            {
-                Field* f=groupRows->Fetch();
-                EncounterGroupSpec spec;
-                spec.map=f[0].GetUInt32();spec.encounterEntry=f[1].GetUInt32();
-                spec.index=f[2].GetUInt32();spec.name=f[3].GetCppString();
-                spec.point={f[4].GetFloat(),f[5].GetFloat(),f[6].GetFloat(),0};
-                std::string const targetText=f[7].GetCppString();
-                std::string const compositionText=f[8].GetCppString();
-                spec.healers=f[9].GetUInt32();
-                if (!ParseTargets(targetText,spec.targets) || !ParseComposition(compositionText,spec.composition)
-                    || !ValidGroupSpec(spec))
-                {
-                    sLog.outError("[ENCOUNTER-GROUP] invalid row map=%u encounter=%u index=%u name=%s targets=%s composition=%s healers=%u",
-                        spec.map,spec.encounterEntry,spec.index,spec.name.c_str(),targetText.c_str(),compositionText.c_str(),spec.healers);
-                    continue;
-                }
-                std::vector<EncounterGroupSpec>& groups=encounterGroups[EncounterGroupKey{spec.map,spec.encounterEntry}];
-                bool duplicate=false;
-                for(EncounterGroupSpec const& existing:groups)
-                    if(existing.index==spec.index){duplicate=true;break;}
-                if (duplicate)
-                {
-                    sLog.outError("[ENCOUNTER-GROUP] duplicate group index map=%u encounter=%u index=%u",
-                        spec.map,spec.encounterEntry,spec.index);
-                    continue;
-                }
-                groups.push_back(std::move(spec));
-            } while(groupRows->NextRow());
-        }
-        // Deterministic order even if the query's ordering is ever changed.
-        for (auto& entry:encounterGroups)
-            std::stable_sort(entry.second.begin(),entry.second.end(),
-                [](EncounterGroupSpec const& a,EncounterGroupSpec const& b){return a.index<b.index;});
-        bool const groupsChanged=EncounterGroupSnapshot()!=encounterGroups;
-        ReplaceEncounterGroups(encounterGroups);
-        if (groupsChanged)
-            for (auto const& entry:encounterGroups)
-                sLog.outError("[ENCOUNTER-GROUP] map=%u encounter=%u groups=%u",
-                    entry.first.first,entry.first.second,unsigned(entry.second.size()));
         std::map<std::pair<uint32,uint32>,Profile> next;
         do
         {
